@@ -97,6 +97,7 @@ export function createCommandsStrip(strip, { input, color, beforeEdit } = {}) {
       el.value = kind === "provider" ? toggleProvider(el.value, b.dataset.cmd) : toggleEffort(el.value, b.dataset.cmd);
       el.focus(); el.setSelectionRange(el.value.length, el.value.length);
     }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
     render();
   });
   input?.()?.addEventListener("input", () => { const p = splitLead(input().value); for (const b of strip.querySelectorAll(".cmd[data-cmd]")) b.classList.toggle("on", b.dataset.cmd === (b.dataset.kind === "provider" ? p.prov : p.effort)); });

@@ -15,6 +15,7 @@
     <symbol id="i-diff" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-11 8"/></g></symbol>
     <symbol id="i-term" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></g></symbol>
     <symbol id="i-graph" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.3 7l7.4.8M7 8.3l2.2 7.4M16.4 10l-4.8 6"/></g></symbol>
+    <symbol id="i-calcheck" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="m9 14.5 2 2 4-4"/></g></symbol>
     <symbol id="i-game" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M8 10.5v3M6.5 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="13" r=".6" fill="currentColor"/></g></symbol>
     <symbol id="i-snow" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6l2.5-1.5M9.5 19.5 12 18l2.5 1.5"/></g></symbol>
     <symbol id="i-gauge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.3" fill="currentColor"/></g></symbol>
@@ -59,6 +60,7 @@
     <button class="tab" data-tab="terminal" data-tip="CLI Terminal — raw interactive CLI sessions"><svg><use href="#i-term"/></svg><span class="lbl">CLI Terminal</span></button>
     <button class="tab" data-tab="board" data-tip="Board &amp; Graph — task stream, honeycomb graph, Review Council"><svg><use href="#i-graph"/></svg><span class="lbl">Board &amp; Graph</span></button>
     <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
+    <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
   </nav>
   <div class="tb-right">
     <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
@@ -69,7 +71,7 @@
     <button class="ico" id="btnMetrics" data-tip="System Metrics — CPU / GPU / VRAM / RAM panel"><svg><use href="#i-gauge"/></svg><span class="lbl">Metrics</span></button>
     <button class="ico" id="btnSync" data-tip="Sync Antigravity — share protocol &amp; board with Antigravity"><svg><use href="#i-sync"/></svg><span class="lbl">Sync</span></button>
     <button class="ico" id="btnRefresh" data-tip="Refresh — re-read live usage &amp; limits"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button>
-    <button class="ico" id="btnVoice" data-tip="GPT Voice — click for hands-free talk (auto-mutes after silence), or hold Space in the chat"><svg><use href="#i-mic"/></svg><span class="lbl">Voice</span></button>
+    <button class="ico" id="btnVoice" data-tip="GPT Voice — click for hands-free talk (auto-mutes after silence), or hold Space while the chat box is empty"><svg><use href="#i-mic"/></svg><span class="lbl">Voice</span></button>
     <button class="ico" id="btnExtensions" data-tip="Plugins, Skills, MCP &amp; Cross-CLI Bridges"><svg><use href="#i-puzzle"/></svg><span class="lbl">Extensions</span></button>
     <button class="ico" id="btnSettings" data-tip="Settings — style, customizer, layout profiles, safety guards, voice"><svg><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
     <button class="ico" id="btnRedock" data-tip="Re-dock this panel into the main window" hidden><svg><use href="#i-redock"/></svg><span class="lbl">Re-dock</span></button>
@@ -105,19 +107,45 @@
   </div>
   <!-- CHAT -->
   <section class="dpanel fill view" data-panel="chat" id="view-chat">
+    <!-- v1.2.1: first-launch bar for the CLIs picked on the installer's "Select Installed AI CLIs" page -->
+    <div class="setup-bar" id="setupBar" role="status" hidden></div>
     <div class="chat-scroll" id="chatScroll"><div class="chat" id="chatList"></div></div>
-    <div class="composer-wrap">
+    <div class="composer-wrap" id="composerWrap">
       <div class="slash-pop" id="slashPop" hidden></div>
+      <!-- v1.2.1: the Commands strip attaches HERE (one slim row right above the chat box) while its dock stack sits
+           directly above Chat. Drag the ⋮⋮ grip to dock it anywhere else; drop it back on Chat to re-attach. -->
+      <div class="cmd-dock" id="cmdDock" hidden>
+        <span class="cmd-grip" data-drag-panel="commands" data-tip="Drag Commands out to dock it anywhere (drop it on Chat to re-attach)" aria-label="Drag the Commands strip">⋮⋮</span>
+        <div class="cmd-slot" id="cmdSlot"></div>
+        <button type="button" class="cmd-pop" data-popout="commands" data-tip="Pop out Commands into its own window" aria-label="Pop out Commands">↗</button>
+        <button type="button" class="cmd-redock" data-redock="commands">↗ Commands popped out — click to re-dock</button>
+      </div>
+      <section id="composerMenu" class="composer-menu" aria-label="Composer actions" hidden></section>
+      <div id="modeRow" class="attach-row" hidden></div>
       <div class="attach-row" id="attachRow" hidden></div>
-      <div class="composer">
-        <textarea id="composer" rows="3" placeholder="Message Queen Bee or type /g /o /a /f /n..."></textarea>
+      <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
+      <div class="composer" id="composerBox" data-voice="off">
+        <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog">+</button>
+        <textarea id="composer" rows="1" placeholder="Message Queen Bee or type /g /o /a /f /n..."></textarea>
         <div class="composer-tools">
-          <button class="ico sm" id="btnAttach" data-tip="Attach images (.png / .jpg)"><svg><use href="#i-clip"/></svg></button>
+          <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>
+          <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>
+          <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
           <button class="ico sm" id="btnSend" data-tip="Send (Enter)"><svg><use href="#i-send"/></svg></button>
         </div>
-        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+        <!-- Discord-style inline voice bar: replaces the chat box in the same slot while voice is active -->
+        <div class="voice-bar" id="voiceBar" data-state="ready" role="status" aria-live="polite" hidden>
+          <span class="vb-ico" aria-hidden="true"><svg><use href="#i-mic"/></svg></span>
+          <span class="vb-state" id="voiceState">Ready</span>
+          <span class="vb-time" id="voiceTimer">0:00</span>
+          <span class="vb-wave" aria-hidden="true"></span>
+          <span class="vb-text" id="voiceText">Hold Space · GPT Voice</span>
+          <button class="vb-btn" id="voiceMute" type="button" aria-label="Mute spoken replies">🔊</button>
+          <button class="vb-btn" id="voiceGear" type="button" aria-label="Voice settings" data-tip="Voice settings">⚙</button>
+          <button class="vb-btn vb-close" id="voiceClose" type="button" aria-label="Stop voice and return to the chat box" data-tip="Stop voice · back to typing">×</button>
+        </div>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden>
       </div>
-      <div class="voice-strip" id="voiceStrip" data-state="ready"><svg><use href="#i-mic"/></svg><span id="voiceText">Hold Space · GPT Voice</span><span class="vs-state" id="voiceState">Ready</span><span class="wave" aria-hidden="true"></span><button class="vs-btn" id="voiceMute" type="button" aria-label="Mute spoken replies">🔊</button><button class="vs-btn" id="voiceGear" type="button" aria-label="Voice settings" data-tip="Voice settings">⚙</button></div>
     </div>
   </section>
   <!-- DIFFS -->
@@ -142,13 +170,14 @@
   <section class="dpanel fill view" data-panel="board" id="view-board"></section>
   <!-- ARCADE -->
   <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>
+  <section class="dpanel fill view" data-panel="scheduled" id="view-scheduled"></section>
   <!-- DASHBOARD -->
   <div class="dpanel" data-panel="charts">
     <!-- v1.2 Live Usage: Expanded (stacked full-width bars) / Minimal (single pill tracks with markers + pace needles).
          Every bar, marker and pace tick shows the instant .u-tip pill on hover and highlights its provider. -->
     <div class="usage" id="usage" data-mode="expanded">
-      <div class="u-head">
-        <span class="u-title">LIVE USAGE</span>
+      <!-- v1.2.1: chips + toggle ride inline on the pane's single slimline "LIVE USAGE" header (moved there by the dock) -->
+      <div class="u-head" id="uHead">
         <span class="u-chips" id="uChips"></span>
         <button type="button" class="btn ghost sm u-toggle" id="uToggle" data-tip="Switch to the Minimal view"><span class="u-tg-ico" aria-hidden="true">▴</span><span class="lbl">Minimal</span></button>
       </div>

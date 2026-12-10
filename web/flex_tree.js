@@ -8,16 +8,39 @@
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "charts", "models", "protocol", "bees", "commands"]);
+export const PANEL_IDS = Object.freeze(["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
   projects: "Projects", threads: "Threads", metrics: "System Metrics", chat: "Chat", diffs: "Diffs", terminal: "CLI Terminal",
-  board: "Board & Graph", arcade: "Arcade", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Active Bees",
+  board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
 /** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */
 export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
-export const STAGE_PANELS = Object.freeze(["chat", "diffs", "terminal", "board", "arcade"]);
+export const STAGE_PANELS = Object.freeze(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]);
+
+/**
+ * v1.2.1: a Commands-only tab stack sitting directly above a stack holding Chat (in a column split) is rendered
+ * ATTACHED: one slim inline strip right above the chat composer instead of its own pane. `node` is the split, `i` the
+ * index of the Commands stack. The tree itself is unchanged, so dragging the strip out (or back) is a normal move.
+ */
+export function attachesCommands(node, i) {
+  if (!isObj(node) || node.type !== "col" || !Array.isArray(node.children)) return false;
+  const a = node.children[i]; const b = node.children[i + 1];
+  return a?.type === "tabs" && a.panels.length === 1 && a.panels[0] === COMMANDS_PANEL && b?.type === "tabs" && b.panels.includes("chat");
+}
+/** True when the tree shows the Commands strip attached above the chat composer. */
+export function commandsAttached(tree) {
+  let hit = false;
+  const walk = (n) => { if (hit || !n || n.type === "tabs") return; n.children.forEach((c, i) => { if (attachesCommands(n, i)) hit = true; walk(c); }); };
+  walk(tree);
+  return hit;
+}
+/**
+ * v1.2.1: a stack of 2+ center-stage panels (and nothing else) is switched from the top-bar tabs only, so the dock
+ * hides its redundant inner tab bar. A stage panel split out on its own (or mixed with other panels) keeps its header.
+ */
+export const isMergedStage = (node) => isObj(node) && node.type === "tabs" && node.panels.length > 1 && node.panels.every((p) => STAGE_PANELS.includes(p));
 export const ZONES = Object.freeze(["left", "right", "top", "bottom", "center"]);
 export const ZONE_LABELS = Object.freeze({ left: "Left Split", right: "Right Split", top: "Top Split", bottom: "Bottom Split", center: "Stack as Tab" });
 /** Drop target id meaning "the edge of the whole dock" (wraps the root). */
@@ -185,6 +208,8 @@ export function splitDrop(tree, panelId, targetId, zone) {
 /** Drag-and-drop entry point: center = tab stack, edges = split. A panel missing from the tree is added. */
 export function movePanel(tree, panelId, targetId, zone = "center") {
   if (panelId === targetId && zone === "center") return normalizeTree(clone(tree));
+  // v1.2.1: dropping the Commands strip onto the Chat stack re-attaches it right above the composer.
+  if (panelId === COMMANDS_PANEL && zone === "center" && findTabs(tree, targetId)?.node.panels.includes("chat")) return commandsAboveChat(tree);
   return zone === "center" ? tabDrop(tree, panelId, targetId) : splitDrop(tree, panelId, targetId, zone);
 }
 
@@ -255,26 +280,26 @@ const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
     col([T(["projects"]), T(["threads"]), T(["metrics"])], [30, 42, 28]),
-    stage(["chat", "diffs", "terminal", "board", "arcade"]),
-    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [37, 27, 14, 22]),
+    stage(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
+    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [32, 20, 16, 32]), // v1.2.1: taller 4-section Bees panel
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
-    stage(["chat", "diffs", "terminal", "board", "arcade"]),
+    stage(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
     col([row([T(["charts"]), T(["metrics", "projects", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
     col([T(["projects"]), T(["threads"])], [40, 60]),
-    stage(["diffs", "chat", "board"]),
+    stage(["diffs", "chat", "board", "scheduled"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "arcade", "projects", "threads"])], [18, 8, 74]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "arcade", "scheduled", "projects", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
     T(["commands"]),
-    T(["chat", "diffs", "terminal", "board", "arcade"]),
+    T(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
     T(["bees", "protocol", "charts", "models", "metrics", "projects", "threads"]),
   ], [7, 57, 36]),
 };

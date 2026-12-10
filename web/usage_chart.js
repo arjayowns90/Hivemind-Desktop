@@ -60,6 +60,8 @@ const paceOf = (p, win) => { const u = usageOf(p); const w = WINDOWS[win]; retur
 export function createUsage(root, { getProviders, color, shortName, longName, storage = globalThis.localStorage } = {}) {
   const q = (sel) => root.querySelector(sel);
   const tip = q("#uTip"); const toggle = q("#uToggle");
+  // v1.2.1: the chips + toggle row (#uHead) may be moved into the pane's slimline header; keep direct references.
+  const chipsEl = q("#uChips"); const head = q("#uHead") || chipsEl?.parentElement || null;
   let mode = (() => { try { const m = storage?.getItem(USAGE_MODE_KEY); return USAGE_MODES.includes(m) ? m : DEFAULT_USAGE_MODE; } catch { return DEFAULT_USAGE_MODE; } })();
   let focus = null; let hovering = null;
 
@@ -110,7 +112,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     const p = byId(pid) || rowsFor("7d")[0] || rowsFor("5h")[0] || null;
     focus = p?.id || null;
     root.classList.toggle("hl-on", Boolean(hovering));
-    for (const el of root.querySelectorAll("[data-pid]")) el.classList.toggle("hl", Boolean(hovering) && el.dataset.pid === hovering);
+    for (const el of [...root.querySelectorAll("[data-pid]"), ...(head && !root.contains(head) ? head.querySelectorAll("[data-pid]") : [])]) el.classList.toggle("hl", Boolean(hovering) && el.dataset.pid === hovering);
     for (const win of ["7d", "5h"]) {
       const track = q(win === "7d" ? "#uTrackWk" : "#uTrackFh"); if (!track) continue;
       const w = WINDOWS[win]; const v = p ? usageOf(p)[w.pct] : null; const pace = p ? paceOf(p, win) : null;
@@ -137,7 +139,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     const ax = (small || clientX == null ? tb.left + tb.width / 2 : clientX) - rb.left;
     tip.style.left = `${clampTipLeft(ax, tip.offsetWidth, rb.width)}px`;
     let top = tb.top - rb.top - tip.offsetHeight - 6;
-    if (top < 0) top = tb.bottom - rb.top + 6;
+    if (top < 0) top = Math.max(0, tb.bottom - rb.top + 6); // header chips sit above the panel body
     tip.style.top = `${Math.round(top)}px`;
   }
   function showTip(target, clientX) {
@@ -155,11 +157,15 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   });
   root.addEventListener("pointermove", (e) => { if (tip.hidden) return; const t = e.target.closest?.("[data-u]"); if (t && t.getBoundingClientRect().width > 40) placeTip(t, e.clientX); });
   root.addEventListener("pointerleave", hideTip);
+  if (head) { // chips in the header: same instant tooltip (shown just below the header, inside the panel)
+    head.addEventListener("pointerover", (e) => { if (root.contains(head)) return; const t = e.target.closest?.("[data-u]"); if (t) showTip(t, e.clientX); else hideTip(); });
+    head.addEventListener("pointerleave", () => { if (!root.contains(head)) hideTip(); });
+  }
   root.addEventListener("pointerdown", () => { tip.hidden = true; });
 
   // ---------------------------------------------------------------- render
   function render() {
-    q("#uChips").innerHTML = chipsHtml();
+    if (chipsEl) chipsEl.innerHTML = chipsHtml();
     q("#wkChart").innerHTML = barsHtml("7d");
     q("#fhChart").innerHTML = barsHtml("5h");
     q("#wkLegend").innerHTML = `<span class="u-key"><i class="u-key-pace"></i>pace</span>`;

@@ -1,0 +1,157 @@
+// v1.2.1 Bees panel (formerly "Active Bees"): four fixed sections, top to bottom —
+//   1. 👑 QUEEN BEE (REVIEW & ESCALATION)  red card, crowned pixel-art Queen, effort chevrons, Fable pill, live / idle readout
+//   2. ⏳ QUEUED (N)                        waiting bees (slot / cooldown / hardware guard / quota reset) + 1-click cancel ×
+//   3. 🐝 BUZZING NOW (N)                   live provider-colored bee cards, ticking timers, Stop ■
+//   4. ▾ FINISHED (N)                       collapsible responsive card grid with ✓ / ✕ / • corner badges (click -> Inspector)
+// Pure string rendering (no DOM), so the section order and markup are unit-tested in Node.
+
+export const BEE_SECTIONS = Object.freeze(["queen", "queued", "buzzing", "finished"]);
+export const SECTION_LABELS = Object.freeze({
+  queen: "👑 QUEEN BEE (REVIEW & ESCALATION)", queued: "⏳ QUEUED", buzzing: "🐝 BUZZING NOW", finished: "FINISHED",
+});
+export const FINISHED_STATUSES = Object.freeze(["done", "failed", "stopped", "blocked"]);
+export const FINISHED_LIMIT = 24;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isQueen = (w) => w?.role === "queen";
+
+// ---------------------------------------------------------------- pixel-art bee sprite (16 x 10 grid, crisp edges)
+// w wing · h head · B body · S stripe · E eye · T stinger · l leg · a antenna · C crown (queen only, replaces antennae)
+const SPRITE = Object.freeze([
+  "........ww.ww...",
+  ".......wwwwwww..",
+  "..a..a.wwwwwww..",
+  "...aa...wwwww...",
+  "..hhh.BBSBBSBB..",
+  ".hhhhhBBSBBSBBB.",
+  ".hEhhhBBSBBSBBBT",
+  ".hhhhhBBSBBSBBB.",
+  "..hhh.BBSBBSBB..",
+  "...l...l...l....",
+]);
+const CROWN = Object.freeze(["", "", ".C.C.C", ".CCCCC"]);
+
+/** Crisp pixel-art bee in the provider color (`crown` = the Queen). Horizontal runs are merged into one rect each. */
+export function beeSprite(color, { size = 28, crown = false } = {}) {
+  const fills = { w: "#d8ecff", h: color, B: color, S: "#1b1407", E: "#101114", T: "#1b1407", l: "#1b1407", a: "#1b1407", C: "#ffd54a" };
+  const grid = SPRITE.map((row, y) => {
+    if (!crown) return row;
+    const c = CROWN[y] || "";
+    let r = row;
+    if (y === 2 || y === 3) r = r.slice(0, 1) + "....." + r.slice(6); // no antennae under the crown
+    return [...r].map((ch, x) => (c[x] === "C" ? "C" : ch)).join("");
+  });
+  const rects = [];
+  grid.forEach((row, y) => {
+    for (let x = 0; x < row.length;) {
+      const ch = row[x];
+      if (ch === "." || !fills[ch]) { x++; continue; }
+      let n = 1; while (row[x + n] === ch) n++;
+      rects.push(`<rect x="${x}" y="${y}" width="${n}" height="1" fill="${esc(fills[ch])}"${ch === "w" ? ' opacity=".8" class="bz-wing"' : ""}/>`);
+      x += n;
+    }
+  });
+  return `<svg class="bz-sprite" width="${size}" height="${Math.round((size * 10) / 16)}" viewBox="0 0 16 10" shape-rendering="crispEdges" aria-hidden="true">${rects.join("")}</svg>`;
+}
+
+/** Effort chevrons (^, ^^, ^^^, ^^^^ for low / medium / high / xhigh). */
+export function effortLevel(effort) { return { low: 1, medium: 2, med: 2, high: 3, xhigh: 4, extra: 4 }[String(effort || "").toLowerCase()] || 0; }
+export function effortChevrons(effort) {
+  const n = effortLevel(effort); if (!n) return "";
+  const gap = 3.4; const h = Math.ceil(5 + (n - 1) * gap);
+  const paths = Array.from({ length: n }, (_, i) => { const y = 1.2 + i * gap; return `<path d="M1.5 ${(y + 2.6).toFixed(1)} 5.5 ${y.toFixed(1)} 9.5 ${(y + 2.6).toFixed(1)}"/>`; }).join("");
+  const label = { 1: "Low", 2: "Medium", 3: "High", 4: "Extra-high" }[n];
+  return `<span class="bz-eff" data-effort="${n}" title="Effort: ${label}" aria-label="Effort: ${label}"><svg width="11" height="${h}" viewBox="0 0 11 ${h}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
+}
+
+/** Split workers into the four sections. */
+export function beeSections(workers = []) {
+  const list = Array.isArray(workers) ? workers.filter((w) => w && w.id) : [];
+  const queens = list.filter(isQueen);
+  const queen = queens.filter((w) => w.status === "working").sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))[0]
+    || [...queens].sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0))[0] || null;
+  const bees = list.filter((w) => !isQueen(w));
+  const queued = bees.filter((w) => w.status === "queued" || w.status === "starting").sort((a, b) => (a.queuedAt || a.updatedAt || 0) - (b.queuedAt || b.updatedAt || 0));
+  const buzzing = bees.filter((w) => w.status === "working").sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+  const finished = bees.filter((w) => FINISHED_STATUSES.includes(w.status)).sort((a, b) => (b.endedAt || b.updatedAt || 0) - (a.endedAt || a.updatedAt || 0));
+  return { queen, queued, buzzing, finished };
+}
+
+const fmtDur = (ms) => {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const r = s % 60;
+  return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
+};
+const firstLine = (t, n = 90) => { const s = String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/[#*_`>]/g, "").split("\n").map((x) => x.trim()).find(Boolean) || ""; return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Failed"], blocked: ["bad", "✕", "Blocked"], stopped: ["off", "•", "Stopped"] };
+
+/**
+ * Full panel markup. opts: { color(pid), shortName(pid), fmtElapsed(ms), now, finishedOpen }.
+ * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second).
+ */
+export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true } = {}) {
+  const { queen, queued, buzzing, finished } = beeSections(workers);
+  const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}">${esc(label || modelLabel(w, shortName))}</span>`;
+  const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${esc(SECTION_LABELS[key])}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
+
+  // 1. Queen Bee
+  const qColor = color("fable");
+  let queenCard;
+  if (queen && queen.status === "working") {
+    queenCard = `<div class="bz-card bz-queen working" style="--bc:${esc(qColor)}" data-id="${esc(queen.id)}" data-tip="Inspect ${esc(queen.name || queen.id)}">
+      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(queen.effort || "high")}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(queen.name || queen.id)}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-role">${esc(firstLine(queen.task && queen.task !== "queen" ? queen.task : "Reviewing worker results & escalations"))}</div></div>
+      <div class="bz-right"><span class="bz-time" data-elapsed="${esc(queen.startedAt || "")}">${queen.startedAt ? esc(fmtElapsed(now - queen.startedAt)) : ""}</span><span class="bz-sub">reviewing</span></div></div>`;
+  } else {
+    const idleFrom = queen?.endedAt || null;
+    queenCard = `<div class="bz-card bz-queen standby" style="--bc:${esc(qColor)}"${queen ? ` data-id="${esc(queen.id)}" data-tip="Inspect ${esc(queen.name || queen.id)}"` : ""}>
+      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons("high")}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(queen ? queen.name || queen.id : "Queen Bee")}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-role">${queen ? `Standby · last review ${esc(queen.status || "done")} — wakes on wave sign-off or escalation` : "Standby — wakes on wave sign-off & escalation only"}</div></div>
+      <div class="bz-right">${idleFrom ? `<span class="bz-time" data-elapsed="${esc(idleFrom)}">${esc(fmtElapsed(now - idleFrom))}</span>` : `<span class="bz-time">—</span>`}<span class="bz-sub">idle</span></div></div>`;
+  }
+
+  // 2. Queued
+  const queuedHtml = queued.length
+    ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(w.name || w.id)}">
+        <div class="bz-av">${beeSprite(color(w.providerId), { size: 26 })}${effortChevrons(w.effort)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-role bz-wait">${esc(firstLine(w.waitReason || w.error || "Waiting for a free worker slot"))}</div></div>
+        <div class="bz-right"><button type="button" class="bz-btn bz-cancel" data-cancel="${esc(w.id)}" aria-label="Cancel queued bee" data-tip="Cancel this queued bee">×</button></div></div>`).join("")}</div>`
+    : `<div class="bz-empty slim">No bees queued.</div>`;
+
+  // 3. Buzzing now
+  const buzzHtml = buzzing.length
+    ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(w.name || w.id)}">
+        <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-role">${esc(firstLine(w.task))}</div></div>
+        <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span><button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop worker" data-tip="Stop this worker">■</button></div></div>`).join("")}</div>`
+    : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
+
+  // 4. Finished (collapsible grid)
+  const shown = finished.slice(0, FINISHED_LIMIT);
+  const finHtml = !finished.length ? `<div class="bz-empty slim">Nothing finished yet.</div>`
+    : finishedOpen ? `<div class="bz-grid">${shown.map((w) => {
+      const [cls, mark, label] = STATUS_BADGE[w.status] || STATUS_BADGE.stopped;
+      const d = w.startedAt && w.endedAt ? fmtDur(w.endedAt - w.startedAt) : "—";
+      return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(w.name || w.id)} in the Inspector">
+        <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span><span class="bz-dur">${esc(d)}</span></div>
+        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div></div></div>`;
+    }).join("")}</div>${finished.length > shown.length ? `<div class="bz-more">+${finished.length - shown.length} older</div>` : ""}` : "";
+
+  return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
+    + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length)}${queuedHtml}</section>`
+    + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${buzzHtml}</section>`
+    + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`;
+}
+
+/** Model pill text: provider short name + effort ("Astra High"), or the worker's own model label. */
+export function modelLabel(w, shortName = (p) => p) {
+  if (!w) return "";
+  const base = shortName(w.providerId || "") || w.model || "";
+  const eff = { low: "Low", medium: "Med", high: "High", xhigh: "XHigh" }[w.effort] || "";
+  return eff ? `${base} ${eff}` : base;
+}

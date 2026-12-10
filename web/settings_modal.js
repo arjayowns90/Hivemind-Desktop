@@ -128,10 +128,12 @@ ${customizer ? customizerHtml() : ""}`;
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
         </div>
         <div style="display:grid;gap:8px;margin-top:12px">
+          <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
           ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice › Keys, or ANTHROPIC_API_KEY) for headless loops. Off = the key is stripped from claude.exe.")}
           ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "In automated loops, consumer claude.exe is ranked after the other eligible seats.")}
         </div>
         <div class="grid2" style="margin-top:12px"><label class="field">Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localModelOptions(provs)}</select><small>Discovered from Ollama / LM Studio.</small></label></div></div>`;
+      c.querySelector("[data-permission-default]").onchange = e => { draft.safety.defaultPermissionMode = e.target.value; };
       c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
       c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; }));
       const sel = c.querySelector("[data-localmodel]"); sel.value = draft.localModel; sel.onchange = () => { draft.localModel = sel.value; };

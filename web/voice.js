@@ -1,10 +1,12 @@
-// Voice agent controller: bottom "Hold Space · GPT Voice" strip + top-bar mic + live mic amplitude bars.
+// Voice agent controller (v1.2.1): Discord-style inline Voice Bar that flips the chat box in place (mic button inside the
+// composer, top-bar mic, or hold Space while the composer is empty) with a live dotted audio-wave, status + elapsed timer,
+// mute, voice settings and × to return to text input. There is no permanent voice footer any more.
 //  - OpenAI Realtime mode (WebRTC): POST /api/voice/session mints an ephemeral secret server-side (the real key never
 //    reaches the browser), then RTCPeerConnection + the "oai-events" data channel. Mic audio is only sent while
 //    push-to-talk is held (or while hands-free is toggled on, with an auto-mute silence timer). Function calls from GPT
 //    Voice are executed by POST /api/voice/tool and answered with function_call_output so GPT Voice speaks the result.
 //  - Free local fallback: SpeechRecognition / webkitSpeechRecognition on push-to-talk -> send_to_queen -> the Queen's
-//    reply is read back with speechSynthesis (mute toggle on the strip).
+//    reply is read back with speechSynthesis (mute toggle on the voice bar).
 import { api, $, toast } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
 
@@ -13,15 +15,25 @@ export const VOICE_STATUS = Object.freeze({
   needsKey: "Needs API Key -> Using Local Fallback", connecting: "Connecting...", unsupported: "Voice unavailable",
 });
 const KEY_LABEL = (code) => (code === "Space" ? "Space" : String(code || "Space").replace(/^Key/, "").replace(/(Left|Right)$/, " $1"));
-const BARS = 18;
+const BARS = 24;
+/** States in which the inline voice bar replaces the chat box (besides push-to-talk held / hands-free on). */
+export const VOICE_BAR_STATES = Object.freeze(["listening", "thinking", "speaking", "connecting"]);
+/** Pure: is the voice bar shown for this state? */
+export const voiceBarOpen = ({ state, held = false, handsFree = false }) => Boolean(held || handsFree || VOICE_BAR_STATES.includes(state));
+/** Pure: m:ss elapsed label for the voice bar timer. */
+export function voiceClock(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 const MIN_HOLD_MS = 250;
 const MIC_IDLE_RELEASE_MS = 30_000; // release the mic (Windows mic indicator off) after 30 s idle
 const REALTIME_RETRY_MS = 120_000; // after a failed GPT Voice connect, use Free Local Voice for 2 min before retrying
 
 export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {} } = {}) {
-  const strip = $("#voiceStrip"); const textEl = $("#voiceText"); const stateEl = $("#voiceState"); const waveEl = strip.querySelector(".wave");
-  const micBtn = $("#btnVoice"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear");
-  waveEl.innerHTML = Array.from({ length: BARS }, () => "<i></i>").join("");
+  const bar = $("#voiceBar"); const box = $("#composerBox"); const textEl = $("#voiceText"); const stateEl = $("#voiceState"); const timerEl = $("#voiceTimer");
+  const waveEl = bar.querySelector(".vb-wave");
+  const micBtn = $("#btnVoice"); const chatMicBtn = $("#btnChatVoice"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear"); const closeBtn = $("#voiceClose");
+  waveEl.innerHTML = Array.from({ length: BARS }, (_, i) => `<i style="--i:${i}"></i>`).join("");
   const bars = [...waveEl.children];
 
   let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false };
@@ -32,19 +44,33 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   let rtApi = "beta"; let realtimeFailedAt = 0;
   let rec = null; let transcript = ""; let localBusy = false;
   const localErrors = createLocalErrorPolicy(); // stops hands-free on fatal / 3 consecutive transient errors
+  let barOpenAt = 0; let barTimer = 0;
 
   // ------------------------------------------------------------ status + labels
   const modeLabel = () => (cfg.mode === "local" ? "Local Voice" : "GPT Voice");
   const idleText = () => `Hold ${KEY_LABEL(cfg.pushToTalkKey)} · ${modeLabel()}`;
   function setStatus(st, text) {
     state = st;
-    strip.dataset.state = st;
+    bar.dataset.state = st;
     stateEl.textContent = VOICE_STATUS[st] || st;
     if (text != null) textEl.textContent = text;
     else if (st === "ready" || st === "muted" || st === "needsKey") textEl.textContent = idleText();
-    strip.classList.toggle("live", st === "listening");
+    bar.classList.toggle("live", st === "listening");
     micBtn.classList.toggle("on", st === "listening" || handsFree);
     if (st !== "listening") drawBars(null);
+    syncBar();
+  }
+  /** Flip the chat box <-> the inline voice bar (same slot), with an elapsed timer while it is open. */
+  function syncBar() {
+    const open = voiceBarOpen({ state, held, handsFree });
+    if (open && !barOpenAt) {
+      barOpenAt = performance.now(); timerEl.textContent = voiceClock(0);
+      barTimer = setInterval(() => { timerEl.textContent = voiceClock(performance.now() - barOpenAt); }, 500);
+    } else if (!open && barOpenAt) { barOpenAt = 0; clearInterval(barTimer); barTimer = 0; }
+    bar.hidden = !open;
+    box.dataset.voice = open ? "on" : "off";
+    chatMicBtn.classList.toggle("on", open);
+    chatMicBtn.setAttribute("aria-pressed", String(open));
   }
   function renderMute() {
     muteBtn.classList.toggle("off", ttsMuted);
@@ -291,7 +317,10 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
   // ------------------------------------------------------------ push-to-talk / toggle
   async function begin() {
-    if (cfg.mode === "realtime" && !cfg.hasOpenAiKey) { setStatus("needsKey", "Add an OpenAI key in Settings › Voice for GPT Voice"); await new Promise((r) => setTimeout(r, 900)); }
+    if (cfg.mode === "realtime" && !cfg.hasOpenAiKey) {
+      setStatus("needsKey", "Add an OpenAI key in Settings › Voice for GPT Voice"); await new Promise((r) => setTimeout(r, 900));
+      if (!held && !handsFree) { setStatus("ready"); return; } // closed (×) or released during the notice
+    }
     if (effectiveMode() === "local") { startLocal(); return; }
     setStatus("connecting", "Connecting to GPT Voice…");
     try { await connectRealtime(); } catch (e) {
@@ -321,6 +350,15 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     setStatus("thinking");
     scheduleIdleRelease();
   }
+  /** × on the voice bar: stop listening / speaking and return to the text chat box. */
+  function close() {
+    if (handsFree) toggle();
+    else if (held) { held = false; end(); }
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    if (audioOut || state === "speaking") { sendEvent({ type: "response.cancel" }); sendEvent({ type: "output_audio_buffer.clear" }); audioOut = false; }
+    if (state !== "ready") setStatus("ready"); else syncBar();
+    try { document.getElementById("composer")?.focus(); } catch { /* ignore */ }
+  }
   function toggle() {
     if (handsFree) {
       handsFree = false;
@@ -333,22 +371,26 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     begin();
   }
 
-  const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable;
+  // Holding the push-to-talk key works anywhere except while typing — an EMPTY chat composer counts as "not typing".
+  const composerEmpty = () => { const el = document.activeElement; return el?.id === "composer" && !el.value; };
+  const typing = () => !composerEmpty() && (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable);
   window.addEventListener("keydown", (e) => {
     if (e.code !== (cfg.pushToTalkKey || "Space") || e.repeat || held || handsFree || typing() || isBlocked()) return;
     if (cfg.pushToTalk === false) return;
     e.preventDefault();
     held = true; heldAt = Date.now();
+    syncBar();
     begin();
   });
   window.addEventListener("keyup", (e) => {
     if (e.code !== (cfg.pushToTalkKey || "Space") || !held) return;
     e.preventDefault();
-    held = false; end();
+    held = false; end(); syncBar();
   });
   window.addEventListener("blur", () => { if (held) { held = false; end(); } });
 
-  strip.addEventListener("click", (e) => { if (e.target.closest("button")) return; toggle(); });
+  chatMicBtn.onclick = (e) => { e.preventDefault(); if (voiceBarOpen({ state, held, handsFree })) close(); else toggle(); };
+  closeBtn.onclick = (e) => { e.stopPropagation(); close(); };
   gearBtn.onclick = (e) => { e.stopPropagation(); openSettings(); };
   muteBtn.onclick = (e) => {
     e.stopPropagation(); ttsMuted = !ttsMuted; localStorage.setItem("hmd_voice_tts_muted", ttsMuted ? "1" : "0");
@@ -362,5 +404,5 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   setStatus("ready"); renderMute();
 
-  return { refresh, toggle, get state() { return state; }, get mode() { return effectiveMode(); } };
+  return { refresh, toggle, close, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

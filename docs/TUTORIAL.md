@@ -1,7 +1,7 @@
 # Hivemind Desktop: Tutorial
 
 This tour covers installation, your first project, and every major feature: chatting with Queen Bee, slash shortcuts,
-usage tracking, docking, the visual customizer, extensions and chat import.
+usage tracking, docking, the visual customizer, extensions, chat import and scheduled tasks.
 
 > All screenshots in this guide use synthetic demo data: the `acme-web-app` sample project, fake usage readings and
 > made-up chats. They were captured with `node scripts/v12_docs_screenshots.mjs`.
@@ -27,6 +27,19 @@ usage tracking, docking, the visual customizer, extensions and chat import.
 1. Download `Hivemind-Desktop-Setup.exe` from the project's **Releases** page.
 2. Double-click it and follow the installer.
 3. Start **Hivemind Desktop** from the Start menu.
+
+**Pick your AI CLIs during setup.** Just before the last installer screen, a **Select Installed AI CLIs** page lists
+every supported CLI (plus local models via Ollama / LM Studio). The ones it finds on your PC are already ticked and
+marked *(detected)*. Tick or untick as you like. On first launch Hivemind puts your selected CLIs first and keeps the
+ones you left unticked on **Save**, so they're never picked automatically. You can change this any time. The choice
+is applied once, so later launches keep your own edits. The installer stores only the CLI names: no paths and no
+user names.
+
+A slim **Installer setup** bar at the top of the chat then shows each selected CLI. It's a green **✓ Ready** when the
+CLI is ready to use. It's an amber **Sign in** button when the CLI still needs you to log in: click it to open the CLI
+Terminal tab, ready to run that CLI's sign-in command (for example `agy login` or `codex login`). If a CLI wasn't
+found, its button says **Not found** and opens **Settings → CLI Paths & Local Models** instead. Click **×** to hide the
+bar for good.
 
 > **Windows SmartScreen warning?** The installer is an unsigned indie build, so Windows may say *"Windows protected
 > your PC"*. Click **More info → Run anyway** only if you downloaded it from the official Releases page. You can also
@@ -91,7 +104,18 @@ Example:
 /a /high Add a sliding-window rate limit to /v1/login [context: src/middleware/]
 ```
 
-The worker's live output appears in the chat as it runs. Follow it in **Active Bees**, and stop it anytime with the
+**The chat box toolbar.** Three slim controls sit inside the chat box:
+
+- **`+` menu:** add files or photos, add folder context, @-mention a project file, insert slash commands & skills,
+  reach Plugins & MCP, sketch on the built-in sketchpad, or toggle 🌐 web search / 🔬 deep research for the next
+  message.
+- **Model / Effort pill:** shows who will answer (Queen Bee or a pinned worker) and at what effort; click it to change
+  either for this conversation.
+- **🛡 Permissions pill (e.g. `🛡 Turbo ▾`):** sets this conversation's mode: **Turbo** runs dispatches automatically,
+  **Request Review** pauses each plan for your Approve / Reject, and **Read-Only** never edits or dispatches workers.
+  Choose **Use settings default** to inherit the global default from Settings → Safety.
+
+The worker's live output appears in the chat as it runs. Follow it in the **Bees** panel (Queen Bee · Queued · Buzzing Now · Finished), and stop it anytime with the
 ■ button.
 
 ---
@@ -135,7 +159,7 @@ The **Wave** box shows progress through your project's plan (`planned.md`), for 
 
 ## 5. FlexLayout Docking, Horizontal Edges & Multi-Monitor Pop-Outs
 
-Every panel (Chat, Live Usage, Model Controls, Active Bees, Projects, Threads, System Metrics, Commands, and more) can be
+Every panel (Chat, Live Usage, Model Controls, Bees, Projects, Threads, System Metrics, Commands, and more) can be
 moved.
 
 - **Drag & drop with 5 zones.** Drag a panel's tab onto another panel. Drop it on the **left, right, top or bottom**
@@ -219,12 +243,40 @@ and keep working on it with Queen Bee. Chats you've already imported show **Impo
 
 ![Import chats](screenshots/05-chat-import-modal.png)
 
+**CLI-grouped threads.** Imported chats are grouped in the **Threads** panel under a collapsible header per tool
+(**GPT / Codex**, **Claude Code**, **Antigravity**) with a count. Click a header to fold or unfold that group; your own
+Hivemind threads stay at the top.
+
 **Voice mode.** Talk to Queen Bee instead of typing:
 
 - **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on your PC),
-  then hold **Space** in the chat to talk, or click the mic for hands-free mode, which auto-mutes after a silence.
+  then click the **mic button inside the chat box** (or hold **Space** while the chat box is empty) — the chat box flips into
+  a compact voice bar with a live audio wave, status and timer; click **×** to go back to typing. Hands-free mode
+  auto-mutes after a silence.
 - **Free Local Voice:** with no key, or if the realtime connection fails, Hivemind falls back to your browser's
   built-in speech recognition and reads Queen Bee's replies aloud. No account or key is needed.
+
+---
+
+## 9. Scheduled Tasks
+
+Open the **Scheduled** tab (calendar icon) in the top tab bar. Like Diffs or Terminal, you can drag it out into its
+own pane.
+
+- **Start from a template.** With nothing selected, the panel shows six starter cards (Daily Repo Digest, Dependency &
+  Security Check, Nightly Test Sweep, PR & Branch Cleanup, Docs & README Drift, Quota Reset Resume). Click one, or
+  **+ New task**, to open the editor.
+- **Pick a schedule.** **Once** (a date and time), **Interval** (every 5–10080 minutes), **Daily** (a time),
+  **Weekly** (a day and time) or **Cron** (standard 5-field `min hour day month weekday`, e.g. `0 9 * * 1-5`).
+- **Choose who runs it.** Leave the target on **Queen Bee** or pin a worker (`/g`, `/o`, `/a`, …), pick a project and
+  a permission mode (**Inherit**, **Read-Only**, **Request Review**, **Turbo**).
+- **Manage it.** Select a task to **Pause / Enable**, **Run Now**, **Edit** or **Delete** it, and see its **Recent
+  runs**. **Open Thread** jumps to the chat thread each run wrote to.
+
+Tasks run only while Hivemind is open. Each run is sent through Queen Bee exactly like a typed message, so protocols,
+SAVE seats, Account Safety and the hardware guards all still apply. Under **Wind Down** or **End Now**, due tasks are
+skipped (logged as *skipped · protocol paused*) and recurring ones move on to their next time. A **Once** task disables
+itself after it has run.
 
 ---
 

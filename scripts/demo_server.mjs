@@ -146,7 +146,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   store.addThread({ projectId: atlas.id, title: "API Rate Limiter" });
   store.addThread({ projectId: atlas.id, title: "Cache Refactor" });
   const ago = (s) => Date.now() - s * 1000;
-  store.upsertWorker({ id: "worker-token-audit", name: "worker-token-audit", threadId: t1.id, role: "worker", providerId: "qwen", task: "Scan auth logs for refresh failures under load", status: "done", startedAt: ago(900), endedAt: ago(610), readOnly: true,
+  store.upsertWorker({ id: "worker-token-audit", name: "worker-token-audit", threadId: t1.id, role: "worker", providerId: "qwen", effort: "medium", task: "Scan auth logs for refresh failures under load", status: "done", startedAt: ago(900), endedAt: ago(610), readOnly: true,
     output: "Found 214 refresh failures in 30 min; all hit the stale token branch in AuthMiddleware.",
     reviews: [
       { seat: "fable", score: 9, verdict: "approve", notes: "Root cause is well isolated; evidence matches the trace." },
@@ -154,15 +154,33 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
       { seat: "gclaude", score: 7, verdict: "revise", notes: "Include the failing request ids for reproduction." },
     ],
     iterations: [{ title: "Scan started on Qwen Code", at: ago(900) }, { title: "Council review: 2 approve · 1 revise", at: ago(640) }, { title: "Revision accepted by Queen Bee", at: ago(610) }] });
-  store.upsertWorker({ id: "worker-rate-limit", name: "worker-rate-limit", role: "worker", providerId: "codex", task: "Add sliding-window limiter to /v1/login", status: "done", startedAt: ago(5400), endedAt: ago(4700) });
-  store.upsertWorker({ id: "worker-docs", name: "worker-docs", role: "worker", providerId: "ollama", task: "Draft refresh-flow notes for the README", status: "stopped", startedAt: ago(3000), endedAt: ago(2900) });
+  // v1.2.1 Bees panel: 6 finished bees (done / failed / stopped), 1 queued bee and the Queen's review — all synthetic.
+  store.upsertWorker({ id: "worker-rate-limit", name: "worker-rate-limit", role: "worker", providerId: "codex", effort: "high", task: "Add sliding-window limiter to /v1/login", status: "done", startedAt: ago(5400), endedAt: ago(4700), output: "Sliding-window limiter (100 req / min per key) with Retry-After headers and 9 tests." });
+  store.upsertWorker({ id: "worker-docs-pass", name: "worker-docs-pass", role: "worker", providerId: "ollama", effort: "low", task: "Draft refresh-flow notes for the README", status: "stopped", startedAt: ago(3000), endedAt: ago(2900) });
+  store.upsertWorker({ id: "worker-test-suite", name: "worker-test-suite", role: "worker", providerId: "gemini", effort: "medium", task: "Extend the session test suite with clock-skew cases", status: "failed", startedAt: ago(2400), endedAt: ago(2160), error: "2 of 14 new tests failed: expiry boundary off by one second." });
+  store.upsertWorker({ id: "worker-lint-sweep", name: "worker-lint-sweep", role: "worker", providerId: "claude", effort: "medium", task: "Fix lint warnings in the auth module", status: "done", startedAt: ago(1900), endedAt: ago(1740), output: "Cleared 23 lint warnings; no behavior changes." });
+  store.upsertWorker({ id: "worker-i18n-keys", name: "worker-i18n-keys", role: "worker", providerId: "gclaude", effort: "low", task: "Add missing translation keys for the login screen", status: "done", startedAt: ago(1500), endedAt: ago(1395), output: "Added 12 translation keys across 4 locales." });
+  store.upsertWorker({ id: "worker-cache-warm", name: "worker-cache-warm", role: "worker", providerId: "codex", effort: "medium", task: "Pre-warm the session cache after deploy", status: "queued", queuedAt: ago(40), waitReason: "Waiting for a free worker slot (2 / 2 in use)" });
+  store.upsertWorker({ id: "queen-review-w4", name: "queen-review-w4", role: "queen", providerId: "fable", effort: "high", task: "Review Wave 4 diffs before sign-off", status: "working", startedAt: ago(38), readOnly: true });
 
   store.addMessage(t1.id, { role: "user", text: "Auth middleware drops session refresh under load. Check token verification and assign a bee." });
   store.addMessage(t1.id, { role: "queen", text: "- Isolate stale token check in AuthMiddleware before dispatch\n- Dispatch worker-auth-sync on Google Claude to patch SessionVerify.ts", meta: { providerId: "fable" } });
-  store.upsertWorker({ id: "worker-auth-sync", name: "worker-auth-sync", threadId: t1.id, role: "worker", providerId: "gclaude", task: "Patch SessionVerify.ts to verify the session before token refresh", status: "working", startedAt: ago(102), readOnly: false,
+  store.upsertWorker({ id: "worker-auth-sync", name: "worker-auth-sync", threadId: t1.id, role: "worker", providerId: "gclaude", effort: "high", task: "Patch SessionVerify.ts to verify the session before token refresh", status: "working", startedAt: ago(102), readOnly: false,
     reviews: [{ seat: "fable", score: null, verdict: "pending", notes: "Waiting for the patch." }], iterations: [{ title: "Started on Google Claude", at: ago(102) }, { title: "Reading SessionVerify.ts", at: ago(80) }] });
   store.addMessage(t1.id, { role: "worker", text: "Reading SessionVerify.ts… Verifying session check\n```diff\n- oldTokenCheck()\n+ verifySession()\n```", meta: { workerId: "worker-auth-sync", providerId: "gclaude", ok: true } });
-  store.upsertWorker({ id: "worker-cache-fix", name: "worker-cache-fix", threadId: null, role: "worker", providerId: "claude", task: "Invalidate session cache on logout", status: "working", startedAt: ago(54), readOnly: false });
+  store.upsertWorker({ id: "worker-cache-fix", name: "worker-cache-fix", threadId: null, role: "worker", providerId: "claude", effort: "medium", task: "Invalidate session cache on logout", status: "working", startedAt: ago(54), readOnly: false });
+
+  // v1.2.1: 2 synthetic imported CLI chats (grouped by CLI in the Threads list) + 2 synthetic scheduled tasks.
+  store.importThread({ projectId: atlas.id, title: "Login form validation", importedFrom: "codex", importedKey: "demo:codex:login-form", messages: [
+    { role: "user", text: "Add client-side validation to the login form.", at: ago(86400) },
+    { role: "assistant", text: "Added required / email-format checks and inline error text; 4 tests pass.", at: ago(86300) },
+  ] });
+  store.importThread({ projectId: atlas.id, title: "Refresh token rotation plan", importedFrom: "claude", importedKey: "demo:claude:token-rotation", messages: [
+    { role: "user", text: "Outline a safe refresh-token rotation plan.", at: ago(172800) },
+    { role: "assistant", text: "1. Issue a new refresh token per use. 2. Revoke the family on reuse. 3. Log rotation events.", at: ago(172700) },
+  ] });
+  app.scheduler.create({ title: "Daily Repo Digest", prompt: "Summarize yesterday's commits, open diffs, and next priorities every morning.", schedule: { kind: "daily", timeHHMM: "09:00" }, projectId: atlas.id, permissionMode: "readonly" });
+  app.scheduler.create({ title: "Nightly Test Sweep", prompt: "Run the project test suite and flag regressions every night.", schedule: { kind: "daily", timeHHMM: "23:00" }, target: "/a", projectId: atlas.id, permissionMode: "review" });
 
   const close = async () => { await app.close(); try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* best effort */ } };
   return { app, url: app.url, dataDir, homeDir, projectDir: atlasPath, projectId: atlas.id, threadId: t1.id, close };

@@ -3,7 +3,7 @@
 // get a 5-zone drop overlay (Left / Right / Top / Bottom split, or Stack as Tab in the center; the outer dock edge
 // wraps the whole layout). Panel DOM elements are MOVED between panes (never re-created), so chat scroll, terminal
 // output, canvases and listeners survive every drag, drop and profile switch.
-import { PANEL_IDS, PANEL_TITLES, ZONE_LABELS, ROOT_TARGET, activeTree, applyLayoutOp, visiblePanels, hasPanel } from "./flex_tree.js";
+import { PANEL_IDS, PANEL_TITLES, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage } from "./flex_tree.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
@@ -54,10 +54,13 @@ const SCROLLERS = ".chat-scroll, .term-out, .diff-view, .file-list, .stream, .mo
  *   getLayout(),                   // current layout settings object
  *   commit(layout, { render }),    // persist a changed layout (render: false for live splitter resizes)
  *   fixedTree,                     // pop-out windows: render this tree, no editing
- *   onVisibility(panelId, shown), onPopout(panelId), onRedock(panelId), notify(text)
+ *   onVisibility(panelId, shown), onPopout(panelId), onRedock(panelId), notify(text),
+ *   inlineSlot,                    // v1.2.1: { host, wrap, slot } — the Commands strip attaches inside `slot` (in the
+ *                                  //   `host` panel, above the composer) when its stack sits right above the Chat stack
+ *   headExtras,                    // v1.2.1: { panelId: element } shown in that panel's slimline header (main window)
  * })
  */
-export function createDock(root, { store, getLayout, commit, fixedTree = null, onVisibility, onPopout, onRedock, notify } = {}) {
+export function createDock(root, { store, getLayout, commit, fixedTree = null, onVisibility, onPopout, onRedock, notify, inlineSlot = null, headExtras = {} } = {}) {
   const els = new Map();
   for (const el of store.querySelectorAll("[data-panel]")) els.set(el.dataset.panel, el);
   const titles = { ...PANEL_TITLES };
@@ -66,11 +69,16 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   let tree = null;
   const scrollMemo = new Map();
   let observedPanes = [];
+  let attached = false; // Commands strip currently attached above the chat composer
+  let lastDragEnd = 0;
+  // head extras go back to exactly where they came from whenever the dock re-renders
+  const extraHomes = new Map(Object.entries(headExtras || {}).filter(([, el]) => el).map(([id, el]) => [id, { el, parent: el.parentElement, next: el.nextSibling }]));
 
   const locked = () => Boolean(fixedTree) || Boolean(getLayout()?.locked);
   const kindOf = (id) => (els.get(id)?.classList.contains("fill") ? "fill" : "scroll");
 
   function park() {
+    for (const { el, parent, next } of extraHomes.values()) if (el.parentElement !== parent) parent.insertBefore(el, next && next.parentElement === parent ? next : null);
     for (const [id, el] of els) {
       if (el.parentElement === store) continue;
       const body = el.parentElement;
@@ -85,9 +93,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     [...els.get(id).querySelectorAll(SCROLLERS)].forEach((x, i) => { if (memo.inner[i] != null) x.scrollTop = memo.inner[i]; });
   }
 
-  function buildPane(node) {
+  function buildPane(node, { withCommands = false } = {}) {
     const pane = div("dock-pane");
     pane.dataset.active = node.active;
+    if (!fixedTree && isMergedStage(node)) pane.dataset.stage = "merged"; // switched from the top-bar tabs: no inner tab bar
+    if (withCommands) pane.dataset.attached = COMMANDS_PANEL;
     pane.dataset.tone = els.get(node.active)?.dataset.tone || "main";
     pane.dataset.kind = kindOf(node.active);
     const head = div("dock-head");
@@ -103,6 +113,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!fixedTree) {
       const acts = div("dock-acts");
       acts.innerHTML = `<button type="button" class="dock-act" data-popout="${node.active}" data-tip="Pop out ${esc(titles[node.active])} into its own window (multi-monitor)" aria-label="Pop out">↗</button>`;
+      const extra = extraHomes.get(node.active);
+      if (extra && !popped.has(node.active)) { acts.prepend(extra.el); head.classList.add("has-extras"); }
       head.appendChild(acts);
     }
     const body = div(`dock-body ${kindOf(node.active)}`);
@@ -116,18 +128,51 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return { pane, body, id: node.active };
   }
 
-  function build(node, path, restore) {
-    if (node.type === "tabs") { const r = buildPane(node); restore.push(r); return r.pane; }
+  function build(node, path, restore, opts) {
+    if (node.type === "tabs") { const r = buildPane(node, opts); restore.push(r); return r.pane; }
+    // Group the children into cells: an attached Commands stack shares one cell with the Chat stack below it.
+    const groups = [];
+    for (let i = 0; i < node.children.length; i++) {
+      if (inlineSlot && attachesCommands(node, i)) { groups.push({ idx: [i, i + 1], child: node.children[i + 1], path: [...path, i + 1], withCommands: true }); i++; }
+      else groups.push({ idx: [i], child: node.children[i], path: [...path, i] });
+    }
+    if (groups.length === 1) { // e.g. the default stage column: Commands (attached) + Chat stack -> just the Chat pane
+      const g = groups[0]; if (g.withCommands) attached = true;
+      return build(g.child, g.path, restore, { withCommands: g.withCommands });
+    }
     const box = div(`dock-split ${node.type}`);
     box.dataset.path = JSON.stringify(path);
-    node.children.forEach((c, i) => {
-      if (i) { const sp = div("dock-splitter"); sp.dataset.index = String(i); sp.setAttribute("role", "separator"); box.appendChild(sp); }
+    groups.forEach((g, k) => {
+      if (k) { const sp = div("dock-splitter"); sp.dataset.index = String(k); sp.setAttribute("role", "separator"); box.appendChild(sp); }
       const cell = div("dock-cell");
-      cell.style.flex = `${node.sizes[i]} 1 0px`;
-      cell.appendChild(build(c, [...path, i], restore));
+      cell.dataset.idx = JSON.stringify(g.idx);
+      cell.style.flex = `${g.idx.reduce((a, j) => a + node.sizes[j], 0)} 1 0px`;
+      if (g.withCommands) attached = true;
+      cell.appendChild(build(g.child, g.path, restore, { withCommands: g.withCommands }));
       box.appendChild(cell);
     });
     return box;
+  }
+  /** Tree sizes of a split from its rendered cells (a merged cell's grow is shared by its children pro rata). */
+  function cellSizes(box, grows) {
+    const node = nodeAtPath(JSON.parse(box.dataset.path));
+    const cells = [...box.children].filter((c) => c.classList.contains("dock-cell"));
+    const sizes = node ? [...node.sizes] : cells.map(() => 1);
+    cells.forEach((c, k) => {
+      const idx = JSON.parse(c.dataset.idx || "[]"); const old = idx.reduce((a, j) => a + (sizes[j] || 0), 0) || 1;
+      for (const j of idx) sizes[j] = ((sizes[j] || old / idx.length) * grows[k]) / old;
+    });
+    return sizes;
+  }
+  function nodeAtPath(p) { let n = tree; for (const i of p) { if (!n || n.type === "tabs") return null; n = n.children[i]; } return n || null; }
+  /** Attach / detach the Commands strip in the chat composer's inline slot. */
+  function placeInline() {
+    if (!inlineSlot) return;
+    const { wrap, slot } = inlineSlot;
+    const on = attached && !fixedTree;
+    wrap.hidden = !on;
+    wrap.classList.toggle("popped", on && popped.has(COMMANDS_PANEL));
+    if (on && !popped.has(COMMANDS_PANEL)) slot.appendChild(els.get(COMMANDS_PANEL));
   }
 
   function render() {
@@ -137,7 +182,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     park();
     root.textContent = "";
     const restore = [];
+    attached = false;
     root.appendChild(build(tree, [], restore));
+    placeInline();
     if (shapeObserver) { // responsive icon-only collapse + horizontal edge-dock mode for every pane
       for (const p of observedPanes) shapeObserver.unobserve(p);
       observedPanes = restore.map((r) => r.pane);
@@ -145,6 +192,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
     for (const r of restore) if (!popped.has(r.id) || fixedTree) restoreScroll(r.id, r.body);
     const next = new Set(visiblePanels(tree).filter((p) => fixedTree || !popped.has(p)));
+    if (attached && !next.has("chat")) next.delete(COMMANDS_PANEL); // the inline strip lives inside the Chat panel
     const changed = [];
     for (const p of PANEL_IDS) if (visible.has(p) !== next.has(p)) changed.push([p, next.has(p)]);
     visible = next;
@@ -226,16 +274,23 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     drag = null;
   }
 
+  /** Start a (potential) panel drag from `handle` — a dock tab, the inline Commands grip or a top-bar stage tab. */
+  function beginDrag(id, e, handle) {
+    if (!PANEL_IDS.includes(id) || locked() || e.button !== 0) return false;
+    drag = { id, x0: e.clientX, y0: e.clientY, started: false, tab: handle, hit: null };
+    try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    return true;
+  }
   root.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const sp = e.target.closest(".dock-splitter");
     if (sp && root.contains(sp)) { if (!locked()) startResize(e, sp); return; }
-    const tab = e.target.closest(".dock-tab");
-    if (!tab || locked() || e.target.closest("[data-close]")) return;
-    drag = { id: tab.dataset.panel, x0: e.clientX, y0: e.clientY, started: false, tab, hit: null };
-    try { tab.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    const tab = e.target.closest(".dock-tab, [data-drag-panel]");
+    if (!tab || e.target.closest("[data-close]")) return;
+    beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab);
   });
-  root.addEventListener("pointermove", (e) => {
+  // move / up listen on the window: a drag may start outside the dock (top-bar tabs) and its pointer is captured
+  window.addEventListener("pointermove", (e) => {
     if (!drag) return;
     if (!drag.started) {
       if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_START_PX) return;
@@ -253,13 +308,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     endDrag();
     if (!d.started) return; // a plain click: handled by the click listener (activate)
     suppressClick = true; setTimeout(() => { suppressClick = false; }, 0);
+    lastDragEnd = performance.now();
     const h = cancel ? null : hitTest(e.clientX, e.clientY);
     if (!h) return;
     if (h.target === d.id && h.zone === "center") return;
+    if (h.zone === "center" && h.target !== ROOT_TARGET && findTabs(tree, h.target)?.node.panels.includes(d.id)) { apply({ kind: "activate", panel: d.id }); return; } // already stacked there
     if (apply({ kind: "move", panel: d.id, target: h.target, zone: h.zone })) notify?.(`${titles[d.id]} → ${h.target === ROOT_TARGET ? "dock edge" : titles[h.target]} · ${ZONE_LABELS[h.zone]}`);
   };
-  root.addEventListener("pointerup", (e) => finish(e));
-  root.addEventListener("pointercancel", (e) => finish(e, true));
+  window.addEventListener("pointerup", (e) => finish(e));
+  window.addEventListener("pointercancel", (e) => finish(e, true));
   window.addEventListener("keydown", (e) => { if (e.key === "Escape" && drag?.started) { endDrag(); suppressClick = true; } });
 
   // ------------------------------------------------------------------ splitters
@@ -290,7 +347,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       if (!last) return;
       sizes[i - 1] = last[0]; sizes[i] = last[1];
       cells[i - 1].style.flexGrow = String(last[0]); cells[i].style.flexGrow = String(last[1]);
-      apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes }, { render: false });
+      apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes: cellSizes(box, sizes) }, { render: false });
     };
     sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
   }
@@ -299,7 +356,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const box = sp.parentElement; const i = Number(sp.dataset.index);
     const sizes = [...box.children].filter((c) => c.classList.contains("dock-cell")).map((c) => parseFloat(c.style.flexGrow) || 1);
     const avg = (sizes[i - 1] + sizes[i]) / 2; sizes[i - 1] = avg; sizes[i] = avg;
-    apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes });
+    apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes: cellSizes(box, sizes) });
   });
 
   return {
@@ -321,6 +378,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       return apply({ kind: "activate", panel: id });
     },
     reopen(id, near) { return apply({ kind: "add", panel: id, near }); },
+    /** Move a panel like a drag & drop would (Layout menu "split out"). */
+    move(id, target, zone = "right") { return apply({ kind: "move", panel: id, target, zone }); },
+    /** Start a panel drag from an element outside the dock (top-bar stage tabs). */
+    beginDrag,
+    /** True right after a drag ended (so the click that follows a drop can be ignored). */
+    justDragged: () => performance.now() - lastDragEnd < 300,
+    get commandsAttached() { return attached; },
     setTitle(id, text) {
       if (titles[id] === text) return;
       titles[id] = text;

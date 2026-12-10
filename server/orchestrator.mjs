@@ -1,4 +1,5 @@
 // Direct Queen Bee orchestrator: Queen (read-only) plans -> code-enforced routing -> workers -> mandatory Queen review.
+import { randomUUID } from "node:crypto";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
 import { applyPlannedOps } from "./state_store.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
@@ -275,13 +276,13 @@ export class Orchestrator {
     }
   }
 
-  async runQueen({ threadId, prompt, project, manualProvider = null }) {
+  async runQueen({ threadId, prompt, project, effort = "high", manualProvider = null }) {
     const st = await this.routerState();
     const pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
     if (!pick.ok) return { ok: false, error: pick.reason };
     const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId });
-    const res = await this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: "high", readOnly: true, role: "queen", workerId: id, threadId, task: "queen" });
+    const res = await this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen" });
     return { ...res, providerId: pick.providerId };
   }
 
@@ -329,7 +330,7 @@ export class Orchestrator {
     return this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy });
   }
 
-  async runWorkers({ threadId, items, project, manual = false, rework = false }) {
+  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false }) {
     const results = [];
     const blocked = (item, workerId, reason) => {
       this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: "blocked", error: reason });
@@ -361,6 +362,10 @@ export class Orchestrator {
             }
           }
           if (g?.ok !== false) {
+            const mode = this.mode(threadId);
+            if (mode === "readonly" || (mode === "review" && !approved)) {
+              release(); blocked(item, workerId, "Conversation permission changed before dispatch"); return;
+            }
             if (heavy) this.heavyWorkers.add(workerId); // reserve the heavy slot before the lock is released
             this.lastLaunchAt = Date.now();
             launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy });
@@ -408,11 +413,42 @@ export class Orchestrator {
     return r;
   }
 
+  mode(threadId) {
+    return this.store.getThread?.(threadId)?.permissionMode || this.store.getSafety?.()?.defaultPermissionMode || "turbo";
+  }
+
+  pause(threadId, plan) {
+    if (this.store.getThread(threadId).pendingApproval) throw new Error("Resolve the existing approval first");
+    const pendingApproval = { ...plan, id: randomUUID(), createdAt: Date.now() };
+    this.store.updateThread(threadId, { pendingApproval });
+    this.emit("approval", { threadId, pendingApproval });
+    this.emit("orchestrator", { threadId, phase: "done" });
+    return { ok: true, dispatched: 0, pendingApproval };
+  }
+
+  async decide(threadId, decision, id) {
+    const thread = this.store.getThread(threadId);
+    const plan = thread?.pendingApproval;
+    if (!["approve", "reject"].includes(decision)) throw new Error("invalid approval decision");
+    if (!plan || (id && plan.id !== id)) throw new Error("approval is no longer pending");
+    if (decision === "approve" && (this.mode(threadId) === "readonly" || this.store.getProtocol() === "end_now"))
+      throw new Error("Dispatch is disabled");
+    this.store.updateThread(threadId, { pendingApproval: null });
+    this.store.addMessage(threadId, { role: "system", text: decision === "approve" ? "Plan approved." : "Plan rejected." });
+    if (decision === "reject") return { ok: true, dispatched: 0 };
+    const project = this.store.getProject(thread.projectId);
+    this.applyOps(project, plan.plannedOps, threadId);
+    if (!plan.items.length) return { ok: true, dispatched: 0 };
+    const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true });
+    return this.finish(threadId, project, results, plan.userText, plan.context, plan.research);
+  }
+
   /** Entry point for a user chat message. */
-  async handleMessage(threadId, text) {
+  async handleMessage(threadId, text, options = {}) {
     const thread = this.store.getThread(threadId);
     if (!thread) throw new Error("unknown thread");
     const project = thread.projectId ? this.store.getProject(thread.projectId) : null;
+    if (thread.pendingApproval) throw new Error("Resolve the pending plan first");
     const slash = parseSlash(text);
     // v1.2: `/<skill-name> <rest>` loads that enabled skill's SKILL.md into the Queen / worker prompt.
     let skill = null;
@@ -420,9 +456,13 @@ export class Orchestrator {
       try { skill = (await this.resolveSkill(slash.skillCandidate, { project })) || null; } catch { skill = null; }
       if (skill) slash.text = slash.skillText || "";
     }
+    if (options.webSearch === true) slash.text += "\n\nUse web-capable providers for web_research. Verify claims against sources and cite them.";
+    if (options.deepResearch === true) slash.text += "\n\nConduct a thorough read-only research synthesis from multiple angles. Compare sources, uncertainties and conclusions.";
     let extSummary = [];
     try { extSummary = (await this.getExtensions?.({ project }))?.summary || []; } catch { extSummary = []; }
     const workerBrief = [
+      options.deepResearch === true ? "Research only. Compare multiple angles and synthesize findings without editing files." : "",
+      options.webSearch === true ? "Use web search where available. Cite the sources you verify." : "",
       skill?.body ? `## Skill /${skill.slug} (follow these instructions)\n${skill.body}` : "",
       extSummary.length ? `## Skills & rules\n${extSummary.join("\n")}` : "",
     ].filter(Boolean).join("\n\n");
@@ -441,21 +481,21 @@ export class Orchestrator {
     };
 
     let results = [];
-    if (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen)) {
+    if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
       const context = await ctxFor();
-      const q = await this.runQueen({ threadId, project, prompt: `${context}\n\n## END NOW is active\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
+      const q = await this.runQueen({ threadId, project, effort: slash.effort || "high", prompt: `${context}\n\n## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
       if (!q.ok && !q.text) {
         const msg = this.store.addMessage(threadId, { role: "system", text: `Queen Bee unavailable: ${q.error || "run failed"}` });
         this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "end_now" });
         return { ok: false, error: q.error, messageId: msg.id, readOnly: true };
       }
       const parsed = parseQueenOutput(q.text);
-      this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ignoredDispatch: parsed.dispatch.length } });
-      this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "end_now" });
+      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ignoredDispatch: parsed.dispatch.length } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: this.mode(threadId) === "readonly" ? "readonly" : "end_now" });
       return { ok: true, dispatched: 0, readOnly: true, ignoredDispatch: parsed.dispatch.length };
     }
-    if (slash.provider && !slash.queen) {
+    if (slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch) {
       // Manual shortcut: dispatch straight to the named worker (SAVE overridden for this one task).
       // `/f` (and every other provider shortcut) spawns an EDITABLE worker: readOnly is explicitly false.
       const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
@@ -463,7 +503,7 @@ export class Orchestrator {
       results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true });
     } else {
       const context = await ctxFor();
-      const q = await this.runQueen({ threadId, project, prompt: `${context}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
+      const q = await this.runQueen({ threadId, project, effort: slash.effort || "high", prompt: `${context}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
       if (!q.ok && !q.text) {
         const msg = this.store.addMessage(threadId, { role: "system", text: `Queen Bee unavailable: ${q.error || "run failed"}` });
         this.emit("orchestrator", { threadId, phase: "done", ok: false });
@@ -471,14 +511,32 @@ export class Orchestrator {
       }
       const parsed = parseQueenOutput(q.text);
       this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch } });
+      if (this.mode(threadId) === "readonly") {
+        this.store.addMessage(threadId, { role: "system", text: "Read-Only mode active — no edits or workers dispatched." });
+        this.emit("orchestrator", { threadId, phase: "done" });
+        return { ok: true, dispatched: 0, readOnly: true };
+      }
+      const items = withBrief(parsed.dispatch).map(item => ({
+        ...item, provider: slash.provider || item.provider, effort: slash.effort || item.effort,
+        readOnly: options.deepResearch === true || item.readOnly
+      }));
+      if (options.deepResearch) parsed.plannedOps = null;
+      if (this.mode(threadId) === "review" && (items.length || parsed.plannedOps?.ops?.length)) {
+        return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider),
+          context, research: options.deepResearch === true, userText: slash.text, summary: parsed.reply || "Review the proposed work." });
+      }
       if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
       if (!parsed.dispatch.length) {
         this.emit("orchestrator", { threadId, phase: "done", ok: true });
         return { ok: true, dispatched: 0 };
       }
-      results = await this.runWorkers({ threadId, items: withBrief(parsed.dispatch), project });
+      results = await this.runWorkers({ threadId, items, project });
     }
 
+    return this.finish(threadId, project, results, slash.text, await ctxFor(), options.deepResearch === true);
+  }
+
+  async finish(threadId, project, results, userText, context, research = false) {
     for (const r of results) {
       this.store.addMessage(threadId, { role: "worker", text: r.blocked ? `Blocked: ${r.reason}` : (r.text || r.error || ""), meta: { workerId: r.workerId, providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked) } });
     }
@@ -489,12 +547,14 @@ export class Orchestrator {
       return { ok: false, dispatched: results.length, reviewed: false, reason: "end_now" };
     }
     this.emit("orchestrator", { threadId, phase: "review" });
-    const context = await ctxFor();
-    const rv = await this.runQueen({ threadId, project, prompt: this.reviewPrompt({ context, userText: slash.text, results }) });
+    const rv = await this.runQueen({ threadId, project, prompt: this.reviewPrompt({ context, userText, results }) });
     if (rv.text) {
       const parsed = parseQueenOutput(rv.text);
       this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch } });
-      if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
+      if (!research && parsed.plannedOps?.ops?.length && this.mode(threadId) !== "readonly") {
+        if (this.mode(threadId) === "review") return this.pause(threadId, { items: [], plannedOps: parsed.plannedOps, summary: "Approve Queen’s plan updates." });
+        this.applyOps(project, parsed.plannedOps, threadId);
+      }
     } else {
       this.store.addMessage(threadId, { role: "system", text: `Queen review unavailable: ${rv.error || "run failed"}` });
     }

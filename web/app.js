@@ -1,5 +1,6 @@
+import { createComposerMenu, groupThreadsByOrigin } from "./composer_menu.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
-import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken } from "./api.js";
+import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete } from "./api.js";
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
@@ -7,13 +8,15 @@ import { createSettings } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage } from "./usage_chart.js";
-import { createCommandsStrip } from "./commands_strip.js";
-import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel } from "./flex_tree.js";
+import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
+import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage } from "./flex_tree.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
 import { diffLineHtml, inlineImageUrls } from "./render_utils.js";
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
+import { beesHtml, beeSections } from "./bees_panel.js";
+import { createScheduledPanel } from "./scheduled_panel.js";
 
 // ------------------------------------------------------------------ app state
 const S = {
@@ -25,6 +28,12 @@ const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind
 const metricsWidget = createMetricsWidget($("#metricsWidget"));
 const arcade = createArcade($("#view-arcade"));
 const board = createBoard($("#view-board"), { onStop: (id) => stopWorker(id) });
+// v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
+const scheduled = createScheduledPanel($("#view-scheduled"), {
+  api, apiDelete, esc, toast: (t, o) => toast(t, o),
+  getProjects: () => S.st?.projects || [], getActiveProjectId: () => S.st?.activeProjectId || null,
+  openThread: (id) => openImportedThread({ id }),
+});
 // ------------------------------------------------------------------ v1.1: pop-out window mode
 // ?popout=<panelId> (opened by the shell's win_open_popout or window.open): this window shows ONLY that panel.
 const POPOUT = (() => { try { const p = new URLSearchParams(location.search).get("popout"); return PANEL_IDS.includes(p) ? p : null; } catch { return null; } })();
@@ -45,11 +54,15 @@ const dock = createDock($("#dock"), {
   fixedTree: POPOUT ? tabsNode([POPOUT]) : null,
   onVisibility: (id, on) => panelShown(id, on), onPopout: (id) => openPopout(id), onRedock: (id) => redock(id, { tell: true }),
   notify: (t) => toast(t, { ms: 2200 }),
+  // v1.2.1: Commands attaches as one slim strip right above the chat box; Live Usage chips + toggle ride its header
+  inlineSlot: { host: "chat", wrap: $("#cmdDock"), slot: $("#cmdSlot") },
+  headExtras: { charts: $("#uHead") },
 });
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
   if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); } else board.hide(); }
   if (on && id === "diffs") loadDiffs();
+  if (on && id === "scheduled") scheduled.refresh();
   if (on && id === "terminal") loadTerminal();
   if (on && id === "chat") scrollChat(true);
   syncTabs();
@@ -130,7 +143,16 @@ function renderLayoutMenu() {
     + profileNames(l).map((n) => `<button data-prof="${esc(n)}" class="${n === l.active ? "on" : ""}">${n === l.active ? "● " : ""}${esc(n)}${isBuiltinProfile(n) ? "" : ' <span class="muted">custom</span>'}</button>`).join("")
     + `<div class="lm-sep"></div><button data-lm="save">+ Save Profile…</button><button data-lm="manage">Manage profiles &amp; aspect auto-switch…</button><button data-lm="export">Export JSON</button><button data-lm="import">Import JSON…</button>`
     + `<button data-lm="auto">${l.autoSwitchByAspect ? "☑" : "☐"} Auto-switch by aspect ratio</button><button data-lm="lock">${l.locked ? "🔓 Unlock layout" : "🔒 Lock layout"}</button>`
-    + (closed.length ? `<div class="lm-sep"></div><div class="lm-head">RE-OPEN PANEL</div>${closed.map((p) => `<button data-reopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join("")}` : "");
+    + (closed.length ? `<div class="lm-sep"></div><div class="lm-head">RE-OPEN PANEL</div>${closed.map((p) => `<button data-reopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join("")}` : "")
+    + stageMenuHtml(tree);
+}
+// v1.2.1: the merged center stage has no inner tab bar (the top-bar tabs switch it), so its panels are split out /
+// popped out from here — or dragged straight out of the top-bar tabs.
+function stageMenuHtml(tree) {
+  const merged = STAGE_PANELS.filter((p) => { const f = findTabs(tree, p); return f && isMergedStage(f.node); });
+  if (!merged.length) return "";
+  return `<div class="lm-sep"></div><div class="lm-head">CENTER STAGE <span class="muted">or drag a top tab out</span></div>`
+    + merged.map((p) => `<div class="lm-row"><span>${esc(PANEL_TITLES[p])}</span><button data-split="${p}" data-tip="Split ${esc(PANEL_TITLES[p])} out into its own pane (right of the stage)">Split ⇥</button><button data-pop="${p}" data-tip="Pop ${esc(PANEL_TITLES[p])} out into its own window">↗</button></div>`).join("");
 }
 $("#btnLayout").onclick = (e) => { e.stopPropagation(); const m = $("#layoutMenu"); if (m.hidden) renderLayoutMenu(); m.hidden = !m.hidden; };
 $("#layoutMenu").addEventListener("click", (e) => {
@@ -138,6 +160,8 @@ $("#layoutMenu").addEventListener("click", (e) => {
   $("#layoutMenu").hidden = true;
   if (b.dataset.prof) return switchProfile(b.dataset.prof);
   if (b.dataset.reopen) return layoutActions.reopen(b.dataset.reopen);
+  if (b.dataset.split) { const id = b.dataset.split; const f = findTabs(dock.tree, id); const other = f?.node.panels.find((x) => x !== id); if (other && dock.move(id, other, "right")) toast(`${PANEL_TITLES[id]} split out into its own pane`, { ms: 1800 }); return; }
+  if (b.dataset.pop) return openPopout(b.dataset.pop);
   const k = b.dataset.lm;
   if (k === "save") promptName("Save layout profile", "", (n) => layoutActions.saveAs(n));
   else if (k === "manage") settings.open("layout");
@@ -327,7 +351,9 @@ function setTab(tab) {
   if (wasVisible && tab === "terminal") loadTerminal();
   syncTabs();
 }
-$("#tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) setTab(b.dataset.tab); });
+$("#tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b && !dock.justDragged()) setTab(b.dataset.tab); });
+// v1.2.1: the top-bar tabs are the single stage switcher AND drag handles — drag one out to dock that panel anywhere.
+$("#tabs").addEventListener("pointerdown", (e) => { const b = e.target.closest(".tab"); if (b && !POPOUT) dock.beginDrag(b.dataset.tab, e, b); });
 $("#silk").addEventListener("animationend", () => $("#silk").classList.remove("run"));
 
 // ------------------------------------------------------------------ top-bar icons
@@ -367,16 +393,33 @@ function threadsForProject() {
   const pid = S.st?.activeProjectId || null;
   return (S.st?.threads || []).filter((t) => !pid || t.projectId === pid || !t.projectId).sort((a, b) => b.updatedAt - a.updatedAt);
 }
+const currentThread = () => S.st?.threads?.find(t => t.id === S.threadId);
 function renderSidebar() {
   const st = S.st; if (!st) return;
   $("#projList").innerHTML = st.projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}" data-tip="${esc(p.name)}">${esc(p.name)}</li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
   const threads = threadsForProject();
   if (!threads.some((t) => t.id === S.threadId)) S.threadId = threads[0]?.id || null;
-  $("#threadList").innerHTML = threads.map((t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}" data-tip="${esc(t.title)}">${esc(t.title)}</li>`).join("") || `<li class="muted" style="cursor:default">No threads</li>`;
+  const { native, groups } = groupThreadsByOrigin(threads);
+  const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}" data-tip="${esc(t.title)}">${esc(t.title)}</li>`;
+  const rows = native.map(threadRow);
+  for (const [origin, items] of groups) {
+    const folded = localStorage.getItem("hmd_fold_" + origin) === "1";
+    const label = new Map([["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]).get(origin) || origin.charAt(0).toUpperCase() + origin.slice(1);
+    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <i style="background:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}"></i>${esc(label)} (${items.length})</button></li>`);
+    if (!folded) rows.push(...items.map(threadRow));
+  }
+  $("#threadList").innerHTML = rows.join("") || '<li class="muted">No threads</li>';
+  composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
 $("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) selectProject(li.dataset.id); });
-$("#threadList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) { S.threadId = li.dataset.id; localStorage.setItem("hmd_thread", S.threadId); renderSidebar(); renderChat(true); } });
+$("#threadList").addEventListener("click", (e) => {
+  const group = e.target.closest("[data-origin]");
+  if (group) {
+    localStorage.setItem("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
+    renderSidebar(); return;
+  }
+  const li = e.target.closest("li[data-id]"); if (li) { S.threadId = li.dataset.id; localStorage.setItem("hmd_thread", S.threadId); renderSidebar(); renderChat(true); } });
 async function selectProject(id) {
   try { await api("/api/projects/active", { projectId: id }); S.st.activeProjectId = id; S.threadId = null; renderSidebar(); renderChat(true); loadGit(); loadPlanned(); } catch (e) { toast(e.message, { error: true }); }
 }
@@ -498,6 +541,8 @@ function renderChat(force = false) {
   for (const w of (S.st?.workers || []).filter((x) => x.threadId === S.threadId && x.status === "working" && x.role === "worker" && !carded.has(x.id))) {
     html.push(`<div class="msg"><div></div>${workerCard(w, (S.live.get(w.id) || "").slice(-1200) || "_working…_", { live: true })}</div>`);
   }
+  const plan = currentThread()?.pendingApproval;
+  if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   const th = S.thinking.get(S.threadId);
   if (th) html.push(`<div class="typing">Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}…</div>`);
   if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New</b> to start chatting."}</div>`);
@@ -505,6 +550,13 @@ function renderChat(force = false) {
   scrollChat(force);
 }
 $("#chatList").addEventListener("click", (e) => {
+  const decision = e.target.closest("[data-decision]");
+  if (decision) {
+    decision.disabled = true;
+    api(`/api/threads/${S.threadId}/approval`, { id: decision.dataset.plan, decision: decision.dataset.decision })
+      .then(refreshState).catch(err => { toast(err.message, { error: true }); refreshSoon(); });
+    return;
+  }
   const img = e.target.closest(".thumbs img");
   if (img) { $("#lightboxImg").src = img.src; $("#lightbox").hidden = false; return; }
   const h = e.target.closest(".wcard-h");
@@ -514,12 +566,13 @@ $("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
 
 // ---- composer + slash autocomplete
 const composer = $("#composer");
+let browseCommands = false;
 let slashSel = 0; let slashItems = [];
 function slashMatches() {
   const v = composer.value;
   const m = /^(?:\/[a-z]+\s+){0,2}(\/[\w.-]*)$/i.exec(v.slice(0, composer.selectionStart));
-  if (!m) return null;
-  const q = m[1].toLowerCase();
+  if (!browseCommands && !m) return null;
+  const q = browseCommands ? "/" : m[1].toLowerCase();
   const rows = (S.st?.slashCommands || []).filter((r) => r.cmd.startsWith(q));
   const seen = new Set();
   const builtins = rows.filter((r) => { const k = r.kind === "provider" ? r.provider : r.cmd; if (seen.has(k) && !r.cmd.startsWith(q + "")) return false; seen.add(k); return true; });
@@ -540,11 +593,54 @@ function renderSlash() {
 }
 function acceptSlash(i = slashSel) {
   const r = slashItems[i]; if (!r) return;
-  const pos = composer.selectionStart; const before = composer.value.slice(0, pos).replace(/\/[\w.-]*$/i, r.cmd + " ");
-  composer.value = before + composer.value.slice(pos); composer.selectionStart = composer.selectionEnd = before.length;
-  $("#slashPop").hidden = true; composer.focus();
+  if (browseCommands) {
+    const lead = splitLead(composer.value);
+    if (r.kind === "provider") lead.prov = r.cmd;
+    else if (r.kind === "effort") lead.effort = r.cmd;
+    else lead.rest = r.cmd + " " + lead.rest;
+    composer.value = joinLead(lead);
+    composer.setSelectionRange(composer.value.length, composer.value.length);
+  } else {
+    const pos = composer.selectionStart; const before = composer.value.slice(0, pos).replace(/\/[\w.-]*$/i, r.cmd + " ");
+    composer.value = before + composer.value.slice(pos); composer.selectionStart = composer.selectionEnd = before.length;
+  }
+  composer.dispatchEvent(new Event("input")); $("#slashPop").hidden = true; composer.focus(); autosizeComposer();
 }
-composer.addEventListener("input", () => { slashSel = 0; renderSlash(); });
+composer.addEventListener("input", () => { browseCommands = false; slashSel = 0; renderSlash(); autosizeComposer(); });
+// v1.2.1 slimline chat box: one row (~42 px) by default, auto-grows with the text up to COMPOSER_MAX_PX (then scrolls),
+// shrinks back when cleared / sent. The #composerResize divider sets a manual height (kept until double-click reset or
+// dragged back down to the slim size).
+const COMPOSER_MIN_PX = 40; const COMPOSER_MAX_PX = 240;
+let composerManual = (() => { const v = Number(localStorage.getItem("hmd_composer_h")); return v >= COMPOSER_MIN_PX ? v : null; })();
+function autosizeComposer() {
+  composer.style.height = "auto";
+  const content = composer.scrollHeight;
+  const auto = Math.max(COMPOSER_MIN_PX, Math.min(COMPOSER_MAX_PX, content));
+  const h = composerManual ? Math.max(composerManual, auto) : auto;
+  composer.style.height = `${h}px`;
+  composer.style.overflowY = content > h + 1 ? "auto" : "hidden";
+  $("#composerBox").classList.toggle("multi", h > COMPOSER_MIN_PX + 4);
+}
+{
+  const grip = $("#composerResize");
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
+    const maxH = () => Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
+    try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+    grip.classList.add("drag"); document.body.classList.add("dock-resize-y");
+    const move = (ev) => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH(), h0 + (y0 - ev.clientY)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; autosizeComposer(); };
+    const up = () => {
+      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up);
+      grip.classList.remove("drag"); document.body.classList.remove("dock-resize-y");
+      try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ }
+    };
+    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+  });
+  grip.addEventListener("dblclick", () => { composerManual = null; try { localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } autosizeComposer(); });
+  requestAnimationFrame(autosizeComposer);
+}
 composer.addEventListener("keydown", (e) => {
   const open = !$("#slashPop").hidden;
   if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { slashSel = (slashSel + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length; renderSlash(); e.preventDefault(); return; }
@@ -553,31 +649,60 @@ composer.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $("#slashPop").addEventListener("mousedown", (e) => { const it = e.target.closest(".slash-item"); if (it) { e.preventDefault(); acceptSlash(Number(it.dataset.i)); } });
-composer.addEventListener("blur", () => setTimeout(() => { $("#slashPop").hidden = true; }, 120));
+composer.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== composer) $("#slashPop").hidden = true; }, 120));
 $("#btnSend").onclick = () => send();
-$("#btnAttach").onclick = () => $("#fileInput").click();
+function attach(file) {
+  if (S.attachments.length >= 6) { toast("Attach up to six files or folders per message", { error: true }); return; }
+  S.attachments.push(file); renderAttachments();
+}
+const composerMenu = createComposerMenu({ $, api, S, settings, project: activeProject, thread: currentThread,
+  applyExtensions, attach, toast,
+  openSlash() {
+    browseCommands = true; slashSel = 0;
+    composer.focus(); renderSlash();
+  },
+  async setPermission(mode) {
+    if (!S.threadId) {
+      const t = await api("/api/threads", { projectId: activeProject()?.id, title: "New chat" });
+      S.threadId = t.id; localStorage.setItem("hmd_thread", t.id);
+    }
+    await api(`/api/threads/${S.threadId}/permission`, { mode }); await refreshState();
+  }
+});
 $("#fileInput").onchange = async (e) => {
   for (const f of [...e.target.files].slice(0, 6 - S.attachments.length)) {
     if (f.size > 4 * 1024 * 1024) { toast(`${f.name} is larger than 4 MB`, { error: true }); continue; }
-    const dataUrl = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
-    S.attachments.push({ name: f.name, dataUrl });
+    if (!/^image\/(?:png|jpeg|gif|webp)$/.test(f.type)) {
+      if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); continue; }
+      const content = await f.text();
+      if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); continue; }
+      attach({ name: f.name, text: `Attached file: ${f.name}\n${content}\nEnd of attached file: ${f.name}` });
+      continue;
+    }
+    const dataUrl = await new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(f);
+    });
+    if (dataUrl) attach({ name: f.name, dataUrl });
+    else toast("Could not read " + f.name, { error: true });
   }
   e.target.value = ""; renderAttachments();
 };
 function renderAttachments() {
   const row = $("#attachRow");
   row.hidden = !S.attachments.length;
-  row.innerHTML = S.attachments.map((a, i) => `<span class="chip"><img src="${esc(a.dataUrl)}" alt=""><span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
+  row.innerHTML = S.attachments.map((a, i) => `<span class="chip">${a.dataUrl ? `<img src="${esc(a.dataUrl)}" alt="">` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
 }
 $("#attachRow").addEventListener("click", (e) => { const b = e.target.closest("button[data-i]"); if (b) { S.attachments.splice(Number(b.dataset.i), 1); renderAttachments(); } });
 async function send() {
-  const text = composer.value.trim();
+  const text = [composer.value.trim(), ...S.attachments.map(a => a.text)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) return;
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
-    await api(`/api/threads/${S.threadId}/message`, { text, ...(S.attachments.length ? { attachments: S.attachments } : {}) });
-    composer.value = ""; S.attachments = []; renderAttachments(); $("#slashPop").hidden = true;
-    S.thinking.set(S.threadId, "queen");
+    await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, attachments: S.attachments.filter(a => a.dataUrl) });
+    composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
     await refreshState(); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
 }
@@ -655,11 +780,14 @@ async function loadTerminal() {
   renderTermBar();
   if (S.term.session?.running) $("#termInput").focus();
 }
-$("#termPills").addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-kind]"); if (!b || b.disabled) return;
+async function startTerminal(kind) {
   termOut.textContent = "";
-  try { const s = await api(`/api/terminal/start?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`, { kind: b.dataset.kind }); S.term.session = s; termAppend(`[started ${s.label}${s.cwd ? "" : ""} · pid ${s.pid}]\n`, "sys"); renderTermBar(); $("#termInput").focus(); }
-  catch (err) { termAppend(`[${err.message}]\n`, "err"); }
+  try { const s = await api(`/api/terminal/start?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`, { kind }); S.term.session = s; termAppend(`[started ${s.label} · pid ${s.pid}]\n`, "sys"); renderTermBar(); $("#termInput").focus(); return s; }
+  catch (err) { termAppend(`[${err.message}]\n`, "err"); return null; }
+}
+$("#termPills").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-kind]"); if (!b || b.disabled) return;
+  startTerminal(b.dataset.kind);
 });
 $("#termStop").onclick = async () => { try { await api("/api/terminal/stop", { id: S.term.session?.id }); } catch (e) { toast(e.message, { error: true }); } };
 const termHistory = []; let termHi = 0;
@@ -675,6 +803,64 @@ $("#termInput").addEventListener("keydown", (e) => {
   if (e.key === "ArrowDown") { termHi = Math.min(termHistory.length, termHi + 1); e.target.value = termHistory[termHi] || ""; e.preventDefault(); }
 });
 
+// ------------------------------------------------------------------ v1.2.1 first-launch setup bar (installer preset)
+// Lists the CLIs ticked on the installer's "Select Installed AI CLIs" page: green Ready, or an amber pill that opens
+// the CLI Terminal pre-ready for that CLI's sign-in (or Settings → CLI Paths when the CLI was not found).
+const SETUP_CLI = {
+  agy: ["Antigravity", "agy login"], claude: ["Claude Code", "claude"], codex: ["Codex", "codex login"], qwen: ["Qwen Code", "qwen"],
+  copilot: ["Copilot", "copilot"], gemini: ["Gemini CLI", "gemini"], aider: ["Aider", "aider"], opencode: ["OpenCode", "opencode auth login"],
+};
+const NATIVE_LOGIN_KINDS = ["claude", "qwen"]; // signing in = just starting the CLI's own terminal session
+function setupItem(cli) {
+  if (cli === "local") {
+    if (!S.prov) return { state: "wait" };
+    return S.prov.localModels?.some((m) => m.available) ? { state: "ready" } : { state: "missing", text: "Not running" };
+  }
+  const login = SETUP_CLI[cli][1]; const clis = S.prov?.clis;
+  if (!clis) return { state: "wait", login };
+  const c = clis[cli];
+  if (!c?.found) return { state: "missing", text: "Not found", login };
+  if (c.verified === false) return { state: "signin", login };
+  if (cli === "agy" && S.prov.telemetry?.agy && !S.prov.telemetry.agy.ok) return { state: "signin", login };
+  return { state: "ready", login };
+}
+function renderSetupBar() {
+  const bar = $("#setupBar"); const sp = S.st?.setupPreset;
+  const items = sp && !sp.dismissed && !POPOUT ? [...(sp.selectedClis || []).filter((k) => SETUP_CLI[k]), ...(sp.localModels ? ["local"] : [])] : [];
+  bar.hidden = !items.length;
+  if (bar.hidden) { bar.innerHTML = ""; return; }
+  const chips = items.map((cli) => {
+    const name = cli === "local" ? "Local models" : SETUP_CLI[cli][0]; const it = setupItem(cli);
+    const tip = it.login ? `Sign-in command: ${it.login}` : "Ollama or LM Studio on this PC";
+    let badge;
+    if (it.state === "ready") badge = `<span class="sb-ok">✓ Ready</span>`;
+    else if (it.state === "wait") badge = `<span class="sb-wait">checking…</span>`;
+    else if (it.state === "signin") badge = `<button type="button" class="sb-act" data-setup-cli="${cli}" data-tip="Open the CLI Terminal ready to run: ${esc(it.login)}">Sign in · <code>${esc(it.login)}</code></button>`;
+    else badge = `<button type="button" class="sb-act" data-setup-cli="${cli}" data-setup-missing="1" data-tip="Open Settings → CLI Paths & Local Models">${esc(it.text)}</button>`;
+    return `<span class="sb-item" data-tip="${esc(tip)}"><span class="sb-name">${esc(name)}</span>${badge}</span>`;
+  }).join("");
+  bar.innerHTML = `<span class="sb-title">Installer setup</span><div class="sb-items">${chips}</div><button type="button" class="sb-x" data-setup-dismiss aria-label="Dismiss setup bar" data-tip="Hide this bar for good">×</button>`;
+}
+async function setupSignIn(cli, missing) {
+  if (missing || !SETUP_CLI[cli]) { settings.open("clis"); return; }
+  const c = S.prov?.clis?.[cli];
+  setTab("terminal");
+  if (NATIVE_LOGIN_KINDS.includes(cli)) { await startTerminal(cli); return; }
+  if (!(await startTerminal("powershell"))) return;
+  const [, ...args] = SETUP_CLI[cli][1].split(" ");
+  const exe = c?.path ? `& '${String(c.path).replace(/'/g, "''")}'` : cli;
+  const inp = $("#termInput"); inp.value = [exe, ...args].join(" "); inp.focus();
+  termAppend(`[press Enter to run the ${SETUP_CLI[cli][0]} sign-in]\n`, "sys");
+}
+$("#setupBar").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-setup-dismiss]")) {
+    $("#setupBar").hidden = true;
+    try { const r = await api("/api/setup/dismiss", {}); if (S.st) S.st.setupPreset = r.setupPreset; } catch (err) { toast(`Not saved: ${err.message}`, { error: true }); }
+    renderSetupBar(); return;
+  }
+  const b = e.target.closest("[data-setup-cli]"); if (b) setupSignIn(b.dataset.setupCli, b.dataset.setupMissing === "1");
+});
+
 // ------------------------------------------------------------------ right dashboard
 const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
@@ -685,6 +871,7 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
   input: () => $("#composer"), color: providerColor,
   beforeEdit: () => { if (POPOUT) { toast("The Commands strip edits the main window's chat — re-dock it to use", { ms: 2600 }); return; } if (!dock.isVisible("chat")) setTab("chat"); },
 });
+$("#cmdStrip").addEventListener("click", () => autosizeComposer());
 const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
 function renderModels() {
   const all = S.prov?.providers || [];
@@ -756,19 +943,19 @@ function renderWave() {
   $("#waveMeta").textContent = c ? `${c.done}/${c.total} done · ${act} active` : `${act} active`;
   $("#waveFill").style.width = c ? `${(c.done / Math.max(1, c.total)) * 100}%` : "0%";
 }
+// v1.2.1 Bees panel: Queen Bee -> Queued -> Buzzing Now -> Finished (web/bees_panel.js).
+let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") !== "0"; // expanded by default
 function renderBees() {
-  const bees = activeBees();
-  dock.setTitle("bees", `Active Bees (${bees.length})`);
-  $("#bees").innerHTML = bees.length ? bees.map((w) => `<div class="bee" style="--bc:${providerColor(w.providerId)}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(w.name || w.id)}">
-    <svg><use href="#i-bee"/></svg><span class="bee-name">${esc(w.name || w.id)}</span><span class="bee-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? fmtElapsed(Date.now() - w.startedAt) : ""}</span>
-    <span class="bee-prov">${esc(longName(w.providerId || ""))}</span><button class="bee-stop" data-stop="${esc(w.id)}" aria-label="Stop worker" data-tip="Stop this worker">■</button></div>`).join("")
-    : `<div class="bees-empty">No bees working right now.</div>`;
+  dock.setTitle("bees", "Bees");
+  $("#bees").innerHTML = beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen });
 }
 $("#bees").addEventListener("click", (e) => {
   const s = e.target.closest("[data-stop]"); if (s) { e.stopPropagation(); stopWorker(s.dataset.stop); return; }
-  const b = e.target.closest(".bee"); if (b) { setTab("board"); board.inspect(b.dataset.id); }
+  const c = e.target.closest("[data-cancel]"); if (c) { e.stopPropagation(); stopWorker(c.dataset.cancel, "Queued bee cancelled"); return; }
+  if (e.target.closest("[data-toggle-finished]")) { beesFinishedOpen = !beesFinishedOpen; try { localStorage.setItem("hmd_bees_finished", beesFinishedOpen ? "1" : "0"); } catch { /* storage blocked */ } renderBees(); return; }
+  const b = e.target.closest(".bz-card[data-id]"); if (b) { setTab("board"); board.inspect(b.dataset.id); }
 });
-async function stopWorker(id) { try { await api(`/api/workers/${encodeURIComponent(id)}/stop`, {}); toast("Worker stopped"); } catch { /* already finished */ } await refreshState(); }
+async function stopWorker(id, msg = "Worker stopped") { try { await api(`/api/workers/${encodeURIComponent(id)}/stop`, {}); toast(msg); } catch { /* already finished */ } await refreshState(); }
 setInterval(() => { // tick elapsed timers (text only)
   for (const el of $$("[data-elapsed]")) { const t = Number(el.dataset.elapsed); if (t) el.textContent = fmtElapsed(Date.now() - t); }
 }, 1000);
@@ -783,7 +970,7 @@ function renderKpis() {
   const slots = S.st?.workerSlots;
   const k = [
     ["PROTOCOL", PROTO_LABEL[S.st?.protocol] || "—", S.st?.storage === "antigravity-sync" ? "synced" : "standalone"],
-    ["ACTIVE BEES", String(activeBees().length), slots ? `${slots.queued} queued · max ${slots.max}` : ""],
+    ["BEES BUZZING", String(activeBees().length), `${Math.max(slots?.queued || 0, beeSections(S.st?.workers).queued.length)} queued${slots ? ` · max ${slots.max}` : ""}`],
     ["WEEKLY AVG", avg == null ? "—" : `${Math.round(avg)}%`, `${provs.length} seats`],
     ["HOTTEST 5H", hot ? `${Math.round(hot.usage.fiveHPct)}%` : "—", hot ? shortName(hot.id) : ""],
     ["WAVE", c ? `${c.done}/${c.total}` : "—", c ? c.title.replace(/^Wave\s*/i, "W") : ""],
@@ -819,12 +1006,12 @@ async function refreshState() {
   }
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
-  renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderKpis();
+  renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderKpis(); renderSetupBar();
   board.setWorkers(S.st.workers); board.setCouncil(S.st.settings?.council);
 }
 async function refreshProviders(force = false) {
   try { S.prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
-  renderCharts(); renderModels(); renderKpis(); if (dock.isVisible("terminal")) renderTermBar();
+  renderCharts(); renderModels(); renderKpis(); renderSetupBar(); if (dock.isVisible("terminal")) renderTermBar();
 }
 async function refreshAll() { await refreshState(); await refreshProviders(); }
 let stateTimer = 0;
@@ -832,13 +1019,15 @@ const refreshSoon = () => { clearTimeout(stateTimer); stateTimer = setTimeout(re
 let provTimer = 0;
 const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(() => refreshProviders(), 300); };
 
+let schedT = 0;
 function connect() {
   const es = new EventSource(withToken("/api/events"));
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
   on("hello", () => refreshAll());
-  ["message", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
+  ["approval", "message", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   on("discovery", () => providersSoon());
   on("extensions", () => loadExtensions());
+  on("scheduled_update", () => { clearTimeout(schedT); schedT = setTimeout(() => scheduled.refresh(), 150); });
   on("voice", () => voice.refresh());
   on("settings", () => voice.refresh());
   on("protocol", (d) => { if (S.st) S.st.protocol = d.protocol; renderProtocol(); renderKpis(); refreshSoon(); });

@@ -1,6 +1,7 @@
 // v1.2 GitHub showcase screenshots (docs/screenshots/*.png, 1440x900): boots the demo server against 100 % SYNTHETIC
 // data and drives headless Chrome / Edge over the DevTools protocol (zero dependencies), exactly like v11_screenshots.
-//   01-main-workspace.png         default Minimalist Gen 1 workspace (graphite palette, Commands strip, Live Usage Expanded)
+//   01-main-workspace.png         default Minimalist Gen 1 workspace (graphite palette, Commands inline above the slimline
+//                                 chat box, single-row LIVE USAGE header, unified top-bar stage tabs, 4-section Bees panel)
 //   02-minimal-usage-narrow.png   Live Usage Minimal + instant hover tooltip, narrow right rail (icon-only collapse)
 //   03-horizontal-dock-custom.png custom profile with wide + short edge docks (horizontal strip mode), hex grid + accent divider
 //   04-extensions-bridges.png     Settings › Extensions: synthetic skills / rules / masked MCP / theme plugin / bridge preview
@@ -169,11 +170,11 @@ const stage = (panels, cmdPct = 8) => col([T(["commands"]), T(panels)], [cmdPct,
 const EDGE_PROFILE = "Edge Strips";
 const edgeTree = () => col([
   row([T(["projects"]), T(["metrics"])], [40, 60]),
-  row([stage(["chat", "diffs", "terminal", "board", "arcade"], 12), col([T(["charts"]), T(["bees", "models"])], [66, 34])], [57, 43]),
+  row([stage(["chat", "diffs", "terminal", "board", "arcade"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
   row([T(["threads"]), T(["protocol"])], [40, 60]),
 ], [15, 70, 15]);
-// narrow right rail (< 360 px -> icon-only collapse); Active Bees kept tall enough to stay a vertical list
-const narrowTree = () => { const t = builtinTree("Minimalist Gen 1"); t.sizes = [15, 61, 24]; t.children[2].sizes = [34, 26, 14, 26]; return t; };
+// narrow right rail (< 360 px -> icon-only collapse); Bees kept tall enough to stay a vertical list
+const narrowTree = () => { const t = builtinTree("Minimalist Gen 1"); t.sizes = [15, 61, 24]; t.children[2].sizes = [30, 22, 14, 34]; return t; };
 // Commands strip: groups never overlap and the single row fits its pane (no clipped pills)
 const STRIP_FITS = `(() => { const s = document.querySelector('#cmdStrip'); const g = [...s.querySelectorAll('.cmd-group')];
   const overlap = g.some((x, i) => (i && x.getBoundingClientRect().left < g[i - 1].getBoundingClientRect().right - 0.5) || x.scrollWidth > x.clientWidth + 1);
@@ -284,24 +285,62 @@ try {
   await evaluate("document.querySelector('#btnMetrics').click(); true");
   await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);
   await sleep(2500); // a couple of live metric samples
-  const main = await evaluate(`(() => ({
-    usage: document.querySelector('#uToggle').closest('[data-mode]')?.dataset.mode,
-    paces: document.querySelectorAll('.hb-pace').length, cmds: document.querySelectorAll('.dock-pane[data-active=commands] .cmd').length,
-    cmdAbove: document.querySelector('.dock-pane[data-active=commands]').getBoundingClientRect().bottom <= document.querySelector('.dock-pane[data-active=chat]').getBoundingClientRect().top + 2,
-    bees: document.querySelectorAll('#bees .bee').length, cards: document.querySelectorAll('#models .mcard').length,
-    proj: document.querySelector('#projList li.on')?.textContent }))()`);
+  const main = await evaluate(`(() => {
+    const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const chatPane = document.querySelector('.dock-pane[data-active=chat]');
+    const heads = [...document.querySelectorAll('#dock .dock-head')].filter((h) => h.getBoundingClientRect().height > 0);
+    const sec = (k) => document.querySelectorAll('#bees [data-sec=' + k + '] .bz-card').length;
+    return {
+      usage: document.querySelector('#usage').dataset.mode,
+      paces: document.querySelectorAll('.hb-pace').length, cmds: document.querySelectorAll('#cmdSlot .cmd').length,
+      cmdInline: !!chatPane && chatPane.contains(document.querySelector('#cmdDock')) && !document.querySelector('#cmdDock').hidden && !document.querySelector('.dock-pane[data-active=commands]'),
+      cmdAbove: r('#cmdDock').bottom <= r('#composerBox').top + 1 && r('#cmdDock').top >= r('#chatScroll').bottom - 1, cmdH: Math.round(r('#cmdDock').height),
+      composerH: Math.round(r('#composerBox').height), voiceFooter: !!document.querySelector('.voice-strip, #voiceStrip'), voiceBarHidden: document.querySelector('#voiceBar').hidden,
+      micInBox: document.querySelector('#composerBox').contains(document.querySelector('#btnChatVoice')),
+      headMax: Math.max(...heads.map((h) => Math.round(h.getBoundingClientRect().height))), topbar: Math.round(r('.topbar').height),
+      gitH: Math.round(r('#gitInd').height), stageHeadHidden: !!chatPane && chatPane.dataset.stage === 'merged' && chatPane.querySelector('.dock-head').getBoundingClientRect().height === 0,
+      usageHead: !!document.querySelector('.dock-pane[data-active=charts] .dock-head #uChips .u-chip') && !!document.querySelector('.dock-pane[data-active=charts] .dock-head #uToggle'),
+      usageLabels: [...document.querySelectorAll('.dock-pane[data-active=charts] *')].filter((e) => e.children.length === 0 && /^live usage$/i.test(e.textContent.trim()) && e.getBoundingClientRect().height > 0).length,
+      chipsClipped: (() => { const c = document.querySelector('#uChips'); const b = c.getBoundingClientRect(); return c.scrollWidth > c.clientWidth + 1 || [...c.children].some((x) => { const q = x.getBoundingClientRect(); return q.left < b.left - 0.5 || q.right > b.right + 0.5; }); })(),
+      beesTitle: document.querySelector('.dock-tab[data-panel=bees] .t')?.textContent,
+      secOrder: [...document.querySelectorAll('#bees [data-sec]')].map((x) => x.dataset.sec).join(','),
+      queen: sec('queen'), queued: sec('queued'), buzzing: sec('buzzing'), finished: sec('finished'),
+      groups: [...document.querySelectorAll('#threadList .thread-group [data-origin]')].map((b) => b.dataset.origin).sort().join(','),
+      pills: ['#btnComposerAdd', '#btnModel', '#btnPermissions'].every((q) => document.querySelector(q)?.getBoundingClientRect().height > 0) && /Turbo/.test(document.querySelector('#btnPermissions').textContent),
+      schedTab: !!document.querySelector('#tabs .tab[data-tab=scheduled]'),
+      cards: document.querySelectorAll('#models .mcard').length, proj: document.querySelector('#projList li.on')?.textContent };
+  })()`);
   check(main.usage === "expanded" && main.paces >= 5, `Live Usage Expanded with ${main.paces} pace ticks`);
-  check(main.cmds >= 13 && main.cmdAbove, `Commands strip (${main.cmds} pills) docked above Chat`);
+  check(main.cmds >= 13 && main.cmdInline && main.cmdAbove && main.cmdH <= 30, `Commands strip (${main.cmds} pills) attached inline right above the chat box (${main.cmdH}px tall, no own title bar)`);
+  check(!main.voiceFooter && main.voiceBarHidden && main.micInBox, "no permanent voice footer; mic button inside the chat box (voice bar closed)");
+  check(main.composerH >= 38 && main.composerH <= 46, `slimline chat box (${main.composerH}px)`);
+  check(main.headMax <= 26 && main.topbar <= 39 && main.gitH <= 26, `slimline headers: dock heads <= ${main.headMax}px, git strip ${main.gitH}px, top bar ${main.topbar}px`);
+  check(main.stageHeadHidden, "center stage uses the top-bar tabs only (no duplicate inner tab bar)");
+  check(main.usageHead && main.usageLabels === 1 && !main.chipsClipped, "single-row LIVE USAGE header with inline chips + toggle (one label, nothing clipped)");
+  check(main.beesTitle === "Bees" && main.secOrder === "queen,queued,buzzing,finished" && main.queen === 1 && main.queued === 1 && main.buzzing === 2 && main.finished === 6,
+    `Bees panel: ${main.secOrder} · queen ${main.queen} · queued ${main.queued} · buzzing ${main.buzzing} · finished ${main.finished}`);
   const strip1 = await evaluate(STRIP_FITS);
   check(!strip1.overlap && strip1.fits, `Commands strip fits in one row without overlap (${strip1.w}px)`);
-  check(main.proj === "acme-web-app" && main.bees >= 2 && main.cards >= 5, `acme-web-app active · ${main.cards} model cards · ${main.bees} active bees`);
+  check(main.proj === "acme-web-app" && main.cards >= 5, `acme-web-app active · ${main.cards} model cards`);
+  check(main.groups === "claude,codex", `imported threads grouped by CLI (${main.groups})`);
+  check(main.pills && main.schedTab, "composer + / Model / 🛡 Turbo pills visible · Scheduled stage tab present");
   await park(); await sleep(300);
   await shot("01-main-workspace.png");
+
+  // v1.2.1 Scheduled stage tab: 2 synthetic tasks + 6 starter templates (checked, not part of the 6 PNGs)
+  await evaluate("document.querySelector('#tabs .tab[data-tab=scheduled]').click(); true");
+  await waitFor("document.querySelectorAll('#view-scheduled .sched-item').length === 2", 6000);
+  const sch = await evaluate(`(() => ({ tpl: document.querySelectorAll('#view-scheduled .sched-tpl').length, head: document.querySelector('#view-scheduled .sched-empty h2')?.textContent }))()`);
+  check(sch.tpl === 6 && sch.head === "Schedule a task", `Scheduled panel: 2 tasks · ${sch.tpl} starter templates`);
+  await evaluate("document.querySelector('#view-scheduled .sched-item').click(); true");
+  await waitFor("!!document.querySelector('#view-scheduled .sched-detail [data-act=run]')", 4000);
+  await evaluate("document.querySelector('#tabs .tab[data-tab=chat]').click(); true");
+  await sleep(300);
 
   // ---- 02 Minimal usage + hover tooltip + narrow right rail (icon-only collapse)
   await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": narrowTree() } }));
   await evaluate("document.querySelector('#uToggle').click(); true");
-  await waitFor("document.querySelector('#uToggle').closest('[data-mode]')?.dataset.mode === 'minimal'", 4000);
+  await waitFor("document.querySelector('#usage').dataset.mode === 'minimal'", 4000);
   const narrow = await evaluate(`(() => { const p = (id) => document.querySelector('.dock-pane[data-active=' + id + ']');
     const pr = p('protocol'); const r = pr.getBoundingClientRect();
     const btns = [...pr.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().width > 0);
@@ -309,9 +348,13 @@ try {
     const lbls = [...pr.querySelectorAll('.btn .lbl, .seg button .lbl')].filter((l) => getComputedStyle(l).display !== 'none').length;
     return { w: Math.round(r.width), narrow: ['protocol', 'charts', 'models', 'bees'].every((id) => p(id).hasAttribute('data-narrow')), btns: btns.length, clipped, lbls }; })()`);
   check(narrow.narrow && narrow.w < 360, `right rail narrowed to ${narrow.w}px: Protocol / Usage / Models / Bees panes in narrow mode`);
+  const chips2 = await evaluate(`(() => { const c = document.querySelector('#uChips'); const b = c.getBoundingClientRect(); const kids = [...c.children];
+    return { inHead: !!c.closest('.dock-head'), n: kids.length, pct: kids.filter((x) => x.querySelector('b') && getComputedStyle(x.querySelector('b')).display !== 'none').length,
+      clipped: c.scrollWidth > c.clientWidth + 1 || kids.some((x) => { const q = x.getBoundingClientRect(); return q.left < b.left - 0.5 || q.right > b.right + 0.5; }) }; })()`);
+  check(chips2.inHead && chips2.n >= 5 && chips2.pct === chips2.n && !chips2.clipped, `narrow LIVE USAGE header: ${chips2.n} compact % dots, icon-only toggle, nothing clipped (${JSON.stringify(chips2)})`);
   const strip2 = await evaluate(STRIP_FITS);
   check(!strip2.overlap && strip2.fits, `Commands strip fits in one row without overlap (${strip2.w}px)`);
-  check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "narrow Active Bees pane stays a vertical list (no cut-off cards)");
+  check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "narrow Bees pane stays a vertical list (no cut-off cards)");
   check(narrow.btns >= 5 && narrow.lbls === 0 && narrow.clipped.length === 0, `Protocol & Wave: ${narrow.btns} icon-only buttons, 0 visible labels, 0 clipped${narrow.clipped.length ? ` (${narrow.clipped.join(", ")})` : ""}`);
   const marker = await center("#uTrackWk .u-marker[data-pid=gclaude]") || await center("#uTrackWk .u-marker");
   check(Boolean(marker), "Minimal weekly track has provider markers");
@@ -324,7 +367,7 @@ try {
 
   // ---- 03 custom profile with horizontal edge strips + hex grid surface + accent divider
   await park();
-  await evaluate("document.querySelector('#uToggle').closest('[data-mode]')?.dataset.mode === 'minimal' && document.querySelector('#uToggle').click(); true");
+  await evaluate("document.querySelector('#usage').dataset.mode === 'minimal' && document.querySelector('#uToggle').click(); true");
   await relayout((l) => ({ active: EDGE_PROFILE, profiles: { [EDGE_PROFILE]: edgeTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: EDGE_PROFILE } }));
   await evaluate("window.__hmd.setAppearance({ surface: 'pattern', pattern: 'hex', dividerColor: '#8ab4f8', dividerWidth: 2, panelAlpha: 88, panelBlur: 6, bgDim: 0 }); true");
   await sleep(1200);

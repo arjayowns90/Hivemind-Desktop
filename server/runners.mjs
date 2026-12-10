@@ -60,6 +60,7 @@ export async function killAll() {
 // The clock/timer are injectable so tests can drive cooldowns deterministically without real waits.
 
 export const DEFAULT_SAFETY = Object.freeze({
+  defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
 });

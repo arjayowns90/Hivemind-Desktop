@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS } from "./router.mjs";
-import { DEFAULT_ORDER } from "./discovery.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG } from "./discovery.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
@@ -94,7 +94,9 @@ const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 // telemetryEnabled is hardcoded false: this app never sends external telemetry and never reads the Claude account file.
 // Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
+export const PERMISSION_MODES = ["turbo", "review", "readonly"];
 export const DEFAULT_SAFETY = Object.freeze({
+  defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
 });
@@ -118,6 +120,10 @@ export function normalizeLocalModel(v) {
 /** Validate + merge a safety patch. Throws on bad values (never silently clamps user input). */
 export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
   const out = { ...DEFAULT_SAFETY, ...base };
+  if (patch && Object.hasOwn(patch, "defaultPermissionMode")) {
+    if (!PERMISSION_MODES.includes(patch.defaultPermissionMode)) throw new Error("invalid defaultPermissionMode");
+    out.defaultPermissionMode = patch.defaultPermissionMode;
+  }
   if (patch == null || typeof patch !== "object") throw new Error("safety must be an object");
   if ("claudeMaxConcurrent" in patch) {
     const n = patch.claudeMaxConcurrent; const [lo, hi] = SAFETY_RANGES.claudeMaxConcurrent;
@@ -247,6 +253,70 @@ function freshState() {
   };
 }
 
+// ------------------------------------------------ v1.2.1 installer preset (NSIS "Select Installed AI CLIs" page)
+
+/** File the Windows installer writes into the data folder (%APPDATA%\HivemindDesktop on Windows). */
+export const INSTALLER_PRESET_FILE = "installer_preset.json";
+/** CLI ids the installer page can select (plus the separate `localModels` boolean). */
+export const PRESET_CLI_KEYS = Object.freeze(["agy", "claude", "codex", "qwen", "copilot", "gemini", "aider", "opencode"]);
+/** Installer CLI id -> the routable provider seats it powers. `local` = the installer's localModels checkbox. */
+export const PRESET_PROVIDER_MAP = Object.freeze({
+  agy: Object.freeze(["gclaude", "gemini"]), claude: Object.freeze(["claude", "fable"]), codex: Object.freeze(["codex"]),
+  qwen: Object.freeze(["qwen"]), copilot: Object.freeze(["copilot"]), gemini: Object.freeze(["gemini_cli"]),
+  aider: Object.freeze(["aider"]), opencode: Object.freeze(["opencode"]), local: Object.freeze(["ollama", "lmstudio"]),
+});
+
+/** Validate a parsed installer preset. Returns { selectedClis, localModels, applied } or null when unusable. */
+export function parseInstallerPreset(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.selectedClis)) return null;
+  const selectedClis = PRESET_CLI_KEYS.filter((k) => raw.selectedClis.includes(k)); // known ids only, canonical order, deduped
+  return { selectedClis, localModels: raw.localModels === true, applied: raw.applied === true };
+}
+
+/** Sanitize a stored state.setupPreset (null when absent / malformed). */
+export function normalizeSetupPreset(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !Array.isArray(v.selectedClis)) return null;
+  return {
+    selectedClis: PRESET_CLI_KEYS.filter((k) => v.selectedClis.includes(k)),
+    localModels: v.localModels === true,
+    appliedAt: Number.isFinite(v.appliedAt) ? v.appliedAt : 0,
+    dismissed: v.dismissed === true,
+  };
+}
+
+/**
+ * One-time application of <dataDir>/installer_preset.json. Selected CLIs move to the front of the routing order and
+ * are never left on SAVE; every provider the user did NOT select is set to SAVE (never auto-routed). The file is then
+ * rewritten with "applied": true, so later launches never touch the user's own priority / order edits again.
+ * Never throws: returns { status: "missing" | "invalid" | "already_applied" | "applied", ... }.
+ */
+export function applyInstallerPreset(store, { presetPath = path.join(store.dataDir, INSTALLER_PRESET_FILE), now = Date.now } = {}) {
+  let text;
+  try { text = fs.readFileSync(presetPath, "utf8"); } catch (e) { return { status: e?.code === "ENOENT" ? "missing" : "invalid", error: e?.code || "unreadable" }; }
+  let raw = null;
+  try { raw = JSON.parse(text.replace(/^﻿/, "")); } catch { return { status: "invalid", error: "not valid JSON" }; }
+  const preset = parseInstallerPreset(raw);
+  if (!preset) return { status: "invalid", error: "selectedClis missing" };
+  if (preset.applied) return { status: "already_applied" };
+
+  const selectedProviders = new Set([...preset.selectedClis, ...(preset.localModels ? ["local"] : [])].flatMap((k) => PRESET_PROVIDER_MAP[k]));
+  const st = store.state;
+  if (selectedProviders.size) { // nothing ticked = the user skipped the page: keep the defaults rather than SAVE everything
+    for (const id of Object.keys(PROVIDER_CATALOG)) {
+      if (!selectedProviders.has(id)) st.priorities[id] = "save";
+      else if (st.priorities[id] === "save" || (!st.priorities[id] && PROVIDER_CATALOG[id].defaultPrio === "save")) st.priorities[id] = "normal";
+    }
+    const order = [...st.order, ...DEFAULT_ORDER.filter((id) => !st.order.includes(id))];
+    st.order = [...order.filter((id) => selectedProviders.has(id)), ...order.filter((id) => !selectedProviders.has(id))];
+  }
+  const appliedAt = now();
+  st.setupPreset = { selectedClis: preset.selectedClis, localModels: preset.localModels, appliedAt, dismissed: false };
+  store.save();
+  let markError = null;
+  try { writeJsonAtomic(presetPath, { ...raw, version: raw.version ?? 1, applied: true, appliedAt }); } catch (e) { markError = String(e?.message || e); }
+  return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: [...selectedProviders], markError };
+}
+
 export class StateStore {
   constructor({ dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange } = {}) {
     this.dataDir = dataDir;
@@ -269,6 +339,8 @@ export class StateStore {
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
+    const setupPreset = normalizeSetupPreset(this.state.setupPreset);
+    if (setupPreset) this.state.setupPreset = setupPreset; else delete this.state.setupPreset;
     // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
     this.protocolOverride = null;
     // Any worker still marked "working" belongs to a process that died with the previous app session.
@@ -287,6 +359,15 @@ export class StateStore {
   }
 
   getSafety() { return { ...this.state.settings.safety }; }
+
+  /** Hide the first-launch "CLIs ready / sign in" bar for good. Returns the stored setupPreset (or null). */
+  dismissSetupPreset() {
+    if (!this.state.setupPreset) return null;
+    this.state.setupPreset = { ...this.state.setupPreset, dismissed: true };
+    this.save();
+    this.emit("settings", { setupPreset: this.state.setupPreset });
+    return this.state.setupPreset;
+  }
 
   setSafety(patch = {}) {
     this.state.settings.safety = normalizeSafety(patch, this.state.settings.safety);
@@ -444,12 +525,31 @@ export class StateStore {
 
   addThread({ projectId, title } = {}) {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
-    const t = { id: newId("thr"), projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
+    const t = { id: newId("thr"), permissionMode: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
     this.state.threads.push(t);
     this.state.messages[t.id] = [];
     this.save();
     this.emit("thread", t);
     return t;
+  }
+
+  updateThread(id, patch) {
+    const thread = this.getThread(id);
+    if (!thread) throw new Error("unknown thread");
+    const previous = { ...thread };
+    Object.assign(thread, patch);
+    try { this.save(); } catch (error) {
+      for (const key of Object.keys(patch)) delete thread[key];
+      Object.assign(thread, previous);
+      throw error;
+    }
+    this.emit("thread", thread);
+    return thread;
+  }
+
+  setPermission(id, mode) {
+    if (mode !== "inherit" && !PERMISSION_MODES.includes(mode)) throw new Error("invalid permission mode");
+    return this.updateThread(id, { permissionMode: mode === "inherit" ? null : mode });
   }
 
   getThread(id) { return this.state.threads.find((t) => t.id === id) || null; }
@@ -478,7 +578,7 @@ export class StateStore {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
     const now = Date.now();
     const t = {
-      id: newId("thr"), projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
+      id: newId("thr"), permissionMode: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
       importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
     };
     const list = [];

@@ -34,8 +34,12 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   Summer, Autumn).
 - **🔌 Extensions.** Skills (`/<skill-name>`), rules, a masked MCP server manager, UI theme plugins, and
   backup-first **Cross-CLI Bridges**.
-- **↓ 1-click chat import** from Claude Code, Codex and Antigravity, and **🎙 voice mode** (GPT Realtime Voice with a
-  free local-voice fallback).
+- **↓ 1-click chat import** from Claude Code, Codex and Antigravity (grouped by CLI in collapsible Threads
+  sections), and **🎙 voice mode** (GPT Realtime Voice with a free local-voice fallback).
+- **💬 Slimline chat box.** A `+` menu (files, folder context, @-mention, skills, sketchpad, web / deep research), a Model / Effort
+  pill, and a per-conversation **🛡 Permissions** pill: *Turbo*, *Request Review* or *Read-Only*.
+- **🗓 Scheduled tasks.** One-shot, interval, daily, weekly or cron automations with six starter templates, Run Now,
+  run history and 1-click **Open Thread**. Runs go through Queen Bee and obey protocols and every safety guard.
 - **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
   RAM / GPU / VRAM thresholds, staggered worker starts, and optional official API-key billing.
 

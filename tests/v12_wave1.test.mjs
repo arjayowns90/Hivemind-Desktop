@@ -52,7 +52,7 @@ describe("v1.2: Antigravity graphite default theme", () => {
 
 describe("v1.2: Commands strip (13th dockable panel)", () => {
   test("commands is a real panel docked right above Chat in every built-in profile", () => {
-    assert.equal(F.PANEL_IDS.length, 13); assert.equal(F.PANEL_TITLES.commands, "Commands");
+    assert.equal(F.PANEL_IDS.length, 14); assert.equal(F.PANEL_TITLES.commands, "Commands");
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
       const cmd = F.findTabs(t, "commands"); const chat = F.findTabs(t, "chat");

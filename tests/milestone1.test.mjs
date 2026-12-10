@@ -496,7 +496,7 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
     assert.throws(() => normalizeSafety({ telemetryEnabled: true }), /always false/);
     assert.equal(normalizeSafety({ telemetryEnabled: false }).telemetryEnabled, false);

@@ -1,3 +1,5 @@
+import { projectFiles } from "./project_files.mjs";
+import { createScheduler, templates as SCHEDULE_TEMPLATES } from "./scheduler.mjs";
 // Local HTTP + SSE API server. Binds to 127.0.0.1 only.
 import http from "node:http";
 import fs from "node:fs";
@@ -6,7 +8,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execHidden, findGitRoot } from "./subprocess.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath } from "./state_store.mjs";
+import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { discoverAll } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
@@ -120,6 +122,8 @@ export async function startServer({
   accessToken = undefined,
   homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
   pluginGitClone = null, // v1.2: injectable `git clone` for GitHub plugin installs (tests)
+  schedulerClock = Date.now, // v1.2.1: injectable clock for the background scheduler (tests)
+  startScheduler = true, // v1.2.1: tests drive scheduler.tick() by hand
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -131,6 +135,9 @@ export async function startServer({
   };
 
   const store = new StateStore({ dataDir, swarmStatePath, onChange: (type, data) => broadcast(type, data) });
+  // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
+  let installerPreset;
+  try { installerPreset = applyInstallerPreset(store); } catch (e) { installerPreset = { status: "error", error: String(e?.message || e) }; }
   const applySafety = () => runners.configureSafety?.(store.getSafety());
   applySafety();
   const routerSafety = () => {
@@ -259,6 +266,11 @@ export async function startServer({
     ...guardOptions,
   });
 
+  // v1.2.1: background scheduler. Runs go through orchestrator.handleMessage, so protocol, SAVE locks,
+  // Account Safety and Hardware Anti-Lockup guards all apply exactly as for a typed chat message.
+  const scheduler = createScheduler({ store, dataDir, orchestrator, emit: broadcast, clock: schedulerClock });
+  if (startScheduler) scheduler.start();
+
   /**
    * END NOW: stop first, save second. Latch in memory (no I/O), cancel queued dispatches, kill every worker process
    * tree, stop the interactive terminal session, and only then persist. A locked state file can never block the kill.
@@ -373,6 +385,10 @@ export async function startServer({
         try { slashProviders = (await getRouterState()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
         return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
+      if (m === "POST" && p === "/api/setup/dismiss") {
+        await readBody(req);
+        return send(res, 200, { ok: true, setupPreset: store.dismissSetupPreset() });
+      }
       if (m === "GET" && p === "/api/metrics") {
         return send(res, 200, metrics.snapshot());
       }
@@ -481,7 +497,9 @@ export async function startServer({
         return send(res, 200, hardwareSnapshot());
       }
       if (m === "GET" && p === "/api/voice/status") {
-        return send(res, 200, await voice.status());
+        const status = await voice.status();
+        if (url.searchParams.has("image")) status.imageKeyConfigured = Boolean(status.hasOpenAiKey || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+        return send(res, 200, status);
       }
       if (m === "POST" && p === "/api/voice/settings") {
         return send(res, 200, await voice.updateSettings(await readBody(req)));
@@ -523,7 +541,36 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 201, store.addThread(body));
       }
+      if (m === "GET" && p === "/api/project/files") {
+        if ([...url.searchParams.keys()].some(k => k !== "projectId")) return send(res, 400, { error: "Unexpected path parameter" });
+        const project = store.getProject(url.searchParams.get("projectId") || store.state.activeProjectId);
+        if (!project || !fs.existsSync(project.path)) return send(res, 404, { error: "Unknown project" });
+        if (project.id !== store.state.activeProjectId) return send(res, 403, { error: "Select this project first" });
+        return send(res, 200, { files: await projectFiles(project) });
+      }
       let mm;
+      // ---- v1.2.1 scheduled tasks / automations
+      if (m === "GET" && p === "/api/scheduled") return send(res, 200, { tasks: scheduler.list(), templates: SCHEDULE_TEMPLATES });
+      if (m === "POST" && p === "/api/scheduled") return send(res, 201, scheduler.create(await readBody(req, 64 * 1024)));
+      if (m === "POST" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)\/run$/))) {
+        const task = scheduler.list().find((t) => t.id === mm[1]);
+        if (!task) return send(res, 404, { error: "Unknown scheduled task" });
+        await readBody(req);
+        const running = scheduler.run(mm[1]);
+        running.catch((e) => broadcast("error", { error: String(e?.message || e) }));
+        // Surface synchronous rejections (e.g. 409 already running) to the caller; otherwise accept and run in background.
+        const early = await Promise.race([running.then(() => null, (e) => e), new Promise((r) => setImmediate(() => r(null)))]);
+        if (early) throw early;
+        return send(res, 202, { accepted: true, id: mm[1] });
+      }
+      if (m === "POST" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/))) return send(res, 200, scheduler.update(mm[1], await readBody(req, 64 * 1024)));
+      if (m === "DELETE" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/))) { scheduler.remove(mm[1]); return send(res, 200, { ok: true }); }
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/(permission|approval)$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        const body = await readBody(req);
+        if (mm[2] === "permission") return send(res, 200, store.setPermission(mm[1], body.mode));
+        return send(res, 200, await orchestrator.decide(mm[1], body.decision, body.id));
+      }
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/messages$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         return send(res, 200, store.getMessages(mm[1]));
@@ -531,6 +578,7 @@ export async function startServer({
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
         const body = await readBody(req, MAX_MESSAGE_BODY);
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (store.getThread(mm[1]).pendingApproval) return send(res, 409, { error: "Resolve the pending plan first" });
         if (!body.text || typeof body.text !== "string") return send(res, 400, { error: "text required" });
         // Optional image attachments: [{ name, dataUrl }] -> saved under <dataDir>/attachments, path handed to the Queen.
         const attachments = [];
@@ -544,7 +592,7 @@ export async function startServer({
         }
         const msg = store.addMessage(mm[1], { role: "user", text: body.text, meta: attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {} });
         const prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
-        orchestrator.handleMessage(mm[1], prompt).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
+        orchestrator.handleMessage(mm[1], prompt, { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true }).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
         return send(res, 202, { accepted: true, messageId: msg.id });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
@@ -697,7 +745,7 @@ export async function startServer({
   let closed = false;
   const close = async () => {
     if (closed) return; closed = true;
-    clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns();
+    clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
     clearInterval(syncTimer); syncTimer = null;
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
@@ -707,7 +755,7 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, orchestrator, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, orchestrator, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
