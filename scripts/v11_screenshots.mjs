@@ -144,9 +144,9 @@ try {
     return { n: regs.length, bad: regs.filter((r) => r.matches(sel) || r.querySelector(sel)).length, winctl: !!document.querySelector('#winctl').closest('[data-tauri-drag-region]'), tabs: !!document.querySelector('.tab').closest('[data-tauri-drag-region]') }; })()`);
   check(drag.n >= 3 && drag.bad === 0 && !drag.winctl && !drag.tabs, `${drag.n} drag regions, none contains a button (tabs, icons and — □ × always clickable)`);
 
-  // 2. default Minimalist Gen 1 tree: all 12 panels docked
+  // 2. default Minimalist Gen 1 tree: all 13 panels docked (v1.2 adds the Commands strip)
   const panels = await evaluate("[...document.querySelectorAll('#dock .dock-tab')].map((t) => t.dataset.panel)");
-  check(panels.length === 12, `12 dockable panels in the default layout (${panels.join(", ")})`);
+  check(panels.length === 13, `13 dockable panels in the default layout (${panels.join(", ")})`);
   check(await evaluate("window.__hmd.layout().active") === "Minimalist Gen 1", "first launch uses the Minimalist Gen 1 profile");
   await evaluate("document.querySelector('#btnMetrics').click(); true");
   await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);

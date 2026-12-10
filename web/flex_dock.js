@@ -9,7 +9,43 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
 const DRAG_START_PX = 6;
 const ROOT_EDGE_PX = 16;
-const MIN_PANE_PX = { row: 150, col: 72 };
+const MIN_PANE_PX = { row: 150, col: 60 }; // col 60: the Commands strip may be dragged down to one row of pills
+// v1.2 responsive pane attributes (see paneShape): labels collapse to icon-only below NARROW_PX, extra-compact below
+// TIGHT_PX, and wide + short panes (top / bottom edge docks) switch column-style panels to a horizontal strip.
+export const NARROW_PX = 360;
+export const TIGHT_PX = 250;
+export const HORIZONTAL = Object.freeze({ minWidth: 340, maxHeight: 210, minRatio: 1.75 });
+/** Pure: the data attributes for a pane of `width` x `height` CSS px. */
+export function paneShape(width, height, { narrow = NARROW_PX, tight = TIGHT_PX } = {}) {
+  const w = Number(width) || 0; const h = Number(height) || 0;
+  return {
+    narrow: w > 0 && w < narrow,
+    tight: w > 0 && w < tight,
+    horizontal: w >= HORIZONTAL.minWidth && h > 0 && h <= HORIZONTAL.maxHeight && w / Math.max(1, h) >= HORIZONTAL.minRatio,
+  };
+}
+/** Write paneShape() onto an element as data-narrow="1" / data-tight="1" / data-orient="horizontal|vertical" (only on change). */
+export function applyPaneShape(el, width, height, opts) {
+  const s = paneShape(width, height, opts);
+  const set = (k, v) => { if (v == null) { if (k in el.dataset) delete el.dataset[k]; } else if (el.dataset[k] !== v) el.dataset[k] = v; };
+  set("narrow", s.narrow ? "1" : null);
+  set("tight", s.tight ? "1" : null);
+  set("orient", s.horizontal ? "horizontal" : "vertical");
+  return s;
+}
+/** Thresholds for the window-wide top bar (it is never as narrow as a pane). */
+export const TOPBAR_SHAPE = Object.freeze({ narrow: 1020, tight: 760 });
+const shapeObserver = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries) => {
+    for (const e of entries) {
+      const el = e.target; const box = e.contentBoxSize?.[0];
+      const w = box ? box.inlineSize : e.contentRect.width; const h = box ? box.blockSize : e.contentRect.height;
+      applyPaneShape(el, w, h, el.classList.contains("topbar") ? TOPBAR_SHAPE : undefined);
+    }
+  })
+  : null;
+/** Keep `el`'s responsive data attributes in sync with its size (used for the top bar; panes are observed on render). */
+export function observeShape(el) { if (el && shapeObserver) { shapeObserver.observe(el); const r = el.getBoundingClientRect(); applyPaneShape(el, r.width, r.height, el.classList.contains("topbar") ? TOPBAR_SHAPE : undefined); } }
 const SCROLLERS = ".chat-scroll, .term-out, .diff-view, .file-list, .stream, .models, .bees";
 
 /**
@@ -29,6 +65,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   let visible = new Set();
   let tree = null;
   const scrollMemo = new Map();
+  let observedPanes = [];
 
   const locked = () => Boolean(fixedTree) || Boolean(getLayout()?.locked);
   const kindOf = (id) => (els.get(id)?.classList.contains("fill") ? "fill" : "scroll");
@@ -75,6 +112,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       body.appendChild(els.get(node.active));
     }
     pane.append(head, body);
+    pane.dataset.orient = "vertical";
     return { pane, body, id: node.active };
   }
 
@@ -100,6 +138,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     root.textContent = "";
     const restore = [];
     root.appendChild(build(tree, [], restore));
+    if (shapeObserver) { // responsive icon-only collapse + horizontal edge-dock mode for every pane
+      for (const p of observedPanes) shapeObserver.unobserve(p);
+      observedPanes = restore.map((r) => r.pane);
+      for (const p of observedPanes) shapeObserver.observe(p);
+    }
     for (const r of restore) if (!popped.has(r.id) || fixedTree) restoreScroll(r.id, r.body);
     const next = new Set(visiblePanels(tree).filter((p) => fixedTree || !popped.has(p)));
     const changed = [];

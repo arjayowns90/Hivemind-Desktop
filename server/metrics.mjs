@@ -11,6 +11,7 @@
 //    crash, closed console) and never lingers as an orphaned PowerShell process.
 import os from "node:os";
 import { spawn } from "node:child_process";
+import { psHiddenArgs } from "./subprocess.mjs";
 
 export const METRICS_INTERVAL_MS = 2000;
 export const METRICS_HISTORY = 60;
@@ -96,7 +97,7 @@ export function buildWindowsGpuScript(parentPid = process.pid) {
 /** PowerShell argv for the helper (script passed as -EncodedCommand: no quoting, nothing user-controlled). */
 export function windowsGpuHelperArgs(parentPid = process.pid) {
   const encoded = Buffer.from(buildWindowsGpuScript(parentPid), "utf16le").toString("base64");
-  return ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded];
+  return psHiddenArgs(["-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]);
 }
 
 /** Parse one JSON line from the GPU helper into { gpuPct, vramUsedGb, vramTotalGb, vramPct } (nulls on garbage). */

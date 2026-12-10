@@ -1,0 +1,805 @@
+// Plugins, Skills, Rules, MCP manager and Cross-CLI plugin bridges. Zero external dependencies.
+// Every filesystem root (home folder, data folder, active project) is injectable so tests run fully isolated.
+//
+// SECURITY: MCP environment variable values and header / bearer token values are NEVER returned by any function that
+// feeds the HTTP API — they are replaced by MASK ("••••"). Keys stay visible. Bridges never write MASK anywhere and never
+// overwrite an existing server definition in a target CLI config; every modified config gets a timestamped .bak first.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execHiddenAsync } from "./subprocess.mjs";
+
+export const MASK = "••••";
+export const SKILL_BODY_CAP = 16 * 1024;
+export const PLUGIN_CSS_MAX = 512 * 1024;
+const SKILL_FILE_MAX = 256 * 1024;
+const PLUGIN_COPY_MAX_FILES = 400;
+const PLUGIN_COPY_MAX_BYTES = 8 * 1024 * 1024;
+export const GITHUB_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?$/;
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const MCP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SECRET_NAME_RE = /token|secret|passw|pwd|api[-_]?key|apikey|auth|bearer|cred|cookie|session|private|access[-_]?key|client[-_]?secret|(?:^|[-_])key$/i;
+export const BRIDGE_TARGETS = Object.freeze(["antigravity", "claude", "codex", "qwen", "copilot"]);
+export const BUILTIN_SLASH_TOKENS = Object.freeze(["g", "o", "a", "f", "n", "q", "c", "l", "d", "oc", "low", "med", "high", "extra"]);
+
+export const DEFAULT_EXTENSIONS = Object.freeze({ disabledSkills: Object.freeze([]), disabledRules: Object.freeze([]), disabledMcp: Object.freeze([]), enabledPlugins: Object.freeze([]) });
+const EXT_LISTS = ["disabledSkills", "disabledRules", "disabledMcp", "enabledPlugins"];
+const EXT_ID_RE = /^[\w:./@+-]{1,200}$/;
+
+// ---------------------------------------------------------------- settings
+
+/** Bring a stored settings.extensions value onto the current shape (never throws). */
+export function normalizeExtensions(v) {
+  const out = {};
+  for (const k of EXT_LISTS) {
+    const list = Array.isArray(v?.[k]) ? v[k] : [];
+    out[k] = [...new Set(list.filter((x) => typeof x === "string" && EXT_ID_RE.test(x)))].slice(0, 2000);
+  }
+  return out;
+}
+
+const KIND_LIST = { skill: ["disabledSkills", false], rule: ["disabledRules", false], mcp: ["disabledMcp", false], plugin: ["enabledPlugins", true] };
+
+/** Return a new extensions settings object with one item toggled. Throws on a bad kind / id. */
+export function toggleExtension(ext, { kind, id, enabled } = {}) {
+  const spec = KIND_LIST[kind];
+  if (!spec) throw new Error("kind must be one of skill, rule, mcp, plugin");
+  if (typeof id !== "string" || !EXT_ID_RE.test(id)) throw new Error("invalid id");
+  if (typeof enabled !== "boolean") throw new Error("enabled must be true or false");
+  const [list, isAllowList] = spec;
+  const out = normalizeExtensions(ext);
+  const want = isAllowList ? enabled : !enabled; // allow-list holds enabled ids, deny-lists hold disabled ids
+  const set = new Set(out[list]);
+  if (want) set.add(id); else set.delete(id);
+  out[list] = [...set];
+  return out;
+}
+
+// ---------------------------------------------------------------- tiny parsers
+
+/** Parse a leading YAML frontmatter block (`---` ... `---`): flat `key: value` pairs, quotes, block scalars. */
+export function parseFrontmatter(text) {
+  const s = String(text || "").replace(/^﻿/, "");
+  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(s);
+  if (!m) return { attrs: {}, body: s };
+  const attrs = {};
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    const key = kv[1];
+    let val = kv[2].trim();
+    if (/^[>|][+-]?$/.test(val)) { // block scalar
+      const parts = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === "")) parts.push(lines[++i].trim());
+      val = val.startsWith(">") ? parts.join(" ").replace(/\s+/g, " ").trim() : parts.join("\n").trim();
+    } else if (/^"(.*)"$/.test(val)) {
+      try { val = JSON.parse(val); } catch { val = val.slice(1, -1); }
+    } else if (/^'(.*)'$/.test(val)) {
+      val = val.slice(1, -1).replace(/''/g, "'");
+    } else {
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s+-\s/.test(lines[i + 1])) val += ` ${lines[++i].trim()}`; // folded plain scalar
+      val = val.replace(/\s+#.*$/, "");
+    }
+    if (typeof val === "string" && val.length <= 4000) attrs[key] = val;
+  }
+  return { attrs, body: s.slice(m[0].length) };
+}
+
+/** Minimal TOML value parser (strings, numbers, booleans, arrays, inline tables). */
+function parseTomlValue(src) {
+  let i = 0;
+  const ws = () => { while (i < src.length && /[ \t\r\n]/.test(src[i])) i++; };
+  const val = () => {
+    ws();
+    const c = src[i];
+    if (c === '"') {
+      if (src.startsWith('"""', i)) { const end = src.indexOf('"""', i + 3); const v = src.slice(i + 3, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 3; return v.replace(/^\r?\n/, ""); }
+      let out = ""; i++;
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === "\\") {
+          const n = src[i + 1];
+          const map = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\", b: "\b", f: "\f" };
+          if (n === "u" || n === "U") { const len = n === "u" ? 4 : 8; out += String.fromCodePoint(parseInt(src.slice(i + 2, i + 2 + len), 16) || 0x3f); i += 2 + len; continue; }
+          out += map[n] ?? n; i += 2; continue;
+        }
+        out += src[i++];
+      }
+      i++; return out;
+    }
+    if (c === "'") {
+      if (src.startsWith("'''", i)) { const end = src.indexOf("'''", i + 3); const v = src.slice(i + 3, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 3; return v.replace(/^\r?\n/, ""); }
+      const end = src.indexOf("'", i + 1); const v = src.slice(i + 1, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 1; return v;
+    }
+    if (c === "[") {
+      i++; const arr = [];
+      for (;;) { ws(); if (src[i] === "#") { while (i < src.length && src[i] !== "\n") i++; continue; } if (src[i] === "]" || i >= src.length) { i++; break; } arr.push(val()); ws(); if (src[i] === ",") i++; }
+      return arr;
+    }
+    if (c === "{") {
+      i++; const obj = {};
+      for (;;) {
+        ws(); if (src[i] === "}" || i >= src.length) { i++; break; }
+        const km = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src.slice(i));
+        if (!km) { i = src.length; break; }
+        i += km[0].length;
+        obj[unquoteKey(km[1])] = val(); ws(); if (src[i] === ",") i++;
+      }
+      return obj;
+    }
+    const m = /^[^,\]}\r\n#]+/.exec(src.slice(i)); const raw = (m ? m[0] : "").trim(); i += m ? m[0].length : 1;
+    if (raw === "true") return true; if (raw === "false") return false;
+    if (/^[+-]?\d[\d_]*(\.\d+)?([eE][+-]?\d+)?$/.test(raw)) return Number(raw.replace(/_/g, ""));
+    return raw;
+  };
+  const v = val();
+  return { value: v, rest: src.slice(i) };
+}
+function unquoteKey(k) {
+  if (k.startsWith('"')) { try { return JSON.parse(k); } catch { return k.slice(1, -1); } }
+  if (k.startsWith("'")) return k.slice(1, -1);
+  return k;
+}
+function splitTomlKey(k) {
+  const parts = []; const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g; let m;
+  while ((m = re.exec(k)) && m[0]) parts.push(unquoteKey(m[1]));
+  return parts;
+}
+
+/** Lightweight TOML reader: enough for `[mcp_servers.<name>]` / `[mcp_servers.<name>.env]` tables. */
+export function parseToml(text) {
+  const root = {}; let cur = root;
+  let src = String(text || "").replace(/^﻿/, "");
+  while (src.length) {
+    const nl = src.indexOf("\n"); const line = (nl < 0 ? src : src.slice(0, nl)).trim();
+    if (!line || line.startsWith("#")) { src = nl < 0 ? "" : src.slice(nl + 1); continue; }
+    const tm = /^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$/.exec(line);
+    if (tm) {
+      cur = root;
+      for (const part of splitTomlKey(tm[1])) { if (!cur[part] || typeof cur[part] !== "object" || Array.isArray(cur[part])) cur[part] = {}; cur = cur[part]; }
+      src = nl < 0 ? "" : src.slice(nl + 1); continue;
+    }
+    const km = /^\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src);
+    if (!km) { src = nl < 0 ? "" : src.slice(nl + 1); continue; }
+    const { value, rest } = parseTomlValue(src.slice(km[0].length));
+    const keys = splitTomlKey(km[1]);
+    let tgt = cur; for (const k of keys.slice(0, -1)) { if (!tgt[k] || typeof tgt[k] !== "object") tgt[k] = {}; tgt = tgt[k]; }
+    tgt[keys[keys.length - 1]] = value;
+    const after = rest.indexOf("\n"); src = after < 0 ? "" : rest.slice(after + 1);
+  }
+  return root;
+}
+
+const readText = (p, max = SKILL_FILE_MAX) => { try { const st = fs.statSync(p); if (!st.isFile() || st.size > max) return null; return fs.readFileSync(p, "utf8"); } catch { return null; } };
+const readJson = (p) => { const t = readText(p, 16 * 1024 * 1024); if (t == null) return null; try { return JSON.parse(t.replace(/^﻿/, "")); } catch { return null; } };
+const listDirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort(); } catch { return []; } };
+export const slugify = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+
+/** Is `child` inside (or equal to) `parent` once both are fully resolved? */
+export function isInside(parent, child) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+// ---------------------------------------------------------------- skills + rules discovery
+
+/** Every skills root with its source tag. plugin roots hold `<plugin>/skills/<skill>/SKILL.md`. */
+export function skillRoots({ homeDir = os.homedir(), dataDir = null, projectPath = null } = {}) {
+  const roots = [
+    { source: "antigravity", dir: path.join(homeDir, ".gemini", "config", "skills"), plugin: false },
+    { source: "antigravity-plugin", dir: path.join(homeDir, ".gemini", "config", "plugins"), plugin: true },
+    { source: "claude-code", dir: path.join(homeDir, ".claude", "skills"), plugin: false },
+  ];
+  if (projectPath) roots.push({ source: "project", dir: path.join(projectPath, ".claude", "skills"), plugin: false });
+  if (dataDir) roots.push({ source: "hmd-plugin", dir: path.join(dataDir, "plugins"), plugin: true });
+  return roots;
+}
+
+function skillRecord({ source, skillDir, folder, plugin, disabled }) {
+  const file = path.join(skillDir, "SKILL.md");
+  const text = readText(file);
+  if (text == null) return null;
+  const { attrs } = parseFrontmatter(text);
+  const name = String(attrs.name || folder).trim().slice(0, 80) || folder;
+  const slug = slugify(attrs.name || folder) || slugify(folder);
+  if (!slug) return null;
+  const id = `${source}:${plugin ? `${plugin}/` : ""}${slugify(folder) || slug}`;
+  return { id, slug, name, description: String(attrs.description || "").trim().slice(0, 500), source, plugin: plugin || null, path: file, enabled: !disabled.has(id), bytes: Buffer.byteLength(text) };
+}
+
+/** Discover SKILL.md skills from every root. Disabled ids come from settings.extensions.disabledSkills. */
+export function discoverSkills({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const disabled = new Set(normalizeExtensions(extensions).disabledSkills);
+  const enabledPlugins = new Set(normalizeExtensions(extensions).enabledPlugins);
+  const out = [];
+  for (const r of skillRoots({ homeDir, dataDir, projectPath })) {
+    if (!r.plugin) {
+      for (const folder of listDirs(r.dir)) { const s = skillRecord({ source: r.source, skillDir: path.join(r.dir, folder), folder, disabled }); if (s) out.push(s); }
+      continue;
+    }
+    for (const plugin of listDirs(r.dir)) {
+      if (r.source === "hmd-plugin" && !enabledPlugins.has(plugin)) continue; // a disabled HMD plugin contributes no skills
+      const sd = path.join(r.dir, plugin, "skills");
+      for (const folder of listDirs(sd)) { const s = skillRecord({ source: r.source, skillDir: path.join(sd, folder), folder, plugin, disabled }); if (s) out.push(s); }
+    }
+  }
+  return out;
+}
+
+/** Discover rule / memory files: <home>/.claude/CLAUDE.md, <project>/AGENTS.md, <project>/CLAUDE.md. */
+export function discoverRules({ homeDir = os.homedir(), projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const disabled = new Set(normalizeExtensions(extensions).disabledRules);
+  const cands = [{ id: "user:CLAUDE.md", source: "claude-code", scope: "user", file: path.join(homeDir, ".claude", "CLAUDE.md") }];
+  if (projectPath) {
+    cands.push({ id: "project:AGENTS.md", source: "project", scope: "project", file: path.join(projectPath, "AGENTS.md") });
+    cands.push({ id: "project:CLAUDE.md", source: "project", scope: "project", file: path.join(projectPath, "CLAUDE.md") });
+  }
+  const out = [];
+  for (const c of cands) {
+    let st; try { st = fs.statSync(c.file); } catch { continue; }
+    if (!st.isFile()) continue;
+    out.push({ id: c.id, name: path.basename(c.file), source: c.source, scope: c.scope, path: c.file, bytes: st.size, enabled: !disabled.has(c.id) });
+  }
+  return out;
+}
+
+/** Load a skill's SKILL.md body (frontmatter stripped), capped to `cap` bytes. */
+export function loadSkillBody(skill, cap = SKILL_BODY_CAP) {
+  const text = readText(skill?.path);
+  if (text == null) return null;
+  const body = parseFrontmatter(text).body.trim();
+  const buf = Buffer.from(body, "utf8");
+  if (buf.length <= cap) return body;
+  return `${buf.subarray(0, cap).toString("utf8").replace(/�+$/, "")}\n…[skill truncated at ${Math.round(cap / 1024)} KB]`;
+}
+
+/** Find an ENABLED skill for a `/<token>` slash trigger (slug, folder or name match). Built-ins never resolve. */
+export function findSkillForSlash(skills, token) {
+  const t = slugify(String(token || "").replace(/^\//, ""));
+  if (!t || BUILTIN_SLASH_TOKENS.includes(t)) return null;
+  const enabled = (skills || []).filter((s) => s.enabled);
+  const prio = ["project", "hmd-plugin", "claude-code", "antigravity", "antigravity-plugin"];
+  const hits = enabled.filter((s) => s.slug === t || slugify(s.name) === t || s.id.endsWith(`/${t}`) || s.id.endsWith(`:${t}`));
+  hits.sort((a, b) => prio.indexOf(a.source) - prio.indexOf(b.source));
+  return hits[0] || null;
+}
+
+/** Compact summary of enabled skills + rules for the Queen Bee context and worker briefs. */
+export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills = 40 } = {}) {
+  const lines = [];
+  const on = skills.filter((s) => s.enabled);
+  const rl = rules.filter((r) => r.enabled);
+  if (!on.length && !rl.length) return lines;
+  if (on.length) {
+    lines.push(`Enabled skills (${on.length}; the user can trigger one with /<skill-name>):`);
+    for (const s of on.slice(0, maxSkills)) lines.push(`- /${s.slug} [${s.source}]${s.description ? ` — ${s.description.slice(0, 160)}` : ""}`);
+    if (on.length > maxSkills) lines.push(`- …and ${on.length - maxSkills} more`);
+  }
+  if (rl.length) lines.push(`Active rule files (follow them): ${rl.map((r) => `${r.name} [${r.scope}] ${r.path}`).join(" · ")}`);
+  return lines;
+}
+
+// ---------------------------------------------------------------- MCP servers
+
+/** Is this name / value pair secret-looking? (Used for args and URL query parameters.) */
+const secretish = (k) => SECRET_NAME_RE.test(String(k || ""));
+
+/** Mask every env / header value and every secret-looking arg or URL query value. Keys stay visible. */
+export function maskServer(def) {
+  const out = {};
+  if (typeof def.command === "string") out.command = def.command;
+  if (Array.isArray(def.args)) {
+    const a = def.args.map(String);
+    out.args = a.map((x, i) => {
+      const prev = i > 0 ? a[i - 1] : "";
+      if (/[a-z][a-z0-9+.-]*:\/\//i.test(x)) return maskUrl(x);
+      const kv = /^(--?[\w-]+)=(.*)$/.exec(x);
+      if (kv) {
+        if (secretish(kv[1])) return `${kv[1]}=${MASK}`;
+        if (/^--?header$|^-H$/i.test(kv[1])) return `${kv[1]}=${maskHeaderArg(kv[2])}`;
+        if (/[a-z][a-z0-9+.-]*:\/\//i.test(kv[2])) return `${kv[1]}=${maskUrl(kv[2])}`;
+      }
+      if (/^--?[\w-]+$/.test(prev) && secretish(prev)) return MASK;
+      if (/^--?header$|^-H$/i.test(prev)) return maskHeaderArg(x);
+      if (/^(?:sk|ghp|gho|github_pat|xox[abp]|glpat|AKIA)[-_A-Za-z0-9]{8,}/.test(x) || /\b(?:Bearer|Basic)\s+\S+/i.test(x)) return maskHeaderArg(x);
+      return x;
+    });
+  }
+  if (typeof def.url === "string") out.url = maskUrl(def.url);
+  const env = def.env && typeof def.env === "object" ? def.env : null;
+  if (env) out.env = Object.fromEntries(Object.keys(env).map((k) => [k, MASK]));
+  const headers = def.headers && typeof def.headers === "object" ? def.headers : (def.http_headers && typeof def.http_headers === "object" ? def.http_headers : null);
+  if (headers) out.headers = Object.fromEntries(Object.keys(headers).map((k) => [k, MASK]));
+  if (typeof def.bearer_token === "string" || typeof def.bearerToken === "string") out.bearerToken = MASK;
+  if (typeof def.bearer_token_env_var === "string") out.bearerTokenEnvVar = def.bearer_token_env_var;
+  if (typeof def.type === "string") out.type = def.type;
+  return out;
+}
+function maskHeaderArg(s) {
+  const str = String(s || "");
+  const hdr = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(str);
+  if (hdr) return `${hdr[1]}: ${MASK}`;
+  if (/\b(?:Bearer|Basic)\s+\S+/i.test(str)) return str.replace(/(\b(?:Bearer|Basic)\s+)\S+/gi, `$1${MASK}`);
+  return MASK;
+}
+function maskUrl(u) {
+  const raw = String(u || "");
+  try {
+    const url = new URL(raw);
+    let out = raw;
+    if (url.username || url.password) {
+      url.username = url.username ? "__HMD_MASK__" : "";
+      url.password = url.password ? "__HMD_MASK__" : "";
+      out = url.toString();
+    } else {
+      out = url.toString();
+    }
+    let changed = out !== raw;
+    for (const k of [...url.searchParams.keys()]) {
+      if (secretish(k)) { url.searchParams.set(k, "__HMD_MASK__"); changed = true; }
+    }
+    return changed ? url.toString().replace(/__HMD_MASK__/g, MASK) : raw;
+  } catch {
+    return raw
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s:]+)?(?::([^/@\s]+))?@/gi, (_, p, u1, p1) => `${p}${u1 ? MASK : ""}${p1 ? `:${MASK}` : ""}@`)
+      .replace(/([?&][^=&]*(?:token|key|secret|auth|passw|pwd)[^=&]*=)[^&]*/gi, `$1${MASK}`);
+  }
+}
+const hasInlineSecret = (def) => {
+  const m = maskServer(def);
+  return JSON.stringify({ a: m.args, u: m.url, b: m.bearerToken }).includes(MASK);
+};
+
+/**
+ * MCP config locations. NOTE: "claude-code" is the Claude Code user config (which also holds account data). It is
+ * read ONLY here, ONLY to extract its top-level `mcpServers` map (masked before it leaves this module), and it is NEVER
+ * written: Claude Code bridges target the active project's .mcp.json instead.
+ */
+export function mcpConfigPaths({ homeDir = os.homedir(), dataDir = null } = {}) {
+  return {
+    antigravity: path.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+    "claude-code": path.join(homeDir, ".claude.json"),
+    "claude-settings": path.join(homeDir, ".claude", "settings.json"),
+    codex: path.join(homeDir, ".codex", "config.toml"),
+    qwen: path.join(homeDir, ".qwen", "settings.json"),
+    copilot: path.join(homeDir, ".copilot", "mcp-config.json"),
+    hmd: dataDir ? path.join(dataDir, "mcp_servers.json") : null,
+  };
+}
+
+/** Raw (UNMASKED) MCP server definitions per source. Internal only: never send this over HTTP. */
+export function readMcpRaw({ homeDir = os.homedir(), dataDir = null } = {}) {
+  const P = mcpConfigPaths({ homeDir, dataDir });
+  const out = [];
+  const addMap = (source, file, map) => {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return;
+    for (const [name, def] of Object.entries(map)) if (def && typeof def === "object" && MCP_NAME_RE.test(name)) out.push({ source, file, name, def });
+  };
+  addMap("antigravity", P.antigravity, readJson(P.antigravity)?.mcpServers);
+  addMap("claude-code", P["claude-code"], readJson(P["claude-code"])?.mcpServers); // only mcpServers is kept
+  addMap("claude-code", P["claude-settings"], readJson(P["claude-settings"])?.mcpServers);
+  const toml = readText(P.codex, 4 * 1024 * 1024);
+  if (toml != null) { try { addMap("codex", P.codex, parseToml(toml).mcp_servers); } catch { /* unparseable: skipped */ } }
+  if (P.hmd) addMap("hmd", P.hmd, readJson(P.hmd)?.mcpServers);
+  return out;
+}
+
+/** MCP servers for the API: every secret value masked. */
+export function discoverMcpServers({ homeDir = os.homedir(), dataDir = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const disabled = new Set(normalizeExtensions(extensions).disabledMcp);
+  return readMcpRaw({ homeDir, dataDir }).map(({ source, name, def }) => {
+    const id = `${source}:${name}`;
+    const m = maskServer(def);
+    return { id, name, source, transport: m.url ? "http" : "stdio", ...m, envKeys: Object.keys(m.env || {}), enabled: !disabled.has(id) && def.disabled !== true && def.enabled !== false, editable: source === "hmd" };
+  });
+}
+
+/** Validate + apply an add / update / delete of an HMD-managed MCP server in <dataDir>/mcp_servers.json. */
+export function upsertCustomMcp(dataDir, body = {}) {
+  if (!dataDir) throw new Error("no data folder");
+  const file = path.join(dataDir, "mcp_servers.json");
+  const cur = readJson(file);
+  const servers = cur && typeof cur.mcpServers === "object" && !Array.isArray(cur.mcpServers) ? { ...cur.mcpServers } : {};
+  const action = body.action || (body.delete === true ? "delete" : "upsert");
+  const name = body.name;
+  if (typeof name !== "string" || !MCP_NAME_RE.test(name)) throw new Error("name must be 1-64 letters, digits, dot, dash or underscore");
+  if (action === "delete") {
+    if (!servers[name]) throw new Error("unknown custom MCP server");
+    delete servers[name];
+  } else if (action === "upsert") {
+    const prev = servers[name] || {};
+    const def = {};
+    const command = typeof body.command === "string" ? body.command.trim() : "";
+    const url = typeof body.url === "string" ? body.url.trim() : "";
+    if (!command && !url) throw new Error("command or url required");
+    if (command && url) throw new Error("use either command or url, not both");
+    if (command) {
+      if (command.length > 400 || /[\r\n\0]/.test(command)) throw new Error("command must be a single line of at most 400 characters");
+      def.command = command;
+      const args = body.args == null ? [] : body.args;
+      if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === "string" && a.length <= 1000 && !/[\r\n\0]/.test(a))) throw new Error("args must be a list of at most 64 single-line strings");
+      if (args.includes(MASK)) throw new Error("args must not contain the masked placeholder");
+      def.args = args;
+    } else {
+      if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 1000 || url.includes(MASK)) throw new Error("url must be an http(s) URL");
+      def.url = url;
+    }
+    for (const field of ["env", "headers"]) {
+      const v = body[field];
+      if (v == null) continue;
+      if (typeof v !== "object" || Array.isArray(v) || Object.keys(v).length > 64) throw new Error(`${field} must be an object of at most 64 entries`);
+      const clean = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (field === "env" ? !ENV_KEY_RE.test(k) : !/^[A-Za-z0-9-]{1,128}$/.test(k)) throw new Error(`${field} key '${String(k).slice(0, 40)}' is not valid`);
+        if (typeof x !== "string" || x.length > 4096 || /[\r\n\0]/.test(x)) throw new Error(`${field} values must be single-line strings`);
+        // The UI only ever sees MASK: sending it back means "keep the stored value" (never overwrite a real secret).
+        if (x === MASK) { if (typeof prev[field]?.[k] === "string") clean[k] = prev[field][k]; continue; }
+        clean[k] = x;
+      }
+      if (Object.keys(clean).length) def[field] = clean;
+    }
+    servers[name] = def;
+  } else throw new Error("action must be upsert or delete");
+  fs.mkdirSync(dataDir, { recursive: true });
+  writeAtomic(file, JSON.stringify({ mcpServers: servers }, null, 2));
+  return { ok: true, action, name };
+}
+
+// ---------------------------------------------------------------- UI plugins & themes
+
+const SAFE_REL_RE = /^(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[\w./ -]{1,200}$/;
+
+/** Validate a hivemind-plugin.json manifest. Returns a clean copy or throws. */
+export function validateManifest(m) {
+  if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("hivemind-plugin.json must be a JSON object");
+  const str = (k, max, req = false) => {
+    const v = m[k];
+    if (v == null || v === "") { if (req) throw new Error(`manifest.${k} is required`); return undefined; }
+    if (typeof v !== "string" || v.length > max || /[\r\n<>]/.test(v)) throw new Error(`manifest.${k} must be a single-line string of at most ${max} characters`);
+    return v.trim();
+  };
+  const id = str("id", 64, true);
+  if (!PLUGIN_ID_RE.test(id)) throw new Error("manifest.id must be lowercase letters, digits, dash or underscore (max 64)");
+  const out = { id, name: str("name", 80, true), version: str("version", 32) || "0.0.0", description: str("description", 500) || "", author: str("author", 80) || "" };
+  for (const k of ["cssFile", "skillsDir"]) {
+    const v = str(k, 200);
+    if (v === undefined) continue;
+    if (!SAFE_REL_RE.test(v) || path.isAbsolute(v) || /^[A-Za-z]:/.test(v)) throw new Error(`manifest.${k} must be a relative path inside the plugin`);
+    if (k === "cssFile" && !/\.css$/i.test(v)) throw new Error("manifest.cssFile must end in .css");
+    out[k] = v.replace(/\\/g, "/");
+  }
+  const lp = str("layoutPreset", 64);
+  if (lp !== undefined) out.layoutPreset = lp;
+  return out;
+}
+
+export const pluginsDir = (dataDir) => path.join(dataDir, "plugins");
+
+function readManifest(dir) {
+  const j = readJson(path.join(dir, "hivemind-plugin.json"));
+  if (!j) throw new Error("hivemind-plugin.json not found or not valid JSON");
+  return validateManifest(j);
+}
+
+/** Installed HMD plugins (<dataDir>/plugins/<id>/hivemind-plugin.json). */
+export function listPlugins({ dataDir, extensions = DEFAULT_EXTENSIONS } = {}) {
+  if (!dataDir) return [];
+  const enabled = new Set(normalizeExtensions(extensions).enabledPlugins);
+  const out = [];
+  for (const id of listDirs(pluginsDir(dataDir))) {
+    if (!PLUGIN_ID_RE.test(id)) continue;
+    try {
+      const m = readManifest(path.join(pluginsDir(dataDir), id));
+      if (m.id !== id) continue;
+      out.push({ ...m, hasCss: Boolean(m.cssFile), enabled: enabled.has(id), skills: listDirs(path.join(pluginsDir(dataDir), id, "skills")).length });
+    } catch { /* invalid plugin folder: ignored */ }
+  }
+  return out;
+}
+
+function copyTreeSafe(src, dst, budget) {
+  let entries; try { entries = fs.readdirSync(src, { withFileTypes: true }); } catch { return; }
+  fs.mkdirSync(dst, { recursive: true });
+  for (const e of entries) {
+    if (e.name === ".git" || e.isSymbolicLink()) continue;
+    const s = path.join(src, e.name); const d = path.join(dst, e.name);
+    if (e.isDirectory()) copyTreeSafe(s, d, budget);
+    else if (e.isFile()) {
+      const size = fs.statSync(s).size;
+      if (++budget.files > PLUGIN_COPY_MAX_FILES || (budget.bytes += size) > PLUGIN_COPY_MAX_BYTES) throw new Error("plugin is too large (max 400 files / 8 MB)");
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+/** Copy a validated plugin folder (manifest + cssFile + skills/) into <dataDir>/plugins/<id>. */
+export function installPluginFromDir(srcDir, dataDir) {
+  if (!dataDir) throw new Error("no data folder");
+  if (typeof srcDir !== "string" || !srcDir.trim()) throw new Error("path required");
+  const src = path.resolve(srcDir);
+  let st; try { st = fs.statSync(src); } catch { throw new Error("plugin folder not found"); }
+  if (!st.isDirectory()) throw new Error("path must be a folder containing hivemind-plugin.json");
+  const m = readManifest(src);
+  const root = pluginsDir(dataDir);
+  const dest = path.join(root, m.id);
+  if (!isInside(root, dest) || dest === root) throw new Error("invalid plugin id");
+  const stage = path.join(root, `.stage-${m.id}-${crypto.randomBytes(4).toString("hex")}`);
+  fs.mkdirSync(stage, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(stage, "hivemind-plugin.json"), JSON.stringify(m, null, 2));
+    if (m.cssFile) {
+      const css = path.resolve(src, m.cssFile);
+      if (!isInside(src, css)) throw new Error("cssFile escapes the plugin folder");
+      let cs; try { cs = fs.lstatSync(css); } catch { throw new Error(`cssFile ${m.cssFile} not found`); }
+      if (!cs.isFile() || cs.isSymbolicLink()) throw new Error("cssFile must be a regular file");
+      if (cs.size > PLUGIN_CSS_MAX) throw new Error("cssFile is larger than 512 KB");
+      const out = path.join(stage, m.cssFile);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.copyFileSync(css, out);
+    }
+    const skillsSrc = path.resolve(src, m.skillsDir || "skills");
+    if (isInside(src, skillsSrc) && fs.existsSync(skillsSrc)) copyTreeSafe(skillsSrc, path.join(stage, "skills"), { files: 0, bytes: 0 });
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.renameSync(stage, dest);
+  } catch (e) {
+    fs.rmSync(stage, { recursive: true, force: true });
+    throw e;
+  }
+  return { ...m, hasCss: Boolean(m.cssFile) };
+}
+
+/** Shallow-clone a public GitHub repo into a temp folder, validate its manifest, then install it. */
+export async function installPluginFromGithub(url, dataDir, { gitImpl = null } = {}) {
+  if (typeof url !== "string" || !GITHUB_URL_RE.test(url.trim())) throw new Error("url must be a public GitHub repository URL (github.com/<owner>/<repo>)");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-plugin-"));
+  const dir = path.join(tmpRoot, "repo");
+  try {
+    const clone = gitImpl || ((u, d) => execHiddenAsync("git", ["clone", "--depth", "1", "--no-tags", "--single-branch", "--", u, d], { timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" } }));
+    const r = await clone(url.trim(), dir);
+    if (!r?.ok) throw new Error(`git clone failed: ${String(r?.error || r?.stderr || "unknown error").split(/\r?\n/)[0].slice(0, 200)}`);
+    return installPluginFromDir(dir, dataDir);
+  } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+}
+
+/** Remove <dataDir>/plugins/<id> (strict id + containment check). */
+export function uninstallPlugin(dataDir, id) {
+  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  const root = pluginsDir(dataDir); const dir = path.join(root, id);
+  if (!isInside(root, dir) || dir === path.resolve(root)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  if (!fs.existsSync(path.join(dir, "hivemind-plugin.json"))) throw Object.assign(new Error("plugin not installed"), { status: 404 });
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { ok: true, id };
+}
+
+/** Absolute path of an installed plugin's CSS file (contained, regular file, <= 512 KB) or throws {status}. */
+export function pluginCssFile(dataDir, id) {
+  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  const dir = path.join(pluginsDir(dataDir), id);
+  let m; try { m = readManifest(dir); } catch { throw Object.assign(new Error("plugin not installed"), { status: 404 }); }
+  if (!m.cssFile) throw Object.assign(new Error("plugin has no stylesheet"), { status: 404 });
+  const file = path.resolve(dir, m.cssFile);
+  let real; try { real = fs.realpathSync(file); } catch { throw Object.assign(new Error("stylesheet not found"), { status: 404 }); }
+  if (!isInside(fs.realpathSync(dir), real)) throw Object.assign(new Error("forbidden"), { status: 403 });
+  const st = fs.statSync(real);
+  if (!st.isFile()) throw Object.assign(new Error("stylesheet not found"), { status: 404 });
+  if (st.size > PLUGIN_CSS_MAX) throw Object.assign(new Error("stylesheet larger than 512 KB"), { status: 413 });
+  return real;
+}
+
+// ---------------------------------------------------------------- Cross-CLI bridges
+
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+const stamp = (now) => new Date(now).toISOString().replace(/[:.]/g, "-");
+function backup(file, now) {
+  const b = `${file}.${stamp(now)}.bak`;
+  fs.copyFileSync(file, b);
+  return b;
+}
+
+/** Where each target CLI keeps skills / its project rule file / its MCP config. */
+export function bridgeTargetInfo(target, { homeDir = os.homedir(), projectPath = null } = {}) {
+  const P = mcpConfigPaths({ homeDir });
+  switch (target) {
+    case "antigravity": return { skillsDir: path.join(homeDir, ".gemini", "config", "skills"), ruleFile: "AGENTS.md", mcpFile: P.antigravity, mcpFormat: "json", skillSources: ["antigravity"] };
+    // Claude Code MCP servers are bridged into the active project's .mcp.json (the user config is never written).
+    case "claude": return { skillsDir: path.join(homeDir, ".claude", "skills"), ruleFile: "CLAUDE.md", mcpFile: projectPath ? path.join(projectPath, ".mcp.json") : null, mcpFormat: "json", skillSources: ["claude-code"] };
+    case "codex": return { skillsDir: path.join(homeDir, ".codex", "skills"), ruleFile: "AGENTS.md", mcpFile: P.codex, mcpFormat: "toml", skillSources: [] };
+    case "qwen": return { skillsDir: path.join(homeDir, ".qwen", "skills"), ruleFile: "AGENTS.md", mcpFile: P.qwen, mcpFormat: "json", skillSources: [] };
+    case "copilot": return { skillsDir: path.join(homeDir, ".copilot", "skills"), ruleFile: "AGENTS.md", mcpFile: P.copilot, mcpFormat: "json", skillSources: [] };
+    default: return null;
+  }
+}
+
+const SOURCE_TARGET = { antigravity: "antigravity", "claude-code": "claude", codex: "codex" };
+
+/** Non-secret copy of an MCP definition for another CLI: env values with secret-looking names are left out. */
+function portableMcp(def) {
+  const out = {}; const omitted = [];
+  if (typeof def.command === "string") { out.command = def.command; if (Array.isArray(def.args)) out.args = def.args.map(String); }
+  if (typeof def.url === "string") out.url = def.url;
+  if (def.env && typeof def.env === "object") {
+    const env = {};
+    for (const [k, v] of Object.entries(def.env)) {
+      if (secretish(k) || typeof v !== "string" || v === MASK) { omitted.push(k); continue; }
+      env[k] = v;
+    }
+    if (Object.keys(env).length) out.env = env;
+  }
+  const headers = def.headers || def.http_headers;
+  if (headers && typeof headers === "object") omitted.push(...Object.keys(headers).map((k) => `header ${k}`)); // header values are never copied
+  return { def: out, omitted };
+}
+
+const tomlKey = (k) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
+const tomlStr = (s) => JSON.stringify(String(s));
+function tomlSection(name, def) {
+  const lines = ["", `[mcp_servers.${tomlKey(name)}]`];
+  if (def.command) lines.push(`command = ${tomlStr(def.command)}`);
+  if (def.args) lines.push(`args = [${def.args.map(tomlStr).join(", ")}]`);
+  if (def.url) lines.push(`url = ${tomlStr(def.url)}`);
+  if (def.env) { lines.push("", `[mcp_servers.${tomlKey(name)}.env]`); for (const [k, v] of Object.entries(def.env)) lines.push(`${tomlKey(k)} = ${tomlStr(v)}`); }
+  return lines.join("\n");
+}
+
+/**
+ * Build the bridge plan. Nothing is written. Returns { actions: [{ target, kind, path, action, reason, name? }] }.
+ * opts: { targets, includeSkills, includeRules, includeMcp, homeDir, dataDir, projectPath, extensions }
+ */
+export function planBridge({ targets = [], includeSkills = true, includeRules = true, includeMcp = true, homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  if (!Array.isArray(targets) || !targets.length) throw new Error(`targets must list at least one of ${BRIDGE_TARGETS.join(", ")}`);
+  for (const t of targets) if (!BRIDGE_TARGETS.includes(t)) throw new Error(`unknown bridge target '${String(t).slice(0, 40)}'`);
+  const actions = []; const internal = [];
+  const push = (a, op) => { actions.push(a); internal.push(op || null); };
+  const skills = includeSkills ? discoverSkills({ homeDir, dataDir, projectPath, extensions }).filter((s) => s.enabled) : [];
+  const rules = includeRules ? discoverRules({ homeDir, projectPath, extensions }).filter((r) => r.enabled && r.scope === "project") : [];
+  const mcp = includeMcp ? readMcpRaw({ homeDir, dataDir }).filter((x) => !new Set(normalizeExtensions(extensions).disabledMcp).has(`${x.source}:${x.name}`)) : [];
+
+  for (const target of [...new Set(targets)]) {
+    const info = bridgeTargetInfo(target, { homeDir, projectPath });
+    // ---- skills: <skillsDir>/<slug>/SKILL.md. A slug the target already has (in any folder) is never copied again,
+    // so skills bridged out earlier cannot round-trip back as duplicates.
+    const seen = new Set();
+    const nativeSlugs = new Set(skills.filter((s) => info.skillSources.includes(s.source) || isInside(info.skillsDir, s.path)).map((s) => s.slug));
+    for (const s of skills) {
+      if (seen.has(s.slug)) continue; seen.add(s.slug);
+      const dest = path.join(info.skillsDir, s.slug, "SKILL.md");
+      const base = { target, kind: "skill", name: s.slug, path: dest };
+      if (nativeSlugs.has(s.slug) || path.resolve(dest) === path.resolve(s.path)) { push({ ...base, action: "skip", reason: "already native to this CLI" }); continue; }
+      const srcText = readText(s.path);
+      if (srcText == null) { push({ ...base, action: "skip", reason: "source skill unreadable" }); continue; }
+      const existing = readText(dest);
+      if (existing === srcText) push({ ...base, action: "skip", reason: "already up to date" });
+      else if (existing != null || fs.existsSync(dest)) push({ ...base, action: "skip", reason: "a different skill with this name already exists (left untouched)" });
+      else push({ ...base, action: "create", reason: `copy SKILL.md from ${s.source}` }, { type: "skill", dest, text: srcText });
+    }
+    // ---- rules: sync project AGENTS.md <-> CLAUDE.md
+    if (includeRules && projectPath) {
+      const dest = path.join(projectPath, info.ruleFile);
+      const src = rules.find((r) => r.name !== info.ruleFile);
+      const base = { target, kind: "rule", name: info.ruleFile, path: dest };
+      if (fs.existsSync(dest)) push({ ...base, action: "skip", reason: `${info.ruleFile} already exists in the project (left untouched)` });
+      else if (!src) push({ ...base, action: "skip", reason: "no enabled project rule file to sync from" });
+      else if (!actions.some((a) => a.kind === "rule" && a.path === dest && a.action === "create")) {
+        const text = readText(src.path, 1024 * 1024);
+        if (text == null) push({ ...base, action: "skip", reason: "source rule file unreadable" });
+        else push({ ...base, action: "create", reason: `sync from ${src.name}` }, { type: "rule", dest, text });
+      } else push({ ...base, action: "skip", reason: "already planned for another target" });
+    }
+    // ---- MCP: add missing non-secret server definitions
+    if (includeMcp && !info.mcpFile) {
+      push({ target, kind: "mcp", name: "*", path: null, action: "skip", reason: "open a project first (Claude Code MCP servers are bridged into <project>/.mcp.json)" });
+    } else if (includeMcp) {
+      const existing = readExistingMcpNames(info);
+      const nativeNames = new Set(mcp.filter((x) => SOURCE_TARGET[x.source] === target).map((x) => x.name));
+      const adds = [];
+      for (const x of mcp) {
+        const base = { target, kind: "mcp", name: x.name, path: info.mcpFile };
+        if (SOURCE_TARGET[x.source] === target || nativeNames.has(x.name)) { push({ ...base, action: "skip", reason: "already native to this CLI" }); continue; }
+        if (existing.names.has(x.name) || adds.some((a) => a.name === x.name)) { push({ ...base, action: "skip", reason: "server already configured in target (existing values preserved)" }); continue; }
+        if (hasInlineSecret(x.def)) { push({ ...base, action: "skip", reason: "definition carries inline secrets in args / url (not copied)" }); continue; }
+        if (existing.unreadable) { push({ ...base, action: "skip", reason: "target config is not valid JSON / TOML (left untouched)" }); continue; }
+        const { def, omitted } = portableMcp(x.def);
+        adds.push({ name: x.name, def });
+        push({ ...base, action: existing.exists ? "update" : "create", reason: `add from ${x.source}${omitted.length ? ` · ${omitted.length} secret env value(s) not copied (${omitted.join(", ")}) — set them in the target CLI` : ""}` }, { type: "mcp", target, info, name: x.name, def });
+      }
+    }
+  }
+  return { actions, internal };
+}
+
+function readExistingMcpNames(info) {
+  if (!fs.existsSync(info.mcpFile)) return { exists: false, names: new Set() };
+  const text = readText(info.mcpFile, 16 * 1024 * 1024);
+  if (text == null) return { exists: true, unreadable: true, names: new Set() };
+  try {
+    if (info.mcpFormat === "toml") return { exists: true, names: new Set(Object.keys(parseToml(text).mcp_servers || {})) };
+    const j = JSON.parse(text.replace(/^﻿/, ""));
+    if (!j || typeof j !== "object" || Array.isArray(j)) return { exists: true, unreadable: true, names: new Set() };
+    return { exists: true, names: new Set(Object.keys(j.mcpServers || {})) };
+  } catch { return { exists: true, unreadable: true, names: new Set() }; }
+}
+
+/** Dry-run plan for the API. */
+export function previewBridge(opts) {
+  const { actions } = planBridge(opts);
+  return { actions, summary: summarize(actions) };
+}
+const summarize = (actions) => ({ create: actions.filter((a) => a.action === "create").length, update: actions.filter((a) => a.action === "update").length, skip: actions.filter((a) => a.action === "skip").length });
+
+/**
+ * Apply the bridge plan. Skills / rules are only ever CREATED (never overwrite). MCP configs: a timestamped .bak of an
+ * existing file is written first, every existing key / server / env value is preserved, and only missing servers are
+ * appended. MASK is never written. Returns { actions, backups, summary }.
+ */
+export function applyBridge(opts = {}) {
+  const now = opts.now || Date.now();
+  const { actions, internal } = planBridge(opts);
+  const backups = [];
+  const mcpByFile = new Map();
+  internal.forEach((op, i) => {
+    if (!op) return;
+    try {
+      if (op.type === "skill" || op.type === "rule") {
+        if (fs.existsSync(op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "appeared before apply (left untouched)" }; return; }
+        writeAtomic(op.dest, op.text);
+        actions[i] = { ...actions[i], done: true };
+      } else if (op.type === "mcp") {
+        const k = op.info.mcpFile;
+        if (!mcpByFile.has(k)) mcpByFile.set(k, { info: op.info, adds: [] });
+        mcpByFile.get(k).adds.push({ name: op.name, def: op.def, index: i });
+      }
+    } catch (e) { actions[i] = { ...actions[i], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` }; }
+  });
+  for (const [file, { info, adds }] of mcpByFile) {
+    try {
+      const exists = fs.existsSync(file);
+      if (JSON.stringify(adds).includes(MASK)) throw new Error("refusing to write a masked placeholder");
+      if (info.mcpFormat === "toml") {
+        const cur = exists ? fs.readFileSync(file, "utf8") : "";
+        const names = new Set(Object.keys(parseToml(cur).mcp_servers || {}));
+        const fresh = adds.filter((a) => !names.has(a.name));
+        if (!fresh.length) continue;
+        if (exists) backups.push(backup(file, now));
+        writeAtomic(file, `${cur.replace(/\s*$/, "")}${cur.trim() ? "\n" : ""}${fresh.map((a) => tomlSection(a.name, a.def)).join("\n")}\n`.replace(/^\n+/, ""));
+      } else {
+        const raw = exists ? fs.readFileSync(file, "utf8").replace(/^﻿/, "") : "";
+        const j = raw.trim() ? JSON.parse(raw) : {};
+        if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("target config is not a JSON object");
+        const servers = j.mcpServers && typeof j.mcpServers === "object" && !Array.isArray(j.mcpServers) ? j.mcpServers : {};
+        let added = 0;
+        for (const a of adds) if (!(a.name in servers)) { servers[a.name] = a.def; added++; }
+        if (!added) continue;
+        if (exists) backups.push(backup(file, now));
+        writeAtomic(file, `${JSON.stringify({ ...j, mcpServers: servers }, null, 2)}\n`);
+      }
+      for (const a of adds) actions[a.index] = { ...actions[a.index], done: true };
+    } catch (e) {
+      for (const a of adds) actions[a.index] = { ...actions[a.index], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` };
+    }
+  }
+  return { actions, backups, summary: summarize(actions) };
+}
+
+// ---------------------------------------------------------------- one-call snapshot for GET /api/extensions
+
+export function extensionsSnapshot({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const skills = discoverSkills({ homeDir, dataDir, projectPath, extensions });
+  const rules = discoverRules({ homeDir, projectPath, extensions });
+  const mcpServers = discoverMcpServers({ homeDir, dataDir, extensions });
+  const plugins = listPlugins({ dataDir, extensions });
+  const bridges = BRIDGE_TARGETS.map((t) => {
+    const i = bridgeTargetInfo(t, { homeDir, projectPath });
+    return { id: t, skillsDir: i.skillsDir, ruleFile: i.ruleFile, mcpFile: i.mcpFile, installed: fs.existsSync(path.dirname(i.skillsDir)) };
+  });
+  return {
+    skills: skills.map(({ bytes, ...s }) => s), // eslint-disable-line no-unused-vars
+    rules, mcpServers, plugins, bridges,
+  };
+}

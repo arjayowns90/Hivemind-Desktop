@@ -1,9 +1,10 @@
 // Local HTTP + SSE API server. Binds to 127.0.0.1 only.
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { execHidden, findGitRoot } from "./subprocess.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -17,6 +18,8 @@ import { TerminalManager, TERMINAL_KINDS, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { createVoiceService } from "./voice.mjs";
+import { extensionsSnapshot, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
+import { listImportableChats, loadChat, importedKey, SOURCE_LABEL } from "./chat_import.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -63,13 +66,20 @@ function readBody(req, limit = MAX_BODY) {
   });
 }
 
-function git(args, cwd, maxBuffer = 20 * 1024 * 1024) {
+/**
+ * Run a read-only git command in a project folder. Zero-flash: git is never spawned for a folder that does not exist
+ * or is not inside a git work tree (pure fs check), so idle non-git projects cost nothing on the 20 s UI poll.
+ * Returns { ok, stdout, error, noGit?, spawned }.
+ */
+export function runGit(args, cwd, { maxBuffer = 20 * 1024 * 1024, execImpl = execHidden, findRoot = findGitRoot } = {}) {
   return new Promise((resolve) => {
-    execFile("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true, timeout: 15_000, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: stdout || "", error: err ? String(stderr || err.message).trim().slice(0, 400) : null });
+    if (!cwd || !fs.existsSync(cwd) || !findRoot(cwd)) return resolve({ ok: false, noGit: true, spawned: false, stdout: "", error: "not a git repository" });
+    execImpl("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true, timeout: 15_000, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
+      resolve({ ok: !err, spawned: true, stdout: stdout || "", error: err ? String(stderr || err.message).trim().slice(0, 400) : null });
     });
   });
 }
+const git = (args, cwd) => runGit(args, cwd);
 
 /** Parse planned.md into waves: [{ title, done, total }] (headings with at least one checkbox item). */
 export function parsePlannedWaves(text) {
@@ -108,6 +118,8 @@ export async function startServer({
   voiceFetch = undefined,
   requireAuth = undefined,
   accessToken = undefined,
+  homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
+  pluginGitClone = null, // v1.2: injectable `git clone` for GitHub plugin installs (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -216,6 +228,20 @@ export async function startServer({
     }
     broadcast(type, data);
   };
+  // ---- v1.2 Plugins / Skills / Rules / MCP (filesystem scans are cached for a few seconds) ----
+  const activeProjectPath = () => { const pr = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null; return pr?.path || null; };
+  let extCache = null;
+  const extOpts = (projectPath = activeProjectPath()) => ({ homeDir, dataDir, projectPath, extensions: store.getExtensions() });
+  const skillsFor = (projectPath) => {
+    const key = JSON.stringify([projectPath, store.getExtensions()]);
+    if (extCache && extCache.key === key && Date.now() - extCache.at < 5000) return extCache;
+    const o = extOpts(projectPath);
+    extCache = { key, at: Date.now(), skills: discoverSkills(o), rules: discoverRules(o) };
+    return extCache;
+  };
+  const extSnapshot = () => extensionsSnapshot(extOpts());
+  const extChanged = () => { extCache = null; broadcast("extensions", { at: Date.now() }); };
+
   const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
   const orchestrator = new Orchestrator({
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
@@ -224,6 +250,12 @@ export async function startServer({
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
+    getExtensions: async ({ project } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null)) }),
+    resolveSkill: async (name, { project } = {}) => {
+      const sk = findSkillForSlash(skillsFor(project?.path || null).skills, name);
+      const body = sk ? loadSkillBody(sk) : null;
+      return sk && body ? { slug: sk.slug, name: sk.name, source: sk.source, body } : null;
+    },
     ...guardOptions,
   });
 
@@ -528,6 +560,7 @@ export async function startServer({
         const cwd = projectCwd(url);
         if (!cwd) return send(res, 400, { error: "no project selected" });
         const r = await git(["status", "--porcelain=v1", "-b"], cwd);
+        if (r.noGit) return send(res, 200, { branch: null, head: "", changes: [], count: 0, noGit: true });
         if (!r.ok) return send(res, 500, { error: r.error });
         const lines = r.stdout.split(/\r?\n/).filter(Boolean);
         const head = lines[0]?.startsWith("## ") ? lines.shift().slice(3) : "";
@@ -540,8 +573,91 @@ export async function startServer({
         const file = url.searchParams.get("path");
         if (file) args.push("--", file);
         const r = await git(args, cwd);
+        if (r.noGit) return send(res, 200, { diff: "", noGit: true });
         if (!r.ok) return send(res, 500, { error: r.error });
         return send(res, 200, { diff: r.stdout });
+      }
+      // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)
+      if (m === "GET" && p === "/api/extensions") {
+        return send(res, 200, extSnapshot());
+      }
+      if (m === "POST" && p === "/api/extensions/toggle") {
+        const body = await readBody(req);
+        store.setExtensions(toggleExtension(store.getExtensions(), body));
+        extChanged();
+        return send(res, 200, extSnapshot());
+      }
+      if (m === "POST" && p === "/api/extensions/mcp") {
+        const body = await readBody(req, 64 * 1024);
+        const r = upsertCustomMcp(dataDir, body);
+        extChanged();
+        return send(res, 200, { ...r, mcpServers: extSnapshot().mcpServers });
+      }
+      if (m === "POST" && p === "/api/extensions/plugins/install") {
+        const body = await readBody(req, 8 * 1024);
+        let plugin;
+        if (body.source === "local") plugin = installPluginFromDir(body.path, dataDir);
+        else if (body.source === "github") plugin = await installPluginFromGithub(body.url, dataDir, { gitImpl: pluginGitClone });
+        else return send(res, 400, { error: "source must be local or github" });
+        store.setExtensions(toggleExtension(store.getExtensions(), { kind: "plugin", id: plugin.id, enabled: true }));
+        extChanged();
+        return send(res, 201, { ok: true, plugin, ...extSnapshot() });
+      }
+      let pm;
+      if (m === "DELETE" && (pm = p.match(/^\/api\/extensions\/plugins\/([^/]+)$/))) {
+        const id = decodeURIComponent(pm[1]);
+        if (!PLUGIN_ID_RE.test(id)) return send(res, 400, { error: "invalid plugin id" });
+        uninstallPlugin(dataDir, id);
+        store.setExtensions(toggleExtension(store.getExtensions(), { kind: "plugin", id, enabled: false }));
+        extChanged();
+        return send(res, 200, { ok: true, id, ...extSnapshot() });
+      }
+      if (m === "GET" && (pm = p.match(/^\/api\/extensions\/plugins\/([^/]+)\/style\.css$/))) {
+        let file;
+        try { file = pluginCssFile(dataDir, decodeURIComponent(pm[1])); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        const css = fs.readFileSync(file);
+        res.writeHead(200, { "content-type": "text/css; charset=utf-8", "content-length": css.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
+        return res.end(css);
+      }
+      if (m === "POST" && (p === "/api/extensions/bridge/preview" || p === "/api/extensions/bridge/apply")) {
+        const body = await readBody(req, 16 * 1024);
+        const opts = { ...extOpts(), targets: body.targets, includeSkills: body.includeSkills !== false, includeRules: body.includeRules !== false, includeMcp: body.includeMcp !== false };
+        if (p.endsWith("/preview")) return send(res, 200, { dryRun: true, ...previewBridge(opts) });
+        const r = applyBridge(opts);
+        extChanged();
+        return send(res, 200, { dryRun: false, ...r });
+      }
+      // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
+      if (m === "GET" && p === "/api/import/chats") {
+        const chats = listImportableChats({ homeDir, limit: Number(url.searchParams.get("limit")) || 80 });
+        return send(res, 200, { chats: chats.map((c) => { const t = store.findThreadByImportedKey(c.key); return { ...c, alreadyImported: Boolean(t), threadId: t?.id || null }; }) });
+      }
+      if (m === "POST" && p === "/api/import/chats") {
+        const body = await readBody(req, 64 * 1024);
+        if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) return send(res, 400, { error: "items must list 1-50 { source, id } chats" });
+        const imported = []; const skipped = [];
+        for (const it of body.items) {
+          const source = it?.source; const id = it?.id;
+          const key = typeof source === "string" && typeof id === "string" ? importedKey(source, id) : null;
+          const existing = key ? store.findThreadByImportedKey(key) : null;
+          if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
+          let chat;
+          try { chat = loadChat({ homeDir, source, id }); } catch (e) {
+            if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
+            skipped.push({ source, id, reason: String(e?.message || e) }); continue;
+          }
+          let projectId = null;
+          if (chat.projectPath) {
+            const norm = (x) => path.resolve(x).toLowerCase();
+            const match = store.state.projects.find((pr) => { try { return norm(pr.path) === norm(chat.projectPath); } catch { return false; } });
+            if (match) projectId = match.id;
+            else { try { projectId = store.addProject({ name: path.basename(chat.projectPath) || "Imported", path: chat.projectPath }).id; } catch { projectId = null; } }
+          }
+          if (!projectId) projectId = store.state.activeProjectId || null;
+          const { thread, created } = store.importThread({ title: `${chat.title}`, projectId, importedFrom: SOURCE_LABEL[chat.source] ? chat.source : source, importedKey: chat.key, resumeSessionId: chat.resumeSessionId, messages: chat.messages });
+          if (created) imported.push({ ...thread, messageCount: chat.messages.length }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
+        }
+        return send(res, 200, { imported, skipped });
       }
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });

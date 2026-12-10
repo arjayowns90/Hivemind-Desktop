@@ -46,7 +46,7 @@ function scrubDeep(v, fn, depth = 0) {
 const fmtPct = (v) => (v == null ? "—" : `${Number(v).toFixed(1)}%`);
 
 /** Build the Queen Bee's live context frame. */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20 }) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null }) {
   const lines = [];
   lines.push("# Hivemind Desktop — Queen Bee context");
   lines.push(`Protocol: ${protocol}`);
@@ -61,6 +61,10 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
   lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`));
+  // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
+  const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
+  if (ext.length) lines.push("", "## Skills & rules", ...ext);
+  if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
   if (board) lines.push("", "## Board", `Active workers: ${board.active?.length || 0}${board.title ? ` · ${board.title}` : ""}`);
   const hist = messages.slice(-maxHistory);
   if (hist.length) {
@@ -137,9 +141,11 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = 60_000, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = 60_000, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null }) {
     this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
     this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit;
+    // v1.2: getExtensions({ project }) -> { summary: string[] }; resolveSkill(name, { project }) -> { slug, source, body } | null
+    this.getExtensions = getExtensions; this.resolveSkill = resolveSkill;
     this.checkGuards = checkGuards; this.getHardware = getHardware; this.guardRetryMs = guardRetryMs; this.guardMaxWaitMs = guardMaxWaitMs;
     // Sequential launch lock: workers start one by one, at least launchStaggerMs apart, each with a fresh guard
     // (free RAM) read taken AFTER the previous worker had time to allocate its memory.
@@ -314,6 +320,7 @@ export class Orchestrator {
       project ? `Project: ${project.name} at ${project.path}` : "",
       `Task type: ${item.taskType}`,
       "",
+      item.brief ? `\n${item.brief}\n` : "",
       item.task,
     ].filter((x) => x !== "").join("\n");
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
@@ -407,7 +414,20 @@ export class Orchestrator {
     if (!thread) throw new Error("unknown thread");
     const project = thread.projectId ? this.store.getProject(thread.projectId) : null;
     const slash = parseSlash(text);
-    this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash });
+    // v1.2: `/<skill-name> <rest>` loads that enabled skill's SKILL.md into the Queen / worker prompt.
+    let skill = null;
+    if (slash.skillCandidate && this.resolveSkill) {
+      try { skill = (await this.resolveSkill(slash.skillCandidate, { project })) || null; } catch { skill = null; }
+      if (skill) slash.text = slash.skillText || "";
+    }
+    let extSummary = [];
+    try { extSummary = (await this.getExtensions?.({ project }))?.summary || []; } catch { extSummary = []; }
+    const workerBrief = [
+      skill?.body ? `## Skill /${skill.slug} (follow these instructions)\n${skill.body}` : "",
+      extSummary.length ? `## Skills & rules\n${extSummary.join("\n")}` : "",
+    ].filter(Boolean).join("\n\n");
+    const withBrief = (items) => (workerBrief ? items.map((it) => ({ ...it, brief: workerBrief })) : items);
+    this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash, skill: skill ? skill.slug : null });
 
     const telemetry = await this.getTelemetry();
     const ctxFor = async () => {
@@ -416,6 +436,7 @@ export class Orchestrator {
       return buildQueenContext({
         protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread,
         messages: this.store.getMessages(threadId), board: this.store.sharedBoard?.() || null, hardware,
+        extensions: extSummary, skill,
       });
     };
 
@@ -439,7 +460,7 @@ export class Orchestrator {
       // `/f` (and every other provider shortcut) spawns an EDITABLE worker: readOnly is explicitly false.
       const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
-      results = await this.runWorkers({ threadId, items: [{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }], project, manual: true });
+      results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true });
     } else {
       const context = await ctxFor();
       const q = await this.runQueen({ threadId, project, prompt: `${context}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
@@ -455,7 +476,7 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "done", ok: true });
         return { ok: true, dispatched: 0 };
       }
-      results = await this.runWorkers({ threadId, items: parsed.dispatch, project });
+      results = await this.runWorkers({ threadId, items: withBrief(parsed.dispatch), project });
     }
 
     for (const r of results) {

@@ -1,23 +1,24 @@
 // Settings modal (2-column snap layout): UI style switch + palettes, Account Safety Guards, Hardware & Anti-Lockup
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
-import { api, esc, longName, providerColor, toast } from "./api.js";
+import { api, apiDelete, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
 import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE } from "./customizer.js";
+import { renderExtensions } from "./extensions_panel.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree } from "./flex_tree.js";
 
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["about", "Profile, Data & Sync"]];
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
 const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "gemini", "aider", "opencode"];
 
 const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable: "Fable", codex: "Codex", gemini: "Gemini", qwen: "Qwen", local: "Local models" };
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L }) {
+export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {} }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -163,6 +164,9 @@ ${customizer ? customizerHtml() : ""}`;
         <div class="grid2">${CLIS.map((k) => `<label class="field">${k}<input type="text" data-cli="${k}" placeholder="${esc(clis[k]?.found ? "auto-discovered" : "not found — set a path")}" value="${esc(draft.cliOverrides[k] || "")}"><small>${clis[k]?.found ? `found · ${esc(clis[k].status || clis[k].source || "")}${clis[k].version ? ` · v${esc(clis[k].version)}` : ""}` : "not installed"}</small></label>`).join("")}</div></div>
         <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
+    } else if (section === "extensions") {
+      // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges: changes apply immediately (no "Save" needed).
+      renderExtensions(c, { api, apiDelete, toast, onChanged: onExtensions });
     } else if (section === "council") {
       const ids = (provs?.providers || []).map((p) => p.id);
       const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${providerColor(id)}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
@@ -219,7 +223,7 @@ ${customizer ? customizerHtml() : ""}`;
     return `<div class="set-sec"><h3>Seasonal Weather &amp; Critters</h3><p class="desc">Same as the top-bar season swapper. Off = no animation at all (0% CPU).</p>
       <div class="swatches">${SEASONS.map((s) => `<button class="swatch" data-seasonpick="${s}"><span>${SEASON_ICON[s]}</span>${SEASON_LABEL[s]}</button>`).join("")}</div></div>
       <div class="set-sec"><h3>Dividers &amp; Panel Glass</h3><p class="desc">Splitter lines between docked panes, and frosted panels over patterns / images (text stays on a tinted panel, so it remains legible).</p><div class="grid3">
-        <label class="field">Divider line color<span class="key-row"><input type="color" class="clr" data-apc="dividerColor" value="${esc(ap.dividerColor)}"><code data-apv="dividerColor">${esc(ap.dividerColor)}</code><button type="button" class="btn sm" data-apreset="dividerColor">Theme</button></span><small>#262a33 default (follows the color theme)</small></label>
+        <label class="field">Divider line color<span class="key-row"><input type="color" class="clr" data-apc="dividerColor" value="${esc(ap.dividerColor)}"><code data-apv="dividerColor">${esc(ap.dividerColor)}</code><button type="button" class="btn sm" data-apreset="dividerColor">Theme</button></span><small>#3c4043 default (follows the color theme)</small></label>
         ${rng("dividerWidth", "Divider thickness", 1, 4, "px", "1–4 px")}
         ${rng("panelAlpha", "Panel opacity (glass)", 0, 100, "%", "100% = solid · lower = see-through")}
         ${rng("panelBlur", "Backdrop blur", 0, 24, "px", "0–24 px")}

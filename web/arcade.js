@@ -14,7 +14,7 @@ const GAMES = [
 
 export function createArcade(root) {
   root.innerHTML = `<div class="arcade">
-    <div class="arcade-bar">${GAMES.map((g) => `<button class="pill-btn" data-g="${g.id}">${g.title}</button>`).join("")}<span class="arcade-hint" data-hint></span></div>
+    <div class="arcade-bar">${GAMES.map((g) => `<button class="pill-btn" data-g="${g.id}" data-tip="Play ${g.title}">${g.title}</button>`).join("")}<select class="arcade-pick" aria-label="Game" data-tip="Pick a game">${GAMES.map((g) => `<option value="${g.id}">${g.title}</option>`).join("")}</select><span class="arcade-hint" data-hint></span></div>
     <div class="arcade-field"><canvas tabindex="0" aria-label="Game canvas"></canvas><span class="arcade-fps" data-fps></span></div>
   </div>`;
   const canvas = root.querySelector("canvas");
@@ -40,6 +40,7 @@ export function createArcade(root) {
     const g = GAMES.find((x) => x.id === id) || GAMES[0];
     current = g.id; localStorage.setItem("hmd_arcade_game", g.id);
     root.querySelectorAll("[data-g]").forEach((b) => b.classList.toggle("on", b.dataset.g === g.id));
+    root.querySelector(".arcade-pick").value = g.id;
     if (!modules.has(g.id)) modules.set(g.id, await import(`./games/${g.file}`));
     const mod = modules.get(g.id);
     try { game?.destroy?.(); } catch { /* ignore */ }
@@ -85,6 +86,7 @@ export function createArcade(root) {
   window.addEventListener("keydown", onKey(true));
   window.addEventListener("keyup", onKey(false));
   root.querySelector(".arcade-bar").addEventListener("click", (e) => { const b = e.target.closest("[data-g]"); if (b) load(b.dataset.g); });
+  root.querySelector(".arcade-pick").addEventListener("change", (e) => load(e.target.value)); // narrow panes: compact picker
 
   return {
     async show() { active = true; if (!game) await load(current); else { fit(); start(); } canvas.focus({ preventScroll: true }); },

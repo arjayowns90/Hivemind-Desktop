@@ -5,15 +5,19 @@ import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
 import { createSettings } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
-import { createDock } from "./flex_dock.js";
+import { createDock, observeShape } from "./flex_dock.js";
+import { createUsage } from "./usage_chart.js";
+import { createCommandsStrip } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel } from "./flex_tree.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
 import { diffLineHtml, inlineImageUrls } from "./render_utils.js";
 import { createVoice } from "./voice.js";
+import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
+import { openChatImport } from "./chat_import_modal.js";
 
 // ------------------------------------------------------------------ app state
 const S = {
-  st: null, prov: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
+  st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
   live: new Map(), thinking: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
@@ -233,7 +237,7 @@ function persistAppearance(patch) {
     try { const s = await api("/api/settings", { appearance: p }); if (S.st) S.st.settings = s; } catch (e) { toast(`Appearance not saved: ${e.message}`, { error: true }); }
   }, 300);
 }
-function rerenderColored() { renderCharts(); renderModels(); renderBees(); }
+function rerenderColored() { renderCharts(); renderModels(); renderBees(); commandsStrip.render(); }
 const customizer = {
   get appearance() { return appearance; },
   set: (patch) => persistAppearance(patch),
@@ -256,8 +260,19 @@ const settings = createSettings({
   getState: () => S.st || {}, getProviders: () => S.prov || {},
   applyStyle: (style, palette) => applyStyle(style, palette), onSaved: () => { refreshAll(); voice.refresh(); },
   onStylePicked: (style) => switchProfile(style === "command" ? "Command Center Gen 2" : "Minimalist Gen 1", { toastText: false }),
-  customizer, layout: layoutActions,
+  customizer, layout: layoutActions, onExtensions: (snap) => applyExtensions(snap),
 });
+
+// ------------------------------------------------------------------ v1.2 extensions (skills autocomplete + plugin themes)
+// Enabled HMD UI plugins with a stylesheet get one <link data-hmd-plugin> each; disabling / uninstalling removes it.
+function applyExtensions(snap) {
+  if (!snap) return;
+  S.ext = snap;
+  syncPluginStyles(document, snap.plugins || [], (id, v) => withToken(`/api/extensions/plugins/${encodeURIComponent(id)}/style.css?v=${encodeURIComponent(v || "")}`));
+}
+async function loadExtensions() {
+  try { applyExtensions(await api("/api/extensions")); } catch { /* offline: keep the last snapshot */ }
+}
 
 // ------------------------------------------------------------------ style switch
 function applyStyle(style, palette) {
@@ -268,27 +283,33 @@ function applyStyle(style, palette) {
   if (styleChanged) { renderKpis(); requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); }
 }
 
-// ------------------------------------------------------------------ tooltips (350 ms delay)
+// ------------------------------------------------------------------ tooltips (v1.2: instant, 0 ms)
+// Shown on the same pointerover that enters a [data-tip] element, hidden the moment the pointer leaves it, clicks,
+// scrolls or the window blurs. Clamped to the viewport on both edges.
 {
-  const tip = $("#tooltip"); let timer = 0; let cur = null;
-  const hide = () => { clearTimeout(timer); tip.hidden = true; cur = null; };
-  document.addEventListener("mouseover", (e) => {
-    const el = e.target.closest("[data-tip]");
-    if (el === cur) return;
-    hide();
-    if (!el) return;
+  const tip = $("#tooltip"); let cur = null;
+  const hide = () => { tip.hidden = true; cur = null; };
+  const show = (el) => {
     cur = el;
-    timer = setTimeout(() => {
-      tip.textContent = el.dataset.tip; tip.hidden = false;
-      const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
-      let x = r.left + r.width / 2 - tr.width / 2; x = Math.max(8, Math.min(window.innerWidth - tr.width - 8, x));
-      let y = r.bottom + 8; if (y + tr.height > window.innerHeight - 8) y = r.top - tr.height - 8;
-      tip.style.left = `${x}px`; tip.style.top = `${y}px`;
-    }, 350);
+    tip.textContent = el.dataset.tip; tip.hidden = false;
+    const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
+    let x = r.left + r.width / 2 - tr.width / 2; x = Math.max(8, Math.min(window.innerWidth - tr.width - 8, x));
+    let y = r.bottom + 8; if (y + tr.height > window.innerHeight - 8) y = r.top - tr.height - 8;
+    tip.style.left = `${Math.round(x)}px`; tip.style.top = `${Math.round(Math.max(4, y))}px`;
+  };
+  document.addEventListener("pointerover", (e) => {
+    const el = e.target.closest?.("[data-tip]");
+    if (el === cur) return;
+    if (!el || !el.dataset.tip) { hide(); return; }
+    show(el);
   });
-  document.addEventListener("mousedown", hide);
+  document.addEventListener("pointerout", (e) => { if (cur && !cur.contains(e.relatedTarget)) hide(); });
+  document.addEventListener("pointerdown", hide, true);
+  document.addEventListener("click", hide, true);
+  document.addEventListener("scroll", hide, true);
   window.addEventListener("blur", hide);
 }
+observeShape($(".topbar")); // v1.2: responsive top bar (data-narrow / data-tight)
 
 // ------------------------------------------------------------------ tabs
 // Top-bar tabs show a center-stage panel wherever it is docked (active tab of its stack, or re-opened if closed).
@@ -324,6 +345,7 @@ $("#btnRefresh").onclick = async () => {
   $("#btnRefresh").classList.remove("on");
 };
 $("#btnSettings").onclick = () => settings.open("appearance");
+$("#btnExtensions").onclick = () => settings.open("extensions");
 
 // Frameless window controls: native Tauri IPC commands inside the desktop shell, hidden in a normal browser.
 {
@@ -347,10 +369,10 @@ function threadsForProject() {
 }
 function renderSidebar() {
   const st = S.st; if (!st) return;
-  $("#projList").innerHTML = st.projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}">${esc(p.name)}</li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
+  $("#projList").innerHTML = st.projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}" data-tip="${esc(p.name)}">${esc(p.name)}</li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
   const threads = threadsForProject();
   if (!threads.some((t) => t.id === S.threadId)) S.threadId = threads[0]?.id || null;
-  $("#threadList").innerHTML = threads.map((t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}" title="${esc(t.title)}">${esc(t.title)}</li>`).join("") || `<li class="muted" style="cursor:default">No threads</li>`;
+  $("#threadList").innerHTML = threads.map((t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}" data-tip="${esc(t.title)}">${esc(t.title)}</li>`).join("") || `<li class="muted" style="cursor:default">No threads</li>`;
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
 $("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) selectProject(li.dataset.id); });
@@ -367,6 +389,16 @@ $("#projPill").onclick = (e) => {
 $("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; if (b.dataset.add !== undefined) addProjectModal(); else selectProject(b.dataset.id); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#projMenu")) $("#projMenu").hidden = true; });
 $("#addProject").onclick = () => addProjectModal();
+// v1.2 ↓ Import: 1-click import of Claude Code / Codex / Antigravity chats; opens the imported thread right away.
+async function openImportedThread(t) {
+  await refreshState();
+  const th = S.st?.threads?.find((x) => x.id === t.id);
+  if (!th) return;
+  if (th.projectId && th.projectId !== S.st.activeProjectId) await selectProject(th.projectId);
+  S.threadId = th.id; localStorage.setItem("hmd_thread", th.id);
+  renderSidebar(); renderChat(true); setTab("chat");
+}
+$("#importThreads").onclick = () => openChatImport({ back: $("#modalBack"), api, toast, onImported: (t) => openImportedThread(t) });
 $("#addThread").onclick = async () => {
   try { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
@@ -449,6 +481,11 @@ function renderChat(force = false) {
     } else if (m.role === "queen") {
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
       html.push(`<div class="msg queen"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}</div><div class="msg-body">${md(m.text)}</div></div>`);
+    } else if (m.role === "assistant") {
+      // v1.2 imported CLI chat turn (Claude Code / Codex / Antigravity)
+      const src = m.meta?.source || "";
+      const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
+      html.push(`<div class="msg queen imported"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span></div><div class="msg-body">${md(m.text)}</div></div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
       html.push(`<div class="msg"><div></div>${workerCard(w, m.text)}</div>`);
@@ -480,24 +517,30 @@ const composer = $("#composer");
 let slashSel = 0; let slashItems = [];
 function slashMatches() {
   const v = composer.value;
-  const m = /^(?:\/[a-z]+\s+){0,2}(\/[a-z]*)$/i.exec(v.slice(0, composer.selectionStart));
+  const m = /^(?:\/[a-z]+\s+){0,2}(\/[\w.-]*)$/i.exec(v.slice(0, composer.selectionStart));
   if (!m) return null;
   const q = m[1].toLowerCase();
   const rows = (S.st?.slashCommands || []).filter((r) => r.cmd.startsWith(q));
   const seen = new Set();
-  return rows.filter((r) => { const k = r.kind === "provider" ? r.provider : r.cmd; if (seen.has(k) && !r.cmd.startsWith(q + "")) return false; seen.add(k); return true; });
+  const builtins = rows.filter((r) => { const k = r.kind === "provider" ? r.provider : r.cmd; if (seen.has(k) && !r.cmd.startsWith(q + "")) return false; seen.add(k); return true; });
+  // v1.2: every enabled skill is a /<skill-name> trigger (its SKILL.md is attached to the Queen / worker prompt).
+  const taken = new Set(rows.map((r) => r.cmd));
+  const skillSeen = new Set();
+  const skills = (S.ext?.skills || []).filter((sk) => sk.enabled && `/${sk.slug}`.startsWith(q) && !taken.has(`/${sk.slug}`) && !skillSeen.has(sk.slug) && skillSeen.add(sk.slug))
+    .slice(0, 30).map((sk) => ({ cmd: `/${sk.slug}`, kind: "skill", label: sk.description || sk.name, available: true, aliases: [SOURCE_BADGE[sk.source] || sk.source] }));
+  return [...builtins, ...skills];
 }
 function renderSlash() {
   const pop = $("#slashPop");
   const rows = slashMatches();
   if (!rows || !rows.length) { pop.hidden = true; slashItems = []; return; }
   slashItems = rows; slashSel = Math.min(slashSel, rows.length - 1);
-  pop.innerHTML = rows.map((r, i) => `<div class="slash-item${i === slashSel ? " sel" : ""}" data-i="${i}"><span class="dot${r.available ? " on" : ""}" title="${r.available ? "ready" : r.available === false ? "not installed / unavailable" : "unknown"}"></span><span class="cmd">${esc(r.cmd)}</span><span>${esc(r.label)}</span><span class="alias">${esc((r.aliases || []).join(" "))}</span></div>`).join("");
+  pop.innerHTML = rows.map((r, i) => `<div class="slash-item${i === slashSel ? " sel" : ""}${r.kind === "skill" ? " skill" : ""}" data-i="${i}"><span class="dot${r.available ? " on" : ""}" title="${r.available ? "ready" : r.available === false ? "not installed / unavailable" : "unknown"}"></span><span class="cmd">${esc(r.cmd)}</span><span>${esc(r.label)}</span><span class="alias">${esc((r.aliases || []).join(" "))}</span></div>`).join("");
   pop.hidden = false;
 }
 function acceptSlash(i = slashSel) {
   const r = slashItems[i]; if (!r) return;
-  const pos = composer.selectionStart; const before = composer.value.slice(0, pos).replace(/\/[a-z]*$/i, r.cmd + " ");
+  const pos = composer.selectionStart; const before = composer.value.slice(0, pos).replace(/\/[\w.-]*$/i, r.cmd + " ");
   composer.value = before + composer.value.slice(pos); composer.selectionStart = composer.selectionEnd = before.length;
   $("#slashPop").hidden = true; composer.focus();
 }
@@ -554,7 +597,7 @@ async function loadGit() {
 }
 function renderGit() {
   const g = S.git;
-  $("#gitText").textContent = g ? `${g.branch || "detached"} · ${g.count}` : "no git";
+  $("#gitText").textContent = g && !g.noGit ? `${g.branch || "detached"} · ${g.count}` : "no git";
   $("#diffBadge").hidden = !g?.count; $("#diffBadge").textContent = g?.count > 99 ? "99+" : String(g?.count || 0);
 }
 $("#gitInd").onclick = () => setTab("diffs");
@@ -562,7 +605,7 @@ let diffFile = null;
 async function loadDiffs() {
   await loadGit();
   const g = S.git;
-  $("#diffBranch").innerHTML = g ? `<b style="color:var(--text)">${esc(g.branch || "detached")}</b> · ${g.count} changed` : "No git repository for this project";
+  $("#diffBranch").innerHTML = g && !g.noGit ? `<b style="color:var(--text)">${esc(g.branch || "detached")}</b> · ${g.count} changed` : "No git repository for this project";
   $("#diffFileList").innerHTML = (g?.changes || []).map((c) => `<li data-path="${esc(c.path)}" class="${c.path === diffFile ? "on" : ""}" title="${esc(c.path)}"><span class="st st-${esc(c.status.trim()[0] || "M")}">${esc(c.status.trim() || "M")}</span>${esc(c.path)}</li>`).join("") || `<li class="muted">Working tree clean</li>`;
   if (diffFile || g?.changes?.length) showDiff(diffFile || null);
 }
@@ -584,6 +627,7 @@ $("#diffStaged").onchange = () => showDiff(diffFile);
 
 // ------------------------------------------------------------------ CLI terminal
 const TERM_KINDS = [["claude", "Claude CLI", "claude"], ["codex", "Codex CLI", "codex"], ["agy", "Antigravity CLI", "agy"], ["qwen", "Qwen CLI", "qwen"], ["powershell", "PowerShell", null]];
+const TERM_SHORT = { claude: "Claude", codex: "Codex", agy: "AGY", qwen: "Qwen", powershell: "PS" };
 const termOut = $("#termOut");
 function termAppend(text, cls = "") {
   const clean = String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, ""); // eslint-disable-line no-control-regex
@@ -597,7 +641,7 @@ function renderTermBar() {
   const s = S.term.session; const clis = S.prov?.clis || {};
   $("#termPills").innerHTML = TERM_KINDS.map(([id, label, cli]) => {
     const ok = !cli || clis[cli]?.found;
-    return `<button class="pill-btn${s?.running && s.kind === id ? " on" : ""}" data-kind="${id}" ${ok ? "" : "disabled"} data-tip="${ok ? `Start an interactive ${label} session` : `${label} not installed`}"><span class="dot${ok ? " on" : ""}"></span>${label}</button>`;
+    return `<button class="pill-btn${s?.running && s.kind === id ? " on" : ""}" data-kind="${id}" ${ok ? "" : "disabled"} data-tip="${ok ? `Start an interactive ${label} session` : `${label} not installed`}"><span class="dot${ok ? " on" : ""}"></span><span class="lbl">${label}</span><span class="ab">${TERM_SHORT[id] || label}</span></button>`;
   }).join("");
   $("#termStatus").textContent = s ? (s.running ? `${s.label} · running · pid ${s.pid ?? "?"}` : `${s.label} · exited${s.exitCode != null ? ` (${s.exitCode})` : ""}`) : "idle";
   $("#termStop").disabled = !s?.running; $("#termInput").disabled = !s?.running;
@@ -633,20 +677,14 @@ $("#termInput").addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------------ right dashboard
 const usageOf = (p) => p.usage || {};
-function hbars(el, legendEl, { pctKey, paceKey, segments, axis }) {
-  const rows = (S.prov?.providers || []).filter((p) => usageOf(p)[pctKey] != null);
-  legendEl.innerHTML = rows.map((p) => `<span><i style="background:${providerColor(p.id)}"></i>${esc(shortName(p.id))} ${fmtPct(usageOf(p)[pctKey])}</span>`).join("");
-  if (!rows.length) { el.innerHTML = `<div class="hb-empty">No live readings yet — press Refresh, or run a worker to capture limits.</div>`; return; }
-  const grid = Array.from({ length: segments - 1 }, (_, i) => `<i style="left:${((i + 1) / segments) * 100}%"></i>`).join("");
-  el.innerHTML = `<div class="hb-plot"><div class="hb-grid">${grid}</div>${rows.map((p) => {
-    const u = usageOf(p); const v = Math.max(0, Math.min(100, u[pctKey])); const pace = u[paceKey];
-    return `<div class="hb-row" title="${esc(longName(p.id))}: ${fmtPct(v)} used${pace != null ? ` · pace ${fmtPct(pace)}` : ""}"><span class="hb-name">${esc(shortName(p.id))}</span><span class="hb-track"></span><span class="hb-fill" style="width:${v}%;background:${providerColor(p.id)}"></span>${pace != null ? `<span class="hb-pace" style="left:calc(${pace}% - 1px)"></span>` : ""}</div>`;
-  }).join("")}<div class="hb-axis">${axis.map((a, i) => `<span style="left:${((i + 0.5) / segments) * 100}%">${a}</span>`).join("")}</div></div>`;
-}
-function renderCharts() {
-  hbars($("#wkChart"), $("#wkLegend"), { pctKey: "weeklyPct", paceKey: "weeklyPacePct", segments: 7, axis: [1, 2, 3, 4, 5, 6, 7].map((d) => `Day ${d}`) });
-  hbars($("#fhChart"), $("#fhLegend"), { pctKey: "fiveHPct", paceKey: "fiveHPacePct", segments: 5, axis: ["1h", "2h", "3h", "4h", "5h"] });
-}
+// v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
+const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
+function renderCharts() { usage.render(); }
+// v1.2 Commands strip: provider / effort / context pills editing the chat composer's slash prefix.
+const commandsStrip = createCommandsStrip($("#cmdStrip"), {
+  input: () => $("#composer"), color: providerColor,
+  beforeEdit: () => { if (POPOUT) { toast("The Commands strip edits the main window's chat — re-dock it to use", { ms: 2600 }); return; } if (!dock.isVisible("chat")) setTab("chat"); },
+});
 const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
 function renderModels() {
   const all = S.prov?.providers || [];
@@ -655,7 +693,7 @@ function renderModels() {
   $("#models").innerHTML = shown.map((p) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
-    return `<div class="mcard${p.enabled === false ? " off" : ""}" draggable="true" data-id="${esc(p.id)}" title="${esc(p.label || longName(p.id))} · ${esc(p.tier)}">
+    return `<div class="mcard${p.enabled === false ? " off" : ""}" draggable="true" data-id="${esc(p.id)}" data-tip="${esc(p.label || longName(p.id))} · ${esc(p.tier)} · drag to reorder priority">
       <div class="mc-title"><span class="n" style="color:${col}">#${n}</span>· ${esc(longName(p.id))}</div>
       <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${p.tier === "local" ? "free" : fmtPct(u.weeklyPct)}</span></div>
       <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${p.tier === "local" ? "—" : fmtPct(u.fiveHPct)}</span></div>
@@ -685,7 +723,8 @@ function renderProtocol() {
   $$("#protoSeg button").forEach((b) => b.classList.toggle("on", b.dataset.p === p));
   const paused = p === "wind_down" || p === "end_now";
   const sp = $("#btnStartPause");
-  sp.textContent = paused ? "▶ Start" : "⏸ Pause"; sp.className = `btn ${paused ? "go" : "pause"}`;
+  sp.querySelector("use").setAttribute("href", paused ? "#i-play" : "#i-pause"); sp.querySelector(".lbl").textContent = paused ? "Start" : "Pause";
+  sp.className = `btn ${paused ? "go" : "pause"}`;
   sp.dataset.tip = paused ? "Resume work (protocol Normal)" : "Pause: finish active work, start nothing new (Wind Down)";
 }
 async function setProtocol(protocol) {
@@ -698,8 +737,9 @@ async function setProtocol(protocol) {
 $("#protoSeg").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-p]"); if (!b) return;
   if (b.dataset.p === "end_now" && S.st?.protocol !== "end_now") {
-    if (Date.now() - S.endArmedAt > 3000) { S.endArmedAt = Date.now(); b.classList.add("armed"); b.textContent = "Confirm End?"; setTimeout(() => { b.classList.remove("armed"); b.textContent = "End Now"; }, 3000); return; }
-    b.classList.remove("armed"); b.textContent = "End Now";
+    const lbl = b.querySelector(".lbl");
+    if (Date.now() - S.endArmedAt > 3000) { S.endArmedAt = Date.now(); b.classList.add("armed"); lbl.textContent = "Confirm End?"; b.dataset.tip = "Click again to END NOW"; setTimeout(() => { b.classList.remove("armed"); lbl.textContent = "End Now"; b.dataset.tip = "End Now — stop every worker immediately (click twice to confirm)"; }, 3000); return; }
+    b.classList.remove("armed"); lbl.textContent = "End Now";
   }
   setProtocol(b.dataset.p);
 });
@@ -798,6 +838,7 @@ function connect() {
   on("hello", () => refreshAll());
   ["message", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   on("discovery", () => providersSoon());
+  on("extensions", () => loadExtensions());
   on("voice", () => voice.refresh());
   on("settings", () => voice.refresh());
   on("protocol", (d) => { if (S.st) S.st.protocol = d.protocol; renderProtocol(); renderKpis(); refreshSoon(); });
@@ -807,7 +848,7 @@ function connect() {
     if (!d?.threadId) return;
     if (d.phase === "done") S.thinking.delete(d.threadId); else if (["start", "queen", "review"].includes(d.phase)) S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen");
     if (d.threadId === S.threadId) renderChat();
-    if (d.phase === "done") { loadGit(); loadPlanned(); }
+    if (d.phase === "done") { if (S.st?.activeProjectId) loadGit(); loadPlanned(); }
   });
   on("worker_event", (d) => {
     const ev = d?.event; if (!ev || !d.workerId) return;
@@ -845,16 +886,17 @@ function connect() {
   if (POPOUT) { S.tab = POPOUT; syncTabs(); } else setTab(localStorage.getItem("hmd_tab") || "chat");
   voice.refresh();
   try { applyMetrics(await api("/api/metrics")); } catch { /* offline */ }
-  await Promise.all([refreshProviders(), loadGit(), loadPlanned()]);
+  // Zero-flash: no git call at all while no project is selected (the server also skips non-git folders).
+  await Promise.all([refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions()]);
   renderKpis();
   connect();
-  setInterval(() => { if (!document.hidden) { loadGit(); } }, 20_000);
+  setInterval(() => { if (!document.hidden && S.st?.activeProjectId) loadGit(); }, 20_000);
   setInterval(() => { if (!document.hidden) refreshProviders(); }, 60_000);
   bus.emit("ready", true);
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked });
+window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked });
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } }

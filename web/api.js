@@ -42,10 +42,20 @@ export async function api(path, body) {
   return data;
 }
 
+/** DELETE /api/... with the access token (v1.2 plugin uninstall). */
+export async function apiDelete(path) {
+  const res = await fetch(path, { method: "DELETE", headers: accessToken ? { "x-hivemind-token": accessToken } : {} });
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
 // Fixed categorical order (color follows the provider, never its rank).
 export const PROVIDER_COLORS = {
-  gemini: "#a78bfa", gclaude: "#f5b942", fable: "#ef4444", codex: "#3b82f6", claude: "#2dd4bf", qwen: "#22c55e",
-  copilot: "#e879f9", gemini_cli: "#a3e635", aider: "#fb923c", opencode: "#f472b6", ollama: "#94a3b8", lmstudio: "#7dd3fc",
+  // v1.2: the exact HiveMind plugin defaults (G-Opus purple, Astra green, Opus gold, Fable coral, Neon blue).
+  gclaude: "#a855f7", codex: "#10b981", claude: "#f59e0b", fable: "#f43f5e", gemini: "#3b82f6", qwen: "#06b6d4",
+  local: "#94a3b8", copilot: "#e879f9", gemini_cli: "#a3e635", aider: "#fb923c", opencode: "#f472b6", ollama: "#94a3b8", lmstudio: "#7dd3fc",
 };
 // v1.1 per-provider custom bar colors (Settings › Appearance & Customizer); "local" covers every local model server.
 let colorOverrides = {};

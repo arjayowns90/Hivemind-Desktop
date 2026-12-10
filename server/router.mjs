@@ -81,10 +81,20 @@ export function slashCommandTable(providers = null) {
   });
 }
 
-/** Parse leading slash shortcuts: "/o /high fix the bug" -> { provider: "claude", effort: "high", text }. */
+/** Is "/tok" one of the built-in provider / effort shortcuts (or an alias)? */
+export function isBuiltinSlash(tok) {
+  const t = String(tok || "").toLowerCase();
+  return Boolean(SLASH_PROVIDERS[t] || SLASH_EFFORT[t]);
+}
+
+/**
+ * Parse leading slash shortcuts: "/o /high fix the bug" -> { provider: "claude", effort: "high", text }.
+ * v1.2: a following non-built-in "/<name>" token is reported as skillCandidate (+ skillText = the rest). `text` is NOT
+ * changed for it: the orchestrator strips it only when an enabled skill with that name really exists.
+ */
 export function parseSlash(text) {
   let rest = String(text || "").trimStart();
-  const out = { provider: null, slash: null, effort: null, queen: false, readOnly: false, text: rest };
+  const out = { provider: null, slash: null, effort: null, queen: false, readOnly: false, text: rest, skillCandidate: null, skillText: null };
   for (let i = 0; i < 3; i++) {
     const m = rest.match(/^(\/[a-z]+)(?=\s|$)/i);
     if (!m) break;
@@ -97,6 +107,8 @@ export function parseSlash(text) {
     rest = rest.slice(m[1].length).trimStart();
   }
   out.text = rest;
+  const sk = rest.match(/^\/([A-Za-z0-9][\w.-]{0,63})(?=\s|$)/);
+  if (sk && !isBuiltinSlash(`/${sk[1]}`)) { out.skillCandidate = sk[1].toLowerCase(); out.skillText = rest.slice(sk[0].length).trimStart(); }
   return out;
 }
 

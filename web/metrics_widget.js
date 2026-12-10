@@ -17,11 +17,13 @@ export function createMetricsWidget(root) {
     <div class="m-main"><span class="m-big" data-big>—</span><span class="m-cap" data-cap></span></div>
     <div class="m-sub" data-sub></div>
     <canvas class="m-canvas" aria-label="60 second history"></canvas>
-    <div class="m-foot"><span>60 Seconds</span><span data-last></span></div>`;
+    <div class="m-foot"><span>60 Seconds</span><span data-last></span></div>
+    <div class="m-strip" aria-label="CPU, GPU, VRAM and RAM side by side">${KEYS.map((k) => `<div class="m-cell" data-cell="${k.id}"><span class="m-cl">${k.label}</span><b data-sv="${k.id}">—</b><canvas class="m-spark" data-spark="${k.id}" aria-hidden="true"></canvas></div>`).join("")}</div>`;
   const canvas = root.querySelector("canvas");
   root.querySelectorAll(".m-pill").forEach((b) => b.addEventListener("click", () => { sel = b.dataset.k; localStorage.setItem("hmd_metric_sel", sel); render(); }));
+  const sparks = [...root.querySelectorAll("[data-spark]")];
   const ro = new ResizeObserver(() => draw());
-  ro.observe(canvas);
+  ro.observe(canvas); sparks.forEach((c) => ro.observe(c)); // v1.2: the horizontal edge-dock strip (CSS shows it)
 
   const latest = () => history[history.length - 1] || null;
   const key = () => KEYS.find((k) => k.id === sel) || KEYS[3];
@@ -32,6 +34,7 @@ export function createMetricsWidget(root) {
     for (const k of KEYS) {
       const v = s?.[k.pct];
       root.querySelector(`[data-v="${k.id}"]`).textContent = v == null ? "—" : `${Math.round(v)}%`;
+      root.querySelector(`[data-sv="${k.id}"]`).textContent = v == null ? "—" : `${Math.round(v)}%`;
     }
     const k = key(); const v = s?.[k.pct];
     root.querySelector("[data-big]").textContent = v == null ? (s ? "n/a" : "…") : `${Math.round(v)}%`;
@@ -44,6 +47,11 @@ export function createMetricsWidget(root) {
 
   function draw() {
     if (!visible) return;
+    drawSeries(canvas, key());
+    for (const c of sparks) drawSeries(c, KEYS.find((k) => k.id === c.dataset.spark));
+  }
+
+  function drawSeries(canvas, k) {
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
@@ -53,7 +61,6 @@ export function createMetricsWidget(root) {
     ctx.clearRect(0, 0, w, h);
     ctx.strokeStyle = "rgba(255,255,255,0.06)"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, h - 0.5); ctx.lineTo(w, h - 0.5); ctx.stroke();
-    const k = key();
     const now = latest()?.ts || Date.now();
     const pts = history.filter((s) => s[k.pct] != null && now - s.ts <= WINDOW_MS).map((s) => ({ x: w - ((now - s.ts) / WINDOW_MS) * w, y: h - 2 - (Math.max(0, Math.min(100, s[k.pct])) / 100) * (h - 6) }));
     if (!pts.length) return;

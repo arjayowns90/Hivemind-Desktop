@@ -12,10 +12,12 @@ export const DENSITIES = Object.freeze(["compact", "balanced", "cozy"]);
 export const SEASON_MODES = Object.freeze(["off", "winter", "spring", "summer", "autumn"]);
 /** Providers with a user-pickable bar color (local = every local model server). */
 export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
-export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#f5b942", claude: "#2dd4bf", fable: "#ef4444", codex: "#3b82f6", gemini: "#a78bfa", qwen: "#22c55e", local: "#94a3b8" });
+export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
+/** Defaults of earlier versions: a stored value equal to one of these follows the current default instead. */
+export const LEGACY_DIVIDER_DEFAULTS = Object.freeze(["#262a33"]);
 export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120] });
 export const DEFAULT_APPEARANCE = Object.freeze({
-  dividerColor: "#262a33", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
+  dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
 });
 
@@ -59,6 +61,7 @@ export function migrateAppearance(stored) {
   if (!isObj(stored)) return out;
   for (const k of Object.keys(DEFAULT_APPEARANCE)) {
     if (!(k in stored) || k === "bgImage") continue;
+    if (k === "dividerColor" && typeof stored[k] === "string" && LEGACY_DIVIDER_DEFAULTS.includes(stored[k].toLowerCase())) continue; // v1.1 default -> v1.2 default
     try { Object.assign(out, normalizeAppearance({ [k]: stored[k] }, out)); } catch { /* keep the default */ }
   }
   const bg = stored.bgImage;

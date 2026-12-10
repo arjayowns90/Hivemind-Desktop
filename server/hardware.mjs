@@ -9,6 +9,7 @@
 import os from "node:os";
 import { execFile } from "node:child_process";
 import { createCpuReader } from "./metrics.mjs";
+import { psHiddenArgs } from "./subprocess.mjs";
 
 const GB = 1024 ** 3;
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -53,7 +54,7 @@ export function runPowerShellJson(script, { timeoutMs = 8000, execFileImpl = exe
   return new Promise((resolve) => {
     const encoded = Buffer.from(script, "utf16le").toString("base64");
     try {
-      execFileImpl("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+      execFileImpl("powershell.exe", psHiddenArgs(["-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]),
         { windowsHide: true, timeout: timeoutMs, maxBuffer: 256 * 1024, encoding: "utf8", killSignal: "SIGKILL" },
         (err, stdout) => {
           if (err && !stdout) return resolve(null);

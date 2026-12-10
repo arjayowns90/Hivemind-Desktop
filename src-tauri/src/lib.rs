@@ -242,6 +242,9 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::
         .env("HIVEMIND_ACCESS_TOKEN", token)
         .env("HIVEMIND_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("HIVEMIND_EXEC_HELPER", exe);
+    }
     match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
         Some((out, err)) => cmd.stdout(out).stderr(err),
         None => cmd.stdout(Stdio::null()).stderr(Stdio::null()),

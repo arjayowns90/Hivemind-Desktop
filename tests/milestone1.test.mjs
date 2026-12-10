@@ -779,7 +779,10 @@ describe("account safety guards", () => {
     const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
-      assert.ok(!accountFile.test(src), `${f} references the Claude account file`);
+      // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its
+      // mcpServers (values masked, never written). Every other server module must not reference it at all.
+      if (f === "extensions.mjs") assert.equal((src.match(new RegExp(accountFile.source, "g")) || []).length, 1, "exactly one read-only reference");
+      else assert.ok(!accountFile.test(src), `${f} references the Claude account file`);
       for (const u of src.match(/https?:\/\/[^\s"'`)]+/g) || []) {
         assert.ok(/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|\$\{)/.test(u) || (ALLOWED_EXTERNAL[f] || []).includes(u), `${f} has non-local URL ${u}`);
       }
@@ -1485,12 +1488,14 @@ describe("privacy", () => {
         if (["node_modules", ".git", ".tmp", "coverage", "dist", "target"].includes(e.name)) continue;
         const f = path.join(d, e.name);
         if (e.isDirectory()) walk(f);
-        else if (/\.(mjs|js|cjs|ts|json|html|css|md|txt|toml|ya?ml|rs)$/i.test(e.name) || e.name.startsWith(".git") || e.name.startsWith(".env")) files.push(f);
+        else if (/\.(mjs|js|cjs|ts|json|html|css|md|txt|toml|ya?ml|rs)$/i.test(e.name) || /^(LICENSE|LICENCE|NOTICE|COPYING)$/i.test(e.name) || e.name.startsWith(".git") || e.name.startsWith(".env")) files.push(f);
       }
     };
     walk(ROOT);
     const rel = files.map((f) => path.relative(ROOT, f).replace(/\\/g, "/"));
-    for (const must of ["PLAN.md", "README.md", ".gitignore", "package.json", "tests/milestone1.test.mjs", "server/index.mjs", "web/index.html"]) assert.ok(rel.includes(must), `privacy scan covers ${must}`);
+    for (const must of ["PLAN.md", "README.md", ".gitignore", "package.json", "tests/milestone1.test.mjs", "server/index.mjs", "web/index.html",
+      "LICENSE", "THIRD_PARTY_LICENSES.md", "docs/TUTORIAL.md", "docs/FAQ.md", "scripts/v12_docs_screenshots.mjs"]) assert.ok(rel.includes(must), `privacy scan covers ${must}`);
+    assert.ok(rel.filter((r) => r.startsWith("docs/") && r.endsWith(".md")).length >= 2, "privacy scan covers every docs/**/*.md");
     const hits = [];
     for (const f of files) {
       const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
@@ -1513,5 +1518,30 @@ describe("privacy", () => {
     assert.equal(sample(["C:", "Program Files", "x"].join(bs)), false, "system paths are fine");
     // Dynamic identity terms are actually gathered on this machine (none are spelled in this file).
     assert.ok(Array.isArray(dynamicTerms()));
+  });
+
+  test("showcase docs: MIT license everywhere, every relative link / image resolves, all 6 screenshots present", () => {
+    assert.match(fs.readFileSync(path.join(ROOT, "LICENSE"), "utf8"), /^MIT License\s+Copyright \(c\) 2026 Hivemind Desktop Contributors/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).license, "MIT");
+    assert.match(fs.readFileSync(path.join(ROOT, "src-tauri", "Cargo.toml"), "utf8"), /^license = "MIT"$/m);
+    const shots = ["01-main-workspace", "02-minimal-usage-narrow", "03-horizontal-dock-custom", "04-extensions-bridges", "05-chat-import-modal", "06-visual-customizer"];
+    for (const s of shots) {
+      const f = path.join(ROOT, "docs", "screenshots", `${s}.png`);
+      assert.ok(fs.existsSync(f) && fs.statSync(f).size > 10_000, `${s}.png exists and is not empty`);
+      assert.deepEqual([...fs.readFileSync(f).subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `${s}.png is a PNG`);
+    }
+    const linked = new Set();
+    for (const doc of ["README.md", "THIRD_PARTY_LICENSES.md", "docs/TUTORIAL.md", "docs/FAQ.md"]) {
+      const text = fs.readFileSync(path.join(ROOT, doc), "utf8");
+      const refs = [...text.matchAll(/\]\(([^)\s]+)\)/g), ...text.matchAll(/<img[^>]+src="([^"]+)"/g)].map((m) => m[1]);
+      for (const ref of refs) {
+        if (/^(https?:|mailto:|#)/.test(ref) || ref.startsWith("../../releases")) continue; // external / in-page / GitHub releases
+        const target = path.resolve(ROOT, path.dirname(doc), decodeURIComponent(ref.split("#")[0]));
+        assert.ok(fs.existsSync(target), `${doc}: link '${ref}' resolves`);
+        linked.add(path.relative(ROOT, target).replace(/\\/g, "/"));
+      }
+    }
+    for (const s of shots) assert.ok(linked.has(`docs/screenshots/${s}.png`), `${s}.png is shown in the docs`);
+    for (const d of ["docs/TUTORIAL.md", "docs/FAQ.md", "LICENSE", "THIRD_PARTY_LICENSES.md"]) assert.ok(linked.has(d), `README links ${d}`);
   });
 });

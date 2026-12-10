@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execHidden } from "./subprocess.mjs";
 
 export const WEEK_HOURS = 168;
 export const PACE_PER_HOUR = 100 / WEEK_HOURS; // 0.5952 %/h
@@ -76,9 +76,10 @@ export function parseAgyUsage(input, nowMs = Date.now()) {
 }
 
 /** Run the official `agy usage --json` (read-only). Never throws. */
-export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execFile } = {}) {
+export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execHidden, exists = fs.existsSync } = {}) {
   return new Promise((resolve) => {
-    if (!agyPath) return resolve({ ok: false, error: "agy not installed", buckets: {}, providers: {} });
+    // Never spawn agy.exe when it is not installed (no path, or a discovered path that has since disappeared).
+    if (!agyPath || (path.isAbsolute(agyPath) && !exists(agyPath))) return resolve({ ok: false, error: "agy not installed", buckets: {}, providers: {} });
     execImpl(agyPath, ["usage", "--json"], { timeout: timeoutMs, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       const parsed = parseAgyUsage(String(stdout || ""));
       if (!parsed.ok && err) parsed.error = `${parsed.error}; ${String(err.message || err).split(/\r?\n/)[0].slice(0, 160)}`;
@@ -87,8 +88,11 @@ export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execFile }
   });
 }
 
+/** Background polls reuse agy usage for 3 minutes; a manual Refresh (force: true) is always instant. */
+export const AGY_USAGE_TTL_MS = 180_000;
+
 /** TTL cache around runAgyUsage with single-flight + manual force refresh. */
-export function createAgyUsageCache({ getAgyPath, ttlMs = 120_000, runner = runAgyUsage } = {}) {
+export function createAgyUsageCache({ getAgyPath, ttlMs = AGY_USAGE_TTL_MS, runner = runAgyUsage } = {}) {
   let last = null; let lastAt = 0; let inflight = null;
   return {
     async get({ force = false } = {}) {
@@ -348,7 +352,7 @@ export const TELEMETRY_MAX_AGE_MS = 120_000;
  *    (forced agy read). Concurrent callers share ONE in-flight refresh. Used before every routing decision so the
  *    85 % / 98 % caps are never checked against stale numbers.
  */
-export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = 120_000, agyRunner, now = () => Date.now() } = {}) {
+export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = AGY_USAGE_TTL_MS, agyRunner, now = () => Date.now() } = {}) {
   const P = { ...DEFAULT_PATHS, ...paths };
   const agy = createAgyUsageCache({ getAgyPath, ttlMs, runner: agyRunner });
   let last = null; let lastAt = 0; let refreshing = null; let refreshCount = 0;

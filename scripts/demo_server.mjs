@@ -1,15 +1,16 @@
 // Demo server with a clean, generic seed (Alex · atlas-web · nova-api · core-engine) for UI previews and
 // screenshots. Uses a throwaway data folder, fake discovery + telemetry (no real CLI is ever launched for workers)
 // and the real metrics sampler. Run: node scripts/demo_server.mjs [port]   (Ctrl+C stops it and deletes the data).
+// The server's homeDir (skills / rules / MCP configs / bridges / CLI chat import) is ALWAYS a synthetic folder inside the
+// throwaway data folder, so the demo never reads the host machine's real ~/.claude, ~/.codex or ~/.gemini.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { startServer } from "../server/index.mjs";
 import * as runners from "../server/runners.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const H = 3.6e6;
 const WEEK = 168 * H;
 
@@ -34,8 +35,8 @@ function demoStartRun({ provider }) {
 }
 
 // Generic demo source files for the Diffs tab: a staged baseline + an unstaged edit -> a real `git diff`.
-const DEMO_BASE = {
-  "src/session_verify.js": `// Session verification for atlas-web (demo)
+const demoBase = (name) => ({
+  "src/session_verify.js": `// Session verification for ${name} (demo)
 import { readToken } from "./tokens.js";
 
 export function verifySession(req) {
@@ -48,9 +49,9 @@ export function verifySession(req) {
   <span>Sessions</span>
 </div>
 `,
-};
-const DEMO_EDIT = {
-  "src/session_verify.js": `// Session verification for atlas-web (demo)
+});
+const demoEdit = (name) => ({
+  "src/session_verify.js": `// Session verification for ${name} (demo)
 import { readToken, isExpired } from "./tokens.js";
 
 const MAX_SKEW_MS = 30000; // allow 30 s of clock skew
@@ -65,14 +66,15 @@ export function verifySession(req) {
   <span>Active "sessions": 3</span> <!-- live count -->
 </div>
 `,
-};
+});
 
 /**
  * Throwaway demo repository in the demo's temp folder: `git init` + `git add` of a baseline (no commit, no user
  * identity, nothing outside the temp folder), then an unstaged edit, so the Diffs tab shows a real code diff.
  * Returns the folder, or null when git is not installed.
  */
-function makeDemoRepo(dir) {
+function makeDemoRepo(dir, name) {
+  const DEMO_BASE = demoBase(name); const DEMO_EDIT = demoEdit(name);
   const write = (files) => { for (const [rel, text] of Object.entries(files)) { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); } };
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -85,8 +87,19 @@ function makeDemoRepo(dir) {
   } catch { return null; }
 }
 
-export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {} } = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-demo-"));
+export const DEFAULT_DEMO_NAMES = Object.freeze({ user: "Alex", projects: Object.freeze(["atlas-web", "nova-api", "core-engine"]) });
+
+/**
+ * Start the demo. Options: port, metricsOptions, serverOptions (merged last), tmpRoot (parent folder of the throwaway
+ * data folder; default os.tmpdir()), names ({ user, projects: [main, ...others] }).
+ * Returns { app, url, dataDir, homeDir, projectDir, projectId, threadId, close }.
+ */
+export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES } = {}) {
+  const N = { ...DEFAULT_DEMO_NAMES, ...names };
+  const [mainName, ...otherNames] = N.projects?.length ? N.projects : DEFAULT_DEMO_NAMES.projects;
+  const dataDir = fs.mkdtempSync(path.join(tmpRoot, "hmd-demo-"));
+  const homeDir = path.join(dataDir, "home"); // synthetic, empty unless a caller seeds it
+  fs.mkdirSync(homeDir, { recursive: true });
   const now = Date.now();
   const weekReset = now + 0.62 * WEEK; // ~Day 3 of 7 -> pace line at 38 %
   const fiveReset = now + 3 * H; // 2nd hour of the 5h window -> pace at 40 %
@@ -107,22 +120,23 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
     agyRunner: async () => agy,
     telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json") },
     metricsOptions,
+    homeDir,
     // generic demo hardware specs for screenshots (live RAM / CPU readings stay real)
     hardwareOptions: { probe: async () => ({ cpuModel: "Demo 16-Core CPU", cpuCores: 16, totalRamGb: Math.round(os.totalmem() / 1024 ** 3 * 10) / 10, gpuModel: "Demo GPU 16 GB", vramTotalGb: 16, platform: process.platform, detectedAt: Date.now() }) },
     ...serverOptions,
   });
   const { store } = app;
 
-  // projects (atlas-web is a throwaway demo git repo, so the Diffs tab / git indicator show a real code diff)
+  // projects (the main one is a throwaway demo git repo, so the Diffs tab / git indicator show a real code diff)
   const mk = (n) => { const d = path.join(dataDir, "projects", n); fs.mkdirSync(d, { recursive: true }); return d; };
   const planned = path.join(mk("plans"), "planned.md");
-  fs.writeFileSync(planned, "# atlas-web\n\n## Wave 3 — Billing\n- [x] Invoice export\n- [x] Tax rules\n\n## Wave 4 — Auth & Sync\n- [x] Session store\n- [x] Token rotation\n- [x] Refresh endpoint\n- [x] Device list\n- [ ] Verify session before refresh\n- [ ] Cache invalidation on logout\n");
-  const atlasPath = makeDemoRepo(path.join(dataDir, "projects", "atlas-web")) || ROOT;
-  const atlas = store.addProject({ name: "atlas-web", path: atlasPath, plannedPath: planned });
-  store.addProject({ name: "nova-api", path: mk("nova-api") });
-  store.addProject({ name: "core-engine", path: mk("core-engine") });
+  fs.writeFileSync(planned, `# ${mainName}\n\n` + "## Wave 3 — Billing\n- [x] Invoice export\n- [x] Tax rules\n\n## Wave 4 — Auth & Sync\n- [x] Session store\n- [x] Token rotation\n- [x] Refresh endpoint\n- [x] Device list\n- [ ] Verify session before refresh\n- [ ] Cache invalidation on logout\n");
+  // (no git -> a plain empty folder: the demo never points a project at the real repository)
+  const atlasPath = makeDemoRepo(path.join(dataDir, "projects", mainName), mainName) || mk(mainName);
+  const atlas = store.addProject({ name: mainName, path: atlasPath, plannedPath: planned });
+  for (const n of otherNames) store.addProject({ name: n, path: mk(n) });
   store.setActiveProject(atlas.id);
-  store.updateSettings({ displayName: "Alex" });
+  store.updateSettings({ displayName: N.user });
   store.setPriority({ order: ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "ollama", "copilot"] });
   store.setPriority({ id: "gclaude", prio: "burn" });
   for (const id of ["claude", "fable", "codex"]) store.setPriority({ id, prio: "normal" });
@@ -151,7 +165,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   store.upsertWorker({ id: "worker-cache-fix", name: "worker-cache-fix", threadId: null, role: "worker", providerId: "claude", task: "Invalidate session cache on logout", status: "working", startedAt: ago(54), readOnly: false });
 
   const close = async () => { await app.close(); try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* best effort */ } };
-  return { app, url: app.url, dataDir, close };
+  return { app, url: app.url, dataDir, homeDir, projectDir: atlasPath, projectId: atlas.id, threadId: t1.id, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

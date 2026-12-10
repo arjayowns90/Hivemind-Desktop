@@ -1,160 +1,154 @@
-# Hivemind Desktop
+<div align="center">
 
-A local hub that runs your own AI coding CLIs and local models as a team: one read-only **Queen Bee** plans and reviews, and worker CLIs do the work. Everything runs on your machine, on `127.0.0.1`.
+# 🐝 Hivemind Desktop
 
-> Milestone 1: core server, discovery, live usage, routing, runners, orchestrator and tests. The full desktop UI arrives in Milestone 2.
+**Run your own AI coding CLIs as one team: one read-only Queen Bee plans and reviews, your worker bees do the work.**
 
-## Requirements
+Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · official, unmodified CLIs only
 
-- Node.js 22 or newer. No `npm install` needed: zero runtime dependencies.
-- Any of the official CLIs you already use, signed in with your own account: `claude`, `codex`, `agy`, `qwen`, `copilot`, `gemini`, `aider`, `opencode`.
-- Optional local models: Ollama (`127.0.0.1:11434`) or LM Studio / any OpenAI-compatible local server (`127.0.0.1:1234`).
+[Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [License](LICENSE)
 
-## Run
+![Hivemind Desktop main workspace](docs/screenshots/01-main-workspace.png)
+
+</div>
+
+## ✨ Features
+
+- **👑 Queen Bee orchestrator.** Normal chat goes to a read-only planner / reviewer that breaks work into tasks,
+  dispatches workers, and reviews every result before anything is ticked off in your `planned.md`.
+- **🐝 Multi-CLI worker bees.** Hivemind auto-detects Antigravity (`agy`), Claude Code, Codex, Qwen Code, GitHub
+  Copilot CLI, Aider and OpenCode, plus local **Ollama** / **LM Studio** models, and routes each task to the right
+  one.
+- **⌨️ Slash shortcuts & Commands strip.** Click-to-insert pills for `/g /o /a /f /n /q /c /l`, effort flags
+  `/low /med /high /extra`, and `[context: …]`.
+- **📊 Live usage & pace line.** Weekly and 5-hour quota bars per provider, color-matched pace ticks, instant hover
+  tooltips, and *Expanded* or *Minimal* views. Each provider runs in **BURN / NORMAL / SAVE** mode, with
+  drag-to-reorder priority.
+- **🚦 Protocols.** *Full Tilt*, *Normal*, *Wind Down* and *End Now*. End Now kills every worker's whole process tree
+  instantly.
+- **🧩 FlexLayout docking.** 5-zone drag & drop, splitters, icon-only collapse in narrow columns, an automatic
+  horizontal strip mode on wide edges, a lockable layout, multi-monitor **↗ pop-outs**, layout profiles, and
+  aspect-ratio auto-switching.
+- **🎨 Visual customizer.** A graphite default theme, divider color and thickness, pattern or custom-image
+  backgrounds, panel glass, per-provider colors, and a **seasonal swapper** (Winter snow with a snow plow, Spring,
+  Summer, Autumn).
+- **🔌 Extensions.** Skills (`/<skill-name>`), rules, a masked MCP server manager, UI theme plugins, and
+  backup-first **Cross-CLI Bridges**.
+- **↓ 1-click chat import** from Claude Code, Codex and Antigravity, and **🎙 voice mode** (GPT Realtime Voice with a
+  free local-voice fallback).
+- **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
+  RAM / GPU / VRAM thresholds, staggered worker starts, and optional official API-key billing.
+
+## 🖼 Gallery
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal usage view with hover tooltip and icon-only narrow sidebar"><br><sub><b>Minimal usage + instant tooltips</b>: a narrow sidebar collapses to icons with zero clipping.</sub></td>
+    <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with horizontal edge-docked strips"><br><sub><b>Custom docking</b>: wide edge panels switch to horizontal strips, shown over a hex-grid surface.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/04-extensions-bridges.png" alt="Extensions: skills, rules, masked MCP servers, plugins and Cross-CLI Bridges"><br><sub><b>Extensions</b>: skills, rules, masked MCP servers, theme plugins and a Cross-CLI Bridge dry run.</sub></td>
+    <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats from Claude Code, Codex and Antigravity"><br><sub><b>↓ Import</b>: bring Claude Code, Codex and Antigravity chats in with one click.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance and Customizer settings"><br><sub><b>Visual customizer</b>: seasons, dividers, glass, surfaces and provider colors.</sub></td>
+    <td width="50%"><sub>Every screenshot uses <b>100 % synthetic demo data</b> (the <code>acme-web-app</code> sample project, fake usage and made-up chats), captured by <code>npm run docs:screenshots</code>.</sub></td>
+  </tr>
+</table>
+
+## 🚀 Quick Start
+
+**Option A: installer (Windows 10/11 x64)**
+
+1. Install **[Node.js 22+](https://nodejs.org)** and at least one AI CLI you already use, signed in with your own
+   account. A local Ollama / LM Studio server works too.
+2. Download **`Hivemind-Desktop-Setup.exe`** from the [latest release](../../releases/latest) and run it. The
+   installer is unsigned, so SmartScreen may warn: [why, and how to verify it](docs/FAQ.md#why-does-windows-smartscreen-warn-when-i-run-setupexe).
+3. Launch **Hivemind Desktop**, add a project folder, and say hi to Queen Bee. Next stop: the [Tutorial](docs/TUTORIAL.md).
+
+**Option B: from source (any OS with Node.js 22+)**
 
 ```sh
-npm start          # http://127.0.0.1:4789  (PORT=0 picks a free port)
-npm test           # full automated suite (node --test)
-npm run smoke      # live read-only check of discovery + usage, then shuts down
-npm run check      # node --check on every server / test / script / web module
-npm run demo       # UI preview with a generic demo seed (throwaway data folder)
-npm run ui:verify -- <out-folder>   # headless Chrome/Edge: 4 screenshots + 0 console errors check
-npm run ui:m4 -- <out-folder>       # splash + authenticated main window screenshots (1920x1080)
-npm run desktop:build               # cargo build --release -> src-tauri/target/release/hivemind-desktop.exe
+git clone <this repository>
+cd Hivemind-Desktop
+npm start                 # http://127.0.0.1:4789  (no npm install: zero dependencies)
 ```
 
-Open the printed URL in a browser, or run the desktop app (below). The UI has two styles, switchable live in
-Settings: **Minimalist Gen 1** (default 3-column layout) and **Command Center Gen 2** (2-column bento layout with a
-KPI strip, color themes and silk-wave tab transitions). Tabs: Chat, Diffs, CLI Terminal, Board & Graph, Arcade.
+<details>
+<summary>More developer commands</summary>
 
-On Windows PowerShell, use `npm.cmd` if script execution policy blocks `npm`.
+```sh
+npm test                  # full automated test suite (node --test)
+npm run check             # node --check on every server / test / script / web module
+npm run demo              # UI preview with a synthetic demo seed (throwaway data folder)
+npm run docs:screenshots  # regenerate docs/screenshots/*.png against synthetic data (headless Chrome / Edge)
+npm run smoke             # live read-only check of discovery + usage, then shuts down
+npm run desktop:build     # cargo build --release -> src-tauri/target/release/hivemind-desktop.exe
+```
 
-## Desktop app (Tauri 2, Windows)
-
-`src-tauri/` builds `hivemind-desktop.exe`, a frameless shell around the same local server:
-
-- A transparent, always-on-top animated splash (`web/splash.html`): alpha-cutout hive tower, tiny pixel-art bees
-  flying in and out of the tower holes, faint golden trails, a very quiet hum (mute button bottom-right).
-- At startup the shell generates a random 32-byte access token, starts `node server/index.mjs` hidden
-  (`CREATE_NO_WINDOW`) on port 4789 (or a free fallback port) with `HIVEMIND_ACCESS_TOKEN` and `HIVEMIND_PARENT_PID`,
-  waits for `GET /api/health`, then opens the frameless main window at `http://127.0.0.1:<port>/#token=<token>`.
-  The UI moves the token to `sessionStorage` and strips `#token=` from the address immediately.
-- With a token set, every `/api/*` call except `/api/health` needs `X-Hivemind-Token` (or `?token=` for SSE / images);
-  anything else gets `401`. Plain `npm start` keeps auth off unless `HIVEMIND_ACCESS_TOKEN` is set.
-- Microphone permission is granted to the local `127.0.0.1` origin only (WebView2 `PermissionRequested`).
-- Closing the window kills the whole Node process tree (`taskkill /T /F`); if the shell is killed hard, the server
-  notices its parent is gone and exits within ~2 s.
-- Needs Node.js 22+ on `PATH` (or `HIVEMIND_NODE`). `HIVEMIND_SERVER_ENTRY` overrides the server location.
-- Splash art + icons are regenerated with `python scripts/make_splash_assets.py <hero-on-black.jpg>`
-  (border-connected flood-fill alpha matting; dark cables and the floor hole stay opaque).
-
-## What it does
+On Windows PowerShell, use `npm.cmd` if the script execution policy blocks `npm`.
 
 | Module | Job |
 |---|---|
-| `server/discovery.mjs` | Finds installed CLIs (known install folders, then PATH, user overrides first) and probes local model servers with an 800 ms timeout. |
-| `server/telemetry.mjs` | Reads live quotas from `agy usage --json`, Claude CLI and Codex CLI rate-limit files; computes the weekly pace line (0.5952 %/h) and 5-hour use. |
-| `server/router.mjs` | Picks a model per task: cheap tasks go to local/budget models first, code goes to the first eligible worker in your priority order. Enforces BURN / NORMAL / SAVE, the 15 % Claude 5-hour Queen reserve and the protocols. |
-| `server/runners.mjs` | Streams output from each official CLI or local model, keeps the full untruncated reply, and kills whole process trees on Stop / END NOW. |
-| `server/state_store.mjs` | Projects, threads, messages, workers and settings. Optional sync of the protocol with an Antigravity Hivemind state file. Safe `planned.md` updates. Atomic writes retry a locked target (EPERM / EBUSY / EACCES, 15 × 40 ms). |
+| `server/discovery.mjs` | Finds installed CLIs and probes local model servers (800 ms timeout). |
+| `server/telemetry.mjs` | Reads live quotas from each official CLI; computes the weekly pace line and 5-hour use. |
+| `server/router.mjs` | Picks a model per task: BURN / NORMAL / SAVE, your priority order, protocols and safety caps. |
+| `server/runners.mjs` | Streams output from each official CLI or local model; kills whole process trees on Stop / END NOW. |
 | `server/orchestrator.mjs` | Queen Bee plans (read-only), code dispatches workers, Queen reviews every result. |
-| `server/index.mjs` | Local REST + Server-Sent Events API. |
+| `server/extensions.mjs` | Skills, rules, masked MCP servers, UI plugins and Cross-CLI Bridges. |
+| `server/chat_import.mjs` | Read-only scanners for Claude Code, Codex and Antigravity session history. |
+| `server/state_store.mjs` | Projects, threads, workers and settings with atomic, crash-safe writes. |
+| `server/index.mjs` | Local REST + Server-Sent Events API on `127.0.0.1`. |
+| `src-tauri/` | The frameless Tauri 2 Windows shell: splash, per-launch access token, process-tree cleanup. |
 
-### Priority modes
+App data lives in `%APPDATA%\HivemindDesktop` (macOS: `~/Library/Application Support/HivemindDesktop`, Linux:
+`~/.config/HivemindDesktop`). Override it with `HIVEMIND_DESKTOP_DATA_DIR`.
 
-- **BURN** — use freely, ignores the weekly pace line (stops at 98 %).
-- **NORMAL** — used while at or under its pace line; over-pace NORMAL is used only when nothing else is left.
-- **SAVE** — never picked automatically. A slash shortcut uses it for that one task only.
+</details>
 
-### Protocols
+## ⌨️ Slash Commands
 
-- `full_tilt` — workers run in parallel, at most `maxParallelWorkers` (default 3) at once; extra items queue.
-- `normal` — one worker at a time.
-- `wind_down` — finish active work, start nothing new (manual tasks still allowed).
-- `end_now` — cancel queued dispatches and kill all active worker process trees **first**, then save the protocol (a locked state file or busy sync file can never block the kill). Nothing new starts. The Queen Bee can still answer read-only questions; any dispatch plan she writes is ignored.
+A message **without** a slash goes to **Queen Bee**. A leading slash sends the task straight to one worker, and Queen
+Bee still reviews the result.
 
-### Chat and slash shortcuts
+| Command | Worker | | Command | Effect |
+|---|---|---|---|---|
+| `/g` | Google Claude: Opus (Antigravity) | | `/low` | Low effort |
+| `/o` | Claude Code: Opus | | `/med` | Medium effort |
+| `/a` | Codex CLI: Astra | | `/high` | High effort |
+| `/f` | Claude Code: Fable | | `/extra` | Extra-high effort |
+| `/n` | Gemini Neon (Antigravity) | | `[context: …]` | Point the worker at files / folders |
+| `/q` | Qwen Code | | `/<skill-name>` | Load an enabled skill's instructions |
+| `/c` | GitHub Copilot CLI | | | |
+| `/l` | Best local model (Ollama / LM Studio) | | | |
 
-A normal chat message (no slash) goes to the **Queen Bee**, who plans read-only and dispatches workers. A leading slash sends the task straight to one worker (SAVE is overridden for that one task), followed by the mandatory Queen review.
+Example: `/a /high Add a sliding-window rate limit to /v1/login [context: src/middleware/]`
 
-| Command | Target |
+## 🛡 Account Safety & Privacy
+
+- **Official CLIs only.** Hivemind launches the real, unmodified vendor binaries you installed and signed in to. It
+  does no token spoofing, no patched binaries and no third-party relays.
+- **Account Safety Guards.** A Claude concurrency cap (default 3, down to 1), a cooldown between runs (default 5 s,
+  up to 120 s), a max-parallel-worker cap, staggered starts, and an optional **official API Key Mode** (with the key
+  encrypted locally by DPAPI).
+- **Private by design.** It listens on `127.0.0.1` only, refuses non-loopback `Host` headers (DNS-rebinding guard),
+  requires a per-launch 32-byte access token (stripped from every worker / terminal environment), stores secrets
+  encrypted with DPAPI, masks MCP secrets as `••••`, and sends **zero telemetry**.
+
+Read the full story, including the consumer-plan ban reports around third-party wrappers, in the
+**[FAQ → Account Safety](docs/FAQ.md#account-safety--the-consumer-plan-ban-reports)**.
+You remain responsible for following each AI vendor's Terms of Service.
+
+## 📚 Documentation
+
+| | |
 |---|---|
-| `/g` | Google Claude Opus (agy) |
-| `/o` | Claude CLI Opus |
-| `/f` | Claude CLI Fable worker |
-| `/a` | Codex CLI Astra |
-| `/n` | Gemini Neon (agy) |
-| `/q` (`/qwen`) | Qwen Code CLI |
-| `/c` (`/copilot`) | GitHub Copilot CLI |
-| `/l` (`/local`, `/ollama`) | Best local model server (Ollama / LM Studio / custom) |
-| `/d` (`/aider`) | Aider CLI |
-| `/oc` (`/opencode`) | OpenCode CLI |
-| `/low` `/med` `/high` `/extra` | Effort for this task (combine: `/o /high fix the parser`) |
+| [Tutorial](docs/TUTORIAL.md) | Install, first project, chat & shortcuts, usage & protocols, docking, customizer, extensions, import & voice |
+| [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, custom splash sound |
+| [LICENSE](LICENSE) | MIT |
+| [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 
-There is no `/h` (use `/high`). Commands are case-insensitive and only match whole tokens.
+## License
 
-### Safety settings (`settings.safety`, via `GET/POST /api/safety`)
-
-| Key | Default | Meaning |
-|---|---|---|
-| `maxParallelWorkers` | `3` (1..10) | Most workers active at once, in any protocol. |
-| `localMaxConcurrent` | `1` (1..4) | Most local-model inferences at once (protects VRAM / RAM); extra local runs queue and can be stopped while waiting. |
-| `claudeMaxConcurrent` | `1` | Most consumer-login `claude.exe` processes at once. |
-| `claudeCooldownSec` | `15` | Gap between headless `claude -p` starts. |
-| `claudeApiKeyMode` | `false` | Opt in to API-key billing for Claude. While off, `ANTHROPIC_API_KEY` is removed from the `claude.exe` child environment. |
-| `preferSafePoolsForLoops` | `true` | In genuine automated loops (items flagged `"loop": true` or rework passes), consumer `claude.exe` is ranked after the other eligible seats. Every other seat keeps your exact drag order. |
-| `telemetryEnabled` | `false` | Always false: no external telemetry. |
-
-`settings.localModel` (via `POST /api/settings`) pins the local model by name. Empty (`""`, the default) auto-picks the smallest chat model the server reports. `GET /api/providers` lists every local server's models and the selected one under `localModels`.
-
-Usage numbers older than 2 minutes are refreshed automatically before any routing decision, so the 85 % / 98 % caps are checked against fresh data.
-
-### Queen Bee output format
-
-```
-REPLY_TO_USER:
-<markdown>
-
-DISPATCH_PLAN:
-[{"task": "...", "taskType": "read_heavy|code|fix|...", "provider": "optional", "effort": "medium"}]
-
-PLANNED_OPS:
-{"queenSignedOff": true, "ops": [{"op": "tick", "match": "unique item text"}]}
-```
-
-`planned.md` checkboxes are ticked by code only when `queenSignedOff` is exactly `true`. A `.bak` copy is written first, writes are atomic, and untouched lines stay byte-for-byte the same.
-
-## API (127.0.0.1 only)
-
-| Method | Path |
-|---|---|
-| GET | `/api/health`, `/api/state`, `/api/providers[?refresh=1]`, `/api/safety`, `/api/events` (SSE), `/api/threads/:id/messages`, `/api/git/status`, `/api/git/diff`, `/api/metrics`, `/api/terminal/status`, `/api/planned`, `/api/attachments/:file` |
-| POST | `/api/telemetry/refresh`, `/api/protocol`, `/api/priority`, `/api/settings`, `/api/safety`, `/api/sync-antigravity`, `/api/projects`, `/api/projects/active`, `/api/threads`, `/api/threads/:id/message`, `/api/workers/:id/stop`, `/api/metrics/toggle`, `/api/terminal/start`, `/api/terminal/input`, `/api/terminal/stop` |
-
-- **System metrics** (`metrics` SSE): CPU / GPU / VRAM / RAM sampled every 2 s into a 60-sample history, only while
-  switched on (`POST /api/metrics/toggle { enabled }`). Off = no timer and no GPU helper process. GPU / VRAM on Windows
-  come from the built-in GPU performance counters via one hidden, read-only PowerShell helper (null elsewhere).
-- **CLI terminal** (`terminal` SSE): one interactive session at a time; kinds `powershell`, `claude`, `codex`, `agy`,
-  `qwen` only (no arbitrary commands). Uses pipes, not a pseudo-console: full-screen TUIs that require a real TTY may
-  fall back to their line / print mode.
-- **Crash safety**: a corrupt `state.json` is copied to `state.json.<timestamp>.corrupt.bak` before starting fresh;
-  writes fsync the temp file before the atomic rename; workers left `working` by a previous run become `stopped`.
-- **Own rate limits**: `rate_limit_event`s from Desktop's own `claude.exe` runs are stored in the data folder
-  (`claude_rate_limits.json` / `fable_rate_limits.json`) and merged with any shared readings (fresher wins).
-- **Sync END NOW**: with Sync Antigravity on, the shared state file is checked every 3 s; if Antigravity sets
-  `end_now`, Desktop cancels queued dispatches and kills its own active workers.
-
-`/api/safety` returns `{ safety, claude, local, workerSlots }` (current limits, claude.exe gate, local-model gate, worker slots) and accepts a partial safety patch; bad values are rejected with 400. Stopping a worker that already finished returns `{ ok: true, alreadyFinished: true, status }` and keeps its status.
-
-POST bodies must be JSON (`content-type: application/json`). Requests with a non-loopback `Host` header are refused.
-
-## Data
-
-- Standalone (default): `%APPDATA%\HivemindDesktop\state.json` (macOS: `~/Library/Application Support/HivemindDesktop`, Linux: `~/.config/HivemindDesktop`). Override with `HIVEMIND_DESKTOP_DATA_DIR`.
-- Sync Antigravity ON: the protocol is read from and written to `~/.gemini/config/cli_swarm_state.json` (override with `CLI_SWARM_STATE`), merged with atomic rename writes. Other keys in that file are never changed.
-
-## Rules this app follows
-
-- Runs only official, unmodified CLI binaries with your own logins, or local HTTP model servers.
-- Never reads, copies or sends login tokens. Never patches binaries.
-- Prompts go to CLIs through stdin where the CLI supports it, never through a shell command line.
+Hivemind Desktop is released under the [MIT License](LICENSE). © 2026 Hivemind Desktop Contributors.
+It does not bundle or redistribute any vendor's AI CLI. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

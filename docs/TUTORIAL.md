@@ -1,0 +1,231 @@
+# Hivemind Desktop: Tutorial
+
+This tour covers installation, your first project, and every major feature: chatting with Queen Bee, slash shortcuts,
+usage tracking, docking, the visual customizer, extensions and chat import.
+
+> All screenshots in this guide use synthetic demo data: the `acme-web-app` sample project, fake usage readings and
+> made-up chats. They were captured with `node scripts/v12_docs_screenshots.mjs`.
+
+![Main workspace](screenshots/01-main-workspace.png)
+
+---
+
+## 1. Requirements & Installation
+
+**You need:**
+
+- **Windows 10 or 11, 64-bit (x64).**
+- **Node.js 22 or newer** from [nodejs.org](https://nodejs.org) (LTS is fine). Hivemind's local server runs on Node.
+  Check it with `node --version` in a terminal.
+- **At least one AI tool you already use**, installed and signed in with your own account. Any of: Antigravity (`agy`),
+  Claude Code (`claude`), Codex CLI (`codex`), Qwen Code (`qwen`), GitHub Copilot CLI (`copilot`), Aider (`aider`),
+  OpenCode (`opencode`). You can also use a local model server instead (Ollama or LM Studio).
+- **Microsoft Edge WebView2 Runtime**, which is already part of current Windows 10 and Windows 11.
+
+**Install:**
+
+1. Download `Hivemind-Desktop-Setup.exe` from the project's **Releases** page.
+2. Double-click it and follow the installer.
+3. Start **Hivemind Desktop** from the Start menu.
+
+> **Windows SmartScreen warning?** The installer is an unsigned indie build, so Windows may say *"Windows protected
+> your PC"*. Click **More info → Run anyway** only if you downloaded it from the official Releases page. You can also
+> check its SHA-256 checksum or build it from source yourself. See the [FAQ](FAQ.md#why-does-windows-smartscreen-warn-when-i-run-setupexe).
+
+**Prefer running from source?** Clone the repository, then run `npm start` and open the printed `http://127.0.0.1:4789`
+address in your browser. There's no `npm install` step, because there are zero dependencies.
+
+---
+
+## 2. First Launch & Adding a Project
+
+When Hivemind starts, a small animated hive splash appears while the local server boots. A few seconds later the main
+window opens.
+
+**Auto-detection.** On launch, Hivemind looks for the official AI CLIs in their usual install folders and on your
+`PATH`. It also checks for local model servers on your own machine: **Ollama** on `127.0.0.1:11434` and **LM Studio**
+(or any OpenAI-compatible server) on `127.0.0.1:1234`. Everything it finds appears under **Model Controls**; tools it
+can't find are listed as *not installed*. If a CLI lives somewhere unusual, set its path in
+**Settings → CLI Paths & Local Models**.
+
+**Add a project:**
+
+1. In the **Projects** panel (top-left), click **+ Add**.
+2. Give it a name and paste the folder path of your code project.
+3. Click the project to make it active. The top bar shows it, and the git indicator shows its branch and number of
+   changed files.
+
+Each project has its own **Threads** (conversations). Click **+ New** to start one.
+
+---
+
+## 3. Talking to Queen Bee & Slash Shortcuts
+
+**Normal chat goes to Queen Bee.** Type a message without a leading slash, and **Queen Bee** reads it. Queen Bee is a
+planner and reviewer that **never edits your files itself** (it's read-only). It answers questions, breaks work into
+tasks, and dispatches **worker bees** (the CLIs) to do the actual coding. When a worker finishes, Queen Bee reviews the
+result before anything is marked done.
+
+**Slash shortcuts send a task straight to one worker.** The **Commands** strip docked above the chat has a clickable
+pill for each shortcut. Click a pill to put the shortcut at the start of your message, and click it again to remove it.
+
+| Shortcut | Worker |
+|---|---|
+| `/g` | Google Claude (Opus, via Antigravity) |
+| `/o` | Claude Code: Opus |
+| `/a` | Codex CLI: Astra |
+| `/f` | Claude Code: Fable |
+| `/n` | Gemini Neon (via Antigravity) |
+| `/q` | Qwen Code |
+| `/c` | GitHub Copilot CLI |
+| `/l` | Best local model (Ollama / LM Studio) |
+
+**Effort flags** go after the worker shortcut: `/low`, `/med`, `/high`, `/extra`.
+
+**Context.** The `[context: …]` pill inserts a bracket for pointing the worker at specific files or folders. The
+cursor lands inside it, ready for you to type.
+
+Example:
+
+```
+/a /high Add a sliding-window rate limit to /v1/login [context: src/middleware/]
+```
+
+The worker's live output appears in the chat as it runs. Follow it in **Active Bees**, and stop it anytime with the
+■ button.
+
+---
+
+## 4. Usage Tracker, Pace Line & Protocols
+
+**Live Usage** shows how much of each subscription's **weekly** and **5-hour** limits you've used. The readings come
+straight from each official CLI.
+
+- **Expanded** view: full stacked bars per provider, with a Day 1–7 (or 1h–5h) grid.
+- **Minimal** view: one compact weekly track and one 5-hour track with a marker per provider. Toggle it with the
+  **Minimal / Expand** button.
+- **Pace line.** The colored tick on each bar is the *pace*: how much you'd have used by now if you spread your limit
+  evenly over the week. Left of the tick means you're under pace; right of it means you're burning faster than
+  average.
+- **Instant hover tooltips.** Hover any bar, marker or pace tick to see the exact numbers, for example
+  *"Google Claude · 7d 52% (+14 vs 38% pace) · resets in 4d 8h"*.
+
+![Minimal usage with tooltip, narrow sidebar](screenshots/02-minimal-usage-narrow.png)
+
+**Priority (Model Controls).** Each model card has a mode:
+
+- **BURN**: use it freely (useful for quota that resets soon).
+- **NORMAL**: use it while it's at or under its pace line.
+- **SAVE**: never picked automatically. A slash shortcut can still use it for one task.
+
+**Drag the cards left or right** to set the order Hivemind tries models in.
+
+**Protocols (Protocol & Wave)** control how much work runs at once:
+
+| Button | What happens |
+|---|---|
+| **Full Tilt** | Workers run in parallel, up to your *max parallel workers* limit. |
+| **Normal** | One worker at a time. |
+| **Wind Down** | Active work finishes; nothing new starts. |
+| **End Now** | Cancels the queue and immediately stops every running worker, including its whole process tree. |
+
+The **Wave** box shows progress through your project's plan (`planned.md`), for example *"Wave 4 — Auth & Sync · 4/6 done"*.
+
+---
+
+## 5. FlexLayout Docking, Horizontal Edges & Multi-Monitor Pop-Outs
+
+Every panel (Chat, Live Usage, Model Controls, Active Bees, Projects, Threads, System Metrics, Commands, and more) can be
+moved.
+
+- **Drag & drop with 5 zones.** Drag a panel's tab onto another panel. Drop it on the **left, right, top or bottom**
+  edge to split, or in the **center** to stack it as a tab. A preview shows where it will land.
+- **Splitters.** Drag the lines between panels to resize them.
+- **Narrow icon-only collapse.** When a column gets narrow (under about 360 px), button labels fold away to icons, so
+  nothing is clipped. Hover an icon to see its name.
+- **Wide-edge horizontal mode.** Dock a panel wide and short along the top or bottom edge, and it automatically
+  switches to a horizontal strip layout. Projects become chips, System Metrics becomes four gauges, and Protocol &
+  Wave becomes a single row.
+- **Lock Layout.** Click the 🔒 padlock in the top bar to hide drag handles and freeze splitters.
+- **Pop-outs.** Click **↗** on any panel to open it in its own window, for example to put Live Usage on a second
+  monitor. Close the window (or click *"Click to re-dock"*) to bring it back.
+- **Layout Profiles.** The layout menu in the top bar switches between the built-in profiles: *Minimalist Gen 1*,
+  *Command Center Gen 2*, *Coding Focus*, *Monitoring* and *Compact Dock*. You can also save your own profiles and
+  import / export them as JSON.
+- **Aspect-ratio auto-switching.** Hivemind remembers which profile you use for each window shape (portrait, narrow,
+  16:9, 21:9 ultrawide, 32:9 super-ultrawide). Move the window to another monitor and the matching profile loads
+  automatically.
+
+![Custom layout with horizontal edge strips](screenshots/03-horizontal-dock-custom.png)
+
+---
+
+## 6. Visual Customizer & Seasonal Modes
+
+Open **Settings** (⚙ in the top bar, or `Ctrl + ,`), then go to **Appearance & Customizer**.
+
+![Appearance & Customizer](screenshots/06-visual-customizer.png)
+
+- **Default look:** a calm, Antigravity-style **graphite** palette. Each AI provider has its own color: purple Google
+  Claude (G-Opus), green Codex (Astra), orange Claude (Opus), red Fable, blue Gemini.
+- **Dividers:** choose the splitter line color and thickness (1–4 px).
+- **Background Surface:** solid color, a subtle pattern (Hex Grid, Dot Matrix, Carbon Weave, Topographic), or your
+  own background image (PNG / JPEG / WebP / GIF up to 8 MB, stored only on your computer).
+- **Panel Glass:** panel opacity, backdrop blur and background dimming, so panels can float over a pattern or image
+  and stay readable.
+- **Provider Bar Colors:** pick any color for each provider. *Reset Defaults* restores the originals.
+- **Typography & Density:** font family, compact / balanced / cozy spacing, and UI scale (85–120 %).
+
+**Seasonal swapper.** The season button in the top bar cycles
+**Off → Winter → Spring → Summer → Autumn → Off**:
+
+- **Winter:** falling snow that slowly piles up, a little snow plow that clears it, and winter critters.
+- **Spring:** blossom petals and dandelion fluff. **Summer:** warm sunbeams, pollen motes and fireflies.
+  **Autumn:** falling leaves that pile into a leaf bank you can kick. Each season has its own critters.
+- **Off:** no animation at all (zero CPU).
+
+---
+
+## 7. Plugins, Skills, MCP & Cross-CLI Bridges
+
+Open **Settings → Extensions** (or the puzzle-piece icon in the top bar).
+
+![Extensions & Cross-CLI Bridges](screenshots/04-extensions-bridges.png)
+
+- **Skills & Rules.** Hivemind auto-discovers `SKILL.md` skills from Claude Code, Antigravity and your project, plus
+  rule files (`CLAUDE.md`, `AGENTS.md`). Click a pill to turn it on or off. Queen Bee and every worker get a short
+  summary of the enabled ones.
+- **Use a skill from chat.** Type `/<skill-name>`, for example `/code-review check the new limiter`, to load that
+  skill's full instructions for the task.
+- **MCP Servers.** Hivemind lists the MCP servers configured in Antigravity, Claude Code and Codex, and you can add your
+  own. **Secret values are always masked** as `••••` and never sent to the UI. Use the toggle to enable or disable a
+  server.
+- **UI Plugins & Themes.** Install a plugin folder (it contains a `hivemind-plugin.json` manifest and can include a
+  stylesheet, layout preset and skills) from a local folder or a public GitHub repository. Toggle or uninstall it
+  anytime.
+- **Cross-CLI Bridges.** Share your enabled skills, project rules (`AGENTS.md` ⇄ `CLAUDE.md`) and *non-secret* MCP
+  definitions with your other CLIs. Click **Preview** first to see a dry run of exactly what would be created,
+  updated or skipped. **Apply Bridge** never overwrites existing files, never copies secrets, and writes a `.bak`
+  backup of every config file before editing it.
+
+---
+
+## 8. 1-Click CLI Chat Import & Voice Mode
+
+**Import past chats.** In the **Threads** panel, click **↓ Import**. Hivemind lists your recent sessions from
+**Claude Code**, **Codex** and **Antigravity**, read straight from those tools' local history files. Nothing is ever
+written back to them. Search or filter by tool, then click **Import** on any chat to turn it into a Hivemind thread
+and keep working on it with Queen Bee. Chats you've already imported show **Imported ✓** and open the existing thread.
+
+![Import chats](screenshots/05-chat-import-modal.png)
+
+**Voice mode.** Talk to Queen Bee instead of typing:
+
+- **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on your PC),
+  then hold **Space** in the chat to talk, or click the mic for hands-free mode, which auto-mutes after a silence.
+- **Free Local Voice:** with no key, or if the realtime connection fails, Hivemind falls back to your browser's
+  built-in speech recognition and reads Queen Bee's replies aloud. No account or key is needed.
+
+---
+
+**Next:** read the [FAQ](FAQ.md) for account safety, privacy and troubleshooting, or go back to the [README](../README.md).

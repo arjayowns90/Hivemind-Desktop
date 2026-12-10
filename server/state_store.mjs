@@ -7,6 +7,7 @@ import { PROTOCOLS, PRIOS } from "./router.mjs";
 import { DEFAULT_ORDER } from "./discovery.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
+import { normalizeExtensions } from "./extensions.mjs";
 
 export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout };
 
@@ -231,6 +232,8 @@ function freshState() {
       layout: defaultLayout(),
       localModel: "",
       safety: { ...DEFAULT_SAFETY },
+      // v1.2: skills / rules / MCP servers are ON unless listed; HMD UI plugins are OFF unless listed.
+      extensions: normalizeExtensions(null),
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -265,6 +268,7 @@ export class StateStore {
     try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
+    this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
     this.protocolOverride = null;
     // Any worker still marked "working" belongs to a process that died with the previous app session.
@@ -449,6 +453,46 @@ export class StateStore {
   }
 
   getThread(id) { return this.state.threads.find((t) => t.id === id) || null; }
+
+  // ------------------------------------------------ v1.2 extensions + imported CLI chats
+
+  getExtensions() { return normalizeExtensions(this.state.settings.extensions); }
+
+  setExtensions(ext) {
+    this.state.settings.extensions = normalizeExtensions(ext);
+    this.save();
+    this.emit("extensions", this.state.settings.extensions);
+    return this.getExtensions();
+  }
+
+  findThreadByImportedKey(key) { return key ? this.state.threads.find((t) => t.importedKey === key) || null : null; }
+
+  /**
+   * Create a thread from an imported CLI chat (idempotent by importedKey). messages: [{ role: "user" | "assistant",
+   * text, at }]. Returns { thread, created }.
+   */
+  importThread({ title, projectId = null, importedFrom, importedKey, resumeSessionId = null, messages = [] } = {}) {
+    if (!importedKey || typeof importedKey !== "string") throw new Error("importedKey required");
+    const existing = this.findThreadByImportedKey(importedKey);
+    if (existing) return { thread: existing, created: false };
+    if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
+    const now = Date.now();
+    const t = {
+      id: newId("thr"), projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
+      importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
+    };
+    const list = [];
+    for (const m of messages) {
+      const role = m?.role === "user" ? "user" : "assistant";
+      const at = Number.isFinite(m?.at) && m.at > 0 ? m.at : now;
+      list.push({ id: newId("msg"), threadId: t.id, role, text: String(m?.text ?? ""), meta: { imported: true, source: t.importedFrom }, at });
+    }
+    this.state.threads.push(t);
+    this.state.messages[t.id] = list;
+    this.save();
+    this.emit("thread", t);
+    return { thread: t, created: true };
+  }
 
   addMessage(threadId, { role, text, meta = {} }) {
     const t = this.getThread(threadId);

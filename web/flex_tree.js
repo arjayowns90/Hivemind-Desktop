@@ -8,11 +8,14 @@
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "charts", "models", "protocol", "bees"]);
+export const PANEL_IDS = Object.freeze(["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
   projects: "Projects", threads: "Threads", metrics: "System Metrics", chat: "Chat", diffs: "Diffs", terminal: "CLI Terminal",
   board: "Board & Graph", arcade: "Arcade", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Active Bees",
+  commands: "Commands",
 });
+/** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */
+export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
 export const STAGE_PANELS = Object.freeze(["chat", "diffs", "terminal", "board", "arcade"]);
 export const ZONES = Object.freeze(["left", "right", "top", "bottom", "center"]);
@@ -191,8 +194,22 @@ export function addPanel(tree, panelId, nearId) {
     const t = clone(tree); const f = findTabs(t, panelId); f.node.active = panelId; return normalizeTree(t);
   }
   if (!tree) return tabsNode([panelId]);
+  if (panelId === COMMANDS_PANEL && !nearId && hasPanel(tree, "chat")) return commandsAboveChat(tree);
   const near = nearId && hasPanel(tree, nearId) ? nearId : (STAGE_PANELS.find((p) => hasPanel(tree, p)) || listPanels(tree)[0]);
   return tabDrop(tree, panelId, near);
+}
+
+/** Dock the Commands strip as a short pane (7 %) directly above the stack holding Chat. */
+export function commandsAboveChat(tree) {
+  const t = splitDrop(tree, COMMANDS_PANEL, "chat", "top");
+  const f = findTabs(t, COMMANDS_PANEL);
+  const parent = f?.path?.length ? nodeAt(t, f.path.slice(0, -1)) : null;
+  if (!parent || parent.type !== "col") return t;
+  const i = f.path[f.path.length - 1]; const below = i + 1 < parent.children.length ? i + 1 : -1;
+  if (below < 0) return t;
+  const pair = parent.sizes[i] + parent.sizes[below];
+  const sizes = [...parent.sizes]; sizes[i] = pair * 0.07; sizes[below] = pair * 0.93;
+  return setSizes(t, f.path.slice(0, -1), sizes);
 }
 
 /** Make a panel the active tab of its stack. */
@@ -232,31 +249,34 @@ export function aspectBucket(width, height) {
 // ------------------------------------------------------------------ built-in profiles
 
 const T = tabsNode; const row = (c, s) => splitNode("row", c, s); const col = (c, s) => splitNode("col", c, s);
+// v1.2: every built-in docks the Commands strip as a short pane right above the Chat stack (`stage(...)`).
+const stage = (panels, cmdPct = 7) => col([T(["commands"]), T(panels)], [cmdPct, 100 - cmdPct]);
 const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
     col([T(["projects"]), T(["threads"]), T(["metrics"])], [30, 42, 28]),
-    T(["chat", "diffs", "terminal", "board", "arcade"]),
+    stage(["chat", "diffs", "terminal", "board", "arcade"]),
     col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [37, 27, 14, 22]),
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
-    T(["chat", "diffs", "terminal", "board", "arcade"]),
+    stage(["chat", "diffs", "terminal", "board", "arcade"]),
     col([row([T(["charts"]), T(["metrics", "projects", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
     col([T(["projects"]), T(["threads"])], [40, 60]),
-    T(["diffs", "chat", "board"]),
+    stage(["diffs", "chat", "board"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["chat", "board", "diffs", "terminal", "arcade", "projects", "threads"])], [18, 82]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "arcade", "projects", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
+    T(["commands"]),
     T(["chat", "diffs", "terminal", "board", "arcade"]),
     T(["bees", "protocol", "charts", "models", "metrics", "projects", "threads"]),
-  ], [62, 38]),
+  ], [7, 57, 36]),
 };
 export const BUILTIN_PROFILE_NAMES = Object.freeze(Object.keys(BUILTINS));
 export const DEFAULT_PROFILE = "Minimalist Gen 1";

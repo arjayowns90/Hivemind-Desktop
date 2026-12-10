@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.1.0 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.1.0");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.1.0");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.1\.0"$/m);
+  test("version 1.2.0 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.0"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -270,8 +270,8 @@ const findCol = (tree, id) => tree.children.findIndex((c) => F.listPanels(c).inc
 describe("TASK 4: FlexLayout tree model", () => {
   const minimal = F.builtinTree("Minimalist Gen 1");
 
-  test("12 dockable panels; every built-in profile is valid and contains all 12", () => {
-    assert.deepEqual([...F.PANEL_IDS], ["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "charts", "models", "protocol", "bees"]);
+  test("13 dockable panels (v1.2 adds Commands); every built-in profile is valid and contains all 13", () => {
+    assert.deepEqual([...F.PANEL_IDS], ["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "charts", "models", "protocol", "bees", "commands"]);
     assert.deepEqual([...F.BUILTIN_PROFILE_NAMES], ["Minimalist Gen 1", "Command Center Gen 2", "Coding Focus", "Monitoring", "Compact Dock"]);
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
@@ -280,12 +280,12 @@ describe("TASK 4: FlexLayout tree model", () => {
     }
   });
 
-  test("default Minimalist Gen 1 = the Mock 1 v2 3-column layout", () => {
+  test("default Minimalist Gen 1 = the Mock 1 v2 3-column layout (+ v1.2 Commands strip above Chat)", () => {
     assert.equal(minimal.type, "row"); assert.deepEqual(minimal.sizes, [14, 46, 40]);
     assert.deepEqual(F.listPanels(minimal.children[0]), ["projects", "threads", "metrics"]);
-    assert.deepEqual(minimal.children[1], { type: "tabs", active: "chat", panels: ["chat", "diffs", "terminal", "board", "arcade"] });
+    assert.deepEqual(minimal.children[1], { type: "col", sizes: [7, 93], children: [{ type: "tabs", active: "commands", panels: ["commands"] }, { type: "tabs", active: "chat", panels: ["chat", "diffs", "terminal", "board", "arcade"] }] });
     assert.deepEqual(F.listPanels(minimal.children[2]), ["charts", "models", "protocol", "bees"]);
-    assert.deepEqual(F.visiblePanels(minimal), ["projects", "threads", "metrics", "chat", "charts", "models", "protocol", "bees"]);
+    assert.deepEqual(F.visiblePanels(minimal), ["projects", "threads", "metrics", "commands", "chat", "charts", "models", "protocol", "bees"]);
   });
 
   test("movePanel: drag System Metrics out of the left column onto the right rail (Top Split of Active Bees)", () => {
@@ -308,10 +308,13 @@ describe("TASK 4: FlexLayout tree model", () => {
 
   test("splitDrop: left / right / bottom splits, dock-edge drops and self-split no-op", () => {
     const l = F.splitDrop(minimal, "terminal", "chat", "right");
-    assert.deepEqual(l.children[1].type, "tabs"); assert.deepEqual(l.children[2], { type: "tabs", active: "terminal", panels: ["terminal"] }, "row flattening: new pane right of the stage");
-    assert.equal(l.children.length, 4); assert.equal(l.sizes[1], l.sizes[2]);
+    assert.equal(l.children[1].type, "col"); assert.deepEqual(F.listPanels(l.children[1].children[0]), ["commands"], "the Commands strip stays above the stage");
+    assert.equal(l.children[1].children[1].type, "row"); assert.deepEqual(l.children[1].children[1].children[1], { type: "tabs", active: "terminal", panels: ["terminal"] }, "new pane right of the stage");
+    const cd = F.builtinTree("Compact Dock");
+    const fl = F.splitDrop(cd, "terminal", "chat", "bottom");
+    assert.equal(fl.type, "col"); assert.equal(fl.children.length, 4, "col flattening"); assert.deepEqual(fl.children[2], { type: "tabs", active: "terminal", panels: ["terminal"] }); assert.equal(fl.sizes[1], fl.sizes[2]);
     const b = F.splitDrop(minimal, "diffs", "chat", "bottom");
-    assert.equal(b.children[1].type, "col"); assert.deepEqual(F.listPanels(b.children[1]), ["chat", "terminal", "board", "arcade", "diffs"]);
+    assert.equal(b.children[1].type, "col"); assert.deepEqual(F.listPanels(b.children[1]), ["commands", "chat", "terminal", "board", "arcade", "diffs"]);
     const lft = F.splitDrop(minimal, "bees", "projects", "left");
     assert.equal(lft.children[0].type, "col"); assert.equal(lft.children[0].children[0].type, "row", "projects wrapped in a row inside the left column"); assert.deepEqual(F.listPanels(lft.children[0].children[0]), ["bees", "projects"]);
     const edge = F.splitDrop(minimal, "terminal", F.ROOT_TARGET, "bottom");
@@ -324,9 +327,9 @@ describe("TASK 4: FlexLayout tree model", () => {
   test("removePanel collapses empty stacks / single-child splits; addPanel re-opens into the stage stack", () => {
     let t = F.removePanel(minimal, "projects"); t = F.removePanel(t, "threads"); t = F.removePanel(t, "metrics");
     assert.equal(t.children.length, 2, "left column gone"); assert.equal(Math.round(t.sizes.reduce((a, b) => a + b, 0)), 100);
-    const one = F.PANEL_IDS.slice(0, 11).reduce((acc, p) => F.removePanel(acc, p), minimal);
-    assert.deepEqual(one, { type: "tabs", active: "bees", panels: ["bees"] });
-    assert.equal(F.removePanel(one, "bees"), null, "removing the last panel yields null");
+    const one = F.PANEL_IDS.slice(0, 12).reduce((acc, p) => F.removePanel(acc, p), minimal);
+    assert.deepEqual(one, { type: "tabs", active: "commands", panels: ["commands"] });
+    assert.equal(F.removePanel(one, "commands"), null, "removing the last panel yields null");
     const back = F.addPanel(t, "metrics");
     assert.ok(F.findTabs(back, "metrics").node.panels.includes("chat"), "re-opened next to the stage panels"); assert.equal(F.findTabs(back, "metrics").node.active, "metrics");
     assert.deepEqual(F.addPanel(back, "metrics"), F.activatePanel(back, "metrics"), "adding an existing panel just activates it");
@@ -334,7 +337,8 @@ describe("TASK 4: FlexLayout tree model", () => {
 
   test("setSizes + strict validation", () => {
     const s = F.setSizes(minimal, [], [1, 1, 2]); assert.deepEqual(s.sizes, [25, 25, 50]);
-    assert.throws(() => F.setSizes(minimal, [1], [1, 2]), /invalid split path/);
+    assert.throws(() => F.setSizes(minimal, [1], [1, 2, 3]), /invalid split path/);
+    assert.throws(() => F.setSizes(minimal, [1, 0], [1, 2]), /invalid split path/);
     assert.throws(() => F.validateTree({ type: "tabs", panels: ["chat", "chat"] }), /appears twice/);
     assert.throws(() => F.validateTree({ type: "tabs", panels: ["evil"] }), /unknown panel/);
     assert.throws(() => F.validateTree({ type: "row", sizes: [1], children: [{ type: "tabs", panels: ["chat"] }, { type: "tabs", panels: ["bees"] }] }), /sizes/);
@@ -424,7 +428,7 @@ const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {
   test("defaults", () => {
-    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#262a33", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null });
+    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null });
     assert.deepEqual([...PROVIDER_COLOR_KEYS], ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
   });
   test("valid patches merge; colors are lower-cased; providerColors replace (empty = Reset Defaults)", () => {

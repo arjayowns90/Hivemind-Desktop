@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execHidden } from "./subprocess.mjs";
 
 export const TIERS = ["flagship", "mid", "budget", "local"];
 
@@ -212,13 +212,11 @@ export function discoverClis(opts = {}) {
 }
 
 /** Spawn `<cli> --version` (official binary, read-only) to confirm a CLI is really usable. */
-export function verifyCli(entry, { timeoutMs = 6000 } = {}) {
+export function verifyCli(entry, { timeoutMs = 6000, execImpl = execHidden } = {}) {
   return new Promise((resolve) => {
     if (!entry?.found) return resolve({ ...entry, verified: false });
-    const isCmd = /\.(cmd|bat)$/i.test(entry.path);
-    const file = isCmd ? (process.env.ComSpec || "cmd.exe") : entry.path;
-    const args = isCmd ? ["/d", "/s", "/c", `""${entry.path}" --version"`] : ["--version"];
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true, windowsVerbatimArguments: isCmd, encoding: "utf8" }, (err, stdout, stderr) => {
+    // Zero-flash: a Node .cmd shim runs as `node <script> --version` (no cmd.exe); windowsHide is always forced.
+    execImpl(entry.path, ["--version"], { timeout: timeoutMs, windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
       const text = `${stdout || ""}\n${stderr || ""}`.trim();
       if (/not found|not installed|run .* to install/i.test(text) && entry.shim) {
         return resolve({ ...entry, verified: false, available: false, status: "shim_cli_not_installed", version: null, note: text.split(/\r?\n/)[0].slice(0, 160) });

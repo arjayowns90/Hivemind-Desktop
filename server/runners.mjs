@@ -5,6 +5,9 @@ import { spawn, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { scrubWorkerText } from "./keystore.mjs";
+import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper } from "./subprocess.mjs";
+
+export { stripAccessToken };
 
 /** runId -> { runId, pid, providerId, kind, startedAt, child?, abort?, done } */
 export const activeRuns = new Map();
@@ -223,35 +226,18 @@ export function acquireLocalSlot({ signal } = {}) {
 /** Test helper. */
 export function resetLocalGate() { localGate.active = 0; localGate.waiters.length = 0; }
 
-function needsCmdWrapper(file) {
-  return isWin && /\.(cmd|bat)$/i.test(file);
-}
-
-function cmdQuote(a) {
-  const s = String(a);
-  if (/[\r\n"%^&|<>!]/.test(s)) throw new Error("unsafe argument for a .cmd shim (prompts must go through stdin)");
-  return /[\s]/.test(s) || s === "" ? `"${s}"` : s;
-}
-
 /**
  * Spawn a tracked child. stdout is split into lines for onLine; stderr goes to onStderr.
  * Returns { runId, pid, child, done: Promise<{ code, signal, stopped }> }.
+ * Zero-flash: npm `.cmd` Node shims are launched as `node <script>` directly (cmd.exe never spawned); other batch
+ * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
-/** Copy of env without the server's per-launch API access token (any letter case): child processes never see it. */
-export function stripAccessToken(env = process.env) {
-  const out = { ...env };
-  for (const k of Object.keys(out)) if (k.toUpperCase() === "HIVEMIND_ACCESS_TOKEN") delete out[k];
-  return out;
-}
-
 export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null } = {}) {
-  let cmd = file; let argv = args; const extra = {};
-  if (needsCmdWrapper(file)) {
-    cmd = process.env.ComSpec || "cmd.exe";
-    argv = ["/d", "/s", "/c", `"${[`"${file}"`, ...args.map(cmdQuote)].join(" ")}"`];
-    extra.windowsVerbatimArguments = true;
-  }
-  const child = spawn(cmd, argv, { cwd, env: stripAccessToken(env), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
+  const r = wrapWithExecHelper(resolveDirectCommand(file, args));
+  const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
+  const childEnv = stripAccessToken(env);
+  delete childEnv.HIVEMIND_EXEC_HELPER;
+  const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
   const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
   const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false };
   activeRuns.set(runId, rec);

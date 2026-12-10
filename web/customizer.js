@@ -4,16 +4,21 @@
 import { setProviderColors, withToken } from "./api.js";
 
 export const DEFAULT_APPEARANCE = Object.freeze({
-  dividerColor: "#262a33", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
+  dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
 });
 export const PATTERN_LABELS = Object.freeze({ none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic" });
 export const FONT_LABELS = Object.freeze({ system: "System UI", inter: "Inter / Segoe UI", mono: "JetBrains Mono / Consolas" });
 export const DENSITY_LABELS = Object.freeze({ compact: "Compact", balanced: "Balanced", cozy: "Cozy" });
 export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
-export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#f5b942", claude: "#2dd4bf", fable: "#ef4444", codex: "#3b82f6", gemini: "#a78bfa", qwen: "#22c55e", local: "#94a3b8" });
+export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
 
-export const withDefaults = (a) => ({ ...DEFAULT_APPEARANCE, ...(a || {}), providerColors: { ...((a && a.providerColors) || {}) } });
+const LEGACY_DIVIDER_DEFAULTS = ["#262a33"]; // v1.1 default divider: follows the current theme default
+export const withDefaults = (a) => {
+  const out = { ...DEFAULT_APPEARANCE, ...(a || {}), providerColors: { ...((a && a.providerColors) || {}) } };
+  if (typeof out.dividerColor === "string" && LEGACY_DIVIDER_DEFAULTS.includes(out.dividerColor.toLowerCase())) out.dividerColor = DEFAULT_APPEARANCE.dividerColor;
+  return out;
+};
 
 /** Apply an appearance object to the document (idempotent, cheap: only CSS custom properties + data attributes). */
 export function applyAppearance(input, doc = document) {

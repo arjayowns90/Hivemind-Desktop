@@ -1,6 +1,6 @@
 # Hivemind Desktop — Architecture & Build Plan (Approved v2)
 
-**Repo:** `Hivemind-Desktop/` (`https://github.com/your-org/Hivemind-Desktop`, Private)
+**Repo:** `Hivemind-Desktop/` (`https://github.com/your-org/Hivemind-Desktop`, Public)
 **Stack:** Tauri 2 (Rust frameless desktop shell, Windows Edge WebView2) + Local Node.js Server (`127.0.0.1`) + Web UI (dock-host-ready)
 **ToS & License Rule:** Spawns ONLY official, unmodified CLI binaries (`claude.exe`, `codex.exe`, `agy.exe`, `qwen`, `copilot`, `gemini`, etc.) + local model servers (Ollama / LM Studio) using each user's own native logins. Zero OAuth token extraction, zero binary patching, zero GPL-3.0 code mixing with any GPL dock host app.
 **Privacy Rule:** Never put personal names, private project names, or personal paths into UI defaults, demo states, screenshots, or repo docs — always use generic demo data (`Alex`, `atlas-web`, `nova-api`, `core-engine`).

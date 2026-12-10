@@ -1,10 +1,10 @@
 [package]
 name = "hivemind-desktop"
-version = "1.1.0"
+version = "1.2.0"
 description = "Hivemind Desktop - frameless Windows shell for the local multi-CLI AI worker hub"
 edition = "2021"
 publish = false
-license = "UNLICENSED"
+license = "MIT"
 
 [lib]
 name = "hivemind_desktop_lib"

@@ -21,6 +21,7 @@
     <symbol id="i-sync" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></g></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 4v4.5h-4.5"/></g></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></g></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 0 1 4 0V6h4a1 1 0 0 1 1 1v4h-1.5a2 2 0 0 0 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 0 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 0 0 0-4H4V7a1 1 0 0 1 1-1h4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" stroke-linecap="round"/></g></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4L15 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-7 3-11 7"/></g></symbol>
@@ -29,6 +30,13 @@
     <symbol id="i-unlock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 7.6-1.7"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor"/></g></symbol>
     <symbol id="i-layout" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M9 12h12"/></g></symbol>
     <symbol id="i-redock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8 8"/><path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"/></g></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><g fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></g></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 2.5 5 13.5h6l-1 8 8.5-11h-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-normal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M8 12h8"/></g></symbol>
+    <symbol id="i-wind" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h10a2.5 2.5 0 1 0-2.5-2.5M4 12h14a2.5 2.5 0 1 1-2.5 2.5M4 16h7"/></g></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-slash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 8l-4 8"/></g></symbol>
   </defs>
 </svg>
 
@@ -62,6 +70,7 @@
     <button class="ico" id="btnSync" data-tip="Sync Antigravity — share protocol &amp; board with Antigravity"><svg><use href="#i-sync"/></svg><span class="lbl">Sync</span></button>
     <button class="ico" id="btnRefresh" data-tip="Refresh — re-read live usage &amp; limits"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button>
     <button class="ico" id="btnVoice" data-tip="GPT Voice — click for hands-free talk (auto-mutes after silence), or hold Space in the chat"><svg><use href="#i-mic"/></svg><span class="lbl">Voice</span></button>
+    <button class="ico" id="btnExtensions" data-tip="Plugins, Skills, MCP &amp; Cross-CLI Bridges"><svg><use href="#i-puzzle"/></svg><span class="lbl">Extensions</span></button>
     <button class="ico" id="btnSettings" data-tip="Settings — style, customizer, layout profiles, safety guards, voice"><svg><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
     <button class="ico" id="btnRedock" data-tip="Re-dock this panel into the main window" hidden><svg><use href="#i-redock"/></svg><span class="lbl">Re-dock</span></button>
     <div class="winctl" id="winctl" hidden>
@@ -88,7 +97,7 @@
   </div>
   <div class="dpanel" data-panel="threads" data-tone="side">
     <ul class="sb-list" id="threadList"></ul>
-    <button class="sb-add" id="addThread">+ New</button>
+    <div class="sb-actions"><button class="sb-add" id="addThread">+ New</button><button class="sb-add sb-import" id="importThreads" data-tip="Import chats from Claude Code, Codex &amp; Antigravity">↓<span class="lbl"> Import</span></button></div>
   </div>
   <div class="dpanel" data-panel="metrics" data-tone="side">
     <div id="metricsWidget" class="metrics" hidden></div>
@@ -115,7 +124,7 @@
   <section class="dpanel fill view" data-panel="diffs" id="view-diffs">
     <div class="diffs">
       <div class="diff-files">
-        <div class="pane-head"><span id="diffBranch">—</span><label class="chk"><input type="checkbox" id="diffStaged"> staged</label><button class="btn ghost sm" id="diffRefresh">Refresh</button></div>
+        <div class="pane-head"><span id="diffBranch">—</span><label class="chk" data-tip="Show staged changes instead of unstaged"><input type="checkbox" id="diffStaged"><span class="lbl">staged</span></label><button class="btn ghost sm" id="diffRefresh" data-tip="Refresh the changed-file list"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button></div>
         <ul id="diffFileList" class="file-list"></ul>
       </div>
       <div class="diff-view"><pre id="diffPre" class="diff-pre"><span class="muted">Select a file to view its diff.</span></pre></div>
@@ -124,7 +133,7 @@
   <!-- TERMINAL -->
   <section class="dpanel fill view" data-panel="terminal" id="view-terminal">
     <div class="term">
-      <div class="term-bar"><div class="pills" id="termPills"></div><span class="term-status" id="termStatus">idle</span><button class="btn danger sm" id="termStop" disabled>■ Stop</button></div>
+      <div class="term-bar"><div class="pills" id="termPills"></div><span class="term-status" id="termStatus">idle</span><button class="btn danger sm" id="termStop" disabled data-tip="Stop the running CLI session"><svg><use href="#i-stop"/></svg><span class="lbl">Stop</span></button></div>
       <pre class="term-out" id="termOut"></pre>
       <form class="term-in" id="termForm"><span class="prompt">›</span><input id="termInput" autocomplete="off" spellcheck="false" placeholder="Start a session above, then type a command and press Enter" disabled></form>
     </div>
@@ -135,13 +144,30 @@
   <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>
   <!-- DASHBOARD -->
   <div class="dpanel" data-panel="charts">
-    <div class="card chart-card">
-      <div class="dh"><span>LIVE WEEKLY (DAY 1–7)</span><span class="legend" id="wkLegend"></span></div>
-      <div class="hbars" id="wkChart"></div>
-    </div>
-    <div class="card chart-card">
-      <div class="dh"><span>LIVE 5-HOUR LIMIT (1H–5H)</span><span class="legend" id="fhLegend"></span></div>
-      <div class="hbars" id="fhChart"></div>
+    <!-- v1.2 Live Usage: Expanded (stacked full-width bars) / Minimal (single pill tracks with markers + pace needles).
+         Every bar, marker and pace tick shows the instant .u-tip pill on hover and highlights its provider. -->
+    <div class="usage" id="usage" data-mode="expanded">
+      <div class="u-head">
+        <span class="u-title">LIVE USAGE</span>
+        <span class="u-chips" id="uChips"></span>
+        <button type="button" class="btn ghost sm u-toggle" id="uToggle" data-tip="Switch to the Minimal view"><span class="u-tg-ico" aria-hidden="true">▴</span><span class="lbl">Minimal</span></button>
+      </div>
+      <div class="u-exp" id="uExp">
+        <div class="card chart-card">
+          <div class="dh"><span>LIVE WEEKLY (DAY 1–7)</span><span class="legend" id="wkLegend"></span></div>
+          <div class="hbars" id="wkChart"></div>
+        </div>
+        <div class="card chart-card">
+          <div class="dh"><span>LIVE 5-HOUR LIMIT (1H–5H)</span><span class="legend" id="fhLegend"></span></div>
+          <div class="hbars" id="fhChart"></div>
+        </div>
+      </div>
+      <div class="u-min" id="uMin">
+        <div class="u-group"><div class="u-lbl"><span>LIVE WEEKLY</span><span class="muted">vs pace</span></div><div class="u-track" id="uTrackWk"></div></div>
+        <div class="u-group"><div class="u-lbl"><span>LIVE 5-HOUR</span><span class="muted">vs pace</span></div><div class="u-track slim" id="uTrackFh"></div></div>
+        <div class="u-status" id="uStatus"></div>
+      </div>
+      <div class="u-tip" id="uTip" role="tooltip" hidden></div>
     </div>
   </div>
   <div class="dpanel" data-panel="models">
@@ -153,9 +179,9 @@
   <div class="dpanel" data-panel="protocol">
     <div class="card proto">
       <div class="proto-row">
-        <button class="btn go" id="btnStartPause">▶ Start</button>
+        <button class="btn go" id="btnStartPause" data-tip="Resume work (protocol Normal)"><svg><use href="#i-play"/></svg><span class="lbl">Start</span></button>
         <div class="seg" id="protoSeg">
-          <button data-p="full_tilt">⚡ Full Tilt</button><button data-p="normal">Normal</button><button data-p="wind_down">Wind Down</button><button data-p="end_now" class="end">End Now</button>
+          <button data-p="full_tilt" data-tip="Full Tilt — run workers in parallel up to the safety cap"><svg><use href="#i-bolt"/></svg><span class="lbl">Full Tilt</span></button><button data-p="normal" data-tip="Normal — standard pacing"><svg><use href="#i-normal"/></svg><span class="lbl">Normal</span></button><button data-p="wind_down" data-tip="Wind Down — finish active work, start nothing new"><svg><use href="#i-wind"/></svg><span class="lbl">Wind Down</span></button><button data-p="end_now" class="end" data-tip="End Now — stop every worker immediately (click twice to confirm)"><svg><use href="#i-stop"/></svg><span class="lbl">End Now</span></button>
         </div>
       </div>
       <div class="wave-box" id="waveBox"><div class="wave-top"><span id="waveTitle">No active wave</span><span class="muted" id="waveMeta"></span></div><div class="wave-bar"><i id="waveFill"></i></div></div>
@@ -163,6 +189,10 @@
   </div>
   <div class="dpanel" data-panel="bees">
     <div class="card bees-card"><div class="bees" id="bees"></div></div>
+  </div>
+  <!-- v1.2 COMMANDS strip: provider / effort / context pills that edit the chat composer's leading slash prefix. -->
+  <div class="dpanel" data-panel="commands" data-tone="side">
+    <div class="cmds" id="cmdStrip" role="toolbar" aria-label="Slash commands"></div>
   </div>
 </div>
 
