@@ -80,9 +80,10 @@ describe("1. NSIS: seamless in-place upgrade + uninstall safety", () => {
     assert.match(install, /WriteRegStr SHCTX "\$\{UNINSTKEY\}" "DisplayVersion" "\$\{VERSION\}"/);
   });
 
-  test("the CLI selector page is skipped on in-place upgrades (hooks.nsh) and the define exists before it is inserted", () => {
+  test("the CLI selector page is shown on interactive upgrades too (hooks.nsh, skipped only on /S /P /UPDATE)", () => {
     const create = /Function CliSelectPageCreate([\s\S]*?)FunctionEnd/.exec(hooks)[1];
-    assert.match(create, /!ifdef HMD_INPLACE_UPGRADE\s+\$\{If\} \$HmdInPlaceUpgrade = 1\s+Abort\s+\$\{EndIf\}\s+!endif/);
+    assert.doesNotMatch(create, /\$\{If\} \$HmdInPlaceUpgrade = 1\s+Abort/, "interactive upgrades must show the CLI checkbox page");
+    assert.match(create, /!ifdef HMD_INPLACE_UPGRADE\s+\$\{If\} \$HmdInPlaceUpgrade = 1[\s\S]*MUI_HEADER_TEXT "Select Installed AI CLIs"/);
     assert.ok(nsi.indexOf("!define HMD_INPLACE_UPGRADE") > 0 && nsi.indexOf("!define HMD_INPLACE_UPGRADE") < nsi.indexOf("!insertmacro NSIS_HOOK_PREFINISHPAGE"));
     assert.ok(nsi.indexOf("Var HmdInPlaceUpgrade") < nsi.indexOf("!insertmacro NSIS_HOOK_PREFINISHPAGE"));
   });
@@ -480,7 +481,7 @@ describe("5. context menus: engine + every surface wired", () => {
     const { calls, ctx } = rec();
     const t = { id: "thr_1", title: "Chat", projectId: "p1", pinned: false, unread: false, archived: false };
     const items = threadMenu(t, ctx);
-    assert.deepEqual(labels(items), ["Open", "Split into side pane", "-", "Pin", "Mark as unread", "Rename", "Fork thread", "Move to project", "Copy", "-", "Archive", "Delete"]);
+    assert.deepEqual(labels(items), ["Open", "Split into side pane", "-", "Pin", "Mark as unread", "Rename", "Fork thread", "Move to project", "Copy", "Export as Markdown", "-", "Archive", "Delete"]);
     assert.deepEqual(labels(threadMenu({ ...t, pinned: true, unread: true, archived: true }, ctx)).filter((l) => /^(Pin|Unpin|Mark as|Archive|Unarchive)\b/.test(l)), ["Unpin", "Mark as read", "Unarchive"]);
     const move = find(items, "Move to project").submenu;
     assert.deepEqual(labels(move), ["Alpha", "Beta", "-", "No project"]);
@@ -541,7 +542,7 @@ describe("5. context menus: engine + every surface wired", () => {
     assert.equal(find(beeMenu({ id: "w4", status: "failed" }, ctx), "Copy summary").disabled, true);
     find(beeMenu({ id: "w1", status: "working" }, ctx), "Stop bee").action(); assert.equal(calls.pop()[0], "stopBee");
 
-    assert.deepEqual(labels(panelMenu("bees", ctx)), ["Pop out window ↗", "Lock Layout", "Close panel", "-", "Reset Layout"]);
+    assert.deepEqual(labels(panelMenu("bees", ctx)), ["Pop out window ↗", "Lock Layout", "Close panel", "-", "Dock closed (edge tab)", "Collapse to strip", "Show docked panels", "Undo layout", "-", "Reset Layout"]); // v1.2.3 dock items
     const locked = panelMenu("bees", { ...ctx, isLocked: () => true, setLocked: (...a) => calls.push(["setLocked", ...a]) });
     assert.equal(find(locked, "Unlock Layout").label, "Unlock Layout"); assert.equal(find(locked, "Close panel").disabled, true);
     find(locked, "Unlock Layout").action(); assert.deepEqual(calls.pop(), ["setLocked", false]);
@@ -574,6 +575,6 @@ describe("5. context menus: engine + every surface wired", () => {
     const pkg = JSON.parse(read("package.json"));
     assert.match(pkg.scripts.test, /tests\/v122_menus_links\.test\.mjs/);
     assert.ok(!pkg.dependencies && !pkg.devDependencies);
-    assert.equal(pkg.version, "1.2.2");
+    assert.equal(pkg.version, "1.2.3");
   });
 });

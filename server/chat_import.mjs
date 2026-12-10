@@ -22,6 +22,34 @@ export function importRoots(homeDir = os.homedir()) {
   };
 }
 
+const PATH_MAX = 1024;
+/**
+ * v1.2.3: validate one custom chat folder (picked on the installer's "Import Chats" page or in Settings). Returns the
+ * cleaned absolute path, "" for empty, or null when unusable (relative, too long, control characters, UNC device path).
+ */
+export function cleanImportDir(v) {
+  if (v == null) return "";
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (!t) return "";
+  if (t.length > PATH_MAX || /[\x00-\x1f<>"|?*]/.test(t.replace(/^[A-Za-z]:/, "")) || /^\\\\[?.]\\/.test(t)) return null;
+  if (!path.isAbsolute(t) && !path.win32.isAbsolute(t)) return null;
+  return path.normalize(t);
+}
+
+/** Per-source list of folders to scan: the CLI's default folder plus any custom folder (deduped, case-insensitive). */
+export function importRootLists(homeDir = os.homedir(), extraDirs = {}) {
+  const base = importRoots(homeDir);
+  const out = {};
+  for (const s of IMPORT_SOURCES) {
+    const list = [base[s]];
+    const extra = cleanImportDir(extraDirs?.[s]);
+    if (extra && !list.some((d) => path.resolve(d).toLowerCase() === path.resolve(extra).toLowerCase())) list.push(extra);
+    out[s] = list;
+  }
+  return out;
+}
+
 const safeStat = (p) => { try { return fs.statSync(p); } catch { return null; } };
 const listDir = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
 
@@ -29,6 +57,18 @@ function readLines(file) {
   const st = safeStat(file);
   if (!st?.isFile() || st.size > FILE_MAX) return [];
   let text; try { text = fs.readFileSync(file, "utf8"); } catch { return []; }
+  return parseLines(text);
+}
+
+/** v1.2.3: async twin of readLines (fs.promises, so a big session log never blocks the event loop while loading). */
+async function readLinesAsync(file, readFile = (f) => fs.promises.readFile(f, "utf8")) {
+  let st; try { st = await fs.promises.stat(file); } catch { return []; }
+  if (!st.isFile() || st.size > FILE_MAX) return [];
+  let text; try { text = await readFile(file); } catch { return []; }
+  return parseLines(String(text));
+}
+
+function parseLines(text) {
   const out = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -161,8 +201,9 @@ function antigravityFiles(root) {
   return out;
 }
 
-function parseFile(c) {
-  const lines = readLines(c.file);
+function parseFile(c) { return parseLinesOf(c, readLines(c.file)); }
+
+function parseLinesOf(c, lines) {
   if (c.source === "claude") return parseClaudeSession(lines, c.stem);
   if (c.source === "codex") return parseCodexSession(lines, c.stem);
   return parseAntigravityTranscript(lines, c.stem);
@@ -180,18 +221,18 @@ function summaryOf(c, parsed, mtime) {
  * Fast read-only scan of every importable chat, newest first. Only the newest `limit` files per source (by mtime) are
  * parsed. Chats without a single user / assistant turn are left out.
  */
-export function listImportableChats({ homeDir = os.homedir(), limit = 80, sources = IMPORT_SOURCES } = {}) {
-  const roots = importRoots(homeDir);
+export function listImportableChats({ homeDir = os.homedir(), limit = 80, sources = IMPORT_SOURCES, extraDirs = {}, roots = null, withMessages = false } = {}) {
+  const rootLists = roots || importRootLists(homeDir, extraDirs);
   const lim = Math.max(1, Math.min(500, Number(limit) || 80));
   const found = [];
   const finders = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles };
   for (const s of sources) {
     if (!finders[s]) continue;
-    const files = finders[s](roots[s]).map((c) => ({ ...c, mtime: safeStat(c.file)?.mtimeMs || 0 })).sort((a, b) => b.mtime - a.mtime).slice(0, lim);
+    const files = (rootLists[s] || []).flatMap((r) => finders[s](r)).map((c) => ({ ...c, mtime: safeStat(c.file)?.mtimeMs || 0 })).sort((a, b) => b.mtime - a.mtime).slice(0, lim);
     for (const c of files) {
       const parsed = parseFile(c);
       if (!parsed.messages.length || !CHAT_ID_RE.test(String(parsed.id || ""))) continue;
-      found.push(summaryOf(c, parsed, c.mtime));
+      found.push(withMessages ? { ...summaryOf(c, parsed, c.mtime), messages: parsed.messages } : summaryOf(c, parsed, c.mtime));
     }
   }
   const seen = new Set();
@@ -199,29 +240,114 @@ export function listImportableChats({ homeDir = os.homedir(), limit = 80, source
 }
 
 /** Load the full turns of one chat. Throws {status: 400} on a bad id / source, {status: 404} when not found. */
-export function loadChat({ homeDir = os.homedir(), source, id } = {}) {
+export function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {} } = {}) {
   if (!IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${IMPORT_SOURCES.join(", ")}`), { status: 400 });
   if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes("..")) throw Object.assign(new Error("invalid chat id"), { status: 400 });
-  const roots = importRoots(homeDir);
+  const roots = importRootLists(homeDir, extraDirs)[source];
   let cands = [];
-  if (source === "claude") cands = claudeFiles(roots.claude).filter((c) => c.stem === id);
-  else if (source === "codex") cands = codexFiles(roots.codex).filter((c) => c.stem === id || c.stem.endsWith(id));
+  if (source === "claude") cands = roots.flatMap(claudeFiles).filter((c) => c.stem === id);
+  else if (source === "codex") cands = roots.flatMap(codexFiles).filter((c) => c.stem === id || c.stem.endsWith(id));
   else {
-    const f = path.join(roots.antigravity, id, ".system_generated", "logs", "transcript.jsonl");
-    if (safeStat(f)?.isFile()) cands = [{ source, file: f, stem: id }];
+    for (const r of roots) {
+      const f = path.join(r, id, ".system_generated", "logs", "transcript.jsonl");
+      if (safeStat(f)?.isFile()) cands.push({ source, file: f, stem: id });
+    }
   }
   if (!cands.length && source !== "antigravity") {
     // The id may come from inside the file (sessionId / session_meta) rather than the file name.
-    const all = source === "claude" ? claudeFiles(roots.claude) : codexFiles(roots.codex);
+    const all = roots.flatMap(source === "claude" ? claudeFiles : codexFiles);
     cands = all.filter((c) => { try { return fs.readFileSync(c.file, "utf8").slice(0, 64 * 1024).includes(id); } catch { return false; } });
   }
   for (const c of cands) {
     const resolved = path.resolve(c.file);
-    if (!resolved.startsWith(path.resolve(roots[source]) + path.sep)) continue; // containment (defence in depth)
+    if (!roots.some((r) => resolved.startsWith(path.resolve(r) + path.sep))) continue; // containment (defence in depth)
     const parsed = parseFile(c);
     if (parsed.id !== id && c.stem !== id && !c.stem.endsWith(id)) continue;
     if (!parsed.messages.length) continue;
     return { ...summaryOf(c, parsed, safeStat(c.file)?.mtimeMs || Date.now()), id, key: importedKey(source, id), messages: parsed.messages };
   }
   throw Object.assign(new Error("chat not found"), { status: 404 });
+}
+
+// ---------------------------------------------------------------- shared import into the state store
+
+/**
+ * Create a Hivemind thread from a loaded chat ({ source, key, title, projectPath, resumeSessionId, messages }).
+ * Idempotent by importedKey (source:sessionId): returns { thread, created }.
+ */
+export function importChatIntoStore(store, chat, { save = true } = {}) {
+  let projectId = null;
+  if (chat.projectPath) {
+    const norm = (x) => path.resolve(x).toLowerCase();
+    const match = store.state.projects.find((pr) => { try { return norm(pr.path) === norm(chat.projectPath); } catch { return false; } });
+    if (match) projectId = match.id;
+    else { try { projectId = store.addProject({ name: path.basename(chat.projectPath) || "Imported", path: chat.projectPath }, { save }).id; } catch { projectId = null; } }
+  }
+  if (!projectId) projectId = store.state.activeProjectId || null;
+  return store.importThread({ title: `${chat.title}`, projectId, importedFrom: chat.source, importedKey: chat.key, resumeSessionId: chat.resumeSessionId, messages: chat.messages }, { save });
+}
+
+/** Cap for the installer's one-time automatic import (newest chats first; the rest stay one click away in Import). */
+export const AUTO_IMPORT_MAX = 200;
+
+/** Let the HTTP server (and the splash's /api/health poll) run between import chunks. */
+const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+/** Candidate files stat-ed (or chats parsed) per chunk before yielding back to the event loop. */
+export const AUTO_IMPORT_CHUNK = 8;
+
+/**
+ * v1.2.3: first-launch automatic import of the folders picked on the installer's "Import Chats from Other CLIs" page.
+ * Read-only on the CLI side; deduped by importedKey so it never creates duplicate threads. Never rejects.
+ * dirs: { claude?, codex?, antigravity? } (empty / missing = that CLI was unticked).
+ *
+ * Non-blocking: candidate files from every source are ranked by mtime FIRST (stat only), so just the newest `limit`
+ * files are ever read (async, one at a time); the loop yields (setImmediate) between small chunks so /api/health stays
+ * responsive; threads are inserted with { save: false } and state.json is written ONCE at the end.
+ * `readFile` is injectable for tests (records which files were actually read); `shouldStop` ends it early (server close).
+ */
+export async function autoImportChats(store, dirs = {}, { limit = AUTO_IMPORT_MAX, chunk = AUTO_IMPORT_CHUNK, readFile, shouldStop = () => false } = {}) {
+  const roots = {};
+  for (const s of IMPORT_SOURCES) { const d = cleanImportDir(dirs?.[s]); if (d) roots[s] = [d]; }
+  const sources = Object.keys(roots);
+  const result = { imported: 0, skipped: 0, failed: 0, sources };
+  if (!sources.length) return result;
+  const lim = Math.max(1, Math.min(500, Number(limit) || AUTO_IMPORT_MAX));
+  const step = Math.max(1, Number(chunk) || AUTO_IMPORT_CHUNK);
+  const finders = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles };
+  // 1) discover + stat (no file contents yet), newest first across ALL sources, keep only the newest `lim`.
+  let cands = [];
+  try {
+    for (const s of sources) {
+      for (const r of roots[s]) cands.push(...finders[s](r));
+      await yieldToLoop();
+    }
+    for (let i = 0; i < cands.length; i++) {
+      try { cands[i].mtime = (await fs.promises.stat(cands[i].file)).mtimeMs || 0; } catch { cands[i].mtime = -1; }
+      if ((i + 1) % (step * 8) === 0) await yieldToLoop();
+    }
+  } catch { result.failed++; return result; }
+  cands = cands.filter((c) => c.mtime >= 0).sort((a, b) => b.mtime - a.mtime).slice(0, lim);
+  // 2) read + parse + insert one chat at a time (only one chat's messages in memory), yielding between chunks.
+  const seen = new Set();
+  let dirty = false;
+  for (let i = 0; i < cands.length; i++) {
+    if (shouldStop()) break;
+    const c = cands[i];
+    try {
+      const parsed = parseLinesOf(c, await readLinesAsync(c.file, readFile));
+      if (parsed.messages.length && CHAT_ID_RE.test(String(parsed.id || ""))) {
+        const chat = { ...summaryOf(c, parsed, c.mtime), messages: parsed.messages };
+        if (seen.has(chat.key) || store.findThreadByImportedKey(chat.key)) result.skipped++;
+        else {
+          seen.add(chat.key);
+          const { created } = importChatIntoStore(store, chat, { save: false });
+          if (created) { result.imported++; dirty = true; } else result.skipped++;
+        }
+      }
+    } catch { result.failed++; }
+    if ((i + 1) % step === 0) await yieldToLoop();
+  }
+  // 3) one atomic state.json write for the whole batch.
+  if (dirty) { try { store.save(); } catch { result.failed++; } }
+  return result;
 }

@@ -1,11 +1,11 @@
 // Unified runners for official CLIs + local model servers, with process-tree tracking and killing.
 // Prompts go through stdin wherever the CLI supports it (never through a shell command line).
 // Full assistant output is always kept untruncated, alongside a structured step stream.
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { scrubWorkerText } from "./keystore.mjs";
-import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper } from "./subprocess.mjs";
+import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden } from "./subprocess.mjs";
 
 export { stripAccessToken };
 
@@ -26,7 +26,7 @@ export function killProcessTree(pid, { timeoutMs = 5000 } = {}) {
   return new Promise((resolve) => {
     if (!pid) return resolve({ pid, ok: false, error: "no pid" });
     if (isWin) {
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: timeoutMs }, (err, stdout, stderr) => {
+      execHidden("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: timeoutMs }, (err, stdout, stderr) => {
         resolve({ pid, ok: !err, error: err ? String(stderr || err.message).trim().slice(0, 200) : null });
       });
     } else {

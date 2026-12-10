@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { writeFileAtomic } from "./state_store.mjs";
-import { psHiddenArgs } from "./subprocess.mjs";
+import { psHiddenArgs, spawnHidden } from "./subprocess.mjs";
 
 export const KEY_NAMES = Object.freeze(["openaiApiKey", "anthropicApiKey"]);
 const ENTROPY = "HivemindDesktop.keystore.v1";
@@ -68,7 +68,7 @@ export function dpapi(op, inputB64, { spawnImpl = spawn, timeoutMs = 15_000 } = 
     const encoded = Buffer.from(dpapiScript(op), "utf16le").toString("base64");
     let child;
     try {
-      child = spawnImpl("powershell.exe", psHiddenArgs(["-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]), { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawnHidden("powershell.exe", psHiddenArgs(["-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]), { stdio: ["pipe", "pipe", "pipe"], ...(spawnImpl !== spawn ? { spawnImpl } : {}) });
     } catch { return reject(new Error(`secure key store: DPAPI ${op} could not start`)); }
     let out = ""; let done = false;
     const timer = setTimeout(() => { if (!done) { done = true; try { child.kill(); } catch { /* ignore */ } reject(new Error(`secure key store: DPAPI ${op} timed out`)); } }, timeoutMs);

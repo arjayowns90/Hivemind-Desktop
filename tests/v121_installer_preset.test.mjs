@@ -85,14 +85,16 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
   });
 
   test("JSON written is valid for 0, 1 and all checked boxes (simulates the NSIS comma logic)", () => {
-    const tpl = nsh.match(/FileWrite \$R2 '([^']+)\$\\r\$\\n'/)[1];
-    assert.equal(tpl, '{"version":1,"applied":false,"selectedClis":[$HmdJson],"localModels":$R1}');
+    // v1.2.3: one shared writer (HmdWritePreset, UTF-16LE + BOM) also carries the optional chatImport folders.
+    const tpl = nsh.match(/FileWriteUTF16LE \$R2 '([^']+)\$\\r\$\\n'/)[1];
+    assert.equal(tpl, '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"}}');
     const append = nsh.match(/!macro HMD_APPEND_CLI VAR ID([\s\S]*?)!macroend/)[1];
     assert.match(append, /\$\{If\} \$HmdJson != ""\s+StrCpy \$HmdJson "\$HmdJson,"\s+\$\{EndIf\}\s+StrCpy \$HmdJson '\$HmdJson"\$\{ID\}"'/);
-    const build = (ids, local) => { let j = ""; for (const id of ids) { if (j !== "") j += ","; j += `"${id}"`; } return tpl.replace("$HmdJson", j).replace("$R1", local ? "true" : "false"); };
+    const build = (ids, local) => { let j = ""; for (const id of ids) { if (j !== "") j += ","; j += `"${id}"`; } return tpl.replace("$HmdJson", j).replace("$HmdLocal", local ? "true" : "false").replace(/\$R[345]/g, "").replace("$R6", "false"); };
     for (const [ids, local] of [[[], false], [["claude"], true], [[...PRESET_CLI_KEYS], true]]) {
       const parsed = JSON.parse(build(ids, local));
-      assert.deepEqual(parsed, { version: 1, applied: false, selectedClis: ids, localModels: local });
+      assert.deepEqual(parsed, { version: 1, applied: false, upgrade: false, selectedClis: ids, localModels: local, chatImport: { claude: "", codex: "", antigravity: "" } });
+      assert.deepEqual(parseInstallerPreset(parsed), { selectedClis: ids, localModels: local, applied: false, chatImport: { claude: "", codex: "", antigravity: "" } });
     }
   });
 
@@ -153,6 +155,70 @@ describe("v1.2.1 installer preset: applyInstallerPreset", () => {
     assert.equal(s2.state.priorities.codex, "burn");
     assert.equal(s2.state.order[0], "codex");
     assert.equal(s2.state.setupPreset.localModels, true);
+  });
+
+  test("v1.2.3: HmdWritePreset writes upgrade:true only for an in-place upgrade ($HmdInPlaceUpgrade = 1)", () => {
+    const fn = read("src-tauri", "nsis", "hooks.nsh").match(/Function HmdWritePreset\r?\n([\s\S]*?)FunctionEnd/)[1];
+    assert.match(fn, /StrCpy \$R6 "false"[\s\S]*\$\{If\} \$HmdInPlaceUpgrade = 1\s+StrCpy \$R6 "true"/);
+    assert.equal((fn.match(/\bPush\b/g) || []).length, (fn.match(/\bPop\b/g) || []).length, "push / pop balanced");
+  });
+
+  test("v1.2.3 fresh install (upgrade:false, no prior setupPreset) still applies selectedClis / localModels", () => {
+    const dir = tmp("fresh");
+    writePreset(dir, { version: 1, applied: false, upgrade: false, selectedClis: ["codex"], localModels: false });
+    const s = newStore(dir);
+    const r = applyInstallerPreset(s, { now: () => 5 });
+    assert.equal(r.status, "applied"); assert.equal(r.upgrade, false);
+    assert.equal(s.state.order[0], "codex");
+    assert.equal(s.state.priorities.claude, "save");
+    assert.deepEqual(s.state.setupPreset, { selectedClis: ["codex"], localModels: false, appliedAt: 5, dismissed: false });
+  });
+
+  test("v1.2.3 upgrade (upgrade:true) keeps the user's priorities, order and dismissed setup bar", () => {
+    const dir = tmp("upgrade");
+    writePreset(dir, { version: 1, applied: false, selectedClis: ["claude"], localModels: false });
+    const s1 = newStore(dir);
+    applyInstallerPreset(s1);
+    s1.setPriority({ id: "codex", prio: "burn", order: ["codex", "qwen"] }); // the user's own routing after first launch
+    s1.setPriority({ id: "qwen", prio: "normal" });
+    s1.dismissSetupPreset();
+    const before = JSON.parse(JSON.stringify({ priorities: s1.state.priorities, order: s1.state.order, setupPreset: s1.state.setupPreset }));
+    // the upgrade installer (interactive, CLI page re-ticked differently) writes a fresh, unapplied preset
+    writePreset(dir, { version: 1, applied: false, upgrade: true, selectedClis: ["gemini"], localModels: true });
+    const s2 = newStore(dir);
+    const r = applyInstallerPreset(s2, { now: () => 99 });
+    assert.equal(r.status, "applied"); assert.equal(r.upgrade, true); assert.deepEqual(r.providers, []);
+    assert.deepEqual(s2.state.priorities, before.priorities);
+    assert.deepEqual(s2.state.order, before.order);
+    assert.deepEqual(s2.state.setupPreset, before.setupPreset, "dismissed bar stays dismissed, original selection kept");
+    assert.equal(readPreset(dir).applied, true);
+  });
+
+  test("v1.2.3 an existing setupPreset is never re-applied, even without the upgrade flag (older installers)", () => {
+    const dir = tmp("existing");
+    writePreset(dir, { version: 1, applied: false, selectedClis: ["claude"], localModels: false });
+    const s1 = newStore(dir);
+    applyInstallerPreset(s1);
+    s1.setPriority({ id: "claude", prio: "save" });
+    writePreset(dir, { version: 1, applied: false, selectedClis: ["codex"], localModels: false });
+    const s2 = newStore(dir);
+    const order = [...s2.state.order];
+    assert.equal(applyInstallerPreset(s2).status, "applied");
+    assert.equal(s2.state.priorities.claude, "save", "user SAVE is never flipped to normal");
+    assert.deepEqual(s2.state.order, order);
+    assert.deepEqual(s2.state.setupPreset.selectedClis, ["claude"]);
+  });
+
+  test("v1.2.3 upgrade from a version without setupPreset never shows the setup bar and never resorts routing", () => {
+    const dir = tmp("upgrade-legacy");
+    const s0 = newStore(dir);
+    s0.setPriority({ id: "aider", prio: "burn", order: ["aider"] });
+    writePreset(dir, { version: 1, applied: false, upgrade: true, selectedClis: ["codex"], localModels: false });
+    const s = newStore(dir);
+    const order = [...s.state.order]; const prios = { ...s.state.priorities };
+    applyInstallerPreset(s);
+    assert.deepEqual(s.state.order, order); assert.deepEqual(s.state.priorities, prios);
+    assert.equal(s.state.setupPreset.dismissed, true);
   });
 
   test("localModels selects ollama + lmstudio; nothing ticked keeps the defaults (never SAVE-everything)", () => {

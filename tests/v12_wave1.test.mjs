@@ -160,6 +160,26 @@ describe("v1.2: responsive collapse + horizontal edge-dock", () => {
     for (const p of ["projects", "threads"]) assert.ok(css.includes(`.dock-pane[data-orient="horizontal"] .dpanel[data-panel="${p}"]`), p);
     for (const s of ['[data-orient="horizontal"] .m-strip', '[data-orient="horizontal"] .models', '[data-orient="horizontal"] .proto', '[data-orient="horizontal"] .bees', '[data-orient="horizontal"] .u-exp', '[data-orient="horizontal"] .cmds']) assert.ok(css.includes(s), s);
   });
+  test("v1.2.3: zero horizontal scrollbars anywhere in styles.css + dynamic protocol button scaling + multi-row model grid", () => {
+    const css = read("web", "styles.css");
+    assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/, "no horizontal scrollbars anywhere");
+    assert.match(css, /\.dock-body\.scroll\s*\{[^}]*overflow-y:\s*auto;\s*overflow-x:\s*hidden;/);
+    assert.match(css, /\.dpanel\[data-panel="protocol"\]\s*\{[^}]*container-type:\s*inline-size;/);
+    assert.match(css, /\.models,\s*\.dock-pane\[data-orient="horizontal"\]\s*\.models\s*\{[^}]*display:\s*grid;[^}]*repeat\(auto-fill/);
+    assert.match(css, /\.dock-pane\[data-orient="horizontal"\]\s*\.bees\s*\{[^}]*repeat\(auto-fit/);
+    // Wonky + button fix: centered SVG crosshair inside flex-centered #btnComposerAdd
+    const html = read("web", "index.html");
+    assert.match(html, /id="btnComposerAdd"[^>]*><svg viewBox="0 0 16 16"/);
+    assert.match(css, /#btnComposerAdd\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
+    // Windows 10 zero-flash guarantee: every non-GUI spawn routes through execHidden / spawnHidden / wrapWithExecHelper
+    for (const f of ["hardware.mjs", "metrics.mjs", "keystore.mjs", "runners.mjs"]) {
+      const src = read("server", f);
+      assert.doesNotMatch(src, /\bexecFile\(/, `${f}: no raw execFile (must use execHidden)`);
+      assert.ok(src.includes("execHidden") || src.includes("spawnHidden"), `${f}: uses zero-flash helper`);
+    }
+    assert.ok(read("src-tauri", "src", "main.rs").includes("--exec-hidden-cmd"), "main.rs supports --exec-hidden-cmd");
+    assert.ok(read("server", "subprocess.mjs").includes("--exec-hidden-cmd"), "subprocess.mjs wraps cmd.exe via --exec-hidden-cmd");
+  });
   test("no personal absolute paths in shipped code or tests", () => {
     const files = [];
     const walk = (d) => { for (const e of fs.readdirSync(path.join(root, d), { withFileTypes: true })) { const rel = path.join(d, e.name); if (e.isDirectory()) walk(rel); else if (/\.(m?js|css|html)$/.test(e.name)) files.push(rel); } };

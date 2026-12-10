@@ -5,12 +5,13 @@ import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
-import { createSettings } from "./settings_modal.js";
+import { createSettings, SETTINGS_SECTIONS } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
-import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE } from "./flex_tree.js";
+import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree } from "./flex_tree.js";
+import { createHoldMove } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
 import { diffLineHtml, inlineImageUrls, renderInline, classifyLink, baseName } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
@@ -21,6 +22,9 @@ import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
+import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
+import { createQuickSearch } from "./quick_search.js";
+import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 
 // ------------------------------------------------------------------ app state
 const S = {
@@ -47,7 +51,10 @@ if (POPOUT) { document.body.classList.add("popout"); $("#popoutTitle").textConte
 S.layout = null; // client-side authoritative layout once loaded (persisted debounced to settings.layout)
 const layoutNow = () => S.layout || defaultLayout();
 let layoutSaveT = 0;
-function commitLayout(next, { render = true, persist = true } = {}) {
+function commitLayout(next, { render = true, persist = true, profileChange = false } = {}) {
+  // v1.2.3: profile-level writes (switch / save / rename / duplicate / delete / import / restore, editor Cancel) clear
+  // the layout undo history, so Ctrl+Z can never undo across profiles or touch a saved profile.
+  if (profileChange) dock.clearUndo();
   S.layout = next;
   if (render) dock.render();
   renderLockBtn();
@@ -61,6 +68,10 @@ const dock = createDock($("#dock"), {
   // v1.2.1: Commands attaches as one slim strip right above the chat box; Live Usage chips + toggle ride its header
   inlineSlot: { host: "chat", wrap: $("#cmdDock"), slot: $("#cmdSlot") },
   headExtras: { charts: $("#uHead") },
+  // v1.2.3 multi-chat panes ("chat:<threadId>") + top-bar tab reordering
+  createPanel: (id) => createChatPane(id), titleOf: (id) => chatPaneTitle(id),
+  onBarReorder: (bar, id, slot) => reorderStageTabs(bar, id, slot),
+  onRender: () => afterDockRender(), // v1.2.3 Wave 2: per-pane zoom + Visual Layout Editor cards survive every re-render
 });
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
@@ -69,29 +80,33 @@ function panelShown(id, on) {
   if (on && id === "scheduled") scheduled.refresh();
   if (on && id === "terminal") loadTerminal();
   if (on && id === "chat") scrollChat(true);
+  if (on && isChatPane(id)) renderChatPane(id, true);
   syncTabs();
 }
+// v1.2.3 press-and-hold (500 ms) on a pane body picks the pane up and drags it (progress ring, 5 px slop).
+if (!POPOUT) createHoldMove($("#dock"), { enabled: () => !layoutNow().locked && !dock.dragging, onStart: (id, e) => dock.startHeldDrag(id, e) });
 function syncTabs() { $$(".tab").forEach((b) => b.classList.toggle("on", dock.isVisible(b.dataset.tab) && (b.dataset.tab === S.tab || !dock.isVisible(S.tab)))); }
 
 // Built-in style cards (Minimalist Gen 1 / Command Center Gen 2) also switch to their matching layout profile.
 function switchProfile(name, { toastText } = {}) {
   if (!name || !profileNames(layoutNow()).includes(name)) return;
   const next = recordAspectProfile({ ...layoutNow(), active: name }, currentBucket(), name);
-  commitLayout(next);
+  commitLayout(next, { profileChange: true });
   if (toastText !== false) toast(toastText || `Layout: ${name}`, { ms: 1800 });
 }
 const currentBucket = () => aspectBucket(window.innerWidth, window.innerHeight);
 let lastBucket = currentBucket();
 let aspectT = 0;
 function checkAspect({ initial = false } = {}) {
-  const b = currentBucket();
+  // v1.2.3: hysteresis (profile option autoSwitchMargin, default 8 %) so a window near a ratio boundary does not flip back and forth
+  const b = initial ? currentBucket() : aspectBucketSticky(window.innerWidth, window.innerHeight, lastBucket, profileOptions(layoutNow()).autoSwitchMargin);
   if (b === lastBucket && !initial) return;
   lastBucket = b;
   const l = layoutNow();
   if (!l.autoSwitchByAspect || POPOUT) return;
   const name = profileForBucket(l, b);
   if (name === l.active) return;
-  commitLayout({ ...l, active: name });
+  commitLayout({ ...l, active: name }, { profileChange: true });
   if (!initial) toast(`Layout: ${ASPECT_LABELS[b]} · ${name}`, { ms: 2000 });
 }
 if (!POPOUT) window.addEventListener("resize", () => { clearTimeout(aspectT); aspectT = setTimeout(() => checkAspect(), 200); });
@@ -113,9 +128,9 @@ const layoutActions = {
   get layout() { return layoutNow(); },
   bucket: () => currentBucket(),
   switchProfile: (n) => switchProfile(n),
-  saveAs(name) { const l = saveProfile(layoutNow(), name, dock.tree || activeTree(layoutNow())); commitLayout(recordAspectProfile(l, currentBucket(), l.active)); toast(`Saved layout profile '${l.active}'`); },
-  rename(from, to) { commitLayout(renameProfile(layoutNow(), from, to)); toast(`Renamed to '${to.trim()}'`); },
-  remove(name) { const builtin = isBuiltinProfile(name); commitLayout(deleteProfile(layoutNow(), name)); toast(builtin ? `'${name}' reset to its default` : `Deleted '${name}'`); },
+  saveAs(name) { const l = saveProfile(layoutNow(), name, dock.tree || activeTree(layoutNow())); commitLayout(recordAspectProfile(l, currentBucket(), l.active), { profileChange: true }); toast(`Saved layout profile '${l.active}'`); },
+  rename(from, to) { commitLayout(renameProfile(layoutNow(), from, to), { profileChange: true }); toast(`Renamed to '${to.trim()}'`); },
+  remove(name) { const builtin = isBuiltinProfile(name); commitLayout(deleteProfile(layoutNow(), name), { profileChange: true }); toast(builtin ? `'${name}' reset to its default` : `Deleted '${name}'`); },
   exportJson() {
     const text = exportProfiles(layoutNow(), profileNames(layoutNow()));
     const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
@@ -129,14 +144,39 @@ const layoutActions = {
   setBucket(bucket, name) { commitLayout(recordAspectProfile(layoutNow(), bucket, name), { render: false }); if (bucket === currentBucket() && layoutNow().autoSwitchByAspect) switchProfile(name, { toastText: false }); },
   setLocked: (on) => setLocked(on),
   reopen: (id) => { if (layoutNow().locked) { toast("Unlock the layout to re-open panels"); return; } dock.reopen(id); },
+  // v1.2.3 Wave 2: profile actions, per-profile look, per-panel table, arrangement tree, zoom
+  duplicate(name) { const l = duplicateProfile(layoutNow(), name); commitLayout(recordAspectProfile(l, currentBucket(), l.active), { profileChange: true }); toast(`Duplicated as '${l.active}'`); },
+  renameBuiltin(from, to) { const l = renameBuiltinProfile(layoutNow(), from, to); commitLayout(l, { profileChange: true }); toast(`Saved '${from}' as '${to.trim()}' (the built-in stays available)`); },
+  exportOne(name) { downloadText(exportProfiles(layoutNow(), [name]), `hivemind-layout-${name.replace(/[^\w.-]+/g, "_").slice(0, 40) || "profile"}.json`, "application/json"); toast(`Exported '${name}'`); },
+  restoreAll() { commitLayout(defaultLayout(), { profileChange: true }); checkAspect({ initial: true }); toast("All layout profiles restored to the defaults"); },
+  get opts() { return profileOptions(layoutNow()); },
+  setOpts(patch) { return dock.apply({ kind: "setOpts", opts: patch }, { chip: null }); }, // refused (with a notice) while locked
+  setMargin(v) { return layoutActions.setOpts({ autoSwitchMargin: v }); },
+  paneState: (id) => dock.paneState(id),
+  isVisible: (id) => dock.isVisible(id),
+  setPanelVisible(id, on) { const st = dock.paneState(id); if (on) { if (!st.inTree) layoutActions.reopen(id); else if (st.closed) dock.openPanel(id); else dock.activate(id); } else if (st.inTree && !st.closed) dock.dockPanel(id); },
+  setCollapsed: (id, on) => dock.collapse(id, on),
+  setRail: (id, rail) => dock.setRail(id, rail || null),
+  setMin(id, axis, v) { const cur = profileOptions(layoutNow()).minSizes || {}; const e = { ...(cur[id] || {}) }; if (v) e[axis] = v; else delete e[axis]; return layoutActions.setOpts({ minSizes: { ...cur, [id]: e } }); },
+  get tree() { return dock.tree; },
+  moveChild: (path, delta) => dock.apply({ kind: "moveChild", path, delta }, { chip: "Reordered" }),
+  mirror: () => dock.apply({ kind: "mirror" }),
+  resetActive: () => resetLayout(),
+  openEditor: () => openLayoutEditor(),
+  resetZoom: () => resetPaneZoom(),
 };
+function downloadText(text, name, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a"); link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
 $("#layoutImport").onchange = async (e) => {
   const f = e.target.files?.[0]; e.target.value = "";
   if (!f) return;
   try {
     if (f.size > 1024 * 1024) throw new Error("layout file is larger than 1 MB");
     const { layout, imported } = importProfiles(layoutNow(), await f.text());
-    commitLayout(layout); toast(`Imported ${imported.length} layout profile(s): ${imported.join(", ")}`);
+    commitLayout(layout, { profileChange: true }); toast(`Imported ${imported.length} layout profile(s): ${imported.join(", ")}`);
     if (settings.isOpen) settings.open("layout");
   } catch (err) { toast(err.message, { error: true }); }
 };
@@ -147,9 +187,12 @@ function renderLayoutMenu() {
     + profileNames(l).map((n) => `<button data-prof="${esc(n)}" class="${n === l.active ? "on" : ""}">${n === l.active ? "● " : ""}${esc(n)}${isBuiltinProfile(n) ? "" : ' <span class="muted">custom</span>'}</button>`).join("")
     + `<div class="lm-sep"></div><button data-lm="save">+ Save Profile…</button><button data-lm="manage">Manage profiles &amp; aspect auto-switch…</button><button data-lm="export">Export JSON</button><button data-lm="import">Import JSON…</button>`
     + `<button data-lm="auto">${l.autoSwitchByAspect ? "☑" : "☐"} Auto-switch by aspect ratio</button><button data-lm="lock">${l.locked ? "🔓 Unlock layout" : "🔒 Lock layout"}</button>`
+    + `<button data-lm="editor">✎ Visual Layout Editor${hintFor("layout.editor")}</button>`
     + (closed.length ? `<div class="lm-sep"></div><div class="lm-head">RE-OPEN PANEL</div>${closed.map((p) => `<button data-reopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join("")}` : "")
-    + stageMenuHtml(tree);
+    + stageMenuHtml(tree)
+    + `<div class="lm-sep"></div><button data-lm="keybinds">⌨ Keybinds…</button><button data-lm="exit" class="lm-exit">⏻ Exit Hivemind Desktop${hintFor("hive.quit")}</button>`;
 }
+const hintFor = (action) => { const k = shortcutFor(keybindRows, action); return k ? ` <kbd class="lm-kbd">${esc(prettyShortcut(k))}</kbd>` : ""; };
 // v1.2.1: the merged center stage has no inner tab bar (the top-bar tabs switch it), so its panels are split out /
 // popped out from here — or dragged straight out of the top-bar tabs.
 function stageMenuHtml(tree) {
@@ -173,6 +216,9 @@ $("#layoutMenu").addEventListener("click", (e) => {
   else if (k === "import") layoutActions.importJson();
   else if (k === "auto") layoutActions.setAuto(!layoutNow().autoSwitchByAspect);
   else if (k === "lock") setLocked(!layoutNow().locked);
+  else if (k === "editor") toggleLayoutEditor();
+  else if (k === "keybinds") settings.open("keybinds");
+  else if (k === "exit") quitApp();
 });
 document.addEventListener("click", (e) => { if (!e.target.closest("#layoutMenu") && !e.target.closest("#btnLayout")) $("#layoutMenu").hidden = true; });
 function promptName(title, value, done) {
@@ -258,6 +304,7 @@ let appearanceSaveT = 0; let appearancePatch = {};
 function persistAppearance(patch) {
   appearance = withDefaults({ ...appearance, ...patch });
   applyAppearance(appearance); rerenderColored();
+  if ("windowEffect" in patch) applyWindowEffect(appearance.windowEffect);
   Object.assign(appearancePatch, patch);
   clearTimeout(appearanceSaveT);
   appearanceSaveT = setTimeout(async () => {
@@ -289,7 +336,21 @@ const settings = createSettings({
   applyStyle: (style, palette) => applyStyle(style, palette), onSaved: () => { refreshAll(); voice.refresh(); },
   onStylePicked: (style) => switchProfile(style === "command" ? "Command Center Gen 2" : "Minimalist Gen 1", { toastText: false }),
   customizer, layout: layoutActions, onExtensions: (snap) => applyExtensions(snap),
+  // v1.2.3 Wave 2: Keybinds page + Window, Tray & Startup
+  keybinds: { getRows: () => keybindRows, setRows: (rows) => setKeybinds(rows) },
+  windowCtl: { inShell: () => IN_SHELL, setFlag: (k, v) => setWindowFlag(k, v), getStartWithWindows: () => (IN_SHELL ? shellInvoke("win_get_start_with_windows") : Promise.resolve(false)), quit: () => quitApp() },
+  // v1.2.3 Wave 3: "Replay Quick Tour" button (Settings › Window, Tray & Startup)
+  tour: { replay: () => replayTour() },
 });
+
+// ------------------------------------------------------------------ v1.2.3 Wave 3: Welcome card + Quick Tour
+// Opens once on first launch (settings.tourCompleted === false); replay any time from Settings or Ctrl+K.
+async function markTourCompleted() {
+  if (S.st?.settings?.tourCompleted === true) return;
+  try { const s = await api("/api/settings", { tourCompleted: true }); if (S.st) S.st.settings = s; } catch { /* offline: it simply shows again next launch */ }
+}
+const quickTour = createQuickTour({ onDone: () => { markTourCompleted(); } });
+function replayTour() { if (settings.isOpen) settings.close(); quickTour.open(); }
 
 // ------------------------------------------------------------------ v1.2 extensions (skills autocomplete + plugin themes)
 // Enabled HMD UI plugins with a stylesheet get one <link data-hmd-plugin> each; disabling / uninstalling removes it.
@@ -358,6 +419,23 @@ function setTab(tab) {
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b && !dock.justDragged()) setTab(b.dataset.tab); });
 // v1.2.1: the top-bar tabs are the single stage switcher AND drag handles — drag one out to dock that panel anywhere.
 $("#tabs").addEventListener("pointerdown", (e) => { const b = e.target.closest(".tab"); if (b && !POPOUT) dock.beginDrag(b.dataset.tab, e, b); });
+// v1.2.3: drag a top-bar tab sideways inside the bar to reorder it (3 px insertion marker); the order is remembered.
+const STAGE_ORDER_KEY = "hmd_stage_order";
+function reorderStageTabs(bar, id, slot) {
+  const tabs = [...bar.querySelectorAll("[data-tab]")].filter((t) => !t.hidden);
+  const me = tabs.find((t) => t.dataset.tab === id); if (!me) return;
+  const ref = tabs[slot];
+  if (ref === me || tabs[slot - 1] === me) return;
+  if (ref) bar.insertBefore(me, ref); else tabs[tabs.length - 1].after(me);
+  try { localStorage.setItem(STAGE_ORDER_KEY, JSON.stringify([...bar.querySelectorAll("[data-tab]")].map((t) => t.dataset.tab))); } catch { /* storage blocked */ }
+}
+(function restoreStageOrder() {
+  let order = []; try { order = JSON.parse(localStorage.getItem(STAGE_ORDER_KEY) || "[]"); } catch { /* corrupt */ }
+  const bar = $("#tabs"); const tabs = [...bar.querySelectorAll("[data-tab]")]; const last = tabs[tabs.length - 1];
+  if (!Array.isArray(order) || !last) return;
+  let anchor = null;
+  for (const id of order) { const b = tabs.find((t) => t.dataset.tab === id); if (!b) continue; if (anchor) anchor.after(b); else bar.insertBefore(b, tabs[0]); anchor = b; }
+})();
 $("#silk").addEventListener("animationend", () => $("#silk").classList.remove("run"));
 
 // ------------------------------------------------------------------ top-bar icons
@@ -426,7 +504,13 @@ function renderSidebar() {
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
-$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) selectProject(li.dataset.id); });
+// v1.2.3 (2cord server-icon toggle): clicking the ACTIVE project again docks / re-opens its panes.
+const PROJECT_PANES = ["threads", "diffs", "terminal"];
+function toggleProjectPanes() {
+  if (POPOUT) return;
+  if (!dock.toggleGroup(PROJECT_PANES)) toast("This layout has no separate project panes to toggle (Threads / Diffs / Terminal share a stack with other panels)", { ms: 2600 });
+}
+$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (!li) return; if (li.dataset.id === S.st?.activeProjectId) toggleProjectPanes(); else selectProject(li.dataset.id); });
 $("#threadList").addEventListener("click", (e) => {
   if (e.target.closest("[data-archived-toggle]")) {
     showArchived = !showArchived; try { localStorage.setItem("hmd_show_archived", showArchived ? "1" : "0"); } catch { /* storage blocked */ }
@@ -437,7 +521,67 @@ $("#threadList").addEventListener("click", (e) => {
     localStorage.setItem("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
     renderSidebar(); return;
   }
-  const li = e.target.closest("li[data-id]"); if (li) openThread(li.dataset.id); });
+  const li = e.target.closest("li[data-id]"); if (li && !dock.justDragged()) openThread(li.dataset.id); });
+// v1.2.3: drag a thread sideways out of the Threads list onto the workspace -> it opens in its own docked chat pane.
+let thrPress = null;
+$("#threadList").addEventListener("pointerdown", (e) => {
+  const li = e.target.closest("li[data-id]");
+  thrPress = li && e.button === 0 && !POPOUT ? { id: li.dataset.id, x: e.clientX, y: e.clientY, box: $("#threadList").getBoundingClientRect() } : null;
+});
+window.addEventListener("pointermove", (e) => {
+  if (!thrPress) return;
+  const dx = e.clientX - thrPress.x; const dy = e.clientY - thrPress.y;
+  if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) { thrPress = null; return; } // a vertical move is a scroll / selection
+  const out = e.clientX < thrPress.box.left - 4 || e.clientX > thrPress.box.right + 4;
+  if (Math.abs(dx) < 36 && !out) return;
+  const p = thrPress; thrPress = null;
+  if (layoutNow().locked) { toast("Unlock the layout to open a thread in its own pane", { ms: 2000 }); return; }
+  dock.startHeldDrag(chatPaneId(p.id), e);
+});
+window.addEventListener("pointerup", () => { thrPress = null; });
+
+// ---- v1.2.3 multi-chat panes: a thread in its own docked pane (transcript + its own composer)
+const chatPanes = new Map(); // paneId -> { el, sig }
+function chatPaneTitle(id) { const t = S.st?.threads?.find((x) => x.id === threadOfPane(id)); return `Chat · ${t?.title || "thread"}`; }
+function createChatPane(id) {
+  const tid = threadOfPane(id); if (!tid) return null;
+  const el = document.createElement("div");
+  el.className = "dpanel fill chatpane"; el.dataset.tone = "main";
+  el.innerHTML = `<div class="cp-bar"><span class="cp-t"></span><button type="button" class="btn ghost sm" data-cp="main" data-tip="Open this thread in the main chat"><span aria-hidden="true">→</span><span class="lbl"> Main chat</span></button></div>`
+    + `<div class="chat-scroll cp-list chat"></div>`
+    + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread">Send</button></form>`;
+  el.addEventListener("click", (e) => { if (e.target.closest("[data-cp=main]")) goToThread(tid); });
+  const form = el.querySelector(".cp-form"); const ta = form.querySelector("textarea");
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = ta.value.trim(); if (!text) return;
+    ta.disabled = true;
+    try { await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text }); ta.value = ""; await refreshState(); }
+    catch (err) { toast(err.message, { error: true }); }
+    finally { ta.disabled = false; ta.focus(); }
+  });
+  chatPanes.set(id, { el, sig: "" });
+  renderChatPane(id, true);
+  return el;
+}
+function renderChatPane(id, force = false) {
+  const cp = chatPanes.get(id); if (!cp) return;
+  const tid = threadOfPane(id); const th = S.st?.threads?.find((x) => x.id === tid);
+  const msgs = S.st?.messages?.[tid] || [];
+  const sig = `${th?.title || ""}|${msgs.length}|${msgs[msgs.length - 1]?.text?.length || 0}|${S.thinking.get(tid) || ""}`;
+  if (!force && sig === cp.sig) return;
+  cp.sig = sig;
+  cp.el.querySelector(".cp-t").textContent = th ? th.title : "Thread deleted";
+  dock.setTitle(id, chatPaneTitle(id));
+  const list = cp.el.querySelector(".cp-list");
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
+    : (msgs.map(transcriptHtml).join("") || '<div class="empty">No messages yet.</div>') + (S.thinking.get(tid) ? '<div class="typing">Queen Bee is thinking…</div>' : "");
+  if (force || atBottom) list.scrollTop = list.scrollHeight;
+  cp.el.querySelector(".cp-form").hidden = !th;
+}
+function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
 /** Show a thread in the main chat (marks it read). */
 function openThread(id) {
   S.threadId = id; localStorage.setItem("hmd_thread", id);
@@ -570,6 +714,7 @@ function renderChat(force = false) {
   if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New</b> to start chatting."}</div>`);
   list.innerHTML = html.join("");
   scrollChat(force);
+  renderChatPanes();
 }
 $("#chatList").addEventListener("click", (e) => {
   const decision = e.target.closest("[data-decision]");
@@ -758,7 +903,7 @@ function projectSettings(p) {
 async function resetLayout() {
   const l = layoutNow(); const name = isBuiltinProfile(l.active) ? l.active : DEFAULT_PROFILE;
   if (!(await confirmBox({ title: "Reset layout?", text: `Reset '${name}' to its default panel arrangement? Your other layout profiles are kept.`, ok: "Reset", danger: true }))) return;
-  commitLayout(deleteProfile({ ...l, active: name }, name));
+  commitLayout(deleteProfile({ ...l, active: name }, name), { profileChange: true });
   toast(`Layout '${name}' reset`, { ms: 1800 });
 }
 
@@ -781,7 +926,13 @@ const menuCtx = {
   steerBee: (w) => { setTab("chat"); if (composerMenu.selectSteer(w.id)) composer.focus(); },
   stopBee: (w) => stopWorker(w.id, w.status === "working" ? "Worker stopped" : "Queued bee cancelled"),
   popout: (id) => openPopout(id), isLocked: () => Boolean(layoutNow().locked), setLocked: (on) => setLocked(on),
-  closePanel: (id) => dock.close(id), resetLayout,
+  closePanel: (id) => dock.close(id) || (isChatPane(id) && dock.closePane(id)), resetLayout,
+  // v1.2.3 docking: edge tabs, strips, rails, docked list, undo; the active project's pane toggle
+  dockPanel: (id) => dock.dockPanel(id), collapsePanel: (id, on) => dock.collapse(id, on), stepRail: (id) => dock.stepRail(id),
+  paneState: (id) => dock.paneState(id), dockedPanels: () => dock.dockedPanels(), openDocked: (path) => dock.openPath(path),
+  undoLayout: () => dock.undo(), canUndoLayout: () => dock.canUndo(),
+  isActiveProject: (p) => p?.id === S.st?.activeProjectId, toggleProjectPanes: () => toggleProjectPanes(),
+  exportMarkdown: (t) => exportThreadMarkdown(t), // v1.2.3 Wave 2
 };
 
 // ---- context menus on every key surface (most specific selector first)
@@ -802,7 +953,7 @@ ctxMenu
   .register("#bees .bz-card[data-id]", (el) => { const w = (S.st?.workers || []).find((x) => x.id === el.dataset.id); return w ? beeMenu(w, menuCtx) : null; });
 if (!POPOUT) ctxMenu.register(".dock-head", (el, e) => {
   const id = e.target.closest(".dock-tab")?.dataset.panel || el.closest(".dock-pane")?.dataset.active;
-  return PANEL_IDS.includes(id) ? panelMenu(id, menuCtx) : null;
+  return isPanelId(id) ? panelMenu(id, menuCtx) : null;
 });
 // F2 renames the open thread (the hint shown in the thread menu)
 window.addEventListener("keydown", (e) => {
@@ -1294,6 +1445,9 @@ async function refreshState() {
     const bg = S.st.settings?.appearance?.bgImage || null;
     appearance = withDefaults({ ...(S.st.settings?.appearance || {}), bgImage: bg }); applyAppearance(appearance);
   }
+  applyWindowEffect(appearance.windowEffect, { quiet: true });
+  syncShellFlags(S.st.settings);
+  if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
   renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderKpis(); renderSetupBar();
@@ -1321,6 +1475,8 @@ function connect() {
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
   on("hello", () => refreshAll());
   ["approval", "message", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
+  on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
+  on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
   on("extensions", () => loadExtensions());
   on("scheduled_update", () => { clearTimeout(schedT); schedT = setTimeout(() => scheduled.refresh(), 150); });
@@ -1368,10 +1524,328 @@ function connect() {
   on("error", (d) => { if (d?.error) toast(d.error, { error: true }); if (d?.threadId) { S.thinking.delete(d.threadId); renderChat(); } });
 }
 
+// ================================================================== v1.2.3 Wave 2
+// ---- zero-flash bootstrap: server/index.mjs puts the saved look + layout into index.html (public UI settings only)
+function readBootstrap() { try { const el = document.getElementById("hmdBootstrap"); return el ? JSON.parse(el.textContent || "null") : null; } catch { return null; } }
+function applyBootstrap() {
+  const b = readBootstrap(); if (!b || typeof b !== "object") return;
+  applyStyle(b.style, b.palette);
+  if (b.appearance) {
+    appearance = withDefaults(b.appearance); applyAppearance(appearance);
+    if (!POPOUT && isSeason(appearance.season) && appearance.season !== seasons.mode) seasons.set(appearance.season);
+  }
+  if (b.layout && !POPOUT && !S.layout) { S.layout = migrateLayout(b.layout); checkAspect({ initial: true }); }
+}
+
+// ---- desktop shell bridge (Tauri IPC): exit, close to tray, start with Windows, Mica / Acrylic, notifications
+const shellIpc = window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__ : null;
+const IN_SHELL = Boolean(shellIpc);
+const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
+/** True exit: the shell stops the Node backend + every worker and quits (code 0); a browser tab just closes. */
+async function quitApp() {
+  if (IN_SHELL) { try { await shellInvoke("win_quit"); return; } catch (e) { toast(`Exit: ${e}`, { error: true }); } }
+  try { window.close(); } catch { /* not closable */ }
+  toast("Close this browser tab to leave (stop the server from its console)", { ms: 2600 });
+}
+const shellSent = {};
+function syncShellFlags(st) {
+  if (!IN_SHELL || POPOUT || !st) return;
+  const ctt = st.closeToTray !== false;
+  if (shellSent.closeToTray !== ctt) { shellSent.closeToTray = ctt; shellInvoke("win_set_close_to_tray", { enabled: ctt }).catch(() => {}); }
+}
+/** Settings › Window, Tray & Startup switches: saved in state.json + pushed live to the shell. */
+async function setWindowFlag(key, on) {
+  if (key === "startWithWindows" && IN_SHELL) {
+    try { await shellInvoke("win_set_start_with_windows", { enabled: Boolean(on) }); } catch (e) { toast(`Start with Windows: ${e}`, { error: true }); return false; }
+  }
+  try { const s = await api("/api/settings", { [key]: Boolean(on) }); if (S.st) S.st.settings = s; syncShellFlags(s); return true; } catch (e) { toast(e.message, { error: true }); return false; }
+}
+function applyWindowEffect(effect = "none", { quiet = false } = {}) {
+  if (!IN_SHELL) return;
+  if (shellSent.effect === effect) return;
+  shellSent.effect = effect;
+  shellInvoke("win_set_window_effect", { effect }).then((ok) => {
+    document.body.classList.toggle("win-effect-live", Boolean(ok) && effect !== "none");
+    if (!ok && effect !== "none" && !quiet) toast("Mica / Acrylic needs Windows 11 — the solid background stays", { ms: 2600 });
+  }).catch(() => document.body.classList.remove("win-effect-live"));
+}
+const notified = new Set();
+function webNotify(title, body) {
+  if (typeof Notification !== "function") return;
+  const show = () => { try { const n = new Notification(title, { body, tag: `hmd-${title}`, silent: true }); n.onclick = () => { window.focus(); n.close(); }; } catch { /* blocked */ } };
+  if (Notification.permission === "granted") show();
+  else if (Notification.permission === "default") Notification.requestPermission().then((p) => { if (p === "granted") show(); }).catch(() => {});
+}
+/** Quiet desktop notification, only while Hivemind is hidden in the tray / minimized / not focused. */
+function desktopNotify(title, body) {
+  if (POPOUT || S.st?.settings?.trayNotifications === false) return;
+  if (!document.hidden && document.hasFocus()) return;
+  if (IN_SHELL) shellInvoke("win_notify", { title, body }).catch(() => webNotify(title, body)); else webNotify(title, body);
+}
+function notifyWorker(w) {
+  if (!w?.id || w.role === "queen" || !["done", "failed"].includes(w.status)) return;
+  const key = `${w.id}:${w.status}`; if (notified.has(key)) return; notified.add(key);
+  const who = w.providerId ? longName(w.providerId) : "Worker bee";
+  desktopNotify(w.status === "done" ? `${who} finished` : `${who} failed`, String(w.task || w.error || "Open Hivemind Desktop for details").replace(/\s+/g, " ").slice(0, 200));
+}
+function notifyApproval(d) {
+  if (!d?.threadId || !d.pendingApproval) return;
+  const key = `approval:${d.pendingApproval.id || d.threadId}`; if (notified.has(key)) return; notified.add(key);
+  const t = S.st?.threads?.find((x) => x.id === d.threadId);
+  desktopNotify("Permission approval needed", `Queen Bee is waiting for your approval${t ? ` in '${t.title}'` : ""}`.slice(0, 200));
+}
+
+// ---- Keybinds (Settings › Keybinds): live key map + dock gestures, saved debounced to settings.keybinds
+let keybindRows = defaultKeybinds();
+let keymap = buildKeymap(keybindRows);
+let keybindSaveT = 0;
+function applyKeybinds(rows) {
+  keybindRows = migrateKeybinds(rows);
+  keymap = buildKeymap(keybindRows);
+  dock.setGestures({ divider: keymap.divider, pane: keymap.pane });
+}
+function setKeybinds(rows) {
+  applyKeybinds(rows);
+  clearTimeout(keybindSaveT);
+  keybindSaveT = setTimeout(async () => {
+    try { const s = await api("/api/settings", { keybinds: keybindRows }); if (S.st) S.st.settings = s; } catch (e) { toast(`Keybinds not saved: ${e.message}`, { error: true }); }
+    keybindSaveT = 0;
+  }, 300);
+}
+applyKeybinds(keybindRows);
+// hovered / focused pane: target of per-pane zoom and "Dock focused pane closed"
+let hoverPane = null;
+$("#dock").addEventListener("pointermove", (e) => { const p = e.target.closest?.(".dock-pane"); if (p) hoverPane = p; }, { passive: true });
+$("#dock").addEventListener("pointerleave", () => { hoverPane = null; });
+function targetPane() {
+  if (hoverPane?.isConnected) return hoverPane;
+  const f = document.activeElement?.closest?.(".dock-pane");
+  return f && $("#dock").contains(f) ? f : null;
+}
+const POPOUT_KEYS = new Set(["nav.zoomIn", "nav.zoomOut", "nav.zoomReset", "hive.quit"]);
+const MODAL_KEYS = new Set(["layout.emergencyReset", "hive.quit", "nav.quickSearch"]);
+function cycleTab(dir) {
+  const ids = [...$$("#tabs .tab")].filter((b) => !b.hidden).map((b) => b.dataset.tab);
+  if (!ids.length) return;
+  const i = Math.max(0, ids.indexOf(S.tab));
+  setTab(ids[(i + dir + ids.length) % ids.length]);
+}
+/** Ctrl+Alt+1..6: show / dock one of the side panels (re-opened when it was closed). */
+function togglePanelSlot(id) {
+  const st = dock.paneState(id);
+  if (!st.inTree) return layoutActions.reopen(id);
+  if (st.closed) return dock.openPanel(id);
+  if (st.collapsed) return dock.collapse(id, false);
+  if (!dock.isVisible(id)) return dock.activate(id);
+  return dock.dockPanel(id);
+}
+function showPanel(id) {
+  if (STAGE_PANELS.includes(id)) return setTab(id);
+  const st = dock.paneState(id);
+  if (st.inTree && st.closed) return dock.openPanel(id);
+  if (st.collapsed) return dock.collapse(id, false);
+  return dock.activate(id);
+}
+function runKeyAction(id) {
+  const a = ACTION_BY_ID[id];
+  switch (id) {
+    case "layout.editor": return toggleLayoutEditor();
+    case "layout.emergencyReset": return emergencyLayoutReset();
+    case "layout.dockPane": { const pane = targetPane(); if (!pane) { toast("Hover a pane first", { ms: 1400 }); return false; } return dock.runAction("dockClosed", { pane }); }
+    case "layout.undo": return dock.canUndo() ? dock.undo() : toast("Nothing to undo", { ms: 1200 });
+    case "layout.mirror": return dock.apply({ kind: "mirror" });
+    case "layout.lock": return setLocked(!layoutNow().locked);
+    case "nav.quickSearch": return quickSearch.toggle();
+    case "nav.cycleTabs": return cycleTab(1);
+    case "nav.cycleTabsBack": return cycleTab(-1);
+    case "nav.zoomIn": return zoomPane(1);
+    case "nav.zoomOut": return zoomPane(-1);
+    case "nav.zoomReset": return zoomPane(0);
+    case "nav.newThread": return $("#addThread").click();
+    case "nav.settings": return settings.open("appearance");
+    case "hive.startPause": return $("#btnStartPause").click();
+    case "hive.fullTilt": return setProtocol("full_tilt");
+    case "hive.normal": return setProtocol("normal");
+    case "hive.windDown": return setProtocol("wind_down");
+    case "hive.voice": return voice.toggle();
+    case "hive.metrics": return $("#btnMetrics").click();
+    case "hive.quit": return quitApp();
+    default: return a?.panel ? togglePanelSlot(a.panel) : false;
+  }
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && layoutEditor && $("#modalBack").hidden && !quickSearch.isOpen) { e.preventDefault(); e.stopImmediatePropagation(); closeLayoutEditor(false); return; }
+  if (e.defaultPrevented || keybindRecorder.active || e.isComposing) return;
+  if (isAltGrTyping(e, document.activeElement)) return; // AltGr (= Ctrl+Alt on Windows) is typing, never a shortcut
+  const combo = comboFromKeyEvent(e); if (!combo) return;
+  let id = keymap.keys.get(combo);
+  if (!id && e.shiftKey && combo.endsWith("+=")) id = keymap.keys.get(combo.replace("Shift+", "")); // Ctrl+Shift+= ("+") zooms like Ctrl+=
+  if (!id) return;
+  const a = ACTION_BY_ID[id];
+  if (e.repeat && !id.startsWith("nav.zoom")) return;
+  if (a.text === false && isTypingTarget(document.activeElement)) return; // Ctrl+Z stays text undo in a text field
+  if ((!$("#modalBack").hidden || quickSearch.isOpen) && !MODAL_KEYS.has(id)) return;
+  if (ctxMenu.isOpen || (POPOUT && !POPOUT_KEYS.has(id))) return;
+  e.preventDefault(); e.stopPropagation();
+  try { runKeyAction(id); } catch (err) { failToast(err); }
+});
+
+// ---- per-pane zoom: Ctrl+wheel / Ctrl+= / Ctrl+- / Ctrl+0 on the hovered (or focused) pane, saved per pane
+const ZOOM_KEY = "hmd_pane_zoom"; const ZOOM = { min: 50, max: 200, step: 10 };
+let paneZoom = (() => { try { const o = JSON.parse(localStorage.getItem(ZOOM_KEY) || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } })();
+function applyZoom(id) {
+  const el = dock.panelElement(id); if (!el) return;
+  const z = Number(paneZoom[id]) || 100;
+  el.style.zoom = z === 100 ? "" : String(z / 100);
+  el.dataset.zoomed = z === 100 ? "" : String(z);
+}
+function zoomPane(dir, pane = targetPane()) {
+  const id = pane?.dataset.active;
+  if (!id) { toast("Hover a pane to zoom it (Ctrl+wheel works too)", { ms: 1600 }); return false; }
+  const cur = Number(paneZoom[id]) || 100;
+  const next = dir === 0 ? 100 : Math.max(ZOOM.min, Math.min(ZOOM.max, cur + dir * ZOOM.step));
+  if (next === 100) delete paneZoom[id]; else paneZoom[id] = next;
+  try { localStorage.setItem(ZOOM_KEY, JSON.stringify(paneZoom)); } catch { /* storage blocked */ }
+  applyZoom(id);
+  let chip = pane.querySelector(".pane-zoom-chip");
+  if (!chip) { chip = document.createElement("div"); chip.className = "pane-zoom-chip"; chip.setAttribute("role", "status"); pane.appendChild(chip); }
+  chip.textContent = `${next}%`; chip.classList.add("on"); clearTimeout(chip._t); chip._t = setTimeout(() => chip.classList.remove("on"), 900);
+  return true;
+}
+function resetPaneZoom() { const ids = Object.keys(paneZoom); paneZoom = {}; try { localStorage.removeItem(ZOOM_KEY); } catch { /* storage blocked */ } ids.forEach(applyZoom); toast("Pane zoom reset", { ms: 1400 }); }
+{
+  let acc = 0;
+  $("#dock").addEventListener("wheel", (e) => {
+    if (!e.ctrlKey || e.altKey) return;
+    const pane = e.target.closest?.(".dock-pane"); if (!pane || pane.classList.contains("dock-strip")) return;
+    e.preventDefault(); // never the WebView's page zoom
+    acc += e.deltaY;
+    if (Math.abs(acc) < 40) return;
+    zoomPane(acc < 0 ? 1 : -1, pane); acc = 0;
+  }, { passive: false });
+}
+function afterDockRender() {
+  for (const id of Object.keys(paneZoom)) applyZoom(id);
+  if (layoutEditor) requestAnimationFrame(drawEditorCards);
+}
+
+// ---- Alt+L Visual Layout Editor: a card on every pane + a floating toolbar (Snap, Mirror, Default, + Panel, Cancel, Save)
+let layoutEditor = null;
+function toggleLayoutEditor() { if (layoutEditor) closeLayoutEditor(true); else openLayoutEditor(); }
+function openLayoutEditor() {
+  if (POPOUT || layoutEditor) return;
+  if (settings.isOpen) settings.close();
+  const l = layoutNow();
+  layoutEditor = { snapshot: JSON.parse(JSON.stringify(l)), wasLocked: Boolean(l.locked), bar: document.createElement("div") };
+  if (l.locked) commitLayout({ ...l, locked: false });
+  document.body.classList.add("layout-editing");
+  const bar = layoutEditor.bar; bar.className = "le-bar"; bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Visual Layout Editor");
+  document.body.appendChild(bar);
+  renderEditorBar(); drawEditorCards();
+  toast("Visual Layout Editor — drag tabs to rearrange, use the pane cards, then Save (Esc cancels)", { ms: 2600 });
+}
+function renderEditorBar() {
+  if (!layoutEditor) return;
+  const o = profileOptions(layoutNow());
+  layoutEditor.bar.innerHTML = `<b class="le-title">✎ Layout Editor</b><span class="le-prof">${esc(layoutNow().active)}</span>
+    <label class="le-snap">Snap <select data-leb-snap>${[0, 1, 2, 5, 10].map((v) => `<option value="${v}" ${v === o.snapPct ? "selected" : ""}>${v ? `${v}%` : "Off"}</option>`).join("")}</select></label>
+    <button type="button" data-leb="mirror" data-tip="Mirror left ⇄ right">⇋ Mirror</button><button type="button" data-leb="default" data-tip="Back to this profile's default arrangement">↺ Default</button>
+    <span class="le-addwrap"><button type="button" data-leb="add" data-tip="Re-open a closed or docked panel">+ Panel</button><div class="menu le-addmenu" hidden></div></span>
+    <span class="le-sp"></span><button type="button" data-leb="cancel">Cancel</button><button type="button" class="primary" data-leb="save">Save</button>`;
+  layoutEditor.bar.querySelector("[data-leb-snap]").onchange = (e) => { layoutActions.setOpts({ snapPct: Number(e.target.value) }); };
+  layoutEditor.bar.onclick = (e) => {
+    const b = e.target.closest("[data-leb], [data-le-add], [data-le-open]"); if (!b) return;
+    const menu = layoutEditor.bar.querySelector(".le-addmenu");
+    if (b.dataset.leAdd) { menu.hidden = true; dock.reopen(b.dataset.leAdd); return; }
+    if (b.dataset.leOpen) { menu.hidden = true; dock.openPath(JSON.parse(b.dataset.leOpen)); return; }
+    const k = b.dataset.leb;
+    if (k === "mirror") dock.apply({ kind: "mirror" });
+    else if (k === "default") { const l = layoutNow(); commitLayout(isBuiltinProfile(l.active) ? deleteProfile(l, l.active) : saveProfile(l, l.active, builtinTree(DEFAULT_PROFILE)), { profileChange: true }); renderEditorBar(); }
+    else if (k === "add") {
+      const closed = PANEL_IDS.filter((p) => !hasPanel(dock.tree, p)); const docked = dock.dockedPanels();
+      menu.innerHTML = [...docked.map((d) => `<button type="button" data-le-open="${esc(JSON.stringify(d.path))}">↦ ${esc(d.label)} <span class="muted">docked</span></button>`), ...closed.map((p) => `<button type="button" data-le-add="${p}">+ ${esc(PANEL_TITLES[p])}</button>`)].join("") || '<div class="lm-head">Every panel is open</div>';
+      menu.hidden = !menu.hidden;
+    } else if (k === "cancel") closeLayoutEditor(false);
+    else if (k === "save") closeLayoutEditor(true);
+  };
+}
+function drawEditorCards() {
+  if (!layoutEditor) return;
+  $$("#dock .le-card").forEach((c) => c.remove());
+  for (const pane of $$("#dock .dock-pane[data-active]:not(.dock-strip)")) {
+    const id = pane.dataset.active; const st = dock.paneState(id); const r = pane.getBoundingClientRect();
+    const card = document.createElement("div"); card.className = "le-card"; card.dataset.lePanel = id;
+    card.innerHTML = `<b class="le-name">${esc(PANEL_TITLES[id] || chatPaneTitle(id))}</b><span class="le-size">${Math.round(r.width)} × ${Math.round(r.height)}${paneZoom[id] ? ` · ${paneZoom[id]}%` : ""}</span>
+      <div class="le-acts"><button type="button" data-le="dock" title="Dock closed to an edge tab">Dock</button><button type="button" data-le="collapse" title="Collapse to a slim strip">Collapse</button>${st.canRail ? `<button type="button" data-le="rail" title="Icons only → slim rail → full">Rail</button>` : ""}${isChatPane(id) ? "" : `<button type="button" data-le="pop" title="Pop out into its own window">Popout</button>`}</div>`;
+    pane.appendChild(card);
+  }
+}
+$("#dock").addEventListener("click", (e) => {
+  const b = e.target.closest(".le-card [data-le]"); if (!b || !layoutEditor) return;
+  e.stopPropagation();
+  const id = b.closest(".le-card").dataset.lePanel; const k = b.dataset.le;
+  if (k === "dock") dock.dockPanel(id); else if (k === "collapse") dock.collapse(id, true); else if (k === "rail") dock.stepRail(id); else if (k === "pop") openPopout(id);
+}, true);
+function closeLayoutEditor(save) {
+  if (!layoutEditor) return;
+  const ed = layoutEditor; layoutEditor = null;
+  ed.bar.remove(); $$("#dock .le-card").forEach((c) => c.remove());
+  document.body.classList.remove("layout-editing");
+  if (save) { commitLayout({ ...layoutNow(), locked: ed.wasLocked }); toast(`Layout '${layoutNow().active}' saved`, { ms: 1600 }); }
+  else { commitLayout(ed.snapshot, { profileChange: true }); toast("Layout changes discarded", { ms: 1600 }); }
+}
+/** Ctrl+Alt+Shift+L: no questions — unlock, re-dock pop-outs and restore the active built-in (or the default) profile. */
+function emergencyLayoutReset() {
+  if (POPOUT) return;
+  if (layoutEditor) { const ed = layoutEditor; layoutEditor = null; ed.bar.remove(); document.body.classList.remove("layout-editing"); }
+  for (const id of dock.popped()) redock(id, { tell: true });
+  const l = layoutNow(); const name = isBuiltinProfile(l.active) ? l.active : DEFAULT_PROFILE;
+  commitLayout(deleteProfile({ ...l, locked: false, active: name }, name), { profileChange: true });
+  toast(`Emergency layout reset — '${name}' is back to its default arrangement`, { ms: 2800 });
+}
+
+// ---- Ctrl+K Quick Search: threads (imported chats too), projects, panels, settings tabs
+const quickSearch = createQuickSearch({
+  onError: (e) => failToast(e),
+  getItems() {
+    const projName = new Map((S.st?.projects || []).map((p) => [p.id, p.name]));
+    const threads = [...(S.st?.threads || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((t) => ({
+      kind: "thread", label: t.title || "Untitled",
+      sub: [t.projectId ? projName.get(t.projectId) : "", t.importedFrom ? `imported · ${t.importedFrom}` : "", t.archived ? "archived" : ""].filter(Boolean).join(" · "),
+      run: () => goToThread(t.id),
+    }));
+    const projects = (S.st?.projects || []).map((p) => ({ kind: "project", label: p.name, sub: p.id === S.st?.activeProjectId ? "active project" : "", keywords: p.path, run: () => selectProject(p.id) }));
+    const panels = PANEL_IDS.map((id) => ({ kind: "panel", label: PANEL_TITLES[id], sub: dock.isVisible(id) ? "shown" : "show", run: () => showPanel(id) }));
+    const sets = SETTINGS_SECTIONS.map(([id, t]) => ({ kind: "settings", label: t, sub: "Settings", run: () => settings.open(id) }));
+    const acts = [
+      { kind: "action", label: "Visual Layout Editor", sub: prettyShortcut(shortcutFor(keybindRows, "layout.editor")), run: () => openLayoutEditor() },
+      { kind: "action", label: "New thread", run: () => $("#addThread").click() },
+      { kind: "action", label: "Import chats (Claude Code, Codex, Antigravity)", run: () => $("#importThreads").click() },
+      { kind: "action", label: "Replay Quick Tour", keywords: "welcome tour help intro guide onboarding", run: () => replayTour() },
+      { kind: "action", label: "Exit Hivemind Desktop", keywords: "quit close", run: () => quitApp() },
+    ];
+    return [...threads, ...projects, ...panels, ...sets, ...acts];
+  },
+});
+
+// ---- thread menu "Export as Markdown": GET /api/threads/<id>/markdown -> <thread-title>.md
+async function exportThreadMarkdown(t) {
+  try {
+    const r = await fetch(withToken(`/api/threads/${encodeURIComponent(t.id)}/markdown`), { headers: { "x-hivemind-token": authToken() || "" } });
+    if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).error || msg; } catch { /* not json */ } throw new Error(msg); }
+    const cd = r.headers.get("content-disposition") || "";
+    const name = (() => { const m = /filename\*=UTF-8''([^;]+)/i.exec(cd); try { return m ? decodeURIComponent(m[1]) : "chat.md"; } catch { return "chat.md"; } })();
+    downloadText(await r.text(), name, "text/markdown");
+    toast(`Exported ${name}`, { ms: 1800 });
+  } catch (e) { failToast(e); }
+}
+
 // ------------------------------------------------------------------ boot
 (async function boot() {
-  renderSeasonBtn(); renderLockBtn();
-  dock.render(); // default layout right away (no empty flash), replaced by the stored profile after the first state load
+  renderSeasonBtn();
+  applyBootstrap(); // v1.2.3 Wave 2: the saved layout + look arrive inside index.html, so the first paint is already right
+  renderLockBtn();
+  dock.render(); // stored (bootstrap) or default layout right away (no empty flash)
   await refreshState();
   if (POPOUT) { S.tab = POPOUT; syncTabs(); } else setTab(localStorage.getItem("hmd_tab") || "chat");
   voice.refresh();
@@ -1383,12 +1857,17 @@ function connect() {
   setInterval(() => { if (!document.hidden && S.st?.activeProjectId) loadGit(); }, 20_000);
   setInterval(() => { if (!document.hidden) refreshProviders(); }, 60_000);
   bus.emit("ready", true);
+  // v1.2.3 Wave 3: first launch -> Welcome card (never in demo / screenshot runs or popped-out panel windows).
+  if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
+    markTourCompleted(); // shown exactly once, even if the app is closed mid-tour
+    setTimeout(() => { if (!quickTour.isOpen && $("#modalBack").hidden) quickTour.open(); }, 450);
+  }
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked });
+window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }) });
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
-  if ((e.ctrlKey || e.metaKey) && e.key === ",") { e.preventDefault(); settings.open("appearance"); }
+  // Ctrl+, (settings), Ctrl+Z (layout undo) and every other shortcut: Settings › Keybinds (dispatcher above)
 });

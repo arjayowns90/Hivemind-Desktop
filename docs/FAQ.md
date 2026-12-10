@@ -5,6 +5,11 @@
 - [Why does it require Node.js 22+?](#why-does-it-require-nodejs-22)
 - [Privacy & security architecture](#privacy--security-architecture)
 - [Hardware anti-lockup guards](#hardware-anti-lockup-guards)
+- [The installer says "Failed to locate your files". What now?](#the-installer-says-failed-to-locate-your-files-what-now)
+- [Will importing chats create duplicates or change my CLI's files?](#will-importing-chats-create-duplicates-or-change-my-clis-files)
+- [Where did the window go when I clicked ×?](#where-did-the-window-go-when-i-clicked-)
+- [How do I see the Quick Tour again?](#how-do-i-see-the-quick-tour-again)
+- [Can I change the keyboard shortcuts?](#can-i-change-the-keyboard-shortcuts)
 - [Can I use my own splash sound?](#can-i-use-my-own-splash-sound)
 
 ---
@@ -135,6 +140,42 @@ start** (**Settings → Hardware & Anti-Lockup**):
 - **END NOW:** cancels the queue and kills every running worker's **entire process tree** (`taskkill /T /F` on
   Windows), including any compilers or sub-processes the CLI spawned. Closing the app does the same for the
   local server.
+
+---
+
+## The installer says "Failed to locate your files". What now?
+
+The **Import Chats from Other CLIs** page looks for each tool's usual chat folder inside your user folder:
+`.claude\projects` (Claude Code), `.codex\sessions` (Codex CLI) and `.gemini\antigravity\brain` (Antigravity).
+If a tool keeps its history somewhere else, or isn't installed, you'll see **Failed to locate your files** next to its
+**Browse...** button. Click **Browse...** and pick the folder; the box is ticked for you. If you don't use that tool,
+just leave it unticked. Detection only checks whether folders exist: it never starts a program and never changes
+anything.
+
+## Will importing chats create duplicates or change my CLI's files?
+
+No to both. Import is read-only: Hivemind only reads the CLI's session files and never writes to them. Each chat is
+matched by its tool and session id, so running the installer again, or clicking **↓ Import** later, never creates a
+second copy of a chat you already have. The installer's one-time import runs in the background after the window opens
+and is capped at the newest 200 chats; everything else stays one click away in **↓ Import**.
+
+## Where did the window go when I clicked ×?
+
+It's in the Windows **system tray**, next to the clock. Your bees keep working. Click the tray icon to bring the window
+back, or right-click it → **Exit** to quit for real. To make **×** quit instead, switch off **Close to system tray**
+in **Settings → Window, Tray & Startup**. The same page has **Tray / desktop notifications** and
+**Start with Windows**.
+
+## How do I see the Quick Tour again?
+
+Open **Settings → Window, Tray & Startup** and click **Replay Quick Tour**, or press **Ctrl+K** and type *tour*. It only
+opens on its own on the very first launch.
+
+## Can I change the keyboard shortcuts?
+
+Yes, all of them. **Settings → Keybinds** lists every shortcut and mouse gesture. Pick an action, click
+**Record Keybind** and press the new keys. You can add extra shortcuts, switch any of them off, or delete them, and
+changes apply immediately. If a layout ever gets stuck, **Ctrl+Alt+Shift+L** is the emergency layout reset.
 
 ---
 

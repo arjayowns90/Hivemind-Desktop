@@ -9,8 +9,37 @@ import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./ap
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
+import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
+import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
 
-export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout };
+export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
+
+/** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray + trayNotifications default ON). */
+export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false });
+
+/** v1.2.3 Wave 3: custom chat-import folders per CLI ("" = use only the CLI's default folder). */
+export const DEFAULT_CHAT_IMPORT_DIRS = Object.freeze({ claude: "", codex: "", antigravity: "" });
+
+/** Strict validation of settings.chatImportDirs (partial patches merge onto cur). Throws on bad values. */
+export function normalizeChatImportDirs(v, cur = DEFAULT_CHAT_IMPORT_DIRS) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("chatImportDirs must be an object");
+  const out = { ...DEFAULT_CHAT_IMPORT_DIRS, ...migrateChatImportDirs(cur) };
+  for (const [k, val] of Object.entries(v)) {
+    if (!IMPORT_SOURCES.includes(k)) throw new Error(`chatImportDirs keys must be ${IMPORT_SOURCES.join(", ")}`);
+    const clean = cleanImportDir(val);
+    if (clean === null) throw new Error(`chatImportDirs.${k} must be an absolute folder path`);
+    out[k] = clean;
+  }
+  return out;
+}
+
+/** Lenient load-time cleanup of settings.chatImportDirs: invalid entries are dropped to "". */
+export function migrateChatImportDirs(v) {
+  const out = { ...DEFAULT_CHAT_IMPORT_DIRS };
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const k of IMPORT_SOURCES) out[k] = cleanImportDir(v[k]) || "";
+  return out;
+}
 
 export function defaultDataDir(env = process.env, platform = process.platform) {
   if (env.HIVEMIND_DESKTOP_DATA_DIR) return env.HIVEMIND_DESKTOP_DATA_DIR;
@@ -201,6 +230,14 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
     out.displayName = patch.displayName.trim();
   }
   if ("metricsEnabled" in patch) { if (typeof patch.metricsEnabled !== "boolean") throw new Error("metricsEnabled must be true or false"); out.metricsEnabled = patch.metricsEnabled; }
+  for (const k of Object.keys(DEFAULT_WINDOW_SETTINGS)) {
+    if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); out[k] = patch[k]; }
+  }
+  // v1.2.3 Wave 2: Discord-style keybinds (strict: unknown actions / malformed shortcuts are refused).
+  if ("keybinds" in patch) out.keybinds = normalizeKeybinds(patch.keybinds);
+  // v1.2.3 Wave 3: Welcome Quick Tour flag + custom chat-import folders.
+  if ("tourCompleted" in patch) { if (typeof patch.tourCompleted !== "boolean") throw new Error("tourCompleted must be true or false"); out.tourCompleted = patch.tourCompleted; }
+  if ("chatImportDirs" in patch) out.chatImportDirs = normalizeChatImportDirs(patch.chatImportDirs, cur.chatImportDirs);
   if ("voice" in patch) {
     const v = patch.voice; const base = migrateVoice(cur.voice || {});
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("voice must be an object");
@@ -253,6 +290,12 @@ function freshState() {
       extensions: normalizeExtensions(null),
       // v1.2.2: Context Window Meter auto-compact threshold.
       context: { ...DEFAULT_CONTEXT_SETTINGS },
+      // v1.2.3 Wave 2: keybinds + close to tray / tray notifications / start with Windows.
+      keybinds: defaultKeybinds(),
+      ...DEFAULT_WINDOW_SETTINGS,
+      // v1.2.3 Wave 3: the Welcome Quick Tour opens once on first launch; extra chat-import folders per CLI.
+      tourCompleted: false,
+      chatImportDirs: { ...DEFAULT_CHAT_IMPORT_DIRS },
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -279,11 +322,34 @@ export const PRESET_PROVIDER_MAP = Object.freeze({
   aider: Object.freeze(["aider"]), opencode: Object.freeze(["opencode"]), local: Object.freeze(["ollama", "lmstudio"]),
 });
 
-/** Validate a parsed installer preset. Returns { selectedClis, localModels, applied } or null when unusable. */
+/**
+ * Validate a parsed installer preset. Returns { selectedClis, localModels, applied, chatImport? } or null when unusable.
+ * v1.2.3: optional chatImport { claude, codex, antigravity } folder paths from the "Import Chats from Other CLIs" page;
+ * unusable paths become "" (never fatal), and the key is only present when the installer wrote it.
+ */
 export function parseInstallerPreset(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.selectedClis)) return null;
   const selectedClis = PRESET_CLI_KEYS.filter((k) => raw.selectedClis.includes(k)); // known ids only, canonical order, deduped
-  return { selectedClis, localModels: raw.localModels === true, applied: raw.applied === true };
+  const out = { selectedClis, localModels: raw.localModels === true, applied: raw.applied === true };
+  if (raw.upgrade === true) out.upgrade = true; // v1.2.3: in-place upgrade -> keep the user's routing, apply chatImport only
+  if (raw.chatImport && typeof raw.chatImport === "object" && !Array.isArray(raw.chatImport)) out.chatImport = migrateChatImportDirs(raw.chatImport);
+  return out;
+}
+
+/** installer_preset.json text: UTF-16LE with BOM (v1.2.3 installer, keeps non-ASCII folder names) or UTF-8. */
+export function decodePresetText(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
+  return buf.toString("utf8");
+}
+
+/** setupPreset.chatImport: { sources, imported, skipped, pending } (null when malformed). */
+function normalizePresetChatImport(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
+  return {
+    sources: Array.isArray(v.sources) ? IMPORT_SOURCES.filter((s) => v.sources.includes(s)) : [],
+    imported: n(v.imported), skipped: n(v.skipped), pending: v.pending === true,
+  };
 }
 
 /** Sanitize a stored state.setupPreset (null when absent / malformed). */
@@ -294,6 +360,7 @@ export function normalizeSetupPreset(v) {
     localModels: v.localModels === true,
     appliedAt: Number.isFinite(v.appliedAt) ? v.appliedAt : 0,
     dismissed: v.dismissed === true,
+    ...(normalizePresetChatImport(v.chatImport) ? { chatImport: normalizePresetChatImport(v.chatImport) } : {}),
   };
 }
 
@@ -305,7 +372,7 @@ export function normalizeSetupPreset(v) {
  */
 export function applyInstallerPreset(store, { presetPath = path.join(store.dataDir, INSTALLER_PRESET_FILE), now = Date.now } = {}) {
   let text;
-  try { text = fs.readFileSync(presetPath, "utf8"); } catch (e) { return { status: e?.code === "ENOENT" ? "missing" : "invalid", error: e?.code || "unreadable" }; }
+  try { text = decodePresetText(fs.readFileSync(presetPath)); } catch (e) { return { status: e?.code === "ENOENT" ? "missing" : "invalid", error: e?.code || "unreadable" }; }
   let raw = null;
   try { raw = JSON.parse(text.replace(/^﻿/, "")); } catch { return { status: "invalid", error: "not valid JSON" }; }
   const preset = parseInstallerPreset(raw);
@@ -314,20 +381,37 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
 
   const selectedProviders = new Set([...preset.selectedClis, ...(preset.localModels ? ["local"] : [])].flatMap((k) => PRESET_PROVIDER_MAP[k]));
   const st = store.state;
-  if (selectedProviders.size) { // nothing ticked = the user skipped the page: keep the defaults rather than SAVE everything
-    for (const id of Object.keys(PROVIDER_CATALOG)) {
-      if (!selectedProviders.has(id)) st.priorities[id] = "save";
-      else if (st.priorities[id] === "save" || (!st.priorities[id] && PROVIDER_CATALOG[id].defaultPrio === "save")) st.priorities[id] = "normal";
-    }
-    const order = [...st.order, ...DEFAULT_ORDER.filter((id) => !st.order.includes(id))];
-    st.order = [...order.filter((id) => selectedProviders.has(id)), ...order.filter((id) => !selectedProviders.has(id))];
-  }
   const appliedAt = now();
-  st.setupPreset = { selectedClis: preset.selectedClis, localModels: preset.localModels, appliedAt, dismissed: false };
+  // v1.2.3: an in-place upgrade ("upgrade":true) or an install over an already-configured profile (setupPreset exists)
+  // never touches the user's own routing priorities / order and never brings a dismissed setup bar back: only the
+  // chat-import folders below are applied. Fresh installs apply the selected CLIs / local models as before.
+  const keepUserRouting = preset.upgrade === true || !!st.setupPreset;
+  if (!keepUserRouting) {
+    if (selectedProviders.size) { // nothing ticked = the user skipped the page: keep the defaults rather than SAVE everything
+      for (const id of Object.keys(PROVIDER_CATALOG)) {
+        if (!selectedProviders.has(id)) st.priorities[id] = "save";
+        else if (st.priorities[id] === "save" || (!st.priorities[id] && PROVIDER_CATALOG[id].defaultPrio === "save")) st.priorities[id] = "normal";
+      }
+      const order = [...st.order, ...DEFAULT_ORDER.filter((id) => !st.order.includes(id))];
+      st.order = [...order.filter((id) => selectedProviders.has(id)), ...order.filter((id) => !selectedProviders.has(id))];
+    }
+    st.setupPreset = { selectedClis: preset.selectedClis, localModels: preset.localModels, appliedAt, dismissed: false };
+  } else if (!st.setupPreset) {
+    // Upgrade from a version without setupPreset: record it as already seen so the "CLIs ready" bar stays hidden.
+    st.setupPreset = { selectedClis: preset.selectedClis, localModels: preset.localModels, appliedAt, dismissed: true };
+  }
+  // v1.2.3: folders picked on the "Import Chats" page are remembered for every later Import scan, then auto-imported once.
+  const chatImport = preset.chatImport && Object.values(preset.chatImport).some(Boolean) ? preset.chatImport : null;
+  if (chatImport) {
+    const dirs = migrateChatImportDirs(st.settings.chatImportDirs);
+    for (const k of IMPORT_SOURCES) if (chatImport[k]) dirs[k] = chatImport[k];
+    st.settings.chatImportDirs = dirs;
+    st.setupPreset = { ...st.setupPreset, chatImport: { sources: IMPORT_SOURCES.filter((k) => chatImport[k]), imported: 0, skipped: 0, pending: true } };
+  }
   store.save();
   let markError = null;
   try { writeJsonAtomic(presetPath, { ...raw, version: raw.version ?? 1, applied: true, appliedAt }); } catch (e) { markError = String(e?.message || e); }
-  return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: [...selectedProviders], markError };
+  return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, markError };
 }
 
 export class StateStore {
@@ -353,6 +437,10 @@ export class StateStore {
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
+    this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
+    for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
+    if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
+    this.state.settings.chatImportDirs = migrateChatImportDirs(this.state.settings.chatImportDirs);
     const setupPreset = normalizeSetupPreset(this.state.setupPreset);
     if (setupPreset) this.state.setupPreset = setupPreset; else delete this.state.setupPreset;
     // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
@@ -384,6 +472,19 @@ export class StateStore {
     try { this.save(); } catch (e) { this.state.settings.context = prev; throw e; }
     this.emit("settings", { context: next });
     return { ...next };
+  }
+
+  /** v1.2.3: custom chat-import folders ({ claude, codex, antigravity }, "" = default folder only). */
+  getChatImportDirs() { return migrateChatImportDirs(this.state.settings.chatImportDirs); }
+
+  /** v1.2.3: record the result of the installer's one-time chat auto-import in setupPreset.chatImport. */
+  recordPresetChatImport(r = {}) {
+    if (!this.state.setupPreset) return null;
+    const prev = this.state.setupPreset.chatImport || { sources: [], imported: 0, skipped: 0 };
+    this.state.setupPreset = { ...this.state.setupPreset, chatImport: normalizePresetChatImport({ ...prev, imported: r.imported, skipped: r.skipped, pending: false }) };
+    this.save();
+    this.emit("settings", { setupPreset: this.state.setupPreset });
+    return this.state.setupPreset.chatImport;
   }
 
   /** Hide the first-launch "CLIs ready / sign in" bar for good. Returns the stored setupPreset (or null). */
@@ -517,7 +618,7 @@ export class StateStore {
 
   // ------------------------------------------------ projects / threads / messages
 
-  addProject({ name, path: p, plannedPath } = {}) {
+  addProject({ name, path: p, plannedPath } = {}, { save = true } = {}) {
     if (!name || typeof name !== "string") throw new Error("project name required");
     if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new Error("project path must be an existing folder");
     const abs = path.resolve(p);
@@ -527,7 +628,7 @@ export class StateStore {
     const proj = { id: newId("proj"), name: name.slice(0, 120), path: abs, plannedPath: planned, createdAt: Date.now() };
     this.state.projects.push(proj);
     if (!this.state.activeProjectId) this.state.activeProjectId = proj.id;
-    this.save();
+    if (save) this.save(); // v1.2.3: batch auto-import passes { save: false } and saves once at the end
     this.emit("project", proj);
     return proj;
   }
@@ -708,9 +809,10 @@ export class StateStore {
 
   /**
    * Create a thread from an imported CLI chat (idempotent by importedKey). messages: [{ role: "user" | "assistant",
-   * text, at }]. Returns { thread, created }.
+   * text, at }]. Returns { thread, created }. { save: false } (v1.2.3 batch auto-import) skips the state.json write;
+   * the caller must call save() once after the batch.
    */
-  importThread({ title, projectId = null, importedFrom, importedKey, resumeSessionId = null, messages = [] } = {}) {
+  importThread({ title, projectId = null, importedFrom, importedKey, resumeSessionId = null, messages = [] } = {}, { save = true } = {}) {
     if (!importedKey || typeof importedKey !== "string") throw new Error("importedKey required");
     const existing = this.findThreadByImportedKey(importedKey);
     if (existing) return { thread: existing, created: false };
@@ -728,7 +830,7 @@ export class StateStore {
     }
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
-    this.save();
+    if (save) this.save();
     this.emit("thread", t);
     return { thread: t, created: true };
   }

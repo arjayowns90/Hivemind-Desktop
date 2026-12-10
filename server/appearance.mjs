@@ -6,7 +6,11 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 export const SURFACES = Object.freeze(["solid", "pattern", "image"]);
-export const PATTERNS = Object.freeze(["none", "hex", "dots", "carbon", "topo"]);
+export const PATTERNS = Object.freeze(["none", "hex", "dots", "carbon", "topo", "circuit", "grid", "diagonal", "honeyfine", "waves", "stars"]);
+/** v1.2.3 Wave 2: where the pattern / image shows ("app" = behind every pane, "chat" = only behind the chat). */
+export const BG_SCOPES = Object.freeze(["app", "chat"]);
+/** v1.2.3 Wave 2: Windows 11 backdrop behind the window (graceful no-op on Windows 10). */
+export const WINDOW_EFFECTS = Object.freeze(["none", "mica", "acrylic"]);
 export const FONTS = Object.freeze(["system", "inter", "mono"]);
 export const DENSITIES = Object.freeze(["compact", "balanced", "cozy"]);
 export const SEASON_MODES = Object.freeze(["off", "winter", "spring", "summer", "autumn"]);
@@ -19,6 +23,8 @@ export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlph
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
+  // v1.2.3 Wave 2 (2cord visual controls): background scope, window effect, pane edge borders ("" = theme color)
+  bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
 });
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -39,6 +45,13 @@ export function normalizeAppearance(patch, cur = DEFAULT_APPEARANCE) {
   }
   const oneOf = (k, list) => { if (k in patch) { if (!list.includes(patch[k])) throw new Error(`appearance.${k} must be one of ${list.join(", ")}`); out[k] = patch[k]; } };
   oneOf("surface", SURFACES); oneOf("pattern", PATTERNS); oneOf("font", FONTS); oneOf("density", DENSITIES); oneOf("season", SEASON_MODES);
+  oneOf("bgScope", BG_SCOPES); oneOf("windowEffect", WINDOW_EFFECTS);
+  if ("edgeBorders" in patch) { if (typeof patch.edgeBorders !== "boolean") throw new Error("appearance.edgeBorders must be true or false"); out.edgeBorders = patch.edgeBorders; }
+  if ("edgeBorderColor" in patch) {
+    const v = patch.edgeBorderColor;
+    if (v !== "" && v !== null && (typeof v !== "string" || !HEX.test(v))) throw new Error("appearance.edgeBorderColor must be a #rrggbb color (or empty for the theme color)");
+    out.edgeBorderColor = v ? v.toLowerCase() : "";
+  }
   if ("providerColors" in patch) {
     const pc = patch.providerColors;
     if (!isObj(pc)) throw new Error("appearance.providerColors must map provider ids to #rrggbb colors");

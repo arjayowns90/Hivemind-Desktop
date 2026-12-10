@@ -86,7 +86,7 @@ function hiddenOptions(opts = {}, resolved) {
  */
 export function wrapWithExecHelper(resolved, opts = {}) {
   const platform = opts.resolveOptions?.platform || process.platform;
-  if (platform !== "win32" || opts.noHelper || resolved.viaCmd) return resolved;
+  if (platform !== "win32" || opts.noHelper) return resolved;
   // Never rewrite calls when a unit test supplies a mock execFileImpl / spawnImpl without explicitly passing execHelper.
   const helper = opts.execHelper !== undefined
     ? opts.execHelper
@@ -94,6 +94,16 @@ export function wrapWithExecHelper(resolved, opts = {}) {
   if (!helper || resolved.file === helper) return resolved;
   const exists = opts.resolveOptions?.exists || fs.existsSync;
   if (!exists(helper)) return resolved;
+  if (resolved.viaCmd) {
+    return {
+      ...resolved,
+      file: helper,
+      args: ["--exec-hidden-cmd", resolved.file, resolved.args.join(" ")],
+      viaCmd: false,
+      windowsVerbatimArguments: false,
+      viaHelper: true,
+    };
+  }
   return { ...resolved, file: helper, args: ["--exec-hidden", resolved.file, ...resolved.args], viaHelper: true };
 }
 

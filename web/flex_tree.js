@@ -5,6 +5,11 @@
 // Tree nodes:
 //   split: { type: "row" | "col", sizes: number[] (percent, sum 100), children: Node[] }
 //   tabs:  { type: "tabs", active: "<panelId>", panels: ["chat", "diffs", ...] }
+// v1.2.3 (layout v2) optional node flags, written only when set (so v1 trees stay byte-identical):
+//   closed: true      docked fully closed (keeps its place; an edge tab brings it back)   back: saved size (%) while closed
+//   collapsed: true   tabs only: a 26 px title strip                                       rail: "icon64" | "slim40" (tabs, rows)
+//   px: 20..4000      whole-pixel fixed size along the parent split
+// Dynamic chat-thread panes use ids "chat:<threadId>" (multi-chat panes) next to the 14 fixed PANEL_IDS.
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
@@ -47,12 +52,45 @@ export const ZONE_LABELS = Object.freeze({ left: "Left Split", right: "Right Spl
 export const ROOT_TARGET = "__root__";
 export const MAX_DEPTH = 8;
 export const MAX_CHILDREN = 12;
+/** Alias used by the docking review: most children one split may hold. */
+export const MAX_PER_SPLIT = MAX_CHILDREN;
 export const MAX_PROFILES = 40;
 export const PROFILE_NAME_MAX = 48;
 export const LAYOUT_EXPORT_FORMAT = "hivemind-desktop-layout";
 
 const isObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
-const known = (id) => PANEL_IDS.includes(id);
+/** v1.2.3 multi-chat panes: "chat:<threadId>" (a thread opened in its own docked pane). */
+export const CHAT_PANE_PREFIX = "chat:";
+export const MAX_CHAT_PANES = 6;
+const CHAT_PANE_RE = /^chat:[A-Za-z0-9_.-]{1,64}$/;
+export const isChatPane = (id) => typeof id === "string" && CHAT_PANE_RE.test(id);
+export const chatPaneId = (threadId) => `${CHAT_PANE_PREFIX}${threadId}`;
+export const threadOfPane = (id) => (isChatPane(id) ? id.slice(CHAT_PANE_PREFIX.length) : null);
+/** Any id that may live in a tree: one of the 14 panels or a chat-thread pane. */
+export const isPanelId = (id) => PANEL_IDS.includes(id) || isChatPane(id);
+export const panelTitle = (id, threadTitle) => PANEL_TITLES[id] || (isChatPane(id) ? `Chat · ${threadTitle || threadOfPane(id)}` : String(id));
+const known = isPanelId;
+export const RAIL_KINDS = Object.freeze(["icon64", "slim40"]);
+
+/** Copy the v2 flags of `src` onto `out` (only valid ones; tabs-only flags only for tabs). */
+function copyFlags(src, out) {
+  if (src.closed === true) {
+    out.closed = true;
+    const b = Number(src.back); if (Number.isFinite(b) && b > 0 && b <= 100) out.back = Math.round(b * 1000) / 1000;
+  }
+  if (out.type === "tabs") {
+    if (src.collapsed === true) out.collapsed = true;
+    if (RAIL_KINDS.includes(src.rail)) out.rail = src.rail;
+  }
+  if (Number.isInteger(src.px) && src.px >= 20 && src.px <= 4000) out.px = src.px;
+  return out;
+}
+const hasFlags = (n) => Boolean(n.closed || n.px);
+/** A node shows on screen: not closed itself and (for splits) at least one child shows. */
+export function isOpenNode(n) {
+  if (!n || n.closed) return false;
+  return n.type === "tabs" ? true : n.children.some(isOpenNode);
+}
 const round = (n) => Math.round(n * 1000) / 1000;
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -74,7 +112,7 @@ export function normalizeTree(node, seen = new Set()) {
     const panels = [];
     for (const p of Array.isArray(node.panels) ? node.panels : []) if (known(p) && !seen.has(p)) { seen.add(p); panels.push(p); }
     if (!panels.length) return null;
-    return { type: "tabs", active: panels.includes(node.active) ? node.active : panels[0], panels };
+    return copyFlags(node, { type: "tabs", active: panels.includes(node.active) ? node.active : panels[0], panels });
   }
   if (node.type !== "row" && node.type !== "col") return null;
   const kids = []; const sizes = [];
@@ -83,23 +121,35 @@ export function normalizeTree(node, seen = new Set()) {
   src.forEach((c, i) => {
     const n = normalizeTree(c, seen);
     if (!n) return;
-    if (n.type === node.type) { // flatten same-direction nesting
+    if (n.type === node.type && !hasFlags(n)) { // flatten same-direction nesting (not a closed / fixed-px group)
       n.children.forEach((cc, j) => { kids.push(cc); sizes.push((raw[i] * n.sizes[j]) / 100); });
     } else { kids.push(n); sizes.push(raw[i]); }
   });
   if (!kids.length) return null;
-  if (kids.length === 1) return kids[0];
-  return { type: node.type, sizes: scale100(sizes), children: kids };
+  if (kids.length === 1) {
+    const only = kids[0];
+    if (node.closed === true && !only.closed) { only.closed = true; if (Number.isFinite(node.back)) only.back = node.back; }
+    return only;
+  }
+  return copyFlags(node, { type: node.type, sizes: scale100(sizes), children: kids });
 }
 
 /** Strict validation (server side / imports): throws a readable Error, returns the normalized tree. */
 export function validateTree(tree) {
   const seen = new Set();
+  const flags = (n) => {
+    for (const k of ["closed", "collapsed"]) if (k in n && typeof n[k] !== "boolean") throw new Error(`layout node '${k}' must be true or false`);
+    if ("back" in n && !(Number.isFinite(n.back) && n.back > 0 && n.back <= 100)) throw new Error("layout node 'back' must be a size between 0 and 100");
+    if ("rail" in n && !RAIL_KINDS.includes(n.rail)) throw new Error(`layout node 'rail' must be ${RAIL_KINDS.join(" or ")}`);
+    if ("px" in n && !(Number.isInteger(n.px) && n.px >= 20 && n.px <= 4000)) throw new Error("layout node 'px' must be a whole number of pixels (20-4000)");
+    if (n.type !== "tabs" && ("collapsed" in n || "rail" in n)) throw new Error("only tab stacks can be collapsed or shown as a rail");
+  };
   const walk = (n, depth) => {
     if (!isObj(n)) throw new Error("layout node must be an object");
     if (depth > MAX_DEPTH) throw new Error(`layout is nested deeper than ${MAX_DEPTH} levels`);
+    flags(n);
     if (n.type === "tabs") {
-      if (!Array.isArray(n.panels) || !n.panels.length || n.panels.length > PANEL_IDS.length) throw new Error("tabs.panels must be a non-empty list of panel ids");
+      if (!Array.isArray(n.panels) || !n.panels.length || n.panels.length > PANEL_IDS.length + MAX_CHAT_PANES) throw new Error("tabs.panels must be a non-empty list of panel ids");
       for (const p of n.panels) {
         if (!known(p)) throw new Error(`unknown panel id '${String(p).slice(0, 40)}'`);
         if (seen.has(p)) throw new Error(`panel '${p}' appears twice`);
@@ -114,11 +164,13 @@ export function validateTree(tree) {
     for (const c of n.children) walk(c, depth + 1);
   };
   walk(tree, 1);
+  if (listPanelsRaw(tree).filter(isChatPane).length > MAX_CHAT_PANES) throw new Error(`at most ${MAX_CHAT_PANES} chat-thread panes`);
   const out = normalizeTree(tree);
   if (!out) throw new Error("layout must contain at least one panel");
   return out;
 }
 
+function listPanelsRaw(n, out = []) { if (isObj(n)) { if (n.type === "tabs") out.push(...(Array.isArray(n.panels) ? n.panels : [])); else if (Array.isArray(n.children)) n.children.forEach((c) => listPanelsRaw(c, out)); } return out; }
 export function listPanels(tree) {
   const out = [];
   const walk = (n) => { if (!n) return; if (n.type === "tabs") out.push(...n.panels); else n.children.forEach(walk); };
@@ -126,13 +178,25 @@ export function listPanels(tree) {
   return out;
 }
 export const hasPanel = (tree, id) => listPanels(tree).includes(id);
-/** Panels shown right now (the active tab of every stack). */
+/** Panels shown right now (the active tab of every open, expanded stack; the root always shows). */
 export function visiblePanels(tree) {
   const out = [];
-  const walk = (n) => { if (!n) return; if (n.type === "tabs") out.push(n.active); else n.children.forEach(walk); };
-  walk(tree);
+  const walk = (n, root) => { if (!n || (!root && n.closed)) return; if (n.type === "tabs") { if (!n.collapsed || root) out.push(n.active); } else n.children.forEach((c) => walk(c, false)); };
+  walk(tree, true);
   return out;
 }
+/** Closed (docked) stacks: [{ path, panels, node }] in tree order, outermost closed node only. */
+export function closedNodes(tree) {
+  const out = [];
+  const walk = (n, path) => {
+    if (!n) return;
+    if (path.length && !isOpenNode(n)) { out.push({ path, node: n, panels: listPanels(n) }); return; }
+    if (n.type !== "tabs") n.children.forEach((c, i) => walk(c, [...path, i]));
+  };
+  walk(tree, []);
+  return out;
+}
+export const closedPanels = (tree) => closedNodes(tree).flatMap((c) => c.panels);
 
 /** Locate the tab stack holding `panelId`: { node, parent, index, path } (path = child indexes from the root). */
 export function findTabs(tree, panelId) {
@@ -152,18 +216,38 @@ export function nodeAt(tree, path) {
   return n || null;
 }
 
-/** Remove a panel (closing it from the layout). Returns the new tree, or null when it was the last panel. */
+/** Remove a panel (closing it from the layout). Returns the new tree, or null when it was the last panel - or when
+ *  removing it would leave no open pane on screen (v1.2.3: same "at least one pane stays open" rule as dock / resize). */
 export function removePanel(tree, panelId) {
   const t = clone(tree);
   const f = findTabs(t, panelId);
   if (!f) return normalizeTree(t);
   f.node.panels = f.node.panels.filter((p) => p !== panelId);
   if (f.node.active === panelId) f.node.active = f.node.panels[0];
-  return normalizeTree(t);
+  const next = normalizeTree(t);
+  if (!next || !isOpenNode(next)) return null; // only docked (closed) stacks would be left: blank dock
+  return next;
 }
 
-/** Stack `panelId` as a tab in the stack holding `targetId` (optionally at `index`) and make it active. */
+/** v1.2.3: true when a tree breaks the structural limits validateTree enforces (MAX_DEPTH levels, MAX_PER_SPLIT children). */
+export function exceedsLimits(tree) {
+  const walk = (n, depth) => {
+    if (!n) return false;
+    if (depth > MAX_DEPTH) return true;
+    if (n.type === "tabs") return false;
+    if ((n.children || []).length > MAX_PER_SPLIT) return true;
+    return n.children.some((c) => walk(c, depth + 1));
+  };
+  return walk(tree, 1);
+}
+
+/** Stack `panelId` as a tab in the stack holding `targetId` (optionally at `index`) and make it active.
+ *  v1.2.3: a drop that would break MAX_DEPTH / MAX_PER_SPLIT is refused - the SAME `tree` object comes back. */
 export function tabDrop(tree, panelId, targetId, index = -1) {
+  const out = tabDropRaw(tree, panelId, targetId, index);
+  return out && exceedsLimits(out) ? tree : out;
+}
+function tabDropRaw(tree, panelId, targetId, index = -1) {
   if (!known(panelId)) throw new Error(`unknown panel '${panelId}'`);
   const t = clone(tree);
   const dst = findTabs(t, targetId);
@@ -179,9 +263,14 @@ export function tabDrop(tree, panelId, targetId, index = -1) {
   return normalizeTree(t);
 }
 
-/** Split the stack holding `targetId` (or the whole dock for ROOT_TARGET) and put `panelId` on the `zone` side. */
+/** Split the stack holding `targetId` (or the whole dock for ROOT_TARGET) and put `panelId` on the `zone` side.
+ *  v1.2.3: a drop that would break MAX_DEPTH / MAX_PER_SPLIT is refused - the SAME `tree` object comes back. */
 export function splitDrop(tree, panelId, targetId, zone) {
   if (zone === "center") return tabDrop(tree, panelId, targetId);
+  const out = splitDropRaw(tree, panelId, targetId, zone);
+  return out && exceedsLimits(out) ? tree : out;
+}
+function splitDropRaw(tree, panelId, targetId, zone) {
   if (!["left", "right", "top", "bottom"].includes(zone)) throw new Error(`unknown drop zone '${zone}'`);
   if (!known(panelId)) throw new Error(`unknown panel '${panelId}'`);
   const t = clone(tree);
@@ -227,6 +316,7 @@ export function addPanel(tree, panelId, nearId) {
 /** Dock the Commands strip as a short pane (7 %) directly above the stack holding Chat. */
 export function commandsAboveChat(tree) {
   const t = splitDrop(tree, COMMANDS_PANEL, "chat", "top");
+  if (t === tree) return tree; // refused (layout limits)
   const f = findTabs(t, COMMANDS_PANEL);
   const parent = f?.path?.length ? nodeAt(t, f.path.slice(0, -1)) : null;
   if (!parent || parent.type !== "col") return t;
@@ -237,11 +327,28 @@ export function commandsAboveChat(tree) {
   return setSizes(t, f.path.slice(0, -1), sizes);
 }
 
-/** Make a panel the active tab of its stack. */
+/** Make a panel the active tab of its stack (v1.2.3: re-opening it when docked closed, expanding it when collapsed). */
 export function activatePanel(tree, panelId) {
   const t = clone(tree); const f = findTabs(t, panelId);
-  if (f) f.node.active = panelId;
+  if (f) { f.node.active = panelId; openPathIn(t, f.path); delete f.node.collapsed; }
   return t;
+}
+/** Re-open every closed node along `path` (in place), restoring each one's saved `back` size. */
+function openPathIn(t, path) {
+  let n = t;
+  for (let d = 0; d < path.length; d++) {
+    const parent = n; const i = path[d]; n = parent.children[i];
+    if (n.closed) reopenChild(parent, i);
+  }
+  if (n && n.type !== "tabs" && !n.children.some(isOpenNode)) { // a group whose members are all docked: open its first
+    openPathIn(t, [...path, 0]);
+  }
+}
+function reopenChild(parent, i) {
+  const c = parent.children[i];
+  const back = Number(c.back);
+  delete c.closed; delete c.back;
+  if (Number.isFinite(back) && back > 0) { parent.sizes[i] = back; parent.sizes = scale100(parent.sizes); }
 }
 
 /** Replace the sizes of the split at `path`. */
@@ -312,8 +419,9 @@ export const DEFAULT_ASPECT_PROFILES = Object.freeze({
   portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", standard_16_9: "Minimalist Gen 1", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring",
 });
 
+export const LAYOUT_VERSION = 2;
 export function defaultLayout() {
-  return { locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES } };
+  return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
 
 /** Clean profile name or throw. */
@@ -373,7 +481,20 @@ export function normalizeLayout(input, base = defaultLayout()) {
     }
     out.aspectProfiles = map;
   }
-  for (const k of Object.keys(out)) if (!["locked", "autoSwitchByAspect", "active", "profiles", "aspectProfiles"].includes(k)) delete out[k];
+  if ("profileOpts" in input) {
+    if (!isObj(input.profileOpts)) throw new Error("layout.profileOpts must map profile names to layout options");
+    const opts = {};
+    for (const [n, o] of Object.entries(input.profileOpts)) {
+      const name = cleanProfileName(n);
+      if (!exists(name)) continue; // options of a deleted profile are dropped quietly
+      try { opts[name] = normalizeProfileOpts(o); } catch (e) { throw new Error(`layout options of '${name}': ${e.message}`); }
+    }
+    out.profileOpts = opts;
+  }
+  if (!isObj(out.profileOpts)) out.profileOpts = {};
+  for (const n of Object.keys(out.profileOpts)) if (!exists(n)) delete out.profileOpts[n];
+  out.version = LAYOUT_VERSION;
+  for (const k of Object.keys(out)) if (!["version", "locked", "autoSwitchByAspect", "active", "profiles", "aspectProfiles", "profileOpts"].includes(k)) delete out[k];
   return out;
 }
 
@@ -392,7 +513,8 @@ export function migrateLayout(stored) {
   const exists = (n) => isBuiltinProfile(n) || Object.prototype.hasOwnProperty.call(out.profiles, n);
   if (typeof stored.active === "string" && exists(stored.active)) out.active = stored.active;
   if (isObj(stored.aspectProfiles)) for (const [k, v] of Object.entries(stored.aspectProfiles)) if (ASPECT_BUCKETS.includes(k) && typeof v === "string" && exists(v)) out.aspectProfiles[k] = v;
-  return out;
+  if (isObj(stored.profileOpts)) for (const [n, o] of Object.entries(stored.profileOpts)) if (exists(n)) { const v = migrateProfileOpts(o); if (Object.keys(v).length) out.profileOpts[n] = v; }
+  return out; // v1 layouts (no version, percent sizes, nothing closed) upgrade to v2 as-is
 }
 
 // ------------------------------------------------------------------ profile + layout operations (lock-aware)
@@ -416,6 +538,7 @@ export function renameProfile(layout, from, to) {
   const profiles = {};
   for (const [k, v] of Object.entries(out.profiles)) profiles[k === a ? b : k] = v; // keep order
   out.profiles = profiles;
+  if (out.profileOpts?.[a]) { out.profileOpts[b] = out.profileOpts[a]; delete out.profileOpts[a]; }
   if (out.active === a) out.active = b;
   for (const k of Object.keys(out.aspectProfiles)) if (out.aspectProfiles[k] === a) out.aspectProfiles[k] = b;
   return out;
@@ -424,6 +547,7 @@ export function renameProfile(layout, from, to) {
 export function deleteProfile(layout, name) {
   const out = clone(layout);
   delete out.profiles[name];
+  if (out.profileOpts) delete out.profileOpts[name];
   if (isBuiltinProfile(name)) return out;
   if (out.active === name) out.active = DEFAULT_PROFILE;
   for (const k of Object.keys(out.aspectProfiles)) if (out.aspectProfiles[k] === name) out.aspectProfiles[k] = DEFAULT_ASPECT_PROFILES[k];
@@ -466,25 +590,508 @@ export function importProfiles(layout, text) {
   return { layout: out, imported };
 }
 
+// ------------------------------------------------------------------ v1.2.3 layout v2: per-profile options
+
+/** Snap steps (percent of the group) a profile may use; 0 = off. Alt held while dragging always skips snapping. */
+export const SNAP_STEPS = Object.freeze([0, 1, 2, 5, 10]);
+export const DEFAULT_PROFILE_OPTS = Object.freeze({
+  gap: 0, padding: 0, radius: 0, snapPct: 0, mirror: false, minSizes: Object.freeze({}),
+  titleBarH: 0, topBarH: 0, animateLayout: true, autoSwitchMargin: 8, // titleBarH / topBarH 0 = follow the density setting
+});
+export const PROFILE_OPT_LIMITS = Object.freeze({
+  gap: [0, 32], padding: [0, 32], radius: [0, 24], titleBarH: [20, 48], topBarH: [36, 200], autoSwitchMargin: [0, 50], minW: [40, 2000], minH: [24, 2000],
+});
+const AUTO_ZERO = ["titleBarH", "topBarH"];
+
+/** Strict per-profile options (server side): only the keys given are returned; throws a readable Error. */
+export function normalizeProfileOpts(input) {
+  if (!isObj(input)) throw new Error("layout options must be an object");
+  const out = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (k === "mirror" || k === "animateLayout") { if (typeof v !== "boolean") throw new Error(`${k} must be true or false`); out[k] = v; }
+    else if (k === "snapPct") { if (!SNAP_STEPS.includes(v)) throw new Error(`snapPct must be one of ${SNAP_STEPS.join(", ")}`); out[k] = v; }
+    else if (k === "minSizes") {
+      if (!isObj(v)) throw new Error("minSizes must map panel ids to { w, h }");
+      const m = {};
+      for (const [id, sz] of Object.entries(v)) {
+        if (!PANEL_IDS.includes(id)) throw new Error(`minSizes: unknown panel '${String(id).slice(0, 40)}'`);
+        if (!isObj(sz)) throw new Error(`minSizes.${id} must be { w, h }`);
+        const e = {};
+        for (const [ax, lim] of [["w", PROFILE_OPT_LIMITS.minW], ["h", PROFILE_OPT_LIMITS.minH]]) {
+          if (!(ax in sz)) continue;
+          if (!Number.isInteger(sz[ax]) || sz[ax] < lim[0] || sz[ax] > lim[1]) throw new Error(`minSizes.${id}.${ax} must be a whole number ${lim[0]}-${lim[1]}`);
+          e[ax] = sz[ax];
+        }
+        m[id] = e;
+      }
+      out.minSizes = m;
+    } else if (k in PROFILE_OPT_LIMITS) {
+      const [lo, hi] = PROFILE_OPT_LIMITS[k];
+      const ok = Number.isInteger(v) && ((v >= lo && v <= hi) || (AUTO_ZERO.includes(k) && v === 0));
+      if (!ok) throw new Error(`${k} must be a whole number ${AUTO_ZERO.includes(k) ? "0 (auto) or " : ""}${lo}-${hi}`);
+      out[k] = v;
+    } else throw new Error(`unknown layout option '${String(k).slice(0, 40)}'`);
+  }
+  return out;
+}
+/** Lenient: keep every valid option, drop the rest. */
+export function migrateProfileOpts(input) {
+  if (!isObj(input)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(input)) { try { Object.assign(out, normalizeProfileOpts({ [k]: v })); } catch { /* dropped */ } }
+  return out;
+}
+/** The full options of a profile (defaults + saved). */
+export function profileOptions(layout, name = layout?.active) {
+  const saved = layout?.profileOpts?.[name] || {};
+  return { ...DEFAULT_PROFILE_OPTS, ...saved, minSizes: { ...(saved.minSizes || {}) } };
+}
+export function setProfileOpts(layout, name, patch) {
+  const clean = normalizeProfileOpts(patch);
+  const out = clone(layout);
+  out.profileOpts = out.profileOpts || {};
+  out.profileOpts[name] = { ...(out.profileOpts[name] || {}), ...clean };
+  return out;
+}
+
+/** Aspect bucket with hysteresis: stay in `prev` while the window is within `marginPct` % of its ratio boundaries. */
+export function aspectBucketSticky(width, height, prev, marginPct = DEFAULT_PROFILE_OPTS.autoSwitchMargin) {
+  const next = aspectBucket(width, height);
+  if (!prev || next === prev || !ASPECT_BUCKETS.includes(prev) || !(marginPct > 0)) return next;
+  const m = marginPct / 100;
+  const w = Number(width); const h = Number(height);
+  const lo = aspectBucket(w * (1 - m), h); const hi = aspectBucket(w * (1 + m), h);
+  return lo === prev || hi === prev ? prev : next;
+}
+
+// ------------------------------------------------------------------ v1.2.3 profile helpers (duplicate / rename built-in / mirror)
+
+/** First free "<name> copy", "<name> copy 2", ... (trimmed to the name limit). */
+export function uniqueProfileName(layout, wanted) {
+  const taken = (n) => isBuiltinProfile(n) || Object.prototype.hasOwnProperty.call(layout?.profiles || {}, n);
+  const base = cleanProfileName(String(wanted).slice(0, PROFILE_NAME_MAX));
+  if (!taken(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const sfx = ` ${i}`; const n = `${base.slice(0, PROFILE_NAME_MAX - sfx.length)}${sfx}`;
+    if (!taken(n)) return n;
+  }
+  throw new Error("no free profile name");
+}
+/** Duplicate a profile (built-in or custom) as "<name> copy" with its options, and make the copy active. */
+export function duplicateProfile(layout, name) {
+  const tree = profileTree(layout, name);
+  if (!tree) throw new Error(`no profile '${name}'`);
+  const copy = uniqueProfileName(layout, `${name.slice(0, PROFILE_NAME_MAX - 5)} copy`);
+  const out = saveProfile(layout, copy, tree);
+  if (layout?.profileOpts?.[name]) out.profileOpts = { ...(out.profileOpts || {}), [copy]: clone(layout.profileOpts[name]) };
+  return out;
+}
+/** "Rename" a built-in: it is kept (built-ins are permanent), the renamed copy takes its place in the aspect buckets. */
+export function renameBuiltinProfile(layout, from, to) {
+  if (!isBuiltinProfile(from)) return renameProfile(layout, from, to);
+  const b = cleanProfileName(to);
+  if (isBuiltinProfile(b) || Object.prototype.hasOwnProperty.call(layout.profiles || {}, b)) throw new Error(`a profile named '${b}' already exists`);
+  const out = saveProfile(layout, b, profileTree(layout, from));
+  if (layout?.profileOpts?.[from]) out.profileOpts = { ...(out.profileOpts || {}), [b]: clone(layout.profileOpts[from]) };
+  for (const k of Object.keys(out.aspectProfiles)) if (out.aspectProfiles[k] === from) out.aspectProfiles[k] = b;
+  return out;
+}
+/** v1.2.3 Wave 2 (arrangement editor): move the child at `path` one place up / down among its siblings (size travels with it). */
+export function moveChild(tree, path, delta) {
+  if (!Array.isArray(path) || !path.length || !Number.isInteger(delta)) return tree;
+  const t = clone(tree);
+  const parent = nodeAt(t, path.slice(0, -1)); const i = path[path.length - 1]; const j = i + delta;
+  if (!parent || parent.type === "tabs" || j < 0 || j >= parent.children.length) return tree;
+  [parent.children[i], parent.children[j]] = [parent.children[j], parent.children[i]];
+  [parent.sizes[i], parent.sizes[j]] = [parent.sizes[j], parent.sizes[i]];
+  return normalizeTree(t);
+}
+/** Left <-> right mirror of a tree (every row reversed, recursively). */
+export function mirrorTree(tree) {
+  const walk = (n) => {
+    if (n.type === "tabs") return n;
+    const kids = n.children.map(walk);
+    if (n.type === "row") { kids.reverse(); n.sizes = [...n.sizes].reverse(); }
+    n.children = kids; return n;
+  };
+  return normalizeTree(walk(clone(tree)));
+}
+
+// ------------------------------------------------------------------ v1.2.3 dock closed / open / collapse / rail / swap / reorder
+
+/** Panels that have an icons-only rail form (list / sidebar panes). */
+export const RAIL_PANELS = Object.freeze(["projects", "threads", "bees", "models", "protocol"]);
+export const canRail = (node) => isObj(node) && node.type === "tabs" && node.panels.every((p) => RAIL_PANELS.includes(p));
+export const RIGID_PANELS = Object.freeze([COMMANDS_PANEL]);
+/** A Commands-only stack keeps its height and moves with the lines beside it (2cord "box"). */
+export const isRigidNode = (node) => isObj(node) && node.type === "tabs" && node.panels.length === 1 && RIGID_PANELS.includes(node.panels[0]);
+export const COMMANDS_BOX_PX = 72;
+
+/** Number of stacks that show on screen (collapsed strips count). */
+function openStackCount(tree) {
+  let k = 0;
+  const walk = (n, root) => { if (!n || (!root && n.closed)) return; if (n.type === "tabs") k++; else n.children.forEach((c) => walk(c, false)); };
+  walk(tree, true);
+  return k;
+}
+/** Dock the node at `path` fully closed (its size is remembered in `back`). Refused (same tree) for the root or when
+ *  nothing would be left on screen (rule 14: something always shows, every docked pane keeps an edge tab). */
+export function dockAt(tree, path, back) {
+  if (!Array.isArray(path) || !path.length) return tree;
+  const t = clone(tree);
+  const parent = nodeAt(t, path.slice(0, -1)); const i = path[path.length - 1];
+  const n = parent?.children?.[i];
+  if (!n || n.closed) return tree;
+  n.closed = true;
+  const b = Number.isFinite(back) && back > 0 ? back : parent.sizes[i];
+  n.back = round(Math.min(100, Math.max(0.001, b)));
+  if (!openStackCount(t)) return tree;
+  return normalizeTree(t);
+}
+/** Dock the stack holding `panelId`. */
+export function dockPanel(tree, panelId) {
+  const f = findTabs(tree, panelId);
+  return f ? dockAt(tree, f.path) : tree;
+}
+/** Re-open a docked node at `path` (or the stack of a panel id), restoring its `back` size. */
+export function openAt(tree, path) {
+  const t = clone(tree);
+  if (!nodeAt(t, path)) return tree;
+  openPathIn(t, path);
+  return normalizeTree(t);
+}
+export function openPanel(tree, panelId) {
+  const f = findTabs(tree, panelId);
+  return f ? openAt(tree, f.path) : tree;
+}
+export function setCollapsed(tree, panelId, on) {
+  const t = clone(tree); const f = findTabs(t, panelId);
+  if (!f || !f.path.length) return tree;
+  if (on) f.node.collapsed = true; else delete f.node.collapsed;
+  return t;
+}
+/** Rail step of a list pane in a row: null (full) | "icon64" | "slim40". */
+export function setRail(tree, panelId, kind) {
+  const t = clone(tree); const f = findTabs(t, panelId);
+  if (!f || !canRail(f.node)) return tree;
+  if (kind && RAIL_KINDS.includes(kind)) f.node.rail = kind; else delete f.node.rail;
+  return t;
+}
+/** The next width step of a list pane: full -> icons (64 px) -> slim (40 px) -> docked. */
+export const nextRailStep = (rail) => (!rail ? "icon64" : rail === "icon64" ? "slim40" : "close");
+
+/** Center drop (2cord): swap two panes. A dragged panel alone in its stack trades places with the whole target
+ *  stack; a dragged tab out of a bigger stack trades places with the target's active panel. */
+export function swapPanels(tree, a, b) {
+  if (a === b) return tree;
+  const t = clone(tree);
+  const fa = findTabs(t, a); const fb = findTabs(t, b);
+  if (!fa || !fb || fa.node === fb.node) return tree;
+  if (fa.node.panels.length === 1) {
+    const keys = ["panels", "active", "collapsed", "rail"];
+    const A = {}; const B = {};
+    for (const k of keys) { A[k] = fa.node[k]; B[k] = fb.node[k]; delete fa.node[k]; delete fb.node[k]; }
+    for (const k of keys) { if (B[k] !== undefined) fa.node[k] = B[k]; if (A[k] !== undefined) fb.node[k] = A[k]; }
+  } else {
+    const other = fb.node.active;
+    fa.node.panels = fa.node.panels.map((p) => (p === a ? other : p)); if (fa.node.active === a) fa.node.active = other;
+    fb.node.panels = fb.node.panels.map((p) => (p === other ? a : p)); fb.node.active = a;
+  }
+  return normalizeTree(t);
+}
+/** Reorder / insert a tab: `slot` is the insertion index among the target stack's CURRENT tabs (0..length). */
+export function reorderTab(tree, panelId, targetId, slot) {
+  const dst = findTabs(tree, targetId);
+  if (!dst) throw new Error(`drop target '${targetId}' is not in the layout`);
+  const from = dst.node.panels.indexOf(panelId);
+  let at = Math.max(0, Math.min(dst.node.panels.length, Number(slot) | 0));
+  if (from >= 0 && at > from) at -= 1;
+  return tabDrop(tree, panelId, targetId, at);
+}
+/** Apply the outcome of a divider drag to the split at `path`: new `sizes` (one per child), children to dock closed
+ *  (`close`: indexes, their pre-drag size kept as `back`), and rail steps (`rail`: { index: kind | null }). */
+export function applyResize(tree, path, { sizes, close = [], rail = {} } = {}) {
+  const t = clone(tree);
+  const n = nodeAt(t, path);
+  if (!n || n.type === "tabs") throw new Error("invalid split path / sizes");
+  if (sizes) { if (!Array.isArray(sizes) || sizes.length !== n.children.length) throw new Error("invalid split path / sizes"); n.sizes = scale100(sizes.map(Number)); }
+  for (const [k, kind] of Object.entries(rail || {})) {
+    const c = n.children[Number(k)];
+    if (c?.type === "tabs" && canRail(c)) { if (kind) c.rail = kind; else delete c.rail; }
+  }
+  for (const i of close) { const c = n.children[i]; if (c && !c.closed) { c.closed = true; c.back = round(Math.max(0.001, n.sizes[i])); } }
+  if (!openStackCount(t)) return tree;
+  return normalizeTree(t);
+}
+
+// ------------------------------------------------------------------ v1.2.3 resize algorithms (pure, ported from 2cord)
+
+/** How close to nothing a pane must be dragged before it docks closed. */
+export const CLOSE_PX = 24;
+/** Icon rail and slim rail widths of list panes. */
+export const COMPACT_PX = 64;
+export const SLIM_PX = 40;
+/** A collapsed pane: one title strip. */
+export const COLLAPSED_PX = 26;
+/** A dragged line catches on another parallel line within this many px (Alt passes through). */
+export const CATCH_PX = 6;
+/** Outer dock edge drop zone and the dashed strip that marks it. */
+export const EDGE_DROP_PX = 22;
+export const EDGE_STRIP_PX = 48;
+/** Edge tabs: 10 x 56 px, merged when closer than 64 px on the same edge. */
+export const EDGE_TAB = Object.freeze({ w: 10, h: 56, merge: 64 });
+export const UNDO_LIMIT = 20;
+export const UNDO_CHIP_MS = 8000;
+export const HOLD_MOVE_MS = 500;
+export const HOLD_SLOP_PX = 5;
+export const railPx = (kind) => (kind === "slim40" ? SLIM_PX : kind === "icon64" ? COMPACT_PX : 0);
+
+/** Smallest pane sizes (w, h in px): roughly one title bar high; list panes may be narrower. */
+export const DEFAULT_MIN_SIZES = Object.freeze(Object.fromEntries(PANEL_IDS.map((p) => [p, Object.freeze({
+  w: RAIL_PANELS.includes(p) ? 120 : p === COMMANDS_PANEL ? 120 : 150,
+  h: p === COMMANDS_PANEL ? 40 : 60,
+})])));
+/** Smallest size of a node along `axis` ("w" | "h"): stacks take their largest panel minimum; a split adds them up
+ *  along its own direction and takes the largest across it. Closed nodes need nothing. */
+export function minAlong(node, axis, mins = {}) {
+  if (!node || node.closed) return 0;
+  if (node.type === "tabs") {
+    if (node.collapsed) return COLLAPSED_PX;
+    if (axis === "w" && node.rail) return railPx(node.rail);
+    return Math.max(...node.panels.map((p) => (mins[p]?.[axis] ?? (DEFAULT_MIN_SIZES[p] || DEFAULT_MIN_SIZES.chat)[axis])));
+  }
+  const along = (node.type === "row") === (axis === "w");
+  const v = node.children.map((c) => minAlong(c, axis, mins));
+  return along ? v.reduce((a, b) => a + b, 0) : Math.max(0, ...v);
+}
+/** When the room is smaller than all minimums together, every minimum shrinks in proportion. */
+export function scaleMins(mins, room) {
+  const tot = mins.reduce((a, b) => a + b, 0);
+  return tot > room && tot > 0 ? mins.map((m) => (m * Math.max(0, room)) / tot) : [...mins];
+}
+
+/** Whether a divider drag has gone far enough to dock the pane it pushes against (2cord rule): a rail pane once it
+ *  would be narrower than CLOSE_PX; any other once the pointer is `max(CLOSE_PX, min - CLOSE_PX)` past where it stopped. */
+export function dragCloses({ px, min, delta, room, rail }) {
+  const d = Math.abs(delta);
+  if (rail) return px - d < CLOSE_PX;
+  return d - Math.max(0, room) >= Math.max(CLOSE_PX, min - CLOSE_PX);
+}
+/** The line a dragged divider catches on: the nearest of `lines` within CATCH_PX of `at`, else `at`. */
+export function catchLine(at, lines) {
+  let best = at; let dist = CATCH_PX + 1;
+  for (const l of lines || []) { const d = Math.abs(l - at); if (d < dist) { best = l; dist = d; } }
+  return best;
+}
+/** Snap a line position (px from the group start) to `snapPct` % steps of the group. */
+export function snapLine(at, groupPx, snapPct) {
+  if (!(snapPct > 0) || !(groupPx > 0)) return at;
+  const step = (groupPx * snapPct) / 100;
+  return Math.round(at / step) * step;
+}
+
 /**
- * Apply one edit to the ACTIVE profile's tree. Refused (changed: false, reason: "locked") while the layout is locked.
+ * The divider drag engine. `kids`: the panes of one group in order, each { px, min, fixed?, rigid?, closable?, canRail?,
+ * rail? } (fixed = collapsed strip, rigid = a box that keeps its size and moves with the line). The divider lies between
+ * kids[at] and kids[at + 1]; `delta` px moves it towards kids[at + 1]. Always computed from the drag-START snapshot, so
+ * dragging back re-opens what docked earlier in the same drag.
+ *  1. push-through: the pane the line moves towards shrinks first; at its minimum the next one gives way, down the line
+ *     (rigid boxes last); panes behind the line are never pulled (never-pull).
+ *  2. past every minimum, panes dock edge-first (the one nearest the group's far edge goes first): a list pane steps to
+ *     its 64 px icon rail, then the 40 px slim rail, then docks; any other docks once dragCloses says so.
+ *  3. the pane on the other side takes the room; a rail there re-opens to full once dragged past half-way.
+ * Returns { px: number[], closed: boolean[], rail: (kind | null)[], moved } or null when the line cannot move.
+ */
+export function planDividerDrag(kids, at, delta, { row = true } = {}) {
+  const n = kids.length;
+  if (at < 0 || at + 1 >= n || !Number.isFinite(delta) || !delta) return null;
+  if (delta < 0) { // mirror: always solve the "forward" case
+    const r = planDividerDrag([...kids].reverse(), n - 2 - at, -delta, { row });
+    return r && { px: r.px.reverse(), closed: r.closed.reverse(), rail: r.rail.reverse(), moved: -r.moved };
+  }
+  const px = kids.map((k) => k.px);
+  const closed = kids.map(() => false);
+  const rail = kids.map((k) => k.rail || null);
+  const railable = (k) => row && Boolean(kids[k].canRail);
+  let g = -1;
+  for (let k = at; k >= 0; k--) if (!kids[k].rigid && !kids[k].fixed) { g = k; break; }
+  if (g < 0) return null;
+  const near = []; for (let k = at + 1; k < n; k++) near.push(k);
+  const line = [...near.filter((k) => !kids[k].rigid), ...near.filter((k) => kids[k].rigid)];
+  const floor = (k) => (rail[k] ? railPx(rail[k]) : kids[k].min);
+  const slack = (k) => (kids[k].fixed || kids[k].rigid ? 0 : Math.max(0, kids[k].px - floor(k)));
+
+  // a rail on the growing side opens again once dragged past half-way to its full width (slim -> icons first)
+  let want = delta;
+  if (rail[g] && railable(g)) {
+    const raw = px[g] + delta;
+    if (raw >= (COMPACT_PX + kids[g].min) / 2) { rail[g] = null; want = Math.max(delta, kids[g].min - px[g]); }
+    else if (rail[g] === "slim40" && raw >= (COMPACT_PX + SLIM_PX) / 2) { rail[g] = "icon64"; want = COMPACT_PX - px[g]; }
+    else return { px, closed, rail, moved: 0 };
+  }
+
+  const room = line.reduce((s, k) => s + slack(k), 0);
+  let grow = 0;
+  if (want <= room) {
+    let left = want;
+    for (const k of line) { const take = Math.min(slack(k), left); px[k] -= take; left -= take; if (left <= 0) break; }
+    grow = want;
+  } else {
+    for (const k of line) px[k] -= slack(k);
+    grow = room;
+    let E = want - room; // how far the pointer is past the point where everything stopped
+    const far = [...near].reverse().filter((k) => !kids[k].fixed && !kids[k].rigid && kids[k].closable !== false);
+    for (let j = 0; j < far.length && E > 0; j++) {
+      const k = far[j]; const s = px[k];
+      let next = s; let shut = false;
+      if (railable(k)) {
+        const raw = (rail[k] ? railPx(rail[k]) : kids[k].min) - E;
+        if (raw < CLOSE_PX) shut = true;
+        else if (raw < (COMPACT_PX + SLIM_PX) / 2) next = SLIM_PX;
+        else if (!rail[k] && raw < (COMPACT_PX + kids[k].min) / 2) next = COMPACT_PX;
+        if (!shut && next !== s) {
+          rail[k] = next === SLIM_PX ? "slim40" : "icon64";
+          const freed = s - next; px[k] = next; grow += freed; // the line snaps to the rail
+          E -= freed; if (E < 0) E = 0;
+        }
+        if (!shut) break; // sequential: a nearer pane only docks once this one has
+      } else if (dragCloses({ px: s, min: kids[k].min, delta: E, room: 0, rail: false })) shut = true;
+      else break;
+      // dock it: its room goes to the line; any surplus to the next open pane outward (it now meets the edge)
+      closed[k] = true; px[k] = 0;
+      grow += Math.min(E, s); E -= s;
+      if (E < 0) {
+        const heir = far.slice(j + 1).find((x) => !closed[x]) ?? line.find((x) => !closed[x] && !kids[x].rigid);
+        if (heir != null) px[heir] += -E; else grow += -E;
+        E = 0;
+      }
+    }
+  }
+  if (kids[g].max != null) grow = Math.min(grow, Math.max(0, kids[g].max - kids[g].px));
+  if (rail[g] !== (kids[g].rail || null)) { // the growing rail opened / stepped up: only if the other side gave enough
+    const need = (rail[g] ? railPx(rail[g]) : kids[g].min) - kids[g].px;
+    if (grow < need) return { px: kids.map((k) => k.px), closed: kids.map(() => false), rail: kids.map((k) => k.rail || null), moved: 0 };
+  }
+  px[g] = kids[g].px + grow;
+  if (!grow && !closed.some(Boolean) && rail.every((r, k) => r === (kids[k].rail || null))) return null;
+  return { px: px.map((v) => Math.max(0, Math.round(v))), closed, rail, moved: grow };
+}
+
+/** Double-click on a divider (2cord rule 10): only the pane on the side nearer the group's edge steps down one step:
+ *  a list pane in a row full -> icons -> slim -> docked; any other pane docks. null: nothing to do. */
+export function doubleClickStep({ outer, a, b, row = true }) {
+  const k = outer === "a" ? a : b;
+  if (!k) return null;
+  if (row && k.canRail) {
+    const s = nextRailStep(k.rail);
+    if (s !== "close") return { side: outer, action: s };
+  }
+  return k.closable === false ? null : { side: outer, action: "close" };
+}
+/** Which side of a divider at `linePx` in a group `groupPx` long is "outer" (nearer the group's edge). */
+export const outerSide = (linePx, groupPx) => (linePx <= groupPx / 2 ? "a" : "b");
+
+/** Whole pixels: every visible member of every group but its largest gets a fixed `px` size (pxOf(path) = on-screen size
+ *  along the group, or null to leave alone). Lines measured from one side then stay in line at every window size. */
+export function pixelizeTree(tree, pxOf) {
+  const t = clone(tree);
+  const walk = (n, at) => {
+    if (n.type === "tabs") return;
+    const seen = n.children.map((c, i) => ({ c, i, px: pxOf([...at, i]) })).filter((k) => k.px != null && k.px > 0 && !k.c.closed);
+    if (seen.length > 1) {
+      const main = seen.reduce((a, b) => (b.px > a.px ? b : a));
+      for (const k of seen) if (k !== main) k.c.px = Math.min(4000, Math.max(20, Math.round(k.px))); else delete k.c.px;
+    }
+    n.children.forEach((c, i) => walk(c, [...at, i]));
+  };
+  walk(t, []);
+  return normalizeTree(t);
+}
+
+// ------------------------------------------------------------------ v1.2.3 undo history (pure)
+
+/** Push a layout snapshot (keeps the last UNDO_LIMIT). Returns a new stack. */
+export function pushUndo(stack, layout, limit = UNDO_LIMIT) {
+  const next = [...(stack || []), clone(layout)];
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+/** { stack, layout } with the newest snapshot popped (layout null when empty). */
+export function popUndo(stack) {
+  if (!stack?.length) return { stack: [], layout: null };
+  return { stack: stack.slice(0, -1), layout: stack[stack.length - 1] };
+}
+
+/**
+ * v1.2.3: undo snapshot of ONLY the active profile (its saved tree + per-profile options). Undo never replaces
+ * layout.profiles as a whole, so Ctrl+Z can never delete / resurrect / rename a saved profile.
+ */
+export function profileSnapshot(layout) {
+  const name = layout?.active;
+  const has = (o) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, name);
+  return {
+    profile: name,
+    tree: has(layout?.profiles) ? clone(layout.profiles[name]) : null,
+    opts: has(layout?.profileOpts) ? clone(layout.profileOpts[name]) : null,
+  };
+}
+/** Put a profileSnapshot back into `layout` (new object). null when the snapshot belongs to another / missing profile. */
+export function restoreProfileSnapshot(layout, snap) {
+  if (!snap || !layout || snap.profile !== layout.active || !profileNames(layout).includes(snap.profile)) return null;
+  const out = clone(layout);
+  out.profiles = { ...(out.profiles || {}) };
+  if (snap.tree) out.profiles[snap.profile] = clone(snap.tree); else delete out.profiles[snap.profile];
+  out.profileOpts = { ...(out.profileOpts || {}) };
+  if (snap.opts) out.profileOpts[snap.profile] = clone(snap.opts); else delete out.profileOpts[snap.profile];
+  return out;
+}
+
+// ------------------------------------------------------------------ edits of the active profile (lock-aware)
+
+/** Ops allowed while the layout is locked (bring things back into view, never rearrange). */
+export const LOCK_SAFE_OPS = Object.freeze(["activate", "open"]);
+
+/**
+ * Apply one edit to the ACTIVE profile's tree. Refused (changed: false, reason: "locked") while the layout is locked,
+ * except `activate` and `open`.
  * op: { kind: "move", panel, target, zone } | { kind: "remove", panel } | { kind: "add", panel, near? }
  *   | { kind: "sizes", path, sizes } | { kind: "activate", panel }
+ *   v1.2.3: | { kind: "swap", panel, target } | { kind: "reorder", panel, target, slot }
+ *   | { kind: "dock", panel } | { kind: "dock", path, back? } | { kind: "open", panel } | { kind: "open", path }
+ *   | { kind: "collapse", panel, on } | { kind: "rail", panel, rail } | { kind: "resize", path, sizes?, close?, rail? }
+ *   | { kind: "mirror" } | { kind: "setOpts", opts } | v1.2.3 Wave 2: { kind: "moveChild", path, delta }
  */
 export function applyLayoutOp(layout, op) {
   const tree = activeTree(layout);
-  if (layout.locked && op.kind !== "activate") return { layout, tree, changed: false, reason: "locked" };
+  if (layout.locked && !LOCK_SAFE_OPS.includes(op.kind)) return { layout, tree, changed: false, reason: "locked" };
+  if (op.kind === "setOpts") {
+    const out = setProfileOpts(layout, layout.active, op.opts || {});
+    const same = JSON.stringify(out.profileOpts?.[layout.active]) === JSON.stringify(layout.profileOpts?.[layout.active]);
+    return same ? { layout, tree, changed: false, reason: "no change" } : { layout: out, tree, changed: true };
+  }
   let next;
   switch (op.kind) {
-    case "move": next = movePanel(tree, op.panel, op.target, op.zone); break;
+    case "move": next = movePanel(tree, op.panel, op.target, op.zone); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; break;
     case "remove": next = removePanel(tree, op.panel); if (!next) return { layout, tree, changed: false, reason: "last panel" }; break;
-    case "add": next = addPanel(tree, op.panel, op.near); break;
+    case "add": next = addPanel(tree, op.panel, op.near); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; break;
     case "sizes": next = setSizes(tree, op.path, op.sizes); break;
     case "activate": next = activatePanel(tree, op.panel); break;
+    case "swap":
+      if (hasPanel(tree, op.panel)) next = swapPanels(tree, op.panel, op.target);
+      else { next = tabDrop(tree, op.panel, op.target); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; }
+      break;
+    case "reorder": next = reorderTab(tree, op.panel, op.target, op.slot); break;
+    case "dock": next = op.path ? dockAt(tree, op.path, op.back) : dockPanel(tree, op.panel); if (next === tree) return { layout, tree, changed: false, reason: "last panel" }; break;
+    case "open": next = op.path ? openAt(tree, op.path) : openPanel(tree, op.panel); break;
+    case "collapse": next = setCollapsed(tree, op.panel, op.on !== false); break;
+    case "rail": next = setRail(tree, op.panel, op.rail); break;
+    case "resize": next = applyResize(tree, op.path, op); if (next === tree) return { layout, tree, changed: false, reason: "last panel" }; break;
+    case "mirror": next = mirrorTree(tree); break;
+    case "moveChild": next = moveChild(tree, op.path, op.delta); break;
     default: throw new Error(`unknown layout op '${op.kind}'`);
   }
   if (JSON.stringify(next) === JSON.stringify(tree)) return { layout, tree, changed: false, reason: "no change" };
   const out = clone(layout);
   out.profiles[out.active] = next;
+  if (op.kind === "mirror") out.profileOpts = { ...(out.profileOpts || {}), [out.active]: { ...(out.profileOpts?.[out.active] || {}), mirror: !profileOptions(layout).mirror } };
   return { layout: out, tree: next, changed: true };
 }

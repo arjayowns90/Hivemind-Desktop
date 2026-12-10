@@ -246,7 +246,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; installing / Do not uninstall" page entirely. The old version is never uninstalled: Section Install closes a
 ; running app (CheckIfAppIsRunning), overwrites the files in $INSTDIR in place and rewrites the registry entries
 ; (DisplayVersion etc.). %APPDATA%\HivemindDesktop is never touched. Same-version reinstalls, downgrades and WiX
-; migrations keep Tauri's original page unchanged. $HmdInPlaceUpgrade = 1 also skips the CLI selector page (hooks.nsh).
+; migrations keep Tauri's original page unchanged. $HmdInPlaceUpgrade = 1 keeps the CLI selector page
+; (pre-filled) but HmdWritePreset writes "upgrade":true, so the app keeps the user's priorities/order (hooks.nsh).
 !define HMD_INPLACE_UPGRADE
 Var HmdInPlaceUpgrade
 Function HmdPageReinstall
@@ -671,6 +672,8 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ; Hivemind Desktop: remove the in-app "Start with Windows" Run value (only this one value, user data untouched)
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HivemindDesktop"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

@@ -28,14 +28,22 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   instantly.
 - **🧩 FlexLayout docking.** 5-zone drag & drop, splitters, icon-only collapse in narrow columns, an automatic
   horizontal strip mode on wide edges, a lockable layout, multi-monitor **↗ pop-outs**, layout profiles, and
-  aspect-ratio auto-switching.
+  aspect-ratio auto-switching. Drag a divider to the window edge to dock a pane fully closed into an **edge tab**,
+  press and hold to move a pane, open the **Visual Layout Editor** with `Alt+L`, and undo with `Ctrl+Z`.
+- **🔎 Quick Search & keybinds.** `Ctrl+K` jumps to any thread, project, panel, setting or action. Every shortcut and
+  mouse gesture can be re-recorded, Discord-style, in **Settings → Keybinds**.
+- **🪟 System tray & Start with Windows.** `×` tucks Hivemind into the system tray while your bees keep working, with
+  optional tray notifications and an opt-in **Start with Windows** switch.
+- **👋 Welcome & Quick Tour.** A one-time welcome card and a 6-step spotlight tour of the main window. Replay it from
+  Settings or `Ctrl+K`.
 - **🎨 Visual customizer.** A graphite default theme, divider color and thickness, pattern or custom-image
   backgrounds, panel glass, per-provider colors, and a **seasonal swapper** (Winter snow with a snow plow, Spring,
   Summer, Autumn).
 - **🔌 Extensions.** Skills (`/<skill-name>`), rules, a masked MCP server manager, UI theme plugins, and
   backup-first **Cross-CLI Bridges**.
 - **↓ 1-click chat import** from Claude Code, Codex and Antigravity (grouped by CLI in collapsible Threads
-  sections), and **🎙 voice mode** (GPT Realtime Voice with a free local-voice fallback).
+  sections), **⤓ Export as Markdown** for any thread, and **🎙 voice mode** (GPT Realtime Voice with a free
+  local-voice fallback).
 - **💬 Slimline chat box.** A `+` menu (files, folder context, @-mention, skills, sketchpad, web / deep research), a Model / Effort
   pill, and a per-conversation **🛡 Permissions** pill: *Turbo*, *Request Review* or *Read-Only*.
 - **🗓 Scheduled tasks.** One-shot, interval, daily, weekly or cron automations with six starter templates, Run Now,
@@ -49,6 +57,9 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   it right from the chat box.
 - **🖱 Right-click menus, smart links & side preview.** Context menus on threads, projects, messages, bees and panels;
   clickable web / file links; images open in a resizable side panel.
+- **📦 Guided installer.** Two optional setup pages: **Select Installed AI CLIs** and **Import Chats from Other
+  CLIs**. Each auto-detects what's on your PC, read-only, and has a **Browse...** button for folders it can't find.
+  The picked chats are imported once on first launch, never twice.
 - **⬆ In-place updates.** Running a newer installer upgrades over the old version without an uninstall step and
   never touches your data.
 - **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
@@ -79,7 +90,8 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
    account. A local Ollama / LM Studio server works too.
 2. Download **`Hivemind-Desktop-Setup.exe`** from the [latest release](../../releases/latest) and run it. The
    installer is unsigned, so SmartScreen may warn: [why, and how to verify it](docs/FAQ.md#why-does-windows-smartscreen-warn-when-i-run-setupexe).
-3. Launch **Hivemind Desktop**, add a project folder, and say hi to Queen Bee. Next stop: the [Tutorial](docs/TUTORIAL.md).
+3. Tick your CLIs and the chat folders to import on the two setup pages, launch **Hivemind Desktop**, take the
+   1-minute Quick Tour, add a project folder, and say hi to Queen Bee. Next stop: the [Tutorial](docs/TUTORIAL.md).
 
 **Option B: from source (any OS with Node.js 22+)**
 
@@ -158,8 +170,9 @@ You remain responsible for following each AI vendor's Terms of Service.
 
 | | |
 |---|---|
-| [Tutorial](docs/TUTORIAL.md) | Install, first project, chat & shortcuts, usage & protocols, docking, customizer, extensions, import & voice |
-| [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, custom splash sound |
+| [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
+| [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.3 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.2.2 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.2");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.2");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.2"$/m);
+  test("version 1.2.3 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.3");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.3");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.3"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -428,7 +428,7 @@ const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {
   test("defaults", () => {
-    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null });
+    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "" });
     assert.deepEqual([...PROVIDER_COLOR_KEYS], ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
   });
   test("valid patches merge; colors are lower-cased; providerColors replace (empty = Reset Defaults)", () => {

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Splash (bundled), main window and pop-out panel windows (local Node server on 127.0.0.1): window controls, pop-outs, and drag region only.",
+  "description": "Splash (bundled), main window and pop-out panel windows (local Node server on 127.0.0.1): window controls, pop-outs, drag region, tray / close-to-tray, start with Windows, backdrop and notifications.",
   "windows": ["splash", "main", "popout-*"],
   "remote": { "urls": ["http://127.0.0.1:*", "http://127.0.0.1:*/*"] },
   "permissions": [
@@ -16,6 +16,12 @@
     "allow-win-toggle-maximize",
     "allow-win-close",
     "allow-win-open-popout",
-    "allow-app-quit"
+    "allow-app-quit",
+    "allow-win-quit",
+    "allow-win-set-close-to-tray",
+    "allow-win-set-start-with-windows",
+    "allow-win-get-start-with-windows",
+    "allow-win-set-window-effect",
+    "allow-win-notify"
   ]
 }

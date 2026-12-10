@@ -24,7 +24,8 @@ import { createVoiceService } from "./voice.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
 import { extensionsSnapshot, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
-import { listImportableChats, loadChat, importedKey, SOURCE_LABEL } from "./chat_import.mjs";
+import { listImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats } from "./chat_import.mjs";
+import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -143,6 +144,22 @@ export async function startServer({
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
   let installerPreset;
   try { installerPreset = applyInstallerPreset(store); } catch (e) { installerPreset = { status: "error", error: String(e?.message || e) }; }
+  // v1.2.3: the installer's "Import Chats from Other CLIs" page -> one-time, read-only, deduped import of the picked
+  // folders. Runs after startup (never blocks the first paint); the count is recorded in setupPreset.chatImport.
+  let chatImportTimer = null; let chatImportResolve = null; let chatImportStop = false;
+  const chatImportDone = new Promise((resolve) => {
+    chatImportResolve = resolve;
+    const dirs = installerPreset?.status === "applied" ? installerPreset.chatImport : null;
+    if (!dirs || !Object.values(dirs).some(Boolean)) return resolve(null);
+    // Async + chunked (yields between files, one state.json save at the end), so /api/health answers the splash poll.
+    chatImportTimer = setTimeout(async () => {
+      chatImportTimer = null;
+      let r;
+      try { r = await autoImportChats(store, dirs, { shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [], error: String(e?.message || e) }; }
+      try { store.recordPresetChatImport(r); } catch { /* best effort */ }
+      resolve(r);
+    }, 0);
+  });
   const applySafety = () => runners.configureSafety?.(store.getSafety());
   applySafety();
   const routerSafety = () => {
@@ -577,6 +594,17 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 201, store.addThread(body));
       }
+      // v1.2.3 Wave 2: Export chat to Markdown (thread menu "Export as Markdown")
+      const mdMatch = m === "GET" ? /^\/api\/threads\/([^/]+)\/markdown$/.exec(p) : null;
+      if (mdMatch) {
+        const t = store.getThread(decodeURIComponent(mdMatch[1]));
+        if (!t) return send(res, 404, { error: "unknown thread" });
+        const proj = t.projectId ? store.getProject(t.projectId) : null;
+        const text = threadToMarkdown(t, store.getMessages(t.id), { displayName: store.state.settings.displayName || "", projectName: proj?.name || "" });
+        const name = markdownFileName(t.title);
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}` });
+        return res.end(text);
+      }
       if (m === "GET" && p === "/api/project/files") {
         if ([...url.searchParams.keys()].some(k => k !== "projectId")) return send(res, 400, { error: "Unexpected path parameter" });
         const project = store.getProject(url.searchParams.get("projectId") || store.state.activeProjectId);
@@ -829,7 +857,7 @@ export async function startServer({
       }
       // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
       if (m === "GET" && p === "/api/import/chats") {
-        const chats = listImportableChats({ homeDir, limit: Number(url.searchParams.get("limit")) || 80 });
+        const chats = listImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), limit: Number(url.searchParams.get("limit")) || 80 });
         return send(res, 200, { chats: chats.map((c) => { const t = store.findThreadByImportedKey(c.key); return { ...c, alreadyImported: Boolean(t), threadId: t?.id || null }; }) });
       }
       if (m === "POST" && p === "/api/import/chats") {
@@ -842,19 +870,11 @@ export async function startServer({
           const existing = key ? store.findThreadByImportedKey(key) : null;
           if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
           let chat;
-          try { chat = loadChat({ homeDir, source, id }); } catch (e) {
+          try { chat = loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); } catch (e) {
             if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
             skipped.push({ source, id, reason: String(e?.message || e) }); continue;
           }
-          let projectId = null;
-          if (chat.projectPath) {
-            const norm = (x) => path.resolve(x).toLowerCase();
-            const match = store.state.projects.find((pr) => { try { return norm(pr.path) === norm(chat.projectPath); } catch { return false; } });
-            if (match) projectId = match.id;
-            else { try { projectId = store.addProject({ name: path.basename(chat.projectPath) || "Imported", path: chat.projectPath }).id; } catch { projectId = null; } }
-          }
-          if (!projectId) projectId = store.state.activeProjectId || null;
-          const { thread, created } = store.importThread({ title: `${chat.title}`, projectId, importedFrom: SOURCE_LABEL[chat.source] ? chat.source : source, importedKey: chat.key, resumeSessionId: chat.resumeSessionId, messages: chat.messages });
+          const { thread, created } = importChatIntoStore(store, chat);
           if (created) imported.push({ ...thread, messageCount: chat.messages.length }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
         }
         return send(res, 200, { imported, skipped });
@@ -873,6 +893,15 @@ export async function startServer({
       const rel = decodeURIComponent(p === "/" ? "/index.html" : p);
       const full = path.resolve(webDir, "." + rel);
       if (!full.startsWith(path.resolve(webDir) + path.sep)) return send(res, 403, { error: "forbidden" });
+      if (rel === "/index.html") { // v1.2.3 Wave 2: zero-flash bootstrap (public UI look + layout only, never tokens / keys)
+        return fs.readFile(full, "utf8", (err, html) => {
+          if (err) return send(res, 404, { error: "not found" });
+          let out = html;
+          try { out = injectBootstrap(html, uiBootstrap(store.state.settings)); } catch { /* serve the plain page */ }
+          res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store", "x-content-type-options": "nosniff" });
+          res.end(m === "HEAD" ? undefined : out);
+        });
+      }
       fs.stat(full, (err, st) => {
         if (err || !st.isFile()) return send(res, 404, { error: "not found" });
         res.writeHead(200, { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
@@ -898,6 +927,9 @@ export async function startServer({
   const close = async () => {
     if (closed) return; closed = true;
     clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
+    chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
+    if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
+    try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
@@ -907,7 +939,7 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, orchestrator, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

@@ -6,8 +6,14 @@ import { setProviderColors, withToken } from "./api.js";
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
+  bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
 });
-export const PATTERN_LABELS = Object.freeze({ none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic" });
+export const PATTERN_LABELS = Object.freeze({
+  none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic",
+  circuit: "Circuit", grid: "Blueprint Grid", diagonal: "Diagonal Lines", honeyfine: "Fine Honeycomb", waves: "Waves", stars: "Starfield",
+});
+export const BG_SCOPE_LABELS = Object.freeze({ app: "Whole app", chat: "Chat only" });
+export const WINDOW_EFFECT_LABELS = Object.freeze({ none: "None (solid)", mica: "Mica (Windows 11)", acrylic: "Acrylic (Windows 11)" });
 export const FONT_LABELS = Object.freeze({ system: "System UI", inter: "Inter / Segoe UI", mono: "JetBrains Mono / Consolas" });
 export const DENSITY_LABELS = Object.freeze({ compact: "Compact", balanced: "Balanced", cozy: "Cozy" });
 export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
@@ -38,8 +44,14 @@ export function applyAppearance(input, doc = document) {
   b.dataset.font = a.font;
   b.dataset.density = a.density;
   b.classList.toggle("glass", a.panelAlpha < 100 || a.panelBlur > 0 || b.dataset.surface !== "solid");
+  b.dataset.bgScope = a.bgScope === "chat" ? "chat" : "app";
+  b.dataset.winEffect = a.windowEffect || "none";
+  b.classList.toggle("edge-borders", Boolean(a.edgeBorders));
+  if (a.edgeBorderColor) root.setProperty("--edge-border", a.edgeBorderColor); else root.removeProperty("--edge-border");
+  // the image is a CSS variable so the "Chat only" scope can paint it behind the chat pane instead of the whole app
+  if (hasImage) root.setProperty("--bg-img", `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")`); else root.removeProperty("--bg-img");
   const bg = doc.getElementById("appBg");
-  if (bg) bg.style.backgroundImage = hasImage ? `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")` : "";
+  if (bg) bg.style.backgroundImage = "";
   setProviderColors(a.providerColors);
   return a;
 }

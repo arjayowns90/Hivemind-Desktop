@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-win-set-close-to-tray"
+description = "Enables the win_set_close_to_tray command without any pre-configured scope."
+commands.allow = ["win_set_close_to_tray"]
+
+[[permission]]
+identifier = "deny-win-set-close-to-tray"
+description = "Denies the win_set_close_to_tray command without any pre-configured scope."
+commands.deny = ["win_set_close_to_tray"]

@@ -41,6 +41,8 @@
   </defs>
 </svg>
 
+<!-- v1.2.3 Wave 2: zero-flash theme (reads the #hmdBootstrap JSON the server injects right after <body>) -->
+<script src="/boot_theme.js"></script>
 <div class="app-bg" id="appBg" aria-hidden="true"></div>
 <div class="app-root" id="appRoot">
 <!-- Frameless title bar: ONLY the brand text and the empty .tb-drag spacers are drag regions, so no button (tabs, icons,
@@ -54,7 +56,7 @@
     <div class="menu" id="projMenu" hidden></div>
     <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
   </div>
-  <nav class="tabs" id="tabs" role="tablist">
+  <nav class="tabs" id="tabs" role="tablist" data-reorder-bar>
     <button class="tab" data-tab="chat" data-tip="Chat — talk to Queen Bee directly"><svg><use href="#i-chat"/></svg><span class="lbl">Chat</span></button>
     <button class="tab" data-tab="diffs" data-tip="Diffs — live git changes for this project"><svg><use href="#i-diff"/></svg><span class="lbl">Diffs</span><span class="badge" id="diffBadge" hidden>0</span></button>
     <button class="tab" data-tab="terminal" data-tip="CLI Terminal — raw interactive CLI sessions"><svg><use href="#i-term"/></svg><span class="lbl">CLI Terminal</span></button>
@@ -136,7 +138,7 @@
       <div class="attach-row" id="attachRow" hidden></div>
       <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
       <div class="composer" id="composerBox" data-voice="off">
-        <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog">+</button>
+        <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
         <textarea id="composer" rows="1" placeholder="Message Queen Bee or type /g /o /a /f /n..."></textarea>
         <div class="composer-tools">
           <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>

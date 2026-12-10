@@ -1,10 +1,14 @@
 ; Hivemind Desktop - NSIS installer hooks (wired via bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
-; Adds a "Select Installed AI CLIs" wizard page right before the Finish page. Installed CLIs are detected with
+; Adds two wizard pages right before the Finish page: "Select Installed AI CLIs" and (v1.2.3) "Import Chats from Other
+; CLIs". Installed CLIs are detected with
 ; read-only file checks only (IfFileExists / SearchPath: zero child processes, zero console windows) and pre-checked.
 ; On Next the choice is written to %APPDATA%\HivemindDesktop\installer_preset.json (the app's data folder, see
-; defaultDataDir() in server/state_store.mjs). The file holds CLI ids only - never paths or user names - and is applied
+; defaultDataDir() in server/state_store.mjs). The CLI page stores CLI ids only - never user names - and the file is applied
 ; once on first launch (then marked "applied": true).
+; v1.2.3: the chat page adds the chat folders the user confirmed (or browsed to) as "chatImport"; those are the only
+; paths ever written. The JSON is written as UTF-16LE with a BOM so non-ASCII folder names survive intact, and every
+; path goes through HmdJsonEscape (backslash -> \\, quote -> \") so Windows paths always produce valid JSON.
 ;
 ; Pure ASCII on purpose (no charset ambiguity in makensis). Standard headers are guarded so re-including them after
 ; Tauri's installer.nsi (which already pulls in LogicLib via x64.nsh) never produces duplicate-include warnings.
@@ -57,6 +61,68 @@
   ${EndIf}
 !macroend
 
+; OUT = 1 when the folder DIR exists (read-only IfFileExists on DIR\*.*).
+!macro HMD_DETECT_DIR OUT DIR
+  StrCpy ${OUT} 0
+  ${If} ${FileExists} "${DIR}\*.*"
+    StrCpy ${OUT} 1
+  ${EndIf}
+!macroend
+
+; One "Import Chats" row: checkbox + status label + Browse... button, then the editable folder path underneath.
+; Detected folders are pre-checked and pre-filled; otherwise the status says "Failed to locate your files".
+!macro HMD_IMPORT_ROW CB ST BT TX DET DIR Y TY LABEL ONBROWSE
+  ${NSD_CreateCheckbox} 0 ${Y} 112u 12u "${LABEL}"
+  Pop ${CB}
+  ${NSD_CreateLabel} 116u ${Y} 120u 12u ""
+  Pop ${ST}
+  ${NSD_CreateBrowseButton} 240u ${Y} 60u 13u "Browse..."
+  Pop ${BT}
+  ${NSD_OnClick} ${BT} ${ONBROWSE}
+  ${If} ${DET} == 1
+    ${NSD_CreateText} 0 ${TY} 100% 12u "${DIR}"
+    Pop ${TX}
+    ${NSD_Check} ${CB}
+    ${NSD_SetText} ${ST} "Found - ready to import"
+  ${Else}
+    ${NSD_CreateText} 0 ${TY} 100% 12u ""
+    Pop ${TX}
+    ${NSD_SetText} ${ST} "Failed to locate your files"
+  ${EndIf}
+!macroend
+
+; Browse... handler: folder picker fills the text box, ticks the checkbox and updates the status label.
+!macro HMD_IMPORT_BROWSE_FN NAME CB ST TX LABEL
+  Function ${NAME}
+    Exch $R0
+    Push $R1
+    ${NSD_GetText} ${TX} $R1
+    nsDialogs::SelectFolderDialog "Select the ${LABEL} chats folder" "$R1"
+    Pop $R1
+    ${If} $R1 != error
+    ${AndIf} $R1 != ""
+      ${NSD_SetText} ${TX} $R1
+      ${NSD_Check} ${CB}
+      ${NSD_SetText} ${ST} "Folder selected - ready to import"
+    ${EndIf}
+    Pop $R1
+    Pop $R0
+  FunctionEnd
+!macroend
+
+; Leave handler for one row: OUT = the folder when ticked and it exists, else "".
+!macro HMD_IMPORT_READ OUT CB TX
+  StrCpy ${OUT} ""
+  ${NSD_GetState} ${CB} $R0
+  ${If} $R0 == ${BST_CHECKED}
+    ${NSD_GetText} ${TX} $R1
+    ${If} $R1 != ""
+    ${AndIf} ${FileExists} "$R1\*.*"
+      StrCpy ${OUT} $R1
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; $APPDATA / $LOCALAPPDATA must point at the installing user's profile, whatever the install mode.
 !macro HMD_USER_CONTEXT
   !if "${INSTALLMODE}" == "perMachine"
@@ -78,9 +144,11 @@
 ; ---- the page itself: inserted right before the Finish page (after Tauri declares $PassiveMode / $UpdateMode) ----
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom CliSelectPageCreate CliSelectPageLeave
+  Page custom ChatImportPageCreate ChatImportPageLeave
 
   Var HmdDialog
   Var HmdJson
+  Var HmdLocal
   Var HmdDetAgy
   Var HmdDetClaude
   Var HmdDetCodex
@@ -99,6 +167,105 @@
   Var HmdCbAider
   Var HmdCbOpencode
   Var HmdCbLocal
+  ; v1.2.3 "Import Chats from Other CLIs" page
+  Var HmdImpDialog
+  Var HmdImpDetClaude
+  Var HmdImpDetCodex
+  Var HmdImpDetAgy
+  Var HmdImpCbClaude
+  Var HmdImpCbCodex
+  Var HmdImpCbAgy
+  Var HmdImpStClaude
+  Var HmdImpStCodex
+  Var HmdImpStAgy
+  Var HmdImpBtClaude
+  Var HmdImpBtCodex
+  Var HmdImpBtAgy
+  Var HmdImpTxClaude
+  Var HmdImpTxCodex
+  Var HmdImpTxAgy
+  Var HmdImpPathClaude
+  Var HmdImpPathCodex
+  Var HmdImpPathAgy
+
+  ; Pure-NSIS JSON string escape. Usage: Push "text" / Call HmdJsonEscape / Pop $out.
+  ; Backslash becomes two backslashes, a double quote becomes backslash + quote; everything else is copied as is.
+  Function HmdJsonEscape
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    StrCpy $R1 ""
+    StrCpy $R3 0
+    ${Do}
+      StrCpy $R2 $R0 1 $R3
+      ${If} $R2 == ""
+        ${Break}
+      ${EndIf}
+      ${If} $R2 == "\"
+        StrCpy $R1 "$R1\\"
+      ${ElseIf} $R2 == '"'
+        StrCpy $R1 '$R1\"'
+      ${Else}
+        StrCpy $R1 "$R1$R2"
+      ${EndIf}
+      IntOp $R3 $R3 + 1
+    ${Loop}
+    StrCpy $R0 $R1
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Exch $R0
+  FunctionEnd
+
+  ; Writes installer_preset.json from the NSIS vars (CLI page + chat page). Called by BOTH Leave handlers, so the CLI
+  ; choice is saved even if the wizard is closed on the chat page. A failed write is skipped silently.
+  Function HmdWritePreset
+    Push $R2
+    Push $R3
+    Push $R4
+    Push $R5
+    Push $R6
+    ; v1.2.3: "upgrade":true tells the app to keep the user's routing priorities / order / dismissed bar and only
+    ; apply the chat-import folders (fresh installs write false and get the full CLI preset).
+    StrCpy $R6 "false"
+    !ifdef HMD_INPLACE_UPGRADE
+      ${If} $HmdInPlaceUpgrade = 1
+        StrCpy $R6 "true"
+      ${EndIf}
+    !endif
+    Push $HmdImpPathClaude
+    Call HmdJsonEscape
+    Pop $R3
+    Push $HmdImpPathCodex
+    Call HmdJsonEscape
+    Pop $R4
+    Push $HmdImpPathAgy
+    Call HmdJsonEscape
+    Pop $R5
+    ${If} $HmdLocal != "true"
+      StrCpy $HmdLocal "false"
+    ${EndIf}
+    !insertmacro HMD_USER_CONTEXT
+    CreateDirectory "$APPDATA\HivemindDesktop"
+    ClearErrors
+    FileOpen $R2 "$APPDATA\HivemindDesktop\installer_preset.json" w
+    ${IfNot} ${Errors}
+      FileWriteWord $R2 0xFEFF
+      FileWriteUTF16LE $R2 '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"}}$\r$\n'
+      FileClose $R2
+    ${EndIf}
+    !insertmacro HMD_RESTORE_CONTEXT
+    Pop $R6
+    Pop $R5
+    Pop $R4
+    Pop $R3
+    Pop $R2
+  FunctionEnd
+
+  !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseClaude $HmdImpCbClaude $HmdImpStClaude $HmdImpTxClaude "Claude Code"
+  !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseCodex $HmdImpCbCodex $HmdImpStCodex $HmdImpTxCodex "Codex CLI"
+  !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseAgy $HmdImpCbAgy $HmdImpStAgy $HmdImpTxAgy "Antigravity"
 
   Function CliSelectPageCreate
     ; Silent (/S) installs never show custom pages; passive (/P) and updater (/UPDATE) installs skip it too.
@@ -108,14 +275,16 @@
     ${OrIf} $UpdateMode = 1
       Abort
     ${EndIf}
-    ; v1.2.2: seamless in-place upgrades (nsis/installer.nsi, HmdPageReinstall) keep the existing preset untouched.
+    ; v1.2.3: show the CLI selector on interactive upgrades too (skip only silent / passive / /UPDATE).
     !ifdef HMD_INPLACE_UPGRADE
       ${If} $HmdInPlaceUpgrade = 1
-        Abort
+        !insertmacro MUI_HEADER_TEXT "Select Installed AI CLIs" "Review or update the CLIs pre-configured for Hivemind Desktop (detected CLIs are pre-selected)."
+      ${Else}
+        !insertmacro MUI_HEADER_TEXT "Select Installed AI CLIs" "Choose the CLIs already installed on this PC to pre-configure Hivemind Desktop."
       ${EndIf}
+    !else
+      !insertmacro MUI_HEADER_TEXT "Select Installed AI CLIs" "Choose the CLIs already installed on this PC to pre-configure Hivemind Desktop."
     !endif
-
-    !insertmacro MUI_HEADER_TEXT "Select Installed AI CLIs" "Choose the CLIs already installed on this PC to pre-configure Hivemind Desktop."
 
     Push $R9
     !insertmacro HMD_USER_CONTEXT
@@ -211,23 +380,61 @@
 
     ${NSD_GetState} $HmdCbLocal $R0
     ${If} $R0 == ${BST_CHECKED}
-      StrCpy $R1 "true"
+      StrCpy $HmdLocal "true"
     ${Else}
-      StrCpy $R1 "false"
+      StrCpy $HmdLocal "false"
     ${EndIf}
 
-    ; Pure-ASCII JSON (valid UTF-8). A failed write is skipped silently: the app then just starts with its defaults.
-    !insertmacro HMD_USER_CONTEXT
-    CreateDirectory "$APPDATA\HivemindDesktop"
-    ClearErrors
-    FileOpen $R2 "$APPDATA\HivemindDesktop\installer_preset.json" w
-    ${IfNot} ${Errors}
-      FileWrite $R2 '{"version":1,"applied":false,"selectedClis":[$HmdJson],"localModels":$R1}$\r$\n'
-      FileClose $R2
-    ${EndIf}
-    !insertmacro HMD_RESTORE_CONTEXT
+    ; Saved now (chat folders still empty) and rewritten with the chat folders when the next page is left.
+    Call HmdWritePreset
 
     Pop $R2
+    Pop $R1
+    Pop $R0
+  FunctionEnd
+
+  Function ChatImportPageCreate
+    ; Same skip rules as the CLI page: only silent (/S), passive (/P) and updater (/UPDATE) installs skip it.
+    ; Fresh installs AND interactive upgrades both show it.
+    IfSilent 0 +2
+      Abort
+    ${If} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      Abort
+    ${EndIf}
+    !insertmacro MUI_HEADER_TEXT "Import Chats from Other CLIs" "Bring your existing Claude Code, Codex and Antigravity chats into Hivemind Desktop."
+
+    ; Read-only folder detection (IfFileExists only: zero child processes).
+    !insertmacro HMD_DETECT_DIR $HmdImpDetClaude "$PROFILE\.claude\projects"
+    !insertmacro HMD_DETECT_DIR $HmdImpDetCodex "$PROFILE\.codex\sessions"
+    !insertmacro HMD_DETECT_DIR $HmdImpDetAgy "$PROFILE\.gemini\antigravity\brain"
+
+    nsDialogs::Create 1018
+    Pop $HmdImpDialog
+    ${If} $HmdImpDialog == error
+      Abort
+    ${EndIf}
+
+    ${NSD_CreateLabel} 0 0 100% 20u "Ticked folders are imported once on first launch (read-only: your CLI files are never changed). Use Browse... to pick a folder that was not found."
+    Pop $R0
+
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbClaude $HmdImpStClaude $HmdImpBtClaude $HmdImpTxClaude $HmdImpDetClaude "$PROFILE\.claude\projects" 24u 38u "Claude Code" HmdImpBrowseClaude
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbCodex $HmdImpStCodex $HmdImpBtCodex $HmdImpTxCodex $HmdImpDetCodex "$PROFILE\.codex\sessions" 58u 72u "Codex CLI" HmdImpBrowseCodex
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbAgy $HmdImpStAgy $HmdImpBtAgy $HmdImpTxAgy $HmdImpDetAgy "$PROFILE\.gemini\antigravity\brain" 92u 106u "Antigravity" HmdImpBrowseAgy
+
+    ${NSD_CreateLabel} 0 124u 100% 12u "Already-imported chats are never duplicated. You can import more any time with the Import button."
+    Pop $R0
+
+    nsDialogs::Show
+  FunctionEnd
+
+  Function ChatImportPageLeave
+    Push $R0
+    Push $R1
+    !insertmacro HMD_IMPORT_READ $HmdImpPathClaude $HmdImpCbClaude $HmdImpTxClaude
+    !insertmacro HMD_IMPORT_READ $HmdImpPathCodex $HmdImpCbCodex $HmdImpTxCodex
+    !insertmacro HMD_IMPORT_READ $HmdImpPathAgy $HmdImpCbAgy $HmdImpTxAgy
+    Call HmdWritePreset
     Pop $R1
     Pop $R0
   FunctionEnd

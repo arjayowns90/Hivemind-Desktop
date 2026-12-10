@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-win-notify"
+description = "Enables the win_notify command without any pre-configured scope."
+commands.allow = ["win_notify"]
+
+[[permission]]
+identifier = "deny-win-notify"
+description = "Denies the win_notify command without any pre-configured scope."
+commands.deny = ["win_notify"]

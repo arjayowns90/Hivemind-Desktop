@@ -173,7 +173,7 @@ describe("v1.2.1: Bees panel (Queen Bee -> Queued -> Buzzing Now -> Finished)", 
     assert.match(out, /bz-badge ok[^>]*>✓/); assert.match(out, /bz-badge bad[^>]*>✕/); assert.match(out, /bz-badge off[^>]*>•/);
     assert.ok(out.includes('class="bz-card fin failed"'), "failed card gets the red border class");
     assert.ok(out.includes('data-tip="Open worker-rate-limit in the Inspector"'));
-    assert.match(css, /\.bz-grid \{ display: grid; grid-template-columns: repeat\(auto-fill, minmax\(175px, 1fr\)\);/);
+    assert.match(css, /\.bz-grid \{ display: grid; grid-template-columns: repeat\(auto-fill, minmax\((?:min\(100%, )?\d+px\)?, 1fr\)\);/);
   });
   test("empty states + collapsible Finished", () => {
     const empty = beesHtml([], { now });

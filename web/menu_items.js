@@ -44,6 +44,8 @@ export function threadMenu(t, ctx) {
         { label: "Project name", disabled: !projectName, action: call(ctx.copy, projectName, "project name") },
       ],
     },
+    // v1.2.3 Wave 2: <thread-title>.md with timestamps, speaker labels and message bodies
+    { label: "Export as Markdown", icon: "⤓", title: "Download this chat as a .md file", action: call(ctx.exportMarkdown, t) },
     "-",
     { label: t.archived ? "Unarchive" : "Archive", icon: "▤", action: call(ctx.updateThread, t, { archived: !t.archived }) },
     { label: "Delete", icon: "✕", danger: true, action: call(ctx.deleteThread, t) },
@@ -57,6 +59,8 @@ export function projectMenu(p, ctx) {
     { label: "Open in File Explorer", icon: "📂", action: call(ctx.openExplorer, p.path, p.id) },
     { label: "Project settings", icon: "⚙", action: call(ctx.projectSettings, p) },
     { label: "Copy path", icon: "⧉", action: call(ctx.copy, p.path, "project path") },
+    // v1.2.3 (2cord server-icon toggle): only for the active project — docks / re-opens its panes (Threads, ...)
+    { label: "Toggle project panes", icon: "◧", hidden: ctx.isActiveProject?.(p) !== true, title: "Dock or re-open this project's panes (same as clicking the active project again)", action: call(ctx.toggleProjectPanes, p) },
     "-",
     { label: "Remove project", icon: "✕", danger: true, title: "Removes it from this list only — files on disk are never touched", action: call(ctx.removeProject, p) },
   ];
@@ -129,12 +133,27 @@ export function beeMenu(w, ctx) {
 }
 
 // 8. Dock panel headers (.dock-head)
+const RAIL_LABEL = { null: "Icons only (64 px rail)", icon64: "Slim rail (40 px)", slim40: "Full width" };
 export function panelMenu(panelId, ctx) {
   const locked = Boolean(ctx.isLocked?.());
+  const raw = ctx.paneState?.(panelId); const st = raw && typeof raw === "object" ? raw : {};
+  const docked = Array.isArray(ctx.dockedPanels?.()) ? ctx.dockedPanels() : [];
+  const chatPane = String(panelId).startsWith("chat:");
+  const lockTip = locked ? "Unlock the layout to rearrange panels" : "";
   return [
-    { label: "Pop out window ↗", icon: "↗", action: call(ctx.popout, panelId) },
+    { label: "Pop out window ↗", icon: "↗", hidden: chatPane, action: call(ctx.popout, panelId) },
     { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
     { label: "Close panel", icon: "×", disabled: locked, title: locked ? "Unlock the layout to close panels" : "", action: call(ctx.closePanel, panelId) },
+    "-",
+    // v1.2.3 (2cord): dock closed to an edge tab, 26 px strip, rail steps for list panes, docked list, undo
+    { label: "Dock closed (edge tab)", icon: "⇤", hint: "Ctrl+Middle", disabled: locked, title: lockTip || "Close it to a small tab on the edge — click the tab to bring it back at its old size", action: call(ctx.dockPanel, panelId) },
+    { label: st.collapsed ? "Expand strip" : "Collapse to strip", icon: st.collapsed ? "▭" : "▬", disabled: locked, title: lockTip, action: call(ctx.collapsePanel, panelId, !st.collapsed) },
+    { label: RAIL_LABEL[st.rail || null] || "Icons only (64 px rail)", icon: "▥", hidden: !st.canRail, disabled: locked, title: lockTip || "Width steps: full → icons (64 px) → slim (40 px)", action: call(ctx.stepRail, panelId) },
+    {
+      label: "Show docked panels", icon: "⇥", disabled: !docked.length,
+      submenu: docked.length ? docked.map((d) => ({ label: d.label, action: call(ctx.openDocked, d.path) })) : [{ label: "Nothing docked", disabled: true }],
+    },
+    { label: "Undo layout", icon: "↶", hint: "Ctrl+Z", disabled: locked || ctx.canUndoLayout?.() === false, action: call(ctx.undoLayout) },
     "-",
     { label: "Reset Layout", icon: "↺", danger: true, action: call(ctx.resetLayout) },
   ];

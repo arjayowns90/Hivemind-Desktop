@@ -8,6 +8,12 @@ fn main() {
                 "win_close",
                 "win_open_popout",
                 "app_quit",
+                "win_quit",
+                "win_set_close_to_tray",
+                "win_set_start_with_windows",
+                "win_get_start_with_windows",
+                "win_set_window_effect",
+                "win_notify",
             ]),
         ),
     )

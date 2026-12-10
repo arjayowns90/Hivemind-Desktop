@@ -2,7 +2,7 @@
 
 This tour covers installation, your first project, and every major feature: chatting with Queen Bee, slash shortcuts,
 usage tracking, docking, the visual customizer, extensions, chat import, scheduled tasks, right-click menus, the
-Context meter, Draft-to-`notes.md` and steering a running bee.
+Context meter, Draft-to-`notes.md`, steering a running bee, and Quick Search, keybinds and the system tray.
 
 > All screenshots in this guide use synthetic demo data: the `acme-web-app` sample project, fake usage readings and
 > made-up chats. They were captured with `node scripts/v12_docs_screenshots.mjs`.
@@ -33,8 +33,20 @@ Context meter, Draft-to-`notes.md` and steering a running bee.
 every supported CLI (plus local models via Ollama / LM Studio). The ones it finds on your PC are already ticked and
 marked *(detected)*. Tick or untick as you like. On first launch Hivemind puts your selected CLIs first and keeps the
 ones you left unticked on **Save**, so they're never picked automatically. You can change this any time. The choice
-is applied once, so later launches keep your own edits. The installer stores only the CLI names: no paths and no
-user names.
+is applied once, so later launches keep your own edits. This page stores only the CLI names, never user names.
+
+**Import chats from other CLIs.** The next installer page, **Import Chats from Other CLIs**, looks (read-only) for the
+chat history folders of **Claude Code** (`.claude\projects` in your user folder), **Codex CLI** (`.codex\sessions`)
+and **Antigravity** (`.gemini\antigravity\brain`). Each one has a checkbox, the folder path in an editable box, and a
+**Browse...** button:
+
+- Folders that were found are ticked and filled in already.
+- A folder that wasn't found shows **Failed to locate your files** next to **Browse...**. Click **Browse...**, pick the
+  folder yourself, and the box is ticked for you.
+
+On first launch Hivemind imports the ticked folders once, in the background, without ever writing to them. Chats are
+matched by their session id, so nothing is imported twice, and your chosen folders are remembered for every later
+**↓ Import**. The only paths the installer saves are the folders shown on this page.
 
 A slim **Installer setup** bar at the top of the chat then shows each selected CLI. It's a green **✓ Ready** when the
 CLI is ready to use. It's an amber **Sign in** button when the CLI still needs you to log in: click it to open the CLI
@@ -46,9 +58,11 @@ bar for good.
 > your PC"*. Click **More info → Run anyway** only if you downloaded it from the official Releases page. You can also
 > check its SHA-256 checksum or build it from source yourself. See the [FAQ](FAQ.md#why-does-windows-smartscreen-warn-when-i-run-setupexe).
 
-**Updating is in place.** Run a newer `Hivemind-Desktop-Setup.exe` over an existing install and it upgrades in place:
-no "uninstall first" prompt, no CLI selector page again. It closes a running Hivemind, replaces the program files and
-keeps your data folder (`%APPDATA%\HivemindDesktop`: projects, threads, layouts, keys) untouched.
+**Updating is in place.** Run a newer `Hivemind-Desktop-Setup.exe` over an existing install and it upgrades in place,
+with no "uninstall first" prompt. It closes a running Hivemind, replaces the program files and keeps your data folder
+(`%APPDATA%\HivemindDesktop`: projects, threads, layouts, keys) untouched. Interactive upgrades show the CLI and
+chat-import pages again so you can review them; silent (`/S`), passive (`/P`) and automatic (`/UPDATE`) updates
+skip them. Uninstalling never deletes your data folder either.
 
 **Prefer running from source?** Clone the repository, then run `npm start` and open the printed `http://127.0.0.1:4789`
 address in your browser. There's no `npm install` step, because there are zero dependencies.
@@ -59,6 +73,13 @@ address in your browser. There's no `npm install` step, because there are zero d
 
 When Hivemind starts, a small animated hive splash appears while the local server boots. A few seconds later the main
 window opens.
+
+**Welcome & Quick Tour.** The very first time, a **Welcome to Hivemind Desktop** card appears. Click
+**Start Quick Tour** for a 6-step walkthrough: each step dims the window and lights up the real panel it describes
+(Projects & Threads, the Chat & Commands strip, Live Usage & Model Controls, Protocol & Wave + Bees, Docking & the
+Layout Editor, and Quick Search, Keybinds & the System Tray). Use **Back**, **Next** / **Finish** or the arrow keys;
+**Skip Tour** or **Esc** closes it. It only opens on its own once. Replay it any time from
+**Settings → Window, Tray & Startup → Replay Quick Tour**, or press **Ctrl+K** and type *Replay Quick Tour*.
 
 **Auto-detection.** On launch, Hivemind looks for the official AI CLIs in their usual install folders and on your
 `PATH`. It also checks for local model servers on your own machine: **Ollama** on `127.0.0.1:11434` and **LM Studio**
@@ -170,6 +191,12 @@ moved.
 - **Drag & drop with 5 zones.** Drag a panel's tab onto another panel. Drop it on the **left, right, top or bottom**
   edge to split, or in the **center** to stack it as a tab. A preview shows where it will land.
 - **Splitters.** Drag the lines between panels to resize them.
+- **Edge tabs (2cord docking).** Drag a divider all the way to the window edge and the pane docks fully closed into
+  a slim **edge tab**. Click the tab to bring the pane back. Double-clicking a divider steps a pane down, then closes it.
+- **Hold-click to move.** Press and hold still on a pane for half a second (a ring grows under the pointer), then drag
+  the pane anywhere. Moving early, scrolling or pressing **Esc** cancels.
+- **Visual Layout Editor.** **Alt+L** opens a full-window editor for arranging panes. **Ctrl+Z** undoes the last
+  layout change.
 - **Narrow icon-only collapse.** When a column gets narrow (under about 360 px), button labels fold away to icons, so
   nothing is clipped. Hover an icon to see its name.
 - **Wide-edge horizontal mode.** Dock a panel wide and short along the top or bottom edge, and it automatically
@@ -252,6 +279,12 @@ and keep working on it with Queen Bee. Chats you've already imported show **Impo
 (**GPT / Codex**, **Claude Code**, **Antigravity**) with a count. Click a header to fold or unfold that group; your own
 Hivemind threads stay at the top.
 
+**Custom chat folders.** If you picked a different folder on the installer's **Import Chats from Other CLIs** page,
+**↓ Import** scans that folder as well as the tool's usual one.
+
+**Export as Markdown.** Right-click a thread and choose **Export as Markdown** to save the whole
+conversation as a `.md` file.
+
 **Voice mode.** Talk to Queen Bee instead of typing:
 
 - **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on your PC),
@@ -331,6 +364,35 @@ right-click the bee → **Steer / Follow-up**). Your next message goes to that b
   **Interrupt & steer** (stops its current process tree and relaunches it at once with your note).
 
 Click **×** on the steering chip to go back to normal chat.
+
+---
+
+## 13. Quick Search, Keybinds, System Tray & Start with Windows
+
+**Quick Search (Ctrl+K).** Press **Ctrl+K** anywhere to open one search box over every thread (imported chats too),
+project, panel, Settings page and action. Type a few letters, use **↑ / ↓** and **Enter** to jump, **Esc** to close.
+
+**Keybinds.** **Settings → Keybinds** lists every shortcut and mouse gesture, Discord-style: pick an action, click
+**Record Keybind**, press the keys, done. You can add several shortcuts for one action, switch any of them off, or
+delete them. Some defaults:
+
+| Shortcut | Action |
+|---|---|
+| **Ctrl+K** | Quick Search |
+| **Alt+L** | Visual Layout Editor |
+| **Ctrl+Z** | Undo layout change |
+| **Ctrl+Tab** / **Ctrl+Shift+Tab** | Cycle tabs |
+| **Ctrl+Alt+1…9** | Show / hide a panel |
+| **Ctrl+=** / **Ctrl+-** / **Ctrl+0** | Per-pane zoom |
+| **Ctrl+,** | Settings |
+| **Ctrl+Alt+Shift+L** | Emergency layout reset |
+
+**Close to the system tray.** By default the window's **×** tucks Hivemind into the Windows system tray, next to the
+clock, and your bees keep working. Click the tray icon to bring it back; right-click it → **Exit** to quit. Turn this
+off, along with tray notifications, in **Settings → Window, Tray & Startup**.
+
+**Start with Windows.** The same Settings page has a **Start with Windows** switch (off by default). It adds a
+per-user startup entry, which the uninstaller removes again.
 
 ---
 

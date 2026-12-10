@@ -8,17 +8,26 @@
 //!   5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
 //!      http://127.0.0.1:<port>/#token=<token>, show it once loaded, fade the splash out and close it.
 //! On exit the whole Node process tree is killed (taskkill /T /F), so no orphan survives the app.
+//!
+//! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
+//! close-to-tray for the main window (state.json `settings.closeToTray`, live toggle via `win_set_close_to_tray`),
+//! Start with Windows (HKCU Run value "HivemindDesktop"), per-window bounds in `<data dir>/window_state.json`
+//! (validated against the connected monitors), Mica / Acrylic backdrops (DWM) and native toast notifications.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const PREFERRED_PORT: u16 = 4789;
 const MIN_SPLASH: Duration = Duration::from_millis(1800);
@@ -43,6 +52,23 @@ struct Shell {
     backend: Mutex<Option<Child>>,
     /// (port, per-launch token) of the running local server; pop-out windows reuse both.
     endpoint: Mutex<Option<(u16, String)>>,
+    /// Closing the main window hides it to the tray instead of quitting (only while the tray icon exists).
+    close_to_tray: AtomicBool,
+    /// True once the tray icon was built successfully.
+    tray_ok: AtomicBool,
+    /// Last known normal bounds of `main` / `popout-*` windows (persisted to window_state.json).
+    window_states: Mutex<HashMap<String, WinState>>,
+}
+
+/// One entry of window_state.json: physical outer position + physical inner size of the normal (un-maximized) window.
+#[derive(Clone, Copy, Serialize, Deserialize, Default, Debug, PartialEq)]
+struct WinState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
 }
 
 impl Shell {
@@ -78,9 +104,14 @@ fn win_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 }
 
 /// Closing the `main` window quits the whole app (backend process tree killed first, then a clean exit, so no
-/// pop-out or hidden window can keep the process alive). Closing a pop-out window closes ONLY that window.
+/// pop-out or hidden window can keep the process alive) - unless close-to-tray is active, then main is only hidden
+/// (pop-outs stay as they are). Closing a pop-out window closes ONLY that window.
 #[tauri::command]
 fn win_close(app: AppHandle, window: tauri::Window) -> Result<(), String> {
+    if window.label() == "main" && close_to_tray_active(&app) {
+        save_window_states(&app);
+        return window.hide().map_err(|e| e.to_string());
+    }
     if window.label() == "main" {
         kill_backend(&app);
         let _ = window.close();
@@ -88,6 +119,67 @@ fn win_close(app: AppHandle, window: tauri::Window) -> Result<(), String> {
         return Ok(());
     }
     window.close().map_err(|e| e.to_string())
+}
+
+/// True exit from any window (tray-independent): backend process tree killed, then exit code 0.
+#[tauri::command]
+fn win_quit(app: AppHandle) {
+    save_window_states(&app);
+    kill_backend(&app);
+    app.exit(0);
+}
+
+/// Live close-to-tray toggle (Settings). Returns the effective value: always false when there is no tray icon.
+#[tauri::command]
+fn win_set_close_to_tray(app: AppHandle, enabled: bool) -> bool {
+    let shell = app.state::<Shell>();
+    let effective = enabled && shell.tray_ok.load(Ordering::SeqCst);
+    shell.close_to_tray.store(effective, Ordering::SeqCst);
+    effective
+}
+
+/// Start with Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run value "HivemindDesktop" = "<exe path>".
+#[tauri::command]
+fn win_set_start_with_windows(enabled: bool) -> Result<bool, String> {
+    autostart::set(enabled)
+}
+
+#[tauri::command]
+fn win_get_start_with_windows() -> bool {
+    autostart::get()
+}
+
+/// Window backdrop: "none" | "mica" | "acrylic" (DWMWA_SYSTEMBACKDROP_TYPE, Windows 11 22H2+). Ok(false) when the
+/// OS does not support it (Windows 10 / older builds) - never an error for a valid effect name.
+#[tauri::command]
+fn win_set_window_effect(window: tauri::WebviewWindow, effect: String) -> Result<bool, String> {
+    let kind = match effect.as_str() {
+        "none" => 1,    // DWMSBT_NONE
+        "mica" => 2,    // DWMSBT_MAINWINDOW
+        "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
+        _ => return Err("unknown window effect (expected none, mica or acrylic)".into()),
+    };
+    let applied = set_backdrop(&window, kind);
+    if applied {
+        let color = if kind == 1 { None } else { Some(tauri::window::Color(0, 0, 0, 0)) };
+        let _ = window.set_background_color(color);
+    }
+    Ok(applied)
+}
+
+/// Native notification (Windows toast, AUMID = app identifier). Falls back to flashing the taskbar button and
+/// returns Ok(false) when the toast cannot be shown.
+#[tauri::command]
+fn win_notify(app: AppHandle, title: String, body: String) -> Result<bool, String> {
+    let title = clean_text(&title, 64);
+    let body = clean_text(&body, 240);
+    if show_toast(&app.config().identifier, &title, &body) {
+        return Ok(true);
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+    Ok(false)
 }
 
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
@@ -125,10 +217,12 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .min_inner_size(360.0, 240.0)
         .decorations(false)
         .resizable(true)
-        .visible(true)
+        .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
     grant_local_microphone(&win);
+    restore_window_state(&app, &win, 360.0, 240.0);
+    let _ = win.show();
     let _ = win.set_focus();
     Ok(())
 }
@@ -281,7 +375,8 @@ fn kill_backend(app: &AppHandle) {
 fn grant_local_microphone(win: &WebviewWindow) {
     let _ = win.with_webview(|wv| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
-            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
         };
         use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
         let Ok(core) = wv.controller().CoreWebView2() else { return };
@@ -293,6 +388,8 @@ fn grant_local_microphone(win: &WebviewWindow) {
             args.Uri(&mut uri)?;
             let uri = take_pwstr(uri);
             if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && is_local_origin(&uri) {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+            } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && is_local_origin(&uri) {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
             }
             Ok(())
@@ -307,6 +404,362 @@ fn grant_local_microphone(_win: &WebviewWindow) {}
 
 fn is_local_origin(uri: &str) -> bool {
     uri.starts_with("http://127.0.0.1:") || uri.starts_with("http://localhost:")
+}
+
+// ------------------------------------------------------------------------------------------------ data dir / settings
+
+/// Same folder the Node server uses: HIVEMIND_DESKTOP_DATA_DIR, else %APPDATA%\HivemindDesktop.
+fn data_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("HIVEMIND_DESKTOP_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    if cfg!(windows) {
+        let base = std::env::var_os("APPDATA")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join("AppData").join("Roaming")))?;
+        return Some(base.join("HivemindDesktop"));
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    Some(base.join("HivemindDesktop"))
+}
+
+/// Lenient JSON file read: missing file, UTF-8 BOM or bad JSON never panic.
+fn read_json(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// state.json -> settings.closeToTray (default true).
+fn initial_close_to_tray() -> bool {
+    data_dir()
+        .and_then(|d| read_json(&d.join("state.json")))
+        .and_then(|v| v.get("settings")?.get("closeToTray")?.as_bool())
+        .unwrap_or(true)
+}
+
+fn close_to_tray_active(app: &AppHandle) -> bool {
+    app.try_state::<Shell>()
+        .map(|s| s.tray_ok.load(Ordering::SeqCst) && s.close_to_tray.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+// ------------------------------------------------------------------------------------------------ tray
+
+fn show_main(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+fn toggle_main(app: &AppHandle) {
+    let Some(main) = app.get_webview_window("main") else { return };
+    let visible = main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false);
+    if visible {
+        save_window_states(app);
+        let _ = main.hide();
+    } else {
+        show_main(app);
+    }
+}
+
+/// Tray icon (the app's honey-gold hex icon): left-click shows main, right-click opens Show / Hide + Exit.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let toggle = MenuItem::with_id(app, "tray-toggle", "Show / Hide Hivemind Desktop", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let exit = MenuItem::with_id(app, "tray-exit", "Exit Hivemind Desktop", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&toggle, &separator, &exit])?;
+    let mut builder = TrayIconBuilder::with_id("hivemind-tray")
+        .tooltip("Hivemind Desktop")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-toggle" => toggle_main(app),
+            "tray-exit" => {
+                save_window_states(app);
+                kill_backend(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ window state
+
+const WINDOW_STATE_FILE: &str = "window_state.json";
+/// A restored window must overlap a connected monitor by at least this much (physical px).
+const MIN_VISIBLE_W: i64 = 120;
+const MIN_VISIBLE_H: i64 = 80;
+
+fn tracked_window(label: &str) -> bool {
+    label == "main" || label.starts_with("popout-")
+}
+
+fn load_window_states() -> HashMap<String, WinState> {
+    let mut map = HashMap::new();
+    let Some(serde_json::Value::Object(obj)) = data_dir().and_then(|d| read_json(&d.join(WINDOW_STATE_FILE))) else {
+        return map;
+    };
+    for (label, v) in obj {
+        if !tracked_window(&label) || label.len() > 64 {
+            continue;
+        }
+        if let Ok(st) = serde_json::from_value::<WinState>(v) {
+            map.insert(label, st);
+        }
+    }
+    map
+}
+
+/// Atomic write (tmp file + rename) of the in-memory bounds map.
+fn save_window_states(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else { return };
+    let Some(json) = shell.window_states.lock().ok().and_then(|m| serde_json::to_string_pretty(&*m).ok()) else { return };
+    let Some(dir) = data_dir() else { return };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!("{WINDOW_STATE_FILE}.tmp"));
+    if std::fs::write(&tmp, json.as_bytes()).is_ok() && std::fs::rename(&tmp, dir.join(WINDOW_STATE_FILE)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Moved / Resized: remember the normal bounds (ignored while minimized; maximized keeps the last normal bounds).
+fn record_window_state(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Some(shell) = window.try_state::<Shell>() else { return };
+    let maximized = window.is_maximized().unwrap_or(false);
+    let Ok(mut map) = shell.window_states.lock() else { return };
+    let entry = map.entry(window.label().to_string()).or_default();
+    entry.maximized = maximized;
+    if maximized {
+        return;
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        if size.width > 0 && size.height > 0 {
+            entry.x = pos.x;
+            entry.y = pos.y;
+            entry.width = size.width;
+            entry.height = size.height;
+        }
+    }
+}
+
+/// True when the saved rect is usable on one of the connected monitors (enough of it visible, not smaller than the
+/// window's minimum size, not larger than that monitor).
+fn bounds_fit(st: &WinState, monitors: &[tauri::Monitor], min_w: f64, min_h: f64) -> bool {
+    if st.width == 0 || st.height == 0 {
+        return false;
+    }
+    let (x0, y0) = (st.x as i64, st.y as i64);
+    let (x1, y1) = (x0 + st.width as i64, y0 + st.height as i64);
+    monitors.iter().any(|m| {
+        let (mp, ms, scale) = (m.position(), m.size(), m.scale_factor());
+        let (mx0, my0) = (mp.x as i64, mp.y as i64);
+        let (mx1, my1) = (mx0 + ms.width as i64, my0 + ms.height as i64);
+        let overlap_w = x1.min(mx1) - x0.max(mx0);
+        let overlap_h = y1.min(my1) - y0.max(my0);
+        overlap_w >= MIN_VISIBLE_W
+            && overlap_h >= MIN_VISIBLE_H
+            && st.width <= ms.width
+            && st.height <= ms.height
+            && st.width as f64 + 2.0 >= min_w * scale
+            && st.height as f64 + 2.0 >= min_h * scale
+    })
+}
+
+/// Apply saved bounds (validated against available_monitors) + maximized state to a freshly built, hidden window.
+fn restore_window_state(app: &AppHandle, win: &WebviewWindow, min_w: f64, min_h: f64) {
+    let Some(st) = app.state::<Shell>().window_states.lock().ok().and_then(|m| m.get(win.label()).copied()) else {
+        return;
+    };
+    let monitors = win.available_monitors().unwrap_or_default();
+    if bounds_fit(&st, &monitors, min_w, min_h) {
+        let _ = win.set_position(PhysicalPosition::new(st.x, st.y));
+        let _ = win.set_size(PhysicalSize::new(st.width, st.height));
+    }
+    if st.maximized {
+        let _ = win.maximize();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ start with Windows
+
+#[cfg(windows)]
+mod autostart {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE_NAME: &str = "HivemindDesktop";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn set(enabled: bool) -> Result<bool, String> {
+        let key_name = wide(RUN_KEY);
+        let value_name = wide(VALUE_NAME);
+        let mut key = HKEY::default();
+        // SAFETY: NUL-terminated UTF-16 buffers outlive every call; the key handle is closed before returning.
+        unsafe {
+            let rc = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key_name.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                None,
+                &mut key,
+                None,
+            );
+            if rc != ERROR_SUCCESS {
+                return Err(format!("cannot open the Run key (error {})", rc.0));
+            }
+            let result = if enabled {
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        let data = wide(&format!("\"{}\"", exe.display()));
+                        let bytes: Vec<u8> = data.iter().flat_map(|w| w.to_le_bytes()).collect();
+                        let rc = RegSetValueExW(key, PCWSTR(value_name.as_ptr()), None, REG_SZ, Some(&bytes));
+                        if rc == ERROR_SUCCESS { Ok(true) } else { Err(format!("cannot write the Run value (error {})", rc.0)) }
+                    }
+                    Err(e) => Err(format!("cannot resolve the executable path: {e}")),
+                }
+            } else {
+                let rc = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
+                if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(false) } else { Err(format!("cannot remove the Run value (error {})", rc.0)) }
+            };
+            let _ = RegCloseKey(key);
+            result
+        }
+    }
+
+    pub fn get() -> bool {
+        let key_name = wide(RUN_KEY);
+        let value_name = wide(VALUE_NAME);
+        let mut key = HKEY::default();
+        // SAFETY: as above; only the value's existence is queried (no data buffer).
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_name.as_ptr()), None, KEY_QUERY_VALUE, &mut key) != ERROR_SUCCESS {
+                return false;
+            }
+            let found = RegQueryValueExW(key, PCWSTR(value_name.as_ptr()), None, None, None, None) == ERROR_SUCCESS;
+            let _ = RegCloseKey(key);
+            found
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod autostart {
+    pub fn set(_enabled: bool) -> Result<bool, String> {
+        Ok(false)
+    }
+    pub fn get() -> bool {
+        false
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ backdrop + toast
+
+/// DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE); false when unsupported (Windows 10 / pre-22H2) or on error.
+#[cfg(windows)]
+fn set_backdrop(window: &WebviewWindow, kind: i32) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE};
+    use windows::Win32::UI::Controls::MARGINS;
+    let Ok(hwnd) = window.hwnd() else { return false };
+    let value: i32 = kind;
+    // Mica / Acrylic only show through a frameless window when the DWM frame covers the whole client area
+    // (MARGINS -1 = "sheet of glass"); "none" (and any failure) puts the margins back to 0.
+    let glass = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    let solid = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+    // SAFETY: `value` / the MARGINS are live stack values for the duration of each call; hwnd belongs to this window.
+    unsafe {
+        if kind == 1 {
+            let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &value as *const i32 as *const _, std::mem::size_of::<i32>() as u32).is_ok();
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &solid);
+            return ok;
+        }
+        if DwmExtendFrameIntoClientArea(hwnd, &glass).is_err() {
+            return false;
+        }
+        let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &value as *const i32 as *const _, std::mem::size_of::<i32>() as u32).is_ok();
+        if !ok {
+            // Windows 10 / pre-22H2: no backdrop -> undo the frame extension so the solid look stays untouched.
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &solid);
+        }
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+fn set_backdrop(_window: &WebviewWindow, _kind: i32) -> bool {
+    false
+}
+
+/// Strip control characters, cap the length (in chars) and XML-escape.
+fn clean_text(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max) {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// WinRT toast (ToastGeneric, two text lines). `title` / `body` must already be XML-escaped.
+#[cfg(windows)]
+fn show_toast(aumid: &str, title: &str, body: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    let xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        if title.is_empty() { "Hivemind Desktop" } else { title },
+        body
+    );
+    let run = || -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml.as_str()))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))?.Show(&toast)
+    };
+    run().is_ok()
+}
+
+#[cfg(not(windows))]
+fn show_toast(_aumid: &str, _title: &str, _body: &str) -> bool {
+    false
 }
 
 // ------------------------------------------------------------------------------------------------ boot
@@ -406,6 +859,7 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     grant_local_microphone(&main);
+    restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
     shell.set("Opening Hivemind...", 0.96);
     let _ = rx.recv_timeout(Duration::from_secs(10));
 
@@ -440,6 +894,9 @@ fn another_instance_running() -> bool {
     match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
         Ok(handle) => {
             let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if already {
+                surface_running_instance(); // e.g. hidden in the tray: show it again instead of doing nothing
+            }
             // Intentionally never closed: the handle must live as long as this process.
             let _ = handle;
             already
@@ -452,14 +909,92 @@ fn another_instance_running() -> bool {
     false
 }
 
+/// A second launch while the first instance sits hidden in the tray: bring its main window back (restore + focus)
+/// instead of silently doing nothing. Plain Win32 (FindWindowW finds hidden top-level windows too).
+#[cfg(windows)]
+fn surface_running_instance() {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND};
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    let Some(me) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())) else { return };
+    let title: Vec<u16> = "Hivemind Desktop".encode_utf16().chain(std::iter::once(0)).collect();
+    // Only a window owned by a hivemind-desktop.exe process counts (never an Explorer window with the same title).
+    let owned_by_us = |hwnd: HWND| -> bool {
+        let mut pid = 0u32;
+        // SAFETY: plain Win32 queries on a window handle / process id; the process handle is closed before returning.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(h);
+            ok && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase().ends_with(&me)
+        }
+    };
+    let mut after: Option<HWND> = None;
+    // SAFETY: `title` is a NUL-terminated UTF-16 buffer that outlives every call; HWNDs are only used right away.
+    unsafe {
+        for _ in 0..32 {
+            let Ok(hwnd) = FindWindowExW(None, after, PCWSTR::null(), PCWSTR(title.as_ptr())) else { return };
+            if hwnd.is_invalid() {
+                return;
+            }
+            if owned_by_us(hwnd) {
+                // SW_RESTORE only for a minimized window: a maximized one must stay maximized (SW_SHOW keeps its state).
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                return;
+            }
+            after = Some(hwnd);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn surface_running_instance() {}
+
 pub fn run() {
     if another_instance_running() {
         return; // clean exit: the running instance keeps its backend, port and state untouched
     }
     let app = tauri::Builder::default()
         .manage(Shell::default())
-        .invoke_handler(tauri::generate_handler![splash_status, win_minimize, win_toggle_maximize, win_close, win_open_popout, app_quit])
+        .invoke_handler(tauri::generate_handler![
+            splash_status,
+            win_minimize,
+            win_toggle_maximize,
+            win_close,
+            win_open_popout,
+            app_quit,
+            win_quit,
+            win_set_close_to_tray,
+            win_set_start_with_windows,
+            win_get_start_with_windows,
+            win_set_window_effect,
+            win_notify
+        ])
         .on_window_event(|window, event| {
+            if tracked_window(window.label()) {
+                match event {
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => record_window_state(window),
+                    tauri::WindowEvent::Destroyed => save_window_states(window.app_handle()),
+                    _ => {}
+                }
+            }
+            // Alt+F4 / taskbar close of main: hide to the tray when close-to-tray is active, otherwise let it close.
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    save_window_states(window.app_handle());
+                    if close_to_tray_active(window.app_handle()) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
             // The main window going away (Alt+F4, taskbar close, win_close) always ends the app: pop-outs never
             // keep an invisible process + backend alive.
             if window.label() == "main" {
@@ -472,6 +1007,14 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            let shell = app.state::<Shell>();
+            if let Ok(mut map) = shell.window_states.lock() {
+                *map = load_window_states();
+            }
+            let no_tray = std::env::var("HIVEMIND_NO_TRAY").map(|v| v.trim() == "1").unwrap_or(false);
+            let tray_ok = !no_tray && build_tray(&handle).is_ok();
+            shell.tray_ok.store(tray_ok, Ordering::SeqCst);
+            shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
             std::thread::spawn(move || boot(handle));
             Ok(())
         })
@@ -480,6 +1023,7 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            save_window_states(handle);
             kill_backend(handle);
         }
     });

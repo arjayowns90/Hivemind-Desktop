@@ -136,7 +136,8 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const atlas = store.addProject({ name: mainName, path: atlasPath, plannedPath: planned });
   for (const n of otherNames) store.addProject({ name: n, path: mk(n) });
   store.setActiveProject(atlas.id);
-  store.updateSettings({ displayName: N.user });
+  // tourCompleted: the Welcome / Quick Tour overlay never covers demo screenshots.
+  store.updateSettings({ displayName: N.user, tourCompleted: true });
   store.setPriority({ order: ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "ollama", "copilot"] });
   store.setPriority({ id: "gclaude", prio: "burn" });
   for (const id of ["claude", "fable", "codex"]) store.setPriority({ id, prio: "normal" });

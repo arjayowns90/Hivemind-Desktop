@@ -3,22 +3,27 @@
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
 import { api, apiDelete, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
-import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE } from "./customizer.js";
+import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
+import { createKeybindsEditor } from "./keybinds.js";
 import { renderExtensions } from "./extensions_panel.js";
-import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree } from "./flex_tree.js";
+import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
+/** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
+export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
 const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "gemini", "aider", "opencode"];
 
 const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable: "Fable", codex: "Codex", gemini: "Gemini", qwen: "Qwen", local: "Local models" };
+/** v1.2.3: Settings › Window › Chat Import Folders (settings.chatImportDirs; server validates absolute paths). */
+const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {} }) {
+export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -55,7 +60,8 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
     if (sec !== SECTIONS[0][0]) { const el = back.querySelector(`[data-content="${sec}"]`); body.scrollTop = el.offsetTop - 14; }
   }
 
-  function close() { back.hidden = true; back.innerHTML = ""; const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian"); }
+  let kbEditor = null;
+  function close() { kbEditor?.destroy(); kbEditor = null; back.hidden = true; back.innerHTML = ""; const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian"); }
 
   const num = (k, label, min, max, hint) => `<label class="field">${label}<input type="number" data-safety="${k}" min="${min}" max="${max}" step="1" value="${esc(draft.safety[k])}"><small>${hint}</small></label>`;
   const rerender = (id) => { const prev = section; section = id; if (back.querySelector(`[data-content="${id}"]`)) render(); section = prev; };
@@ -81,6 +87,26 @@ ${customizer ? customizerHtml() : ""}`;
           <div class="grid5">${ASPECT_BUCKETS.map((b) => `<label class="field${b === bucket ? " cur" : ""}">${esc(ASPECT_LABELS[b])}<select data-abucket="${b}">${opts(lay.aspectProfiles[b])}</select><small>${BUCKET_HINT[b]}${b === bucket ? " · current" : ""}</small></label>`).join("")}</div></div>`);
         c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => { L.setBucket(sel.dataset.abucket, sel.value); rerender("layout"); }));
       }
+      if (L && customizer) { // v1.2.3 Wave 2 (2cord): pane gap / padding / radius / title + top bar height, per layout profile
+        const o = L.opts; const lim = PROFILE_OPT_LIMITS;
+        const typo = [...c.querySelectorAll(".set-sec")].find((x) => x.querySelector("h3")?.textContent.startsWith("Typography"));
+        const orng = (k, label, lo, hi, hint, auto = false) => `<label class="field">${label} <b class="rv" data-lov="${k}">${auto && !o[k] ? "auto" : `${o[k]}px`}</b><input type="range" class="rng" data-lopt="${k}" data-auto="${auto ? 1 : ""}" min="${auto ? lo - 1 : lo}" max="${hi}" step="1" value="${auto && !o[k] ? lo - 1 : o[k]}"><small>${hint}</small></label>`;
+        typo?.insertAdjacentHTML("beforebegin", `<div class="set-sec"><h3>Panes &amp; Window Chrome</h3><p class="desc">Spacing and shape of the docked panes (saved with the active layout profile <b>${esc(L.layout.active)}</b>). Far left on a bar height = auto (follows Density).</p><div class="grid3">
+          ${orng("gap", "Pane gap", lim.gap[0], lim.gap[1], "0–32 px between panes")}
+          ${orng("padding", "Outer layout padding", lim.padding[0], lim.padding[1], "0–32 px around the dock")}
+          ${orng("radius", "Pane corner radius", lim.radius[0], lim.radius[1], "0–24 px")}
+          ${orng("titleBarH", "Pane title bar height", lim.titleBarH[0], lim.titleBarH[1], "auto or 20–48 px", true)}
+          ${orng("topBarH", "Top bar height", lim.topBarH[0], 96, "auto or 36–96 px", true)}</div>
+          <div class="grid3" style="margin-top:10px"><label class="toggle"><span>Edge borders<small>A thin outline around every pane.</small></span><input type="checkbox" class="sw" data-apb="edgeBorders" ${customizer.appearance.edgeBorders ? "checked" : ""}></label>
+          <label class="field">Border color<span class="key-row"><input type="color" class="clr" data-apc="edgeBorderColor" value="${esc(customizer.appearance.edgeBorderColor || "#3c4043")}"><code data-apv="edgeBorderColor">${esc(customizer.appearance.edgeBorderColor || "theme")}</code><button type="button" class="btn sm" data-apclr="edgeBorderColor">Theme</button></span><small>Empty = follows the color theme</small></label></div></div>`);
+        c.querySelectorAll("[data-lopt]").forEach((r) => {
+          const show = () => { const v = Number(r.value); const auto = r.dataset.auto && v < Number(r.min) + 1; c.querySelector(`[data-lov="${r.dataset.lopt}"]`).textContent = auto ? "auto" : `${v}px`; return auto ? 0 : v; };
+          r.oninput = show;
+          r.onchange = () => { L.setOpts({ [r.dataset.lopt]: show() }); };
+        });
+        c.querySelectorAll("[data-apb]").forEach((i) => (i.onchange = () => customizer.set({ [i.dataset.apb]: i.checked })));
+        c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => { customizer.set({ [b.dataset.apclr]: "" }); const v = c.querySelector(`[data-apv="${b.dataset.apclr}"]`); if (v) v.textContent = "theme"; }));
+      }
       const sync = () => {
         c.querySelectorAll("[data-style]").forEach((b) => b.classList.toggle("on", b.dataset.style === draft.style));
         c.querySelectorAll("[data-pal]").forEach((b) => b.classList.toggle("on", b.dataset.pal === draft.palette));
@@ -91,34 +117,98 @@ ${customizer ? customizerHtml() : ""}`;
       if (customizer) wireCustomizer(c);
     } else if (section === "layout") {
       if (!L) { c.innerHTML = ""; return; }
-      const lay = L.layout; const names = profileNames(lay); const bucket = L.bucket();
-      const opts = (sel) => names.map((n) => `<option value="${esc(n)}" ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
+      const lay = L.layout; const names = profileNames(lay); const o = L.opts;
       const closed = PANEL_IDS.filter((p) => !listPanels(activeTree(lay)).includes(p));
-      c.innerHTML = `<div class="set-sec"><h3>Layout Profiles</h3><p class="desc">Drag any panel's tab onto another pane: drop on an edge to split (left / right / top / bottom) or in the center to stack it as a tab. Drag splitters to resize. Every change is saved into the active profile.</p>
+      c.innerHTML = `<div class="set-sec"><h3>Layout Profiles</h3><p class="desc">Drag any panel's tab onto another pane: drop on an edge to split (left / right / top / bottom) or in the center to swap (Shift = stack as a tab). Drag splitters to resize. Every change is saved into the active profile. <b>Alt+L</b> opens the Visual Layout Editor.</p>
         <div style="display:grid;gap:8px;margin-bottom:12px">
           ${tog("data-llock", lay.locked, "🔒 Lock Layout", "Hides drag handles and fixes the splitters so nothing moves by accident (also on the top-bar padlock).")}
           ${tog("data-lauto", lay.autoSwitchByAspect, "Auto-switch by window aspect ratio", "Resizing the window or moving it to another monitor switches to the profile saved for that aspect bucket (200 ms debounce).")}
+          <label class="field">Auto-switch damping margin <b class="rv" data-lmv>${o.autoSwitchMargin}%</b><input type="range" class="rng" data-lmargin min="${PROFILE_OPT_LIMITS.autoSwitchMargin[0]}" max="${PROFILE_OPT_LIMITS.autoSwitchMargin[1]}" step="1" value="${o.autoSwitchMargin}"><small>The window must cross a ratio boundary by this much before the profile flips (stops flip-flopping near a boundary).</small></label>
         </div>
         <div class="prof-list">${names.map((n) => `<div class="prof-row${n === lay.active ? " on" : ""}" data-prow="${esc(n)}"><span class="pn">${n === lay.active ? "● " : ""}${esc(n)}</span><span class="muted pk">${isBuiltinProfile(n) ? (lay.profiles[n] ? "built-in · edited" : "built-in") : "custom"}</span>
-          <button class="btn sm" data-puse="${esc(n)}" ${n === lay.active ? "disabled" : ""}>Use</button>${isBuiltinProfile(n) ? "" : `<button class="btn sm" data-pren="${esc(n)}">Rename</button>`}<button class="btn sm" data-pdel="${esc(n)}" ${isBuiltinProfile(n) && !lay.profiles[n] ? "disabled" : ""}>${isBuiltinProfile(n) ? "Reset" : "Delete"}</button></div>`).join("")}</div>
-        <div class="key-row" style="margin-top:10px"><input type="text" data-pnew maxlength="48" placeholder="New profile name (saves the current layout)"><button class="btn sm primary" data-psave>+ Save Profile</button><button class="btn sm" data-pexport>Export JSON</button><button class="btn sm" data-pimport>Import JSON…</button></div>
-        ${closed.length ? `<p class="desc" style="margin-top:12px">Closed panels: ${closed.map((p) => `<button class="btn sm" data-preopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join(" ")}</p>` : ""}</div>`;
+          <button class="btn sm" data-puse="${esc(n)}" ${n === lay.active ? "disabled" : ""}>Use</button><button class="btn sm" data-pdup="${esc(n)}" title="Copy this profile (with its options)">Duplicate</button><button class="btn sm" data-pexp1="${esc(n)}" title="Export only this profile">Export</button><button class="btn sm" data-pren="${esc(n)}" title="${isBuiltinProfile(n) ? "Built-ins stay available: the renamed version is saved as a copy" : "Rename"}">Rename</button><button class="btn sm" data-pdel="${esc(n)}" ${isBuiltinProfile(n) && !lay.profiles[n] ? "disabled" : ""}>${isBuiltinProfile(n) ? "Reset" : "Delete"}</button></div>`).join("")}</div>
+        <div class="key-row" style="margin-top:10px"><input type="text" data-pnew maxlength="48" placeholder="New profile name (saves the current layout)"><button class="btn sm primary" data-psave>+ Save Profile</button><button class="btn sm" data-pexport>Export all</button><button class="btn sm" data-pimport>Import JSON…</button><button class="btn sm danger" data-prestore title="Back to the built-in profiles, aspect mapping and options">Restore all defaults</button></div>
+        ${closed.length ? `<p class="desc" style="margin-top:12px">Closed panels: ${closed.map((p) => `<button class="btn sm" data-preopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join(" ")}</p>` : ""}</div>
+        <div class="set-sec"><h3>Panels <span class="muted" style="font-weight:400">· ${esc(lay.active)}</span></h3><p class="desc">Per-panel settings of the active profile. Minimum sizes stop a splitter from squeezing a pane (empty = default).</p>
+          <div class="ptable" role="table"><div class="ptr pth" role="row"><span>Panel</span><span>Visible</span><span>Collapsed</span><span>Icons only / Rail</span><span>Min width</span><span>Min height</span></div>${panelRows()}</div>
+          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-zoomreset>Reset all pane zoom</button><span class="muted">Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 zoom the pane under the mouse.</span></div></div>
+        <div class="set-sec"><h3>Arrangement</h3><p class="desc">The split tree of <b>${esc(lay.active)}</b>: rows split left → right, columns top → bottom, stacks hold tabs. ↑ / ↓ reorder a child inside its split.</p>
+          <div class="atree">${treeHtml(L.tree || activeTree(lay), [])}</div>
+          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-amirror>⇋ Mirror left / right</button><button class="btn sm" data-areset>↺ Reset this profile</button><button class="btn sm primary" data-aeditor>✎ Visual Layout Editor</button><label class="field inline">Snap<select data-asnap>${SNAP_STEPS.map((v) => `<option value="${v}" ${v === o.snapPct ? "selected" : ""}>${v ? `${v}%` : "Off"}</option>`).join("")}</select></label></div></div>`;
       const again = () => { rerender("layout"); rerender("appearance"); };
       c.querySelector("[data-llock]").onchange = (e) => { L.setLocked(e.target.checked); again(); };
       c.querySelector("[data-lauto]").onchange = (e) => { L.setAuto(e.target.checked); again(); };
-      c.querySelectorAll("[data-puse]").forEach((b) => (b.onclick = () => { L.switchProfile(b.dataset.puse); again(); }));
-      c.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = () => { L.remove(b.dataset.pdel); again(); }));
+      const mg = c.querySelector("[data-lmargin]"); mg.oninput = () => { c.querySelector("[data-lmv]").textContent = `${mg.value}%`; }; mg.onchange = () => { L.setMargin(Number(mg.value)); };
+      const safe = (fn) => () => { try { fn(); again(); } catch (err) { toast(err.message, { error: true }); } };
+      c.querySelectorAll("[data-puse]").forEach((b) => (b.onclick = safe(() => L.switchProfile(b.dataset.puse))));
+      c.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = safe(() => L.remove(b.dataset.pdel))));
+      c.querySelectorAll("[data-pdup]").forEach((b) => (b.onclick = safe(() => L.duplicate(b.dataset.pdup))));
+      c.querySelectorAll("[data-pexp1]").forEach((b) => (b.onclick = () => L.exportOne(b.dataset.pexp1)));
       c.querySelectorAll("[data-pren]").forEach((b) => (b.onclick = () => {
-        const row = b.closest(".prof-row"); const from = b.dataset.pren;
-        row.innerHTML = `<input type="text" class="pren-in" maxlength="48" value="${esc(from)}"><button class="btn sm primary">Rename</button><button class="btn sm">Cancel</button>`;
+        const row = b.closest(".prof-row"); const from = b.dataset.pren; const builtin = isBuiltinProfile(from);
+        row.innerHTML = `<input type="text" class="pren-in" maxlength="48" value="${esc(builtin ? `${from} (mine)` : from)}"><button class="btn sm primary">${builtin ? "Save as copy" : "Rename"}</button><button class="btn sm">Cancel</button>`;
         const [inp, ok, cancel] = row.children; inp.focus(); inp.select();
-        const go = () => { try { L.rename(from, inp.value); again(); } catch (err) { toast(err.message, { error: true }); } };
-        ok.onclick = go; cancel.onclick = again; inp.onkeydown = (ev) => { if (ev.key === "Enter") go(); if (ev.key === "Escape") again(); };
+        const go = () => { try { if (builtin) L.renameBuiltin(from, inp.value); else L.rename(from, inp.value); again(); } catch (err) { toast(err.message, { error: true }); } };
+        ok.onclick = go; cancel.onclick = again; inp.onkeydown = (ev) => { if (ev.key === "Enter") go(); if (ev.key === "Escape") { ev.stopPropagation(); again(); } };
       }));
       c.querySelector("[data-psave]").onclick = () => { try { L.saveAs(c.querySelector("[data-pnew]").value); again(); } catch (err) { toast(err.message, { error: true }); } };
       c.querySelector("[data-pexport]").onclick = () => L.exportJson();
       c.querySelector("[data-pimport]").onclick = () => L.importJson();
-      c.querySelectorAll("[data-preopen]").forEach((b) => (b.onclick = () => { L.reopen(b.dataset.preopen); again(); }));
+      c.querySelector("[data-prestore]").onclick = () => {
+        const b = c.querySelector("[data-prestore]");
+        if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Click again to restore everything"; setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = "Restore all defaults"; } }, 3000); return; }
+        safe(() => L.restoreAll())();
+      };
+      c.querySelectorAll("[data-preopen]").forEach((b) => (b.onclick = safe(() => L.reopen(b.dataset.preopen))));
+      // per-panel table
+      c.querySelectorAll("[data-pvis]").forEach((i) => (i.onchange = safe(() => L.setPanelVisible(i.dataset.pvis, i.checked))));
+      c.querySelectorAll("[data-pcol]").forEach((i) => (i.onchange = safe(() => L.setCollapsed(i.dataset.pcol, i.checked))));
+      c.querySelectorAll("[data-prail]").forEach((sel) => (sel.onchange = safe(() => L.setRail(sel.dataset.prail, sel.value))));
+      c.querySelectorAll("[data-pmin]").forEach((i) => (i.onchange = () => {
+        const [id, ax] = i.dataset.pmin.split(":"); const v = i.value === "" ? 0 : Number(i.value); const lim = PROFILE_OPT_LIMITS[ax === "w" ? "minW" : "minH"];
+        if (v && (!Number.isInteger(v) || v < lim[0] || v > lim[1])) { toast(`Min ${ax === "w" ? "width" : "height"} must be ${lim[0]}–${lim[1]} px`, { error: true }); return; }
+        L.setMin(id, ax, v);
+      }));
+      c.querySelector("[data-zoomreset]").onclick = () => L.resetZoom();
+      // arrangement tree
+      c.querySelectorAll("[data-amove]").forEach((b) => (b.onclick = safe(() => { const [path, d] = JSON.parse(b.dataset.amove); L.moveChild(path, d); })));
+      c.querySelector("[data-amirror]").onclick = safe(() => L.mirror());
+      c.querySelector("[data-areset]").onclick = () => L.resetActive();
+      c.querySelector("[data-aeditor]").onclick = () => { close(); L.openEditor(); };
+      c.querySelector("[data-asnap]").onchange = (e) => { L.setOpts({ snapPct: Number(e.target.value) }); };
+    } else if (section === "keybinds") {
+      if (!keybinds) { c.innerHTML = ""; return; }
+      kbEditor?.destroy();
+      kbEditor = createKeybindsEditor(c, { getRows: keybinds.getRows, setRows: keybinds.setRows, toast });
+    } else if (section === "window") {
+      const st = getState().settings || {}; const shell = Boolean(windowCtl?.inShell?.());
+      const chatDirs = st.chatImportDirs && typeof st.chatImportDirs === "object" ? st.chatImportDirs : {};
+      c.innerHTML = `<div class="set-sec"><h3>Window, Tray &amp; Startup</h3><p class="desc">${shell ? "Applies immediately." : "These switches take effect in the Hivemind Desktop app (this is a browser tab)."}</p>
+        <div style="display:grid;gap:8px">
+          ${tog('data-wflag="closeToTray"', st.closeToTray !== false, "Close to system tray", "The × button (and Alt+F4) hides Hivemind into the tray next to the clock — your bees keep working. Right-click the tray icon › Exit to quit.")}
+          ${tog('data-wflag="trayNotifications"', st.trayNotifications !== false, "Tray / desktop notifications", "A quiet Windows notification when a worker finishes, fails or needs your approval while Hivemind is hidden or in the background.")}
+          ${tog('data-wflag="startWithWindows"', Boolean(st.startWithWindows), "Start with Windows", "Launch Hivemind Desktop when you sign in (per-user Run entry; removed again by the uninstaller).")}
+        </div>
+        <div class="key-row" style="margin-top:14px"><button type="button" class="btn" data-wtour>▶ Replay Quick Tour</button><span class="muted">The Welcome card and the 6-step tour of the main window (also in Ctrl+K).</span></div>
+        <div class="key-row" style="margin-top:8px"><button type="button" class="btn danger" data-wquit>⏻ Exit Hivemind Desktop</button><span class="muted">Stops every worker and the local server, then quits.</span></div></div>
+        <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Extra folders scanned by Import Chats (besides each CLI's default folder). Picked on the installer's "Import Chats" page or set here. Read-only — Hivemind never writes to a CLI's own files. Leave empty to use only the default folder.</p>
+          <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Absolute folder path · default: ${esc(hint)}</small></label>`).join("")}</div>
+          <div class="key-row" style="margin-top:8px"><button type="button" class="btn" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
+      c.querySelector("[data-wtour]").onclick = () => { close(); tour?.replay(); };
+      c.querySelector("[data-chatdirs-save]").onclick = async () => {
+        const m = c.querySelector("[data-chatdirs-msg]");
+        const dirs = Object.fromEntries([...c.querySelectorAll("[data-chatdir]")].map((i) => [i.dataset.chatdir, i.value.trim()]));
+        try {
+          const s2 = await api("/api/settings", { chatImportDirs: dirs });
+          const saved = s2?.chatImportDirs || dirs;
+          c.querySelectorAll("[data-chatdir]").forEach((i) => { i.value = saved[i.dataset.chatdir] || ""; });
+          m.textContent = "Saved — used by the next Import Chats scan"; m.className = "muted ok";
+          onSaved?.();
+        } catch (e) { m.textContent = e.message; m.className = "muted err"; }
+      };
+      c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => { const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked); if (ok === false) i.checked = !i.checked; }));
+      c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
+      if (shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {
       c.innerHTML = `<div class="set-sec"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
         <div class="grid2">
@@ -218,6 +308,27 @@ ${customizer ? customizerHtml() : ""}`;
     }
   }
 
+  function panelRows() {
+    const mins = L.opts.minSizes || {};
+    return PANEL_IDS.filter((p) => p !== "commands").map((p) => {
+      const st = L.paneState(p); const shown = st.inTree && !st.closed; const m = mins[p] || {}; const d = DEFAULT_MIN_SIZES[p] || {};
+      return `<div class="ptr" role="row"><span class="ptn">${esc(PANEL_TITLES[p])}</span>
+        <span><input type="checkbox" class="sw sm" data-pvis="${p}" ${shown ? "checked" : ""} aria-label="${esc(PANEL_TITLES[p])} visible"></span>
+        <span><input type="checkbox" class="sw sm" data-pcol="${p}" ${st.collapsed ? "checked" : ""} ${shown ? "" : "disabled"} aria-label="${esc(PANEL_TITLES[p])} collapsed"></span>
+        <span><select data-prail="${p}" ${st.canRail && shown ? "" : "disabled"}><option value="">Full</option><option value="icon64" ${st.rail === "icon64" ? "selected" : ""}>Icons only · 64 px</option><option value="slim40" ${st.rail === "slim40" ? "selected" : ""}>Slim rail · 40 px</option></select></span>
+        <span><input type="number" data-pmin="${p}:w" min="${PROFILE_OPT_LIMITS.minW[0]}" max="${PROFILE_OPT_LIMITS.minW[1]}" step="1" value="${m.w ?? ""}" placeholder="${d.w ?? ""}"></span>
+        <span><input type="number" data-pmin="${p}:h" min="${PROFILE_OPT_LIMITS.minH[0]}" max="${PROFILE_OPT_LIMITS.minH[1]}" step="1" value="${m.h ?? ""}" placeholder="${d.h ?? ""}"></span></div>`;
+    }).join("");
+  }
+  function treeHtml(node, path, sib = 1) {
+    if (!node) return "";
+    const moves = (n) => path.length ? `<span class="at-moves"><button type="button" class="at-btn" data-amove="${esc(JSON.stringify([path, -1]))}" ${path[path.length - 1] === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button type="button" class="at-btn" data-amove="${esc(JSON.stringify([path, 1]))}" ${path[path.length - 1] >= n - 1 ? "disabled" : ""} aria-label="Move down">↓</button></span>` : "";
+    const flags = [node.closed && "docked", node.collapsed && "collapsed", node.rail && (node.rail === "icon64" ? "icons" : "slim"), node.px && `${node.px}px`].filter(Boolean).map((f) => `<span class="at-flag">${esc(f)}</span>`).join("");
+    if (node.type === "tabs") return `<div class="at-node at-tabs"><span class="at-kind">▤</span><span class="at-label">${node.panels.map((p) => `<span class="${p === node.active ? "at-on" : ""}">${esc(panelTitle(p))}</span>`).join(" · ")}</span>${flags}${moves(sib)}</div>`;
+    const kids = node.children.map((ch, i) => `<li>${treeHtml(ch, [...path, i], node.children.length)}</li>`).join("");
+    return `<div class="at-node at-split"><span class="at-kind">${node.type === "row" ? "⇹ Row" : "⇵ Column"}</span><span class="at-label muted">${node.children.length} parts</span>${flags}${moves(sib)}</div><ul class="at-kids">${kids}</ul>`;
+  }
+
   function customizerHtml() {
     const ap = customizer.appearance;
     const rng = (k, label, min, max, unit, hint) => `<label class="field">${label} <b class="rv" data-apv="${k}">${ap[k]}${unit}</b><input type="range" class="rng" data-ap="${k}" data-unit="${unit}" min="${min}" max="${max}" step="1" value="${ap[k]}"><small>${hint}</small></label>`;
@@ -233,6 +344,9 @@ ${customizer ? customizerHtml() : ""}`;
       <div class="set-sec"><h3>Background Surface</h3><p class="desc">Solid theme color, a subtle pattern, or your own image (stored only in this computer's app-data folder).</p>
         <div class="swatches" data-surfaces>${[["solid", "Solid"], ["pattern", "Pattern"], ["image", "Custom Image"]].map(([k, l]) => `<button class="swatch" data-surface="${k}">${l}</button>`).join("")}</div>
         <div class="pat-grid">${Object.entries(PATTERN_LABELS).map(([k, l]) => `<button class="pat" data-pattern="${k}"><i class="pat-prev" data-pat="${k}"></i>${l}</button>`).join("")}</div>
+        <div class="grid3" style="margin-top:10px"><label class="field">Background shows<span class="swatches" data-scopes>${Object.entries(BG_SCOPE_LABELS).map(([k, l]) => `<button type="button" class="swatch" data-bgscope="${k}">${esc(l)}</button>`).join("")}</span><small>Chat only = the pattern / image sits behind the chat, every other pane stays solid</small></label>
+          ${rng("bgDim", "Background dimming", 0, 90, "%", "0–90% darker").replace('data-ap="bgDim"', 'data-ap="bgDim" data-dup="1"').replace('data-apv="bgDim"', 'data-apv2="bgDim"')}
+          <label class="field">Window effect<select data-apsel="windowEffect">${Object.entries(WINDOW_EFFECT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Mica / Acrylic backdrop (Windows 11 desktop app; Windows 10 keeps the solid look)</small></label></div>
         <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-bgpick>Choose image…</button><button type="button" class="btn sm" data-bgclear>Clear</button><span class="muted" data-bgstat>${ap.bgImage ? `Custom image set (${esc(ap.bgImage.ext.toUpperCase())})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB"}</span><input type="file" data-bgfile accept="image/png,image/jpeg,image/webp,image/gif" hidden></div></div>
       <div class="set-sec"><h3>Provider Bar Colors</h3><p class="desc">Usage bars, model cards and bee badges.</p>
         <div class="prov-colors">${PROVIDER_COLOR_KEYS.map((k) => `<label class="pcol"><input type="color" class="clr" data-pcolor="${k}" value="${esc(pc[k])}"><span>${esc(PROVIDER_COLOR_NAMES[k])}</span></label>`).join("")}<button type="button" class="btn sm" data-pcreset>Reset Defaults</button></div></div>
@@ -252,9 +366,14 @@ ${customizer ? customizerHtml() : ""}`;
       c.querySelectorAll("[data-apsel]").forEach((s) => { s.value = a[s.dataset.apsel]; });
       const st = c.querySelector("[data-bgstat]"); if (st) st.textContent = a.bgImage ? `Custom image set (${a.bgImage.ext.toUpperCase()})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB";
       const dv = c.querySelector('[data-apv="dividerColor"]'); if (dv) dv.textContent = a.dividerColor;
+      c.querySelectorAll("[data-bgscope]").forEach((b) => b.classList.toggle("on", b.dataset.bgscope === (a.bgScope || "app")));
+      const eb = c.querySelector('[data-apv="edgeBorderColor"]'); if (eb) eb.textContent = a.edgeBorderColor || "theme";
+      c.querySelectorAll('[data-ap="bgDim"]').forEach((r) => { r.value = a.bgDim; });
+      c.querySelectorAll('[data-apv="bgDim"], [data-apv2="bgDim"]').forEach((v) => { v.textContent = `${a.bgDim}%`; });
     };
+    c.querySelectorAll("[data-bgscope]").forEach((b) => (b.onclick = () => { customizer.set({ bgScope: b.dataset.bgscope }); sync(); }));
     c.querySelectorAll("[data-seasonpick]").forEach((b) => (b.onclick = () => { customizer.setSeason(b.dataset.seasonpick); sync(); }));
-    c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => { const k = r.dataset.ap; c.querySelector(`[data-apv="${k}"]`).textContent = `${r.value}${r.dataset.unit}`; customizer.set({ [k]: Number(r.value) }); }));
+    c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => { const k = r.dataset.ap; c.querySelectorAll(`[data-apv="${k}"], [data-apv2="${k}"]`).forEach((v) => { v.textContent = `${r.value}${r.dataset.unit}`; }); customizer.set({ [k]: Number(r.value) }); c.querySelectorAll(`[data-ap="${k}"]`).forEach((o) => { if (o !== r) o.value = r.value; }); }));
     c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => { customizer.set({ [i.dataset.apc]: i.value }); sync(); }));
     c.querySelectorAll("[data-apreset]").forEach((b) => (b.onclick = () => { const k = b.dataset.apreset; customizer.set({ [k]: DEFAULT_APPEARANCE[k] }); const i = c.querySelector(`[data-apc="${k}"]`); if (i) i.value = DEFAULT_APPEARANCE[k]; sync(); }));
     c.querySelectorAll("[data-apsel]").forEach((s) => (s.onchange = () => customizer.set({ [s.dataset.apsel]: s.value })));

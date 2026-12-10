@@ -11,7 +11,7 @@
 //    crash, closed console) and never lingers as an orphaned PowerShell process.
 import os from "node:os";
 import { spawn } from "node:child_process";
-import { psHiddenArgs } from "./subprocess.mjs";
+import { psHiddenArgs, spawnHidden, execHidden } from "./subprocess.mjs";
 
 export const METRICS_INTERVAL_MS = 2000;
 export const METRICS_HISTORY = 60;
@@ -127,7 +127,7 @@ export function createWindowsGpuSampler({ spawnImpl = spawn, maxRestarts = 3, re
   const launch = () => {
     buf = "";
     try {
-      child = spawnImpl("powershell.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawnHidden("powershell.exe", args, { stdio: ["ignore", "pipe", "ignore"], ...(spawnImpl !== spawn ? { spawnImpl } : {}) });
     } catch { child = null; latest = null; return; }
     child.stdout?.setEncoding?.("utf8");
     child.stdout?.on("data", (c) => {
@@ -157,7 +157,12 @@ export function createWindowsGpuSampler({ spawnImpl = spawn, maxRestarts = 3, re
       running = false;
       clearTimeout(restartTimer); restartTimer = null;
       const c = child; child = null; latest = null;
-      if (c) { try { c.kill(); } catch { /* already gone */ } }
+      if (c) {
+        if (process.platform === "win32" && spawnImpl === spawn && typeof c.pid === "number") {
+          try { execHidden("taskkill", ["/PID", String(c.pid), "/T", "/F"], { timeout: 3000 }, () => {}); } catch { /* ignore */ }
+        }
+        try { c.kill(); } catch { /* already gone */ }
+      }
     },
     latest: () => latest,
     get running() { return running; },
