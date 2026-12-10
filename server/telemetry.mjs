@@ -1,0 +1,396 @@
+// Live usage & quota reader. Zero browser automation.
+//  - Google Claude (3p-weekly / 3p-5h) + Google Gemini (gemini-weekly / gemini-5h) via official `agy usage --json`.
+//  - Claude CLI rate-limit file (written by Claude CLI status/stream hooks) and Codex CLI session rollouts / override file.
+//  - Computes per-provider weekly pace line (100 % / 168 h = 0.5952 %/h), 5h utilization and reset timestamps.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+
+export const WEEK_HOURS = 168;
+export const PACE_PER_HOUR = 100 / WEEK_HOURS; // 0.5952 %/h
+const WEEK_MS = WEEK_HOURS * 3.6e6;
+const FIVE_H_MS = 5 * 3.6e6;
+
+const HOME = os.homedir();
+export const DEFAULT_PATHS = {
+  claudeRl: path.join(HOME, ".gemini", "config", "claude_rate_limits.json"),
+  fableRl: path.join(HOME, ".gemini", "config", "fable_rate_limits.json"),
+  codexRl: path.join(HOME, ".gemini", "config", "codex_rate_limits.json"),
+  codexSessions: path.join(HOME, ".codex", "sessions"),
+};
+
+function readJson(p) {
+  try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
+}
+
+export function validPct(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
+
+// ---------------------------------------------------------------- agy usage --json
+
+const AGY_BUCKET_MAP = {
+  "3p-weekly": { provider: "gclaude", window: "weekly" },
+  "3p-5h": { provider: "gclaude", window: "5h" },
+  "gemini-weekly": { provider: "gemini", window: "weekly" },
+  "gemini-5h": { provider: "gemini", window: "5h" },
+};
+
+/** Parse `agy usage --json` output (string or object) into per-bucket + per-provider readings. */
+export function parseAgyUsage(input, nowMs = Date.now()) {
+  let j = input;
+  if (typeof input === "string") {
+    const s = input.trim();
+    const start = s.indexOf("{");
+    if (start < 0) return { ok: false, error: "no JSON in agy output", buckets: {}, providers: {} };
+    try { j = JSON.parse(s.slice(start)); } catch (e) { return { ok: false, error: `bad JSON: ${e.message}`, buckets: {}, providers: {} }; }
+  }
+  const groups = j?.command?.data?.groups;
+  if (!Array.isArray(groups)) {
+    return { ok: false, error: j?.status && j.status !== "SUCCESS" ? `agy status ${j.status}` : "no usage groups (agy not signed in?)", buckets: {}, providers: {} };
+  }
+  const buckets = {};
+  const providers = {};
+  for (const g of groups) {
+    for (const b of g.buckets || []) {
+      const frac = Number(b.remaining_fraction);
+      if (!b.id || !Number.isFinite(frac)) continue;
+      const remainingPct = round1(Math.max(0, Math.min(1, frac)) * 100);
+      const usedPct = round1(100 - remainingPct);
+      const resetsAt = Date.parse(b.reset_time) || null;
+      buckets[b.id] = { id: b.id, group: g.name, window: b.window, usedPct, remainingPct, resetsAt, description: b.description || "" };
+      const map = AGY_BUCKET_MAP[b.id];
+      if (map) {
+        const p = (providers[map.provider] ||= { source: "agy", at: nowMs });
+        if (map.window === "weekly") { p.weeklyPct = usedPct; p.weeklyResetsAt = resetsAt; }
+        else { p.fiveHPct = usedPct; p.fiveHResetsAt = resetsAt; }
+      }
+    }
+  }
+  return { ok: Object.keys(buckets).length > 0, buckets, providers, at: nowMs };
+}
+
+/** Run the official `agy usage --json` (read-only). Never throws. */
+export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execFile } = {}) {
+  return new Promise((resolve) => {
+    if (!agyPath) return resolve({ ok: false, error: "agy not installed", buckets: {}, providers: {} });
+    execImpl(agyPath, ["usage", "--json"], { timeout: timeoutMs, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      const parsed = parseAgyUsage(String(stdout || ""));
+      if (!parsed.ok && err) parsed.error = `${parsed.error}; ${String(err.message || err).split(/\r?\n/)[0].slice(0, 160)}`;
+      resolve(parsed);
+    });
+  });
+}
+
+/** TTL cache around runAgyUsage with single-flight + manual force refresh. */
+export function createAgyUsageCache({ getAgyPath, ttlMs = 120_000, runner = runAgyUsage } = {}) {
+  let last = null; let lastAt = 0; let inflight = null;
+  return {
+    async get({ force = false } = {}) {
+      if (!force && last && Date.now() - lastAt < ttlMs) return { ...last, cached: true };
+      if (inflight) return inflight;
+      inflight = (async () => {
+        try {
+          const r = await runner(await getAgyPath());
+          last = r; lastAt = Date.now();
+          return { ...r, cached: false };
+        } finally { inflight = null; }
+      })();
+      return inflight;
+    },
+    peek: () => last,
+  };
+}
+
+// ---------------------------------------------------------------- Claude / Codex CLI rate-limit files
+
+/** Read a Claude CLI rate-limit JSON ({ at, model, rate_limits: { seven_day, five_hour } }). */
+export function readClaudeRateLimits(filePath, expectBucket = "claude") {
+  const j = readJson(filePath);
+  const rl = j?.rate_limits;
+  if (!rl?.seven_day && !rl?.five_hour) return null;
+  const model = typeof j.model === "string" ? j.model : "";
+  if (expectBucket === "fable" && model && !/fable/i.test(model)) return null;
+  if (expectBucket === "claude" && model && /fable/i.test(model)) return null;
+  const weeklyPct = validPct(rl.seven_day?.used_percentage);
+  const fiveHPct = validPct(rl.five_hour?.used_percentage);
+  if (weeklyPct == null && fiveHPct == null) return null;
+  const at = Number(j.at) || 0;
+  return {
+    source: "claude-cli",
+    model,
+    weeklyPct,
+    weeklyResetsAt: rl.seven_day?.resets_at ? Number(rl.seven_day.resets_at) * 1000 : null,
+    weeklyAt: weeklyPct != null ? (Number(rl.seven_day?.at) || at) : 0,
+    fiveHPct,
+    fiveHResetsAt: rl.five_hour?.resets_at ? Number(rl.five_hour.resets_at) * 1000 : null,
+    fiveHAt: fiveHPct != null ? (Number(rl.five_hour?.at) || at) : 0,
+    at,
+  };
+}
+
+function readCodexOverride(filePath) {
+  const j = readJson(filePath);
+  const rl = j?.rate_limits;
+  if (!rl?.secondary && !rl?.primary) return null;
+  const at = Number(j.at) || 0;
+  const w = validPct(rl.secondary?.used_percentage);
+  const f = validPct(rl.primary?.used_percentage);
+  if (w == null && f == null) return null;
+  return {
+    weeklyPct: w, weeklyResetsAt: rl.secondary?.resets_at ? Number(rl.secondary.resets_at) * 1000 : null, weeklyAt: w != null ? (Number(rl.secondary?.at) || at) : 0,
+    fiveHPct: f, fiveHResetsAt: rl.primary?.resets_at ? Number(rl.primary.resets_at) * 1000 : null, fiveHAt: f != null ? (Number(rl.primary?.at) || at) : 0,
+  };
+}
+
+function readCodexSessions(sessionsDir) {
+  const desc = (dir) => { try { return fs.readdirSync(dir).sort().reverse(); } catch { return []; } };
+  for (const y of desc(sessionsDir)) {
+    for (const m of desc(path.join(sessionsDir, y))) {
+      for (const d of desc(path.join(sessionsDir, y, m))) {
+        const dayDir = path.join(sessionsDir, y, m, d);
+        const files = desc(dayDir).filter((f) => f.endsWith(".jsonl"))
+          .map((f) => { try { return { f, t: fs.statSync(path.join(dayDir, f)).mtimeMs }; } catch { return null; } })
+          .filter(Boolean).sort((a, b) => b.t - a.t);
+        for (const { f, t } of files) {
+          let lines;
+          try { lines = fs.readFileSync(path.join(dayDir, f), "utf8").split("\n"); } catch { continue; }
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (!lines[i].includes("\"rate_limits\"")) continue;
+            let ev; try { ev = JSON.parse(lines[i]); } catch { continue; }
+            const rl = ev?.payload?.rate_limits;
+            if (!rl?.secondary && !rl?.primary) continue;
+            const at = Date.parse(ev.timestamp) || t;
+            return {
+              weeklyPct: rl.secondary ? validPct(rl.secondary.used_percent) : null,
+              weeklyResetsAt: rl.secondary?.resets_at ? rl.secondary.resets_at * 1000 : null,
+              weeklyAt: rl.secondary ? at : 0,
+              fiveHPct: rl.primary ? validPct(rl.primary.used_percent) : null,
+              fiveHResetsAt: rl.primary?.resets_at ? rl.primary.resets_at * 1000 : null,
+              fiveHAt: rl.primary ? at : 0,
+            };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Codex: newest session rollout merged per-window with the override file (fresher, unexpired window wins). */
+export function readCodexRateLimits({ sessionsDir = DEFAULT_PATHS.codexSessions, overridePath = DEFAULT_PATHS.codexRl, nowMs = Date.now() } = {}) {
+  const sess = readCodexSessions(sessionsDir);
+  const ov = readCodexOverride(overridePath);
+  if (!sess && !ov) return null;
+  const pick = (win) => {
+    const pctK = `${win}Pct`, rK = `${win}ResetsAt`, aK = `${win}At`;
+    const ovOk = ov && ov[pctK] != null && (!ov[rK] || nowMs < ov[rK]);
+    const sOk = sess && sess[pctK] != null;
+    if (ovOk && (!sOk || ov[aK] >= sess[aK])) return { pct: ov[pctK], resetsAt: ov[rK], at: ov[aK] };
+    if (sOk) return { pct: sess[pctK], resetsAt: sess[rK], at: sess[aK] };
+    return { pct: null, resetsAt: null, at: 0 };
+  };
+  const w = pick("weekly"); const f = pick("fiveH");
+  if (w.pct == null && f.pct == null) return null;
+  return { source: "codex-cli", weeklyPct: w.pct, weeklyResetsAt: w.resetsAt, weeklyAt: w.at, fiveHPct: f.pct, fiveHResetsAt: f.resetsAt, fiveHAt: f.at, at: Math.max(w.at, f.at) };
+}
+
+// ---------------------------------------------------------------- pace math
+
+/** % of the weekly window elapsed, derived from the window's reset timestamp. */
+export function weeklyPacePct(resetsAt, nowMs = Date.now()) {
+  if (!resetsAt || resetsAt <= nowMs) return null;
+  const rem = resetsAt - nowMs;
+  if (rem > WEEK_MS) return null;
+  return +(Math.max(0, Math.min(100, (1 - rem / WEEK_MS) * 100))).toFixed(2);
+}
+
+export function fiveHPacePct(resetsAt, nowMs = Date.now()) {
+  if (!resetsAt || resetsAt <= nowMs) return null;
+  const rem = resetsAt - nowMs;
+  if (rem > FIVE_H_MS) return null;
+  return +(Math.max(0, Math.min(100, (1 - rem / FIVE_H_MS) * 100))).toFixed(2);
+}
+
+/** Drop expired windows: a passed weekly reset -> unknown; a passed 5h reset -> 0 %. */
+export function normalizeReading(r, nowMs = Date.now()) {
+  if (!r) return null;
+  const out = { ...r };
+  if (out.weeklyResetsAt && nowMs >= out.weeklyResetsAt) { out.weeklyPct = null; out.weeklyResetsAt = null; out.weeklyExpired = true; }
+  if (out.fiveHResetsAt && nowMs >= out.fiveHResetsAt) { out.fiveHPct = 0; out.fiveHResetsAt = null; out.fiveHResetPassed = true; }
+  if (!out.fiveHResetsAt && out.fiveHPct && out.fiveHAt && nowMs - out.fiveHAt > FIVE_H_MS) { out.fiveHPct = null; }
+  return out;
+}
+
+/**
+ * Merge discovery + raw readings into unified per-provider telemetry.
+ * readings: { agy, claude, fable, codex } (any may be null).
+ */
+export function buildTelemetry({ providers = {}, readings = {}, nowMs = Date.now() } = {}) {
+  const raw = {};
+  if (readings.agy?.providers) Object.assign(raw, readings.agy.providers);
+  // Claude Max shares one 5h window across Opus/Sonnet and Fable: use the freshest 5h reading for both.
+  const cl = readings.claude || null; const fb = readings.fable || null;
+  const fresh5h = [cl, fb].filter((x) => x && x.fiveHPct != null).sort((a, b) => (b.fiveHAt || 0) - (a.fiveHAt || 0))[0] || null;
+  const share = (e) => (!e && !fresh5h ? null : { ...(e || { source: "claude-cli", weeklyPct: null }), ...(fresh5h ? { fiveHPct: fresh5h.fiveHPct, fiveHResetsAt: fresh5h.fiveHResetsAt, fiveHAt: fresh5h.fiveHAt } : {}) });
+  if (cl || fresh5h) raw.claude = share(cl);
+  if (fb || fresh5h) raw.fable = share(fb);
+  if (readings.codex) raw.codex = readings.codex;
+
+  const out = {};
+  for (const [id, p] of Object.entries(providers)) {
+    const r = normalizeReading(raw[id], nowMs);
+    const isLocal = p.tier === "local";
+    const weeklyPct = r?.weeklyPct ?? null;
+    const wPace = weeklyPacePct(r?.weeklyResetsAt, nowMs);
+    const fPace = fiveHPacePct(r?.fiveHResetsAt, nowMs);
+    out[id] = {
+      id,
+      label: p.label,
+      tier: p.tier,
+      available: Boolean(p.available),
+      costPerMTok: isLocal ? 0 : null,
+      source: isLocal ? "local" : (r?.source || "none"),
+      weeklyPct,
+      weeklyResetsAt: r?.weeklyResetsAt ?? null,
+      weeklyPacePct: wPace,
+      weeklyDelta: weeklyPct != null && wPace != null ? +(weeklyPct - wPace).toFixed(2) : null,
+      fiveHPct: r?.fiveHPct ?? null,
+      fiveHResetsAt: r?.fiveHResetsAt ?? null,
+      fiveHPacePct: fPace,
+      fiveHResetPassed: Boolean(r?.fiveHResetPassed),
+      updatedAt: r?.at || r?.weeklyAt || r?.fiveHAt || null,
+    };
+  }
+  return { at: nowMs, pacePerHour: +PACE_PER_HOUR.toFixed(4), providers: out, agy: readings.agy ? { ok: readings.agy.ok, error: readings.agy.error || null, buckets: readings.agy.buckets || {}, cached: Boolean(readings.agy.cached) } : null };
+}
+
+// ---------------------------------------------------------------- Desktop's own Claude CLI rate-limit events
+
+/**
+ * Normalise one `rate_limit_event.rate_limit_info` object from `claude -p --output-format stream-json` into
+ * { window: "weekly" | "fiveH", pct, resetsAt (ms) } or null. Tolerant of field-name variants:
+ *  - window: rateLimitType / rate_limit_type / type / window ("five_hour", "5h", "seven_day", "seven_day_opus", "weekly")
+ *  - percent: utilization (0..1 or 0..100) / used_percentage / usedPercent / percent_used; status "rejected" -> 100
+ *  - reset: resetsAt / resets_at / reset_at (unix seconds or ms)
+ */
+export function parseClaudeRateLimitInfo(info) {
+  if (!info || typeof info !== "object") return null;
+  const kind = String(info.rateLimitType ?? info.rate_limit_type ?? info.type ?? info.window ?? "").toLowerCase();
+  let window = null;
+  if (/five|5h|5_hour|hour/.test(kind)) window = "fiveH";
+  else if (/seven|7d|week/.test(kind)) window = "weekly";
+  if (!window) return null;
+  let pct = null;
+  const util = info.utilization ?? info.utilisation;
+  if (util != null && Number.isFinite(Number(util))) { const u = Number(util); pct = u <= 1 ? u * 100 : u; }
+  for (const k of ["used_percentage", "usedPercentage", "usedPercent", "used_percent", "percent_used"]) {
+    if (pct == null && info[k] != null && Number.isFinite(Number(info[k]))) pct = Number(info[k]);
+  }
+  if (pct == null && /rejected|exceeded/i.test(String(info.status || ""))) pct = 100;
+  pct = validPct(pct == null ? null : round1(pct));
+  const r = Number(info.resetsAt ?? info.resets_at ?? info.reset_at ?? info.resetAt);
+  const resetsAt = Number.isFinite(r) && r > 0 ? (r < 1e12 ? r * 1000 : r) : null;
+  if (pct == null && resetsAt == null) return null;
+  return { window, pct, resetsAt, status: info.status || null };
+}
+
+/**
+ * Merge one rate-limit event into Desktop's own rate-limit file (same shape as the shared Claude CLI files, so
+ * readClaudeRateLimits() reads it). Keeps the other window untouched. Returns the written object or null.
+ */
+export function recordClaudeRateLimit(filePath, info, { model = "", nowMs = Date.now() } = {}) {
+  const parsed = parseClaudeRateLimitInfo(info);
+  if (!parsed || !filePath) return null;
+  const cur = readJson(filePath) || {};
+  const rl = { ...(cur.rate_limits || {}) };
+  const key = parsed.window === "weekly" ? "seven_day" : "five_hour";
+  const prev = rl[key] || {};
+  rl[key] = {
+    used_percentage: parsed.pct ?? prev.used_percentage ?? null,
+    resets_at: parsed.resetsAt ? Math.round(parsed.resetsAt / 1000) : (prev.resets_at ?? null),
+    at: Math.round(nowMs / 1000),
+    ...(parsed.status ? { status: parsed.status } : {}),
+  };
+  const out = { at: Math.round(nowMs / 1000), model: model || cur.model || "", source: "hivemind-desktop", rate_limits: rl };
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp-${process.pid}-${Date.now().toString(36)}`;
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
+    fs.renameSync(tmp, filePath);
+  } catch { return null; }
+  return out;
+}
+
+/** Per-window merge of two Claude readings: the fresher window reading wins. */
+export function mergeClaudeReadings(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const out = { ...a };
+  if (b.weeklyPct != null && (a.weeklyPct == null || (b.weeklyAt || 0) > (a.weeklyAt || 0))) Object.assign(out, { weeklyPct: b.weeklyPct, weeklyResetsAt: b.weeklyResetsAt, weeklyAt: b.weeklyAt });
+  if (b.fiveHPct != null && (a.fiveHPct == null || (b.fiveHAt || 0) > (a.fiveHAt || 0))) Object.assign(out, { fiveHPct: b.fiveHPct, fiveHResetsAt: b.fiveHResetsAt, fiveHAt: b.fiveHAt });
+  out.at = Math.max(a.at || 0, b.at || 0);
+  return out;
+}
+
+/** Max age of telemetry before routing refreshes it (2 minutes). */
+export const TELEMETRY_MAX_AGE_MS = 120_000;
+
+/**
+ * Telemetry service: caches agy usage, reads local CLI files on every call (cheap).
+ *  - lastTelemetryAt: when the last snapshot was built (0 = never).
+ *  - ensureFresh({ maxAgeMs }): returns the last snapshot if younger than maxAgeMs, otherwise refreshes first
+ *    (forced agy read). Concurrent callers share ONE in-flight refresh. Used before every routing decision so the
+ *    85 % / 98 % caps are never checked against stale numbers.
+ */
+export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = 120_000, agyRunner, now = () => Date.now() } = {}) {
+  const P = { ...DEFAULT_PATHS, ...paths };
+  const agy = createAgyUsageCache({ getAgyPath, ttlMs, runner: agyRunner });
+  let last = null; let lastAt = 0; let refreshing = null; let refreshCount = 0;
+  const get = async ({ force = false } = {}) => {
+    const providers = await getProviders();
+    const nowMs = now();
+    const readings = {
+      agy: await agy.get({ force }),
+      claude: mergeClaudeReadings(readClaudeRateLimits(P.claudeRl, "claude"), P.ownClaudeRl ? readClaudeRateLimits(P.ownClaudeRl, "claude") : null),
+      fable: mergeClaudeReadings(readClaudeRateLimits(P.fableRl, "fable"), P.ownFableRl ? readClaudeRateLimits(P.ownFableRl, "fable") : null),
+      codex: readCodexRateLimits({ sessionsDir: P.codexSessions, overridePath: P.codexRl, nowMs }),
+    };
+    last = buildTelemetry({ providers, readings, nowMs });
+    lastAt = nowMs;
+    return last;
+  };
+  const isStale = (maxAgeMs = TELEMETRY_MAX_AGE_MS) => !last || now() - lastAt > maxAgeMs;
+  /**
+   * Record a rate-limit event seen in Desktop's own claude.exe stream (standalone mode stays accurate without
+   * Antigravity). providerId "fable" -> own Fable file, any other Claude seat -> own Claude file. The cached
+   * snapshot is marked stale so the next routing decision re-reads it.
+   */
+  const recordRateLimit = (providerId, info, model = "") => {
+    const file = providerId === "fable" ? P.ownFableRl : P.ownClaudeRl;
+    const r = recordClaudeRateLimit(file, info, { model: model || (providerId === "fable" ? "claude-fable-5-2" : ""), nowMs: now() });
+    if (r) lastAt = 0;
+    return r;
+  };
+  return {
+    get,
+    recordRateLimit,
+    peek: () => last,
+    get lastTelemetryAt() { return lastAt; },
+    get refreshCount() { return refreshCount; },
+    isStale,
+    async ensureFresh({ maxAgeMs = TELEMETRY_MAX_AGE_MS } = {}) {
+      if (!isStale(maxAgeMs)) return last;
+      if (!refreshing) {
+        refreshCount++;
+        refreshing = get({ force: true }).finally(() => { refreshing = null; });
+      }
+      try { return await refreshing; } catch (e) { if (last) return last; throw e; }
+    },
+  };
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hivemind Desktop",
+  "mainBinaryName": "hivemind-desktop",
+  "version": "1.1.0",
+  "identifier": "dev.hivemind.desktop",
+  "build": {
+    "frontendDist": "../web"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "splash",
+        "title": "Hivemind Desktop",
+        "url": "splash.html",
+        "width": 960,
+        "height": 620,
+        "center": true,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": true,
+        "skipTaskbar": false,
+        "focus": true
+      },
+      {
+        "label": "main",
+        "title": "Hivemind Desktop",
+        "url": "index.html",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1080,
+        "minHeight": 680,
+        "center": true,
+        "decorations": false,
+        "visible": false,
+        "create": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"],
+    "resources": { "../server/": "server/", "../web/": "web/", "../package.json": "package.json" }
+  }
+}

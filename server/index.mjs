@@ -1,0 +1,624 @@
+// Local HTTP + SSE API server. Binds to 127.0.0.1 only.
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { StateStore, defaultDataDir, defaultSwarmStatePath } from "./state_store.mjs";
+import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
+import { discoverAll } from "./discovery.mjs";
+import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
+import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
+import * as realRunners from "./runners.mjs";
+import { Orchestrator } from "./orchestrator.mjs";
+import { MetricsService } from "./metrics.mjs";
+import { TerminalManager, TERMINAL_KINDS, shellCommand } from "./terminal.mjs";
+import { HardwareService } from "./hardware.mjs";
+import { createKeyStore } from "./keystore.mjs";
+import { createVoiceService } from "./voice.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "..");
+const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+const MAX_BODY = 2 * 1024 * 1024;
+const MAX_MESSAGE_BODY = 16 * 1024 * 1024; // chat messages may carry pasted / picked images
+const IMAGE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
+
+function send(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end(body);
+}
+
+/** Constant-time token comparison. */
+function tokenMatches(given, expected) {
+  if (typeof given !== "string" || !given || !expected) return false;
+  const a = Buffer.from(given); const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Per-launch access token. HIVEMIND_ACCESS_TOKEN (set by the desktop shell) or an explicit accessToken turns auth on;
+ * requireAuth: true with no token generates a random 32-byte one; requireAuth: false disables it entirely.
+ */
+export function resolveAccessToken({ requireAuth, accessToken, env = process.env } = {}) {
+  if (requireAuth === false) return null;
+  const t = typeof accessToken === "string" && accessToken ? accessToken : (typeof env.HIVEMIND_ACCESS_TOKEN === "string" && env.HIVEMIND_ACCESS_TOKEN.trim() ? env.HIVEMIND_ACCESS_TOKEN.trim() : null);
+  if (t) return t;
+  return requireAuth === true ? crypto.randomBytes(32).toString("hex") : null;
+}
+
+function readBody(req, limit = MAX_BODY) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on("data", (c) => { size += c.length; if (size > limit) { reject(Object.assign(new Error("body too large"), { status: 413 })); req.destroy(); } else chunks.push(c); });
+    req.on("end", () => {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { reject(Object.assign(new Error("invalid JSON body"), { status: 400 })); }
+    });
+    req.on("error", reject);
+  });
+}
+
+function git(args, cwd, maxBuffer = 20 * 1024 * 1024) {
+  return new Promise((resolve) => {
+    execFile("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true, timeout: 15_000, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
+      resolve({ ok: !err, stdout: stdout || "", error: err ? String(stderr || err.message).trim().slice(0, 400) : null });
+    });
+  });
+}
+
+/** Parse planned.md into waves: [{ title, done, total }] (headings with at least one checkbox item). */
+export function parsePlannedWaves(text) {
+  const waves = []; let cur = null;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const h = /^#{1,6}\s+(.*)$/.exec(line);
+    if (h) { cur = { title: h[1].trim(), done: 0, total: 0 }; waves.push(cur); continue; }
+    const c = /^\s*[-*+]\s+\[([ xX])\]\s+/.exec(line);
+    if (c && cur) { cur.total++; if (c[1] !== " ") cur.done++; }
+  }
+  return waves.filter((w) => w.total > 0);
+}
+
+/**
+ * Start the server. All dependencies are injectable for tests.
+ * Returns { server, url, port, store, close() }.
+ */
+export async function startServer({
+  port = Number(process.env.PORT ?? 4789),
+  host = "127.0.0.1",
+  dataDir = defaultDataDir(),
+  swarmStatePath = defaultSwarmStatePath(),
+  runners = realRunners,
+  discover = null,
+  telemetryPaths = {},
+  agyRunner = undefined,
+  webDir = path.join(ROOT, "web"),
+  discoveryTtlMs = 5 * 60_000,
+  telemetryMaxAgeMs = TELEMETRY_MAX_AGE_MS,
+  metricsOptions = {},
+  terminalOptions = {},
+  syncPollMs = 3000,
+  hardwareOptions = {},
+  guardOptions = {},
+  keystoreOptions = {},
+  voiceFetch = undefined,
+  requireAuth = undefined,
+  accessToken = undefined,
+} = {}) {
+  const token = resolveAccessToken({ requireAuth, accessToken });
+  // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
+  delete process.env.HIVEMIND_ACCESS_TOKEN;
+  const clients = new Set();
+  const broadcast = (type, data) => {
+    const payload = `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
+    for (const c of clients) { try { c.write(payload); } catch { /* client gone */ } }
+  };
+
+  const store = new StateStore({ dataDir, swarmStatePath, onChange: (type, data) => broadcast(type, data) });
+  const applySafety = () => runners.configureSafety?.(store.getSafety());
+  applySafety();
+  const routerSafety = () => {
+    const s = store.getSafety();
+    const apiKey = runners.apiKeyModeActive ? runners.apiKeyModeActive() : false;
+    return { ...s, apiKeyModeActive: apiKey, claudeMaxConcurrent: apiKey ? Infinity : s.claudeMaxConcurrent };
+  };
+
+  // ---- discovery (cached) ----
+  let disc = null; let discAt = 0; let discInflight = null;
+  const runDiscover = discover || ((settings, { verify }) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify }));
+  const getDiscovery = async ({ force = false } = {}) => {
+    if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
+    if (discInflight) return discInflight;
+    discInflight = (async () => {
+      try {
+        disc = await runDiscover(store.state.settings, { verify: true });
+        discAt = Date.now();
+        return disc;
+      } finally { discInflight = null; }
+    })();
+    return discInflight;
+  };
+
+  const telemetry = createTelemetry({
+    getProviders: async () => (await getDiscovery()).providers,
+    getAgyPath: async () => (await getDiscovery()).clis?.agy?.path || null,
+    // Desktop's own claude.exe rate-limit events are kept in its data folder (standalone accuracy, no Antigravity).
+    paths: { ownClaudeRl: path.join(dataDir, "claude_rate_limits.json"), ownFableRl: path.join(dataDir, "fable_rate_limits.json"), ...telemetryPaths },
+    agyRunner,
+  });
+
+  // ---- live system metrics (zero polling while OFF) ----
+  const metrics = new MetricsService({ ...metricsOptions, onSample: (sample) => broadcast("metrics", { sample, enabled: true }) });
+  if (store.state.settings.metricsEnabled) metrics.setEnabled(true);
+
+  // ---- hardware spec awareness + anti-lockup guards ----
+  const hardware = new HardwareService({ getMetricsLatest: () => (metrics.enabled ? metrics.history[metrics.history.length - 1] || null : null), ...hardwareOptions });
+
+  // ---- encrypted key store (DPAPI on Windows). Keys never reach state.json, logs or HTTP responses. ----
+  const keystore = createKeyStore({ dataDir, ...keystoreOptions });
+  const refreshSecrets = async () => {
+    let anthropicApiKey = null;
+    try { anthropicApiKey = keystore.status().hasAnthropicKey ? await keystore.getKey("anthropicApiKey") : null; } catch { anthropicApiKey = null; }
+    runners.configureSecrets?.({ anthropicApiKey });
+  };
+  const secretsReady = keystore.status().hasAnthropicKey ? refreshSecrets() : Promise.resolve(runners.configureSecrets?.({ anthropicApiKey: null }));
+
+  // ---- interactive CLI terminal ----
+  const terminal = new TerminalManager({
+    emit: broadcast,
+    resolveCommand: async (kind) => {
+      if (kind === "powershell") return { ...shellCommand(), label: "PowerShell" };
+      const cli = TERMINAL_KINDS[kind]?.cli;
+      const c = cli ? (await getDiscovery()).clis?.[cli] : null;
+      return c?.found && c.path ? { file: c.path, args: [], label: TERMINAL_KINDS[kind].label } : null;
+    },
+    ...terminalOptions,
+  });
+
+  // Every routing decision first makes sure telemetry is younger than telemetryMaxAgeMs (coalesced refresh),
+  // so the 85 % / 98 % caps are never checked against stale numbers.
+  const freshTelemetry = () => telemetry.ensureFresh({ maxAgeMs: telemetryMaxAgeMs });
+  const getRouterState = async () => {
+    const d = await getDiscovery();
+    const t = await freshTelemetry();
+    return buildRouterState({
+      providers: d.providers, telemetry: t.providers, priorities: store.state.priorities,
+      enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
+      safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
+    });
+  };
+
+  // ---- automatic quota-reset wake-up ----
+  let resetTimer = null;
+  const scheduleResetWake = async () => {
+    try {
+      clearTimeout(resetTimer);
+      const delay = nextResetDelayMs(await getRouterState());
+      if (delay == null) return;
+      resetTimer = setTimeout(async () => {
+        try { await telemetry.get({ force: true }); broadcast("quota_reset", { at: Date.now() }); scheduleResetWake(); } catch { /* retry on next refresh */ }
+      }, Math.min(delay, 2 ** 31 - 1));
+      resetTimer.unref();
+    } catch { /* telemetry not ready */ }
+  };
+
+  // Worker events pass through here: Claude CLI rate-limit events update Desktop's own telemetry store.
+  const providerRunner = (id) => disc?.providers?.[id]?.runner || null;
+  const orchestratorEmit = (type, data) => {
+    if (type === "worker_event" && data?.event?.type === "rate_limit" && (providerRunner(data.providerId) === "claude" || ["claude", "fable"].includes(data.providerId))) {
+      try {
+        if (telemetry.recordRateLimit(data.providerId, data.event.info, disc?.providers?.[data.providerId]?.model || "")) broadcast("telemetry_rate_limit", { providerId: data.providerId, info: data.event.info });
+      } catch { /* never derail a run */ }
+    }
+    broadcast(type, data);
+  };
+  const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
+  const orchestrator = new Orchestrator({
+    store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
+    // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
+    checkGuards: async ({ isLocal, isHeavy, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, heavyActive }),
+    getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
+    // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
+    scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
+    ...guardOptions,
+  });
+
+  /**
+   * END NOW: stop first, save second. Latch in memory (no I/O), cancel queued dispatches, kill every worker process
+   * tree, stop the interactive terminal session, and only then persist. A locked state file can never block the kill.
+   */
+  const endNow = async (reason = "") => {
+    store.latchProtocol("end_now");
+    const cancelledQueued = orchestrator.cancelQueued("protocol end_now");
+    let killed = []; let killError = null;
+    try { killed = await runners.killAll(); } catch (e) { killError = String(e?.message || e); }
+    let terminalStopped = false;
+    try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
+    let saveError = null;
+    try { store.setProtocol("end_now", reason); } catch (e) { saveError = String(e?.message || e); }
+    return { protocol: store.getProtocol(), killed, cancelledQueued, terminalStopped, saveError, killError };
+  };
+
+  // ---- Antigravity Sync END NOW watcher ----
+  // While syncAntigravity is ON, the shared cli_swarm_state.json is checked every syncPollMs. If Antigravity sets
+  // protocol end_now, queued dispatches are cancelled and every active Desktop worker process tree is killed.
+  let syncTimer = null; let lastShared = null; let syncKilling = false;
+  const syncTick = async () => {
+    if (!store.syncOn || syncKilling) return;
+    const shared = store.sharedProtocol();
+    if (shared && shared !== lastShared) broadcast("protocol", { protocol: shared, source: "antigravity" });
+    lastShared = shared;
+    if (shared !== "end_now") return;
+    const active = runners.listRuns ? runners.listRuns().length : 0;
+    const queued = orchestrator.workerSlots().queued;
+    if (!active && !queued && !terminal.session?.running) return;
+    syncKilling = true;
+    try {
+      const cancelledQueued = orchestrator.cancelQueued("antigravity end_now");
+      let killed = [];
+      try { killed = await runners.killAll(); } catch { /* best effort */ }
+      let terminalStopped = false;
+      try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
+      broadcast("sync_end_now", { killed, cancelledQueued, terminalStopped, at: Date.now() });
+    } finally { syncKilling = false; }
+  };
+  const updateSyncWatcher = () => {
+    if (store.syncOn && !syncTimer) {
+      lastShared = null;
+      syncTimer = setInterval(() => { syncTick().catch(() => {}); }, syncPollMs);
+      syncTimer.unref();
+      syncTick().catch(() => {});
+    } else if (!store.syncOn && syncTimer) {
+      clearInterval(syncTimer); syncTimer = null;
+    }
+  };
+  updateSyncWatcher();
+  const unsubRuns = runners.onRunsChanged ? runners.onRunsChanged((runs) => broadcast("runs", runs)) : () => {};
+
+  const providersPayload = async ({ force = false } = {}) => {
+    const d = await getDiscovery({ force });
+    const t = await telemetry.get({ force });
+    const rs = await getRouterState();
+    return {
+      at: Date.now(),
+      clis: d.clis,
+      local: d.local,
+      order: rs.order,
+      providers: rs.order.map((id) => ({ ...rs.providers[id], usage: t.providers[id] || null })),
+      telemetry: { pacePerHour: t.pacePerHour, agy: t.agy, lastTelemetryAt: telemetry.lastTelemetryAt },
+      slashCommands: slashCommandTable(rs.providers),
+      localModel: store.state.settings.localModel || "",
+      localModels: rs.order.map((id) => rs.providers[id]).filter((x) => x && x.tier === "local").map((x) => ({
+        providerId: x.id, baseUrl: x.baseUrl || null, available: x.available !== false, models: [...(x.models || [])],
+        selected: x.model || "", source: x.modelSource || (x.model ? "auto" : "none"), missing: x.modelMissing || null,
+      })),
+    };
+  };
+
+  const voice = createVoiceService({
+    store, keystore, orchestrator, endNow, emit: broadcast,
+    getUsage: async () => (await providersPayload()).providers.map((p) => ({ id: p.id, weeklyPct: p.usage?.weeklyPct ?? null, fiveHPct: p.usage?.fiveHPct ?? null })),
+    getHardware: () => hardwareSnapshot(),
+    onSecretsChanged: async (name) => { if (name === "anthropicApiKey") { await refreshSecrets(); broadcast("safety", store.getSafety()); } },
+    ...(voiceFetch ? { fetchImpl: voiceFetch } : {}),
+  });
+
+  const projectCwd = (url) => {
+    const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
+    const proj = pid ? store.getProject(pid) : null;
+    return proj ? proj.path : null;
+  };
+
+  let boundPort = port;
+  const allowedHosts = () => new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // DNS-rebinding guard: only loopback Host headers.
+      if (!allowedHosts().has(String(req.headers.host || "").toLowerCase())) return send(res, 403, { error: "forbidden host" });
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      const p = url.pathname;
+      const m = req.method;
+      if (m === "POST" && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
+        return send(res, 415, { error: "content-type must be application/json" });
+      }
+
+      if (m === "GET" && p === "/api/health") {
+        // Always reachable (splash / shell readiness probe); reveals nothing beyond liveness.
+        return send(res, 200, { ok: true, name: PKG.name, version: PKG.version, pid: process.pid, uptimeSec: Math.round(process.uptime()), protocol: store.getProtocol(), storage: store.syncOn ? "antigravity-sync" : "standalone", auth: Boolean(token) });
+      }
+      // Per-launch access token: every other /api/* call needs X-Hivemind-Token (or ?token= for EventSource / <img>).
+      if (token && p.startsWith("/api/") && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
+        res.setHeader("www-authenticate", "X-Hivemind-Token");
+        return send(res, 401, { error: "unauthorized: missing or invalid access token" });
+      }
+      if (m === "GET" && p === "/api/state") {
+        let slashProviders = null;
+        try { slashProviders = (await getRouterState()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
+        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+      }
+      if (m === "GET" && p === "/api/metrics") {
+        return send(res, 200, metrics.snapshot());
+      }
+      if (m === "POST" && p === "/api/metrics/toggle") {
+        const body = await readBody(req);
+        if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled must be true or false" });
+        const snap = metrics.setEnabled(body.enabled);
+        try { store.updateSettings({ metricsEnabled: body.enabled }); } catch { /* preference not saved; metrics still toggled */ }
+        broadcast("metrics", { enabled: metrics.enabled, sample: null });
+        return send(res, 200, snap);
+      }
+      if (m === "GET" && p === "/api/terminal/status") {
+        return send(res, 200, terminal.status());
+      }
+      if (m === "POST" && p === "/api/terminal/start") {
+        const body = await readBody(req);
+        return send(res, 200, await terminal.start({ kind: body.kind, cwd: projectCwd(url) || undefined }));
+      }
+      if (m === "POST" && p === "/api/terminal/input") {
+        const body = await readBody(req);
+        return send(res, 200, terminal.input({ id: body.id, data: body.data }));
+      }
+      if (m === "POST" && p === "/api/terminal/stop") {
+        const body = await readBody(req);
+        return send(res, 200, await terminal.stop({ id: body.id }));
+      }
+      if (m === "GET" && p === "/api/planned") {
+        const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
+        const proj = pid ? store.getProject(pid) : null;
+        if (!proj?.plannedPath) return send(res, 200, { waves: [], current: null });
+        let text = "";
+        try { text = fs.readFileSync(proj.plannedPath, "utf8"); } catch { return send(res, 200, { waves: [], current: null }); }
+        const waves = parsePlannedWaves(text);
+        const current = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
+        return send(res, 200, { waves, current });
+      }
+      if (m === "POST" && p === "/api/projects/active") {
+        const body = await readBody(req);
+        return send(res, 200, { activeProjectId: store.setActiveProject(body.projectId) });
+      }
+      let am;
+      if (m === "GET" && (am = p.match(/^\/api\/attachments\/([\w-]+\.(png|jpg|gif|webp))$/))) {
+        const full = path.join(dataDir, "attachments", am[1]);
+        return fs.stat(full, (err, st) => {
+          if (err || !st.isFile()) return send(res, 404, { error: "not found" });
+          res.writeHead(200, { "content-type": MIME[`.${am[2]}`] || (am[2] === "gif" ? "image/gif" : "image/webp"), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
+          fs.createReadStream(full).pipe(res);
+        });
+      }
+      if (m === "GET" && p === "/api/providers") {
+        return send(res, 200, await providersPayload({ force: url.searchParams.get("refresh") === "1" }));
+      }
+      if (m === "POST" && p === "/api/telemetry/refresh") {
+        const t = await telemetry.get({ force: true });
+        broadcast("telemetry", t);
+        scheduleResetWake();
+        return send(res, 200, t);
+      }
+      if (m === "POST" && p === "/api/protocol") {
+        const body = await readBody(req);
+        if (!PROTOCOLS.includes(body.protocol)) return send(res, 400, { error: `protocol must be one of ${PROTOCOLS.join(", ")}` });
+        if (body.protocol !== "end_now") {
+          store.setProtocol(body.protocol, body.reason || "");
+          return send(res, 200, { protocol: store.getProtocol(), killed: [] });
+        }
+        return send(res, 200, await endNow(body.reason || ""));
+      }
+      if (m === "POST" && p === "/api/priority") {
+        const body = await readBody(req);
+        return send(res, 200, store.setPriority(body));
+      }
+      if (m === "POST" && p === "/api/settings") {
+        const body = await readBody(req);
+        const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
+        const before = discoveryKey();
+        const s = store.updateSettings(body);
+        applySafety();
+        orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
+        orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
+        // Re-scan installed CLIs ONLY when CLI paths / local endpoints / local model changed (never for style / theme).
+        if (discoveryKey() !== before) { disc = null; broadcast("discovery", { reason: "settings" }); }
+        return send(res, 200, s);
+      }
+      // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)
+      if (m === "GET" && p === "/api/appearance/background") {
+        const bg = findBackground(dataDir);
+        if (!bg) return send(res, 404, { error: "no background image" });
+        return fs.stat(bg.file, (err, st) => {
+          if (err || !st.isFile()) return send(res, 404, { error: "no background image" });
+          res.writeHead(200, { "content-type": bg.mime, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" });
+          fs.createReadStream(bg.file).pipe(res);
+        });
+      }
+      if (m === "POST" && p === "/api/appearance/background") {
+        const body = await readBody(req, BG_BODY_LIMIT);
+        if (body.clear === true) {
+          clearBackground(dataDir);
+          return send(res, 200, { ok: true, appearance: store.setBackgroundImage(null) });
+        }
+        const upload = validateBackgroundUpload(body);
+        const meta = saveBackground(dataDir, upload);
+        return send(res, 200, { ok: true, bytes: upload.buf.length, appearance: store.setBackgroundImage(meta) });
+      }
+      if (m === "GET" && p === "/api/hardware") {
+        await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]);
+        return send(res, 200, hardwareSnapshot());
+      }
+      if (m === "GET" && p === "/api/voice/status") {
+        return send(res, 200, await voice.status());
+      }
+      if (m === "POST" && p === "/api/voice/settings") {
+        return send(res, 200, await voice.updateSettings(await readBody(req)));
+      }
+      if (m === "POST" && p === "/api/voice/key") {
+        return send(res, 200, await voice.setKey(await readBody(req, 8 * 1024)));
+      }
+      if (m === "POST" && p === "/api/voice/session") {
+        await readBody(req);
+        try { return send(res, 200, await voice.createSession()); } catch (e) {
+          return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsKey ? { needsKey: true } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
+        }
+      }
+      if (m === "POST" && p === "/api/voice/tool") {
+        return send(res, 200, await voice.runTool(await readBody(req, 64 * 1024)));
+      }
+      if (m === "GET" && p === "/api/safety") {
+        return send(res, 200, { safety: store.getSafety(), claude: runners.claudeStatus ? runners.claudeStatus() : null, local: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots() });
+      }
+      if (m === "POST" && p === "/api/safety") {
+        const body = await readBody(req);
+        const safety = store.setSafety(body);
+        applySafety();
+        orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
+        orchestrator.wakeGuardWaiters();
+        return send(res, 200, { safety, claude: runners.claudeStatus ? runners.claudeStatus() : null });
+      }
+      if (m === "POST" && p === "/api/sync-antigravity") {
+        const body = await readBody(req);
+        const on = store.setSyncAntigravity(Boolean(body.enabled));
+        updateSyncWatcher();
+        return send(res, 200, { syncAntigravity: on, protocol: store.getProtocol() });
+      }
+      if (m === "POST" && p === "/api/projects") {
+        const body = await readBody(req);
+        return send(res, 201, store.addProject(body));
+      }
+      if (m === "POST" && p === "/api/threads") {
+        const body = await readBody(req);
+        return send(res, 201, store.addThread(body));
+      }
+      let mm;
+      if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/messages$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        return send(res, 200, store.getMessages(mm[1]));
+      }
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
+        const body = await readBody(req, MAX_MESSAGE_BODY);
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (!body.text || typeof body.text !== "string") return send(res, 400, { error: "text required" });
+        // Optional image attachments: [{ name, dataUrl }] -> saved under <dataDir>/attachments, path handed to the Queen.
+        const attachments = [];
+        for (const a of Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : []) {
+          const dm = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(a?.dataUrl || ""));
+          if (!dm) return send(res, 400, { error: "attachments must be png / jpeg / gif / webp data URLs" });
+          const file = `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}${IMAGE_TYPES[dm[1]]}`;
+          fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
+          fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(dm[2], "base64"));
+          attachments.push({ name: String(a.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) });
+        }
+        const msg = store.addMessage(mm[1], { role: "user", text: body.text, meta: attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {} });
+        const prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
+        orchestrator.handleMessage(mm[1], prompt).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
+        return send(res, 202, { accepted: true, messageId: msg.id });
+      }
+      if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
+        const w = store.getWorker(mm[1]);
+        // Already finished: never relabel a done / failed worker as "stopped".
+        if (w && ["done", "failed", "stopped", "blocked"].includes(w.status)) return send(res, 200, { ok: true, alreadyFinished: true, status: w.status, workerId: w.id });
+        const runId = w?.runId || mm[1];
+        const r = await runners.stopRun(runId);
+        if (w) store.upsertWorker({ id: w.id, status: "stopped", endedAt: Date.now() });
+        return send(res, r.ok ? 200 : 404, r);
+      }
+      if (m === "GET" && p === "/api/git/status") {
+        const cwd = projectCwd(url);
+        if (!cwd) return send(res, 400, { error: "no project selected" });
+        const r = await git(["status", "--porcelain=v1", "-b"], cwd);
+        if (!r.ok) return send(res, 500, { error: r.error });
+        const lines = r.stdout.split(/\r?\n/).filter(Boolean);
+        const head = lines[0]?.startsWith("## ") ? lines.shift().slice(3) : "";
+        return send(res, 200, { branch: head.replace(/^(?:No commits yet|Initial commit) on /, "").split("...")[0].replace(/ \[.*\]$/, ""), head, changes: lines.map((l) => ({ status: l.slice(0, 2), path: l.slice(3) })), count: lines.length });
+      }
+      if (m === "GET" && p === "/api/git/diff") {
+        const cwd = projectCwd(url);
+        if (!cwd) return send(res, 400, { error: "no project selected" });
+        const args = ["diff", ...(url.searchParams.get("staged") === "1" ? ["--cached"] : []), "--no-color"];
+        const file = url.searchParams.get("path");
+        if (file) args.push("--", file);
+        const r = await git(args, cwd);
+        if (!r.ok) return send(res, 500, { error: r.error });
+        return send(res, 200, { diff: r.stdout });
+      }
+      if (m === "GET" && p === "/api/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
+        clients.add(res);
+        req.on("close", () => clients.delete(res));
+        return;
+      }
+      if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
+
+      // ---- static web/ ----
+      if (m !== "GET" && m !== "HEAD") return send(res, 405, { error: "method not allowed" });
+      const rel = decodeURIComponent(p === "/" ? "/index.html" : p);
+      const full = path.resolve(webDir, "." + rel);
+      if (!full.startsWith(path.resolve(webDir) + path.sep)) return send(res, 403, { error: "forbidden" });
+      fs.stat(full, (err, st) => {
+        if (err || !st.isFile()) return send(res, 404, { error: "not found" });
+        res.writeHead(200, { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
+        if (m === "HEAD") return res.end();
+        fs.createReadStream(full).pipe(res);
+      });
+    } catch (e) {
+      send(res, e.status || 400, { error: String(e?.message || e) });
+    }
+  });
+
+  const heartbeat = setInterval(() => { for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
+  heartbeat.unref();
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => { server.off("error", reject); resolve(); });
+  });
+  boundPort = server.address().port;
+  const url = `http://${host}:${boundPort}`;
+
+  let closed = false;
+  const close = async () => {
+    if (closed) return; closed = true;
+    clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns();
+    clearInterval(syncTimer); syncTimer = null;
+    metrics.close();
+    try { await terminal.stopAll(); } catch { /* best effort */ }
+    for (const c of clients) { try { c.end(); } catch { /* gone */ } }
+    clients.clear();
+    await new Promise((r) => server.close(() => r()));
+    server.closeAllConnections?.();
+  };
+
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, orchestrator, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  const app = await startServer();
+  console.log(`Hivemind Desktop server listening on ${app.url}${app.requireAuth ? " (access token required)" : ""}`);
+  let stopping = false;
+  const shutdown = async (sig) => {
+    if (stopping) return; stopping = true;
+    console.log(`\n${sig}: stopping active runs, terminal and metrics helper, then closing server...`);
+    const force = setTimeout(() => process.exit(1), 10_000); // never hang on shutdown
+    force.unref();
+    try { app.metrics.close(); } catch { /* ignore */ }
+    try { await realRunners.killAll(); } catch { /* ignore */ }
+    try { await app.close(); } catch { /* ignore */ }
+    process.exit(0);
+  };
+  // SIGHUP: console window closed / terminal hung up. SIGBREAK: Ctrl+Break on Windows. Both must clean up too.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
+    try { process.on(sig, () => shutdown(sig)); } catch { /* signal not supported on this platform */ }
+  }
+  // Desktop shell: exit by ourselves if the parent (Tauri) process disappears without killing us.
+  const parentPid = Number(process.env.HIVEMIND_PARENT_PID);
+  if (Number.isInteger(parentPid) && parentPid > 0) {
+    const watch = setInterval(() => { try { process.kill(parentPid, 0); } catch { clearInterval(watch); shutdown("parent exited"); } }, 2000);
+    watch.unref();
+  }
+  // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).
+  process.on("exit", () => { try { app.metrics.close(); } catch { /* ignore */ } });
+}

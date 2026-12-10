@@ -1,0 +1,535 @@
+// Unified runners for official CLIs + local model servers, with process-tree tracking and killing.
+// Prompts go through stdin wherever the CLI supports it (never through a shell command line).
+// Full assistant output is always kept untruncated, alongside a structured step stream.
+import { spawn, execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { scrubWorkerText } from "./keystore.mjs";
+
+/** runId -> { runId, pid, providerId, kind, startedAt, child?, abort?, done } */
+export const activeRuns = new Map();
+const listeners = new Set();
+export function onRunsChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+function changed() { for (const fn of listeners) { try { fn(listRuns()); } catch { /* listener error */ } } }
+
+export function listRuns() {
+  return [...activeRuns.values()].map(({ runId, pid, providerId, kind, startedAt, label }) => ({ runId, pid, providerId, kind, startedAt, label }));
+}
+
+const isWin = process.platform === "win32";
+
+/** Kill a whole OS process tree. Windows: taskkill /T /F. POSIX: SIGTERM to the process group, then the pid. */
+export function killProcessTree(pid, { timeoutMs = 5000 } = {}) {
+  return new Promise((resolve) => {
+    if (!pid) return resolve({ pid, ok: false, error: "no pid" });
+    if (isWin) {
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: timeoutMs }, (err, stdout, stderr) => {
+        resolve({ pid, ok: !err, error: err ? String(stderr || err.message).trim().slice(0, 200) : null });
+      });
+    } else {
+      let ok = false;
+      try { process.kill(-pid, "SIGTERM"); ok = true; } catch { /* not a group leader */ }
+      try { process.kill(pid, "SIGTERM"); ok = true; } catch { /* already gone */ }
+      resolve({ pid, ok });
+    }
+  });
+}
+
+/** Stop one tracked run (process tree or local fetch). */
+export async function stopRun(runId) {
+  const r = activeRuns.get(runId);
+  if (!r) return { runId, ok: false, error: "not running" };
+  r.stopped = true;
+  if (r.abort) { r.abort.abort(); activeRuns.delete(runId); changed(); return { runId, ok: true, kind: "local" }; }
+  const res = await killProcessTree(r.pid);
+  return { runId, ...res };
+}
+
+/** END NOW: kill every tracked run. */
+export async function killAll() {
+  const ids = [...activeRuns.keys()];
+  return Promise.all(ids.map((id) => stopRun(id)));
+}
+
+// ---------------------------------------------------------------- Claude account safety guard
+// Consumer-login claude.exe: cap simultaneous processes and space out headless `claude -p` starts.
+// API-key mode (opt-in AND an API key present in the environment) bypasses both limits.
+// The clock/timer are injectable so tests can drive cooldowns deterministically without real waits.
+
+export const DEFAULT_SAFETY = Object.freeze({
+  claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
+  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+});
+let safety = { ...DEFAULT_SAFETY };
+// Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
+let storedAnthropicKey = null;
+
+/** Hand the decrypted stored Anthropic key to the runner (null clears it). Only used when claudeApiKeyMode is ON. */
+export function configureSecrets({ anthropicApiKey = null } = {}) {
+  storedAnthropicKey = typeof anthropicApiKey === "string" && anthropicApiKey ? anthropicApiKey : null;
+  pumpClaude();
+  return { hasAnthropicKey: Boolean(storedAnthropicKey) };
+}
+/** Scrub the stored Anthropic key (and any sk-ant-... key) from worker output before it is emitted or saved. */
+export function scrubSecrets(text) {
+  return scrubWorkerText(text, [storedAnthropicKey, process.env.ANTHROPIC_API_KEY]);
+}
+const claudeGate = { active: 0, lastStartAt: 0, waiters: [], timer: null };
+const REAL_CLOCK = Object.freeze({ now: () => Date.now(), setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t) });
+let clock = REAL_CLOCK;
+
+export function configureSafety(s = {}) {
+  safety = { ...DEFAULT_SAFETY, ...s, telemetryEnabled: false }; // telemetry is hard-off, whatever is passed in
+  pumpClaude();
+  pumpLocal();
+  return claudeStatus();
+}
+
+/** Inject a clock for tests: { now(), setTimer(fn, ms), clearTimer(t) }. Call with no argument to restore the real clock. */
+export function setClaudeClock(c = null) {
+  if (claudeGate.timer != null) clock.clearTimer(claudeGate.timer);
+  claudeGate.timer = null;
+  clock = c ? { ...REAL_CLOCK, ...c } : REAL_CLOCK;
+  pumpClaude();
+}
+
+/**
+ * True only when the user opted in AND an API key is present - either saved in the encrypted key store or set in the
+ * environment (the key itself is never read out or logged).
+ */
+export function apiKeyModeActive(env = process.env) {
+  return Boolean(safety.claudeApiKeyMode) && (Boolean(storedAnthropicKey) || Boolean(env.ANTHROPIC_API_KEY));
+}
+
+export function claudeLimits() {
+  if (apiKeyModeActive()) return { maxConcurrent: Infinity, cooldownMs: 0, apiKeyMode: true };
+  return { maxConcurrent: Math.max(1, Math.floor(safety.claudeMaxConcurrent || 1)), cooldownMs: Math.max(0, Math.floor(safety.claudeCooldownSec || 0)) * 1000, apiKeyMode: false };
+}
+
+/** Milliseconds until the cooldown allows the next claude -p start (0 = now). */
+export function claudeCooldownRemainingMs() {
+  const { cooldownMs } = claudeLimits();
+  if (!claudeGate.lastStartAt || !cooldownMs) return 0;
+  return Math.max(0, claudeGate.lastStartAt + cooldownMs - clock.now());
+}
+
+export function claudeStatus() {
+  const l = claudeLimits();
+  const atCap = claudeGate.active >= l.maxConcurrent;
+  const cooldownRemainingMs = claudeCooldownRemainingMs();
+  return {
+    active: claudeGate.active, queued: claudeGate.waiters.length, lastStartAt: claudeGate.lastStartAt,
+    maxConcurrent: l.maxConcurrent === Infinity ? null : l.maxConcurrent, cooldownSec: l.cooldownMs / 1000,
+    cooldownRemainingMs, canStartNow: !atCap && cooldownRemainingMs === 0 && claudeGate.waiters.length === 0,
+    waitReason: atCap ? "concurrency cap reached" : (cooldownRemainingMs > 0 ? "cooldown" : null),
+    apiKeyModeActive: l.apiKeyMode, safety: { ...safety },
+  };
+}
+
+function pumpClaude() {
+  if (claudeGate.timer != null) clock.clearTimer(claudeGate.timer);
+  claudeGate.timer = null;
+  while (claudeGate.waiters.length) {
+    const { maxConcurrent, cooldownMs } = claudeLimits();
+    if (claudeGate.active >= maxConcurrent) return; // woken again by release()
+    const wait = claudeGate.lastStartAt ? claudeGate.lastStartAt + cooldownMs - clock.now() : 0;
+    if (wait > 0) { claudeGate.timer = clock.setTimer(pumpClaude, wait); claudeGate.timer?.unref?.(); return; }
+    const w = claudeGate.waiters.shift();
+    claudeGate.active++; claudeGate.lastStartAt = clock.now();
+    let released = false;
+    w.resolve(() => { if (released) return; released = true; claudeGate.active--; pumpClaude(); });
+  }
+}
+
+/** Wait for a claude.exe slot. Resolves to a release() function; rejects if the signal aborts first. */
+export function acquireClaudeSlot({ signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const w = { resolve, reject };
+    if (signal) {
+      if (signal.aborted) return reject(new Error("cancelled"));
+      signal.addEventListener("abort", () => {
+        const i = claudeGate.waiters.indexOf(w);
+        if (i >= 0) { claudeGate.waiters.splice(i, 1); reject(new Error("cancelled")); }
+      }, { once: true });
+    }
+    claudeGate.waiters.push(w);
+    pumpClaude();
+  });
+}
+
+/** Test helper: forget cooldown/active history. */
+export function resetClaudeGate() {
+  if (claudeGate.timer != null) clock.clearTimer(claudeGate.timer);
+  claudeGate.active = 0; claudeGate.lastStartAt = 0; claudeGate.waiters.length = 0; claudeGate.timer = null;
+}
+
+/**
+ * Child env for consumer claude.exe. Without claudeApiKeyMode, ANTHROPIC_API_KEY is removed (any letter case) so a key
+ * that happens to be set on this PC can never switch the CLI to pay-per-token API billing behind the user's back.
+ * With claudeApiKeyMode ON and a key saved in the encrypted key store, that stored key is injected.
+ */
+export function claudeChildEnv(baseEnv = process.env) {
+  const env = { ...baseEnv, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  if (!safety.claudeApiKeyMode) {
+    for (const k of Object.keys(env)) if (k.toUpperCase() === "ANTHROPIC_API_KEY") delete env[k];
+  } else if (storedAnthropicKey) {
+    // API-key mode with a key saved in the encrypted store: hand exactly that key to the child (one canonical name).
+    for (const k of Object.keys(env)) if (k.toUpperCase() === "ANTHROPIC_API_KEY") delete env[k];
+    env.ANTHROPIC_API_KEY = storedAnthropicKey;
+  }
+  return env;
+}
+
+// ---------------------------------------------------------------- local model concurrency gate
+// Only settings.safety.localMaxConcurrent local inferences (Ollama / LM Studio / custom) run at once, so parallel
+// workers cannot exhaust VRAM / RAM. Extra local runs wait in FIFO order and can be stopped while waiting.
+
+const localGate = { active: 0, waiters: [] };
+
+export function localLimit() {
+  const n = safety.localMaxConcurrent;
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+export function localStatus() {
+  return { active: localGate.active, queued: localGate.waiters.length, maxConcurrent: localLimit() };
+}
+
+function pumpLocal() {
+  while (localGate.waiters.length && localGate.active < localLimit()) {
+    const w = localGate.waiters.shift();
+    localGate.active++;
+    let released = false;
+    w.resolve(() => { if (released) return; released = true; localGate.active--; pumpLocal(); });
+  }
+}
+
+/** Wait for a local-inference slot. Resolves to release(); rejects if the signal aborts first. */
+export function acquireLocalSlot({ signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const w = { resolve, reject };
+    if (signal) {
+      if (signal.aborted) return reject(new Error("cancelled"));
+      signal.addEventListener("abort", () => {
+        const i = localGate.waiters.indexOf(w);
+        if (i >= 0) { localGate.waiters.splice(i, 1); reject(new Error("cancelled")); }
+      }, { once: true });
+    }
+    localGate.waiters.push(w);
+    pumpLocal();
+  });
+}
+
+/** Test helper. */
+export function resetLocalGate() { localGate.active = 0; localGate.waiters.length = 0; }
+
+function needsCmdWrapper(file) {
+  return isWin && /\.(cmd|bat)$/i.test(file);
+}
+
+function cmdQuote(a) {
+  const s = String(a);
+  if (/[\r\n"%^&|<>!]/.test(s)) throw new Error("unsafe argument for a .cmd shim (prompts must go through stdin)");
+  return /[\s]/.test(s) || s === "" ? `"${s}"` : s;
+}
+
+/**
+ * Spawn a tracked child. stdout is split into lines for onLine; stderr goes to onStderr.
+ * Returns { runId, pid, child, done: Promise<{ code, signal, stopped }> }.
+ */
+/** Copy of env without the server's per-launch API access token (any letter case): child processes never see it. */
+export function stripAccessToken(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (k.toUpperCase() === "HIVEMIND_ACCESS_TOKEN") delete out[k];
+  return out;
+}
+
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null } = {}) {
+  let cmd = file; let argv = args; const extra = {};
+  if (needsCmdWrapper(file)) {
+    cmd = process.env.ComSpec || "cmd.exe";
+    argv = ["/d", "/s", "/c", `"${[`"${file}"`, ...args.map(cmdQuote)].join(" ")}"`];
+    extra.windowsVerbatimArguments = true;
+  }
+  const child = spawn(cmd, argv, { cwd, env: stripAccessToken(env), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
+  const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
+  const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false };
+  activeRuns.set(runId, rec);
+  changed();
+  let buf = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
+  });
+  child.stderr.on("data", (c) => onStderr?.(c));
+  child.stdin.on("error", () => { /* child exited before reading stdin */ });
+  if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
+  const done = new Promise((resolve) => {
+    let settled = false;
+    const fin = (code, signal, error) => {
+      if (settled) return; settled = true;
+      if (buf) { onLine?.(buf); buf = ""; }
+      activeRuns.delete(runId); changed();
+      resolve({ code, signal, stopped: rec.stopped, error });
+    };
+    child.on("error", (e) => fin(null, null, e.message));
+    child.on("close", (code, signal) => fin(code, signal));
+  });
+  return { runId, pid: child.pid, child, done };
+}
+
+// ---------------------------------------------------------------- arg builders
+
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export function normEffort(e, fallback = "medium") { return EFFORTS.includes(e) ? e : fallback; }
+
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [] }) {
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--strict-mcp-config", "--model", model || "claude-opus-5-5", "--effort", normEffort(effort, "medium")];
+  if (readOnly) a.push("--tools", "Read,Grep,Glob", "--permission-mode", "bypassPermissions");
+  else a.push("--dangerously-skip-permissions");
+  if (resume) a.push("--resume", resume);
+  for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
+  return a;
+}
+
+/** agy model ids carry an effort suffix (e.g. claude-opus-5-5-high). */
+export function agyModelId(model, effort) {
+  const m = model || "gemini-4-neon";
+  if (/-(low|medium|high|xhigh)$/.test(m) || /orchestrator/.test(m)) return m;
+  let e = normEffort(effort, "medium");
+  if (e === "max") e = "xhigh";
+  if (e === "xhigh" && /^(claude|gemini-4-carbon)/.test(m)) e = "high";
+  return `${m}-${e}`;
+}
+
+export function buildAgyArgs({ prompt, model, effort, readOnly, resume, addDirs = [] }) {
+  const p = String(prompt || "");
+  const a = ["-p", p.startsWith("-") ? ` ${p}` : p, "--output-format", "stream-json", "--model", agyModelId(model, effort), "--effort", normEffort(effort, "medium")];
+  if (resume) a.push("--conversation", resume);
+  if (!readOnly) a.push("--dangerously-skip-permissions");
+  for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
+  return a;
+}
+
+export function buildCodexArgs({ model, effort, readOnly, resume, cwd }) {
+  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.2-astra", "-c", `model_reasoning_effort="${normEffort(effort, "medium") === "max" ? "xhigh" : normEffort(effort, "medium")}"`];
+  if (resume) return ["exec", "resume", resume, ...common, "-"];
+  return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];
+}
+
+export function buildQwenArgs({ model, readOnly }) {
+  // Prompt is piped through stdin (non-interactive mode); no prompt text on the command line.
+  const a = [];
+  if (model) a.push("-m", model);
+  if (!readOnly) a.push("--yolo");
+  return a;
+}
+
+export function buildCopilotArgs({ prompt, model, readOnly }) {
+  const a = ["-p", String(prompt || "")];
+  if (model) a.push("--model", model);
+  if (!readOnly) a.push("--allow-all-tools");
+  return a;
+}
+
+export function buildGenericArgs(cli, { prompt, readOnly }) {
+  switch (cli) {
+    case "gemini": return readOnly ? [] : ["--yolo"]; // stdin prompt
+    case "aider": return ["--message", String(prompt || ""), "--yes-always", "--no-auto-commits"];
+    case "opencode": return ["run", String(prompt || "")];
+    default: return [];
+  }
+}
+
+// ---------------------------------------------------------------- stream parsers
+
+/** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
+export function createStreamParser(kind) {
+  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = [];
+  const push = (line) => {
+    const s = String(line).trim();
+    if (!s) return [];
+    let ev;
+    try { ev = JSON.parse(s); } catch { steps.push({ type: "raw", text: s }); texts.push(s); return [{ type: "raw", text: s }]; }
+    const out = [];
+    const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
+    if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }
+    if (ev.type === "rate_limit_event" && ev.rate_limit_info) { rateLimits.push(ev.rate_limit_info); out.push({ type: "rate_limit", info: ev.rate_limit_info }); }
+    // Claude-style assistant message blocks
+    const content = ev.message?.content;
+    if (ev.type === "assistant" && Array.isArray(content)) {
+      for (const b of content) {
+        if (b.type === "text" && b.text) { texts.push(b.text); out.push({ type: "text", text: b.text }); }
+        else if (b.type === "tool_use") out.push({ type: "tool", name: b.name, detail: b.input?.command || b.input?.file_path || b.input?.pattern || b.input?.description || "" });
+      }
+    }
+    // Codex exec --json (new + legacy shapes)
+    const item = ev.item;
+    if (item && (ev.type === "item.completed")) {
+      if (item.type === "agent_message" && item.text) { texts.push(item.text); out.push({ type: "text", text: item.text }); }
+      else if (item.type === "command_execution") out.push({ type: "tool", name: "shell", detail: item.command || "" });
+      else if (item.type === "file_change") out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
+    }
+    if (ev.msg?.type === "agent_message" && ev.msg.message) { texts.push(ev.msg.message); out.push({ type: "text", text: ev.msg.message }); }
+    // agy / generic text events
+    if (kind === "agy" && ev.type !== "result") {
+      const t = typeof ev.text === "string" ? ev.text : (typeof ev.delta === "string" ? ev.delta : (typeof ev.content === "string" ? ev.content : null));
+      if (t) { texts.push(t); out.push({ type: "text", text: t }); }
+    }
+    if (ev.type === "result" || (kind === "agy" && typeof ev.response === "string" && ev.status)) {
+      const t = typeof ev.result === "string" ? ev.result : (typeof ev.response === "string" ? ev.response : null);
+      if (t != null) result = t;
+      isError = Boolean(ev.is_error) || (ev.status && ev.status !== "SUCCESS");
+      out.push({ type: "result", text: t, isError });
+    }
+    if (ev.type === "turn.failed" || ev.type === "error") { isError = true; out.push({ type: "error", text: ev.error?.message || ev.message || "error" }); }
+    steps.push(...out);
+    return out;
+  };
+  return {
+    push,
+    finish: () => ({ text: result != null ? result : texts.join(kind === "agy" ? "" : "\n\n"), steps, sessionId, isError, rateLimits }),
+  };
+}
+
+// ---------------------------------------------------------------- local model runner (Ollama / OpenAI-compatible)
+
+export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch }) {
+  const base = String(baseUrl).replace(/\/+$/, "");
+  const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: String(prompt || "") }];
+  const isOllama = localKind === "ollama";
+  const url = isOllama ? `${base}/api/chat` : `${base}/v1/chat/completions`;
+  const res = await fetchImpl(url, {
+    method: "POST", signal, headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model, messages, stream: true }),
+  });
+  if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
+  const dec = new TextDecoder(); let buf = ""; let text = ""; const steps = [];
+  const handle = (line) => {
+    let s = line.trim();
+    if (!s) return;
+    if (!isOllama) { if (!s.startsWith("data:")) return; s = s.slice(5).trim(); if (s === "[DONE]") return; }
+    let j; try { j = JSON.parse(s); } catch { return; }
+    const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
+    if (t) { text += t; onEvent?.({ type: "text", text: t }); }
+  };
+  for await (const chunk of res.body) {
+    buf += dec.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+  }
+  if (buf) handle(buf);
+  steps.push({ type: "result", text });
+  return { text, steps };
+}
+
+// ---------------------------------------------------------------- unified entry point
+
+/**
+ * Effective read-only mode for a run: an explicit boolean from the caller always wins (the orchestrator passes
+ * readOnly: false for a `/f` Fable edit worker and readOnly: true for every Queen run); without one, the provider's
+ * catalog default applies (Fable = read-only Queen seat).
+ */
+export function resolveReadOnly(readOnly, provider = {}) {
+  return typeof readOnly === "boolean" ? readOnly : Boolean(provider?.readOnly);
+}
+
+/**
+ * Start a run for a provider. Returns { runId, pid, promise } where promise resolves to
+ * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model }.
+ */
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl } = {}) {
+  if (!provider) throw new Error("provider required");
+  const m = model || provider.model || "";
+  const eff = effort || provider.effort || "medium";
+  const ro = resolveReadOnly(readOnly, provider);
+  const fullPrompt = system ? `${system}\n\n${prompt}` : String(prompt || "");
+
+  if (provider.runner === "local") {
+    const abort = new AbortController();
+    const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
+    const rec = { runId, pid: null, providerId: provider.id, kind: "local-queued", label: provider.label, startedAt: Date.now(), abort, stopped: false };
+    activeRuns.set(runId, rec);
+    changed();
+    const ls = localStatus();
+    if (ls.active >= ls.maxConcurrent) onEvent?.({ type: "queued", reason: "local model gate: localMaxConcurrent reached", ...ls });
+    const promise = acquireLocalSlot({ signal: abort.signal }).then(
+      async (release) => {
+        try {
+          rec.kind = "local"; changed();
+          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl });
+          return { ok: true, code: 0, stopped: false, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
+        } catch (e) {
+          return { ok: false, code: null, stopped: abort.signal.aborted, text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
+        } finally { release(); }
+      },
+      () => ({ ok: false, code: null, stopped: true, text: "", steps: [], error: "cancelled while queued", providerId: provider.id, model: m }),
+    ).finally(() => { if (activeRuns.delete(runId)) changed(); });
+    return { runId, pid: null, promise };
+  }
+
+  if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
+  let args; let stdinText = fullPrompt; let parserKind = "text";
+  switch (provider.runner) {
+    case "claude": args = buildClaudeArgs({ model: m, effort: eff, readOnly: ro, resume, addDirs }); parserKind = "claude"; break;
+    case "agy": args = buildAgyArgs({ prompt: fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs }); stdinText = null; parserKind = "agy"; break;
+    case "codex": args = buildCodexArgs({ model: m, effort: eff, readOnly: ro, resume, cwd }); parserKind = "codex"; break;
+    case "qwen": args = buildQwenArgs({ model: m, readOnly: ro }); break;
+    case "copilot": args = buildCopilotArgs({ prompt: fullPrompt, model: m, readOnly: ro }); stdinText = null; break;
+    case "generic": {
+      args = buildGenericArgs(provider.cli, { prompt: fullPrompt, readOnly: ro });
+      if (provider.cli === "aider" || provider.cli === "opencode") stdinText = null;
+      break;
+    }
+    default: throw new Error(`unknown runner '${provider.runner}'`);
+  }
+  const parser = createStreamParser(parserKind);
+  const rawLines = []; let stderr = "";
+  // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
+  // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
+  const env = provider.runner === "claude" ? claudeChildEnv(process.env) : process.env;
+  const spawnNow = (runId) => spawnTracked(provider.binPath, args, {
+    cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId,
+    onLine: (line) => {
+      if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
+      for (const ev of parser.push(line)) onEvent?.(ev);
+    },
+    onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
+  });
+  const finish = ({ code, stopped, error }) => {
+    const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
+    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || null, providerId: provider.id, model: m, args: redactArgs(args) };
+  };
+
+  if (provider.runner !== "claude") {
+    const { runId, pid, done } = spawnNow(null);
+    return { runId, pid, promise: done.then(finish) };
+  }
+
+  // claude.exe: wait for the account safety gate (concurrency cap + cooldown) before spawning.
+  const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
+  const abort = new AbortController();
+  activeRuns.set(runId, { runId, pid: null, providerId: provider.id, kind: "claude-queued", label: provider.label, startedAt: Date.now(), abort, stopped: false });
+  changed();
+  const status = claudeStatus();
+  if (!status.canStartNow) onEvent?.({ type: "queued", reason: `claude safety gate: ${status.waitReason || "queue"}`, waitMs: status.cooldownRemainingMs, ...status });
+  const promise = acquireClaudeSlot({ signal: abort.signal }).then(
+    async (release) => {
+      if (abort.signal.aborted) { release(); return finish({ code: null, stopped: true }); }
+      let h;
+      try { h = spawnNow(runId); } catch (e) { release(); throw e; }
+      onEvent?.({ type: "started", pid: h.pid });
+      try { return finish(await h.done); } finally { release(); }
+    },
+    () => finish({ code: null, stopped: true, error: "cancelled while queued" }),
+  );
+  return { runId, pid: null, promise };
+}
+
+/** For logs: show args without the prompt text. */
+function redactArgs(args) {
+  return args.map((a, i) => (i > 0 && (args[i - 1] === "-p" || args[i - 1] === "--message" || args[i - 1] === "run") && a.length > 40 ? `<prompt ${a.length} chars>` : a));
+}

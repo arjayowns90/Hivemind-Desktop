@@ -1,0 +1,571 @@
+// Standalone app state + optional "Sync Antigravity" bridge + deterministic planned.md updater.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { PROTOCOLS, PRIOS } from "./router.mjs";
+import { DEFAULT_ORDER } from "./discovery.mjs";
+import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
+import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
+
+export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout };
+
+export function defaultDataDir(env = process.env, platform = process.platform) {
+  if (env.HIVEMIND_DESKTOP_DATA_DIR) return env.HIVEMIND_DESKTOP_DATA_DIR;
+  if (platform === "win32") return path.join(env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "HivemindDesktop");
+  if (platform === "darwin") return path.join(os.homedir(), "Library", "Application Support", "HivemindDesktop");
+  return path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "HivemindDesktop");
+}
+
+export function defaultSwarmStatePath(env = process.env) {
+  return env.CLI_SWARM_STATE || path.join(os.homedir(), ".gemini", "config", "cli_swarm_state.json");
+}
+
+export function readJsonSafe(p) {
+  try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
+}
+
+/**
+ * Read a JSON state file, distinguishing "missing" from "corrupt". A corrupt (unparseable / non-object) file is
+ * copied to `<file>.<timestamp>.corrupt.bak` before the caller starts fresh, so nothing is ever silently wiped.
+ * Returns { data, status: "ok" | "missing" | "corrupt" | "unreadable", backupPath? }.
+ */
+export function loadJsonWithRecovery(p, { now = Date.now } = {}) {
+  let raw;
+  try { raw = fs.readFileSync(p, "utf8"); } catch (e) {
+    return { data: null, status: e?.code === "ENOENT" ? "missing" : "unreadable", error: String(e?.message || e) };
+  }
+  try {
+    const data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (data && typeof data === "object" && !Array.isArray(data)) return { data, status: "ok" };
+  } catch { /* corrupt: fall through */ }
+  const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-");
+  const backupPath = `${p}.${stamp}.corrupt.bak`;
+  try { fs.copyFileSync(p, backupPath); } catch (e) { return { data: null, status: "corrupt", backupPath: null, error: String(e?.message || e) }; }
+  return { data: null, status: "corrupt", backupPath };
+}
+
+export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starting"]);
+
+/** Transient Windows sharing violations (antivirus / indexer / another reader holding the target open). */
+export const RENAME_RETRY_CODES = Object.freeze(["EPERM", "EBUSY", "EACCES"]);
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) { Atomics.wait(sleepBuf, 0, 0, ms); }
+
+/**
+ * fs.renameSync with a Windows-safe retry loop: up to `retries` extra attempts, `delayMs` apart, on EPERM / EBUSY /
+ * EACCES. Any other error (or the last transient one) is thrown. Returns the number of attempts made.
+ */
+export function renameWithRetry(src, dst, { retries = 15, delayMs = 40, renameImpl = fs.renameSync, sleepImpl = sleepSync } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameImpl(src, dst);
+      return attempt;
+    } catch (e) {
+      if (!RENAME_RETRY_CODES.includes(e?.code) || attempt > retries) throw e;
+      sleepImpl(delayMs);
+    }
+  }
+}
+
+/** Atomic write: temp file in the same folder, then rename (with retry) over the target. */
+export function writeFileAtomic(p, data, renameOpts = {}) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  // Write + fsync the temp file BEFORE the rename, so a power cut can never leave a renamed-but-empty state file.
+  const fd = fs.openSync(tmp, "w");
+  try {
+    fs.writeSync(fd, data, null, "utf8");
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  try {
+    renameWithRetry(tmp, p, renameOpts);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.stringify(obj, null, 2), renameOpts); }
+
+const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
+
+// telemetryEnabled is hardcoded false: this app never sends external telemetry and never reads the Claude account file.
+// Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
+// hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
+export const DEFAULT_SAFETY = Object.freeze({
+  claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
+  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+});
+
+/** Integer ranges for every numeric safety setting: [min, max]. */
+export const SAFETY_RANGES = Object.freeze({
+  claudeMaxConcurrent: [1, 10], claudeCooldownSec: [0, 120], maxParallelWorkers: [1, 12], localMaxConcurrent: [1, 4],
+  minFreeRamGb: [2, 32], maxGpuPct: [50, 100], maxVramPct: [50, 100],
+});
+
+const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+
+/** settings.localModel: "" = auto-pick, otherwise the exact local model name to use. */
+export function normalizeLocalModel(v) {
+  if (typeof v !== "string") throw new Error("localModel must be a string (\"\" = auto-pick)");
+  const s = v.trim();
+  if (s.length > 200 || /[\r\n]/.test(s)) throw new Error("localModel must be a single line of at most 200 characters");
+  return s;
+}
+
+/** Validate + merge a safety patch. Throws on bad values (never silently clamps user input). */
+export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
+  const out = { ...DEFAULT_SAFETY, ...base };
+  if (patch == null || typeof patch !== "object") throw new Error("safety must be an object");
+  if ("claudeMaxConcurrent" in patch) {
+    const n = patch.claudeMaxConcurrent; const [lo, hi] = SAFETY_RANGES.claudeMaxConcurrent;
+    if (!intIn(n, lo, hi)) throw new Error(`claudeMaxConcurrent must be an integer >= ${lo} and <= ${hi}`);
+    out.claudeMaxConcurrent = n;
+  }
+  if ("claudeCooldownSec" in patch) {
+    const n = patch.claudeCooldownSec; const [lo, hi] = SAFETY_RANGES.claudeCooldownSec;
+    if (!intIn(n, lo, hi)) throw new Error(`claudeCooldownSec must be an integer >= ${lo} and <= ${hi}`);
+    out.claudeCooldownSec = n;
+  }
+  for (const k of ["maxParallelWorkers", "localMaxConcurrent", "minFreeRamGb", "maxGpuPct", "maxVramPct"]) {
+    if (!(k in patch)) continue;
+    const [lo, hi] = SAFETY_RANGES[k];
+    if (!intIn(patch[k], lo, hi)) throw new Error(`${k} must be an integer from ${lo} to ${hi}`);
+    out[k] = patch[k];
+  }
+  for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask"]) {
+    if (k in patch) {
+      if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
+      out[k] = patch[k];
+    }
+  }
+  if ("telemetryEnabled" in patch && patch.telemetryEnabled !== false) throw new Error("telemetryEnabled is always false (no external telemetry)");
+  out.telemetryEnabled = false;
+  for (const k of Object.keys(out)) if (!(k in DEFAULT_SAFETY)) delete out[k]; // drop unknown keys
+  return out;
+}
+
+export const STYLES = Object.freeze(["minimal", "command"]);
+export const PALETTES = Object.freeze(["obsidian", "amber", "emerald", "sakura", "amethyst", "cyan", "light"]);
+export const VOICE_MODES = Object.freeze(["realtime", "local"]);
+export const REALTIME_MODELS = Object.freeze(["gpt-realtime-mini", "gpt-realtime"]);
+/** Push-to-talk keys (KeyboardEvent.code values). */
+export const PTT_KEY_RE = /^(Space|F(?:[1-9]|1[0-2])|Control(?:Left|Right)|Alt(?:Left|Right)|Shift(?:Left|Right)|Backquote|Key[A-Z])$/;
+export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20 });
+export const VOICE_AUTO_MUTE_RANGE = Object.freeze([5, 300]);
+
+/** Bring a stored (possibly Milestone 2) voice object onto the Milestone 3 shape without throwing. */
+export function migrateVoice(v = {}) {
+  const out = { ...DEFAULT_VOICE };
+  if (!v || typeof v !== "object") return out;
+  if (v.mode === "openai" || v.mode === "realtime") out.mode = "realtime"; else if (v.mode === "local") out.mode = "local";
+  if (REALTIME_MODELS.includes(v.realtimeModel)) out.realtimeModel = v.realtimeModel;
+  if (typeof v.pushToTalk === "boolean") out.pushToTalk = v.pushToTalk;
+  if (typeof v.pushToTalkKey === "string" && PTT_KEY_RE.test(v.pushToTalkKey)) out.pushToTalkKey = v.pushToTalkKey;
+  if (Number.isInteger(v.autoMuteSec)) out.autoMuteSec = Math.max(VOICE_AUTO_MUTE_RANGE[0], Math.min(VOICE_AUTO_MUTE_RANGE[1], v.autoMuteSec));
+  return out;
+}
+export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "codex", "gclaude"]), quick: Object.freeze(["codex"]) });
+
+const idList = (v, name) => {
+  if (!Array.isArray(v) || v.length > 12 || !v.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))) throw new Error(`${name} must be a list of provider ids`);
+  return [...new Set(v)];
+};
+
+/** Validate the UI-level settings added in Milestone 2. Throws on bad values. Returns a clean patch. */
+export function normalizeUiSettings(patch = {}, cur = {}) {
+  const out = {};
+  if ("style" in patch) { if (!STYLES.includes(patch.style)) throw new Error(`style must be one of ${STYLES.join(", ")}`); out.style = patch.style; }
+  if ("palette" in patch) { if (!PALETTES.includes(patch.palette)) throw new Error(`palette must be one of ${PALETTES.join(", ")}`); out.palette = patch.palette; }
+  if ("displayName" in patch) {
+    if (typeof patch.displayName !== "string" || patch.displayName.length > 40 || /[\r\n<>]/.test(patch.displayName)) throw new Error("displayName must be a short single line");
+    out.displayName = patch.displayName.trim();
+  }
+  if ("metricsEnabled" in patch) { if (typeof patch.metricsEnabled !== "boolean") throw new Error("metricsEnabled must be true or false"); out.metricsEnabled = patch.metricsEnabled; }
+  if ("voice" in patch) {
+    const v = patch.voice; const base = migrateVoice(cur.voice || {});
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("voice must be an object");
+    for (const k of Object.keys(v)) {
+      if (/key$/i.test(k) && k !== "pushToTalkKey") throw new Error("voice API keys are never stored in settings (use the secure key store: POST /api/voice/key)");
+    }
+    if ("mode" in v) { if (!VOICE_MODES.includes(v.mode)) throw new Error(`voice.mode must be one of ${VOICE_MODES.join(", ")}`); base.mode = v.mode; }
+    if ("realtimeModel" in v) { if (!REALTIME_MODELS.includes(v.realtimeModel)) throw new Error(`voice.realtimeModel must be one of ${REALTIME_MODELS.join(", ")}`); base.realtimeModel = v.realtimeModel; }
+    if ("pushToTalk" in v) { if (typeof v.pushToTalk !== "boolean") throw new Error("voice.pushToTalk must be true or false"); base.pushToTalk = v.pushToTalk; }
+    if ("pushToTalkKey" in v) { if (typeof v.pushToTalkKey !== "string" || !PTT_KEY_RE.test(v.pushToTalkKey)) throw new Error("voice.pushToTalkKey must be a key code such as Space, F8 or ControlRight"); base.pushToTalkKey = v.pushToTalkKey; }
+    if ("autoMuteSec" in v) {
+      const [lo, hi] = VOICE_AUTO_MUTE_RANGE;
+      if (!intIn(v.autoMuteSec, lo, hi)) throw new Error(`voice.autoMuteSec must be an integer from ${lo} to ${hi}`);
+      base.autoMuteSec = v.autoMuteSec;
+    }
+    out.voice = base;
+  }
+  if ("council" in patch) {
+    const c = patch.council; const base = { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick], ...(cur.council || {}) };
+    if (!c || typeof c !== "object") throw new Error("council must be an object");
+    if ("seats" in c) base.seats = idList(c.seats, "council.seats");
+    if ("quick" in c) base.quick = idList(c.quick, "council.quick");
+    out.council = base;
+  }
+  // v1.1: visual & surface customizer + FlexLayout docking profiles (both validated strictly, partial patches merge).
+  if ("appearance" in patch) out.appearance = normalizeAppearance(patch.appearance, migrateAppearance(cur.appearance));
+  if ("layout" in patch) out.layout = normalizeLayout(patch.layout, migrateLayout(cur.layout));
+  return out;
+}
+
+function freshState() {
+  return {
+    version: 1,
+    settings: {
+      syncAntigravity: false,
+      localEndpoints: [],
+      cliOverrides: {},
+      enabled: {},
+      style: "minimal",
+      palette: "obsidian",
+      displayName: "",
+      metricsEnabled: false,
+      voice: { ...DEFAULT_VOICE },
+      council: { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick] },
+      appearance: migrateAppearance(null),
+      layout: defaultLayout(),
+      localModel: "",
+      safety: { ...DEFAULT_SAFETY },
+    },
+    protocol: "normal",
+    protocolUpdatedAt: 0,
+    order: [...DEFAULT_ORDER],
+    priorities: {},
+    projects: [],
+    threads: [],
+    messages: {},
+    workers: [],
+    activeProjectId: null,
+  };
+}
+
+export class StateStore {
+  constructor({ dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange } = {}) {
+    this.dataDir = dataDir;
+    this.statePath = path.join(dataDir, "state.json");
+    this.swarmStatePath = swarmStatePath;
+    this.onChange = onChange || (() => {});
+    const loaded = loadJsonWithRecovery(this.statePath);
+    this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
+    const saved = loaded.data;
+    const base = freshState();
+    this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...(saved.settings || {}) } } : base;
+    for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
+    for (const k of ["messages", "priorities"]) if (!this.state[k] || typeof this.state[k] !== "object") this.state[k] = base[k];
+    this.state.settings.voice = migrateVoice(this.state.settings.voice);
+    try { Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} })); } catch {
+      Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });
+    }
+    try { this.state.settings.safety = normalizeSafety(this.state.settings.safety || {}); } catch { this.state.settings.safety = { ...DEFAULT_SAFETY }; }
+    try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
+    this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
+    this.state.settings.layout = migrateLayout(this.state.settings.layout);
+    // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
+    this.protocolOverride = null;
+    // Any worker still marked "working" belongs to a process that died with the previous app session.
+    const stale = this.resetStaleWorkers();
+    if (stale || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+  }
+
+  /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
+  resetStaleWorkers(reason = "Interrupted by shutdown") {
+    let n = 0; const now = Date.now();
+    for (const w of this.state.workers) {
+      if (w && STALE_WORKER_STATUSES.includes(w.status)) { w.status = "stopped"; w.error = reason; w.endedAt = w.endedAt || now; w.updatedAt = now; n++; }
+    }
+    this.recovery.staleWorkersReset += n;
+    return n;
+  }
+
+  getSafety() { return { ...this.state.settings.safety }; }
+
+  setSafety(patch = {}) {
+    this.state.settings.safety = normalizeSafety(patch, this.state.settings.safety);
+    this.save();
+    this.emit("safety", this.state.settings.safety);
+    return this.getSafety();
+  }
+
+  save() {
+    writeJsonAtomic(this.statePath, this.state);
+  }
+
+  emit(type, data) { try { this.onChange(type, data); } catch { /* listener error */ } }
+
+  // ------------------------------------------------ Antigravity sync
+
+  get syncOn() { return Boolean(this.state.settings.syncAntigravity); }
+
+  setSyncAntigravity(enabled) {
+    this.state.settings.syncAntigravity = Boolean(enabled);
+    if (this.syncOn) {
+      // Adopt the shared protocol when turning sync on.
+      const shared = readJsonSafe(this.swarmStatePath);
+      if (shared && PROTOCOLS.includes(shared.protocol)) this.state.protocol = shared.protocol;
+    }
+    this.save();
+    this.emit("settings", { syncAntigravity: this.syncOn });
+    return this.syncOn;
+  }
+
+  /** Merge a patch into the shared swarm state file, preserving every other key (atomic rename). */
+  writeSwarmState(patch) {
+    const cur = readJsonSafe(this.swarmStatePath) || {};
+    writeJsonAtomic(this.swarmStatePath, { ...cur, ...patch, updatedAt: Date.now() });
+  }
+
+  readSwarmState() { return readJsonSafe(this.swarmStatePath); }
+
+  // ------------------------------------------------ protocol / priority
+
+  getProtocol() {
+    if (this.protocolOverride) return this.protocolOverride;
+    if (this.syncOn) {
+      const shared = readJsonSafe(this.swarmStatePath);
+      if (shared && PROTOCOLS.includes(shared.protocol)) return shared.protocol;
+    }
+    return this.state.protocol;
+  }
+
+  /**
+   * Switch the protocol in memory only (no disk I/O, cannot fail on a locked file). getProtocol() returns it until a
+   * later setProtocol() persists successfully. Used by END NOW so workers are stopped before anything is saved.
+   */
+  latchProtocol(protocol) {
+    if (!PROTOCOLS.includes(protocol)) throw new Error(`unknown protocol '${protocol}' (use ${PROTOCOLS.join(", ")})`);
+    this.protocolOverride = protocol;
+    this.state.protocol = protocol;
+    this.state.protocolUpdatedAt = Date.now();
+    this.emit("protocol", { protocol });
+    return protocol;
+  }
+
+  setProtocol(protocol, reason = "") {
+    if (!PROTOCOLS.includes(protocol)) throw new Error(`unknown protocol '${protocol}' (use ${PROTOCOLS.join(", ")})`);
+    const now = Date.now();
+    this.protocolOverride = protocol; // in effect immediately, even if a save below throws
+    this.state.protocol = protocol;
+    this.state.protocolUpdatedAt = now;
+    this.save();
+    if (this.syncOn) this.writeSwarmState({ protocol, protocolUpdatedAt: now, protocolReason: reason || "set from Hivemind Desktop" });
+    this.protocolOverride = null; // persisted: the normal (local / shared file) source is authoritative again
+    this.emit("protocol", { protocol });
+    return protocol;
+  }
+
+  setPriority({ order, id, prio } = {}) {
+    if (Array.isArray(order)) {
+      const clean = [];
+      for (const x of order) if (typeof x === "string" && !clean.includes(x)) clean.push(x);
+      for (const x of this.state.order) if (!clean.includes(x)) clean.push(x);
+      this.state.order = clean;
+    }
+    if (id !== undefined) {
+      if (!PRIOS.includes(prio)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
+      this.state.priorities[id] = prio;
+    }
+    this.save();
+    this.emit("priority", { order: this.state.order, priorities: this.state.priorities });
+    return { order: this.state.order, priorities: this.state.priorities };
+  }
+
+  updateSettings(patch = {}) {
+    const allowed = ["localEndpoints", "cliOverrides", "enabled"];
+    // validate before any change
+    const safety = "safety" in patch ? normalizeSafety(patch.safety, this.state.settings.safety) : null;
+    const localModel = "localModel" in patch ? normalizeLocalModel(patch.localModel) : null;
+    const ui = normalizeUiSettings(patch, this.state.settings);
+    if ("cliOverrides" in patch) {
+      const o = patch.cliOverrides;
+      if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
+      for (const k of Object.keys(o)) if (!o[k].trim()) delete o[k];
+    }
+    Object.assign(this.state.settings, ui);
+    for (const k of allowed) if (k in patch) this.state.settings[k] = patch[k];
+    if (safety) this.state.settings.safety = safety;
+    if (localModel != null) this.state.settings.localModel = localModel;
+    this.save();
+    this.emit("settings", this.state.settings);
+    return this.state.settings;
+  }
+
+  /** Custom background image meta ({ ext, version } or null), set only by the upload / clear endpoint. */
+  setBackgroundImage(meta) {
+    this.state.settings.appearance = { ...migrateAppearance(this.state.settings.appearance), bgImage: meta ? { ext: meta.ext, version: meta.version } : null };
+    if (meta && this.state.settings.appearance.surface !== "image") this.state.settings.appearance.surface = "image";
+    if (!meta && this.state.settings.appearance.surface === "image") this.state.settings.appearance.surface = "solid";
+    this.save();
+    this.emit("settings", this.state.settings);
+    return this.state.settings.appearance;
+  }
+
+  // ------------------------------------------------ projects / threads / messages
+
+  addProject({ name, path: p, plannedPath } = {}) {
+    if (!name || typeof name !== "string") throw new Error("project name required");
+    if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new Error("project path must be an existing folder");
+    const abs = path.resolve(p);
+    const existing = this.state.projects.find((x) => x.path.toLowerCase() === abs.toLowerCase());
+    if (existing) return existing;
+    const planned = plannedPath || (fs.existsSync(path.join(abs, "planned.md")) ? path.join(abs, "planned.md") : null);
+    const proj = { id: newId("proj"), name: name.slice(0, 120), path: abs, plannedPath: planned, createdAt: Date.now() };
+    this.state.projects.push(proj);
+    if (!this.state.activeProjectId) this.state.activeProjectId = proj.id;
+    this.save();
+    this.emit("project", proj);
+    return proj;
+  }
+
+  getProject(id) { return this.state.projects.find((p) => p.id === id) || null; }
+
+  setActiveProject(id) {
+    if (!this.getProject(id)) throw new Error("unknown project");
+    this.state.activeProjectId = id;
+    this.save();
+    this.emit("project", { activeProjectId: id });
+    return id;
+  }
+
+  /** Shared Antigravity protocol (null when sync is off or the file is missing / invalid). */
+  sharedProtocol() {
+    if (!this.syncOn) return null;
+    const s = readJsonSafe(this.swarmStatePath);
+    return s && PROTOCOLS.includes(s.protocol) ? s.protocol : null;
+  }
+
+  addThread({ projectId, title } = {}) {
+    if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
+    const t = { id: newId("thr"), projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
+    this.state.threads.push(t);
+    this.state.messages[t.id] = [];
+    this.save();
+    this.emit("thread", t);
+    return t;
+  }
+
+  getThread(id) { return this.state.threads.find((t) => t.id === id) || null; }
+
+  addMessage(threadId, { role, text, meta = {} }) {
+    const t = this.getThread(threadId);
+    if (!t) throw new Error("unknown thread");
+    const msg = { id: newId("msg"), threadId, role, text: String(text ?? ""), meta, at: Date.now() };
+    (this.state.messages[threadId] ||= []).push(msg);
+    t.updatedAt = msg.at;
+    this.save();
+    this.emit("message", msg);
+    return msg;
+  }
+
+  getMessages(threadId) { return this.state.messages[threadId] || []; }
+
+  // ------------------------------------------------ workers
+
+  upsertWorker(w) {
+    const i = this.state.workers.findIndex((x) => x.id === w.id);
+    const rec = { ...(i >= 0 ? this.state.workers[i] : {}), ...w, updatedAt: Date.now() };
+    if (i >= 0) this.state.workers[i] = rec; else this.state.workers.push(rec);
+    if (this.state.workers.length > 200) this.state.workers = this.state.workers.slice(-200);
+    this.save();
+    this.emit("worker", rec);
+    return rec;
+  }
+
+  getWorker(id) { return this.state.workers.find((w) => w.id === id) || null; }
+
+  /** Shared Antigravity board (read-only view; the shared worker list is never rewritten by this app). */
+  sharedBoard() {
+    if (!this.syncOn) return null;
+    const s = this.readSwarmState();
+    if (!s) return null;
+    const workers = Array.isArray(s.workers) ? s.workers : [];
+    return { title: s.title || "", wave: s.wave ?? null, protocol: s.protocol || null, workerCount: workers.length, active: workers.filter((w) => w && w.status === "working").map((w) => ({ id: w.id, status: w.status, model: w.model || w.provider || "" })).slice(0, 20) };
+  }
+
+  snapshot() {
+    return {
+      ...this.state,
+      protocol: this.getProtocol(),
+      dataDir: this.dataDir,
+      storage: this.syncOn ? "antigravity-sync" : "standalone",
+    };
+  }
+}
+
+// ------------------------------------------------ deterministic planned.md updater
+
+/**
+ * Apply structured ops from the Queen Bee to a planned.md file.
+ * payload: { queenSignedOff: boolean, ops: [
+ *   { op: "tick", match: "substring of an unchecked item" },
+ *   { op: "untick", match: "..." },
+ *   { op: "append_wave", title: "Wave 3 - ...", items: ["...", "..."] },
+ *   { op: "append_item", heading: "exact heading text", text: "..." } ] }
+ * Ticks require queenSignedOff === true. Ambiguous or missing matches are skipped, never guessed.
+ * Untouched lines (and the file's line endings) are preserved byte-for-byte. A .bak copy is written first.
+ */
+export function applyPlannedOps(plannedPath, payload, opts = {}) {
+  const ops = Array.isArray(payload) ? payload : (payload?.ops || []);
+  const signedOff = (Array.isArray(payload) ? opts.queenSignedOff : payload?.queenSignedOff) === true;
+  const result = { ok: true, applied: [], skipped: [], path: plannedPath, written: false };
+  if (!fs.existsSync(plannedPath)) return { ...result, ok: false, error: "planned.md not found" };
+  const original = fs.readFileSync(plannedPath, "utf8");
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const trailing = original.endsWith(eol);
+  const lines = original.split(/\r?\n/);
+  if (trailing) lines.pop();
+
+  const findItem = (match, checked) => {
+    const re = checked ? /^(\s*[-*+]\s+)\[[xX]\](\s+)(.*)$/ : /^(\s*[-*+]\s+)\[ \](\s+)(.*)$/;
+    const hits = [];
+    lines.forEach((l, i) => { const m = l.match(re); if (m && m[3].includes(match)) hits.push(i); });
+    return hits;
+  };
+
+  for (const op of ops) {
+    const kind = op?.op;
+    if (kind === "tick" || kind === "untick") {
+      if (kind === "tick" && !signedOff) { result.skipped.push({ op, reason: "queenSignedOff is not true" }); continue; }
+      if (!op.match || typeof op.match !== "string") { result.skipped.push({ op, reason: "match text required" }); continue; }
+      const hits = findItem(op.match, kind === "untick");
+      if (hits.length !== 1) { result.skipped.push({ op, reason: hits.length ? `ambiguous (${hits.length} matches)` : "no matching item" }); continue; }
+      const i = hits[0];
+      lines[i] = kind === "tick" ? lines[i].replace(/\[ \]/, "[x]") : lines[i].replace(/\[[xX]\]/, "[ ]");
+      result.applied.push({ op, line: i + 1 });
+    } else if (kind === "append_wave") {
+      if (!op.title || !Array.isArray(op.items)) { result.skipped.push({ op, reason: "title and items required" }); continue; }
+      if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
+      lines.push(`## ${String(op.title).replace(/[\r\n]+/g, " ").trim()}`);
+      for (const it of op.items) lines.push(`- [ ] ${String(it).replace(/[\r\n]+/g, " ").trim()}`);
+      result.applied.push({ op });
+    } else if (kind === "append_item") {
+      if (!op.text) { result.skipped.push({ op, reason: "text required" }); continue; }
+      const text = `- [ ] ${String(op.text).replace(/[\r\n]+/g, " ").trim()}`;
+      if (op.heading) {
+        const h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim() === String(op.heading).trim());
+        if (h < 0) { result.skipped.push({ op, reason: "heading not found" }); continue; }
+        let j = h + 1;
+        while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
+        let k = j; while (k > h + 1 && lines[k - 1].trim() === "") k--;
+        lines.splice(k, 0, text);
+      } else {
+        lines.push(text);
+      }
+      result.applied.push({ op });
+    } else {
+      result.skipped.push({ op, reason: `unknown op '${kind}'` });
+    }
+  }
+
+  if (!result.applied.length) return result;
+  const next = lines.join(eol) + (trailing ? eol : "");
+  if (next === original) return result;
+  fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
+  writeFileAtomic(plannedPath, next);
+  result.written = true;
+  return result;
+}

@@ -1,0 +1,304 @@
+// Deterministic cost-aware router + protocol guard.
+// Priority modes:
+//   BURN   - ignores the weekly pace line (usable up to the 98 % cap).
+//   NORMAL - preferred while at/under its pace line; over-pace NORMAL is used only when no BURN or
+//            under-pace NORMAL seat is left.
+//   SAVE   - never picked for autonomous work; a manual slash shortcut overrides it for one task.
+// Claude 5h Queen reserve: standard Claude CLI workers stop at 5h >= 85 % so the Queen keeps headroom.
+
+export const PRIOS = ["burn", "normal", "save"];
+export const PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
+export const HARD_CAP = 98;
+export const CLAUDE_WORKER_5H_CAP = 85;
+/** Default cap on simultaneously active workers (settings.safety.maxParallelWorkers, 1..12). */
+export const DEFAULT_MAX_PARALLEL_WORKERS = 6;
+
+/** Resolve the worker cap from a safety object (falls back to the default on missing / invalid values). */
+export function workerCap(safety) {
+  const n = safety?.maxParallelWorkers;
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_PARALLEL_WORKERS;
+}
+
+export const CHEAP_TASKS = new Set(["read_heavy", "web_research", "summarize", "boilerplate"]);
+export const CODE_TASKS = new Set(["code", "fix", "build", "test"]);
+export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
+export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS];
+
+/** Manual slash shortcuts -> provider ids. Normal chat (no slash) goes straight to Queen Bee. */
+export const SLASH_PROVIDERS = {
+  "/g": "gclaude", // Google Claude via agy
+  "/o": "claude", // Claude CLI Opus
+  "/a": "codex", // Codex CLI Astra
+  "/f": "fable", // Claude CLI Fable worker
+  "/n": "gemini", // Gemini Neon via agy
+  "/q": "qwen", "/qwen": "qwen", // Qwen Code CLI
+  "/c": "copilot", "/copilot": "copilot", // GitHub Copilot CLI
+  "/l": "local", "/local": "local", "/ollama": "local", // best local model server (Ollama / LM Studio / custom)
+  "/d": "aider", "/aider": "aider", // Aider CLI
+  "/oc": "opencode", "/opencode": "opencode", // OpenCode CLI
+};
+export const SLASH_EFFORT = {
+  "/low": "low", "/med": "medium", "/high": "high", "/extra": "xhigh",
+};
+
+const SLASH_LABELS = {
+  fable: "Claude CLI Fable worker", gclaude: "Google Claude (agy)", claude: "Claude CLI Opus", codex: "Codex CLI Astra",
+  gemini: "Gemini Neon (agy)", qwen: "Qwen Code CLI", local: "Local model (Ollama / LM Studio)", copilot: "GitHub Copilot CLI",
+  aider: "Aider CLI", opencode: "OpenCode CLI",
+};
+
+/**
+ * Full slash-command registry (frozen), consumed by the composer autocomplete.
+ * Provider rows: { cmd, kind: "provider", provider, label, aliases }. Effort rows: { cmd, kind: "effort", effort, label }.
+ */
+export const SLASH_COMMANDS = Object.freeze([
+  ...Object.entries(SLASH_PROVIDERS).map(([cmd, provider]) => Object.freeze({
+    cmd, kind: "provider", provider,
+    label: SLASH_LABELS[provider] || provider,
+    aliases: Object.freeze(Object.keys(SLASH_PROVIDERS).filter((c) => c !== cmd && SLASH_PROVIDERS[c] === provider)),
+  })),
+  ...Object.entries(SLASH_EFFORT).map(([cmd, effort]) => Object.freeze({ cmd, kind: "effort", effort, label: `Effort: ${effort}` })),
+]);
+
+/** Is a slash target usable right now? "local" = any reachable, enabled local-tier model server. */
+export function slashTargetAvailable(provider, providers = {}) {
+  const ok = (p) => Boolean(p) && p.available !== false && p.enabled !== false;
+  if (provider === "local") return Object.values(providers).some((p) => p && p.tier === "local" && ok(p));
+  return ok(providers[provider]);
+}
+
+/**
+ * Slash-command table for UI autocomplete. With a providers map (router/discovery shape), each provider row is
+ * tagged with installed/available; without one, availability is null (unknown). Effort rows are always available.
+ */
+export function slashCommandTable(providers = null) {
+  return SLASH_COMMANDS.map((r) => {
+    if (r.kind !== "provider") return { ...r, available: true };
+    if (!providers) return { ...r, aliases: [...r.aliases], available: null };
+    const list = r.provider === "local" ? Object.values(providers).filter((p) => p && p.tier === "local") : [providers[r.provider]].filter(Boolean);
+    const installed = list.some((p) => p.available !== false);
+    return { ...r, aliases: [...r.aliases], installed, available: slashTargetAvailable(r.provider, providers) };
+  });
+}
+
+/** Parse leading slash shortcuts: "/o /high fix the bug" -> { provider: "claude", effort: "high", text }. */
+export function parseSlash(text) {
+  let rest = String(text || "").trimStart();
+  const out = { provider: null, slash: null, effort: null, queen: false, readOnly: false, text: rest };
+  for (let i = 0; i < 3; i++) {
+    const m = rest.match(/^(\/[a-z]+)(?=\s|$)/i);
+    if (!m) break;
+    const tok = m[1].toLowerCase();
+    if (!out.provider && SLASH_PROVIDERS[tok]) {
+      out.provider = SLASH_PROVIDERS[tok]; out.slash = tok;
+    } else if (SLASH_EFFORT[tok]) {
+      out.effort = SLASH_EFFORT[tok];
+    } else break;
+    rest = rest.slice(m[1].length).trimStart();
+  }
+  out.text = rest;
+  return out;
+}
+
+/**
+ * Can a NEW worker start under this protocol?
+ * full_tilt is parallel but never unbounded: at most maxWorkers (settings.safety.maxParallelWorkers) at once.
+ */
+export function protocolAllowsStart(protocol, activeCount = 0, { manual = false, maxWorkers = DEFAULT_MAX_PARALLEL_WORKERS } = {}) {
+  switch (protocol) {
+    case "end_now": return { ok: false, reason: "protocol end_now: no new work" };
+    case "wind_down": return manual ? { ok: true, reason: "manual task during wind_down" } : { ok: false, reason: "protocol wind_down: finishing active work, starting none" };
+    case "normal": return activeCount < 1 ? { ok: true } : { ok: false, reason: "protocol normal: one active worker at a time" };
+    case "full_tilt": return activeCount < maxWorkers ? { ok: true } : { ok: false, reason: `protocol full_tilt: ${maxWorkers} workers already active (maxParallelWorkers)` };
+    default: return { ok: false, reason: `unknown protocol '${protocol}'` };
+  }
+}
+
+/** Max simultaneously active workers for a protocol (full_tilt is capped by maxParallelWorkers). */
+export function maxParallel(protocol, maxWorkers = DEFAULT_MAX_PARALLEL_WORKERS) {
+  if (protocol === "full_tilt") return maxWorkers;
+  if (protocol === "normal") return 1;
+  return 0;
+}
+
+function sameQuota(state, p, group) {
+  return Object.values(state.providers || {}).filter((x) => x.quotaGroup && x.quotaGroup === group && x.id !== p.id);
+}
+
+/** Exhausted for a given role? (98 % hard cap; Claude worker 5h reserve; shared Claude 5h window.) */
+export function isExhausted(p, role, state = {}) {
+  if (!p) return true;
+  if (p.tier === "local") return false;
+  if (p.weeklyPct != null && p.weeklyPct >= HARD_CAP) return true;
+  const workerRole = role === "worker";
+  if (p.fiveHPct != null) {
+    const cap = p.quotaGroup === "claude" && workerRole && !p.queenOnly ? CLAUDE_WORKER_5H_CAP : HARD_CAP;
+    if (p.fiveHPct >= cap) return true;
+  }
+  if (p.quotaGroup === "claude") {
+    for (const o of sameQuota(state, p, "claude")) {
+      if (o.fiveHPct != null && o.fiveHPct >= (workerRole ? CLAUDE_WORKER_5H_CAP : HARD_CAP)) return true;
+    }
+  }
+  return false;
+}
+
+/** 0 = BURN / under-pace NORMAL, 1 = over-pace NORMAL, 2 = SAVE, 3 = exhausted. */
+export function groupOf(p, role, state) {
+  if (isExhausted(p, role, state)) return 3;
+  const prio = p.prio || "normal";
+  if (prio === "burn") return 0;
+  if (prio === "normal") return p.weeklyDelta == null || p.weeklyDelta <= 0 ? 0 : 1;
+  return 2;
+}
+
+function rankIn(order, id) {
+  const i = (order || []).indexOf(id);
+  return i >= 0 ? i : 999;
+}
+
+/** Consumer-login claude.exe seat (not bypassed by API-key mode)? */
+export function isConsumerClaude(p, state = {}) {
+  return p?.runner === "claude" && !state.safety?.apiKeyModeActive;
+}
+
+const SAFE_POOL_RUNNERS = new Set(["agy", "qwen", "local"]);
+
+/** Safe pool for automated loops: agy seats (gclaude / gemini), Qwen Code, or any local model server. Informational only. */
+export function isSafePool(p) {
+  return Boolean(p) && (SAFE_POOL_RUNNERS.has(p.runner) || p.tier === "local");
+}
+
+/**
+ * Ordered candidate list for a role: group first, then (optionally) safety bias, then the user's drag order.
+ *  - Consumer claude.exe at its concurrency cap sorts after every free non-SAVE seat (it would only queue).
+ *  - opts.loop + safety.preferSafePoolsForLoops (and no API-key mode): within the same group, ONLY consumer
+ *    claude.exe is demoted behind the other eligible seats. Every other seat keeps the user's exact drag order
+ *    (no seat - e.g. a small local / qwen model - is ever promoted ahead of codex / gclaude / copilot).
+ */
+export function rankCandidates(state, candidates, role, { loop = false, isLoop = false } = {}) {
+  loop = loop || isLoop;
+  const s = state.safety || {};
+  const max = Number.isFinite(s.claudeMaxConcurrent) ? s.claudeMaxConcurrent : Infinity;
+  const claudeFull = (state.claudeActive || 0) >= max;
+  const preferSafe = loop && s.preferSafePoolsForLoops !== false && !s.apiKeyModeActive; // API-key mode: no consumer-login bias
+  return candidates
+    .map((p) => {
+      let group = groupOf(p, role, state);
+      if (group < 2 && claudeFull && isConsumerClaude(p, state) && role === "worker") group = 1.5;
+      const bias = preferSafe && isConsumerClaude(p, state) ? 1 : 0;
+      return { p, group, bias, rank: rankIn(state.order, p.id) };
+    })
+    .sort((a, b) => a.group - b.group || a.bias - b.bias || a.rank - b.rank);
+}
+
+function eligible(p) {
+  return p && p.available !== false && p.enabled !== false;
+}
+
+function pickFrom(state, list, role, why, opts = {}) {
+  const ranked = rankCandidates(state, list.filter(eligible), role, opts);
+  for (const r of ranked) {
+    if (r.group >= 2) continue; // SAVE or exhausted
+    return { ok: true, providerId: r.p.id, provider: r.p, reason: `${why}: #${r.rank + 1} ${r.p.id} (${(r.p.prio || "normal").toUpperCase()}${r.group === 1 ? ", over pace" : ""}${r.group === 1.5 ? ", claude.exe at concurrency cap - will queue" : ""}${opts.loop && r.bias === 1 ? ", loop: consumer claude.exe ranked last" : ""})` };
+  }
+  return null;
+}
+
+/**
+ * Pick a provider for a task.
+ * state: { protocol, order: [ids], activeCount, providers: { id: { id, tier, capabilities, prio, available, enabled,
+ *          weeklyPct, fiveHPct, weeklyDelta, quotaGroup, queenOnly } } }
+ * opts.manual: provider id from a slash shortcut (overrides SAVE + pace for this one task).
+ * opts.loop / opts.isLoop: a genuine automated multi-step / rework loop; with safety.preferSafePoolsForLoops (and no
+ *   API-key mode) consumer claude.exe is ranked after the other eligible seats of its pace group. Nothing else moves.
+ */
+export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false } = {}) {
+  loop = loop || isLoop;
+  const providers = state.providers || {};
+  const skip = new Set(exclude);
+  const all = Object.values(providers).filter((p) => !skip.has(p.id));
+  const isQueenTask = QUEEN_TASKS.has(taskType);
+
+  // END NOW: no worker may start. The Queen may still answer read-only (she never edits and never dispatches).
+  if (state.protocol === "end_now" && !isQueenTask) return { ok: false, providerId: null, reason: "protocol end_now: no new work", blocked: "protocol" };
+  const maxWorkers = workerCap(state.safety);
+
+  if (manual) {
+    let p = providers[manual];
+    if (manual === "local") p = rankCandidates(state, all.filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
+    if (!p) return { ok: false, providerId: null, reason: `manual target '${manual}' not configured`, blocked: "missing" };
+    if (!eligible(p)) return { ok: false, providerId: null, reason: `manual target '${p.id}' not installed/reachable`, blocked: "unavailable" };
+    if (!isQueenTask) {
+      const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { manual: true, maxWorkers });
+      if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };
+    }
+    const warn = isExhausted(p, isQueenTask ? "head" : "worker", state) ? "target is at/over its cap" : null;
+    return { ok: true, providerId: p.id, provider: p, manual: true, warning: warn, reason: `manual override -> ${p.id}${(p.prio === "save") ? " (SAVE overridden for this task)" : ""}` };
+  }
+
+  if (isQueenTask) {
+    const fable = providers.fable;
+    if (eligible(fable) && fable.prio !== "save" && !isExhausted(fable, "head", state)) {
+      return { ok: true, providerId: "fable", provider: fable, reason: "queen: fable (read-only, high)" };
+    }
+    const reviewers = all.filter((p) => p.id !== "fable" && (p.capabilities || []).includes("review"));
+    const r = pickFrom(state, reviewers, "head", "queen fallback");
+    return r || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
+  }
+
+  const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { maxWorkers });
+  if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };
+
+  const workers = all.filter((p) => !p.queenOnly);
+  const o = { loop };
+  if (CHEAP_TASKS.has(taskType)) {
+    const has = (p) => (p.capabilities || []).includes(taskType);
+    const local = pickFrom(state, workers.filter((p) => p.tier === "local" && has(p)), "worker", `${taskType} -> local first`, o);
+    if (local) return { ...local, tier: "local" };
+    const budget = pickFrom(state, workers.filter((p) => p.tier === "budget" && has(p)), "worker", `${taskType} -> budget`, o);
+    if (budget) return { ...budget, tier: "budget" };
+    const pool = pickFrom(state, workers.filter((p) => p.tier !== "local" && p.tier !== "budget" && has(p)), "worker", `${taskType} -> worker pool fallback`, o);
+    return pool || { ok: false, providerId: null, reason: `no eligible provider for ${taskType}`, blocked: "exhausted" };
+  }
+
+  const kind = CODE_TASKS.has(taskType) ? taskType : "code";
+  const coders = workers.filter((p) => (p.capabilities || []).includes(kind) || (p.capabilities || []).includes("code"));
+  const r = pickFrom(state, coders, "worker", `${kind} -> drag order`, o);
+  return r || { ok: false, providerId: null, reason: `no eligible worker for ${kind} (all SAVE, capped or missing)`, blocked: "exhausted" };
+}
+
+/**
+ * Milliseconds until the next quota reset worth waking for (+ buffer). null if none known.
+ * By default only considers providers currently exhausted for worker routing.
+ */
+export function nextResetDelayMs(state, { nowMs = Date.now(), bufferMs = 120_000, onlyExhausted = true } = {}) {
+  let best = null;
+  for (const p of Object.values(state.providers || {})) {
+    if (onlyExhausted && !isExhausted(p, "worker", state)) continue;
+    for (const t of [p.fiveHResetsAt, p.weeklyResetsAt]) {
+      if (t && t > nowMs && (best == null || t < best)) best = t;
+    }
+  }
+  return best == null ? null : best - nowMs + bufferMs;
+}
+
+/** Build router state from discovery providers + telemetry + user settings. */
+export function buildRouterState({ providers = {}, telemetry = {}, priorities = {}, enabled = {}, order = [], protocol = "normal", activeCount = 0, safety = null, claudeActive = 0 } = {}) {
+  const out = {};
+  for (const [id, p] of Object.entries(providers)) {
+    const t = telemetry[id] || {};
+    out[id] = {
+      ...p,
+      prio: PRIOS.includes(priorities[id]) ? priorities[id] : (p.defaultPrio || "normal"),
+      enabled: enabled[id] !== false,
+      weeklyPct: t.weeklyPct ?? null,
+      fiveHPct: t.fiveHPct ?? null,
+      weeklyDelta: t.weeklyDelta ?? null,
+      weeklyResetsAt: t.weeklyResetsAt ?? null,
+      fiveHResetsAt: t.fiveHResetsAt ?? null,
+    };
+  }
+  const fullOrder = [...order.filter((id) => out[id]), ...Object.keys(out).filter((id) => !order.includes(id))];
+  return { protocol, activeCount, order: fullOrder, providers: out, safety: safety || null, claudeActive };
+}

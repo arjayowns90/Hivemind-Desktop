@@ -1,0 +1,23 @@
+{
+  "name": "hivemind-desktop",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Local multi-CLI AI worker hub: auto-discovery, live quota telemetry, cost-aware routing, and a Queen Bee orchestrator served on 127.0.0.1.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "server/index.mjs",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test tests/milestone1.test.mjs tests/milestone2.test.mjs tests/milestone3.test.mjs tests/milestone4.test.mjs tests/milestone5_v11.test.mjs",
+    "smoke": "node tests/smoke.mjs",
+    "check": "node scripts/check.mjs",
+    "demo": "node scripts/demo_server.mjs",
+    "ui:verify": "node scripts/ui_screenshots.mjs",
+    "ui:m4": "node scripts/m4_screenshots.mjs",
+    "ui:v11": "node scripts/v11_screenshots.mjs",
+    "desktop:build": "cargo build --release --manifest-path src-tauri/Cargo.toml"
+  }
+}

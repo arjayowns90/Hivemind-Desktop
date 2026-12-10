@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-win-open-popout"
+description = "Enables the win_open_popout command without any pre-configured scope."
+commands.allow = ["win_open_popout"]
+
+[[permission]]
+identifier = "deny-win-open-popout"
+description = "Denies the win_open_popout command without any pre-configured scope."
+commands.deny = ["win_open_popout"]

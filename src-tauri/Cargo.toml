@@ -1,0 +1,32 @@
+[package]
+name = "hivemind-desktop"
+version = "1.1.0"
+description = "Hivemind Desktop - frameless Windows shell for the local multi-CLI AI worker hub"
+edition = "2021"
+publish = false
+license = "UNLICENSED"
+
+[lib]
+name = "hivemind_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "hivemind-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_WinRT"] }
+
+[profile.release]
+codegen-units = 4
+strip = true

@@ -1,0 +1,485 @@
+// Direct Queen Bee orchestrator: Queen (read-only) plans -> code-enforced routing -> workers -> mandatory Queen review.
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
+import { applyPlannedOps } from "./state_store.mjs";
+import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
+
+export const QUEEN_FORMAT = `Answer in EXACTLY this format (markers on their own lines):
+
+REPLY_TO_USER:
+<markdown reply for the user>
+
+DISPATCH_PLAN:
+\`\`\`json
+[{"task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false}]
+\`\`\`
+
+PLANNED_OPS:
+\`\`\`json
+{"queenSignedOff": false, "ops": [{"op": "tick", "match": "<unique text of a planned.md item>"}, {"op": "append_wave", "title": "<wave title>", "items": ["..."]}]}
+\`\`\`
+
+Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work.`;
+
+const DELEGATION_RULES = [
+  "Bulk reading, log digests, codebase scans, web research, doc drafting, simple formatting -> taskType read_heavy / web_research / summarize / boilerplate (routed to local or budget models first).",
+  "Standard coding, UI, bug fixes, refactors, builds, tests -> taskType code / fix / build / test (routed in the user's left-to-right priority order).",
+  "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
+  "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
+  "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
+  "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
+  "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, local / heavy items wait while GPU or VRAM is above maxGpuPct / maxVramPct, and only one \"heavy\": true (or build / test) item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
+];
+
+/** Minimum gap between two worker launches in production (tests inject 0..50 ms). */
+export const DEFAULT_LAUNCH_STAGGER_MS = 3000;
+
+/** Deep-scrub every string inside a value (worker events / steps) with fn. */
+function scrubDeep(v, fn, depth = 0) {
+  if (typeof v === "string") return fn(v);
+  if (!v || typeof v !== "object" || depth > 6) return v;
+  if (Array.isArray(v)) return v.map((x) => scrubDeep(x, fn, depth + 1));
+  const o = {};
+  for (const [k, x] of Object.entries(v)) o[k] = scrubDeep(x, fn, depth + 1);
+  return o;
+}
+
+const fmtPct = (v) => (v == null ? "—" : `${Number(v).toFixed(1)}%`);
+
+/** Build the Queen Bee's live context frame. */
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20 }) {
+  const lines = [];
+  lines.push("# Hivemind Desktop — Queen Bee context");
+  lines.push(`Protocol: ${protocol}`);
+  if (project) lines.push(`Active project: ${project.name} (${project.path})${project.plannedPath ? ` · plan: ${project.plannedPath}` : ""}`);
+  if (thread) lines.push(`Thread: ${thread.title}`);
+  lines.push("", "## Providers (priority order, live usage)");
+  const provs = routerState?.providers || {};
+  (routerState?.order || Object.keys(provs)).forEach((id, i) => {
+    const p = provs[id]; if (!p) return;
+    const t = telemetry?.providers?.[id] || {};
+    lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
+  });
+  if (hardware) lines.push("", ...formatHardwareContext(hardware));
+  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`));
+  if (board) lines.push("", "## Board", `Active workers: ${board.active?.length || 0}${board.title ? ` · ${board.title}` : ""}`);
+  const hist = messages.slice(-maxHistory);
+  if (hist.length) {
+    lines.push("", "## Recent thread history");
+    for (const m of hist) lines.push(`[${m.role}] ${m.text}`);
+  }
+  return lines.join("\n");
+}
+
+function sectionAfter(text, marker, nextMarkers) {
+  const re = new RegExp(`^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:?\\s*$|^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:\\s*`, "m");
+  const m = re.exec(text);
+  if (!m) return null;
+  let rest = text.slice(m.index + m[0].length);
+  let end = rest.length;
+  for (const nm of nextMarkers) {
+    const r2 = new RegExp(`^\\s*(?:#+\\s*)?\\**${nm}\\**\\s*:?`, "m").exec(rest);
+    if (r2 && r2.index < end) end = r2.index;
+  }
+  return rest.slice(0, end).trim();
+}
+
+function extractJson(seg) {
+  if (!seg) return null;
+  const fence = seg.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = (fence ? fence[1] : seg).trim();
+  const start = body.search(/[[{]/);
+  if (start < 0) return null;
+  try { return JSON.parse(body.slice(start)); } catch { /* try trimmed to last bracket */ }
+  const last = Math.max(body.lastIndexOf("]"), body.lastIndexOf("}"));
+  try { return JSON.parse(body.slice(start, last + 1)); } catch { return null; }
+}
+
+/** Parse the Queen's structured output. Unstructured output becomes a plain reply with no dispatch. */
+export function parseQueenOutput(text) {
+  const s = String(text || "");
+  const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS"];
+  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS"]);
+  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER"]);
+  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER"]);
+  const structured = markers.some((mk) => new RegExp(`^\\s*(?:#+\\s*)?\\**${mk}`, "m").test(s));
+  let dispatch = extractJson(planSeg);
+  if (!Array.isArray(dispatch)) dispatch = dispatch && Array.isArray(dispatch.workers) ? dispatch.workers : [];
+  dispatch = dispatch
+    .filter((d) => d && typeof d.task === "string" && d.task.trim())
+    .map((d) => ({
+      task: d.task.trim(),
+      taskType: TASK_TYPES.includes(d.taskType) ? d.taskType : "code",
+      provider: typeof d.provider === "string" && d.provider ? d.provider : null,
+      effort: ["low", "medium", "high", "xhigh"].includes(d.effort) ? d.effort : null,
+      readOnly: Boolean(d.readOnly),
+      loop: d.loop === true || d.isLoop === true,
+      heavy: d.heavy === true,
+    }));
+  const opsRaw = extractJson(opsSeg);
+  const plannedOps = opsRaw && typeof opsRaw === "object"
+    ? { queenSignedOff: opsRaw.queenSignedOff === true, ops: Array.isArray(opsRaw) ? opsRaw : (Array.isArray(opsRaw.ops) ? opsRaw.ops : []) }
+    : null;
+  return { structured, reply: reply ?? (structured ? "" : s.trim()), dispatch, plannedOps };
+}
+
+/**
+ * Orchestrator wiring. Dependencies are injected so tests can run with fake runners.
+ *  store: StateStore
+ *  getRouterState(): Promise<routerState>  (providers + telemetry + priorities + protocol)
+ *  getTelemetry(): Promise<telemetry>|telemetry
+ *  runners: { startRun(opts) -> { runId, pid, promise } }
+ *  emit(type, data)
+ */
+export class Orchestrator {
+  /**
+   * checkGuards({ isLocal, isHeavy, heavyActive, provider, item }) -> { ok } | { ok: false, reason, guard }: hardware
+   *   anti-lockup check run before EVERY worker start (null = no guards). A blocked item releases its worker slot and
+   *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
+   * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
+   */
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = 60_000, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null }) {
+    this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
+    this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit;
+    this.checkGuards = checkGuards; this.getHardware = getHardware; this.guardRetryMs = guardRetryMs; this.guardMaxWaitMs = guardMaxWaitMs;
+    // Sequential launch lock: workers start one by one, at least launchStaggerMs apart, each with a fresh guard
+    // (free RAM) read taken AFTER the previous worker had time to allocate its memory.
+    this.launchStaggerMs = Number.isFinite(launchStaggerMs) && launchStaggerMs >= 0 ? launchStaggerMs : DEFAULT_LAUNCH_STAGGER_MS;
+    this.launchChain = Promise.resolve(); this.lastLaunchAt = 0;
+    // Secret scrubber for everything a worker prints (SSE events + saved output / logs).
+    this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : s);
+    this.activeWorkers = new Set();
+    this.heavyWorkers = new Set();
+    // Global worker-slot pool (settings.safety.maxParallelWorkers), shared by every thread.
+    this.slotsInUse = 0;
+    this.slotWaiters = [];
+    this.guardWaiters = new Set(); // items held back by an anti-lockup guard (counted as queued)
+  }
+
+  async routerState() {
+    const st = await this.getRouterState();
+    return { ...st, protocol: this.store.getProtocol(), activeCount: this.activeWorkers.size };
+  }
+
+  maxWorkers() { return workerCap(this.store.getSafety?.()); }
+
+  workerSlots() { return { inUse: this.slotsInUse, queued: this.slotWaiters.length + this.guardWaiters.size, max: this.maxWorkers(), active: this.activeWorkers.size }; }
+
+  /** Number of heavy workers currently running (singleHeavyTask guard). */
+  heavyActive() { return this.heavyWorkers.size; }
+
+  /** Wait until a worker finishes, retryMs passes, or cancelQueued() runs (rejects). */
+  waitForGuard(info) {
+    return new Promise((resolve, reject) => {
+      const w = { ...info, resolve: () => { cleanup(); resolve(); }, reject: (e) => { cleanup(); reject(e); } };
+      const t = setTimeout(() => w.resolve(), this.guardRetryMs);
+      t.unref?.();
+      const cleanup = () => { clearTimeout(t); this.guardWaiters.delete(w); };
+      this.guardWaiters.add(w);
+    });
+  }
+
+  wakeGuardWaiters() { for (const w of [...this.guardWaiters]) w.resolve(); }
+
+  /** Serialize launches: resolves to unlock() once every earlier launch attempt has finished its turn. */
+  acquireLaunchLock() {
+    let unlock;
+    const mine = new Promise((r) => { unlock = r; });
+    const prev = this.launchChain;
+    this.launchChain = prev.then(() => mine);
+    return prev.then(() => { let done = false; return () => { if (!done) { done = true; unlock(); } }; });
+  }
+
+  /** Inside the launch lock: wait until launchStaggerMs have passed since the previous worker launch. */
+  async waitLaunchStagger() {
+    const wait = this.lastLaunchAt + this.launchStaggerMs - Date.now();
+    if (this.lastLaunchAt && wait > 0) await new Promise((r) => { const t = setTimeout(r, wait); t.unref?.(); });
+  }
+
+  pumpSlots() {
+    while (this.slotWaiters.length && this.slotsInUse < this.maxWorkers()) {
+      const w = this.slotWaiters.shift();
+      this.slotsInUse++;
+      let released = false;
+      w.resolve(() => { if (released) return; released = true; this.slotsInUse--; this.pumpSlots(); });
+    }
+  }
+
+  /** Wait for a worker slot. Resolves to release(); rejects if cancelQueued() runs first. */
+  acquireWorkerSlot() {
+    return new Promise((resolve, reject) => { this.slotWaiters.push({ resolve, reject }); this.pumpSlots(); });
+  }
+
+  /** Cancel every dispatch still waiting for a worker slot (END NOW). Returns how many were cancelled. */
+  cancelQueued(reason = "cancelled") {
+    const ws = this.slotWaiters.splice(0);
+    for (const w of ws) w.reject(new Error(reason));
+    const gs = [...this.guardWaiters];
+    for (const w of gs) w.reject(new Error(reason));
+    const n = ws.length + gs.length;
+    if (n) this.emit("orchestrator", { phase: "cancelled_queued", count: n, reason });
+    return n;
+  }
+
+  /** Persist a worker record; a failed save (locked state file) is reported, never allowed to derail the run. */
+  safeUpsertWorker(w) {
+    try { return this.store.upsertWorker(w); } catch (e) {
+      this.emit("error", { workerId: w.id, error: `state save failed: ${String(e?.message || e)}` });
+      return null;
+    }
+  }
+
+  /**
+   * Run one provider to completion, streaming events. Returns the runner result.
+   * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
+   * never leave NORMAL protocol permanently "one worker busy".
+   */
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false }) {
+    if (role === "worker") this.activeWorkers.add(workerId);
+    if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
+    try {
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: provider.model, role, task, readOnly: Boolean(readOnly), effort: effort || null, status: "working", startedAt: Date.now() });
+      let handle;
+      try {
+        handle = this.runners.startRun({
+          provider, prompt, cwd, effort, readOnly,
+          onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, event: scrubDeep(ev, this.scrub) }),
+        });
+      } catch (e) {
+        this.safeUpsertWorker({ id: workerId, status: "failed", error: String(e?.message || e), endedAt: Date.now() });
+        return { ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id };
+      }
+      this.safeUpsertWorker({ id: workerId, runId: handle.runId, pid: handle.pid });
+      let res;
+      try { res = await handle.promise; } catch (e) {
+        res = { ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id };
+      }
+      // Never persist / review a secret a worker happened to print (e.g. a stored Anthropic API key).
+      res = { ...res };
+      for (const k of ["text", "error", "stderr"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
+      if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
+      this.safeUpsertWorker({
+        id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(),
+        output: res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
+      });
+      return res;
+    } finally {
+      this.activeWorkers.delete(workerId);
+      this.heavyWorkers.delete(workerId);
+      if (role === "worker") this.wakeGuardWaiters(); // a finished worker may free RAM / GPU / the heavy slot
+    }
+  }
+
+  async runQueen({ threadId, prompt, project, manualProvider = null }) {
+    const st = await this.routerState();
+    const pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
+    if (!pick.ok) return { ok: false, error: pick.reason };
+    const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId });
+    const res = await this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: "high", readOnly: true, role: "queen", workerId: id, threadId, task: "queen" });
+    return { ...res, providerId: pick.providerId };
+  }
+
+  /** Decide the provider for one dispatch item. Queen suggestions are honored only if routing rules allow. */
+  async resolveWorker(item, { manual = false, loop = false } = {}) {
+    const st = await this.routerState();
+    if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider });
+    if (item.provider) {
+      const p = st.providers[item.provider];
+      const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
+      if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
+      const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops !== false && isConsumerClaude(p, st);
+      if (p && p.available !== false && p.enabled !== false && p.prio !== "save" && !p.queenOnly && !steerToSafePool) {
+        // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
+        if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
+      }
+    }
+    return pickForTask(item.taskType, st, { loop });
+  }
+
+  /**
+   * Is this dispatch item part of a genuine automated loop? Only when the Queen flags it (loop / isLoop) or the
+   * caller runs an automated rework pass. A plain multi-item batch or full_tilt wave is NOT a loop.
+   */
+  static isLoopItem(item, { manual = false, rework = false } = {}) {
+    if (manual) return false;
+    return rework === true || item?.loop === true || item?.isLoop === true;
+  }
+
+  /**
+   * Start one worker NOW (called inside the launch lock). runProvider calls runners.startRun synchronously before its
+   * first await, so the process exists by the time the lock is released. Returns the completion promise.
+   */
+  launchWorker(item, pick, { workerId, threadId, project, manual, heavy }) {
+    const prompt = [
+      project ? `Project: ${project.name} at ${project.path}` : "",
+      `Task type: ${item.taskType}`,
+      "",
+      item.task,
+    ].filter((x) => x !== "").join("\n");
+    // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
+    // Auto-routed items never get write access to a read-only seat.
+    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
+    return this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy });
+  }
+
+  async runWorkers({ threadId, items, project, manual = false, rework = false }) {
+    const results = [];
+    const blocked = (item, workerId, reason) => {
+      this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: "blocked", error: reason });
+      results.push({ item, workerId, ok: false, blocked: true, reason });
+    };
+    const runOne = async (item, idx) => {
+      const workerId = `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const heavy = isHeavyItem(item);
+      const t0 = Date.now(); let announced = null; let launch = null;
+      let release; let pick;
+      for (;;) {
+        try { release = await this.acquireWorkerSlot(); } catch (e) { blocked(item, workerId, `not started: ${e.message}`); return; }
+        if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+        // Launch lock: one launch decision at a time, so parallel (full_tilt) items can never all pass the RAM check
+        // before any of them has allocated memory.
+        const unlock = await this.acquireLaunchLock();
+        let g = { ok: true };
+        try {
+          await this.waitLaunchStagger();
+          if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+          try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); throw e; }
+          if (!pick.ok) { release(); blocked(item, workerId, pick.reason); return; }
+          if (this.checkGuards) {
+            try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
+            // END NOW pressed while the (possibly slow) guard check ran: refuse to start.
+            if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work (pressed during guard check)"); return; }
+            if (g?.ok !== false && heavy && this.store.getSafety?.()?.singleHeavyTask !== false && this.heavyActive() >= 1) {
+              g = { ok: false, guard: "singleHeavyTask", reason: "anti-lockup: a heavy task is already running (singleHeavyTask = 1 at a time)" };
+            }
+          }
+          if (g?.ok !== false) {
+            if (heavy) this.heavyWorkers.add(workerId); // reserve the heavy slot before the lock is released
+            this.lastLaunchAt = Date.now();
+            launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy });
+            break;
+          }
+        } finally { unlock(); }
+        // Anti-lockup guard: give the slot back (others may still run) and wait for pressure to drop.
+        release(); release = null;
+        if (Date.now() - t0 >= this.guardMaxWaitMs) { blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return; }
+        if (announced !== g.guard) { announced = g.guard; this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason }); }
+        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { blocked(item, workerId, `not started: ${e.message}`); return; }
+      }
+      try {
+        const res = await launch;
+        results.push({ item, workerId, providerId: pick.providerId, reason: pick.reason, ...res });
+      } finally { release(); }
+    };
+    const protocol = this.store.getProtocol();
+    if (protocol === "full_tilt") {
+      // Parallel, but never more than maxParallelWorkers at once (the slot pool queues the rest).
+      await Promise.all(items.map((it, i) => runOne(it, i)));
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        await runOne(items[i], i); // sequential: protocol re-checked before each start
+      }
+    }
+    return results;
+  }
+
+  reviewPrompt({ context, userText, results }) {
+    const parts = [context, "", "## Original request", userText, "", "## Worker results (review these)"];
+    for (const r of results) {
+      const body = String(r.text || "");
+      const shown = body.length > this.reviewCharLimit ? `${body.slice(0, this.reviewCharLimit)}\n…[${body.length - this.reviewCharLimit} more chars stored in full on the worker record ${r.workerId}]` : body;
+      parts.push(`### ${r.workerId} · ${r.providerId || "none"} · ${r.blocked ? "BLOCKED" : (r.ok ? "ok" : (r.stopped ? "stopped" : "failed"))}`, `Task: ${r.item.task}`, r.blocked ? `Reason: ${r.reason}` : shown, "");
+    }
+    parts.push("Review the work. Dispatch follow-up fixes only if needed.", QUEEN_FORMAT);
+    return parts.join("\n");
+  }
+
+  applyOps(project, plannedOps, threadId) {
+    if (!project?.plannedPath || !plannedOps?.ops?.length) return null;
+    const r = applyPlannedOps(project.plannedPath, plannedOps);
+    this.emit("planned", { threadId, ...r });
+    return r;
+  }
+
+  /** Entry point for a user chat message. */
+  async handleMessage(threadId, text) {
+    const thread = this.store.getThread(threadId);
+    if (!thread) throw new Error("unknown thread");
+    const project = thread.projectId ? this.store.getProject(thread.projectId) : null;
+    const slash = parseSlash(text);
+    this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash });
+
+    const telemetry = await this.getTelemetry();
+    const ctxFor = async () => {
+      let hardware = null;
+      try { hardware = (await this.getHardware?.()) || null; } catch { hardware = null; }
+      return buildQueenContext({
+        protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread,
+        messages: this.store.getMessages(threadId), board: this.store.sharedBoard?.() || null, hardware,
+      });
+    };
+
+    let results = [];
+    if (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen)) {
+      // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
+      const context = await ctxFor();
+      const q = await this.runQueen({ threadId, project, prompt: `${context}\n\n## END NOW is active\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
+      if (!q.ok && !q.text) {
+        const msg = this.store.addMessage(threadId, { role: "system", text: `Queen Bee unavailable: ${q.error || "run failed"}` });
+        this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "end_now" });
+        return { ok: false, error: q.error, messageId: msg.id, readOnly: true };
+      }
+      const parsed = parseQueenOutput(q.text);
+      this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ignoredDispatch: parsed.dispatch.length } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "end_now" });
+      return { ok: true, dispatched: 0, readOnly: true, ignoredDispatch: parsed.dispatch.length };
+    }
+    if (slash.provider && !slash.queen) {
+      // Manual shortcut: dispatch straight to the named worker (SAVE overridden for this one task).
+      // `/f` (and every other provider shortcut) spawns an EDITABLE worker: readOnly is explicitly false.
+      const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
+      const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
+      results = await this.runWorkers({ threadId, items: [{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }], project, manual: true });
+    } else {
+      const context = await ctxFor();
+      const q = await this.runQueen({ threadId, project, prompt: `${context}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}` });
+      if (!q.ok && !q.text) {
+        const msg = this.store.addMessage(threadId, { role: "system", text: `Queen Bee unavailable: ${q.error || "run failed"}` });
+        this.emit("orchestrator", { threadId, phase: "done", ok: false });
+        return { ok: false, error: q.error, messageId: msg.id };
+      }
+      const parsed = parseQueenOutput(q.text);
+      this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch } });
+      if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
+      if (!parsed.dispatch.length) {
+        this.emit("orchestrator", { threadId, phase: "done", ok: true });
+        return { ok: true, dispatched: 0 };
+      }
+      results = await this.runWorkers({ threadId, items: parsed.dispatch, project });
+    }
+
+    for (const r of results) {
+      this.store.addMessage(threadId, { role: "worker", text: r.blocked ? `Blocked: ${r.reason}` : (r.text || r.error || ""), meta: { workerId: r.workerId, providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked) } });
+    }
+
+    // Mandatory Queen review after workers finish (skipped only under end_now).
+    if (this.store.getProtocol() === "end_now") {
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "end_now" });
+      return { ok: false, dispatched: results.length, reviewed: false, reason: "end_now" };
+    }
+    this.emit("orchestrator", { threadId, phase: "review" });
+    const context = await ctxFor();
+    const rv = await this.runQueen({ threadId, project, prompt: this.reviewPrompt({ context, userText: slash.text, results }) });
+    if (rv.text) {
+      const parsed = parseQueenOutput(rv.text);
+      this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch } });
+      if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
+    } else {
+      this.store.addMessage(threadId, { role: "system", text: `Queen review unavailable: ${rv.error || "run failed"}` });
+    }
+    this.emit("orchestrator", { threadId, phase: "done", ok: true });
+    return { ok: true, dispatched: results.length, reviewed: Boolean(rv.text) };
+  }
+}
+
+export { CHEAP_TASKS, CODE_TASKS };
