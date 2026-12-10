@@ -556,9 +556,9 @@ function makeChats(home) {
 }
 
 describe("3. 1-click CLI chat import", () => {
-  test("scanner: Claude Code, Codex and Antigravity sessions, newest first, titles / counts / resume ids", () => {
+  test("scanner: Claude Code, Codex and Antigravity sessions, newest first, titles / counts / resume ids", async () => {
     const home = tmp("chome"); makeChats(home);
-    const chats = CI.listImportableChats({ homeDir: home });
+    const chats = await CI.listImportableChats({ homeDir: home });
     assert.deepEqual(chats.map((c) => c.source), ["antigravity", "codex", "claude"], "newest first");
     const [ag, cx, cl] = chats;
     assert.equal(cl.id, "11111111-aaaa-4bbb-8ccc-000000000001"); assert.equal(cl.title, "Fix the flaky login test please");
@@ -566,13 +566,13 @@ describe("3. 1-click CLI chat import", () => {
     assert.equal(cx.id, "22222222-bbbb-4ccc-8ddd-000000000002"); assert.equal(cx.title, "Write a CSV parser"); assert.equal(cx.messageCount, 2); assert.equal(cx.resumeSessionId, cx.id);
     assert.equal(ag.id, "33333333-cccc-4ddd-8eee-000000000003"); assert.equal(ag.messageCount, 2); assert.equal(ag.resumeSessionId, null);
     assert.equal(cl.updatedAt, Date.parse("2026-11-01T10:00:09Z"));
-    const full = CI.loadChat({ homeDir: home, source: "claude", id: cl.id });
+    const full = await CI.loadChat({ homeDir: home, source: "claude", id: cl.id });
     assert.deepEqual(full.messages.map((m) => [m.role, m.text]), [["user", "Fix the flaky login test please"], ["assistant", "Looking at it.\n\nFixed: added an await."]]);
-    assert.throws(() => CI.loadChat({ homeDir: home, source: "claude", id: "../../secrets" }), (e) => e.status === 400);
-    assert.throws(() => CI.loadChat({ homeDir: home, source: "antigravity", id: ".." }), (e) => e.status === 400);
-    assert.throws(() => CI.loadChat({ homeDir: home, source: "evil", id: "x" }), (e) => e.status === 400);
-    assert.throws(() => CI.loadChat({ homeDir: home, source: "codex", id: "nope" }), (e) => e.status === 404);
-    assert.deepEqual(CI.listImportableChats({ homeDir: tmp("empty") }), []);
+    await assert.rejects(CI.loadChat({ homeDir: home, source: "claude", id: "../../secrets" }), (e) => e.status === 400);
+    await assert.rejects(CI.loadChat({ homeDir: home, source: "antigravity", id: ".." }), (e) => e.status === 400);
+    await assert.rejects(CI.loadChat({ homeDir: home, source: "evil", id: "x" }), (e) => e.status === 400);
+    await assert.rejects(CI.loadChat({ homeDir: home, source: "codex", id: "nope" }), (e) => e.status === 404);
+    assert.deepEqual(await CI.listImportableChats({ homeDir: tmp("empty") }), []);
   });
 
   test("HTTP: list -> 1-click import (all three) -> dedupe on repeat; turns + resumeSessionId preserved; traversal rejected", async () => {
@@ -584,7 +584,7 @@ describe("3. 1-click CLI chat import", () => {
       assert.equal((await fetch(`${app.url}/api/import/chats`)).status, 401);
       let list = (await (await fetch(`${app.url}/api/import/chats`, { headers: H })).json()).chats;
       assert.equal(list.length, 3); assert.ok(list.every((c) => c.alreadyImported === false));
-      const order = ["claude", "codex", "antigravity"]; // claude first: its cwd creates + activates the project
+      const order = ["claude", "codex", "antigravity"];
       let r = await post(app, "/api/import/chats", { items: [...list].sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source)).map((c) => ({ source: c.source, id: c.id })) }, H);
       assert.equal(r.status, 200);
       const j = await r.json();
@@ -593,13 +593,14 @@ describe("3. 1-click CLI chat import", () => {
       const cl = st.threads.find((t) => t.importedKey === "claude:11111111-aaaa-4bbb-8ccc-000000000001");
       assert.equal(cl.importedFrom, "claude"); assert.equal(cl.resumeSessionId, "11111111-aaaa-4bbb-8ccc-000000000001");
       assert.equal(cl.title, "Fix the flaky login test please");
-      assert.ok(cl.projectId, "linked to a project for its cwd");
-      assert.equal(st.projects.find((p) => p.id === cl.projectId).path.toLowerCase(), path.resolve(home).toLowerCase());
+      // v1.2.3: importing NEVER creates projects; a chat joins a project only when its cwd is inside one the user added
+      assert.equal(cl.projectId, null, "no project of the user's contains this cwd -> unassigned");
+      assert.deepEqual(st.projects, [], "zero projects auto-created");
       const msgs = st.messages[cl.id];
       assert.deepEqual(msgs.map((m) => m.role), ["user", "assistant"]); assert.equal(msgs[1].meta.imported, true);
       const cx = st.threads.find((t) => t.importedKey.startsWith("codex:"));
       assert.equal(cx.resumeSessionId, "22222222-bbbb-4ccc-8ddd-000000000002");
-      assert.equal(cx.projectId, cl.projectId, "missing cwd -> active project");
+      assert.equal(cx.projectId, null, "never falls back to the active project");
       assert.equal(st.threads.find((t) => t.importedKey.startsWith("antigravity:")).resumeSessionId, null);
       // repeat: deduplicated
       r = await post(app, "/api/import/chats", { items: [{ source: "claude", id: "11111111-aaaa-4bbb-8ccc-000000000001" }] }, H);

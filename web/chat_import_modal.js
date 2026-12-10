@@ -1,8 +1,13 @@
 // v1.2 1-click CLI chat import (Threads › ↓ Import): searchable list of Claude Code, Codex and Antigravity sessions.
 // Every row has its own Import button; already-imported chats show "Imported ✓" and open the existing thread.
+// v1.2.3: real titles, message counts + real times, a "Show N hidden worker / sub-agent runs" toggle, a Re-scan button
+// (POST /api/import/rescan re-reads every untouched imported chat) and a note about cloud-only web chats.
 import { esc } from "./api.js";
+import { formatMsgTime, formatMsgTimeFull } from "./render_utils.js";
 
 export const IMPORT_FILTERS = Object.freeze([["all", "All"], ["claude", "Claude Code"], ["codex", "Codex"], ["antigravity", "Antigravity"]]);
+export const CLOUD_ONLY_NOTE = "claude.ai Chat-tab and ChatGPT web conversations are cloud-only (not stored on this PC), so they can't be imported.";
+const HIDDEN_LABEL = { headless: "worker run", subagent: "sub-agent", scheduled: "scheduled run", released: "deleted" };
 
 /** Filter chats by CLI source and a case-insensitive query over title / project path / id. */
 export function filterChats(chats, { source = "all", q = "" } = {}) {
@@ -18,30 +23,44 @@ export function sourceCounts(chats) {
   return out;
 }
 
-const ago = (t) => {
-  const s = Math.max(0, (Date.now() - t) / 1000);
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
-};
+/** Total hidden worker / sub-agent / scheduled runs from GET /api/import/chats `hidden`. */
+export const hiddenTotal = (hidden) => Object.values(hidden || {}).reduce((a, n) => a + (Number(n) || 0), 0);
+
+/** "1.2 GB" / "38 MB" / "640 KB". */
+export function fmtBytes(n) {
+  const b = Number(n);
+  if (!Number.isFinite(b) || b < 0) return "";
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${Math.round(b / 1024 ** 2)} MB`;
+  return `${Math.max(1, Math.round(b / 1024))} KB`;
+}
+
+/** Second line of an import row: project folder · message count (or log size) · real last-activity time. */
+export function rowMeta(c, { now = Date.now(), locale, timeZone } = {}) {
+  const count = Number.isFinite(c.messageCount) ? `${c.messageCount.toLocaleString("en-US")} msg${c.messageCount === 1 ? "" : "s"}` : c.sizeBytes ? `${fmtBytes(c.sizeBytes)} log` : "";
+  return [c.projectPath || "no project", count, formatMsgTime(c.updatedAt, { now, locale, timeZone })].filter(Boolean).join(" · ");
+}
 
 /**
  * Open the import modal. deps: { back (modal backdrop element), api, toast, onImported(thread) }
  */
 export function openChatImport({ back, api, toast, onImported }) {
-  let chats = null; let source = "all"; let q = ""; let error = null;
+  let chats = null; let hidden = {}; let source = "all"; let q = ""; let error = null; let showHidden = false; let scanning = false;
   const busy = new Set();
   const close = () => { back.hidden = true; back.innerHTML = ""; };
   back.innerHTML = `<div class="modal small import-modal" role="dialog" aria-label="Import CLI chats">
     <div class="imp-head"><h3>Import chats</h3><button class="set-close" data-x aria-label="Close">×</button></div>
     <input type="search" class="ext-search" data-q placeholder="Search by title, project or id…">
     <div class="imp-filters" data-filters></div>
-    <div class="imp-list" data-list><div class="muted">Scanning Claude Code, Codex &amp; Antigravity sessions…</div></div></div>`;
+    <div class="imp-list" data-list><div class="muted">Scanning Claude Code, Codex &amp; Antigravity sessions…</div></div>
+    <div class="imp-foot"><span class="grow" data-hidden></span><button type="button" class="btn sm" data-rescan data-tip="Re-read every imported chat you haven't continued here and refresh this list">↻ Re-scan</button></div>
+    <div class="imp-note">${esc(CLOUD_ONLY_NOTE)}</div></div>`;
   back.hidden = false;
   back.querySelector("[data-x]").onclick = close;
   back.onmousedown = (e) => { if (e.target === back) close(); };
   const qi = back.querySelector("[data-q]"); qi.focus();
   qi.oninput = () => { q = qi.value; drawList(); };
+  back.querySelector("[data-rescan]").onclick = () => rescan();
 
   function drawFilters() {
     const n = sourceCounts(chats || []);
@@ -49,19 +68,29 @@ export function openChatImport({ back, api, toast, onImported }) {
     el.innerHTML = IMPORT_FILTERS.map(([id, label]) => `<button class="pill-btn${source === id ? " on" : ""}" data-src="${id}">${label} <small>${n[id]}</small></button>`).join("");
     el.querySelectorAll("[data-src]").forEach((b) => (b.onclick = () => { source = b.dataset.src; drawFilters(); drawList(); }));
   }
+  function drawHidden() {
+    const el = back.querySelector("[data-hidden]"); if (!el) return;
+    const n = hiddenTotal(hidden);
+    el.innerHTML = n ? `<label><input type="checkbox" data-show-hidden ${showHidden ? "checked" : ""}> ${showHidden ? "Showing" : "Show"} ${n} hidden worker/sub-agent run${n === 1 ? "" : "s"}</label>` : "";
+    const cb = el.querySelector("[data-show-hidden]");
+    if (cb) cb.onchange = () => { showHidden = cb.checked; load(); };
+    const rb = back.querySelector("[data-rescan]");
+    if (rb) { rb.disabled = scanning; rb.textContent = scanning ? "Scanning…" : "↻ Re-scan"; }
+  }
   function drawList() {
     const el = back.querySelector("[data-list]"); if (!el) return;
     if (error) { el.innerHTML = `<div class="muted">${esc(error)}</div>`; return; }
     if (!chats) return;
     const rows = filterChats(chats, { source, q });
-    el.innerHTML = rows.map((c) => `<div class="imp-row" data-key="${esc(c.key)}">
+    el.innerHTML = rows.map((c) => `<div class="imp-row${c.hidden ? " hidden-run" : ""}" data-key="${esc(c.key)}">
         <span class="ext-badge" data-src="${esc(c.source)}">${esc(c.sourceLabel || c.source)}</span>
-        <div class="imp-main"><b>${esc(c.title)}</b><small>${esc(c.projectPath || "no project")} · ${c.messageCount} msg · ${esc(ago(c.updatedAt))}</small></div>
-        ${c.alreadyImported ? `<button class="btn sm done" data-open="${esc(c.threadId || "")}">Imported ✓</button>` : `<button class="btn primary sm" data-imp="${esc(c.key)}" ${busy.has(c.key) ? "disabled" : ""}>${busy.has(c.key) ? "Importing…" : "Import"}</button>`}
-      </div>`).join("") || `<div class="muted">${chats.length ? "No chats match." : "No Claude Code, Codex or Antigravity sessions found on this machine."}</div>`;
+        <div class="imp-main"><b data-tip="${esc(c.title)}">${esc(c.title)}${c.hidden ? `<span class="imp-hidden">${esc(HIDDEN_LABEL[c.kind] || "hidden")}</span>` : ""}</b><small data-tip="${esc(formatMsgTimeFull(c.updatedAt))}">${esc(c.note || rowMeta(c))}</small></div>
+        ${c.alreadyImported ? `<button class="btn sm done" data-open="${esc(c.threadId || "")}">Imported ✓</button>` : c.note ? `<button class="btn sm" disabled data-tip="${esc(c.note)}">Import</button>` : `<button class="btn primary sm" data-imp="${esc(c.key)}" ${busy.has(c.key) ? "disabled" : ""}>${busy.has(c.key) ? "Importing…" : "Import"}</button>`}
+      </div>`).join("") || `<div class="muted">${chats.length ? "No chats match." : "No Claude Code, Codex or Antigravity chats found on this machine."}</div>`;
     el.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { if (b.dataset.open) { close(); onImported({ id: b.dataset.open }); } }));
     el.querySelectorAll("[data-imp]").forEach((b) => (b.onclick = () => importOne(chats.find((c) => c.key === b.dataset.imp))));
   }
+  const apply = (r) => { chats = r.chats || []; hidden = r.hidden || {}; error = null; drawFilters(); drawList(); drawHidden(); };
   async function importOne(c) {
     if (!c || busy.has(c.key)) return;
     busy.add(c.key); drawList();
@@ -70,13 +99,27 @@ export function openChatImport({ back, api, toast, onImported }) {
       const thread = r.imported?.[0] || r.skipped?.find((x) => x.threadId)?.thread || (r.skipped?.[0]?.threadId ? { id: r.skipped[0].threadId } : null);
       if (!thread) throw new Error(r.skipped?.[0]?.reason || "import failed");
       c.alreadyImported = true; c.threadId = thread.id;
-      toast(r.imported?.length ? `Imported “${c.title.slice(0, 40)}”` : "Already imported — opening it");
+      toast(r.imported?.length ? `Imported “${c.title.slice(0, 40)}”${r.imported[0].truncated ? " (newest 500 messages)" : ""}` : "Already imported — opening it");
       close();
       onImported(thread);
     } catch (e) { toast(e.message, { error: true }); }
     busy.delete(c.key); drawList();
   }
+  async function rescan() {
+    if (scanning) return;
+    scanning = true; drawHidden();
+    try {
+      const r = await api("/api/import/rescan", { all: showHidden });
+      apply(r);
+      toast(r.refreshed ? `Refreshed ${r.refreshed} imported chat${r.refreshed === 1 ? "" : "s"} from disk` : "Chat list re-scanned", { ms: 1800 });
+    } catch (e) { toast(e.message, { error: true }); }
+    scanning = false; drawHidden();
+  }
+  function load() {
+    scanning = true; drawHidden();
+    api(`/api/import/chats${showHidden ? "?all=1" : ""}`).then(apply).catch((e) => { error = e.message; drawList(); }).finally(() => { scanning = false; drawHidden(); });
+  }
   drawFilters();
-  api("/api/import/chats").then((r) => { chats = r.chats || []; drawFilters(); drawList(); }).catch((e) => { error = e.message; drawList(); });
+  load();
   return { close };
 }

@@ -275,7 +275,9 @@ describe("per-launch access token (HIVEMIND_ACCESS_TOKEN)", () => {
     for (const s of ["__HIVEMIND_TOKEN__", 'h.get("token")', 'h.delete("token")', "history.replaceState", '"x-hivemind-token"', "sessionStorage", "export function withToken"]) assert.ok(api.includes(s), s);
     const app = read("web", "app.js");
     assert.match(app, /new EventSource\(withToken\("\/api\/events"\)\)/);
-    assert.match(app, /withToken\(a\.url\)/); assert.match(app, /withToken\(u\)/);
+    // v1.2.3: native upload thumbnails render via render_utils.attachmentsHtml(imageSrc = withToken for /api/ URLs)
+    assert.match(app, /imageSrc: \(u\) => \(String\(u\)\.startsWith\("\/api\/"\) \? withToken\(u\)/); assert.match(app, /withToken\(u\)/);
+    assert.match(read("web", "render_utils.js"), /imageSrc \? imageSrc\(a\.url\) : a\.url/);
   });
 });
 

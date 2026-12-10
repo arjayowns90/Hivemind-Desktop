@@ -24,7 +24,7 @@ import { createVoiceService } from "./voice.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
 import { extensionsSnapshot, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
-import { listImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats } from "./chat_import.mjs";
+import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -147,19 +147,40 @@ export async function startServer({
   // v1.2.3: the installer's "Import Chats from Other CLIs" page -> one-time, read-only, deduped import of the picked
   // folders. Runs after startup (never blocks the first paint); the count is recorded in setupPreset.chatImport.
   let chatImportTimer = null; let chatImportResolve = null; let chatImportStop = false;
+  // v1.2.3 importCleanupV2: the one-time cleanup migration flags a clean re-import (default + custom folders) of the
+  // CLIs that were imported before; it runs here too, after the installer's folders, in the same background job.
   const chatImportDone = new Promise((resolve) => {
     chatImportResolve = resolve;
     const dirs = installerPreset?.status === "applied" ? installerPreset.chatImport : null;
-    if (!dirs || !Object.values(dirs).some(Boolean)) return resolve(null);
+    const presetJob = Boolean(dirs && Object.values(dirs).some(Boolean));
+    const reimport = store.state.importReimport?.pending ? store.state.importReimport : null;
+    if (!presetJob && !reimport) return resolve(null);
     // Async + chunked (yields between files, one state.json save at the end), so /api/health answers the splash poll.
     chatImportTimer = setTimeout(async () => {
       chatImportTimer = null;
-      let r;
-      try { r = await autoImportChats(store, dirs, { shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [], error: String(e?.message || e) }; }
-      try { store.recordPresetChatImport(r); } catch { /* best effort */ }
-      resolve(r);
+      const sum = { imported: 0, skipped: 0, failed: 0, hidden: 0, sources: [] };
+      const add = (r) => { for (const k of ["imported", "skipped", "failed", "hidden"]) sum[k] += Number(r?.[k]) || 0; for (const x of r?.sources || []) if (!sum.sources.includes(x)) sum.sources.push(x); };
+      if (presetJob) {
+        let r;
+        try { r = await autoImportChats(store, dirs, { shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [], error: String(e?.message || e) }; }
+        try { store.recordPresetChatImport(r); } catch { /* best effort */ }
+        add(r);
+      }
+      if (reimport && !chatImportStop) {
+        const all = importRootLists(homeDir, store.getChatImportDirs());
+        const roots = {};
+        for (const s of reimport.sources || []) if (IMPORT_SOURCES.includes(s)) roots[s] = all[s];
+        let r;
+        try { r = await autoImportChats(store, {}, { roots, shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [] }; }
+        if (!chatImportStop) { try { store.finishImportReimport(r); } catch { /* best effort */ } }
+        add(r);
+        broadcast("state", { reimported: r.imported });
+      }
+      resolve(sum);
     }, 0);
   });
+  /** Import-list rows + whether each chat already has a Hivemind thread. */
+  const markImported = (chats) => chats.map((c) => { const t = store.findThreadByImportedKey(c.key); return { ...c, alreadyImported: Boolean(t), threadId: t?.id || null }; });
   const applySafety = () => runners.configureSafety?.(store.getSafety());
   applySafety();
   const routerSafety = () => {
@@ -857,8 +878,30 @@ export async function startServer({
       }
       // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
       if (m === "GET" && p === "/api/import/chats") {
-        const chats = listImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), limit: Number(url.searchParams.get("limit")) || 80 });
-        return send(res, 200, { chats: chats.map((c) => { const t = store.findThreadByImportedKey(c.key); return { ...c, alreadyImported: Boolean(t), threadId: t?.id || null }; }) });
+        // v1.2.3: real top-level chats only (classified from each log's head); ?all=1 adds worker / sub-agent runs.
+        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), limit: Number(url.searchParams.get("limit")) || 200, includeHidden: url.searchParams.get("all") === "1" });
+        return send(res, 200, { chats: markImported(scan.chats), hidden: scan.hidden, zstdSupported: scan.zstdSupported });
+      }
+      if (m === "POST" && p === "/api/import/rescan") {
+        // v1.2.3 Re-scan: re-read every UNTOUCHED imported thread from its CLI log (fresh turns, title, tool steps) and
+        // return the refreshed list. Threads continued inside Hivemind are never rewritten. Read-only on the CLI side.
+        const body = await readBody(req, 4 * 1024);
+        const refreshed = []; const failed = [];
+        for (const t of store.state.threads.filter((x) => x.importedKey && store.isUntouchedImport(x))) {
+          const i = t.importedKey.indexOf(":");
+          const source = t.importedKey.slice(0, i); const id = t.importedKey.slice(i + 1);
+          if (!IMPORT_SOURCES.includes(source)) continue;
+          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
+          catch (e) { failed.push({ threadId: t.id, reason: String(e?.message || e) }); }
+        }
+        if (refreshed.length) store.save();
+        let auto = null;
+        if (body?.importAll === true) {
+          auto = await autoImportChats(store, {}, { roots: importRootLists(homeDir, store.getChatImportDirs()) });
+        }
+        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), includeHidden: body?.all === true });
+        if (refreshed.length || auto?.imported) broadcast("state", { rescanned: refreshed.length });
+        return send(res, 200, { refreshed: refreshed.length, failed, imported: auto?.imported || 0, chats: markImported(scan.chats), hidden: scan.hidden, zstdSupported: scan.zstdSupported });
       }
       if (m === "POST" && p === "/api/import/chats") {
         const body = await readBody(req, 64 * 1024);
@@ -870,12 +913,12 @@ export async function startServer({
           const existing = key ? store.findThreadByImportedKey(key) : null;
           if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
           let chat;
-          try { chat = loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); } catch (e) {
+          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); } catch (e) {
             if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
             skipped.push({ source, id, reason: String(e?.message || e) }); continue;
           }
           const { thread, created } = importChatIntoStore(store, chat);
-          if (created) imported.push({ ...thread, messageCount: chat.messages.length }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
+          if (created) imported.push({ ...thread, messageCount: chat.messages.filter((x) => x.role !== "system").length, truncated: Boolean(chat.truncated) }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
         }
         return send(res, 200, { imported, skipped });
       }

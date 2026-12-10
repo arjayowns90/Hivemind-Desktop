@@ -430,12 +430,14 @@ describe("4. clickable link detection + escaping (render_utils.js)", () => {
   });
 
   test("app.js renders every chat line through renderInline and makes thumbnails open the side panel", () => {
-    const app = read("web", "app.js");
-    assert.match(app, /out\.push\(`<p>\$\{renderInline\(line\)\}<\/p>`\)/);
-    assert.match(app, /list\.push\(`<li>\$\{renderInline\(li\[1\]\)\}<\/li>`\)/);
+    const app = read("web", "app.js"); const ru = read("web", "render_utils.js");
+    // v1.2.3: md() delegates to render_utils.renderMarkdown; every paragraph line / list item still goes through renderInline
+    assert.match(app, /const html = renderMarkdown\(text\);/);
+    assert.match(ru, /out\.push\(`<p>\$\{para\.map\(\(l\) => renderInline\(l\)\)\.join\("<br>"\)\}<\/p>`\)/);
+    assert.match(ru, /html: renderInline\(taskBox\(m\[3\]\)\)/);
     assert.doesNotMatch(app, /inline\(esc\(/, "old escape-then-regex path removed");
     assert.match(app, /<img class="att-img" src="\$\{esc\(withToken\(u\)\)\}" data-src="\$\{esc\(u\)\}"/);
-    assert.match(app, /<img class="att-img" src="\$\{esc\(withToken\(a\.url\)\)\}" data-src="\$\{esc\(a\.url\)\}"/);
+    assert.match(ru, /<img class="att-img" src="\$\{esc\(imageSrc \? imageSrc\(a\.url\) : a\.url\)\}" data-src="\$\{esc\(a\.url\)\}"/);
     assert.match(app, /const link = e\.target\.closest\("\[data-link-kind\]"\);\s+if \(link\) \{ e\.preventDefault\(\); openLink\(link\.dataset\.linkKind, link\.dataset\.href\); return; \}/);
     assert.match(app, /if \(kind === "web"\) openExternal\(target\);\s+else if \(kind === "image"\) sidePreview\.showImage\(target\);\s+else if \(kind === "file"\) openExplorer\(target\);/);
   });

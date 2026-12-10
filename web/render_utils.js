@@ -1,5 +1,6 @@
 // Pure rendering helpers shared by the UI and the unit tests (no DOM access at import time).
 import { esc } from "./api.js";
+import { cleanUserText, hasImportWrappers } from "./import_text.js";
 
 const KEYWORDS = new Set(["const", "let", "var", "function", "return", "if", "else", "for", "while", "import", "export", "from", "class", "new", "await", "async", "try", "catch", "throw", "def", "fn", "pub", "use", "struct", "impl", "true", "false", "null", "undefined", "None", "True", "False", "self", "this", "type", "interface", "enum", "match", "switch", "case", "break", "continue", "static", "public", "private"]);
 const isIdStart = (c) => /[A-Za-z_$]/.test(c);
@@ -187,6 +188,7 @@ export function renderInline(raw) {
   });
   const html = esc(text)
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
     .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,]|$)/g, "$1<i>$2</i>");
   return html.replace(/\uE000(\d+)\uE001/g, (_, i) => parts[Number(i)] ?? "");
 }
@@ -205,3 +207,227 @@ export function extractLinks(raw) {
 
 /** File name of a local path / URL target ("C:\\a\\b.png" -> "b.png"). */
 export const baseName = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p ?? "");
+
+// ------------------------------------------------------------------ v1.2.3 1:1 chat formatting
+// Full markdown (headings, lists, tables, quotes, rules, fenced code with a language badge + Copy), real per-message
+// timestamps, collapsible "Worked for ..." tool / task / thinking dropdowns and attachment chips. Every piece of
+// message text is HTML-escaped exactly once (renderInline / esc / tint); no raw message HTML ever reaches the DOM.
+
+/** Render-time safety net: imported user turns never show raw <USER_REQUEST> / <ADDITIONAL_METADATA> wrappers. */
+export function stripImportWrappers(text) {
+  const s = String(text ?? "");
+  return hasImportWrappers(s) ? cleanUserText(s) : s;
+}
+
+const PLAIN_LANGS = new Set(["", "text", "txt", "plain", "plaintext", "md", "markdown", "output", "console", "log"]);
+/** One fenced code block: language badge + Copy button; diff lines coloured, code tinted, everything escaped. */
+export function codeBlockHtml(lang, body) {
+  const l = String(lang || "").trim().toLowerCase().slice(0, 24);
+  const lines = String(body ?? "").replace(/\n$/, "").split("\n");
+  const isDiff = l === "diff" || l === "patch" || (!l && lines.some((x) => /^@@ /.test(x)));
+  const inner = isDiff ? lines.map(diffLineHtml).join("") : lines.map((x) => (PLAIN_LANGS.has(l) ? esc(x) : tint(x))).join("\n");
+  return `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(l || (isDiff ? "diff" : "code"))}</span><button type="button" class="code-copy" data-copy-code data-tip="Copy code">Copy</button></div><pre class="code${isDiff ? " diff" : ""}"><code>${inner}</code></pre></div>`;
+}
+
+const LIST_RE = /^(\s*)([-*+•]|\d{1,9}[.)])\s+(.*)$/;
+// ATX heading. Linear-time: a single [ \t]+ run followed by a greedy capture that always succeeds on the first try, so long
+// space runs cannot trigger catastrophic backtracking. Closing #s and surrounding whitespace are trimmed in headingText().
+const HEADING_RE = /^[ \t]{0,3}(#{1,6})(?:[ \t]+([^\r\n]*))?$/;
+function headingText(raw) {
+  let s = String(raw || "").trim();
+  let k = s.length;
+  while (k > 0 && s[k - 1] === "#") k--;
+  if (k < s.length && (k === 0 || s[k - 1] === " " || s[k - 1] === "\t")) s = s.slice(0, k).trim();
+  return s;
+}
+const TABLE_SEP_RE =/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const splitRow = (line) => {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = []; let cur = ""; let tick = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") tick = !tick;
+    if (ch === "|" && !tick) { cells.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+};
+function tableHtml(head, sep, rows) {
+  const aligns = splitRow(sep).map((c) => (/^:-+:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : /^:-/.test(c) ? "left" : ""));
+  const cell = (tag, c, i) => `<${tag}${aligns[i] ? ` class="al-${aligns[i]}"` : ""}>${renderInline(c)}</${tag}>`;
+  const cols = splitRow(head).length;
+  const fit = (cells) => { const out = cells.slice(0, cols); while (out.length < cols) out.push(""); return out; };
+  return `<div class="md-table"><table><thead><tr>${fit(splitRow(head)).map((c, i) => cell("th", c, i)).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${fit(splitRow(r)).map((c, i) => cell("td", c, i)).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+const indentOf = (s) => s.replace(/\t/g, "    ").length;
+function listHtml(items) {
+  if (!items.length) return "";
+  const base = items[0].indent;
+  const ordered = items[0].ordered;
+  const lis = []; let cur = null; let kids = [];
+  const close = () => { if (cur) lis.push(`<li>${cur}${kids.length ? listHtml(kids) : ""}</li>`); cur = null; kids = []; };
+  for (const it of items) {
+    if (it.indent <= base + 1 || cur === null) { close(); cur = it.html; } else kids.push(it);
+  }
+  close();
+  const start = ordered && items[0].start !== 1 ? ` start="${items[0].start}"` : "";
+  return ordered ? `<ol${start}>${lis.join("")}</ol>` : `<ul>${lis.join("")}</ul>`;
+}
+const taskBox = (t) => t.replace(/^\[( |x|X)\]\s+/, (_, x) => (x === " " ? "☐ " : "☑ "));
+
+/**
+ * Markdown -> safe HTML for chat messages: # to #### headings, - / * / 1. lists (nested by indent, task boxes),
+ * **bold** *italic* ~~strike~~ `code`, ``` fenced code ``` (language badge + Copy), | tables |, > quotes, --- rules,
+ * and clickable web / local file / image links (renderInline).
+ */
+export function renderMarkdown(text, depth = 0) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const out = []; let para = [];
+  const flushPara = () => { if (para.length) { out.push(`<p>${para.map((l) => renderInline(l)).join("<br>")}</p>`); para = []; } };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)[^\n]*$/.exec(line);
+    if (fence) {
+      flushPara();
+      const body = []; let j = i + 1;
+      const closeRe = new RegExp(`^\\s*${fence[1][0] === "`" ? "`" : "~"}{${fence[1].length},}\\s*$`);
+      while (j < lines.length && !closeRe.test(lines[j])) body.push(lines[j++]);
+      out.push(codeBlockHtml(fence[2], body.join("\n")));
+      i = j; continue;
+    }
+    if (!line.trim()) { flushPara(); continue; }
+    const h = HEADING_RE.exec(line);
+    if (h) { flushPara(); const n = Math.min(4, h[1].length); out.push(`<h${n} class="md-h">${renderInline(headingText(h[2]))}</h${n}>`); continue; }
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) { flushPara(); out.push("<hr>"); continue; }
+    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]) && lines[i + 1].includes("|") && lines[i + 1].includes("-")) {
+      flushPara();
+      const rows = []; let j = i + 2;
+      while (j < lines.length && lines[j].includes("|") && lines[j].trim()) rows.push(lines[j++]);
+      out.push(tableHtml(line, lines[i + 1], rows.slice(0, 500)));
+      i = j - 1; continue;
+    }
+    if (/^\s{0,3}>/.test(line)) {
+      flushPara();
+      const q = []; let j = i;
+      while (j < lines.length && /^\s{0,3}>/.test(lines[j])) q.push(lines[j++].replace(/^\s{0,3}>\s?/, ""));
+      out.push(`<blockquote>${depth < 4 ? renderMarkdown(q.join("\n"), depth + 1) : esc(q.join("\n"))}</blockquote>`);
+      i = j - 1; continue;
+    }
+    const li = LIST_RE.exec(line);
+    if (li) {
+      flushPara();
+      const items = []; let j = i;
+      while (j < lines.length) {
+        const m = LIST_RE.exec(lines[j]);
+        if (m) { const ord = /\d/.test(m[2]); items.push({ indent: indentOf(m[1]), ordered: ord, start: ord ? parseInt(m[2], 10) : 1, html: renderInline(taskBox(m[3])) }); j++; continue; }
+        if (lines[j].trim() && /^\s{2,}\S/.test(lines[j]) && items.length && !/^\s*(`{3,}|~{3,})/.test(lines[j])) { items[items.length - 1].html += `<br>${renderInline(lines[j].trim())}`; j++; continue; }
+        break;
+      }
+      out.push(listHtml(items));
+      i = j - 1; continue;
+    }
+    para.push(line.trimEnd());
+  }
+  flushPara();
+  return out.join("");
+}
+
+// ---- per-message timestamps
+const dayKey = (d, timeZone) => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...(timeZone ? { timeZone } : {}) }).format(d);
+/**
+ * Compact message time: "7:09 PM" today, "Mon, Nov 30 · 7:09 PM" on another day this year, plus the year when older.
+ * locale / timeZone are injectable (tests); the UI uses the user's own.
+ */
+export function formatMsgTime(at, { now = Date.now(), locale = undefined, timeZone = undefined } = {}) {
+  const n = Number(at);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n); const tz = timeZone ? { timeZone } : {};
+  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...tz }).format(d).replace(/[\u202f\u00a0]/g, " ");
+  if (dayKey(d, timeZone) === dayKey(new Date(now), timeZone)) return time;
+  const sameYear = dayKey(d, timeZone).slice(0, 4) === dayKey(new Date(now), timeZone).slice(0, 4);
+  const date = new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }), ...tz }).format(d).replace(/[\u202f\u00a0]/g, " ");
+  return `${date} · ${time}`;
+}
+/** Full date + time for the timestamp tooltip. */
+export function formatMsgTimeFull(at, { locale = undefined, timeZone = undefined } = {}) {
+  const n = Number(at);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "medium", ...(timeZone ? { timeZone } : {}) }).format(new Date(n));
+}
+/** "<span class=msg-time>" for a message header ("" when the time is unknown). */
+export function msgTimeHtml(at, opts) {
+  const s = formatMsgTime(at, opts);
+  return s ? `<span class="msg-time" data-tip="${esc(formatMsgTimeFull(at, opts))}">${esc(s)}</span>` : "";
+}
+
+/** "45s" · "1m 2s" · "1h 3m". */
+export function fmtDuration(ms) {
+  const s = Math.max(0, Math.round(Number(ms) / 1000));
+  if (!Number.isFinite(s)) return "";
+  if (s < 60) return `${Math.max(1, s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+// ---- collapsible activity (steps) + attachments
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** One-line activity summary: "Worked for 1m 2s · Ran 3 commands, edited 2 files, 4 tool calls". */
+export function stepsSummary(meta = {}) {
+  const steps = Array.isArray(meta?.steps) ? meta.steps : [];
+  const count = (k) => steps.filter((s) => s?.kind === k).length;
+  const edited = new Set(steps.filter((s) => s?.kind === "edit").map((s) => s.summary || s.name)).size;
+  const parts = [];
+  if (count("command")) parts.push(`ran ${plural(count("command"), "command")}`);
+  if (edited) parts.push(`edited ${plural(edited, "file")}`);
+  if (count("read")) parts.push(`read ${plural(count("read"), "file")}`);
+  if (count("search")) parts.push(`searched ${plural(count("search"), "time")}`);
+  if (count("agent")) parts.push(plural(count("agent"), "sub-agent"));
+  if (count("tool")) parts.push(plural(count("tool"), "tool call"));
+  if (!parts.length && count("thinking")) parts.push("thought");
+  if (!parts.length && count("note")) parts.push(plural(count("note"), "update"));
+  let act = parts.join(", ");
+  if (act) act = act[0].toUpperCase() + act.slice(1);
+  const dur = Number(meta?.durationMs) > 0 ? `Worked for ${fmtDuration(meta.durationMs)}` : "";
+  return [dur, act].filter(Boolean).join(" · ");
+}
+const STEP_ICON = { command: "❯", edit: "✎", read: "≡", search: "⌕", agent: "◆", thinking: "✦", note: "•", tool: "⚙" };
+const STEP_STATUS = { done: ["✓", "Done"], error: ["✕", "Failed"], canceled: ["–", "Canceled"] };
+/** Collapsible <details class="msg-steps"> bar above an assistant reply ("" when the turn has no activity). */
+export function stepsHtml(meta = {}) {
+  const steps = Array.isArray(meta?.steps) ? meta.steps : [];
+  const sum = stepsSummary(meta);
+  if (!sum) return "";
+  if (!steps.length) return `<div class="msg-worked">${esc(sum)}</div>`;
+  const rows = steps.map((s) => {
+    const kind = STEP_ICON[s?.kind] ? s.kind : "tool";
+    const text = String(s?.summary || "");
+    const link = text && looksLikeLinkTarget(text) ? classifyLink(text) : null;
+    const st = STEP_STATUS[s?.status];
+    return `<li class="ms-step k-${kind}${s?.status ? ` s-${esc(s.status)}` : ""}"><span class="ms-ico" aria-hidden="true">${STEP_ICON[kind]}</span><span class="ms-name">${esc(s?.name || kind)}</span>${text ? `<span class="ms-text">${link ? linkHtml(link, esc(text)) : esc(text)}</span>` : ""}${st ? `<span class="ms-st" data-tip="${st[1]}">${st[0]}</span>` : ""}</li>`;
+  }).join("");
+  return `<details class="msg-steps"><summary><span class="ms-caret" aria-hidden="true"></span><span class="ms-sum">${esc(sum)}</span><span class="ms-n">${steps.length}</span></summary><ol class="ms-list">${rows}</ol></details>`;
+}
+
+/**
+ * Attachment chips / thumbnails. Native uploads ({ url, name }) and imported files ({ kind, path, name }) both work;
+ * images open in the Side Preview Panel, files in Explorer (and both get the link right-click menu).
+ * imageSrc(target) -> thumbnail URL (the app adds the access token); omitted = chips without thumbnails.
+ */
+export function attachmentsHtml(list, { imageSrc = null } = {}) {
+  const items = Array.isArray(list) ? list : [];
+  if (!items.length) return "";
+  const chips = items.map((a) => {
+    if (a?.url) return `<img class="att-img" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(a.name || "image")}" data-tip="${esc(a.name || "image")} · click to preview">`;
+    const name = String(a?.name || baseName(a?.path) || "attachment");
+    const link = a?.path ? classifyLink(a.path) : null;
+    const isImg = a?.kind === "image" || link?.kind === "image";
+    if (!link) return `<span class="att-chip off"><span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>${esc(name)}</span>`;
+    const thumb = isImg && imageSrc ? `<img class="att-thumb" src="${esc(imageSrc(link.target))}" alt="" loading="lazy">` : `<span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>`;
+    return `<a class="att-chip lnk-${link.kind}" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(`${link.kind === "image" ? "Preview image" : "Show in Explorer"} · ${link.target}`)}">${thumb}<span class="att-name">${esc(name)}</span></a>`;
+  });
+  return `<div class="thumbs att-row">${chips.join("")}</div>`;
+}

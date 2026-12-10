@@ -11,6 +11,7 @@ import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
+import { cleanUserTurn } from "../web/import_text.js";
 
 export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -19,6 +20,150 @@ export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNo
 
 /** v1.2.3 Wave 3: custom chat-import folders per CLI ("" = use only the CLI's default folder). */
 export const DEFAULT_CHAT_IMPORT_DIRS = Object.freeze({ claude: "", codex: "", antigravity: "" });
+
+// ------------------------------------------------ v1.2.3 imported-chat messages + one-time importCleanupV2 migration
+
+const IMPORT_STEP_KINDS = new Set(["command", "edit", "read", "search", "agent", "thinking", "tool", "note"]);
+const cut = (s, n) => String(s ?? "").slice(0, n);
+/** Sanitized structured `steps` of an imported assistant turn (tool / command / edit / thinking / sub-agent rows). */
+function cleanSteps(steps) {
+  if (!Array.isArray(steps)) return null;
+  const out = [];
+  for (const s of steps.slice(0, 40)) {
+    if (!s || typeof s !== "object") continue;
+    const step = { kind: IMPORT_STEP_KINDS.has(s.kind) ? s.kind : "tool", name: cut(s.name || s.kind || "tool", 80), summary: cut(s.summary, 240) };
+    if (["done", "error", "canceled"].includes(s.status)) step.status = s.status;
+    out.push(step);
+  }
+  return out.length ? out : null;
+}
+/** Sanitized `attachments` of an imported turn: [{ kind: "image" | "file", path | null, name }]. */
+function cleanAttachments(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const a of list.slice(0, 20)) {
+    if (!a || typeof a !== "object") continue;
+    const p = typeof a.path === "string" && a.path.length <= 2048 && !/[\0\r\n]/.test(a.path) ? a.path : null;
+    out.push({ kind: a.kind === "image" ? "image" : "file", path: p, name: cut(a.name || (p ? p.split(/[\\/]/).pop() : "attachment"), 200) });
+  }
+  return out.length ? out : null;
+}
+/** Imported CLI turns -> stored messages (role user | assistant | system; meta.imported + steps / attachments / duration). */
+function importedMessageList(t, messages, now = Date.now()) {
+  const list = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const role = m?.role === "user" ? "user" : m?.role === "system" ? "system" : "assistant";
+    const at = Number.isFinite(m?.at) && m.at > 0 ? m.at : now;
+    const meta = { imported: true, source: t.importedFrom };
+    const steps = role === "assistant" ? cleanSteps(m?.steps) : null;
+    const atts = cleanAttachments(m?.attachments);
+    if (steps) meta.steps = steps;
+    if (atts) meta.attachments = atts;
+    if (role === "assistant" && Number.isFinite(m?.durationMs) && m.durationMs > 0) meta.durationMs = Math.round(m.durationMs);
+    if (role === "system" && Number.isInteger(m?.omitted)) meta.omitted = m.omitted;
+    list.push({ id: newId("msg"), threadId: t.id, role, text: String(m?.text ?? ""), meta, at });
+  }
+  return list;
+}
+
+/** importCleanupV2: state schema version written once the one-time chat-import cleanup has run. */
+export const IMPORT_SCHEMA = 2;
+const segs = (p) => String(p || "").replace(/\\/g, "/").split("/").filter(Boolean).map((s) => s.toLowerCase());
+/**
+ * Generic "never a real user project" folders the old auto-import turned into projects: a bare drive root, the OS temp
+ * folder (or any Temp / tmp segment), AppData (app installs, CLI scratch workspaces), Program Files, Codex Desktop's
+ * auto-named scratch folders (Documents/Codex/...) and the CLIs' own data folders (.claude / .codex / .gemini).
+ */
+export function isBogusProjectPath(p, { tmpDir = os.tmpdir() } = {}) {
+  const s = String(p || "").trim();
+  if (!s) return true;
+  if (/^[A-Za-z]:[\\/]*$/.test(s) || /^[\\/]+$/.test(s)) return true;
+  const norm = (x) => x.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (tmpDir && (norm(s) === norm(tmpDir) || norm(s).startsWith(`${norm(tmpDir)}/`))) return true;
+  const parts = segs(s);
+  if (parts.some((x) => x === "temp" || x === "tmp" || x === "appdata" || x === "program files" || x === "program files (x86)" || x === ".claude" || x === ".codex" || x === ".gemini")) return true;
+  for (let i = 0; i < parts.length - 1; i++) if (parts[i] === "documents" && parts[i + 1] === "codex") return true;
+  return false;
+}
+
+/**
+ * One-time importCleanupV2 (pure; mutates `state`). Old imports had no assistant replies, raw wrappers, wrong titles and
+ * auto-created junk projects. This:
+ *  1. deletes imported threads never continued in Hivemind (and not pinned) - they re-import cleanly afterwards;
+ *  2. cleans wrappers in place on imported user turns of threads that WERE continued (empty turns dropped);
+ *  3. removes projects the import created (an imported thread linked to THAT project was created within 10 s of the
+ *     project itself) or with a bogus path, when they hold no native thread with messages and are not pinned; a
+ *     non-bogus project that still holds a kept (continued or pinned) imported thread is never removed;
+ *  4. flags a one-time re-import (state.importReimport) for the sources that were imported before.
+ * Returns a report; state.importSchema is set to IMPORT_SCHEMA.
+ */
+export function migrateImportCleanupV2(state, { cleanText = cleanUserTurn, tmpDir = os.tmpdir(), now = Date.now() } = {}) {
+  const report = { removedThreads: 0, cleanedThreads: 0, removedProjects: 0, reimportSources: [] };
+  const threads = Array.isArray(state.threads) ? state.threads : [];
+  const msgs = state.messages && typeof state.messages === "object" ? state.messages : {};
+  const imported = threads.filter((t) => t && typeof t.importedKey === "string" && t.importedKey);
+  const sources = new Set();
+  const importTimesByProject = new Map();
+  for (const t of imported) {
+    if (!t.projectId || !Number.isFinite(t.createdAt)) continue;
+    if (!importTimesByProject.has(t.projectId)) importTimesByProject.set(t.projectId, []);
+    importTimesByProject.get(t.projectId).push(t.createdAt);
+  }
+  const IMPORT_PROJECT_WINDOW_MS = 10_000;
+  const drop = new Set();
+  for (const t of imported) {
+    const list = Array.isArray(msgs[t.id]) ? msgs[t.id] : [];
+    const untouched = list.every((m) => m?.meta?.imported === true);
+    if (untouched && !t.pinned) {
+      drop.add(t.id);
+      if (IMPORT_SOURCES.includes(t.importedFrom)) sources.add(t.importedFrom);
+      continue;
+    }
+    const out = [];
+    let changed = false;
+    for (const m of list) {
+      if (m?.meta?.imported === true && m.role === "user" && typeof m.text === "string") {
+        const { text, attachments } = cleanText(m.text);
+        if (text !== m.text) changed = true;
+        if (!text && !attachments.length) { changed = true; continue; }
+        const next = { ...m, text };
+        if (attachments.length && !m.meta.attachments) next.meta = { ...m.meta, attachments };
+        out.push(next);
+      } else out.push(m);
+    }
+    if (changed) { msgs[t.id] = out; report.cleanedThreads++; }
+  }
+  if (drop.size) {
+    state.threads = threads.filter((t) => !drop.has(t.id));
+    for (const id of drop) delete msgs[id];
+    report.removedThreads = drop.size;
+  }
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const remove = new Set();
+  for (const p of projects) {
+    if (!p || p.pinned) continue;
+    const native = (state.threads || []).some((t) => t.projectId === p.id && !t.importedKey && (msgs[t.id] || []).length > 0);
+    if (native) continue;
+    if (isBogusProjectPath(p.path, { tmpDir })) { remove.add(p.id); continue; }
+    // Kept (continued or pinned) imported threads still live here: never pull their project (and cwd) out from under them.
+    const holdsKeptImport = (state.threads || []).some((t) => t.projectId === p.id && t.importedKey);
+    if (holdsKeptImport) continue;
+    const linkedTimes = importTimesByProject.get(p.id) || [];
+    const fromImport = Number.isFinite(p.createdAt) && linkedTimes.some((at) => Math.abs(at - p.createdAt) <= IMPORT_PROJECT_WINDOW_MS);
+    if (fromImport) remove.add(p.id);
+  }
+  if (remove.size) {
+    state.projects = projects.filter((p) => !remove.has(p.id));
+    for (const t of state.threads || []) if (remove.has(t.projectId)) t.projectId = null;
+    if (remove.has(state.activeProjectId)) state.activeProjectId = state.projects[0]?.id || null;
+    report.removedProjects = remove.size;
+  }
+  for (const s of state.setupPreset?.chatImport?.sources || []) if (IMPORT_SOURCES.includes(s) && drop.size) sources.add(s);
+  report.reimportSources = IMPORT_SOURCES.filter((s) => sources.has(s));
+  if (report.reimportSources.length) state.importReimport = { pending: true, sources: report.reimportSources, at: now };
+  state.importSchema = IMPORT_SCHEMA;
+  return report;
+}
 
 /** Strict validation of settings.chatImportDirs (partial patches merge onto cur). Throws on bad values. */
 export function normalizeChatImportDirs(v, cur = DEFAULT_CHAT_IMPORT_DIRS) {
@@ -447,7 +592,20 @@ export class StateStore {
     this.protocolOverride = null;
     // Any worker still marked "working" belongs to a process that died with the previous app session.
     const stale = this.resetStaleWorkers();
-    if (stale || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    // v1.2.3 importCleanupV2: one-time cleanup of the old chat import (state.json backed up first; fresh installs skip it).
+    this.importMigration = null;
+    let migrated = false;
+    if (!saved) this.state.importSchema = IMPORT_SCHEMA;
+    else if (!(Number(saved.importSchema) >= IMPORT_SCHEMA)) {
+      const needsWork = this.state.threads.some((t) => t?.importedKey) || this.state.projects.length > 0;
+      let backedUp = !needsWork;
+      if (needsWork) {
+        this.importBackupPath = `${this.statePath}.import-v2.bak`;
+        try { if (!fs.existsSync(this.importBackupPath)) fs.copyFileSync(this.statePath, this.importBackupPath); backedUp = true; } catch { backedUp = false; }
+      }
+      if (backedUp) { this.importMigration = migrateImportCleanupV2(this.state); migrated = true; }
+    }
+    if (stale || migrated || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -812,7 +970,7 @@ export class StateStore {
    * text, at }]. Returns { thread, created }. { save: false } (v1.2.3 batch auto-import) skips the state.json write;
    * the caller must call save() once after the batch.
    */
-  importThread({ title, projectId = null, importedFrom, importedKey, resumeSessionId = null, messages = [] } = {}, { save = true } = {}) {
+  importThread({ title, projectId = null, importedFrom, importedKey, resumeSessionId = null, importedCwd = null, messages = [] } = {}, { save = true } = {}) {
     if (!importedKey || typeof importedKey !== "string") throw new Error("importedKey required");
     const existing = this.findThreadByImportedKey(importedKey);
     if (existing) return { thread: existing, created: false };
@@ -821,18 +979,51 @@ export class StateStore {
     const t = {
       id: newId("thr"), permissionMode: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
       importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
+      ...(typeof importedCwd === "string" && importedCwd ? { importedCwd: importedCwd.slice(0, 1024) } : {}),
     };
-    const list = [];
-    for (const m of messages) {
-      const role = m?.role === "user" ? "user" : "assistant";
-      const at = Number.isFinite(m?.at) && m.at > 0 ? m.at : now;
-      list.push({ id: newId("msg"), threadId: t.id, role, text: String(m?.text ?? ""), meta: { imported: true, source: t.importedFrom }, at });
-    }
+    const list = importedMessageList(t, messages, now);
+    // v1.2.3: real chat times (first / last turn), so the sidebar's CLI groups sort by when the chat really happened.
+    const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
+    if (ats.length) { t.createdAt = Math.min(...ats); t.updatedAt = Math.max(...ats); }
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
     if (save) this.save();
     this.emit("thread", t);
     return { thread: t, created: true };
+  }
+
+  /** v1.2.3: an imported thread nobody has continued inside Hivemind (every message is still an imported one). */
+  isUntouchedImport(t) {
+    if (!t?.importedKey) return false;
+    return (this.state.messages[t.id] || []).every((m) => m?.meta?.imported === true);
+  }
+
+  /**
+   * v1.2.3 Re-scan: replace an UNTOUCHED imported thread's turns / title with a fresh read of its CLI log (keeps the
+   * thread id, pin, archive and project). Returns true when refreshed. Continued threads are never rewritten.
+   */
+  refreshImportedThread(threadId, chat, { save = true } = {}) {
+    const t = this.getThread(threadId);
+    if (!t || !this.isUntouchedImport(t) || !Array.isArray(chat?.messages)) return false;
+    const now = Date.now();
+    const list = importedMessageList(t, chat.messages, now);
+    if (!list.length) return false;
+    this.state.messages[t.id] = list;
+    if (chat.title) t.title = String(chat.title).slice(0, 200);
+    const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
+    if (ats.length) t.updatedAt = Math.max(...ats);
+    if (save) this.save();
+    this.emit("thread", t);
+    return true;
+  }
+
+  /** v1.2.3: the one-time re-import that follows the importCleanupV2 migration finished (or was skipped). */
+  finishImportReimport(r = {}) {
+    if (!this.state.importReimport) return null;
+    const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
+    this.state.importReimport = { pending: false, sources: this.state.importReimport.sources || [], imported: n(r.imported), skipped: n(r.skipped), at: Date.now() };
+    try { this.save(); } catch { /* reported on the next save */ }
+    return this.state.importReimport;
   }
 
   addMessage(threadId, { role, text, meta = {} }) {

@@ -13,7 +13,7 @@ import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree } from "./flex_tree.js";
 import { createHoldMove } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls, renderInline, classifyLink, baseName } from "./render_utils.js";
+import { diffLineHtml, inlineImageUrls, classifyLink, baseName, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -474,7 +474,9 @@ const activeProject = () => S.st?.projects?.find((p) => p.id === S.st.activeProj
 function threadsForProject({ archived = false } = {}) {
   const pid = S.st?.activeProjectId || null;
   // v1.2.2: pinned threads first (within their group), then most recently updated; archived ones are listed separately.
-  return (S.st?.threads || []).filter((t) => (!pid || t.projectId === pid || !t.projectId) && Boolean(t.archived) === archived)
+  // v1.2.3: imported CLI chats are ALWAYS listed in their CLI group (Antigravity / Claude Code / GPT / Codex),
+  // whichever project is active, so an import never "disappears" behind project filtering.
+  return (S.st?.threads || []).filter((t) => (!pid || t.projectId === pid || !t.projectId || Boolean(t.importedFrom)) && Boolean(t.archived) === archived)
     .sort((a, b) => (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))) || (b.updatedAt - a.updatedAt));
 }
 let showArchived = localStorage.getItem("hmd_show_archived") === "1";
@@ -550,7 +552,14 @@ function createChatPane(id) {
   el.innerHTML = `<div class="cp-bar"><span class="cp-t"></span><button type="button" class="btn ghost sm" data-cp="main" data-tip="Open this thread in the main chat"><span aria-hidden="true">→</span><span class="lbl"> Main chat</span></button></div>`
     + `<div class="chat-scroll cp-list chat"></div>`
     + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread">Send</button></form>`;
-  el.addEventListener("click", (e) => { if (e.target.closest("[data-cp=main]")) goToThread(tid); });
+  el.addEventListener("click", (e) => {
+    if (e.target.closest("[data-cp=main]")) { goToThread(tid); return; }
+    const copyBtn = e.target.closest("[data-copy-code]"); // v1.2.3: code Copy, smart links + attachment chips work here too
+    if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
+    const link = e.target.closest("[data-link-kind]");
+    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
+    const img = e.target.closest("img.att-img"); if (img) sidePreview.showImage(img.dataset.src || img.getAttribute("src"));
+  });
   const form = el.querySelector(".cp-form"); const ta = form.querySelector("textarea");
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
   form.addEventListener("submit", async (e) => {
@@ -632,33 +641,16 @@ function addProjectModal() {
   };
 }
 
-// ------------------------------------------------------------------ markdown-lite
-function renderCode(lang, body) {
-  const lines = body.replace(/\n$/, "").split("\n");
-  const isDiff = lang === "diff" || lines.some((l) => /^@@ /.test(l)) || (lines.length && lines.every((l) => /^[+\- @]/.test(l) || l === ""));
-  if (!isDiff) return `<pre>${esc(body.replace(/\n$/, ""))}</pre>`;
-  return `<pre>${lines.map((l) => `<span class="dl ${l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : l.startsWith("@@") ? "hunk" : /^(diff |index |\+\+\+|---)/.test(l) ? "meta" : ""}">${esc(l) || " "}</span>`).join("")}</pre>`;
-}
+// ------------------------------------------------------------------ markdown (v1.2.3: full 1:1 rendering in render_utils.js)
 export function md(text) {
-  const out = []; const imgs = [];
-  const parts = String(text || "").split(/```([\w-]*)\n?([\s\S]*?)```/g);
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) { out.push(renderCode(parts[i - 1], parts[i])); continue; }
-    let list = null;
-    for (const raw of parts[i].split("\n")) {
-      const line = raw.trimEnd();
-      imgs.push(...inlineImageUrls(line, window.location.origin)); // same-origin only (never other local ports)
-      const li = /^\s*(?:[-*•]|\d+\.)\s+(.*)$/.exec(line);
-      if (li) { if (!list) { list = []; } list.push(`<li>${renderInline(li[1])}</li>`); continue; }
-      if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; }
-      if (line.trim()) out.push(`<p>${renderInline(line)}</p>`); // v1.2.2: every link clickable (render_utils.js)
-    }
-    if (list) out.push(`<ul>${list.join("")}</ul>`);
-  }
-  if (imgs.length) out.push(`<div class="thumbs">${[...new Set(imgs)].map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>`);
-  return out.join("");
+  const html = renderMarkdown(text);
+  const imgs = [...new Set(inlineImageUrls(String(text || ""), window.location.origin))]; // same-origin only (never other local ports)
+  return imgs.length ? html + `<div class="thumbs">${imgs.map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>` : html;
 }
+/** Imported user turns go through the wrapper safety net; native messages render as typed. */
+// Wrapper-stripping applies to imported USER turns only (assistant replies may legitimately contain "## My request:").
+const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.text);
+const attHtml = (m) => attachmentsHtml(m.meta?.attachments, { imageSrc: (u) => (String(u).startsWith("/api/") ? withToken(u) : previewUrl(u)) });
 
 // ------------------------------------------------------------------ chat
 const chatScroll = $("#chatScroll");
@@ -686,20 +678,22 @@ function renderChat(force = false) {
   const html = [];
   msgs.forEach((m, mi) => {
     if (m.role === "user") {
-      html.push(`<div class="msg user" data-mi="${mi}"><div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div><div class="msg-head">${esc(me)}</div><div class="msg-body">${md(m.text)}${(m.meta?.attachments || []).length ? `<div class="thumbs">${m.meta.attachments.map((a) => `<img class="att-img" src="${esc(withToken(a.url))}" data-src="${esc(a.url)}" alt="${esc(a.name)}" data-tip="${esc(a.name)} · click to preview">`).join("")}</div>` : ""}</div></div>`);
+      html.push(`<div class="msg user" data-mi="${mi}"><div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div><div class="msg-head">${esc(me)}${msgTimeHtml(m.at)}</div><div class="msg-body">${md(msgText(m))}${attHtml(m)}</div></div>`);
     } else if (m.role === "queen") {
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
-      html.push(`<div class="msg queen" data-mi="${mi}"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}</div><div class="msg-body">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg queen" data-mi="${mi}"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}${msgTimeHtml(m.at)}</div><div class="msg-body">${md(m.text)}</div></div>`);
     } else if (m.role === "assistant") {
       // v1.2 imported CLI chat turn (Claude Code / Codex / Antigravity)
       const src = m.meta?.source || "";
       const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
-      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span></div><div class="msg-body">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span>${msgTimeHtml(m.at)}</div><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div></div>`);
+    } else if (m.role === "system" && m.meta?.imported) {
+      html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
       html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text)}</div>`);
     } else {
-      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System</div><div class="msg-body muted">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}</div></div>`);
     }
   });
   // live workers of this thread (streaming output)
@@ -724,6 +718,8 @@ $("#chatList").addEventListener("click", (e) => {
       .then(refreshState).catch(err => { toast(err.message, { error: true }); refreshSoon(); });
     return;
   }
+  const copyBtn = e.target.closest("[data-copy-code]");
+  if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
   const link = e.target.closest("[data-link-kind]");
   if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
   const img = e.target.closest("img.att-img");
@@ -800,7 +796,7 @@ for (const box of [$("#chatList"), $("#sidePreview")]) {
 }
 function transcriptHtml(m) {
   const who = m.role === "user" ? (S.st?.settings?.displayName || "You") : m.role === "queen" ? "Queen Bee" : m.role === "worker" ? (workerById(m.meta?.workerId)?.name || "Worker bee") : m.role === "assistant" ? "Assistant" : "System";
-  return `<div class="sp-msg ${esc(m.role)}"><div class="msg-head">${esc(who)}</div><div class="msg-body">${md(m.text)}</div></div>`;
+  return `<div class="sp-msg ${esc(m.role)}"><div class="msg-head">${esc(who)}${msgTimeHtml(m.at)}</div><div class="msg-body">${m.role === "assistant" ? stepsHtml(m.meta) : ""}${md(msgText(m))}${attHtml(m)}</div></div>`;
 }
 function splitThread(t, { focus = true } = {}) {
   const th = S.st?.threads?.find((x) => x.id === t.id) || t;

@@ -315,17 +315,17 @@ describe("v1.2.3 installer preset: chatImport parsing + custom chat-import folde
     assert.equal(s2.getChatImportDirs().codex, chats.codex);
   });
 
-  test("Import scans use the default folder PLUS the custom one; loadChat finds chats in either", () => {
+  test("Import scans use the default folder PLUS the custom one; loadChat finds chats in either", async () => {
     const home = tmp("home"); const chats = customChatDirs();
     writeClaude(importRoots(home).claude, "0b6f7c1e-4444-4a2b-9c3d-000000000004", "Default-folder chat");
     const lists = importRootLists(home, { claude: chats.claude });
     assert.deepEqual(lists.claude, [importRoots(home).claude, chats.claude]);
     assert.deepEqual(importRootLists(home, { claude: importRoots(home).claude }).claude, [importRoots(home).claude], "deduped");
-    const found = listImportableChats({ homeDir: home, extraDirs: chats });
+    const found = await listImportableChats({ homeDir: home, extraDirs: chats });
     assert.deepEqual(found.map((c) => c.id).sort(), [CLAUDE_ID, CODEX_ID, AGY_ID, "0b6f7c1e-4444-4a2b-9c3d-000000000004"].sort());
-    assert.equal(listImportableChats({ homeDir: home }).length, 1, "without the custom folders only the default one is scanned");
-    for (const [source, id] of [["claude", CLAUDE_ID], ["codex", CODEX_ID], ["antigravity", AGY_ID]]) assert.equal(loadChat({ homeDir: home, source, id, extraDirs: chats }).id, id);
-    assert.throws(() => loadChat({ homeDir: home, source: "codex", id: CODEX_ID }), /not found/);
+    assert.equal((await listImportableChats({ homeDir: home })).length, 1, "without the custom folders only the default one is scanned");
+    for (const [source, id] of [["claude", CLAUDE_ID], ["codex", CODEX_ID], ["antigravity", AGY_ID]]) assert.equal((await loadChat({ homeDir: home, source, id, extraDirs: chats })).id, id);
+    await assert.rejects(loadChat({ homeDir: home, source: "codex", id: CODEX_ID }), /not found/);
   });
 
   test("autoImportChats is read-only and deduped by source + session id (never a duplicate thread)", async () => {
@@ -340,11 +340,12 @@ describe("v1.2.3 installer preset: chatImport parsing + custom chat-import folde
     assert.equal(s.state.threads.filter((t) => t.importedKey).length, 3);
     assert.deepEqual(s.state.threads.map((t) => t.importedKey).sort(), [`antigravity:${AGY_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`]);
     assert.deepEqual(Object.values(chats).map(snapshot), before, "CLI files untouched");
-    assert.deepEqual(await autoImportChats(s, { claude: "", codex: "relative" }), { imported: 0, skipped: 0, failed: 0, sources: [] });
+    assert.deepEqual(await autoImportChats(s, { claude: "", codex: "relative" }), { imported: 0, skipped: 0, failed: 0, hidden: 0, unreadable: 0, sources: [] });
     assert.ok(AUTO_IMPORT_MAX >= 50 && AUTO_IMPORT_MAX <= 500);
   });
 
-  test("autoImportChats ranks by newest mtime across sources BEFORE reading, yields, and saves state.json once", async () => {
+  // v1.2.3: the cap is PER SOURCE (one source's sub-agents can never starve another) and applies after classification.
+  test("autoImportChats caps PER SOURCE by newest mtime BEFORE reading, yields, and saves state.json once", async () => {
     const base = tmp("batch");
     const dirs = { claude: path.join(base, "claude"), codex: path.join(base, "codex"), antigravity: path.join(base, "agy") };
     const ids = Array.from({ length: 6 }, (_, i) => `0b6f7c1e-5555-4a2b-9c3d-00000000001${i}`);
@@ -358,19 +359,19 @@ describe("v1.2.3 installer preset: chatImport parsing + custom chat-import folde
     for (const id of ids) fs.utimesSync(fileOf[id], mt[id], mt[id]);
     const s = newStore(tmp("batch-store"));
     let saves = 0; const origSave = s.save.bind(s); s.save = () => { saves++; origSave(); };
-    const read = []; const readFile = async (f) => { read.push(path.resolve(f)); return fs.promises.readFile(f, "utf8"); };
+    const read = []; const onRead = (f) => { read.push(path.resolve(f)); };
     let ticks = 0; const ticker = setInterval(() => { ticks++; }, 0);
     let r;
-    try { r = await autoImportChats(s, dirs, { limit: 3, chunk: 1, readFile }); } finally { clearInterval(ticker); }
+    try { r = await autoImportChats(s, dirs, { limit: 1, chunk: 1, onRead }); } finally { clearInterval(ticker); }
     assert.deepEqual([r.imported, r.skipped, r.failed], [3, 0, 0]);
-    assert.deepEqual(read, [ids[3], ids[5], ids[1]].map((id) => path.resolve(fileOf[id])), "only the newest 3 files are read, newest first");
+    assert.deepEqual(read, [ids[3], ids[5], ids[1]].map((id) => path.resolve(fileOf[id])), "only the newest file PER SOURCE is read, newest first");
     for (const id of [ids[0], ids[2], ids[4]]) assert.ok(!read.includes(path.resolve(fileOf[id])), "stale file never read");
     assert.equal(saves, 1, "state.json written exactly once for the whole batch");
     assert.deepEqual(s.state.threads.map((t) => t.importedKey), [`codex:${ids[3]}`, `antigravity:${ids[5]}`, `claude:${ids[1]}`]);
     assert.equal(newStore(s.dataDir).state.threads.length, 3, "the single save persisted every thread");
     assert.ok(ticks > 0, "the event loop ran timers while importing (yields between chunks)");
-    const again = await autoImportChats(s, dirs, { limit: 3, readFile: async () => { throw new Error("x"); } });
-    assert.equal(again.imported, 0);
+    const again = await autoImportChats(s, dirs, { limit: 1, onRead: () => { throw new Error("already imported chats are never re-read"); } });
+    assert.deepEqual([again.imported, again.skipped, again.failed], [0, 3, 0]);
     assert.equal(saves, 1, "nothing new -> no extra save");
   });
 });

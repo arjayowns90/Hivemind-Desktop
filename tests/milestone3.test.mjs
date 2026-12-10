@@ -200,7 +200,7 @@ describe("Blocker 2: single-pass diff highlighter", () => {
     assert.deepEqual(inlineImageUrls("http://127.0.0.1:1234/api/attachments/x.png", origin), [], "other local ports are never loaded");
     assert.deepEqual(inlineImageUrls("x /api/attachments/../../etc.png", origin), []);
     const src = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
-    assert.match(src, /inlineImageUrls\(line, window\.location\.origin\)/);
+    assert.match(src, /inlineImageUrls\(String\(text \|\| ""\), window\.location\.origin\)/); // v1.2.3: md() -> renderMarkdown + same-origin thumbs
     assert.doesNotMatch(src, /127\\\.0\\\.0\\\.1\[\^/, "old any-port pattern removed");
   });
 });
