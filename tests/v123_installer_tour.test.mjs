@@ -174,6 +174,83 @@ describe("v1.2.3 installer: NSIS 'Import Chats from Other CLIs' page", () => {
   });
 });
 
+// ============================================================ NSIS registry / MSIX / AppData CLI detection
+describe("v1.2.3 installer: read-only Windows Registry + MSIX + AppData CLI detection", () => {
+  const UNINSTALL = "Microsoft\\Windows\\CurrentVersion\\Uninstall";
+  const PACKAGES = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+
+  test("CliSelectPageCreate keeps every file / PATH check and then calls the registry scan", () => {
+    const create = fnBody("CliSelectPageCreate");
+    assert.ok((create.match(/!insertmacro HMD_DETECT_PATH /g) || []).length >= 15, "SearchPath checks intact");
+    assert.ok((create.match(/!insertmacro HMD_DETECT_FILE /g) || []).length >= 12, "file checks intact");
+    assert.match(create, /HMD_DETECT_PATH \$HmdDetLocal "ollama\.exe"[\s\S]*Call HmdDetectFromRegistry\s+!insertmacro HMD_RESTORE_CONTEXT/);
+  });
+
+  test("scans HKCU + HKLM (64-bit and WOW6432Node) Uninstall keys with EnumRegKey + ReadRegStr DisplayName", () => {
+    const reg = fnBody("HmdDetectFromRegistry");
+    assert.ok(reg.includes(`HMD_SCAN_UNINSTALL HKCU "Software\\${UNINSTALL}"`));
+    assert.ok(reg.includes(`HMD_SCAN_UNINSTALL HKLM "Software\\${UNINSTALL}"`));
+    assert.ok(reg.includes(`HMD_SCAN_UNINSTALL HKLM "Software\\WOW6432Node\\${UNINSTALL}"`));
+    assert.match(reg, /SetRegView 64[\s\S]*SetRegView default/);
+    const scan = macroBody("HMD_SCAN_UNINSTALL ROOT KEY");
+    assert.match(scan, /EnumRegKey \$R6 \$\{ROOT\} "\$\{KEY\}" \$R5/);
+    assert.match(scan, /ReadRegStr \$R7 \$\{ROOT\} "\$\{KEY\}\\\$R6" "DisplayName"/);
+    assert.match(scan, /\$\{LoopWhile\} \$R5 < \$\{HMD_REG_MAX_KEYS\}/, "bounded");
+    assert.match(nsh, /!define HMD_REG_MAX_KEYS 2000/);
+    const names = fnBody("HmdMatchUninstallName");
+    for (const [v, needle] of [["Claude", "Claude"], ["Codex", "Codex"], ["Qwen", "Qwen"], ["Agy", "Antigravity"], ["Copilot", "Copilot"], ["Gemini", "Gemini"],
+      ["Aider", "Aider"], ["Opencode", "OpenCode"], ["Local", "Ollama"], ["Local", "LM Studio"]]) {
+      assert.ok(names.includes(`HMD_MATCH $HmdDet${v} "$R7" "${needle}"`), needle);
+    }
+  });
+
+  test("scans MSIX / Store packages (AppModel\\Repository\\Packages) for Claude_, OpenAI.Codex_, Qwen, Antigravity", () => {
+    const reg = fnBody("HmdDetectFromRegistry");
+    assert.ok(reg.includes(`EnumRegKey $R7 HKCU "${PACKAGES}" $R5`));
+    for (const [v, needle] of [["Claude", "Claude_"], ["Codex", "OpenAI.Codex_"], ["Qwen", "Qwen"], ["Agy", "Antigravity"]]) {
+      assert.ok(reg.includes(`HMD_MATCH $HmdDet${v} "$R7" "${needle}"`), needle);
+    }
+    assert.match(reg, /\$\{LoopWhile\} \$R5 < \$\{HMD_REG_MAX_KEYS\}/, "bounded");
+    assert.equal((reg.match(/\bPush\b/g) || []).length, (reg.match(/\bPop\b/g) || []).length, "push / pop balanced");
+  });
+
+  test("AppData folders count only when they hold content; Codex / Qwen dot-folders are never used for detection", () => {
+    const create = fnBody("CliSelectPageCreate");
+    for (const [v, dir] of [["Claude", "$LOCALAPPDATA\\Claude-Data"], ["Claude", "$APPDATA\\Claude\\claude-code"], ["Agy", "$LOCALAPPDATA\\Programs\\antigravity"]]) {
+      assert.ok(create.includes(`!insertmacro HMD_DETECT_CONTENT $HmdDet${v} "${dir}"`), dir);
+    }
+    assert.doesNotMatch(create, /\.codex|\.qwen/i);
+    const has = fnBody("HmdDirHasContent");
+    assert.match(has, /FindFirst \$R1 \$R3 "\$R0\\\*\.\*"/);
+    assert.match(has, /\$\{If\} \$R3 != "\."\s+\$\{AndIf\} \$R3 != "\.\."/);
+    assert.match(has, /FindClose \$R1/);
+  });
+
+  test("HmdContains: case-insensitive bounded substring search, balanced stack (mirrored in JS)", () => {
+    const fn = fnBody("HmdContains");
+    assert.match(fn, /StrCpy \$R6 \$R0 \$R2 \$R4\s+\$\{If\} \$R6 == \$R1/, "window compare (StrCmp ignores case)");
+    assert.match(fn, /\$\{While\} \$R4 <= \$R3/);
+    assert.equal((fn.match(/\bPush\b/g) || []).length, (fn.match(/\bPop\b/g) || []).length - 1, "5 pushes, 6 pops (one pops the caller's arg)");
+    // JS mirror of the loop: windows of needle length compared case-insensitively
+    const contains = (h, n) => { if (!n.length) return 0; for (let i = 0; i <= h.length - n.length; i++) if (h.substr(i, n.length).toLowerCase() === n.toLowerCase()) return 1; return 0; };
+    assert.equal(contains("Claude_1.0.0.0_x64__pzs8sxrjxfjjc", "Claude_"), 1);
+    assert.equal(contains("OpenAI.Codex_26.1.0.0_x64__2p2nqsd0c76g0", "OpenAI.Codex_"), 1);
+    assert.equal(contains("qwen code 0.9", "Qwen"), 1);
+    assert.equal(contains("LM Studio 0.3.31", "LM Studio"), 1);
+    assert.equal(contains("Gemin", "Gemini"), 0);
+    assert.equal(contains("", "x"), 0);
+  });
+
+  test("hard safety: registry is only read (no WriteReg / DeleteReg), zero child processes, zero RMDir /r, pure ASCII", () => {
+    assert.doesNotMatch(nsh, /\b(WriteReg\w*|DeleteReg\w*)\b/);
+    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
+    assert.doesNotMatch(nsh, /\bRMDir\s+(?:\/REBOOTOK\s+)?\/r\b/i);
+    assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(nsh), "ASCII only");
+    assert.doesNotMatch(nsh, /[A-Za-z]:[\\/]/);
+    assert.doesNotMatch(nsh, /\$\{?(USERNAME|USERPROFILE)\b/);
+  });
+});
+
 // ============================================================ server: chatImport preset + custom folders
 describe("v1.2.3 installer preset: chatImport parsing + custom chat-import folders", () => {
   test("parseInstallerPreset keeps chatImport only when written; bad paths become \"\"", () => {

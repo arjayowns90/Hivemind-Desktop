@@ -2,7 +2,8 @@
 ;
 ; Adds two wizard pages right before the Finish page: "Select Installed AI CLIs" and (v1.2.3) "Import Chats from Other
 ; CLIs". Installed CLIs are detected with
-; read-only file checks only (IfFileExists / SearchPath: zero child processes, zero console windows) and pre-checked.
+; read-only checks only (IfFileExists / SearchPath / FindFirst, plus v1.2.3 EnumRegKey / ReadRegStr over the Windows
+; Uninstall keys and the MSIX/AppX package repository: zero child processes, zero console windows) and pre-checked.
 ; On Next the choice is written to %APPDATA%\HivemindDesktop\installer_preset.json (the app's data folder, see
 ; defaultDataDir() in server/state_store.mjs). The CLI page stores CLI ids only - never user names - and the file is applied
 ; once on first launch (then marked "applied": true).
@@ -121,6 +122,53 @@
       StrCpy ${OUT} $R1
     ${EndIf}
   ${EndIf}
+!macroend
+
+; Upper bound on registry subkeys enumerated per hive/key, so the scan always finishes in milliseconds.
+!ifndef HMD_REG_MAX_KEYS
+  !define HMD_REG_MAX_KEYS 2000
+!endif
+
+; OUT = 1 when the folder DIR exists AND holds at least one entry (empty leftover folders never count).
+!macro HMD_DETECT_CONTENT OUT DIR
+  Push "${DIR}"
+  Call HmdDirHasContent
+  Pop $R9
+  ${If} $R9 == 1
+    StrCpy ${OUT} 1
+  ${EndIf}
+!macroend
+
+; OUT = 1 when HAYSTACK contains NEEDLE (case-insensitive). Skipped once OUT is already 1. Clobbers $R8.
+!macro HMD_MATCH OUT HAYSTACK NEEDLE
+  ${If} ${OUT} != 1
+    Push "${HAYSTACK}"
+    Push "${NEEDLE}"
+    Call HmdContains
+    Pop $R8
+    ${If} $R8 == 1
+      StrCpy ${OUT} 1
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Read-only walk of one Uninstall key (ROOT must be HKCU / HKLM): EnumRegKey + ReadRegStr "DisplayName", bounded by
+; HMD_REG_MAX_KEYS. Each DisplayName is matched by HmdMatchUninstallName. Clobbers $R5 - $R8.
+!macro HMD_SCAN_UNINSTALL ROOT KEY
+  StrCpy $R5 0
+  ${Do}
+    ClearErrors
+    EnumRegKey $R6 ${ROOT} "${KEY}" $R5
+    ${If} ${Errors}
+    ${OrIf} $R6 == ""
+      ${Break}
+    ${EndIf}
+    ReadRegStr $R7 ${ROOT} "${KEY}\$R6" "DisplayName"
+    ${If} $R7 != ""
+      Call HmdMatchUninstallName
+    ${EndIf}
+    IntOp $R5 $R5 + 1
+  ${LoopWhile} $R5 < ${HMD_REG_MAX_KEYS}
 !macroend
 
 ; $APPDATA / $LOCALAPPDATA must point at the installing user's profile, whatever the install mode.
@@ -263,6 +311,125 @@
     Pop $R2
   FunctionEnd
 
+  ; Case-insensitive substring test (StrCmp ignores case). Usage: Push haystack / Push needle / Call HmdContains /
+  ; Pop $out (1 or 0). Bounded by the haystack length; registers are restored.
+  Function HmdContains
+    Exch $R1
+    Exch
+    Exch $R0
+    Push $R2
+    Push $R3
+    Push $R4
+    Push $R5
+    Push $R6
+    StrCpy $R5 0
+    StrLen $R2 $R1
+    StrLen $R3 $R0
+    IntOp $R3 $R3 - $R2
+    ${If} $R2 > 0
+      StrCpy $R4 0
+      ${While} $R4 <= $R3
+        StrCpy $R6 $R0 $R2 $R4
+        ${If} $R6 == $R1
+          StrCpy $R5 1
+          ${Break}
+        ${EndIf}
+        IntOp $R4 $R4 + 1
+      ${EndWhile}
+    ${EndIf}
+    StrCpy $R0 $R5
+    Pop $R6
+    Pop $R5
+    Pop $R4
+    Pop $R3
+    Pop $R2
+    Exch $R0
+    Exch
+    Pop $R1
+  FunctionEnd
+
+  ; Usage: Push dir / Call HmdDirHasContent / Pop $out. 1 when dir has any entry besides "." and "..".
+  Function HmdDirHasContent
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    Push $R4
+    StrCpy $R2 0
+    StrCpy $R4 0
+    ClearErrors
+    FindFirst $R1 $R3 "$R0\*.*"
+    ${IfNot} ${Errors}
+      ${DoWhile} $R3 != ""
+        ${If} $R3 != "."
+        ${AndIf} $R3 != ".."
+          StrCpy $R2 1
+          ${Break}
+        ${EndIf}
+        IntOp $R4 $R4 + 1
+        ${If} $R4 > 4
+          ${Break}
+        ${EndIf}
+        FindNext $R1 $R3
+      ${Loop}
+      FindClose $R1
+    ${EndIf}
+    StrCpy $R0 $R2
+    Pop $R4
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Exch $R0
+  FunctionEnd
+
+  ; Matches one Uninstall DisplayName (in $R7) against the known CLI / local-model names.
+  Function HmdMatchUninstallName
+    !insertmacro HMD_MATCH $HmdDetClaude "$R7" "Claude"
+    !insertmacro HMD_MATCH $HmdDetCodex "$R7" "Codex"
+    !insertmacro HMD_MATCH $HmdDetQwen "$R7" "Qwen"
+    !insertmacro HMD_MATCH $HmdDetAgy "$R7" "Antigravity"
+    !insertmacro HMD_MATCH $HmdDetCopilot "$R7" "Copilot"
+    !insertmacro HMD_MATCH $HmdDetGemini "$R7" "Gemini"
+    !insertmacro HMD_MATCH $HmdDetAider "$R7" "Aider"
+    !insertmacro HMD_MATCH $HmdDetOpencode "$R7" "OpenCode"
+    !insertmacro HMD_MATCH $HmdDetLocal "$R7" "Ollama"
+    !insertmacro HMD_MATCH $HmdDetLocal "$R7" "LM Studio"
+  FunctionEnd
+
+  ; v1.2.3: read-only registry detection for CLIs installed by desktop installers (any drive) or as MSIX / Store
+  ; packages. Only EnumRegKey / ReadRegStr - nothing is written, no child process is started. Every loop is bounded.
+  Function HmdDetectFromRegistry
+    Push $R5
+    Push $R6
+    Push $R7
+    Push $R8
+    ; 64-bit view so HKLM\Software is not redirected; the 32-bit apps are read from WOW6432Node explicitly.
+    SetRegView 64
+    !insertmacro HMD_SCAN_UNINSTALL HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    !insertmacro HMD_SCAN_UNINSTALL HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    !insertmacro HMD_SCAN_UNINSTALL HKLM "Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    ; MSIX / AppX packages (e.g. Claude_<version>_x64__<id>, OpenAI.Codex_<version>_...): match the package key names.
+    StrCpy $R5 0
+    ${Do}
+      ClearErrors
+      EnumRegKey $R7 HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages" $R5
+      ${If} ${Errors}
+      ${OrIf} $R7 == ""
+        ${Break}
+      ${EndIf}
+      !insertmacro HMD_MATCH $HmdDetClaude "$R7" "Claude_"
+      !insertmacro HMD_MATCH $HmdDetCodex "$R7" "OpenAI.Codex_"
+      !insertmacro HMD_MATCH $HmdDetQwen "$R7" "Qwen"
+      !insertmacro HMD_MATCH $HmdDetAgy "$R7" "Antigravity"
+      IntOp $R5 $R5 + 1
+    ${LoopWhile} $R5 < ${HMD_REG_MAX_KEYS}
+    SetRegView default
+    Pop $R8
+    Pop $R7
+    Pop $R6
+    Pop $R5
+  FunctionEnd
+
   !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseClaude $HmdImpCbClaude $HmdImpStClaude $HmdImpTxClaude "Claude Code"
   !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseCodex $HmdImpCbCodex $HmdImpStCodex $HmdImpTxCodex "Codex CLI"
   !insertmacro HMD_IMPORT_BROWSE_FN HmdImpBrowseAgy $HmdImpCbAgy $HmdImpStAgy $HmdImpTxAgy "Antigravity"
@@ -334,6 +501,14 @@
     !insertmacro HMD_DETECT_FILE $HmdDetLocal "$LOCALAPPDATA\Programs\Ollama\ollama.exe"
     !insertmacro HMD_DETECT_FILE $HmdDetLocal "$LOCALAPPDATA\Programs\LM Studio\LM Studio.exe"
     !insertmacro HMD_DETECT_PATH $HmdDetLocal "ollama.exe"
+
+    ; v1.2.3: app data folders that only exist (with content) when the app is really installed. Codex / Qwen rely on
+    ; the registry instead, so an empty leftover dot-folder never pre-checks a CLI.
+    !insertmacro HMD_DETECT_CONTENT $HmdDetClaude "$LOCALAPPDATA\Claude-Data"
+    !insertmacro HMD_DETECT_CONTENT $HmdDetClaude "$APPDATA\Claude\claude-code"
+    !insertmacro HMD_DETECT_CONTENT $HmdDetAgy "$LOCALAPPDATA\Programs\antigravity"
+    ; v1.2.3: Windows Uninstall keys (HKCU + HKLM 64/32-bit) and MSIX / Store packages.
+    Call HmdDetectFromRegistry
     !insertmacro HMD_RESTORE_CONTEXT
     Pop $R9
 
