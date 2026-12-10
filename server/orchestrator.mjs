@@ -3,6 +3,13 @@ import { randomUUID } from "node:crypto";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
 import { applyPlannedOps } from "./state_store.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
+import { computeThreadContext, compactMessages } from "./context_meter.mjs";
+import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
+
+/** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
+export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
+export const STEER_TEXT_MAX = 8000;
+const QUEUED_STATUSES = ["queued", "starting"];
 
 export const QUEEN_FORMAT = `Answer in EXACTLY this format (markers on their own lines):
 
@@ -142,7 +149,7 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = 60_000, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = 60_000, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null }) {
     this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
     this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit;
     // v1.2: getExtensions({ project }) -> { summary: string[] }; resolveSkill(name, { project }) -> { slug, source, body } | null
@@ -160,6 +167,11 @@ export class Orchestrator {
     this.slotsInUse = 0;
     this.slotWaiters = [];
     this.guardWaiters = new Set(); // items held back by an anti-lockup guard (counted as queued)
+    // v1.2.2 Context meter inputs: getContextInputs({ project }) -> { skills, rules, mcpServers } (enabled lists).
+    this.getContextInputs = getContextInputs;
+    // v1.2.2 Direct Bee Steering: notes appended to queued bees, follow-ups / interrupts for buzzing bees.
+    this.queuedIds = new Set(); this.cancelledIds = new Set();
+    this.steerNotes = new Map(); this.followups = new Map(); this.interrupts = new Map();
   }
 
   async routerState() {
@@ -212,8 +224,142 @@ export class Orchestrator {
   }
 
   /** Wait for a worker slot. Resolves to release(); rejects if cancelQueued() runs first. */
-  acquireWorkerSlot() {
-    return new Promise((resolve, reject) => { this.slotWaiters.push({ resolve, reject }); this.pumpSlots(); });
+  acquireWorkerSlot(workerId = null) {
+    return new Promise((resolve, reject) => { this.slotWaiters.push({ resolve, reject, workerId }); this.pumpSlots(); });
+  }
+
+  /** Cancel ONE queued bee (Bees panel ×): it never starts. Returns true when it was still queued here. */
+  cancelWorker(workerId) {
+    if (!this.queuedIds.has(workerId)) return false;
+    this.cancelledIds.add(workerId);
+    const i = this.slotWaiters.findIndex((w) => w.workerId === workerId);
+    if (i >= 0) this.slotWaiters.splice(i, 1)[0].reject(new Error("cancelled by user"));
+    for (const g of [...this.guardWaiters]) if (g.workerId === workerId) g.reject(new Error("cancelled by user"));
+    return true;
+  }
+
+  // ------------------------------------------------ v1.2.2 Direct Bee Steering
+
+  /**
+   * Steer a bee. append: add instructions to a QUEUED bee's brief before it starts. followup: queue a follow-up run
+   * on a BUZZING bee (same provider / session, right after its current step). interrupt: stop the buzzing bee's
+   * process tree now and immediately relaunch it (resuming its session when the CLI supports it) with the note.
+   */
+  async steer(workerId, { mode, text } = {}) {
+    if (!STEER_MODES.includes(mode)) throw Object.assign(new Error(`mode must be one of ${STEER_MODES.join(", ")}`), { status: 400 });
+    if (typeof text !== "string" || !text.trim()) throw Object.assign(new Error("text required"), { status: 400 });
+    if (text.length > STEER_TEXT_MAX) throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
+    const w = this.store.getWorker(workerId);
+    if (!w || w.role === "queen") throw Object.assign(new Error("unknown bee"), { status: 404 });
+    const note = text.trim();
+    const queued = this.queuedIds.has(workerId) && QUEUED_STATUSES.includes(w.status);
+    const active = this.activeWorkers.has(workerId) && w.status === "working";
+    if (mode === "append") {
+      if (!queued) throw Object.assign(new Error("append only works on a queued bee (use followup or interrupt for a buzzing bee)"), { status: 409 });
+      const list = [...(this.steerNotes.get(workerId) || []), note];
+      this.steerNotes.set(workerId, list);
+      this.safeUpsertWorker({ id: workerId, steering: list });
+      this.emit("orchestrator", { threadId: w.threadId, phase: "steer", mode, workerId });
+      return { ok: true, mode, workerId, status: w.status, notes: list.length };
+    }
+    if (!active) throw Object.assign(new Error(`${mode} only works on a buzzing bee${queued ? " (use append for a queued bee)" : ""}`), { status: 409 });
+    if (mode === "followup") {
+      const list = [...(this.followups.get(workerId) || []), note];
+      this.followups.set(workerId, list);
+      this.safeUpsertWorker({ id: workerId, followups: list.length });
+      this.emit("orchestrator", { threadId: w.threadId, phase: "steer", mode, workerId });
+      return { ok: true, mode, workerId, status: w.status, queuedFollowups: list.length };
+    }
+    this.interrupts.set(workerId, [...(this.interrupts.get(workerId) || []), note]);
+    this.emit("orchestrator", { threadId: w.threadId, phase: "steer", mode, workerId });
+    let stopped = { ok: false };
+    try { stopped = (await this.runners.stopRun?.(w.runId || workerId)) || { ok: false }; } catch (e) { stopped = { ok: false, error: String(e?.message || e) }; }
+    return { ok: true, mode, workerId, status: "relaunching", stopped: Boolean(stopped.ok) };
+  }
+
+  /** Drop pending follow-ups / interrupts (the user pressed Stop on that bee). */
+  dropSteer(workerId) { this.followups.delete(workerId); this.interrupts.delete(workerId); }
+
+  /** Next steering note for a finished run: interrupts first, then queued follow-ups. */
+  takeSteer(workerId) {
+    for (const [map, kind] of [[this.interrupts, "interrupt"], [this.followups, "followup"]]) {
+      const list = map.get(workerId);
+      if (list?.length) {
+        map.delete(workerId);
+        return { kind, text: list.join("\n\n") };
+      }
+    }
+    return null;
+  }
+
+  // ------------------------------------------------ v1.2.2 Context meter / auto-compact
+
+  async threadContext(threadId, { project = null } = {}) {
+    let inputs = {};
+    try { inputs = (await this.getContextInputs?.({ project })) || {}; } catch { inputs = {}; }
+    return computeThreadContext({ messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto" });
+  }
+
+  /** Before the Queen runs: compact older turns when the thread reached its auto-compact limit. */
+  async maybeAutoCompact(threadId, project) {
+    let ctx;
+    try { ctx = await this.threadContext(threadId, { project }); } catch { return null; }
+    if (ctx.usedTokens < ctx.limitTokens) return null;
+    const before = this.store.getMessages(threadId);
+    const next = compactMessages(before);
+    if (next === before || next.length >= before.length) return null;
+    try { this.store.setMessages(threadId, next); } catch (e) { this.emit("error", { threadId, error: `auto-compact not saved: ${String(e?.message || e)}` }); return null; }
+    const after = await this.threadContext(threadId, { project });
+    const notice = { threadId, phase: "auto_compact", compactedCount: next[0]?.meta?.compactedCount || 0, beforeTokens: ctx.usedTokens, afterTokens: after.usedTokens, limitTokens: ctx.limitTokens };
+    this.emit("orchestrator", notice);
+    this.emit("notice", { threadId, text: `Context auto-compacted: ${ctx.usedTokens.toLocaleString("en-US")} → ${after.usedTokens.toLocaleString("en-US")} tokens` });
+    return { ...notice, context: after };
+  }
+
+  // ------------------------------------------------ v1.2.2 Draft to notes.md relay (zero Queen tokens)
+
+  /**
+   * A non-Queen worker answers / structures the note read-only; HMD appends a timestamped entry to
+   * <project>/notes.md (atomic write). The Queen is never called.
+   */
+  /** Validate a Draft-to-notes.md request (throws a 400 / 404 / 409 error). Returns { project, slash, note }. */
+  draftTarget(threadId, text) {
+    const thread = this.store.getThread(threadId);
+    if (!thread) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const project = thread.projectId ? this.store.getProject(thread.projectId) : (this.store.state?.activeProjectId ? this.store.getProject(this.store.state.activeProjectId) : null);
+    if (!project?.path) throw Object.assign(new Error("Draft to notes.md needs a project (select one first)"), { status: 400 });
+    const slash = parseSlash(text);
+    if (!slash.provider || slash.queen) throw Object.assign(new Error("Draft to notes.md needs a worker model (Local, Qwen, G-Opus, Opus, Astra...), not Queen Bee"), { status: 400 });
+    if (this.mode(threadId) === "readonly") throw Object.assign(new Error("Read-Only conversation: notes.md is not written"), { status: 409 });
+    const note = slash.text.trim();
+    if (!note) throw Object.assign(new Error("text required"), { status: 400 });
+    return { project, slash, note };
+  }
+
+  async draftToNotes(threadId, text) {
+    const { project, slash, note } = this.draftTarget(threadId, text);
+    this.emit("orchestrator", { threadId, phase: "start", draftToNotes: true });
+    const task = [
+      "Draft-to-notes.md relay. Turn the user's note below into a crisp, well-structured markdown note (short answer,",
+      "bullets, open questions). Keep it under 25 lines. Do NOT edit any file: Hivemind Desktop appends your answer to notes.md.",
+      "", "## User note", note,
+    ].join("\n");
+    const taskType = ["qwen", "local", "ollama", "lmstudio"].includes(slash.provider) ? "read_heavy" : "summarize";
+    const results = await this.runWorkers({ threadId, project, items: [{ task, taskType, provider: slash.provider, effort: slash.effort || "low", readOnly: true }], manual: true, approved: true });
+    const r = results[0] || {};
+    const answer = r.ok ? String(r.text || "").trim() : "";
+    const providerId = r.providerId || slash.provider;
+    let saved;
+    try { saved = appendNote(project.path, formatNoteEntry({ note, answer: answer || (r.blocked ? `(worker not started: ${r.reason})` : `(worker unavailable: ${r.error || "no answer"})`), providerId })); } catch (e) {
+      this.store.addMessage(threadId, { role: "system", text: `notes.md not written: ${String(e?.message || e)}` });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false });
+      return { ok: false, error: String(e?.message || e) };
+    }
+    if (answer) this.store.addMessage(threadId, { role: "worker", text: answer, meta: { workerId: r.workerId || null, providerId, ok: true, draftToNotes: true } });
+    this.store.addMessage(threadId, { role: "system", text: `📝 Added to notes.md (${saved.pending} pending for Queen Bee)`, meta: { draftToNotes: true, notesPath: saved.path, pending: saved.pending } });
+    this.emit("notes", { projectId: project.id, ...notesStatus(project.path) });
+    this.emit("orchestrator", { threadId, phase: "done", ok: true });
+    return { ok: true, draftToNotes: true, providerId, notesPath: saved.path, pending: saved.pending, workerOk: Boolean(r.ok) };
   }
 
   /** Cancel every dispatch still waiting for a worker slot (END NOW). Returns how many were cancelled. */
@@ -240,7 +386,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null }) {
     if (role === "worker") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
     try {
@@ -248,7 +394,7 @@ export class Orchestrator {
       let handle;
       try {
         handle = this.runners.startRun({
-          provider, prompt, cwd, effort, readOnly,
+          provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}),
           onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, event: scrubDeep(ev, this.scrub) }),
         });
       } catch (e) {
@@ -323,16 +469,38 @@ export class Orchestrator {
       "",
       item.brief ? `\n${item.brief}\n` : "",
       item.task,
+      ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
     ].filter((x) => x !== "").join("\n");
+    this.steerNotes.delete(workerId);
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     return this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy });
   }
 
+  /** Relaunch a bee with a steering note (interrupt / follow-up). */
+  runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous, step }) {
+    const resume = previous?.sessionId || null;
+    const prior = String(previous?.text || "").trim();
+    const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
+    const prompt = resume
+      ? [header, step.text].join("\n")
+      : [
+        project ? `Project: ${project.name} at ${project.path}` : "", `Task type: ${item.taskType}`, "",
+        item.brief ? `\n${item.brief}\n` : "", item.task, "",
+        prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
+        header, step.text,
+      ].filter((x) => x !== "").join("\n");
+    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
+    if (heavy) this.heavyWorkers.add(workerId);
+    this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume });
+  }
+
   async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false }) {
     const results = [];
     const blocked = (item, workerId, reason) => {
+      this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId);
       this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: "blocked", error: reason });
       results.push({ item, workerId, ok: false, blocked: true, reason });
     };
@@ -341,8 +509,15 @@ export class Orchestrator {
       const heavy = isHeavyItem(item);
       const t0 = Date.now(); let announced = null; let launch = null;
       let release; let pick;
+      // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
+      this.queuedIds.add(workerId);
+      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", providerId: item.provider || null, task: item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0 });
+      const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
+      const cancelled = () => this.cancelledIds.has(workerId);
       for (;;) {
-        try { release = await this.acquireWorkerSlot(); } catch (e) { blocked(item, workerId, `not started: ${e.message}`); return; }
+        if (cancelled()) { done(); blocked(item, workerId, "cancelled by user"); return; }
+        try { release = await this.acquireWorkerSlot(workerId); } catch (e) { done(); blocked(item, workerId, `not started: ${e.message}`); return; }
+        if (cancelled()) { release(); done(); blocked(item, workerId, "cancelled by user"); return; }
         if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
         // Launch lock: one launch decision at a time, so parallel (full_tilt) items can never all pass the RAM check
         // before any of them has allocated memory.
@@ -351,7 +526,7 @@ export class Orchestrator {
         try {
           await this.waitLaunchStagger();
           if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
-          try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); throw e; }
+          try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); done(); throw e; }
           if (!pick.ok) { release(); blocked(item, workerId, pick.reason); return; }
           if (this.checkGuards) {
             try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
@@ -368,6 +543,7 @@ export class Orchestrator {
             }
             if (heavy) this.heavyWorkers.add(workerId); // reserve the heavy slot before the lock is released
             this.lastLaunchAt = Date.now();
+            this.queuedIds.delete(workerId);
             launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy });
             break;
           }
@@ -376,12 +552,21 @@ export class Orchestrator {
         release(); release = null;
         if (Date.now() - t0 >= this.guardMaxWaitMs) { blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return; }
         if (announced !== g.guard) { announced = g.guard; this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason }); }
-        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { blocked(item, workerId, `not started: ${e.message}`); return; }
+        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { done(); blocked(item, workerId, `not started: ${e.message}`); return; }
       }
+      // every early return above already ran done(); a launched bee is no longer queued
+      this.cancelledIds.delete(workerId);
       try {
-        const res = await launch;
+        let res = await launch;
+        // v1.2.2 steering: an interrupt (process already stopped) or queued follow-up relaunches the SAME bee on the
+        // same provider, resuming its CLI session when one was reported, while it still holds its worker slot.
+        for (let step; (step = this.takeSteer(workerId));) {
+          if (this.store.getProtocol() === "end_now") break;
+          this.emit("orchestrator", { threadId, phase: "steer_run", workerId, mode: step.kind });
+          res = await this.runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous: res, step });
+        }
         results.push({ item, workerId, providerId: pick.providerId, reason: pick.reason, ...res });
-      } finally { release(); }
+      } finally { release(); this.followups.delete(workerId); this.interrupts.delete(workerId); }
     };
     const protocol = this.store.getProtocol();
     if (protocol === "full_tilt") {
@@ -449,6 +634,7 @@ export class Orchestrator {
     if (!thread) throw new Error("unknown thread");
     const project = thread.projectId ? this.store.getProject(thread.projectId) : null;
     if (thread.pendingApproval) throw new Error("Resolve the pending plan first");
+    if (options.draftToNotes === true) return this.draftToNotes(threadId, text);
     const slash = parseSlash(text);
     // v1.2: `/<skill-name> <rest>` loads that enabled skill's SKILL.md into the Queen / worker prompt.
     let skill = null;
@@ -469,6 +655,8 @@ export class Orchestrator {
     const withBrief = (items) => (workerBrief ? items.map((it) => ({ ...it, brief: workerBrief })) : items);
     this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash, skill: skill ? skill.slug : null });
 
+    // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
+    if (!(slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch)) await this.maybeAutoCompact(threadId, project);
     const telemetry = await this.getTelemetry();
     const ctxFor = async () => {
       let hardware = null;

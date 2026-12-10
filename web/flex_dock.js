@@ -378,6 +378,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       return apply({ kind: "activate", panel: id });
     },
     reopen(id, near) { return apply({ kind: "add", panel: id, near }); },
+    /** v1.2.2 context menu "Close panel" (same as its × button; refused while the layout is locked). */
+    close(id) { return PANEL_IDS.includes(id) && !fixedTree ? apply({ kind: "remove", panel: id }) : false; },
     /** Move a panel like a drag & drop would (Layout menu "split out"). */
     move(id, target, zone = "right") { return apply({ kind: "move", panel: id, target, zone }); },
     /** Start a panel drag from an element outside the dock (top-bar stage tabs). */

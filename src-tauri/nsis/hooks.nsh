@@ -108,6 +108,12 @@
     ${OrIf} $UpdateMode = 1
       Abort
     ${EndIf}
+    ; v1.2.2: seamless in-place upgrades (nsis/installer.nsi, HmdPageReinstall) keep the existing preset untouched.
+    !ifdef HMD_INPLACE_UPGRADE
+      ${If} $HmdInPlaceUpgrade = 1
+        Abort
+      ${EndIf}
+    !endif
 
     !insertmacro MUI_HEADER_TEXT "Select Installed AI CLIs" "Choose the CLIs already installed on this PC to pre-configure Hivemind Desktop."
 

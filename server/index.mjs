@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execHidden, findGitRoot } from "./subprocess.mjs";
+import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -20,7 +21,9 @@ import { TerminalManager, TERMINAL_KINDS, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { createVoiceService } from "./voice.mjs";
-import { extensionsSnapshot, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
+import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
+import { compactMessages } from "./context_meter.mjs";
+import { extensionsSnapshot, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
 import { listImportableChats, loadChat, importedKey, SOURCE_LABEL } from "./chat_import.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -123,7 +126,9 @@ export async function startServer({
   homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
   pluginGitClone = null, // v1.2: injectable `git clone` for GitHub plugin installs (tests)
   schedulerClock = Date.now, // v1.2.1: injectable clock for the background scheduler (tests)
+  schedulerStaggerMs = undefined, // v1.2.2: gap between missed scheduled tasks fired in the same tick (tests inject 0..50)
   startScheduler = true, // v1.2.1: tests drive scheduler.tick() by hand
+  openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -243,7 +248,9 @@ export async function startServer({
     const key = JSON.stringify([projectPath, store.getExtensions()]);
     if (extCache && extCache.key === key && Date.now() - extCache.at < 5000) return extCache;
     const o = extOpts(projectPath);
-    extCache = { key, at: Date.now(), skills: discoverSkills(o), rules: discoverRules(o) };
+    let mcpServers = [];
+    try { mcpServers = discoverMcpServers(o); } catch { mcpServers = []; }
+    extCache = { key, at: Date.now(), skills: discoverSkills(o), rules: discoverRules(o), mcpServers };
     return extCache;
   };
   const extSnapshot = () => extensionsSnapshot(extOpts());
@@ -258,6 +265,8 @@ export async function startServer({
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
     getExtensions: async ({ project } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null)) }),
+    // v1.2.2 Context meter: enabled skills / rules / MCP servers for the thread's project.
+    getContextInputs: async ({ project } = {}) => { const c = skillsFor(project?.path || null); return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers }; },
     resolveSkill: async (name, { project } = {}) => {
       const sk = findSkillForSlash(skillsFor(project?.path || null).skills, name);
       const body = sk ? loadSkillBody(sk) : null;
@@ -268,7 +277,12 @@ export async function startServer({
 
   // v1.2.1: background scheduler. Runs go through orchestrator.handleMessage, so protocol, SAVE locks,
   // Account Safety and Hardware Anti-Lockup guards all apply exactly as for a typed chat message.
-  const scheduler = createScheduler({ store, dataDir, orchestrator, emit: broadcast, clock: schedulerClock });
+  const scheduler = createScheduler({
+    store, dataDir, orchestrator, emit: broadcast, clock: schedulerClock,
+    ...(schedulerStaggerMs !== undefined ? { staggerMs: schedulerStaggerMs } : {}),
+    // v1.2.2: live SAVE / BURN / NORMAL priority of a targeted provider (scheduled runs respect SAVE by default).
+    getProviderPrio: async (id) => { try { return (await getRouterState()).providers?.[id]?.prio || null; } catch { return store.state.priorities?.[id] || null; } },
+  });
   if (startScheduler) scheduler.start();
 
   /**
@@ -355,6 +369,28 @@ export async function startServer({
     const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
     const proj = pid ? store.getProject(pid) : null;
     return proj ? proj.path : null;
+  };
+
+  // ---- v1.2.2 smart chat links: open in browser / Explorer / default app (argv only, never a shell)
+  // launchDesktop (subprocess.mjs) only starts explorer.exe / rundll32.exe / open / xdg-open, never a shell.
+  const launchOpen = openLocal || ((cmd) => new Promise((resolve) => {
+    try {
+      launchDesktop(cmd.file, cmd.args, { verbatim: cmd.verbatim }, (err) => {
+        // explorer.exe exits with code 1 even on success: only a missing launcher is an error.
+        resolve(err && (err.code === "ENOENT" || err.code === "EACCES") ? { ok: false, error: `could not start ${cmd.file}` } : { ok: true });
+      });
+    } catch (e) { resolve({ ok: false, error: String(e?.message || e) }); }
+  }));
+  const linkBaseDir = (projectId) => {
+    const pr = typeof projectId === "string" && projectId ? store.getProject(projectId) : null;
+    if (projectId && !pr) throw Object.assign(new Error("unknown project"), { status: 404 });
+    return (pr || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null))?.path || null;
+  };
+  const resolveLink = (raw, projectId) => resolveLocalPath(raw, { baseDir: linkBaseDir(projectId), attachmentsDir: path.join(dataDir, "attachments") });
+  const runOpen = async (res, cmd, extra) => {
+    const r = await launchOpen(cmd);
+    if (r && r.ok === false) return send(res, 500, { error: r.error || "could not open" });
+    return send(res, 200, { ok: true, ...extra });
   };
 
   let boundPort = port;
@@ -548,7 +584,97 @@ export async function startServer({
         if (project.id !== store.state.activeProjectId) return send(res, 403, { error: "Select this project first" });
         return send(res, 200, { files: await projectFiles(project) });
       }
+      // ---- v1.2.2 smart chat links (token-protected like every /api route)
+      if (m === "POST" && p === "/api/open/external") {
+        const body = await readBody(req, 16 * 1024);
+        const href = validateWebUrl(body.url);
+        return runOpen(res, openCommand("external", href), { url: href });
+      }
+      if (m === "POST" && p === "/api/open/explorer") {
+        const body = await readBody(req, 16 * 1024);
+        const abs = resolveLink(body.path, body.projectId);
+        const st = statTarget(abs);
+        if (!st.isFile && !st.isDir) return send(res, 400, { error: "not a file or folder" });
+        return runOpen(res, openCommand("explorer", abs, { isDir: st.isDir }), { path: abs, kind: st.isDir ? "folder" : "file" });
+      }
+      if (m === "POST" && p === "/api/open/default") {
+        const body = await readBody(req, 16 * 1024);
+        const abs = resolveLink(body.path, body.projectId);
+        if (isBlockedExtension(abs)) return send(res, 403, { error: `blocked: ${effectiveExtension(abs)} files are never opened from chat (executables and scripts)` });
+        const st = statTarget(abs);
+        if (!st.isFile && !st.isDir) return send(res, 400, { error: "not a file or folder" });
+        return runOpen(res, openCommand("default", abs, { isDir: st.isDir }), { path: abs });
+      }
+      if (m === "GET" && p === "/api/file/preview") {
+        const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
+        const type = imageTypeFor(abs);
+        if (!type) return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp and .gif images can be previewed" });
+        const st = statTarget(abs);
+        if (!st.isFile) return send(res, 404, { error: "image not found" });
+        if (st.size > PREVIEW_MAX_BYTES) return send(res, 413, { error: "image is larger than 20 MB" });
+        const head = Buffer.alloc(16);
+        const fd = fs.openSync(abs, "r");
+        try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
+        if (!sniffImage(head, effectiveExtension(abs))) return send(res, 415, { error: "file content is not a valid image" });
+        res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline" });
+        return fs.createReadStream(abs).pipe(res);
+      }
+      if (m === "GET" && p === "/api/file/content") {
+        const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
+        const st = statTarget(abs);
+        if (!st.isFile) return send(res, 400, { error: "not a file" });
+        if (st.size > CONTENT_MAX_BYTES) return send(res, 413, { error: "file is larger than 256 KB" });
+        const buf = fs.readFileSync(abs);
+        if (buf.length > CONTENT_MAX_BYTES) return send(res, 413, { error: "file is larger than 256 KB" });
+        if (looksBinary(buf)) return send(res, 415, { error: "binary file (only text files can be copied)" });
+        return send(res, 200, { path: abs, name: path.basename(abs), size: buf.length, text: buf.toString("utf8").replace(/^\uFEFF/, "") });
+      }
       let mm;
+      // ---- v1.2.2 thread / project context-menu actions
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) return send(res, 200, store.patchThread(mm[1], await readBody(req)));
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fork$/))) {
+        const body = await readBody(req);
+        return send(res, 201, store.forkThread(mm[1], { upToMessageIndex: body.upToMessageIndex }));
+      }
+      if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) return send(res, 200, store.deleteThread(mm[1]));
+      if (m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
+      if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) return send(res, 200, store.removeProject(mm[1]));
+      // ---- v1.2.2 Context Window Meter & Auto-Compact
+      if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/context$/))) {
+        const th = store.getThread(mm[1]);
+        if (!th) return send(res, 404, { error: "unknown thread" });
+        return send(res, 200, { threadId: th.id, ...(await orchestrator.threadContext(th.id, { project: th.projectId ? store.getProject(th.projectId) : null })) });
+      }
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/compact$/))) {
+        const th = store.getThread(mm[1]);
+        if (!th) return send(res, 404, { error: "unknown thread" });
+        await readBody(req);
+        const project = th.projectId ? store.getProject(th.projectId) : null;
+        const before = store.getMessages(th.id);
+        const next = compactMessages(before);
+        const compacted = next !== before && next.length < before.length;
+        if (compacted) store.setMessages(th.id, next); // emits SSE "state"
+        else broadcast("state", { threadId: th.id, compacted: false });
+        return send(res, 200, { threadId: th.id, compacted, compactedCount: compacted ? next[0]?.meta?.compactedCount || 0 : 0, ...(await orchestrator.threadContext(th.id, { project })) });
+      }
+      if (m === "POST" && p === "/api/context/settings") {
+        const body = await readBody(req);
+        const context = store.setContextSettings({ autoCompactAt: body.autoCompactAt });
+        broadcast("context", { context });
+        return send(res, 200, { context });
+      }
+      // ---- v1.2.2 Draft-to-notes.md relay status (pending entries waiting for the Queen)
+      if (m === "GET" && p === "/api/notes") {
+        const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
+        const pr = pid ? store.getProject(pid) : null;
+        if (pid && !pr) return send(res, 404, { error: "unknown project" });
+        return send(res, 200, { projectId: pr?.id || null, ...notesStatus(pr?.path || null) });
+      }
+      // ---- v1.2.2 Direct Bee Steering
+      if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/steer$/))) {
+        const body = await readBody(req, 64 * 1024);
+        return send(res, 200, await orchestrator.steer(mm[1], { mode: body.mode, text: body.text }));
+      }
       // ---- v1.2.1 scheduled tasks / automations
       if (m === "GET" && p === "/api/scheduled") return send(res, 200, { tasks: scheduler.list(), templates: SCHEDULE_TEMPLATES });
       if (m === "POST" && p === "/api/scheduled") return send(res, 201, scheduler.create(await readBody(req, 64 * 1024)));
@@ -580,6 +706,20 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (store.getThread(mm[1]).pendingApproval) return send(res, 409, { error: "Resolve the pending plan first" });
         if (!body.text || typeof body.text !== "string") return send(res, 400, { error: "text required" });
+        // v1.2.2 Draft-to-notes.md relay: validated up front (a worker model + a project), never reaches the Queen.
+        const draftToNotes = body.draftToNotes === true;
+        if (draftToNotes) orchestrator.draftTarget(mm[1], body.text);
+        // v1.2.2 "Hand off notes.md to Queen": notes.md is attached as context and its pending entries are ticked.
+        let handoff = null;
+        if (body.handoffNotes === true) {
+          if (draftToNotes) return send(res, 400, { error: "handoffNotes and draftToNotes cannot be combined" });
+          const th = store.getThread(mm[1]);
+          const pr = th.projectId ? store.getProject(th.projectId) : (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null);
+          if (!pr) return send(res, 400, { error: "hand-off needs a project" });
+          const notes = readNotesForHandoff(pr.path);
+          if (notes == null) return send(res, 404, { error: "notes.md not found in this project" });
+          handoff = { project: pr, notes };
+        }
         // Optional image attachments: [{ name, dataUrl }] -> saved under <dataDir>/attachments, path handed to the Queen.
         const attachments = [];
         for (const a of Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : []) {
@@ -590,15 +730,27 @@ export async function startServer({
           fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(dm[2], "base64"));
           attachments.push({ name: String(a.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) });
         }
-        const msg = store.addMessage(mm[1], { role: "user", text: body.text, meta: attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {} });
-        const prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
-        orchestrator.handleMessage(mm[1], prompt, { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true }).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
+        const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
+        if (draftToNotes) meta.draftToNotes = true;
+        if (handoff) meta.notesHandoff = { name: "notes.md", path: path.join(handoff.project.path, "notes.md") };
+        const msg = store.addMessage(mm[1], { role: "user", text: body.text, meta });
+        let prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
+        if (handoff) {
+          prompt += `\n\n## notes.md (attached: ${path.join(handoff.project.path, "notes.md")})\n\`\`\`\`markdown\n${handoff.notes}\n\`\`\`\``;
+          let ticked = 0;
+          try { ticked = markHandedOff(handoff.project.path); } catch { /* notes stay pending */ }
+          broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
+        }
+        orchestrator.handleMessage(mm[1], prompt, { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes }).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
         return send(res, 202, { accepted: true, messageId: msg.id });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
         const w = store.getWorker(mm[1]);
         // Already finished: never relabel a done / failed worker as "stopped".
         if (w && ["done", "failed", "stopped", "blocked"].includes(w.status)) return send(res, 200, { ok: true, alreadyFinished: true, status: w.status, workerId: w.id });
+        orchestrator.dropSteer(mm[1]); // a stopped bee never runs its queued follow-ups
+        // v1.2.2: a queued bee (still waiting for a slot / guard) is cancelled before it ever starts.
+        if (w && orchestrator.cancelWorker(w.id)) { store.upsertWorker({ id: w.id, status: "blocked", error: "cancelled by user", endedAt: Date.now() }); return send(res, 200, { ok: true, cancelled: true, workerId: w.id }); }
         const runId = w?.runId || mm[1];
         const r = await runners.stopRun(runId);
         if (w) store.upsertWorker({ id: w.id, status: "stopped", endedAt: Date.now() });

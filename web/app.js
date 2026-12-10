@@ -1,4 +1,5 @@
-import { createComposerMenu, groupThreadsByOrigin } from "./composer_menu.js";
+import { createComposerMenu, groupThreadsByOrigin, steerRequest } from "./composer_menu.js";
+import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete } from "./api.js";
 import { createMetricsWidget } from "./metrics_widget.js";
@@ -9,9 +10,12 @@ import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
-import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage } from "./flex_tree.js";
+import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE } from "./flex_tree.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls } from "./render_utils.js";
+import { diffLineHtml, inlineImageUrls, renderInline, classifyLink, baseName } from "./render_utils.js";
+import { createContextMenu } from "./context_menu.js";
+import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu } from "./menu_items.js";
+import { createSidePreview } from "./side_preview.js";
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
@@ -389,18 +393,23 @@ $("#btnExtensions").onclick = () => settings.open("extensions");
 
 // ------------------------------------------------------------------ projects / threads
 const activeProject = () => S.st?.projects?.find((p) => p.id === S.st.activeProjectId) || null;
-function threadsForProject() {
+function threadsForProject({ archived = false } = {}) {
   const pid = S.st?.activeProjectId || null;
-  return (S.st?.threads || []).filter((t) => !pid || t.projectId === pid || !t.projectId).sort((a, b) => b.updatedAt - a.updatedAt);
+  // v1.2.2: pinned threads first (within their group), then most recently updated; archived ones are listed separately.
+  return (S.st?.threads || []).filter((t) => (!pid || t.projectId === pid || !t.projectId) && Boolean(t.archived) === archived)
+    .sort((a, b) => (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))) || (b.updatedAt - a.updatedAt));
 }
+let showArchived = localStorage.getItem("hmd_show_archived") === "1";
 const currentThread = () => S.st?.threads?.find(t => t.id === S.threadId);
 function renderSidebar() {
   const st = S.st; if (!st) return;
-  $("#projList").innerHTML = st.projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}" data-tip="${esc(p.name)}">${esc(p.name)}</li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
+  const projects = [...st.projects].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+  $("#projList").innerHTML = projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}${p.pinned ? " pinned" : ""}" data-tip="${esc(p.name)}${p.pinned ? " · pinned" : ""} · right-click for more">${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span></li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
   const threads = threadsForProject();
-  if (!threads.some((t) => t.id === S.threadId)) S.threadId = threads[0]?.id || null;
+  const archived = threadsForProject({ archived: true });
+  if (!threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId)) S.threadId = threads[0]?.id || null;
   const { native, groups } = groupThreadsByOrigin(threads);
-  const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}" data-tip="${esc(t.title)}">${esc(t.title)}</li>`;
+  const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more">${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span></li>`;
   const rows = native.map(threadRow);
   for (const [origin, items] of groups) {
     const folded = localStorage.getItem("hmd_fold_" + origin) === "1";
@@ -408,18 +417,34 @@ function renderSidebar() {
     rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <i style="background:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}"></i>${esc(label)} (${items.length})</button></li>`);
     if (!folded) rows.push(...items.map(threadRow));
   }
-  $("#threadList").innerHTML = rows.join("") || '<li class="muted">No threads</li>';
+  if (!rows.length) rows.push('<li class="muted">No threads</li>');
+  if (archived.length) {
+    rows.push(`<li class="thread-archived-toggle"><button type="button" data-archived-toggle aria-expanded="${showArchived}" data-tip="${showArchived ? "Hide" : "Show"} archived threads">${showArchived ? "▾" : "▸"} Archived (${archived.length})</button></li>`);
+    if (showArchived) rows.push(...archived.map(threadRow));
+  }
+  $("#threadList").innerHTML = rows.join("");
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
 $("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) selectProject(li.dataset.id); });
 $("#threadList").addEventListener("click", (e) => {
+  if (e.target.closest("[data-archived-toggle]")) {
+    showArchived = !showArchived; try { localStorage.setItem("hmd_show_archived", showArchived ? "1" : "0"); } catch { /* storage blocked */ }
+    renderSidebar(); return;
+  }
   const group = e.target.closest("[data-origin]");
   if (group) {
     localStorage.setItem("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
     renderSidebar(); return;
   }
-  const li = e.target.closest("li[data-id]"); if (li) { S.threadId = li.dataset.id; localStorage.setItem("hmd_thread", S.threadId); renderSidebar(); renderChat(true); } });
+  const li = e.target.closest("li[data-id]"); if (li) openThread(li.dataset.id); });
+/** Show a thread in the main chat (marks it read). */
+function openThread(id) {
+  S.threadId = id; localStorage.setItem("hmd_thread", id);
+  renderSidebar(); renderChat(true);
+  const t = S.st?.threads?.find((x) => x.id === id);
+  if (t?.unread) api(`/api/threads/${encodeURIComponent(id)}/update`, { unread: false }).then(() => { t.unread = false; renderSidebar(); }).catch(() => {});
+}
 async function selectProject(id) {
   try { await api("/api/projects/active", { projectId: id }); S.st.activeProjectId = id; S.threadId = null; renderSidebar(); renderChat(true); loadGit(); loadPlanned(); } catch (e) { toast(e.message, { error: true }); }
 }
@@ -464,9 +489,6 @@ function addProjectModal() {
 }
 
 // ------------------------------------------------------------------ markdown-lite
-function inline(s) {
-  return s.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,]|$)/g, "$1<i>$2</i>");
-}
 function renderCode(lang, body) {
   const lines = body.replace(/\n$/, "").split("\n");
   const isDiff = lang === "diff" || lines.some((l) => /^@@ /.test(l)) || (lines.length && lines.every((l) => /^[+\- @]/.test(l) || l === ""));
@@ -484,13 +506,13 @@ export function md(text) {
       const line = raw.trimEnd();
       imgs.push(...inlineImageUrls(line, window.location.origin)); // same-origin only (never other local ports)
       const li = /^\s*(?:[-*•]|\d+\.)\s+(.*)$/.exec(line);
-      if (li) { if (!list) { list = []; } list.push(`<li>${inline(esc(li[1]))}</li>`); continue; }
+      if (li) { if (!list) { list = []; } list.push(`<li>${renderInline(li[1])}</li>`); continue; }
       if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; }
-      if (line.trim()) out.push(`<p>${inline(esc(line))}</p>`);
+      if (line.trim()) out.push(`<p>${renderInline(line)}</p>`); // v1.2.2: every link clickable (render_utils.js)
     }
     if (list) out.push(`<ul>${list.join("")}</ul>`);
   }
-  if (imgs.length) out.push(`<div class="thumbs">${[...new Set(imgs)].map((u) => `<img src="${esc(withToken(u))}" alt="screenshot" loading="lazy">`).join("")}</div>`);
+  if (imgs.length) out.push(`<div class="thumbs">${[...new Set(imgs)].map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>`);
   return out.join("");
 }
 
@@ -518,24 +540,24 @@ function renderChat(force = false) {
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
   const me = S.st?.settings?.displayName || "You";
   const html = [];
-  for (const m of msgs) {
+  msgs.forEach((m, mi) => {
     if (m.role === "user") {
-      html.push(`<div class="msg user"><div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div><div class="msg-head">${esc(me)}</div><div class="msg-body">${md(m.text)}${(m.meta?.attachments || []).length ? `<div class="thumbs">${m.meta.attachments.map((a) => `<img src="${esc(withToken(a.url))}" alt="${esc(a.name)}">`).join("")}</div>` : ""}</div></div>`);
+      html.push(`<div class="msg user" data-mi="${mi}"><div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div><div class="msg-head">${esc(me)}</div><div class="msg-body">${md(m.text)}${(m.meta?.attachments || []).length ? `<div class="thumbs">${m.meta.attachments.map((a) => `<img class="att-img" src="${esc(withToken(a.url))}" data-src="${esc(a.url)}" alt="${esc(a.name)}" data-tip="${esc(a.name)} · click to preview">`).join("")}</div>` : ""}</div></div>`);
     } else if (m.role === "queen") {
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
-      html.push(`<div class="msg queen"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}</div><div class="msg-body">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg queen" data-mi="${mi}"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}</div><div class="msg-body">${md(m.text)}</div></div>`);
     } else if (m.role === "assistant") {
       // v1.2 imported CLI chat turn (Claude Code / Codex / Antigravity)
       const src = m.meta?.source || "";
       const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
-      html.push(`<div class="msg queen imported"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span></div><div class="msg-body">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span></div><div class="msg-body">${md(m.text)}</div></div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
-      html.push(`<div class="msg"><div></div>${workerCard(w, m.text)}</div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text)}</div>`);
     } else {
-      html.push(`<div class="msg"><div class="avatar sys">!</div><div class="msg-head muted">System</div><div class="msg-body muted">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System</div><div class="msg-body muted">${md(m.text)}</div></div>`);
     }
-  }
+  });
   // live workers of this thread (streaming output)
   const carded = new Set(msgs.filter((m) => m.role === "worker").map((m) => m.meta?.workerId));
   for (const w of (S.st?.workers || []).filter((x) => x.threadId === S.threadId && x.status === "working" && x.role === "worker" && !carded.has(x.id))) {
@@ -557,12 +579,237 @@ $("#chatList").addEventListener("click", (e) => {
       .then(refreshState).catch(err => { toast(err.message, { error: true }); refreshSoon(); });
     return;
   }
-  const img = e.target.closest(".thumbs img");
-  if (img) { $("#lightboxImg").src = img.src; $("#lightbox").hidden = false; return; }
+  const link = e.target.closest("[data-link-kind]");
+  if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
+  const img = e.target.closest("img.att-img");
+  if (img) { sidePreview.showImage(img.dataset.src || img.getAttribute("src")); return; }
   const h = e.target.closest(".wcard-h");
   if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? collapsed.add(k) : collapsed.delete(k); localStorage.setItem("hmd_collapsed", JSON.stringify([...collapsed].slice(-200))); }
 });
 $("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
+
+// ------------------------------------------------------------------ v1.2.2 smart links, side preview & context menus
+// Links: web -> default OS browser · image -> Side Preview Panel · local file / folder -> Windows File Explorer.
+// Every action goes through a token-protected endpoint (server/local_open.mjs rules: http(s) only, argv-only launches,
+// executables / scripts never opened, UNC paths refused).
+const linkProjectId = () => S.st?.activeProjectId || undefined;
+const linkQuery = (p) => new URLSearchParams({ path: p, ...(linkProjectId() ? { projectId: linkProjectId() } : {}) });
+const previewUrl = (t) => withToken(String(t).startsWith("/api/attachments/") ? t : `/api/file/preview?${linkQuery(t)}`);
+const failToast = (e) => toast(e.message, { error: true });
+async function openExternal(url) { try { await api("/api/open/external", { url }); toast("Opened in your browser", { ms: 1200 }); } catch (e) { failToast(e); } }
+async function openExplorer(p, projectId = linkProjectId()) { try { await api("/api/open/explorer", { path: p, projectId }); } catch (e) { failToast(e); } }
+async function openDefault(p) { try { await api("/api/open/default", { path: p, projectId: linkProjectId() }); } catch (e) { failToast(e); } }
+function openLink(kind, target) {
+  if (!target) return;
+  if (kind === "web") openExternal(target);
+  else if (kind === "image") sidePreview.showImage(target);
+  else if (kind === "file") openExplorer(target);
+}
+async function copyText(text, what = "text") {
+  const s = String(text ?? "");
+  try { await navigator.clipboard.writeText(s); } catch {
+    const ta = document.createElement("textarea"); ta.value = s; ta.style.cssText = "position:fixed;opacity:0;left:-9999px";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } finally { ta.remove(); }
+  }
+  toast(`Copied ${what}`, { ms: 1400 });
+}
+function attachContext(p) {
+  const tag = `[context: ${p}]`;
+  const v = composer.value.replace(/\s+$/, "");
+  composer.value = v ? `${v} ${tag} ` : `${tag} `;
+  setTab("chat"); composer.dispatchEvent(new Event("input")); composer.focus();
+  composer.setSelectionRange(composer.value.length, composer.value.length);
+  toast("Attached as context", { ms: 1400 });
+}
+async function copyFileContents(p) {
+  try { const r = await api(`/api/file/content?${linkQuery(p)}`); await copyText(r.text, `the contents of ${r.name}`); } catch (e) { failToast(e); }
+}
+async function saveImage(t) {
+  try {
+    const res = await fetch(previewUrl(t));
+    if (!res.ok) { let msg = ""; try { msg = (await res.json()).error; } catch { /* not JSON */ } throw new Error(msg || `HTTP ${res.status}`); }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a"); a.href = url; a.download = baseName(t) || "image.png";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast(`Saving ${a.download}…`, { ms: 1600 });
+  } catch (e) { toast(`Save failed: ${e.message}`, { error: true }); }
+}
+
+// ---- Side Preview Panel (#sidePreview) inside the Chat pane
+const sidePreview = createSidePreview($("#sidePreview"), {
+  host: $("#view-chat"), esc, imageUrl: previewUrl, nameOf: baseName,
+  onExplorer: (t) => openExplorer(t), onDefault: (t) => openDefault(t), onOpenThread: (id) => goToThread(id),
+  onImageMenu: (t, e) => ctxMenu.open(imageMenu(t, menuCtx), e.clientX, e.clientY),
+});
+$("#sidePreview").addEventListener("click", (e) => {
+  const link = e.target.closest("[data-link-kind]"); if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
+  const img = e.target.closest(".sp-thread img.att-img"); if (img) sidePreview.showImage(img.dataset.src || img.getAttribute("src"));
+});
+for (const box of [$("#chatList"), $("#sidePreview")]) {
+  box.addEventListener("keydown", (e) => {
+    const link = e.target.closest?.("[data-link-kind]");
+    if (link && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
+  });
+}
+function transcriptHtml(m) {
+  const who = m.role === "user" ? (S.st?.settings?.displayName || "You") : m.role === "queen" ? "Queen Bee" : m.role === "worker" ? (workerById(m.meta?.workerId)?.name || "Worker bee") : m.role === "assistant" ? "Assistant" : "System";
+  return `<div class="sp-msg ${esc(m.role)}"><div class="msg-head">${esc(who)}</div><div class="msg-body">${md(m.text)}</div></div>`;
+}
+function splitThread(t, { focus = true } = {}) {
+  const th = S.st?.threads?.find((x) => x.id === t.id) || t;
+  sidePreview.showThread({ id: th.id, title: th.title, html: (S.st?.messages?.[th.id] || []).map(transcriptHtml).join("") });
+  if (focus) setTab("chat");
+}
+async function goToThread(id) {
+  const th = S.st?.threads?.find((x) => x.id === id); if (!th) return;
+  if (th.projectId && th.projectId !== S.st.activeProjectId) await selectProject(th.projectId);
+  openThread(id); setTab("chat");
+}
+
+// ---- small modals (rename / confirm / project settings), same look as the Layout "Save profile" dialog
+function modal(html) {
+  const back = $("#modalBack");
+  back.innerHTML = html; back.hidden = false;
+  const close = () => { back.hidden = true; back.innerHTML = ""; };
+  back.onmousedown = (ev) => { if (ev.target === back) close(); };
+  return { back, form: back.querySelector("form"), close };
+}
+function promptText({ title, label, value = "", ok = "Save", max = 200 }) {
+  return new Promise((resolve) => {
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">${esc(label)}<input name="v" required maxlength="${max}" value="${esc(value)}"></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${esc(ok)}</button></div></form>`);
+    form.v.focus(); form.v.select();
+    back.querySelector("[data-x]").onclick = () => { close(); resolve(null); };
+    form.onsubmit = (ev) => { ev.preventDefault(); const v = form.v.value.trim(); if (!v) return; close(); resolve(v); };
+  });
+}
+function confirmBox({ title, text, ok = "Delete", danger = true }) {
+  return new Promise((resolve) => {
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><p class="modal-text">${esc(text)}</p><div class="set-actions"><span class="set-msg"></span><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-ok>${esc(ok)}</button></div></form>`);
+    back.querySelector("[data-ok]").focus();
+    back.querySelector("[data-x]").onclick = () => { close(); resolve(false); };
+    form.onsubmit = (ev) => { ev.preventDefault(); close(); resolve(true); };
+  });
+}
+
+// ---- thread actions
+async function updateThreadMeta(t, patch) {
+  try {
+    await api(`/api/threads/${encodeURIComponent(t.id)}/update`, patch);
+    await refreshState();
+    if ("archived" in patch) toast(patch.archived ? `Archived '${t.title}'` : `Unarchived '${t.title}'`, { ms: 1600 });
+    else if ("projectId" in patch) toast(patch.projectId ? `Moved to ${S.st?.projects?.find((p) => p.id === patch.projectId)?.name || "project"}` : "Moved out of its project", { ms: 1800 });
+  } catch (e) { failToast(e); }
+}
+async function renameThread(t) {
+  const v = await promptText({ title: "Rename thread", label: "Thread name", value: t.title });
+  if (v && v !== t.title) await updateThreadMeta(t, { title: v });
+}
+async function forkThread(t, upToMessageIndex) {
+  if (!t) return;
+  try {
+    const f = await api(`/api/threads/${encodeURIComponent(t.id)}/fork`, Number.isInteger(upToMessageIndex) ? { upToMessageIndex } : {});
+    await refreshState(); await goToThread(f.id);
+    toast(`Forked into '${f.title}' (${f.messageCount} message${f.messageCount === 1 ? "" : "s"})`, { ms: 2200 });
+  } catch (e) { failToast(e); }
+}
+async function deleteThread(t) {
+  if (!(await confirmBox({ title: "Delete thread?", text: `'${t.title}' and all of its messages will be permanently deleted.`, ok: "Delete" }))) return;
+  try {
+    await apiDelete(`/api/threads/${encodeURIComponent(t.id)}`);
+    if (S.threadId === t.id) { S.threadId = null; localStorage.removeItem("hmd_thread"); }
+    if (sidePreview.threadId === t.id) sidePreview.close();
+    await refreshState(); toast("Thread deleted", { ms: 1500 });
+  } catch (e) { failToast(e); }
+}
+
+// ---- project actions
+async function updateProjectMeta(p, patch) {
+  try { await api(`/api/projects/${encodeURIComponent(p.id)}/update`, patch); await refreshState(); } catch (e) { failToast(e); }
+}
+async function removeProject(p) {
+  if (!(await confirmBox({ title: "Remove project?", text: `'${p.name}' is removed from Hivemind Desktop only. No files or folders on disk are touched, and its threads are kept as unassigned chats.`, ok: "Remove" }))) return;
+  try {
+    const r = await apiDelete(`/api/projects/${encodeURIComponent(p.id)}`);
+    if (S.st) S.st.activeProjectId = r.activeProjectId;
+    await refreshState(); loadGit(); loadPlanned();
+    toast(`Removed ${p.name} (files on disk untouched)`, { ms: 2200 });
+  } catch (e) { failToast(e); }
+}
+function projectSettings(p) {
+  const { back, form, close } = modal(`<form class="modal small"><h3>Project settings</h3><label class="field">Name<input name="name" required maxlength="120" value="${esc(p.name)}"></label><label class="field" style="margin-top:10px">Folder<input name="path" readonly value="${esc(p.path)}"><small>${p.plannedPath ? `planned.md: ${esc(baseName(p.plannedPath))} is tracked` : "No planned.md in this folder"}</small></label><label class="chk" style="margin-top:10px"><input type="checkbox" name="pinned" ${p.pinned ? "checked" : ""}> Pin to the top of the project list</label><div class="set-actions"><button type="button" class="btn" data-open>Open in File Explorer</button><button type="button" class="btn" data-copy>Copy path</button><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`);
+  form.name.focus();
+  back.querySelector("[data-x]").onclick = close;
+  back.querySelector("[data-open]").onclick = () => openExplorer(p.path, p.id);
+  back.querySelector("[data-copy]").onclick = () => copyText(p.path, "project path");
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const patch = {};
+    if (form.name.value.trim() && form.name.value.trim() !== p.name) patch.name = form.name.value.trim();
+    if (form.pinned.checked !== Boolean(p.pinned)) patch.pinned = form.pinned.checked;
+    if (!Object.keys(patch).length) { close(); return; }
+    try { await api(`/api/projects/${encodeURIComponent(p.id)}/update`, patch); close(); await refreshState(); toast("Project saved", { ms: 1400 }); }
+    catch (err) { back.querySelector("[data-msg]").textContent = err.message; }
+  };
+}
+
+// ---- layout reset (dock header menu)
+async function resetLayout() {
+  const l = layoutNow(); const name = isBuiltinProfile(l.active) ? l.active : DEFAULT_PROFILE;
+  if (!(await confirmBox({ title: "Reset layout?", text: `Reset '${name}' to its default panel arrangement? Your other layout profiles are kept.`, ok: "Reset", danger: true }))) return;
+  commitLayout(deleteProfile({ ...l, active: name }, name));
+  toast(`Layout '${name}' reset`, { ms: 1800 });
+}
+
+// ---- the actions every context menu can call (web/menu_items.js)
+const menuCtx = {
+  projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
+  openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
+  updateProject: updateProjectMeta, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
+  openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), saveImage, openExternal,
+  quote(text) {
+    const q = String(text).split("\n").map((l) => `> ${l}`).join("\n");
+    const v = composer.value.replace(/\s+$/, "");
+    composer.value = `${v ? `${v}\n\n` : ""}${q}\n\n`;
+    setTab("chat"); composer.dispatchEvent(new Event("input")); composer.focus();
+    composer.setSelectionRange(composer.value.length, composer.value.length);
+  },
+  forkFrom: (index) => forkThread(currentThread(), index),
+  inspectBee: (w) => { setTab("board"); board.inspect(w.id); },
+  // v1.2.2 Direct Bee Steering: select that bee in the composer steer dropdown and focus the chat box.
+  steerBee: (w) => { setTab("chat"); if (composerMenu.selectSteer(w.id)) composer.focus(); },
+  stopBee: (w) => stopWorker(w.id, w.status === "working" ? "Worker stopped" : "Queued bee cancelled"),
+  popout: (id) => openPopout(id), isLocked: () => Boolean(layoutNow().locked), setLocked: (on) => setLocked(on),
+  closePanel: (id) => dock.close(id), resetLayout,
+};
+
+// ---- context menus on every key surface (most specific selector first)
+const ctxMenu = createContextMenu({ onError: (e) => failToast(e) });
+ctxMenu
+  .register("[data-link-kind]", (el) => {
+    const k = el.dataset.linkKind; const t = el.dataset.href;
+    return k === "web" ? webLinkMenu(t, menuCtx) : k === "image" ? imageMenu(t, menuCtx) : k === "file" ? fileLinkMenu(t, menuCtx) : null;
+  })
+  .register("img.att-img", (el) => imageMenu(el.dataset.src || el.getAttribute("src"), menuCtx))
+  .register("#chatList .msg[data-mi]", (el, e) => {
+    const m = (S.st?.messages?.[S.threadId] || [])[Number(el.dataset.mi)]; if (!m) return null;
+    const pre = e.target.closest(".msg-body pre, .wcard-b pre");
+    return messageMenu({ text: m.text, index: Number(el.dataset.mi), code: pre ? pre.textContent : null }, menuCtx);
+  })
+  .register("#threadList li[data-id]", (el) => { const t = S.st?.threads?.find((x) => x.id === el.dataset.id); return t ? threadMenu(t, menuCtx) : null; })
+  .register("#projList li[data-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.id); return p ? projectMenu(p, menuCtx) : null; })
+  .register("#bees .bz-card[data-id]", (el) => { const w = (S.st?.workers || []).find((x) => x.id === el.dataset.id); return w ? beeMenu(w, menuCtx) : null; });
+if (!POPOUT) ctxMenu.register(".dock-head", (el, e) => {
+  const id = e.target.closest(".dock-tab")?.dataset.panel || el.closest(".dock-pane")?.dataset.active;
+  return PANEL_IDS.includes(id) ? panelMenu(id, menuCtx) : null;
+});
+// F2 renames the open thread (the hint shown in the thread menu)
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "F2" || e.ctrlKey || e.altKey || e.metaKey || ctxMenu.isOpen || !$("#modalBack").hidden) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable) return;
+  const t = currentThread(); if (t) { e.preventDefault(); renameThread(t); }
+});
 
 // ---- composer + slash autocomplete
 const composer = $("#composer");
@@ -656,7 +903,7 @@ function attach(file) {
   S.attachments.push(file); renderAttachments();
 }
 const composerMenu = createComposerMenu({ $, api, S, settings, project: activeProject, thread: currentThread,
-  applyExtensions, attach, toast,
+  applyExtensions, attach, toast, shortName, onRelayChange: () => renderHandoff(),
   openSlash() {
     browseCommands = true; slashSel = 0;
     composer.focus(); renderSlash();
@@ -699,13 +946,56 @@ $("#attachRow").addEventListener("click", (e) => { const b = e.target.closest("b
 async function send() {
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) return;
+  // v1.2.2 Direct Bee Steering: the message goes to the selected queued / buzzing bee, not to a thread.
+  const steer = composerMenu.relay.steer;
+  if (steer) {
+    try {
+      const { path: steerPath, body } = steerRequest(steer, text);
+      const r = await api(steerPath, body);
+      composer.value = ""; S.attachments = []; renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
+      toast(r.mode === "append" ? `Added to ${steer.name}'s brief` : r.mode === "interrupt" ? `Interrupting ${steer.name} — relaunching with your note` : `Follow-up queued for ${steer.name}`, { ms: 2200 });
+      await refreshState();
+    } catch (e) { toast(e.message, { error: true }); }
+    return;
+  }
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
-    await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, attachments: S.attachments.filter(a => a.dataUrl) });
+    await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
     composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
     await refreshState(); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
 }
+
+// ---- v1.2.2 Draft-to-notes.md relay: "Hand off notes.md to Queen" pill above the composer
+const HANDOFF_TEXT = "Review notes.md and propose the next wave for planned.md";
+S.notes = null;
+async function loadNotes() {
+  const pid = S.st?.activeProjectId;
+  if (!pid) { S.notes = null; renderHandoff(); return; }
+  try { S.notes = await api(`/api/notes?projectId=${encodeURIComponent(pid)}`); } catch { S.notes = null; }
+  renderHandoff();
+}
+function renderHandoff() {
+  const bar = $("#handoffBar"); if (!bar) return;
+  const pending = S.notes?.pending || 0;
+  const show = Boolean(S.notes?.exists) && (pending > 0 || composerMenu.relay.draft);
+  bar.hidden = !show;
+  if (show) bar.innerHTML = `<button type="button" class="handoff-pill" data-handoff data-tip="Switch back to Queen Bee and send notes.md for review">👑 Hand off notes.md to Queen${pending ? ` <span class="handoff-n">${pending}</span>` : ""}</button>`;
+}
+$("#handoffBar").addEventListener("click", async (e) => {
+  if (!e.target.closest("[data-handoff]")) return;
+  composerMenu.setDraft(false); composerMenu.clearSteer();
+  const lead = splitLead(composer.value); composer.value = joinLead({ ...lead, prov: null }).trim(); composer.dispatchEvent(new Event("input"));
+  try {
+    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "notes.md hand-off" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
+    await api(`/api/threads/${S.threadId}/message`, { text: HANDOFF_TEXT, handoffNotes: true });
+    toast("notes.md handed off to Queen Bee", { ms: 2000 });
+    await refreshState(); await loadNotes(); scrollChat(true);
+  } catch (err) { toast(err.message, { error: true }); }
+});
+
+// ---- v1.2.2 Context Window Meter pill + popover (inside the composer controls)
+const contextWidget = createContextWidget({ pill: $("#btnContext"), pop: $("#contextPop"), api, getThreadId: () => S.threadId, toast: (t, o) => toast(t, o) });
 
 // ---- Voice agent: Hold-to-talk strip + top-bar mic (OpenAI Realtime or the free local fallback)
 const voice = createVoice({
@@ -1007,7 +1297,13 @@ async function refreshState() {
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
   renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderKpis(); renderSetupBar();
+  if (sidePreview.mode === "thread") { // keep a split-out thread live (or close it when that thread was deleted)
+    const t = S.st.threads.find((x) => x.id === sidePreview.threadId);
+    if (t) splitThread(t, { focus: false }); else sidePreview.close();
+  }
   board.setWorkers(S.st.workers); board.setCouncil(S.st.settings?.council);
+  contextWidget.refreshSoon();
+  if (S.notesProject !== S.st.activeProjectId) { S.notesProject = S.st.activeProjectId; loadNotes(); }
 }
 async function refreshProviders(force = false) {
   try { S.prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
@@ -1048,6 +1344,11 @@ function connect() {
     }
   });
   on("planned", () => loadPlanned());
+  // v1.2.2: compaction rewrote a thread / context setting changed / notes.md relay / subtle notices
+  on("state", () => refreshSoon());
+  on("context", () => contextWidget.refreshSoon());
+  on("notes", () => loadNotes());
+  on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {
     if (!d) return;
     // Keep every open window in sync with the server-side ON / OFF state (toggled here or in another window).
@@ -1088,6 +1389,6 @@ function connect() {
 window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
   if ((e.ctrlKey || e.metaKey) && e.key === ",") { e.preventDefault(); settings.open("appearance"); }
 });

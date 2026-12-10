@@ -5,6 +5,7 @@
 //    cmd.exe is never spawned for them. cmd.exe /d /s /c is only a fallback for non-Node batch files.
 //  - PowerShell always gets -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden.
 //  - The server's per-launch HIVEMIND_ACCESS_TOKEN is stripped from every child environment.
+//  - Single exception: launchDesktop() (v1.2.2 chat links) starts GUI launchers only (see GUI_LAUNCHERS).
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -113,6 +114,20 @@ export function execHiddenAsync(file, args = [], opts = {}) {
       });
     } catch (e) { resolve({ ok: false, code: null, stdout: "", stderr: "", error: String(e?.message || e) }); }
   });
+}
+
+/** v1.2.2: the only programs launchDesktop() may start. All are GUI-subsystem binaries: no console window exists. */
+export const GUI_LAUNCHERS = Object.freeze(["explorer.exe", "rundll32.exe", "open", "xdg-open"]);
+
+/**
+ * v1.2.2 smart chat links: start File Explorer / the default browser / the default app. argv only (never a shell),
+ * token stripped from env, file restricted to GUI_LAUNCHERS. windowsHide is deliberately FALSE here: Windows passes
+ * the STARTUPINFO SW_HIDE on through ShellExecute, so a hidden launch would open the folder / browser / app invisibly.
+ * These are GUI programs, so no console window can flash either way.
+ */
+export function launchDesktop(file, args = [], { verbatim = false, timeout = 20_000, execFileImpl = execFile } = {}, cb = () => {}) {
+  if (!GUI_LAUNCHERS.includes(file)) throw new Error(`not a desktop launcher: ${file}`);
+  return execFileImpl(file, args.map(String), { windowsHide: false, windowsVerbatimArguments: Boolean(verbatim), env: stripAccessToken(process.env), timeout }, cb);
 }
 
 /** spawn that never flashes a console: windowsHide forced, Node shims run directly, token stripped. */

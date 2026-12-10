@@ -1,5 +1,6 @@
 import { splitLead, joinLead, PROVIDER_PILLS, EFFORT_CMDS } from "./commands_strip.js";
 import { openSketchpad } from "./sketchpad.js";
+import { beeSections } from "./bees_panel.js";
 
 const modes = {
   review: ["🔒", "Review", "Request Review", "Approve every worker dispatch & edit plan before anything runs."],
@@ -8,6 +9,40 @@ const modes = {
 };
 const research = { webSearch: "🌐 Web search", deepResearch: "🔬 Deep research" };
 const efforts = { "/low": "Low", "/med": "Med", "/high": "High", "/extra": "Extra" };
+
+/** v1.2.2 Direct Bee Steering modes per bee section. */
+export const STEER_LABELS = Object.freeze({ append: "Append to brief", followup: "Queue follow-up", interrupt: "Interrupt & steer" });
+export const DRAFT_LABEL = "📝 Draft to notes.md";
+
+/** Short display name for a bee in the steer dropdown / pill. */
+export function beeDisplayName(w, shortName = (p) => p) {
+  if (!w) return "";
+  if (w.name) return String(w.name);
+  const base = (w.providerId && shortName(w.providerId)) || "Bee";
+  return `${base} ${String(w.id || "").slice(-4)}`.trim();
+}
+
+/** Steerable bees: [{ w, kind: "queued" | "buzzing" }] (queued first, in queue order). */
+export function steerableBees(workers) {
+  const { queued, buzzing } = beeSections(workers || []);
+  return [...queued.map((w) => ({ w, kind: "queued" })), ...buzzing.map((w) => ({ w, kind: "buzzing" }))];
+}
+
+/**
+ * Model pill text for the composer: Queen / worker model, or the steered bee ("⏳ name" queued, "🐝 name" buzzing).
+ * Returns [icon, label].
+ */
+export function modelPillLabel({ steer = null, model = null, effortLabel = "", draft = false } = {}) {
+  if (steer) return [steer.kind === "queued" ? "⏳" : "🐝", steer.name];
+  const label = [model || "Queen", effortLabel].filter(Boolean).join(" · ") + (draft && model ? " · 📝" : "");
+  return [model ? "◈" : "👑", label];
+}
+
+/** Request for a steer send: { path, body } (append for queued bees, followup / interrupt for buzzing ones). */
+export function steerRequest(steer, text) {
+  const mode = steer.kind === "queued" ? "append" : (steer.mode === "interrupt" ? "interrupt" : "followup");
+  return { path: `/api/workers/${encodeURIComponent(steer.workerId)}/steer`, body: { mode, text } };
+}
 
 export function groupThreadsByOrigin(threads) {
   const native = [], groups = new Map();
@@ -20,9 +55,11 @@ export function groupThreadsByOrigin(threads) {
   return { native, groups };
 }
 
-export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, attach, applyExtensions, openSlash, toast }) {
+export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, attach, applyExtensions, openSlash, toast, shortName = (p) => p, onRelayChange = () => {} }) {
   const pop = $("#composerMenu"), composer = $("#composer");
   const flags = { webSearch: false, deepResearch: false };
+  // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
+  const relay = { draft: false, steer: null };
   let panel = "", sequence = 0;
   const close = () => { panel = ""; sequence++; pop.hidden = true; };
   function start(name, title, right = false) {
@@ -56,8 +93,17 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     const lead = splitLead(composer.value);
     const command = S.st?.slashCommands?.find(r => r.cmd === lead.prov);
     const model = PROVIDER_PILLS.find(([cmd,,id]) => cmd === lead.prov || id === command?.provider)?.[1] || ({ aider: "Aider", opencode: "OpenCode" })[command?.provider] || lead.prov;
-    const label = [model || "Queen", efforts[lead.effort] || (model ? (command?.provider === "fable" ? "High" : "Med") : "")].filter(Boolean).join(" · ");
-    pill("#btnModel", model ? "◈" : "👑", label);
+    // A steered bee that finished (or vanished) drops back to normal chat; Draft needs a non-Queen model.
+    if (relay.steer) {
+      const live = steerableBees(S.st?.workers).find((b) => b.w.id === relay.steer.workerId);
+      if (!live) { relay.steer = null; showFlags(); onRelayChange(); }
+      else if (live.kind !== relay.steer.kind) { relay.steer = { ...relay.steer, kind: live.kind, mode: live.kind === "queued" ? "append" : "followup" }; showFlags(); onRelayChange(); }
+    }
+    if (relay.draft && !model) { relay.draft = false; showFlags(); onRelayChange(); }
+    const [icon, label] = modelPillLabel({ steer: relay.steer, model, draft: relay.draft, effortLabel: efforts[lead.effort] || (model ? (command?.provider === "fable" ? "High" : "Med") : "") });
+    pill("#btnModel", icon, label);
+    $("#btnModel").classList.toggle("steering", Boolean(relay.steer));
+    $("#btnModel").classList.toggle("drafting", relay.draft);
     const mode = modes[thread()?.permissionMode || S.st?.settings?.safety?.defaultPermissionMode] || modes.turbo;
     pill("#btnPermissions", mode[0], mode[1]);
   }
@@ -65,16 +111,44 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     composer.value = joinLead({ ...splitLead(composer.value), [key]: value });
     changed(); modelPanel();
   }
+  function setSteer(next) {
+    relay.steer = next; if (next) relay.draft = false;
+    showFlags(); sync(); onRelayChange();
+  }
+  /** Select a queued / buzzing bee as the composer's send target (Bees panel "Steer / Follow-up" uses this too). */
+  function selectSteer(workerId) {
+    const b = steerableBees(S.st?.workers).find((x) => x.w.id === workerId);
+    if (!b) { toast("That bee is no longer queued or buzzing", { error: true }); return false; }
+    setSteer({ workerId, kind: b.kind, name: beeDisplayName(b.w, shortName), mode: b.kind === "queued" ? "append" : "followup" });
+    close(); composer.focus();
+    return true;
+  }
   function modelPanel() {
     start("model", "Model & effort", true);
     const lead = splitLead(composer.value);
-    button("👑 Queen Bee (Auto)", () => setLead("prov", null), !lead.prov ? "✓" : "");
+    if (relay.steer) button("✕ Stop steering " + relay.steer.name, () => { setSteer(null); modelPanel(); }, "back to chat");
+    button("👑 Queen Bee (Auto)", () => { if (relay.steer) setSteer(null); setLead("prov", null); }, !lead.prov && !relay.steer ? "✓" : "");
     for (const [cmd,label] of [...PROVIDER_PILLS, ["/d", "Aider"], ["/oc", "OpenCode"]]) {
       if (S.st?.slashCommands?.some(r => r.cmd === cmd && (r.installed || r.available)))
         button(label, () => setLead("prov", cmd), lead.prov === cmd ? "✓" : cmd);
     }
     const row = document.createElement("div"); row.className = "effort-row"; pop.append(row);
     for (const cmd of EFFORT_CMDS) button(efforts[cmd], () => setLead("effort", cmd), lead.effort === cmd ? "✓" : "", row);
+    // v1.2.2 Draft-to-notes.md relay: only for a non-Queen worker model (zero Queen tokens).
+    if (lead.prov && !relay.steer) {
+      const d = button(DRAFT_LABEL, () => { relay.draft = !relay.draft; showFlags(); sync(); onRelayChange(); modelPanel(); }, relay.draft ? "✓" : "notes.md", pop);
+      d.classList.add("relay-item"); d.setAttribute("aria-pressed", String(relay.draft));
+      const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = "This worker structures your note and Hivemind appends it to <project>/notes.md — Queen Bee is not called."; d.append(help);
+    }
+    // v1.2.2 Direct Bee Steering: every Queued / Buzzing Now bee.
+    const bees = steerableBees(S.st?.workers);
+    if (bees.length) {
+      const h = document.createElement("div"); h.className = "menu-sec"; h.textContent = "🐝 Steer a Bee"; pop.append(h);
+      for (const { w, kind } of bees) {
+        const name = beeDisplayName(w, shortName);
+        button((kind === "queued" ? "⏳ " : "🐝 ") + name, () => selectSteer(w.id), relay.steer?.workerId === w.id ? "✓" : (kind === "queued" ? "Queued" : "Buzzing"));
+      }
+    }
   }
   function permissions() {
     start("permission", "This Conversation", true);
@@ -90,6 +164,27 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
   function showFlags() {
     const row = $("#modeRow"); row.replaceChildren();
     for (const [key,label] of Object.entries(research)) if (flags[key]) button(label + " ×", () => { flags[key] = false; showFlags(); }, "", row);
+    if (relay.draft) button(DRAFT_LABEL + " ×", () => { relay.draft = false; showFlags(); sync(); onRelayChange(); }, "", row).classList.add("relay-chip");
+    if (relay.steer) {
+      const st = relay.steer;
+      const chip = document.createElement("span"); chip.className = "steer-chip";
+      const name = document.createElement("span"); name.textContent = (st.kind === "queued" ? "⏳ Steering " : "🐝 Steering ") + st.name; chip.append(name);
+      if (st.kind === "queued") { const m = document.createElement("small"); m.textContent = STEER_LABELS.append; chip.append(m); }
+      else {
+        const seg = document.createElement("span"); seg.className = "steer-seg"; seg.setAttribute("role", "radiogroup"); seg.setAttribute("aria-label", "Steer mode");
+        for (const mode of ["followup", "interrupt"]) {
+          const b = document.createElement("button"); b.type = "button"; b.textContent = STEER_LABELS[mode];
+          b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(st.mode === mode)); b.className = st.mode === mode ? "on" : "";
+          b.dataset.tip = mode === "interrupt" ? "Stop its current process now and relaunch it with your note" : "Run your note right after its current step finishes";
+          b.onclick = () => { relay.steer = { ...relay.steer, mode }; showFlags(); };
+          seg.append(b);
+        }
+        chip.append(seg);
+      }
+      const x = document.createElement("button"); x.type = "button"; x.className = "steer-x"; x.textContent = "×"; x.setAttribute("aria-label", "Stop steering");
+      x.onclick = () => setSteer(null); chip.append(x);
+      row.append(chip);
+    }
     row.hidden = !row.children.length;
   }
   function plugins() {
@@ -168,5 +263,10 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     }
   });
   sync();
-  return { sync, flags, reset() { flags.webSearch = flags.deepResearch = false; showFlags(); close(); sync(); } };
+  return {
+    sync, flags, relay, selectSteer, clearSteer: () => setSteer(null),
+    setDraft(on) { relay.draft = Boolean(on); showFlags(); sync(); onRelayChange(); },
+    // Research flags reset after every send; the steer target / Draft mode stay until the user turns them off.
+    reset() { flags.webSearch = flags.deepResearch = false; showFlags(); close(); sync(); },
+  };
 }

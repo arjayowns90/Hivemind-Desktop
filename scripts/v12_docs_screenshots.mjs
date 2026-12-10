@@ -1,7 +1,8 @@
 // v1.2 GitHub showcase screenshots (docs/screenshots/*.png, 1440x900): boots the demo server against 100 % SYNTHETIC
 // data and drives headless Chrome / Edge over the DevTools protocol (zero dependencies), exactly like v11_screenshots.
-//   01-main-workspace.png         default Minimalist Gen 1 workspace (graphite palette, Commands inline above the slimline
-//                                 chat box, single-row LIVE USAGE header, unified top-bar stage tabs, 4-section Bees panel)
+//   01-main-workspace.png         Minimalist Gen 1 workspace (graphite palette, Commands inline above the slimline chat box,
+//                                 Context % pill in the composer, single-row LIVE USAGE header with BOTH charts fully visible,
+//                                 unified top-bar stage tabs, 4-section Bees panel)
 //   02-minimal-usage-narrow.png   Live Usage Minimal + instant hover tooltip, narrow right rail (icon-only collapse)
 //   03-horizontal-dock-custom.png custom profile with wide + short edge docks (horizontal strip mode), hex grid + accent divider
 //   04-extensions-bridges.png     Settings › Extensions: synthetic skills / rules / masked MCP / theme plugin / bridge preview
@@ -172,7 +173,14 @@ const edgeTree = () => col([
   row([T(["projects"]), T(["metrics"])], [40, 60]),
   row([stage(["chat", "diffs", "terminal", "board", "arcade"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
   row([T(["threads"]), T(["protocol"])], [40, 60]),
-], [15, 70, 15]);
+], [13, 68, 19]); // v1.2.2: taller bottom strip so the Threads "+ New / Import" row is never cropped
+// v1.2.2: right rail split for 01 so the LIVE 5-HOUR chart is fully visible above Model Controls / Protocol / Bees
+const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2].sizes = [42, 18.5, 14.9, 24.6]; return t; };
+// every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
+const PANE_FITS = (panel, sel, { right = true } = {}) => `(() => { const p = document.querySelector('.dock-pane[data-active=${panel}] .dock-body'); const b = p.getBoundingClientRect();
+  const els = [...p.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.getBoundingClientRect().height > 0);
+  const out = els.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > b.bottom + 0.5 || (${right} && r.right > b.right + 0.5); }).map((e) => (e.textContent || e.id || e.className).trim().replace(/\\s+/g, " ").slice(0, 24) + " +" + Math.round(e.getBoundingClientRect().bottom - b.bottom) + "px");
+  return { n: els.length, out, bottom: Math.round(b.bottom) }; })()`;
 // narrow right rail (< 360 px -> icon-only collapse); Bees kept tall enough to stay a vertical list
 const narrowTree = () => { const t = builtinTree("Minimalist Gen 1"); t.sizes = [15, 61, 24]; t.children[2].sizes = [30, 22, 14, 34]; return t; };
 // Commands strip: groups never overlap and the single row fits its pane (no clipped pills)
@@ -282,6 +290,7 @@ try {
   await load();
   check(!(await evaluate("location.hash.includes('token')")), "#token= stripped from the address bar");
   check(await evaluate("window.__hmd.layout().active") === "Minimalist Gen 1", "first launch uses the Minimalist Gen 1 profile");
+  await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": mainTree() } }));
   await evaluate("document.querySelector('#btnMetrics').click(); true");
   await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);
   await sleep(2500); // a couple of live metric samples
@@ -324,6 +333,17 @@ try {
   check(main.proj === "acme-web-app" && main.cards >= 5, `acme-web-app active · ${main.cards} model cards`);
   check(main.groups === "claude,codex", `imported threads grouped by CLI (${main.groups})`);
   check(main.pills && main.schedTab, "composer + / Model / 🛡 Turbo pills visible · Scheduled stage tab present");
+  check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "Bees pane stays a vertical list (tall enough, no cut-off cards)");
+  const charts1 = await evaluate(PANE_FITS("charts", "#wkChart, #fhChart, #fhChart .hb-row, #fhChart > *"));
+  check(charts1.n >= 3 && charts1.out.length === 0, `LIVE WEEKLY + LIVE 5-HOUR charts fully visible (${charts1.n} chart parts inside the pane${charts1.out.length ? `; cropped: ${charts1.out.join(", ")}` : ""})`);
+  const models1 = await evaluate(PANE_FITS("models", ".mcard", { right: false }));
+  check(models1.n >= 3 && models1.out.length === 0, `model cards not cropped at the bottom (${models1.n} cards${models1.out.length ? `; cropped: ${models1.out.join(", ")}` : ""})`);
+  const proto1 = await evaluate(PANE_FITS("protocol", "button", { right: false }));
+  check(proto1.n >= 5 && proto1.out.length === 0, `Protocol & Wave buttons not cropped (${proto1.n} buttons${proto1.out.length ? `; cropped: ${proto1.out.join(", ")}` : ""})`);
+  await waitFor("/^\\d+%$/.test(document.querySelector('#btnContext .ctx-pill-pct')?.textContent || '')", 6000);
+  const ctxPill = await evaluate(`(() => { const b = document.querySelector('#btnContext'); const r = b.getBoundingClientRect(); const box = document.querySelector('#composerBox').getBoundingClientRect();
+    return { text: b.textContent.trim(), tip: b.dataset.tip, inBox: r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.right <= box.right }; })()`);
+  check(ctxPill.inBox && /^\d+%$/.test(ctxPill.text) && ctxPill.tip === "Context window usage & auto-compact", `Context pill "${ctxPill.text}" inside the composer controls`);
   await park(); await sleep(300);
   await shot("01-main-workspace.png");
 
@@ -375,6 +395,8 @@ try {
   check(await evaluate("window.__hmd.layout().active") === EDGE_PROFILE, `custom layout profile '${EDGE_PROFILE}' active`);
   check(orient.every((o) => o.endsWith(":horizontal")), `wide + short edge docks switch to horizontal strip mode (${orient.join(", ")})`);
   check(await evaluate("document.body.dataset.surface === 'pattern' && document.body.dataset.pattern === 'hex'"), "hex grid surface + accent divider applied");
+  const threads3 = await evaluate(PANE_FITS("threads", "li, button"));
+  check(threads3.n >= 6 && threads3.out.length === 0, `horizontal Threads strip: all ${threads3.n} rows / buttons visible${threads3.out.length ? ` (cropped: ${threads3.out.join(", ")})` : ""}`);
   await park(); await sleep(300);
   await shot("03-horizontal-dock-custom.png");
 

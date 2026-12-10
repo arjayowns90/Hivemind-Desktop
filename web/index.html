@@ -110,6 +110,13 @@
     <!-- v1.2.1: first-launch bar for the CLIs picked on the installer's "Select Installed AI CLIs" page -->
     <div class="setup-bar" id="setupBar" role="status" hidden></div>
     <div class="chat-scroll" id="chatScroll"><div class="chat" id="chatList"></div></div>
+    <!-- v1.2.2 Side Preview Panel: images referenced in chat (zoom / fit, Explorer, default app) or a second thread
+         ("Split into side pane"), docked on the right of the chat; drag its left edge to resize, × or Esc to close. -->
+    <aside class="side-preview" id="sidePreview" aria-label="Side preview" hidden>
+      <div class="sp-grip" id="spGrip" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" data-tip="Drag to resize · double-click to reset"></div>
+      <div class="sp-head"><div class="sp-names"><span class="sp-title" id="spTitle"></span><span class="sp-meta" id="spMeta"></span></div><div class="sp-tools" id="spTools"></div><button type="button" class="sp-x" data-sp="close" aria-label="Close the side panel" data-tip="Close (Esc)">×</button></div>
+      <div class="sp-body" id="spBody"></div>
+    </aside>
     <div class="composer-wrap" id="composerWrap">
       <div class="slash-pop" id="slashPop" hidden></div>
       <!-- v1.2.1: the Commands strip attaches HERE (one slim row right above the chat box) while its dock stack sits
@@ -121,6 +128,10 @@
         <button type="button" class="cmd-redock" data-redock="commands">↗ Commands popped out — click to re-dock</button>
       </div>
       <section id="composerMenu" class="composer-menu" aria-label="Composer actions" hidden></section>
+      <!-- v1.2.2 Context popover (opened from the Context % pill in the composer controls) -->
+      <section id="contextPop" class="context-pop" role="dialog" aria-label="Context" hidden></section>
+      <!-- v1.2.2 Draft-to-notes.md relay: "Hand off notes.md to Queen" while notes.md has pending entries -->
+      <div class="handoff-bar" id="handoffBar" hidden></div>
       <div id="modeRow" class="attach-row" hidden></div>
       <div class="attach-row" id="attachRow" hidden></div>
       <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
@@ -130,6 +141,7 @@
         <div class="composer-tools">
           <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>
           <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>
+          <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
           <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
           <button class="ico sm" id="btnSend" data-tip="Send (Enter)"><svg><use href="#i-send"/></svg></button>
         </div>

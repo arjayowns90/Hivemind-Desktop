@@ -1,7 +1,8 @@
 # Hivemind Desktop: Tutorial
 
 This tour covers installation, your first project, and every major feature: chatting with Queen Bee, slash shortcuts,
-usage tracking, docking, the visual customizer, extensions, chat import and scheduled tasks.
+usage tracking, docking, the visual customizer, extensions, chat import, scheduled tasks, right-click menus, the
+Context meter, Draft-to-`notes.md` and steering a running bee.
 
 > All screenshots in this guide use synthetic demo data: the `acme-web-app` sample project, fake usage readings and
 > made-up chats. They were captured with `node scripts/v12_docs_screenshots.mjs`.
@@ -44,6 +45,10 @@ bar for good.
 > **Windows SmartScreen warning?** The installer is an unsigned indie build, so Windows may say *"Windows protected
 > your PC"*. Click **More info → Run anyway** only if you downloaded it from the official Releases page. You can also
 > check its SHA-256 checksum or build it from source yourself. See the [FAQ](FAQ.md#why-does-windows-smartscreen-warn-when-i-run-setupexe).
+
+**Updating is in place.** Run a newer `Hivemind-Desktop-Setup.exe` over an existing install and it upgrades in place:
+no "uninstall first" prompt, no CLI selector page again. It closes a running Hivemind, replaces the program files and
+keeps your data folder (`%APPDATA%\HivemindDesktop`: projects, threads, layouts, keys) untouched.
 
 **Prefer running from source?** Clone the repository, then run `npm start` and open the printed `http://127.0.0.1:4789`
 address in your browser. There's no `npm install` step, because there are zero dependencies.
@@ -273,10 +278,59 @@ own pane.
 - **Manage it.** Select a task to **Pause / Enable**, **Run Now**, **Edit** or **Delete** it, and see its **Recent
   runs**. **Open Thread** jumps to the chat thread each run wrote to.
 
+- **SAVE stays SAVE.** A task pinned to a worker (e.g. `/n`) is skipped (*skipped · provider on SAVE*) while that
+  provider is set to **SAVE**. Tick **Allow SAVE override** in the editor only for a task that really should use it.
+
 Tasks run only while Hivemind is open. Each run is sent through Queen Bee exactly like a typed message, so protocols,
 SAVE seats, Account Safety and the hardware guards all still apply. Under **Wind Down** or **End Now**, due tasks are
 skipped (logged as *skipped · protocol paused*) and recurring ones move on to their next time. A **Once** task disables
-itself after it has run.
+itself after it has run. If a **Request Review** run's plan is still waiting for your Approve / Reject, the next run is
+skipped (*pending approval unresolved*) instead of stacking a duplicate message. Tasks that came due while Hivemind
+was closed start one by one, 10 seconds apart, instead of all at once.
+
+---
+
+## 10. Right-Click Menus, Links & Side Preview
+
+- **Right-click anything.** Threads (open, split, pin, rename, fork, move, archive, delete), projects (pin, open in
+  Explorer, copy path, remove from the list; files are never touched), chat messages and code blocks (copy, quote,
+  fork from here), bees (inspect, steer, stop / cancel, copy) and panel headers (pop out, lock, close, reset layout).
+- **Clickable links.** Web links open in your browser. File and folder paths in chat open in Explorer or their
+  default app. Executables and scripts are never launched from chat.
+- **Side image preview.** Click an image path or attachment to open it in a resizable panel on the right of the chat
+  (zoom, fit, Explorer, default app). **Split into side pane** shows a second thread there too.
+
+## 11. Context Meter & Auto-Compact
+
+The small **`18%`** pill in the chat box shows how much of this thread's context window is used. It turns amber at 75 %
+and red at 90 %. Click it for the **Context** popover:
+
+- **`% used`** and **`used / limit`** (e.g. `42.5K / 400K`), with a color-coded bar split into **Messages**, **System
+  tools**, **MCP tools**, **System prompt** and **Skills**.
+- **Auto-compact at:** **Auto** (400K), **1M**, **500K**, **400K**, **300K** or **200K**. Any limit below the current
+  usage is marked *Would compact now*.
+- **Compact now** condenses older turns into one short summary and keeps the latest four messages word for word.
+
+When a thread reaches its limit, Hivemind compacts it automatically right before Queen Bee reads it and shows a small
+notice. Token counts are a fast estimate (characters ÷ 4), not a billing figure.
+
+## 12. Draft to `notes.md` & Steering a Bee
+
+**Draft to `notes.md` (zero Queen tokens).** Pick a cheap or fast worker in the Model pill (Local, Qwen, G-Opus, Opus,
+Astra, …) and turn on **📝 Draft to notes.md**. Each message is answered and tidied up by that worker, then Hivemind
+appends it to `<project>/notes.md` as a timestamped entry. Queen Bee isn't called. When notes are waiting, a
+**👑 Hand off notes.md to Queen** pill appears above the chat box. One click switches back to Queen Bee and sends
+*Review notes.md and propose the next wave for planned.md* with `notes.md` attached. The handed-off entries are then
+ticked.
+
+**Steer a Bee.** While a bee is **Queued** or **Buzzing Now**, the Model pill lists it under **🐝 Steer a Bee** (or
+right-click the bee → **Steer / Follow-up**). Your next message goes to that bee instead of the chat:
+
+- **Queued bee (`⏳ name`):** your text is added to its brief before it starts.
+- **Buzzing bee (`🐝 name`):** choose **Queue follow-up** (runs right after its current step, in the same session) or
+  **Interrupt & steer** (stops its current process tree and relaunches it at once with your note).
+
+Click **×** on the steering chip to go back to normal chat.
 
 ---
 

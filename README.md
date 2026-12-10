@@ -39,7 +39,18 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 - **💬 Slimline chat box.** A `+` menu (files, folder context, @-mention, skills, sketchpad, web / deep research), a Model / Effort
   pill, and a per-conversation **🛡 Permissions** pill: *Turbo*, *Request Review* or *Read-Only*.
 - **🗓 Scheduled tasks.** One-shot, interval, daily, weekly or cron automations with six starter templates, Run Now,
-  run history and 1-click **Open Thread**. Runs go through Queen Bee and obey protocols and every safety guard.
+  run history and 1-click **Open Thread**. Runs go through Queen Bee and obey protocols, SAVE seats and every safety
+  guard. Missed runs are staggered and never duplicate a plan still waiting for review.
+- **🧮 Context meter & auto-compact.** A live `%` pill in the chat box with a breakdown popover (messages, tools, MCP,
+  system prompt, skills), an *Auto-compact at* limit (Auto / 1M / 500K / 400K / 300K / 200K) and **Compact now**.
+- **📝 Draft to `notes.md`.** Let a cheap worker structure quick notes into `<project>/notes.md` with zero Queen
+  tokens, then **👑 Hand off notes.md to Queen** in one click.
+- **🐝 Steer a bee.** Add instructions to a queued bee, queue a follow-up for a running one, or **interrupt & steer**
+  it right from the chat box.
+- **🖱 Right-click menus, smart links & side preview.** Context menus on threads, projects, messages, bees and panels;
+  clickable web / file links; images open in a resizable side panel.
+- **⬆ In-place updates.** Running a newer installer upgrades over the old version without an uninstall step and
+  never touches your data.
 - **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
   RAM / GPU / VRAM thresholds, staggered worker starts, and optional official API-key billing.
 

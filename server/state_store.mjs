@@ -8,6 +8,7 @@ import { DEFAULT_ORDER, PROVIDER_CATALOG } from "./discovery.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
+import { normalizeAutoCompact } from "./context_meter.mjs";
 
 export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout };
 
@@ -95,6 +96,16 @@ const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 // Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
 export const PERMISSION_MODES = ["turbo", "review", "readonly"];
+
+/** v1.2.2 settings.context ({ autoCompactAt: "auto" | 1M | 500K | 400K | 300K | 200K }). Throws on bad values. */
+export const DEFAULT_CONTEXT_SETTINGS = Object.freeze({ autoCompactAt: "auto" });
+export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETTINGS) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("context settings must be an object");
+  const out = { ...DEFAULT_CONTEXT_SETTINGS, ...(base || {}) };
+  for (const k of Object.keys(patch)) if (k !== "autoCompactAt") throw new Error(`unknown context setting '${k}'`);
+  if ("autoCompactAt" in patch) out.autoCompactAt = normalizeAutoCompact(patch.autoCompactAt);
+  return out;
+}
 export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
@@ -240,6 +251,8 @@ function freshState() {
       safety: { ...DEFAULT_SAFETY },
       // v1.2: skills / rules / MCP servers are ON unless listed; HMD UI plugins are OFF unless listed.
       extensions: normalizeExtensions(null),
+      // v1.2.2: Context Window Meter auto-compact threshold.
+      context: { ...DEFAULT_CONTEXT_SETTINGS },
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -339,6 +352,7 @@ export class StateStore {
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
+    try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
     const setupPreset = normalizeSetupPreset(this.state.setupPreset);
     if (setupPreset) this.state.setupPreset = setupPreset; else delete this.state.setupPreset;
     // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
@@ -359,6 +373,18 @@ export class StateStore {
   }
 
   getSafety() { return { ...this.state.settings.safety }; }
+
+  getContextSettings() { return { ...DEFAULT_CONTEXT_SETTINGS, ...(this.state.settings.context || {}) }; }
+
+  /** v1.2.2: validate + persist settings.context (rolled back when the save fails). */
+  setContextSettings(patch = {}) {
+    const next = normalizeContextSettings(patch, this.getContextSettings());
+    const prev = this.state.settings.context;
+    this.state.settings.context = next;
+    try { this.save(); } catch (e) { this.state.settings.context = prev; throw e; }
+    this.emit("settings", { context: next });
+    return { ...next };
+  }
 
   /** Hide the first-launch "CLIs ready / sign in" bar for good. Returns the stored setupPreset (or null). */
   dismissSetupPreset() {
@@ -554,6 +580,119 @@ export class StateStore {
 
   getThread(id) { return this.state.threads.find((t) => t.id === id) || null; }
 
+  // ------------------------------------------------ v1.2.2 thread / project context-menu actions
+
+  /** Validated thread patch: { title?, pinned?, unread?, archived?, projectId? (null = no project) }. */
+  patchThread(id, body = {}) {
+    if (!this.getThread(id)) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("patch must be an object");
+    const patch = {};
+    if ("title" in body) {
+      if (typeof body.title !== "string" || !body.title.trim() || /[\r\n]/.test(body.title)) throw new Error("title must be a non-empty single line");
+      patch.title = body.title.trim().slice(0, 200);
+    }
+    for (const k of ["pinned", "unread", "archived"]) {
+      if (!(k in body)) continue;
+      if (typeof body[k] !== "boolean") throw new Error(`${k} must be true or false`);
+      patch[k] = body[k];
+    }
+    if ("projectId" in body) {
+      if (body.projectId !== null && (typeof body.projectId !== "string" || !this.getProject(body.projectId))) throw new Error("unknown project");
+      patch.projectId = body.projectId;
+    }
+    if (!Object.keys(patch).length) throw new Error("nothing to update (title, pinned, unread, archived or projectId)");
+    return this.updateThread(id, patch);
+  }
+
+  /**
+   * Fork a thread into a new one with copies of its messages (all of them, or 0..upToMessageIndex inclusive).
+   * Imported-session links (importedKey / resumeSessionId) and pending plans are never copied.
+   */
+  forkThread(id, { upToMessageIndex } = {}) {
+    const src = this.getThread(id);
+    if (!src) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const all = this.getMessages(id);
+    let upTo = all.length - 1;
+    if (upToMessageIndex !== undefined && upToMessageIndex !== null) {
+      if (!Number.isInteger(upToMessageIndex) || upToMessageIndex < 0 || upToMessageIndex >= all.length) throw new Error(`upToMessageIndex must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
+      upTo = upToMessageIndex;
+    }
+    const now = Date.now();
+    const t = {
+      id: newId("thr"), permissionMode: src.permissionMode ?? null, projectId: src.projectId || null,
+      title: `${String(src.title || "Chat").slice(0, 190)} (fork)`, createdAt: now, updatedAt: now, forkedFrom: src.id,
+      ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
+    };
+    const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
+    this.state.threads.push(t);
+    this.state.messages[t.id] = list;
+    try { this.save(); } catch (e) {
+      this.state.threads = this.state.threads.filter((x) => x.id !== t.id);
+      delete this.state.messages[t.id];
+      throw e;
+    }
+    this.emit("thread", t);
+    return { ...t, messageCount: list.length };
+  }
+
+  /** Delete a thread and its messages. */
+  deleteThread(id) {
+    const t = this.getThread(id);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const msgs = this.state.messages[id];
+    this.state.threads = this.state.threads.filter((x) => x.id !== id);
+    delete this.state.messages[id];
+    try { this.save(); } catch (e) {
+      this.state.threads.push(t);
+      if (msgs) this.state.messages[id] = msgs;
+      throw e;
+    }
+    this.emit("thread", { id, deleted: true });
+    return { ok: true, id };
+  }
+
+  /** Validated project patch: { name?, pinned? }. */
+  updateProject(id, body = {}) {
+    const p = this.getProject(id);
+    if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("patch must be an object");
+    const patch = {};
+    if ("name" in body) {
+      if (typeof body.name !== "string" || !body.name.trim() || /[\r\n]/.test(body.name)) throw new Error("name must be a non-empty single line");
+      patch.name = body.name.trim().slice(0, 120);
+    }
+    if ("pinned" in body) {
+      if (typeof body.pinned !== "boolean") throw new Error("pinned must be true or false");
+      patch.pinned = body.pinned;
+    }
+    if (!Object.keys(patch).length) throw new Error("nothing to update (name or pinned)");
+    const previous = { ...p };
+    Object.assign(p, patch);
+    try { this.save(); } catch (e) { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, previous); throw e; }
+    this.emit("project", p);
+    return p;
+  }
+
+  /**
+   * Remove a project from the list. Files on disk are NEVER touched. Its threads are kept and become unassigned
+   * (projectId null) so no chat history is lost; the active project moves to the next one (or none).
+   */
+  removeProject(id) {
+    const p = this.getProject(id);
+    if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
+    const before = { projects: [...this.state.projects], active: this.state.activeProjectId, threads: this.state.threads.filter((t) => t.projectId === id).map((t) => t.id) };
+    this.state.projects = this.state.projects.filter((x) => x.id !== id);
+    for (const t of this.state.threads) if (t.projectId === id) t.projectId = null;
+    if (this.state.activeProjectId === id) this.state.activeProjectId = this.state.projects[0]?.id || null;
+    try { this.save(); } catch (e) {
+      this.state.projects = before.projects; this.state.activeProjectId = before.active;
+      for (const t of this.state.threads) if (before.threads.includes(t.id)) t.projectId = id;
+      throw e;
+    }
+    this.emit("project", { id, removed: true, activeProjectId: this.state.activeProjectId });
+    return { ok: true, id, activeProjectId: this.state.activeProjectId, unassignedThreads: before.threads.length };
+  }
+
   // ------------------------------------------------ v1.2 extensions + imported CLI chats
 
   getExtensions() { return normalizeExtensions(this.state.settings.extensions); }
@@ -606,6 +745,18 @@ export class StateStore {
   }
 
   getMessages(threadId) { return this.state.messages[threadId] || []; }
+
+  /** v1.2.2: replace a thread's message list (auto-compact / Compact now). Rolled back when the save fails. */
+  setMessages(threadId, list) {
+    const t = this.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (!Array.isArray(list)) throw new Error("messages must be an array");
+    const prev = this.state.messages[threadId];
+    this.state.messages[threadId] = list.map((m) => ({ ...m, threadId }));
+    try { this.save(); } catch (e) { this.state.messages[threadId] = prev; throw e; }
+    this.emit("state", { threadId, messages: this.state.messages[threadId].length });
+    return this.state.messages[threadId];
+  }
 
   // ------------------------------------------------ workers
 

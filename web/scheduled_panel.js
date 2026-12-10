@@ -51,14 +51,14 @@ export const targetLabel = (t) => (TARGETS.find(([v]) => v === (t || "")) || TAR
 export function draftFromTemplate(tpl = null, projectId = null) {
   const s = tpl?.schedule || { kind: "daily", timeHHMM: "09:00" };
   return {
-    id: null, title: tpl?.title || "", prompt: tpl?.prompt || "", target: "", projectId: projectId || "", permissionMode: "inherit",
+    id: null, title: tpl?.title || "", prompt: tpl?.prompt || "", target: "", projectId: projectId || "", permissionMode: "inherit", overrideSave: false,
     kind: s.kind, timeHHMM: s.timeHHMM || "09:00", dayOfWeek: s.dayOfWeek ?? 1, everyMinutes: s.everyMinutes ?? 60,
     runAt: s.runAt ? toLocalInput(Date.parse(s.runAt)) : "", cron: s.cron || "0 9 * * 1-5",
   };
 }
 function toLocalInput(ms) { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
 export function draftFromTask(t) {
-  return { ...draftFromTemplate({ title: t.title, prompt: t.prompt, schedule: t.schedule }, t.projectId), id: t.id, target: t.target || "", permissionMode: t.permissionMode || "inherit" };
+  return { ...draftFromTemplate({ title: t.title, prompt: t.prompt, schedule: t.schedule }, t.projectId), id: t.id, target: t.target || "", permissionMode: t.permissionMode || "inherit", overrideSave: t.overrideSave === true };
 }
 /** Editor draft -> API schedule object. */
 export function scheduleFromForm(d) {
@@ -130,8 +130,9 @@ export function createScheduledPanel(root, deps) {
         <label>Target model<select name="target">${TARGETS.map(([v, l]) => opt(v, l, d.target)).join("")}</select></label>
         <label>Project<select name="projectId">${opt("", "No project", d.projectId)}${projects.map((p) => opt(p.id, p.name, d.projectId)).join("")}</select></label>
       </div>
+      <label class="sched-check" data-tip="Off by default: a run targeting a provider set to SAVE is skipped. Tick to let THIS task use it anyway."><input type="checkbox" name="overrideSave"${d.overrideSave ? " checked" : ""}> Allow SAVE override <span class="muted">(only for a specific target model)</span></label>
       <div class="sched-field"><span class="sched-label">Permissions</span><div class="seg sched-perms" role="radiogroup">${PERMISSIONS.map(([v, l]) => `<button type="button" data-perm="${v}" class="${v === d.permissionMode ? "on" : ""}" role="radio" aria-checked="${v === d.permissionMode}">${l}</button>`).join("")}</div></div>
-      <p class="sched-note muted">Runs go through Queen Bee like a typed message: protocol (Wind Down / End Now), SAVE locks and every safety guard still apply.</p>
+      <p class="sched-note muted">Runs go through Queen Bee like a typed message: protocol (Wind Down / End Now), SAVE locks and every safety guard still apply. A run is skipped while its previous plan still waits for review.</p>
       <div class="sched-actions"><button type="button" class="btn" data-act="cancel">Cancel</button><button type="submit" class="btn primary"${P.busy ? " disabled" : ""}>${d.id ? "Save changes" : "Save task"}</button></div>
     </form>`;
   }
@@ -150,7 +151,7 @@ export function createScheduledPanel(root, deps) {
       <dl class="sched-meta">
         <dt>Cadence</dt><dd>${esc(cadenceLabel(t.schedule))}</dd>
         <dt>Next run</dt><dd>${t.enabled && t.nextRunAt ? esc(fmtWhen(t.nextRunAt)) : "—"}</dd>
-        <dt>Target</dt><dd>${esc(targetLabel(t.target))}</dd>
+        <dt>Target</dt><dd>${esc(targetLabel(t.target))}${t.target && t.overrideSave ? " · SAVE override" : ""}</dd>
         <dt>Project</dt><dd>${esc(t.projectId ? projectName(t.projectId) : "No project")}</dd>
         <dt>Permissions</dt><dd>${esc((PERMISSIONS.find(([v]) => v === t.permissionMode) || PERMISSIONS[0])[1])}</dd>
         <dt>Runs</dt><dd>${Number(t.runCount) || 0}${t.lastError ? ` · <span class="sched-err">${esc(t.lastError)}</span>` : ""}</dd>
@@ -173,7 +174,7 @@ export function createScheduledPanel(root, deps) {
   // Read the live form back into the draft (so switching schedule kind keeps typed values).
   function syncDraft() {
     const f = main.querySelector(".sched-form"); if (!f || !P.draft) return;
-    for (const el of f.elements) if (el.name) P.draft[el.name] = el.value;
+    for (const el of f.elements) if (el.name) P.draft[el.name] = el.type === "checkbox" ? el.checked : el.value;
   }
 
   async function refresh() {
@@ -215,7 +216,7 @@ export function createScheduledPanel(root, deps) {
   main.addEventListener("submit", (e) => {
     e.preventDefault(); syncDraft();
     const d = P.draft;
-    const body = { title: d.title, prompt: d.prompt, schedule: scheduleFromForm(d), target: d.target, projectId: d.projectId || null, permissionMode: d.permissionMode };
+    const body = { title: d.title, prompt: d.prompt, schedule: scheduleFromForm(d), target: d.target, projectId: d.projectId || null, permissionMode: d.permissionMode, overrideSave: d.overrideSave === true };
     act(async () => {
       const saved = d.id ? await deps.api(`/api/scheduled/${d.id}`, body) : await deps.api("/api/scheduled", { ...body, enabled: true });
       P.sel = saved.id; P.draft = null; P.mode = "detail";

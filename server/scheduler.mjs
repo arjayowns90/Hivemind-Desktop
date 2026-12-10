@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { writeJsonAtomic } from "./state_store.mjs";
+import { parseSlash } from "./router.mjs";
+
+/** v1.2.2: gap between scheduled tasks that came due in the same tick (e.g. missed while HMD was closed). */
+export const DEFAULT_STAGGER_MS = 10_000;
 
 const daily = (timeHHMM) => ({ kind: "daily", timeHHMM });
 const weekly = (dayOfWeek) => ({ kind: "weekly", dayOfWeek, timeHHMM: "09:00" });
@@ -75,11 +79,24 @@ export function computeNextRun(schedule, fromMs) {
   return null;
 }
 
-export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now }) {
+/**
+ * staggerMs: missed / simultaneously-due tasks fire this far apart instead of all in the same tick.
+ * getProviderPrio(id) -> "burn" | "normal" | "save" | null: a targeted task (e.g. /n) is skipped while its provider is on
+ * SAVE unless the task sets overrideSave: true. sleep(ms) is injectable for tests.
+ */
+export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now, staggerMs = DEFAULT_STAGGER_MS, getProviderPrio = null, sleep = null }) {
+  const gap = Number.isFinite(staggerMs) && staggerMs >= 0 ? staggerMs : DEFAULT_STAGGER_MS;
+  const wait = sleep || ((ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }));
+  const prioOf = async (id) => {
+    if (!id) return null;
+    try { if (getProviderPrio) return (await getProviderPrio(id)) || null; } catch { /* fall back to the stored priority */ }
+    return store.state?.priorities?.[id] || null;
+  };
   const file = path.join(dataDir, "scheduled_tasks.json");
   let tasks = [];
   try { const raw = JSON.parse(fs.readFileSync(file, "utf8")); if (Array.isArray(raw)) tasks = raw.filter(t => t && typeof t.id === "string"); } catch { /* missing or unreadable: start empty */ }
   const runningIds = new Set();
+  const staggeredIds = new Set(); // due, waiting for their stagger turn (never double-fired by the next tick)
   let timer;
   function commit(id, next) {
     writeJsonAtomic(file, next);
@@ -98,10 +115,10 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   }
   function save(patch, existing) {
     const now = clock();
-    const t = { target: "", permissionMode: "inherit", projectId: null, enabled: true,
+    const t = { target: "", permissionMode: "inherit", projectId: null, enabled: true, overrideSave: false,
       id: randomUUID(), createdAt: now, lastRunAt: null, lastStatus: null, lastThreadId: null,
       lastError: null, runCount: 0, history: [], ...existing, updatedAt: now };
-    for (const k of ["title","prompt","schedule","target","projectId","permissionMode","enabled"]) {
+    for (const k of ["title","prompt","schedule","target","projectId","permissionMode","enabled","overrideSave"]) {
       if (Object.hasOwn(patch, k)) t[k] = patch[k];
     }
     requireValue(t.schedule && typeof t.schedule === "object", "Choose a schedule");
@@ -117,6 +134,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     if (!t.projectId) t.projectId = null;
     requireValue(t.projectId === null || !!store.getProject(t.projectId), "Unknown project");
     requireValue(typeof t.enabled === "boolean", "Enabled must be boolean");
+    requireValue(typeof t.overrideSave === "boolean", "overrideSave must be true or false");
     if (!existing || Object.hasOwn(patch,"schedule") || existing.enabled !== t.enabled) {
       const next = computeNextRun(t.schedule, now);
       requireValue(!t.enabled || next !== null, "Schedule has no upcoming occurrence");
@@ -133,10 +151,17 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     const entry = { at, status: "done" };
     try {
       try {
+        const targetId = t.target ? parseSlash(t.target).provider : null;
+        let thread = store.state.threads.find(x => x.scheduledTaskId === id && x.projectId === t.projectId);
         if (["end_now","wind_down"].includes(store.getProtocol())) {
           Object.assign(entry, { status: "skipped", reason: "protocol paused" });
+        } else if (targetId && t.overrideSave !== true && (await prioOf(targetId)) === "save") {
+          // v1.2.2: a targeted scheduled run respects the provider's SAVE lock unless "Allow SAVE override" is ticked.
+          Object.assign(entry, { status: "skipped", reason: "provider on SAVE" });
+        } else if (thread?.pendingApproval) {
+          // v1.2.2: the previous run's plan still waits for review: never stack a duplicate user message on it.
+          Object.assign(entry, { status: "skipped", reason: "pending approval unresolved", threadId: thread.id });
         } else {
-          let thread = store.state.threads.find(x => x.scheduledTaskId === id && x.projectId === t.projectId);
           if (!thread) {
             thread = store.addThread({ projectId: t.projectId, title: t.title });
             store.updateThread(thread.id, { scheduledTaskId: id });
@@ -162,7 +187,18 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   }
   async function tick() {
     const now = clock();
-    await Promise.all(tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id)).map(t => run(t.id)));
+    const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id))
+      .sort((a, b) => a.nextRunAt - b.nextRunAt);
+    // v1.2.2: several tasks due at once (missed while HMD was closed) fire `gap` ms apart, oldest first.
+    for (const t of due) staggeredIds.add(t.id);
+    const runs = due.map(async (t, i) => {
+      try {
+        if (i && gap) await wait(i * gap);
+        if (!tasks.some(x => x.id === t.id && x.enabled)) return null; // deleted / paused while waiting
+        return await run(t.id);
+      } catch (e) { emit("error", { error: String(e?.message || e) }); return null; } finally { staggeredIds.delete(t.id); }
+    });
+    await Promise.all(runs);
   }
   return { list: () => tasks.map(t => ({ ...t, running: runningIds.has(t.id) })), create: patch => save(patch), update: (id, patch) => save(patch, editable(id)),
     remove(id) { editable(id); commit(id, tasks.filter(t => t.id !== id)); }, run, tick,
