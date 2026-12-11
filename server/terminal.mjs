@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { killProcessTree, stripAccessToken } from "./runners.mjs";
-import { resolveDirectCommand, wrapWithExecHelper } from "./subprocess.mjs";
+import { resolveDirectCommand, withZeroFlashEnv, wrapWithExecHelper } from "./subprocess.mjs";
 
 export const TERMINAL_KINDS = Object.freeze({
   powershell: { label: "PowerShell", cli: null },
@@ -109,9 +109,10 @@ export class TerminalManager {
     const cmd = await this.resolveCommand(kind);
     if (!cmd?.file) throw Object.assign(new Error(`${TERMINAL_KINDS[kind].label} is not installed (or not discovered yet)`), { status: 404 });
     // Zero-flash: Node .cmd shims run as `node <script>` directly; other batch files go through cmd.exe /d /s /c.
-    const r = wrapWithExecHelper(resolveDirectCommand(cmd.file, cmd.args || []), { spawnImpl: this.spawnImpl === spawn ? null : this.spawnImpl });
+    // Never `--reap-tree` here: a browser / editor the user opens from this session (e.g. `codex login`) must outlive it.
+    const r = wrapWithExecHelper(resolveDirectCommand(cmd.file, cmd.args || []), { spawnImpl: this.spawnImpl === spawn ? null : this.spawnImpl, reapTree: false });
     const file = r.file; const args = r.args; const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
-    const env = stripAccessToken({ ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb", ...(cmd.env || {}) });
+    const env = withZeroFlashEnv(stripAccessToken({ ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb", ...(cmd.env || {}) }));
     delete env.HIVEMIND_EXEC_HELPER;
     const child = this.spawnImpl(file, args, { cwd: cwd || process.cwd(), env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...extra });
     const s = { id: `term_${crypto.randomBytes(5).toString("hex")}`, kind, label: cmd.label || TERMINAL_KINDS[kind].label, pid: child.pid ?? null, startedAt: Date.now(), running: true, exitCode: null, cwd: cwd || null, child, backlog: "" };

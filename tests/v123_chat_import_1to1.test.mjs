@@ -620,11 +620,11 @@ describe("UI wiring", () => {
     assert.match(css, /\.md-table table \{ width: 100%; table-layout: fixed;/);
     assert.match(css, /\.ms-text \{[^}]*overflow-wrap: anywhere/);
   });
-  test("version stays 1.2.3 everywhere; zero new dependencies", () => {
+  test("version stays 1.2.4 everywhere; zero new dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.3");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.3");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.3"$/m);
+    assert.equal(pkg.version, "1.2.4");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.4");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.4"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v123_chat_import_1to1.test.mjs"));
   });

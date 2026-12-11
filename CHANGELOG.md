@@ -2,6 +2,36 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.4
+
+**Zero console flash on Windows 10, now for grandchildren too**
+- Antigravity's `agy.exe` starts a detached `agy.exe --bg-updater`, and that updater started its own
+  `agy.exe --version` without `CREATE_NO_WINDOW`. On Windows 10 this flashed a black console window.
+- Every background child now gets `AGY_CLI_DISABLE_AUTO_UPDATE=true`, agy's official switch (agy only accepts `true`;
+  `1` is ignored), so the background updater never starts from Hivemind Desktop. agy still updates itself when you run
+  it yourself. A value you set yourself wins.
+- The hidden relay (`hivemind-desktop.exe --exec-hidden`) now puts itself and the whole CLI process tree into a
+  Windows Job Object with kill-on-close. When a command finishes, or the relay is stopped, no leftover background
+  process can outlive it, hold its output open or open a window later.
+
+**Add project**
+- The Name box shows a **New Project** placeholder and is never pre-filled.
+- In the desktop app, clicking the empty **Folder path** box or the new **Browse…** button opens the native Windows
+  folder picker, attached to the app window. Picking a folder fills in the path, and fills in the Name with the
+  folder's name if Name is still empty. You can still type or paste a path.
+
+**Chat icons**
+- Imported chats, Threads sidebar CLI groups and bee cards show original badges in each CLI's color: Antigravity,
+  Claude, Codex / GPT, Qwen, Copilot and local models. No official logo files are included.
+- **Settings → Appearance → Custom Chat Icons**: use your own PNG, JPEG, WebP or SVG (up to 128 KB) per CLI, with a
+  Reset button for each. Icons are checked on both sides (type, size, file signature) and are only ever shown as
+  images, so an SVG can't run script.
+
+**Removed**
+- The standalone **Gemini CLI** seat (`gemini_cli`) is gone from discovery, routing, the installer's CLI page and
+  Settings. Google Gemini / Neon through Antigravity (`agy`) is unchanged. Saved settings from older versions are
+  cleaned on load, so no stale "Gemini CLI · Not found" pill appears.
+
 ## v1.2.3
 
 **Installer**

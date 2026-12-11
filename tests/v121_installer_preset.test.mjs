@@ -60,18 +60,18 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
 
   test("detection is read-only: IfFileExists / SearchPath only, zero child processes", () => {
     assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
-    for (const exe of ["agy.exe", "claude.exe", "claude.cmd", "codex.exe", "codex.cmd", "qwen.cmd", "qwen.exe", "copilot.cmd", "copilot.exe", "gemini.cmd", "gemini.exe", "aider.exe", "opencode.cmd", "opencode.exe", "ollama.exe"]) {
+    for (const exe of ["agy.exe", "claude.exe", "claude.cmd", "codex.exe", "codex.cmd", "qwen.cmd", "qwen.exe", "copilot.cmd", "copilot.exe", "aider.exe", "opencode.cmd", "opencode.exe", "ollama.exe"]) {
       assert.match(nsh, new RegExp(`HMD_DETECT_PATH \\$HmdDet\\w+ "${exe.replace(".", "\\.")}"`), exe);
     }
     for (const f of ["$LOCALAPPDATA\\agy\\bin\\agy.exe", "$PROFILE\\.local\\bin\\claude.exe", "$LOCALAPPDATA\\Programs\\claude\\claude.exe", "$APPDATA\\npm\\claude.cmd",
-      "$APPDATA\\npm\\codex.cmd", "$LOCALAPPDATA\\Programs\\codex\\codex.exe", "$APPDATA\\npm\\qwen.cmd", "$APPDATA\\npm\\copilot.cmd", "$APPDATA\\npm\\gemini.cmd",
+      "$APPDATA\\npm\\codex.cmd", "$LOCALAPPDATA\\Programs\\codex\\codex.exe", "$APPDATA\\npm\\qwen.cmd", "$APPDATA\\npm\\copilot.cmd",
       "$APPDATA\\npm\\opencode.cmd", "$LOCALAPPDATA\\Programs\\Ollama\\ollama.exe", "$LOCALAPPDATA\\Programs\\LM Studio\\LM Studio.exe"]) assert.ok(nsh.includes(`"${f}"`), f);
   });
 
   test("every CLI gets a checkbox (detected ones pre-checked + tagged) and its id in the JSON", () => {
     assert.match(nsh, /"\$\{LABEL\} \(detected\)"[\s\S]*?\$\{NSD_Check\}/);
     for (const id of PRESET_CLI_KEYS) assert.match(nsh, new RegExp(`HMD_APPEND_CLI \\$HmdCb\\w+ "${id}"`), id);
-    assert.equal((nsh.match(/!insertmacro HMD_CHECKBOX /g) || []).length, 9);
+    assert.equal((nsh.match(/!insertmacro HMD_CHECKBOX /g) || []).length, 8);
     assert.deepEqual([...PRESET_CLI_KEYS].sort(), [...KNOWN_CLIS].sort(), "installer ids == discovery's CLI ids");
   });
 
@@ -113,7 +113,7 @@ describe("v1.2.1 installer preset: applyInstallerPreset", () => {
     for (const ids of Object.values(PRESET_PROVIDER_MAP)) for (const id of ids) assert.ok(PROVIDER_CATALOG[id], id);
     assert.deepEqual(PRESET_PROVIDER_MAP.agy, ["gclaude", "gemini"]);
     assert.deepEqual(PRESET_PROVIDER_MAP.claude, ["claude", "fable"]);
-    assert.deepEqual(PRESET_PROVIDER_MAP.gemini, ["gemini_cli"]);
+    assert.equal(PRESET_PROVIDER_MAP.gemini, undefined, "v1.2.4: standalone Gemini CLI removed");
     assert.deepEqual(PRESET_PROVIDER_MAP.local, ["ollama", "lmstudio"]);
     const all = new Set(Object.values(PRESET_PROVIDER_MAP).flat());
     for (const id of Object.keys(PROVIDER_CATALOG)) assert.ok(all.has(id), `${id} reachable from the installer page`);
@@ -135,7 +135,7 @@ describe("v1.2.1 installer preset: applyInstallerPreset", () => {
     const st = store.state;
     assert.deepEqual(st.order.slice(0, 3).sort(), ["codex", "gclaude", "gemini"]);
     assert.deepEqual(new Set(st.order), new Set(DEFAULT_ORDER), "order keeps every provider");
-    for (const id of ["claude", "fable", "qwen", "copilot", "gemini_cli", "aider", "opencode", "ollama", "lmstudio"]) assert.equal(st.priorities[id], "save", id);
+    for (const id of ["claude", "fable", "qwen", "copilot", "aider", "opencode", "ollama", "lmstudio"]) assert.equal(st.priorities[id], "save", id);
     assert.equal(st.priorities.gemini, "normal", "a selected seat that defaults to SAVE is lifted to normal");
     for (const id of ["gclaude", "codex"]) assert.notEqual(st.priorities[id], "save", id);
     assert.deepEqual(st.setupPreset, { selectedClis: ["agy", "codex"], localModels: false, appliedAt: 1234, dismissed: false });
@@ -184,7 +184,7 @@ describe("v1.2.1 installer preset: applyInstallerPreset", () => {
     s1.dismissSetupPreset();
     const before = JSON.parse(JSON.stringify({ priorities: s1.state.priorities, order: s1.state.order, setupPreset: s1.state.setupPreset }));
     // the upgrade installer (interactive, CLI page re-ticked differently) writes a fresh, unapplied preset
-    writePreset(dir, { version: 1, applied: false, upgrade: true, selectedClis: ["gemini"], localModels: true });
+    writePreset(dir, { version: 1, applied: false, upgrade: true, selectedClis: ["qwen"], localModels: true });
     const s2 = newStore(dir);
     const r = applyInstallerPreset(s2, { now: () => 99 });
     assert.equal(r.status, "applied"); assert.equal(r.upgrade, true); assert.deepEqual(r.providers, []);

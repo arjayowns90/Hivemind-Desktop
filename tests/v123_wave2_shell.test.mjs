@@ -28,7 +28,7 @@ const ALL_COMMANDS = ["splash_status", "win_minimize", "win_toggle_maximize", "w
 describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () => {
   test("tauri tray-icon feature + windows feature flags", () => {
     assert.match(cargo, /^tauri = \{ version = "2", features = \["tray-icon"\] \}/m);
-    assert.match(cargo, /^version = "1\.2\.3"$/m);
+    assert.match(cargo, /^version = "1\.2\.4"$/m);
     for (const f of ["Win32_System_Registry", "Win32_Graphics_Dwm", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Threading"]) {
       assert.ok(cargo.includes(`"${f}"`), f);
     }

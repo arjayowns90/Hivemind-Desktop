@@ -7,6 +7,7 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
+  cliIcons: Object.freeze({}), // v1.2.4: custom chat icons per CLI (data:image URLs, validated by the server too)
 });
 export const PATTERN_LABELS = Object.freeze({
   none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic",
@@ -21,7 +22,7 @@ export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claud
 
 const LEGACY_DIVIDER_DEFAULTS = ["#262a33"]; // v1.1 default divider: follows the current theme default
 export const withDefaults = (a) => {
-  const out = { ...DEFAULT_APPEARANCE, ...(a || {}), providerColors: { ...((a && a.providerColors) || {}) } };
+  const out = { ...DEFAULT_APPEARANCE, ...(a || {}), providerColors: { ...((a && a.providerColors) || {}) }, cliIcons: { ...((a && a.cliIcons) || {}) } };
   if (typeof out.dividerColor === "string" && LEGACY_DIVIDER_DEFAULTS.includes(out.dividerColor.toLowerCase())) out.dividerColor = DEFAULT_APPEARANCE.dividerColor;
   return out;
 };

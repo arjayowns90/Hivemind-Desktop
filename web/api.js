@@ -55,15 +55,15 @@ export async function apiDelete(path) {
 export const PROVIDER_COLORS = {
   // v1.2: the exact HiveMind plugin defaults (G-Opus purple, Astra green, Opus gold, Fable coral, Neon blue).
   gclaude: "#a855f7", codex: "#10b981", claude: "#f59e0b", fable: "#f43f5e", gemini: "#3b82f6", qwen: "#06b6d4",
-  local: "#94a3b8", copilot: "#e879f9", gemini_cli: "#a3e635", aider: "#fb923c", opencode: "#f472b6", ollama: "#94a3b8", lmstudio: "#7dd3fc",
+  local: "#94a3b8", copilot: "#e879f9", aider: "#fb923c", opencode: "#f472b6", ollama: "#94a3b8", lmstudio: "#7dd3fc",
 };
 // v1.1 per-provider custom bar colors (Settings › Appearance & Customizer); "local" covers every local model server.
 let colorOverrides = {};
 export function setProviderColors(map) { colorOverrides = map && typeof map === "object" ? { ...map } : {}; }
 const isLocal = (id) => String(id).startsWith("local:") || id === "ollama" || id === "lmstudio";
 export const providerColor = (id) => colorOverrides[id] || (isLocal(id) && colorOverrides.local) || PROVIDER_COLORS[id] || (String(id).startsWith("local:") ? "#94a3b8" : "#9ca3af");
-export const SHORT = { gclaude: "G-Opus", claude: "Opus", fable: "Fable", codex: "Astra", gemini: "Neon", qwen: "Qwen", copilot: "Copilot", gemini_cli: "GemCLI", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
-export const NAMES = { gclaude: "Google Claude", claude: "Claude Opus", fable: "Queen Fable", codex: "Codex Astra", gemini: "Google Gemini", qwen: "Qwen Code", copilot: "Copilot", gemini_cli: "Gemini CLI", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
+export const SHORT = { gclaude: "G-Opus", claude: "Opus", fable: "Fable", codex: "Astra", gemini: "Neon", qwen: "Qwen", copilot: "Copilot", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
+export const NAMES = { gclaude: "Google Claude", claude: "Claude Opus", fable: "Queen Fable", codex: "Codex Astra", gemini: "Google Gemini", qwen: "Qwen Code", copilot: "Copilot", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
 export const shortName = (id) => SHORT[id] || String(id).replace(/^local:/, "");
 export const longName = (id) => NAMES[id] || String(id).replace(/^local:/, "");
 

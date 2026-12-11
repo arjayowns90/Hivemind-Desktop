@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { scrubWorkerText } from "./keystore.mjs";
-import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden } from "./subprocess.mjs";
+import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, withZeroFlashEnv } from "./subprocess.mjs";
 
 export { stripAccessToken };
 
@@ -234,9 +234,10 @@ export function resetLocalGate() { localGate.active = 0; localGate.waiters.lengt
  * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
 export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null } = {}) {
-  const r = wrapWithExecHelper(resolveDirectCommand(file, args));
+  // Long-lived bee run: no `--reap-tree` (a browser / editor / dev server it opens must survive the run ending).
+  const r = wrapWithExecHelper(resolveDirectCommand(file, args), { reapTree: false });
   const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
-  const childEnv = stripAccessToken(env);
+  const childEnv = withZeroFlashEnv(stripAccessToken(env));
   delete childEnv.HIVEMIND_EXEC_HELPER;
   const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
   const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
@@ -324,7 +325,6 @@ export function buildCopilotArgs({ prompt, model, readOnly }) {
 
 export function buildGenericArgs(cli, { prompt, readOnly }) {
   switch (cli) {
-    case "gemini": return readOnly ? [] : ["--yolo"]; // stdin prompt
     case "aider": return ["--message", String(prompt || ""), "--yes-always", "--no-auto-commits"];
     case "opencode": return ["run", String(prompt || "")];
     default: return [];

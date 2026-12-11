@@ -454,16 +454,35 @@ function freshState() {
   };
 }
 
+// ------------------------------------------------ v1.2.4 removed provider seats
+
+/** Provider seats removed in later versions (v1.2.4: the standalone Gemini CLI). Google Gemini / Neon (`gemini`, agy) stays. */
+export const REMOVED_PROVIDER_IDS = Object.freeze(["gemini_cli"]);
+
+/**
+ * v1.2.4 backward-compat: strip removed seats from a loaded state (order, priorities). setupPreset.selectedClis loses the
+ * old installer id "gemini" via normalizeSetupPreset (PRESET_CLI_KEYS no longer lists it). Mutates + returns `st`.
+ */
+export function stripRemovedProviders(st) {
+  if (!st || typeof st !== "object") return st;
+  if (Array.isArray(st.order)) st.order = st.order.filter((id) => !REMOVED_PROVIDER_IDS.includes(id));
+  if (st.priorities && typeof st.priorities === "object") for (const id of REMOVED_PROVIDER_IDS) delete st.priorities[id];
+  const set = st.settings && typeof st.settings === "object" ? st.settings : null;
+  if (set?.enabled && typeof set.enabled === "object") for (const id of REMOVED_PROVIDER_IDS) delete set.enabled[id];
+  if (set?.cliOverrides && typeof set.cliOverrides === "object") delete set.cliOverrides.gemini; // the removed standalone `gemini` binary
+  return st;
+}
+
 // ------------------------------------------------ v1.2.1 installer preset (NSIS "Select Installed AI CLIs" page)
 
 /** File the Windows installer writes into the data folder (%APPDATA%\HivemindDesktop on Windows). */
 export const INSTALLER_PRESET_FILE = "installer_preset.json";
 /** CLI ids the installer page can select (plus the separate `localModels` boolean). */
-export const PRESET_CLI_KEYS = Object.freeze(["agy", "claude", "codex", "qwen", "copilot", "gemini", "aider", "opencode"]);
+export const PRESET_CLI_KEYS = Object.freeze(["agy", "claude", "codex", "qwen", "copilot", "aider", "opencode"]);
 /** Installer CLI id -> the routable provider seats it powers. `local` = the installer's localModels checkbox. */
 export const PRESET_PROVIDER_MAP = Object.freeze({
   agy: Object.freeze(["gclaude", "gemini"]), claude: Object.freeze(["claude", "fable"]), codex: Object.freeze(["codex"]),
-  qwen: Object.freeze(["qwen"]), copilot: Object.freeze(["copilot"]), gemini: Object.freeze(["gemini_cli"]),
+  qwen: Object.freeze(["qwen"]), copilot: Object.freeze(["copilot"]),
   aider: Object.freeze(["aider"]), opencode: Object.freeze(["opencode"]), local: Object.freeze(["ollama", "lmstudio"]),
 });
 
@@ -572,6 +591,7 @@ export class StateStore {
     this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...(saved.settings || {}) } } : base;
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!this.state[k] || typeof this.state[k] !== "object") this.state[k] = base[k];
+    stripRemovedProviders(this.state);
     this.state.settings.voice = migrateVoice(this.state.settings.voice);
     try { Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} })); } catch {
       Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });

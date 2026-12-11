@@ -5,6 +5,7 @@ import { api, apiDelete, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
 import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
 import { createKeybindsEditor } from "./keybinds.js";
+import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 
@@ -16,7 +17,7 @@ const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout 
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
-const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "gemini", "aider", "opencode"];
+const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider", "opencode"];
 
 const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable: "Fable", codex: "Codex", gemini: "Gemini", qwen: "Qwen", local: "Local models" };
 /** v1.2.3: Settings › Window › Chat Import Folders (settings.chatImportDirs; server validates absolute paths). */
@@ -350,10 +351,31 @@ ${customizer ? customizerHtml() : ""}`;
         <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-bgpick>Choose image…</button><button type="button" class="btn sm" data-bgclear>Clear</button><span class="muted" data-bgstat>${ap.bgImage ? `Custom image set (${esc(ap.bgImage.ext.toUpperCase())})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB"}</span><input type="file" data-bgfile accept="image/png,image/jpeg,image/webp,image/gif" hidden></div></div>
       <div class="set-sec"><h3>Provider Bar Colors</h3><p class="desc">Usage bars, model cards and bee badges.</p>
         <div class="prov-colors">${PROVIDER_COLOR_KEYS.map((k) => `<label class="pcol"><input type="color" class="clr" data-pcolor="${k}" value="${esc(pc[k])}"><span>${esc(PROVIDER_COLOR_NAMES[k])}</span></label>`).join("")}<button type="button" class="btn sm" data-pcreset>Reset Defaults</button></div></div>
+      <div class="set-sec"><h3>Custom Chat Icons</h3><p class="desc">Optional: replace a CLI's built-in badge (imported chats, thread groups, bee cards) with your own image. PNG / JPEG / WebP / SVG up to 128 KB, stored only in this computer's settings.</p>
+        <div class="cli-icons" data-cliicons>${cliIconRowsHtml(ap)}</div><input type="file" data-clifile accept="${CLI_ICON_ACCEPT}" hidden></div>
       <div class="set-sec"><h3>Typography &amp; Density</h3><div class="grid3">
         <label class="field">Font family<select data-apsel="font">${Object.entries(FONT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>UI text (code stays monospace)</small></label>
         <label class="field">Density<select data-apsel="density">${Object.entries(DENSITY_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Pane headers & spacing</small></label>
         ${rng("scale", "UI scale", 85, 120, "%", "85–120%")}</div></div>`;
+  }
+
+  // v1.2.4: Custom Chat Icons rows (custom icons render only as <img src="data:..."> via cliBadgeHtml)
+  function cliIconRowsHtml(ap) {
+    const icons = ap.cliIcons || {};
+    return CLI_ICON_KEYS.map((k) => `<div class="cli-icon-row"><span class="avatar cli">${cliBadgeHtml(k, icons, { size: 22, title: CLI_ICON_LABELS[k] })}</span><span class="cli-icon-name">${esc(CLI_ICON_LABELS[k])}<small class="muted">${icons[k] ? "Custom icon" : "Built-in badge"}</small></span><button type="button" class="btn sm" data-clipick="${k}">Choose…</button><button type="button" class="btn sm" data-clireset="${k}" ${icons[k] ? "" : "disabled"}>Reset</button></div>`).join("");
+  }
+  async function readCliIcon(file) {
+    const ext = String(file?.name || "").toLowerCase().match(/\.(png|jpe?g|webp|svg)$/)?.[1];
+    if (!ext) throw new Error("Icon must be a .png, .jpg, .jpeg, .webp or .svg file");
+    if (file.size > CLI_ICON_MAX_BYTES) throw new Error("Icon is larger than 128 KB");
+    const mime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", svg: "image/svg+xml" }[ext];
+    if (file.type && file.type !== mime) throw new Error("File type does not match its extension");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const dataUrl = `data:${mime};base64,${btoa(bin)}`;
+    const err = validateCliIconDataUrl(dataUrl);
+    if (err) throw new Error(`Icon rejected: ${err}`);
+    return dataUrl;
   }
 
   function wireCustomizer(c) {
@@ -391,6 +413,17 @@ ${customizer ? customizerHtml() : ""}`;
     };
     c.querySelector("[data-bgclear]").onclick = async () => { try { await customizer.clearBackground(); toast("Background image cleared"); } catch (err) { toast(err.message, { error: true }); } sync(); };
     c.querySelectorAll("[data-pcolor]").forEach((i) => (i.oninput = () => { customizer.set({ providerColors: { ...ap().providerColors, [i.dataset.pcolor]: i.value } }); }));
+    const cliBox = c.querySelector("[data-cliicons]"); const cliFile = c.querySelector("[data-clifile]"); let cliKey = "";
+    const cliRedraw = () => { if (cliBox) cliBox.innerHTML = cliIconRowsHtml(ap()); };
+    cliBox?.addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-clipick]"); const reset = e.target.closest("[data-clireset]");
+      if (pick) { cliKey = pick.dataset.clipick; cliFile.click(); }
+      else if (reset) { const next = { ...(ap().cliIcons || {}) }; delete next[reset.dataset.clireset]; customizer.set({ cliIcons: next }); cliRedraw(); }
+    });
+    if (cliFile) cliFile.onchange = async (e) => {
+      const f = e.target.files?.[0]; e.target.value = ""; if (!f || !CLI_ICON_KEYS.includes(cliKey)) return;
+      try { const url = await readCliIcon(f); customizer.set({ cliIcons: { ...(ap().cliIcons || {}), [cliKey]: url } }); cliRedraw(); toast(`${CLI_ICON_LABELS[cliKey]} icon set`); } catch (err) { toast(err.message, { error: true }); }
+    };
     c.querySelector("[data-pcreset]").onclick = () => { customizer.set({ providerColors: {} }); c.querySelectorAll("[data-pcolor]").forEach((i) => { i.value = DEFAULT_PROVIDER_COLORS[i.dataset.pcolor]; }); };
     sync();
   }

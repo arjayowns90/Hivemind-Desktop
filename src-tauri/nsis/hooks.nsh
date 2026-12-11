@@ -202,7 +202,6 @@
   Var HmdDetCodex
   Var HmdDetQwen
   Var HmdDetCopilot
-  Var HmdDetGemini
   Var HmdDetAider
   Var HmdDetOpencode
   Var HmdDetLocal
@@ -211,7 +210,6 @@
   Var HmdCbCodex
   Var HmdCbQwen
   Var HmdCbCopilot
-  Var HmdCbGemini
   Var HmdCbAider
   Var HmdCbOpencode
   Var HmdCbLocal
@@ -389,7 +387,6 @@
     !insertmacro HMD_MATCH $HmdDetQwen "$R7" "Qwen"
     !insertmacro HMD_MATCH $HmdDetAgy "$R7" "Antigravity"
     !insertmacro HMD_MATCH $HmdDetCopilot "$R7" "Copilot"
-    !insertmacro HMD_MATCH $HmdDetGemini "$R7" "Gemini"
     !insertmacro HMD_MATCH $HmdDetAider "$R7" "Aider"
     !insertmacro HMD_MATCH $HmdDetOpencode "$R7" "OpenCode"
     !insertmacro HMD_MATCH $HmdDetLocal "$R7" "Ollama"
@@ -460,7 +457,6 @@
     StrCpy $HmdDetCodex 0
     StrCpy $HmdDetQwen 0
     StrCpy $HmdDetCopilot 0
-    StrCpy $HmdDetGemini 0
     StrCpy $HmdDetAider 0
     StrCpy $HmdDetOpencode 0
     StrCpy $HmdDetLocal 0
@@ -488,9 +484,6 @@
     !insertmacro HMD_DETECT_PATH $HmdDetCopilot "copilot.cmd"
     !insertmacro HMD_DETECT_PATH $HmdDetCopilot "copilot.exe"
 
-    !insertmacro HMD_DETECT_FILE $HmdDetGemini "$APPDATA\npm\gemini.cmd"
-    !insertmacro HMD_DETECT_PATH $HmdDetGemini "gemini.cmd"
-    !insertmacro HMD_DETECT_PATH $HmdDetGemini "gemini.exe"
 
     !insertmacro HMD_DETECT_PATH $HmdDetAider "aider.exe"
 
@@ -527,9 +520,8 @@
     !insertmacro HMD_CHECKBOX $HmdCbCodex $HmdDetCodex 0 48u 146u "Codex CLI"
     !insertmacro HMD_CHECKBOX $HmdCbQwen $HmdDetQwen 0 63u 146u "Qwen Code"
     !insertmacro HMD_CHECKBOX $HmdCbCopilot $HmdDetCopilot 0 78u 146u "GitHub Copilot CLI"
-    !insertmacro HMD_CHECKBOX $HmdCbGemini $HmdDetGemini 150u 18u 146u "Gemini CLI"
-    !insertmacro HMD_CHECKBOX $HmdCbAider $HmdDetAider 150u 33u 146u "Aider"
-    !insertmacro HMD_CHECKBOX $HmdCbOpencode $HmdDetOpencode 150u 48u 146u "OpenCode"
+    !insertmacro HMD_CHECKBOX $HmdCbAider $HmdDetAider 150u 18u 146u "Aider"
+    !insertmacro HMD_CHECKBOX $HmdCbOpencode $HmdDetOpencode 150u 33u 146u "OpenCode"
     !insertmacro HMD_CHECKBOX $HmdCbLocal $HmdDetLocal 0 93u 100% "Local Models - Ollama / LM Studio"
 
     ${NSD_CreateLabel} 0 112u 100% 26u "Selected CLIs are automatically configured on first launch. Any CLI that still needs signing in will show a 1-click sign-in prompt inside Hivemind Desktop."
@@ -549,7 +541,6 @@
     !insertmacro HMD_APPEND_CLI $HmdCbCodex "codex"
     !insertmacro HMD_APPEND_CLI $HmdCbQwen "qwen"
     !insertmacro HMD_APPEND_CLI $HmdCbCopilot "copilot"
-    !insertmacro HMD_APPEND_CLI $HmdCbGemini "gemini"
     !insertmacro HMD_APPEND_CLI $HmdCbAider "aider"
     !insertmacro HMD_APPEND_CLI $HmdCbOpencode "opencode"
 

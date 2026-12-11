@@ -13,7 +13,7 @@ import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree } from "./flex_tree.js";
 import { createHoldMove } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls, classifyLink, baseName, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml } from "./render_utils.js";
+import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -25,6 +25,7 @@ import { createScheduledPanel } from "./scheduled_panel.js";
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
+import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
 
 // ------------------------------------------------------------------ app state
 const S = {
@@ -305,6 +306,7 @@ function persistAppearance(patch) {
   appearance = withDefaults({ ...appearance, ...patch });
   applyAppearance(appearance); rerenderColored();
   if ("windowEffect" in patch) applyWindowEffect(appearance.windowEffect);
+  if ("cliIcons" in patch) { renderSidebar(); renderChat(); } // v1.2.4 custom CLI chat icons
   Object.assign(appearancePatch, patch);
   clearTimeout(appearanceSaveT);
   appearanceSaveT = setTimeout(async () => {
@@ -494,7 +496,7 @@ function renderSidebar() {
   for (const [origin, items] of groups) {
     const folded = localStorage.getItem("hmd_fold_" + origin) === "1";
     const label = new Map([["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]).get(origin) || origin.charAt(0).toUpperCase() + origin.slice(1);
-    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <i style="background:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}"></i>${esc(label)} (${items.length})</button></li>`);
+    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <span class="cli-badge" data-cli="${esc(cliIconKey(origin))}" style="--cc:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}">${cliBadgeHtml(cliIconKey(origin), appearance.cliIcons, { size: 14 })}</span>${esc(label)} (${items.length})</button></li>`);
     if (!folded) rows.push(...items.map(threadRow));
   }
   if (!rows.length) rows.push('<li class="muted">No threads</li>');
@@ -625,15 +627,36 @@ $("#addThread").onclick = async () => {
 };
 function addProjectModal() {
   const back = $("#modalBack");
+  // v1.2.4: placeholder only (never a pre-filled fake name); native folder picker (win_pick_folder) inside the desktop app.
   back.innerHTML = `<form class="modal small"><h3>Add project</h3>
-    <label class="field">Name<input name="name" required maxlength="120" placeholder="atlas-web"></label>
-    <label class="field" style="margin-top:10px">Folder path<input name="path" required placeholder="Full path to the project folder"><small>planned.md in that folder is picked up automatically.</small></label>
+    <label class="field">Name<input name="name" required maxlength="120" placeholder="New Project"></label>
+    <label class="field" style="margin-top:10px">Folder path<span class="path-row"><input name="path" required placeholder="${IN_SHELL ? "Click to choose a folder, or type / paste a path" : "Full path to the project folder"}" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>planned.md in that folder is picked up automatically.${IN_SHELL ? " Tab into the box to type or paste a path instead." : ""}</small></label>
     <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Add project</button></div></form>`;
   back.hidden = false;
   const f = back.querySelector("form"); f.name.focus();
   const close = () => { back.hidden = true; back.innerHTML = ""; };
   back.querySelector("[data-x]").onclick = close;
   back.onmousedown = (e) => { if (e.target === back) close(); };
+  let picking = false; let manual = !IN_SHELL;
+  const pickFolder = async () => {
+    if (!IN_SHELL || picking) return;
+    picking = true;
+    try {
+      const dir = await shellInvoke("win_pick_folder", { title: "Select project folder" });
+      if (typeof dir === "string" && dir) {
+        f.path.value = dir;
+        const name = projectNameFromFolder(dir);
+        if (!f.name.value.trim() && name) f.name.value = name; // only an EMPTY Name box is auto-filled
+        back.querySelector("[data-msg]").textContent = "";
+      } else { manual = true; f.path.focus(); } // cancelled: the box stays open for typing / pasting
+    } catch (err) { manual = true; f.path.focus(); back.querySelector("[data-msg]").textContent = `Folder picker: ${err?.message || err}`; }
+    finally { picking = false; }
+  };
+  const browse = back.querySelector("[data-browse]");
+  if (browse) browse.onclick = () => pickFolder();
+  // A mouse click on an empty path box opens the picker; keyboard focus (Tab) and a filled box keep normal typing / paste.
+  f.path.addEventListener("click", () => { if (IN_SHELL && !manual && !f.path.value.trim()) pickFolder(); });
+  f.path.addEventListener("input", () => { manual = true; });
   f.onsubmit = async (e) => {
     e.preventDefault();
     try { const p = await api("/api/projects", { name: f.name.value.trim(), path: f.path.value.trim() }); close(); await selectProject(p.id); await refreshState(); toast(`Added ${p.name}`); }
@@ -667,7 +690,7 @@ function workerCard(w, text, { live = false } = {}) {
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
   return `<div class="wcard${collapsed.has(key) ? " collapsed" : ""}" style="--wc:${providerColor(pid)}" data-card="${esc(key)}">
-    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name">${esc(name)}</span><span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span></div>
+    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name">${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span></div>
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
 }
 
@@ -686,7 +709,8 @@ function renderChat(force = false) {
       // v1.2 imported CLI chat turn (Claude Code / Codex / Antigravity)
       const src = m.meta?.source || "";
       const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
-      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar sys">↓</div><div class="msg-head">${esc(label)} <span class="tag">imported</span>${msgTimeHtml(m.at)}</div><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div></div>`);
+      // v1.2.4: signature CLI badge (or the user's custom icon, rendered only as <img src="data:...">)
+      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar cli" data-cli="${esc(cliIconKey(src))}">${cliBadgeHtml(cliIconKey(src), appearance.cliIcons, { size: 22, title: label })}</div><div class="msg-head">${esc(label)} <span class="tag">imported</span>${msgTimeHtml(m.at)}</div><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div></div>`);
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker") {
@@ -1245,7 +1269,7 @@ $("#termInput").addEventListener("keydown", (e) => {
 // the CLI Terminal pre-ready for that CLI's sign-in (or Settings → CLI Paths when the CLI was not found).
 const SETUP_CLI = {
   agy: ["Antigravity", "agy login"], claude: ["Claude Code", "claude"], codex: ["Codex", "codex login"], qwen: ["Qwen Code", "qwen"],
-  copilot: ["Copilot", "copilot"], gemini: ["Gemini CLI", "gemini"], aider: ["Aider", "aider"], opencode: ["OpenCode", "opencode auth login"],
+  copilot: ["Copilot", "copilot"], aider: ["Aider", "aider"], opencode: ["OpenCode", "opencode auth login"],
 };
 const NATIVE_LOGIN_KINDS = ["claude", "qwen"]; // signing in = just starting the CLI's own terminal session
 function setupItem(cli) {

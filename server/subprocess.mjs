@@ -10,6 +10,18 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+/**
+ * v1.2.4 zero-flash environment for every background child. `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy honours only "true", never "1") is Antigravity's official
+ * switch that stops `agy.exe` from starting its detached `agy.exe --bg-updater`, whose `agy.exe --version` grandchild
+ * ran without CREATE_NO_WINDOW and flashed a black console on Windows 10. A value the user set explicitly wins.
+ */
+export const ZERO_FLASH_ENV = Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+export function withZeroFlashEnv(env) {
+  const out = { ...env };
+  for (const [k, v] of Object.entries(ZERO_FLASH_ENV)) if (out[k] === undefined) out[k] = v;
+  return out;
+}
+
 /** Copy of env without the server's per-launch API access token (any letter case): child processes never see it. */
 export function stripAccessToken(env = process.env) {
   const out = { ...env };
@@ -71,8 +83,8 @@ export function resolveDirectCommand(file, args = [], { platform = process.platf
 }
 
 function hiddenOptions(opts = {}, resolved) {
-  const { resolveOptions, execFileImpl, spawnImpl, noHelper, execHelper, ...rest } = opts; // eslint-disable-line no-unused-vars
-  const env = stripAccessToken(rest.env || process.env);
+  const { resolveOptions, execFileImpl, spawnImpl, noHelper, execHelper, reapTree, ...rest } = opts; // eslint-disable-line no-unused-vars
+  const env = withZeroFlashEnv(stripAccessToken(rest.env || process.env));
   delete env.HIVEMIND_EXEC_HELPER;
   const out = { ...rest, env, windowsHide: true };
   if (resolved.viaCmd) out.windowsVerbatimArguments = true;
@@ -83,6 +95,9 @@ function hiddenOptions(opts = {}, resolved) {
  * When running inside the Tauri Windows shell, route direct `.exe` spawns through the shell's
  * `--exec-hidden` relay so Windows applies kernel `CREATE_NO_WINDOW` (0x0800_0000) and never
  * creates a flashing ConsoleWindowClass (e.g. for `agy.exe` on Windows 10).
+ * v1.2.4: `reapTree: true` adds `--reap-tree`, which makes the relay put the whole tree in a kill-on-close Job Object.
+ * It defaults to FALSE and only execHidden() (one-shot probes) turns it on: interactive terminal sessions and bee runs
+ * must never force-kill a browser / editor / dev server the user opened from them.
  */
 export function wrapWithExecHelper(resolved, opts = {}) {
   const platform = opts.resolveOptions?.platform || process.platform;
@@ -94,23 +109,27 @@ export function wrapWithExecHelper(resolved, opts = {}) {
   if (!helper || resolved.file === helper) return resolved;
   const exists = opts.resolveOptions?.exists || fs.existsSync;
   if (!exists(helper)) return resolved;
+  const reap = opts.reapTree === true ? ["--reap-tree"] : [];
   if (resolved.viaCmd) {
     return {
       ...resolved,
       file: helper,
-      args: ["--exec-hidden-cmd", resolved.file, resolved.args.join(" ")],
+      args: ["--exec-hidden-cmd", ...reap, resolved.file, resolved.args.join(" ")],
       viaCmd: false,
       windowsVerbatimArguments: false,
       viaHelper: true,
     };
   }
-  return { ...resolved, file: helper, args: ["--exec-hidden", resolved.file, ...resolved.args], viaHelper: true };
+  return { ...resolved, file: helper, args: ["--exec-hidden", ...reap, resolved.file, ...resolved.args], viaHelper: true };
 }
 
-/** execFile that never flashes a console: windowsHide forced, Node shims run directly, token stripped. */
+/**
+ * execFile that never flashes a console: windowsHide forced, Node shims run directly, token stripped.
+ * One-shot probes only, so the relay always reaps the whole tree (`--reap-tree`) when the command ends.
+ */
 export function execHidden(file, args = [], opts = {}, cb) {
   if (typeof opts === "function") { cb = opts; opts = {}; }
-  const r = wrapWithExecHelper(resolveDirectCommand(file, args, opts.resolveOptions), opts);
+  const r = wrapWithExecHelper(resolveDirectCommand(file, args, opts.resolveOptions), { ...opts, reapTree: true });
   const impl = opts.execFileImpl || execFile;
   return impl(r.file, r.args, hiddenOptions(opts, r), cb);
 }
@@ -140,9 +159,9 @@ export function launchDesktop(file, args = [], { verbatim = false, timeout = 20_
   return execFileImpl(file, args.map(String), { windowsHide: false, windowsVerbatimArguments: Boolean(verbatim), env: stripAccessToken(process.env), timeout }, cb);
 }
 
-/** spawn that never flashes a console: windowsHide forced, Node shims run directly, token stripped. */
+/** spawn that never flashes a console: windowsHide forced, Node shims run directly, token stripped. No `--reap-tree` by default. */
 export function spawnHidden(file, args = [], opts = {}) {
-  const r = wrapWithExecHelper(resolveDirectCommand(file, args, opts.resolveOptions), opts);
+  const r = wrapWithExecHelper(resolveDirectCommand(file, args, opts.resolveOptions), { ...opts, reapTree: opts.reapTree === true });
   const impl = opts.spawnImpl || spawn;
   return impl(r.file, r.args, hiddenOptions(opts, r));
 }

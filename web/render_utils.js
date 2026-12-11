@@ -207,6 +207,12 @@ export function extractLinks(raw) {
 
 /** File name of a local path / URL target ("C:\\a\\b.png" -> "b.png"). */
 export const baseName = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p ?? "");
+/** v1.2.4 Add project: a picked folder's name for an empty Name box ("" for a drive root like C:\ or a blank path). */
+export const projectNameFromFolder = (p) => {
+  const s = String(p ?? "").trim();
+  if (!s || /^[A-Za-z]:[\\/]*$/.test(s) || /^[\\/]+$/.test(s)) return "";
+  return baseName(s).trim().slice(0, 120);
+};
 
 // ------------------------------------------------------------------ v1.2.3 1:1 chat formatting
 // Full markdown (headings, lists, tables, quotes, rules, fenced code with a language badge + Copy), real per-message

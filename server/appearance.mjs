@@ -25,7 +25,59 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
   // v1.2.3 Wave 2 (2cord visual controls): background scope, window effect, pane edge borders ("" = theme color)
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
+  // v1.2.4: optional custom chat icons per CLI (key -> data:image/...;base64 URL, <= 128 KB each)
+  cliIcons: Object.freeze({}),
 });
+
+// ------------------------------------------------------------------ v1.2.4 custom CLI chat icons
+export const CLI_ICON_KEYS = Object.freeze(["antigravity", "claude", "codex", "qwen", "copilot", "local"]);
+export const CLI_ICON_MAX_BYTES = 128 * 1024;
+const CLI_ICON_URL = /^data:image\/(png|jpeg|webp|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$/;
+const SVG_PROLOG_MAX_STEPS = 256;
+/**
+ * v1.2.4: linear SVG prolog scan (replaces a regex that backtracked exponentially on repeated comments). Skips ASCII
+ * whitespace, `<?xml ...?>`, `<!-- ... -->` and `<!DOCTYPE ...>` with indexOf (bounded steps), then requires `<svg`
+ * followed by whitespace, `>` or `/`.
+ */
+export function startsWithSvgRoot(text) {
+  const s = String(text);
+  const lower = s.slice(0, 64 * 1024 + 16).toLowerCase(); // icons are <= 128 KB; the prolog is far shorter
+  let i = 0;
+  for (let guard = 0; guard < SVG_PROLOG_MAX_STEPS; guard++) {
+    while (i < lower.length && (lower[i] === " " || lower[i] === "\t" || lower[i] === "\n" || lower[i] === "\r" || lower[i] === "\f")) i++;
+    let end = -1;
+    if (lower.startsWith("<?xml", i)) { end = lower.indexOf("?>", i + 5); if (end >= 0) end += 2; }
+    else if (lower.startsWith("<!--", i)) { end = lower.indexOf("-->", i + 4); if (end >= 0) end += 3; }
+    else if (lower.startsWith("<!doctype", i)) { end = lower.indexOf(">", i + 9); if (end >= 0) end += 1; }
+    else break;
+    if (end < 0) return false;
+    i = end;
+  }
+  if (!lower.startsWith("<svg", i)) return false;
+  const c = lower[i + 4];
+  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === ">" || c === "/";
+}
+
+/**
+ * Validate one custom CLI icon: a base64 data URL of PNG / JPEG / WebP / SVG, <= 128 KB decoded, whose content
+ * matches its declared type (magic bytes; SVG must be an <svg> document without <script>). Throws on anything else.
+ * The UI only ever renders these as <img src="data:..."> (never inline SVG markup).
+ */
+export function validateCliIcon(key, value) {
+  if (!CLI_ICON_KEYS.includes(key)) throw new Error(`appearance.cliIcons: unknown CLI '${String(key).slice(0, 40)}' (use ${CLI_ICON_KEYS.join(", ")})`);
+  if (typeof value !== "string" || value.length > Math.ceil((CLI_ICON_MAX_BYTES * 4) / 3) + 64) throw new Error(`appearance.cliIcons.${key} must be an image data URL up to 128 KB`);
+  const m = CLI_ICON_URL.exec(value);
+  if (!m) throw new Error(`appearance.cliIcons.${key} must be a base64 PNG, JPEG, WebP or SVG data URL`);
+  const buf = Buffer.from(m[2], "base64");
+  if (!buf.length) throw new Error(`appearance.cliIcons.${key} is empty`);
+  if (buf.length > CLI_ICON_MAX_BYTES) throw new Error(`appearance.cliIcons.${key} is larger than 128 KB`);
+  const mime = `image/${m[1]}`;
+  if (mime === "image/svg+xml") {
+    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    if (!startsWithSvgRoot(text) || !/<\/svg\s*>$/i.test(text.trimEnd()) || /<script\b/i.test(text)) throw new Error(`appearance.cliIcons.${key}: file content is not an SVG image`);
+  } else if (magicType(buf) !== mime) throw new Error(`appearance.cliIcons.${key}: file content does not match its image type`);
+  return value;
+}
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const intIn = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -34,7 +86,7 @@ const isObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 /** Validate + merge an appearance patch onto `cur`. Throws a readable error on any bad value (never clamps). */
 export function normalizeAppearance(patch, cur = DEFAULT_APPEARANCE) {
   if (!isObj(patch)) throw new Error("appearance must be an object");
-  const out = { ...DEFAULT_APPEARANCE, ...(isObj(cur) ? cur : {}), providerColors: { ...(isObj(cur?.providerColors) ? cur.providerColors : {}) } };
+  const out = { ...DEFAULT_APPEARANCE, ...(isObj(cur) ? cur : {}), providerColors: { ...(isObj(cur?.providerColors) ? cur.providerColors : {}) }, cliIcons: { ...(isObj(cur?.cliIcons) ? cur.cliIcons : {}) } };
   if ("bgImage" in patch) throw new Error("appearance.bgImage is set by uploading an image (POST /api/appearance/background)");
   if ("dividerColor" in patch) { if (typeof patch.dividerColor !== "string" || !HEX.test(patch.dividerColor)) throw new Error("appearance.dividerColor must be a #rrggbb color"); out.dividerColor = patch.dividerColor.toLowerCase(); }
   for (const k of Object.keys(APPEARANCE_RANGES)) {
@@ -64,16 +116,30 @@ export function normalizeAppearance(patch, cur = DEFAULT_APPEARANCE) {
     }
     out.providerColors = next; // full replacement: an empty object = Reset Defaults
   }
+  if ("cliIcons" in patch) {
+    const ci = patch.cliIcons;
+    if (!isObj(ci)) throw new Error("appearance.cliIcons must map CLI keys to image data URLs");
+    const next = {};
+    for (const [k, v] of Object.entries(ci)) {
+      if (v === null || v === "") { if (!CLI_ICON_KEYS.includes(k)) validateCliIcon(k, v); continue; } // reset to the built-in badge
+      next[k] = validateCliIcon(k, v);
+    }
+    out.cliIcons = next; // full replacement (like providerColors): {} = every CLI back to its built-in badge
+  }
   for (const k of Object.keys(out)) if (!(k in DEFAULT_APPEARANCE)) delete out[k];
   return out;
 }
 
 /** Lenient load of a stored appearance object: invalid fields fall back to defaults individually. */
 export function migrateAppearance(stored) {
-  const out = { ...DEFAULT_APPEARANCE, providerColors: {} };
+  const out = { ...DEFAULT_APPEARANCE, providerColors: {}, cliIcons: {} };
   if (!isObj(stored)) return out;
   for (const k of Object.keys(DEFAULT_APPEARANCE)) {
     if (!(k in stored) || k === "bgImage") continue;
+    if (k === "cliIcons") { // per icon: a bad / oversized / unknown entry is dropped, the valid ones survive
+      if (isObj(stored.cliIcons)) for (const [ck, cv] of Object.entries(stored.cliIcons)) { try { out.cliIcons[ck] = validateCliIcon(ck, cv); } catch { /* drop it */ } }
+      continue;
+    }
     if (k === "dividerColor" && typeof stored[k] === "string" && LEGACY_DIVIDER_DEFAULTS.includes(stored[k].toLowerCase())) continue; // v1.1 default -> v1.2 default
     try { Object.assign(out, normalizeAppearance({ [k]: stored[k] }, out)); } catch { /* keep the default */ }
   }

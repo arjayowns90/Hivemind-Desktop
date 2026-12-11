@@ -181,8 +181,8 @@ describe("v1.2.3 installer: read-only Windows Registry + MSIX + AppData CLI dete
 
   test("CliSelectPageCreate keeps every file / PATH check and then calls the registry scan", () => {
     const create = fnBody("CliSelectPageCreate");
-    assert.ok((create.match(/!insertmacro HMD_DETECT_PATH /g) || []).length >= 15, "SearchPath checks intact");
-    assert.ok((create.match(/!insertmacro HMD_DETECT_FILE /g) || []).length >= 12, "file checks intact");
+    assert.ok((create.match(/!insertmacro HMD_DETECT_PATH /g) || []).length >= 13, "SearchPath checks intact (v1.2.4: minus the removed Gemini CLI)");
+    assert.ok((create.match(/!insertmacro HMD_DETECT_FILE /g) || []).length >= 11, "file checks intact (v1.2.4: minus the removed Gemini CLI)");
     assert.match(create, /HMD_DETECT_PATH \$HmdDetLocal "ollama\.exe"[\s\S]*Call HmdDetectFromRegistry\s+!insertmacro HMD_RESTORE_CONTEXT/);
   });
 
@@ -198,10 +198,11 @@ describe("v1.2.3 installer: read-only Windows Registry + MSIX + AppData CLI dete
     assert.match(scan, /\$\{LoopWhile\} \$R5 < \$\{HMD_REG_MAX_KEYS\}/, "bounded");
     assert.match(nsh, /!define HMD_REG_MAX_KEYS 2000/);
     const names = fnBody("HmdMatchUninstallName");
-    for (const [v, needle] of [["Claude", "Claude"], ["Codex", "Codex"], ["Qwen", "Qwen"], ["Agy", "Antigravity"], ["Copilot", "Copilot"], ["Gemini", "Gemini"],
+    for (const [v, needle] of [["Claude", "Claude"], ["Codex", "Codex"], ["Qwen", "Qwen"], ["Agy", "Antigravity"], ["Copilot", "Copilot"],
       ["Aider", "Aider"], ["Opencode", "OpenCode"], ["Local", "Ollama"], ["Local", "LM Studio"]]) {
       assert.ok(names.includes(`HMD_MATCH $HmdDet${v} "$R7" "${needle}"`), needle);
     }
+    assert.ok(!names.includes("HmdDetGemini"), "v1.2.4: standalone Gemini CLI removed");
   });
 
   test("scans MSIX / Store packages (AppModel\\Repository\\Packages) for Claude_, OpenAI.Codex_, Qwen, Antigravity", () => {
@@ -540,14 +541,14 @@ describe("v1.2.3 Wave 3: docs, version and privacy", () => {
     for (const must of ["Failed to locate your files", "duplicates", "system tray", "Replay Quick Tour", "Keybinds"]) assert.ok(faq.includes(must), `FAQ: ${must}`);
     for (const must of ["Quick Search", "edge tab", "Start with Windows", "Quick Tour", "Import Chats from Other", "Export as Markdown", "(CHANGELOG.md)"]) assert.ok(readme.includes(must), `README: ${must}`);
     const versions = [...log.matchAll(/^## (v\d+\.\d+\.\d+)$/gm)].map((m) => m[1]);
-    assert.deepEqual(versions, ["v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0"]);
+    assert.deepEqual(versions, ["v1.2.4", "v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0"]);
   });
 
-  test("version stays 1.2.3 everywhere; zero npm dependencies", () => {
+  test("version stays 1.2.4 everywhere; zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.3");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.3");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.3"$/m);
+    assert.equal(pkg.version, "1.2.4");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.4");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.4"$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v123_installer_tour\.test\.mjs/);
   });

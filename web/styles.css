@@ -225,6 +225,17 @@ body.popout .dock-head { display: none; }
 .avatar { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 10.5px; font-weight: 700; color: #fff; background: #4b5563; }
 .avatar.queen { background: #7f1d1d; } .avatar.queen svg { width: 15px; height: 15px; }
 .avatar.sys { background: #374151; }
+/* v1.2.4 CLI signature badges + custom chat icons (always circular; a custom <img> is cropped to fill) */
+.avatar.cli { background: transparent; overflow: hidden; flex: none; }
+.avatar.cli svg, .avatar.cli img, .cli-badge svg, .cli-badge img { display: block; width: 100%; height: 100%; border-radius: 50%; }
+.cli-img { object-fit: cover; image-rendering: auto; }
+.cli-badge { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; overflow: hidden; vertical-align: -3px; margin-right: 5px; }
+.wcard-h .cli-badge { margin-right: 0; vertical-align: middle; }
+.wcard-h .cli-badge svg, .wcard-h .cli-badge img { width: 100%; height: 100%; }
+.cli-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 8px; }
+.cli-icon-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; }
+.cli-icon-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cli-icon-name small { font-size: 10.5px; }
 .msg-head { display: flex; align-items: center; gap: 8px; height: 22px; font-weight: 600; font-size: 12.5px; }
 .tag { font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 5px; border: 1px solid; }
 .tag.queen { color: #fca5a5; border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.1); }
@@ -1468,3 +1479,8 @@ body.layout-editing .dock-pane:not(.dock-strip) { outline: 1px dashed color-mix(
 body[data-palette="light"] .code-block { background: #1d2230; }
 body[data-palette="light"] .code-head { color: #9ca3af; }
 .imp-list { overflow-x: hidden; }
+
+/* ---------------------------------------------------------------- v1.2.4 Add project: folder path + native Browse… */
+.path-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.path-row input { flex: 1 1 auto; min-width: 0; }
+.path-row .path-browse { flex: 0 0 auto; height: 30px; padding: 0 10px; white-space: nowrap; }

@@ -182,6 +182,76 @@ fn win_notify(app: AppHandle, title: String, body: String) -> Result<bool, Strin
     Ok(false)
 }
 
+/// v1.2.4 native folder picker for the Add project modal: Win32 IFileOpenDialog with
+/// FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST, owned by the calling window (so it can never hide
+/// behind the app). Pure Win32 COM - no extra crate, no PowerShell, no child process. Ok(None) = cancelled.
+/// Async + spawn_blocking: the modal dialog runs its own message loop on a dedicated STA thread, never the UI thread.
+#[tauri::command]
+async fn win_pick_folder(window: tauri::WebviewWindow, title: Option<String>) -> Result<Option<String>, String> {
+    let title: String = title
+        .as_deref()
+        .unwrap_or("Select project folder")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(80)
+        .collect();
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0isize
+    };
+    tauri::async_runtime::spawn_blocking(move || pick_folder_native(owner, &title))
+        .await
+        .map_err(|e| format!("folder picker failed: {e}"))?
+}
+
+#[cfg(windows)]
+fn pick_folder_native(owner: isize, title: &str) -> Result<Option<String>, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+    // SAFETY: COM is initialized (and balanced) on this dedicated blocking thread; every interface pointer is an
+    // owned windows-rs smart pointer; the PWSTR from GetDisplayName is copied, then freed with CoTaskMemFree.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let result = (|| -> Result<Option<String>, String> {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+            let opts = dlg.GetOptions().map_err(|e| e.message())?;
+            dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).map_err(|e| e.message())?;
+            let _ = dlg.SetTitle(&HSTRING::from(title));
+            let parent = if owner != 0 { Some(HWND(owner as *mut core::ffi::c_void)) } else { None };
+            if let Err(e) = dlg.Show(parent) {
+                if e.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(e.message());
+            }
+            let item = dlg.GetResult().map_err(|e| e.message())?;
+            let raw = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.message())?;
+            let path = raw.to_string().map_err(|e| e.to_string());
+            CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+            path.map(Some)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_folder_native(_owner: isize, _title: &str) -> Result<Option<String>, String> {
+    Err("the native folder picker is only available on Windows".into())
+}
+
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
 fn valid_panel_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -975,7 +1045,8 @@ pub fn run() {
             win_set_start_with_windows,
             win_get_start_with_windows,
             win_set_window_effect,
-            win_notify
+            win_notify,
+            win_pick_folder
         ])
         .on_window_event(|window, event| {
             if tracked_window(window.label()) {

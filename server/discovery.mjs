@@ -51,11 +51,6 @@ export const PROVIDER_CATALOG = {
     model: "", effort: "medium", tier: "budget", quotaGroup: "qwen",
     capabilities: ["read_heavy", "web_research", "summarize", "code", "boilerplate"], defaultPrio: "burn",
   },
-  gemini_cli: {
-    label: "Gemini CLI", short: "GemCLI", cli: "gemini", runner: "generic",
-    model: "", effort: "medium", tier: "budget", quotaGroup: "gemini_cli",
-    capabilities: ["read_heavy", "web_research", "summarize", "code", "boilerplate"], defaultPrio: "normal",
-  },
   aider: {
     label: "Aider", short: "Aider", cli: "aider", runner: "generic",
     model: "", effort: "medium", tier: "mid", quotaGroup: "aider",
@@ -79,7 +74,7 @@ export const PROVIDER_CATALOG = {
 };
 
 export const DEFAULT_ORDER = [
-  "gclaude", "claude", "codex", "copilot", "qwen", "gemini", "gemini_cli", "aider", "opencode", "ollama", "lmstudio", "fable",
+  "gclaude", "claude", "codex", "copilot", "qwen", "gemini", "aider", "opencode", "ollama", "lmstudio", "fable",
 ];
 
 export const DEFAULT_LOCAL_ENDPOINTS = [
@@ -203,7 +198,8 @@ export function discoverCli(cli, { overrides = {}, env = process.env, platform =
   return { cli, found: false, path: null, source: "not_found" };
 }
 
-export const KNOWN_CLIS = ["claude", "codex", "agy", "qwen", "copilot", "gemini", "aider", "opencode"];
+// v1.2.4: the standalone Gemini CLI seat (gemini_cli) was removed; Google Gemini / Neon stays on agy.
+export const KNOWN_CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider", "opencode"];
 
 export function discoverClis(opts = {}) {
   const out = {};

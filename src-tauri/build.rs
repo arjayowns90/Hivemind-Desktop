@@ -14,6 +14,7 @@ fn main() {
                 "win_get_start_with_windows",
                 "win_set_window_effect",
                 "win_notify",
+                "win_pick_folder",
             ]),
         ),
     )
