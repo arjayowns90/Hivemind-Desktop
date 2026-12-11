@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Splash (bundled), main window and pop-out panel windows (local Node server on 127.0.0.1): window controls, pop-outs, drag region, tray / close-to-tray, start with Windows, backdrop, notifications and the native folder picker (Add project).",
-  "windows": ["splash", "main", "popout-*"],
+  "description": "Splash (bundled), main window and pop-out panel windows (local Node server on 127.0.0.1): window controls, pop-outs, drag region, tray / close-to-tray, start with Windows, backdrop, notifications and the native folder picker (Add project). v1.2.9: the temporary transparent `reveal` jigsaw window (main_painted / reveal_frame_data / reveal_done).",
+  "windows": ["splash", "main", "reveal", "popout-*"],
   "remote": { "urls": ["http://127.0.0.1:*", "http://127.0.0.1:*/*"] },
   "permissions": [
     "core:default",
@@ -12,6 +12,9 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "allow-splash-status",
+    "allow-main-painted",
+    "allow-reveal-frame-data",
+    "allow-reveal-done",
     "allow-win-minimize",
     "allow-win-toggle-maximize",
     "allow-win-close",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reveal-frame-data"
+description = "Enables the reveal_frame_data command without any pre-configured scope."
+commands.allow = ["reveal_frame_data"]
+
+[[permission]]
+identifier = "deny-reveal-frame-data"
+description = "Denies the reveal_frame_data command without any pre-configured scope."
+commands.deny = ["reveal_frame_data"]

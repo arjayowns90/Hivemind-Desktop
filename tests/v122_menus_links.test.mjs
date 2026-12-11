@@ -577,6 +577,6 @@ describe("5. context menus: engine + every surface wired", () => {
     const pkg = JSON.parse(read("package.json"));
     assert.match(pkg.scripts.test, /tests\/v122_menus_links\.test\.mjs/);
     assert.ok(!pkg.dependencies && !pkg.devDependencies);
-    assert.equal(pkg.version, "1.2.8");
+    assert.equal(pkg.version, "1.2.9");
   });
 });

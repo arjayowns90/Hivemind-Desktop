@@ -7,10 +7,15 @@
 //!   4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
 //!   5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
 //!      http://127.0.0.1:<port>/#token=<token>, show it once loaded;
-//!   6. v1.2.7 honeycomb handoff: the splash stays topmost (always_on_top) while `main` is shown BEHIND it and plays
-//!      its ~700 ms honeycomb hex reveal (web/app.js `hexReveal`, triggered through `window.hivemindReveal()`); the
-//!      splash lingers SPLASH_LINGER (~1.6 s) so the reveal draws in behind it, then fades (~450 ms), closes, and
-//!      `main` takes the focus.
+//!   6. v1.2.9 transparent honeycomb jigsaw handoff: `main` is shown DWM-cloaked (DWMWA_CLOAK) so WebView2 paints the
+//!      real live DOM invisibly; web/app.js reports `main_painted` after its first real render; WebView2 CapturePreview
+//!      grabs the window 1:1 as an in-memory PNG; a temporary transparent, borderless, shadowless `reveal` window
+//!      (web/reveal.html) opens at the exact same client bounds behind the topmost splash and assembles that PNG as
+//!      flying hexagonal pieces over the desktop; on `reveal_done` `main` is uncloaked underneath (zero jump) and the
+//!      reveal window is destroyed 40 ms later. The splash lingers SPLASH_LINGER (~1.6 s), fades (~480 ms), closes,
+//!      and `main` takes the focus. Any failure (no cloak, reduced motion, capture error / timeout, no reveal_done)
+//!      uncloaks `main` at once - it can never stay invisible. `main` itself is never transparent (native Aero Snap,
+//!      shadow, resizing, Mica).
 //! On exit the whole Node process tree is killed (taskkill /T /F), so no orphan survives the app.
 //!
 //! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
@@ -40,10 +45,16 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(45);
 const SPLASH_LINGER: Duration = Duration::from_millis(1600);
 /// Splash fade-out (splash.html `#stage.out` transition is .45 s) before the window is closed.
 const SPLASH_FADE: Duration = Duration::from_millis(480);
-/// Marks the boot-created main window: app.js keeps its #hexRevealCanvas cover up until the shell triggers the reveal.
+/// Marks the boot-created main window: app.js reports `main_painted` after its first real render (pop-outs never do).
 const REVEAL_INIT_JS: &str = "window.__HMD_REVEAL__ = 1;";
-/// Starts the honeycomb hex reveal once `main` is visible behind the splash (the flag covers a call that arrives early).
-const REVEAL_GO_JS: &str = "window.__HMD_REVEAL_GO__ = 1; if (typeof window.hivemindReveal === 'function') window.hivemindReveal();";
+/// v1.2.9 jigsaw: longest wait for app.js `main_painted` (app.js sends it after at most 5 s itself).
+const PAINT_TIMEOUT: Duration = Duration::from_millis(6000);
+/// Longest wait for WebView2 CapturePreview to deliver the PNG.
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// After uncloaking `main` under the finished jigsaw: let DWM present it before the reveal window goes away.
+const REVEAL_UNCLOAK_SETTLE: Duration = Duration::from_millis(40);
+/// Hard failsafe: `main` is uncloaked at the latest this long after the reveal window was opened.
+const REVEAL_FAILSAFE: Duration = Duration::from_millis(4500);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -69,6 +80,12 @@ struct Shell {
     tray_ok: AtomicBool,
     /// Last known normal bounds of `main` / `popout-*` windows (persisted to window_state.json).
     window_states: Mutex<HashMap<String, WinState>>,
+    /// v1.2.9 jigsaw: one-shot `main_painted` signal (true = motion allowed).
+    painted: Mutex<Option<mpsc::Sender<bool>>>,
+    /// The in-memory 1:1 CapturePreview PNG of `main`; handed to the reveal window once, then dropped (never on disk).
+    reveal_frame: Mutex<Option<Vec<u8>>>,
+    /// True once `main` was uncloaked (finish_reveal is idempotent).
+    revealed: AtomicBool,
 }
 
 /// One entry of window_state.json: physical outer position + physical inner size of the normal (un-maximized) window.
@@ -101,6 +118,38 @@ impl Shell {
 #[tauri::command]
 fn splash_status(shell: tauri::State<'_, Shell>) -> SplashStatus {
     shell.status.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// v1.2.9: app.js (boot-created `main` only) has painted its first real render; `motion` = no reduced motion.
+#[tauri::command]
+fn main_painted(window: tauri::Window, shell: tauri::State<'_, Shell>, motion: Option<bool>, reason: Option<String>) {
+    if window.label() != "main" {
+        return;
+    }
+    reveal_trace(&format!("main_painted reason={}", reason.as_deref().unwrap_or("?").chars().take(24).collect::<String>()));
+    if let Some(tx) = shell.painted.lock().ok().and_then(|mut g| g.take()) {
+        let _ = tx.send(motion.unwrap_or(true));
+    }
+}
+
+/// v1.2.9: the reveal window fetches the captured PNG exactly once (raw bytes); the memory is released right away.
+#[tauri::command]
+fn reveal_frame_data(window: tauri::Window, shell: tauri::State<'_, Shell>) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "reveal" {
+        return Err("reveal window only".into());
+    }
+    let bytes = shell.reveal_frame.lock().ok().and_then(|mut g| g.take()).ok_or_else(|| "no frame".to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// v1.2.9: every jigsaw piece has landed (or reveal.js gave up): uncloak `main` underneath, then drop the reveal window.
+#[tauri::command]
+fn reveal_done(app: AppHandle, window: tauri::Window, info: Option<serde_json::Value>) {
+    if window.label() != "reveal" {
+        return;
+    }
+    reveal_trace(&format!("reveal_done {}", info.map(|v| v.to_string()).unwrap_or_default()));
+    std::thread::spawn(move || finish_reveal(&app));
 }
 
 #[tauri::command]
@@ -843,6 +892,189 @@ fn show_toast(_aumid: &str, _title: &str, _body: &str) -> bool {
     false
 }
 
+// ------------------------------------------------------------------------------------------------ v1.2.9 jigsaw reveal
+
+/// Opt-in diagnostics (HIVEMIND_REVEAL_TRACE=1): one line per reveal step appended to `<data dir>/reveal_trace.log`.
+/// Text only - the captured frame itself never touches the disk.
+fn reveal_trace(line: &str) {
+    if std::env::var("HIVEMIND_REVEAL_TRACE").map(|v| v.trim() != "1").unwrap_or(true) {
+        return;
+    }
+    let Some(dir) = data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("reveal_trace.log")) {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let _ = writeln!(f, "{ms} {line}");
+    }
+}
+
+/// DWMWA_CLOAK on / off: a cloaked, shown window is composed by DWM (WebView2 keeps painting) but never displayed.
+#[cfg(windows)]
+fn set_cloak(win: &WebviewWindow, on: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+    let Ok(hwnd) = win.hwnd() else { return false };
+    let value: i32 = i32::from(on); // BOOL
+    // SAFETY: `value` is a live stack BOOL for the duration of the call; hwnd belongs to this window.
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value as *const i32 as *const _, std::mem::size_of::<i32>() as u32).is_ok() }
+}
+#[cfg(not(windows))]
+fn set_cloak(_win: &WebviewWindow, _on: bool) -> bool {
+    false
+}
+
+/// DWMWA_CLOAKED (0 = visible to the user) - trace only.
+#[cfg(windows)]
+fn cloaked_state(win: &WebviewWindow) -> i32 {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let Ok(hwnd) = win.hwnd() else { return -1 };
+    let mut value: u32 = 0;
+    // SAFETY: `value` is a live, correctly sized out-parameter; hwnd belongs to this window.
+    match unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut value as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32) } {
+        Ok(()) => value as i32,
+        Err(_) => -1,
+    }
+}
+#[cfg(not(windows))]
+fn cloaked_state(_win: &WebviewWindow) -> i32 {
+    -1
+}
+
+/// ICoreWebView2::CapturePreview(PNG) of the live page into an in-memory IStream (SHCreateMemStream) -> PNG bytes.
+/// None on any error, an empty / non-PNG result or a timeout.
+#[cfg(windows)]
+fn capture_preview_png(win: &WebviewWindow, timeout: Duration) -> Option<Vec<u8>> {
+    let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
+    let queued = win.with_webview(move |wv| {
+        use webview2_com::CapturePreviewCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+        use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        fn read_all(stream: &IStream) -> Option<Vec<u8>> {
+            let mut out = Vec::new();
+            let mut buf = vec![0u8; 256 * 1024];
+            // SAFETY: `buf` outlives every Read call and its length is passed as the byte count.
+            unsafe {
+                stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+                loop {
+                    let mut n = 0u32;
+                    let hr = stream.Read(buf.as_mut_ptr() as *mut _, buf.len() as u32, Some(&mut n));
+                    if hr.is_err() || n == 0 {
+                        break;
+                    }
+                    out.extend_from_slice(&buf[..n as usize]);
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        // SAFETY: COM calls on the UI thread that owns the WebView2 controller; the stream stays alive inside the
+        // completion handler until WebView2 has written the PNG into it.
+        unsafe {
+            let Ok(core) = wv.controller().CoreWebView2() else {
+                let _ = tx.send(None);
+                return;
+            };
+            let Some(stream) = SHCreateMemStream(None) else {
+                let _ = tx.send(None);
+                return;
+            };
+            let keep = stream.clone();
+            let done = tx.clone();
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                let _ = done.send(hr.ok().and_then(|_| read_all(&keep)));
+                Ok(())
+            }));
+            if core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler).is_err() {
+                let _ = tx.send(None);
+            }
+        }
+    });
+    if queued.is_err() {
+        return None;
+    }
+    rx.recv_timeout(timeout).ok().flatten().filter(|b| b.len() > 64 && b.starts_with(b"\x89PNG\r\n\x1a\n"))
+}
+#[cfg(not(windows))]
+fn capture_preview_png(_win: &WebviewWindow, _timeout: Duration) -> Option<Vec<u8>> {
+    None
+}
+
+/// The temporary transparent jigsaw window at the exact client bounds of `main` (physical px). Never topmost, so the
+/// always-on-top splash stays above it; created after `main` was shown, so it sits directly over `main`.
+fn spawn_reveal(app: &AppHandle, main: &WebviewWindow) -> Option<WebviewWindow> {
+    let pos = main.inner_position().ok()?;
+    let size = main.inner_size().ok()?;
+    if size.width < 64 || size.height < 64 {
+        return None;
+    }
+    let win = WebviewWindowBuilder::new(app, "reveal", WebviewUrl::App("reveal.html".into()))
+        .title("Hivemind Desktop Reveal")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .focused(false)
+        .visible(false)
+        .build()
+        .ok()?;
+    let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
+    let _ = win.set_size(PhysicalSize::new(size.width, size.height));
+    let _ = win.show();
+    raise_without_activation(&win);
+    reveal_trace(&format!("reveal window at {},{} {}x{}", pos.x, pos.y, size.width, size.height));
+    Some(win)
+}
+
+/// Put the reveal window at the top of the normal (non-topmost) z-order - directly above `main`, still below the
+/// always-on-top splash - without taking the focus.
+#[cfg(windows)]
+fn raise_without_activation(win: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    let Ok(hwnd) = win.hwnd() else { return };
+    // SAFETY: plain z-order change of our own top-level window.
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+#[cfg(not(windows))]
+fn raise_without_activation(_win: &WebviewWindow) {}
+
+/// Uncloak `main` (exactly once), let DWM present it, then destroy the reveal window. Safe from any thread / path.
+fn finish_reveal(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if let Ok(mut g) = shell.reveal_frame.lock() {
+        *g = None; // never keep the captured pixels around
+    }
+    if shell.revealed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let uncloaked = set_cloak(&main, false);
+        reveal_trace(&format!("main uncloaked={uncloaked} DWMWA_CLOAKED={}", cloaked_state(&main)));
+    }
+    if app.get_webview_window("reveal").is_some() {
+        std::thread::sleep(REVEAL_UNCLOAK_SETTLE);
+        if let Some(reveal) = app.get_webview_window("reveal") {
+            let _ = reveal.destroy();
+        }
+    }
+}
+
+/// Cloaked `main` is painted -> capture it and start the jigsaw. false = no reveal (the caller uncloaks at once).
+fn start_jigsaw(app: &AppHandle, main: &WebviewWindow) -> bool {
+    let t = Instant::now();
+    let Some(png) = capture_preview_png(main, CAPTURE_TIMEOUT) else {
+        reveal_trace(&format!("CapturePreview failed / timed out after {} ms", t.elapsed().as_millis()));
+        return false;
+    };
+    reveal_trace(&format!("CapturePreview PNG {} bytes in {} ms (DWMWA_CLOAKED={})", png.len(), t.elapsed().as_millis(), cloaked_state(main)));
+    if let Ok(mut g) = app.state::<Shell>().reveal_frame.lock() {
+        *g = Some(png);
+    }
+    spawn_reveal(app, main).is_some()
+}
+
 // ------------------------------------------------------------------------------------------------ boot
 
 fn fail(app: &AppHandle, msg: String) {
@@ -922,6 +1154,10 @@ fn boot(app: AppHandle) {
     cfg.visible = false;
     let (tx, rx) = mpsc::channel::<()>();
     let tx = Mutex::new(Some(tx));
+    let (painted_tx, painted_rx) = mpsc::channel::<bool>();
+    if let Ok(mut g) = shell.painted.lock() {
+        *g = Some(painted_tx);
+    }
     let builder = match WebviewWindowBuilder::from_config(&app, &cfg) {
         Ok(b) => b,
         Err(e) => return fail(&app, format!("main window: {e}")),
@@ -945,24 +1181,39 @@ fn boot(app: AppHandle) {
     shell.set("Opening Hivemind...", 0.96);
     let _ = rx.recv_timeout(Duration::from_secs(10));
 
+    // v1.2.9 jigsaw: show `main` CLOAKED - WebView2 renders the real live DOM, DWM never displays it yet.
+    let cloaked = set_cloak(&main, true);
+    let _ = main.show();
+    reveal_trace(&format!("main shown cloaked={cloaked} DWMWA_CLOAKED={}", cloaked_state(&main)));
+    // app.js reports its first real render (sidebar, chats, panes, theme); never waits longer than PAINT_TIMEOUT.
+    let motion = painted_rx.recv_timeout(PAINT_TIMEOUT);
+    reveal_trace(&format!("main_painted {motion:?}"));
     shell.update(|s| {
         s.ready = true;
         s.progress = 1.0;
         s.text = "Ready".into();
     });
-    // Honeycomb handoff: keep the splash topmost, show `main` behind it and start its hex reveal there.
+    // Honeycomb jigsaw handoff: the splash stays topmost while the real window assembles piece by piece behind it.
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.set_always_on_top(true);
     }
-    let _ = main.show();
-    let _ = main.eval(REVEAL_GO_JS);
-    // Linger so the reveal draws in behind the still-animated splash, then fade the splash out and close it.
+    let jigsaw = cloaked && motion == Ok(true) && start_jigsaw(&app, &main);
+    if !jigsaw {
+        finish_reveal(&app); // reduced motion / no cloak / no paint signal / capture failed: plain, instant show
+    }
+    let reveal_t0 = Instant::now();
+    // Linger so the pieces fly in behind the still-animated splash, then fade the splash out and close it.
     std::thread::sleep(SPLASH_LINGER);
     shell.update(|s| s.fade = true);
     std::thread::sleep(SPLASH_FADE);
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.close();
     }
+    // Failsafe: `main` is uncloaked no later than REVEAL_FAILSAFE after the jigsaw started (normally long before).
+    while !shell.revealed.load(Ordering::SeqCst) && reveal_t0.elapsed() < REVEAL_FAILSAFE {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    finish_reveal(&app);
     let _ = main.set_focus();
 }
 
@@ -1054,6 +1305,9 @@ pub fn run() {
         .manage(Shell::default())
         .invoke_handler(tauri::generate_handler![
             splash_status,
+            main_painted,
+            reveal_frame_data,
+            reveal_done,
             win_minimize,
             win_toggle_maximize,
             win_close,

@@ -2,6 +2,33 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.9
+
+**Hotfix: the window no longer stays blank on startup**
+- **Fixed a startup crash.** In v1.2.8 the main window could open with only the title bar and nothing below it. The
+  user interface stopped loading with `ReferenceError: Cannot access 'IN_SHELL' before initialization`: the new
+  Live Folder Sync **Browse…** button checked whether it runs inside the desktop app before that setting existed.
+  The desktop-app settings are now set up first, before anything else on the page runs.
+- **Guarded by new checks.** A static check now scans every web UI file for code that reads a setting before it's
+  defined, and a new test starts the full app in a real headless browser (exactly as the desktop app loads it) and
+  fails on any error, a cover left over the page or a missing panel.
+
+**New startup: your window assembles itself as a honeycomb jigsaw**
+- **Your real window, piece by piece.** While the splash is up, Hivemind draws your actual window (sidebar, chats,
+  usage bars, theme) without showing it yet and takes an exact copy of it. That copy is cut into hexagonal
+  honeycomb pieces. Each piece flies in over your desktop from its own direction, distance and angle, at its own
+  time and speed, and snaps into its exact spot with a short golden glint. Your desktop shows through the gaps
+  until the last piece lands.
+- **No jump at the end.** Once the jigsaw is complete, the real window appears underneath it at exactly the same
+  position and size, and the jigsaw disappears. The copy is kept in memory only and is never saved to disk.
+- **Normal window behaviour is untouched.** The jigsaw runs in a separate, temporary transparent window. The main
+  window stays a normal window, so Aero Snap, the window shadow, resizing and Mica keep working as before.
+- **Never stuck.** If you've turned on reduced motion in Windows, or the copy can't be taken, the window simply
+  appears straight away. The old dark cover over the page (the v1.2.7 honeycomb reveal) is gone, so nothing can
+  block or blank the window any more.
+- **Softer splash sound.** The bee hum on the splash screen now plays at about a third of its previous volume,
+  with a gentler top end: still a dense, warm hive hum with bees flying past, just lighter.
+
 ## v1.2.8
 
 **Live Folder Sync: imported chats stay up to date on their own**

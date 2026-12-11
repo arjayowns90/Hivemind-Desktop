@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hivemind Desktop Reveal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<!--
+  v1.2.9 transparent piece-by-piece honeycomb jigsaw window assembly.
+  The desktop shell opens this page in a temporary borderless, shadowless, TRANSPARENT window at the exact screen bounds
+  of the (still DWM-cloaked) main window, right behind the topmost splash. reveal.js slices the 1:1 CapturePreview PNG of
+  the real, live main window into hexagonal pieces that fly in over the user's own desktop and snap into their exact
+  pixel slots; then the shell uncloaks the real main window underneath and destroys this one.
+  Everything here is 100 % transparent: the desktop shows through every gap until the last piece lands.
+  ?preview=1 only: a dark desktop-like backdrop so a plain-browser screenshot can show the effect.
+-->
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #jigsaw { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: transparent; pointer-events: none; }
+  /* ?preview=1 only (never in the desktop app): a stand-in for the Windows desktop behind the transparent window */
+  html.preview, html.preview body { background: radial-gradient(120% 90% at 30% 20%, #1d3557 0%, #14213d 45%, #0b1020 100%); }
+  html.preview body::before { content: ""; position: fixed; inset: 0; background: repeating-linear-gradient(115deg, rgba(255,255,255,.025) 0 2px, transparent 2px 90px); }
+  html.preview body::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(16,20,32,.92); border-top: 1px solid rgba(255,255,255,.08); }
+</style>
+</head>
+<body>
+<canvas id="jigsaw" aria-hidden="true"></canvas>
+<script type="module" src="reveal.js"></script>
+</body>
+</html>

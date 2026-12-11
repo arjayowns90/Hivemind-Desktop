@@ -20,12 +20,3 @@
     if (a.edgeBorders === true) b.classList.add("edge-borders");
   } catch (e) { /* the app applies everything again once it loads */ }
 })();
-// v1.2.7: drop the honeycomb reveal cover before the first paint wherever the reveal never plays.
-(function hmdRevealCover() {
-  try {
-    var c = document.getElementById("hexRevealCanvas");
-    if (!c) return;
-    var q = new URLSearchParams(location.search);
-    if (q.get("noReveal") === "1" || q.has("popout") || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) c.parentNode.removeChild(c);
-  } catch (e) { /* app.js decides again */ }
-})();

@@ -27,76 +27,44 @@ import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
 
-// ------------------------------------------------------------------ v1.2.7 honeycomb hexagonal window reveal
-// The boot-created desktop window (window.__HMD_REVEAL__ comes from the shell's initialization script) keeps the opaque
-// #hexRevealCanvas cover up until the shell calls window.hivemindReveal() right after showing it BEHIND the topmost,
-// lingering splash; a plain browser load plays it at once. In ~700 ms hexagonal honeycomb cells sweep from the centre
-// outward, each flaring a warm golden honeycomb rim as it unveils the real workspace, then the canvas removes itself
-// from the DOM. Skipped instantly on prefers-reduced-motion: reduce, ?noReveal=1 and in pop-out windows.
-const HEX_REVEAL_MS = 700;
-const HEX_REVEAL_COVER = "#0d0b08";
-function hexRevealSkipped() {
+// ------------------------------------------------------------------ v1.2.9 boot environment (declared FIRST)
+// Everything that top-level code reads while this module is still evaluating lives here, above every IIFE / eager
+// factory call. v1.2.8 declared IN_SHELL ~1,700 lines further down while the eager createSettings({ pickFolder:
+// IN_SHELL ? … }) argument read it during module evaluation -> "ReferenceError: Cannot access 'IN_SHELL' before
+// initialization" aborted app.js and left the window blank below the titlebar. tests/v129_boot_hotfix.test.mjs guards it.
+const shellIpc = window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__ : null;
+const IN_SHELL = Boolean(shellIpc);
+const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
+
+// ------------------------------------------------------------------ v1.2.9 honeycomb jigsaw handoff (main_painted)
+// The boot-created desktop window (window.__HMD_REVEAL__ comes from the shell's initialization script) is shown
+// DWM-cloaked: WebView2 paints the real live DOM without it appearing on screen. Once the first real render (panes,
+// theme, sidebar, chats) has been painted, app.js tells the shell `main_painted`; the shell then captures the window
+// 1:1 (CapturePreview) and assembles it piece by piece in the transparent web/reveal.html window before uncloaking this
+// one underneath. There is NO cover canvas over this page any more — nothing in here can ever block or blank it.
+// Failsafe: the signal is sent after at most MAIN_PAINTED_FALLBACK_MS even if the first render never completes (and the
+// shell has its own timeout), so the window can never stay cloaked.
+const MAIN_PAINTED_FALLBACK_MS = 5000;
+let mainPaintedSent = false;
+function revealMotionAllowed() {
   try {
     const q = new URLSearchParams(location.search);
-    return q.get("noReveal") === "1" || q.has("popout") || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    return !(q.get("noReveal") === "1" || q.has("popout") || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true);
   } catch { return false; }
 }
-function hexReveal(canvas = document.getElementById("hexRevealCanvas")) {
-  if (!canvas) return Promise.resolve(false);
-  if (hexRevealSkipped()) { canvas.remove(); return Promise.resolve(false); }
-  return new Promise((resolve) => {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = window.innerWidth, H = window.innerHeight;
-    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-    const g = canvas.getContext("2d");
-    if (!g) { canvas.remove(); resolve(false); return; }
-    // pointy-top honeycomb covering the whole viewport; each cell's start is its distance from the centre
-    const R = Math.max(26, Math.min(46, Math.hypot(W, H) / 40)), hw = Math.sqrt(3) * R;
-    const cx = W / 2, cy = H / 2, maxD = Math.hypot(cx + hw, cy + R);
-    const cells = [];
-    for (let row = -1; (row - 1) * 1.5 * R < H + R; row++) {
-      for (let col = -1; (col - 1) * hw < W + hw; col++) {
-        const x = col * hw + (row & 1 ? hw / 2 : 0), y = row * 1.5 * R;
-        cells.push({ x, y, delay: (Math.hypot(x - cx, y - cy) / maxD) * 0.64 + Math.random() * 0.04 });
-      }
-    }
-    const CELL = 0.3; // share of the total time one cell takes to open
-    const hex = (x, y, r) => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + (k * Math.PI) / 3; const px = x + r * Math.cos(a), py = y + r * Math.sin(a); if (k) g.lineTo(px, py); else g.moveTo(px, py); } g.closePath(); };
-    let t0 = 0;
-    const draw = (now) => {
-      if (!t0) { t0 = now; canvas.style.background = "transparent"; }
-      const T = (now - t0) / HEX_REVEAL_MS;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-      g.lineJoin = "round";
-      for (const c of cells) {
-        const p = Math.min(1, Math.max(0, (T - c.delay) / CELL));
-        if (p >= 1) continue;
-        const e = 1 - Math.pow(1 - p, 3);
-        hex(c.x, c.y, R * (1 - e) + 0.6); g.fillStyle = HEX_REVEAL_COVER; g.fill(); // the cover cell shrinks away
-        if (p > 0) {
-          const a = Math.sin(p * Math.PI);
-          hex(c.x, c.y, R * (1 - 0.3 * e) - 1);
-          g.fillStyle = `rgba(255,168,34,${(0.1 * a).toFixed(3)})`; g.fill();
-          g.strokeStyle = `rgba(255,176,56,${(0.38 * a).toFixed(3)})`; g.lineWidth = 5; g.stroke();
-          g.strokeStyle = `rgba(255,224,130,${(0.9 * a).toFixed(3)})`; g.lineWidth = 1.6; g.stroke();
-        }
-      }
-      if (T < 1) { requestAnimationFrame(draw); return; }
-      canvas.remove(); resolve(true);
-    };
-    requestAnimationFrame(draw);
-  });
+function signalMainPainted(reason) {
+  try {
+    if (mainPaintedSent || !IN_SHELL || !window.__HMD_REVEAL__) return;
+    mainPaintedSent = true;
+    shellInvoke("main_painted", { motion: revealMotionAllowed(), reason }).catch(() => {});
+  } catch { /* the shell's own timeout uncloaks the window */ }
 }
-(function initHexReveal() {
-  const cover = document.getElementById("hexRevealCanvas");
-  if (!cover) return;
-  if (hexRevealSkipped()) { cover.remove(); return; }
-  let started = false;
-  const go = () => { if (started) return; started = true; hexReveal(cover); };
-  window.hivemindReveal = go;
-  if (window.__HMD_REVEAL__) { if (window.__HMD_REVEAL_GO__) go(); else setTimeout(go, 4000); } // failsafe: never stays covered
-  else requestAnimationFrame(go);
-})();
+// after the first real render: two animation frames = laid out AND painted (a timer covers a stalled frame clock)
+function afterFirstPaint() {
+  try { requestAnimationFrame(() => requestAnimationFrame(() => signalMainPainted("painted"))); } catch { /* timer below */ }
+  setTimeout(() => signalMainPainted("painted-timer"), 600);
+}
+setTimeout(() => signalMainPainted("fallback"), MAIN_PAINTED_FALLBACK_MS);
 
 // ------------------------------------------------------------------ app state
 const S = {
@@ -2167,9 +2135,8 @@ function applyBootstrap() {
 }
 
 // ---- desktop shell bridge (Tauri IPC): exit, close to tray, start with Windows, Mica / Acrylic, notifications
-const shellIpc = window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__ : null;
-const IN_SHELL = Boolean(shellIpc);
-const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
+// (shellIpc / IN_SHELL / shellInvoke are declared at the very top of this module — see "boot environment" — so no
+//  top-level code can ever reach them in their temporal dead zone.)
 /** True exit: the shell stops the Node backend + every worker and quits (code 0); a browser tab just closes. */
 async function quitApp() {
   if (IN_SHELL) { try { await shellInvoke("win_quit"); return; } catch (e) { toast(`Exit: ${e}`, { error: true }); } }
@@ -2519,6 +2486,7 @@ $("#updatePill").addEventListener("click", async () => {
   await refreshState();
   if (POPOUT) { S.tab = POPOUT; syncTabs(); } else setTab(localStorage.getItem("hmd_tab") || "chat");
   voice.refresh();
+  afterFirstPaint(); // v1.2.9: the real panes / theme / sidebar / chats are rendered -> the shell may capture them
   try { applyMetrics(await api("/api/metrics")); } catch { /* offline */ }
   // Zero-flash: no git call at all while no project is selected (the server also skips non-git folders).
   await Promise.all([refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions()]);

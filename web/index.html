@@ -42,9 +42,8 @@
   </defs>
 </svg>
 
-<!-- v1.2.7 honeycomb hex window reveal: an opaque cover from the very first paint; app.js hexReveal() sweeps it away in
-     ~700 ms and removes it from the DOM (boot_theme.js drops it pre-paint on prefers-reduced-motion / ?noReveal=1 / pop-outs). -->
-<canvas id="hexRevealCanvas" aria-hidden="true"></canvas>
+<!-- v1.2.9: no reveal cover in this page any more. The desktop shell assembles a 1:1 capture of this window as a honeycomb
+     jigsaw in the separate transparent reveal.html window, then uncloaks this one underneath (see web/reveal.js). -->
 <!-- v1.2.3 Wave 2: zero-flash theme (reads the #hmdBootstrap JSON the server injects right after <body>) -->
 <script src="/boot_theme.js"></script>
 <div class="app-bg" id="appBg" aria-hidden="true"></div>

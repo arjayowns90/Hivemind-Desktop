@@ -3,6 +3,9 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
                 "splash_status",
+                "main_painted",
+                "reveal_frame_data",
+                "reveal_done",
                 "win_minimize",
                 "win_toggle_maximize",
                 "win_close",

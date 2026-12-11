@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.8 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.9 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.8");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.8");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.8"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.8"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.8/);
+    assert.equal(pkg.version, "1.2.9");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.9");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.9"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.9"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.9/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -847,7 +847,7 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
   test("layered multi-bee Web Audio: detuned colony hum + close / mid / far flybys with stereo panning, true Doppler, distance low-pass + gain", () => {
     for (const re of [/function buildHiveSoundscape\(ac\)/, /for \(let i = 0; i < 6; i\+\+\) \{\s*const o = ac\.createOscillator\(\); o\.setPeriodicWave\(wave\)/, /createPeriodicWave\(real, imag\)/,
       /layer: "close"[\s\S]*layer: "mid"[\s\S]*layer: "far"/, /ac\.createStereoPanner\(\)/, /const doppler = SOUND_SPEED \/ \(SOUND_SPEED \+ vr\);/, /v\.osc\.frequency\.setTargetAtTime\(f, now/,
-      /v\.lp\.frequency\.setTargetAtTime\(500 \+ 5200 \* near \* near/, /v\.env\.gain\.setTargetAtTime\(v\.maxGain \* Math\.min\(1, near \* 1\.6\)/, /v\.pan\.pan\.setTargetAtTime\(/, /createDynamicsCompressor\(\)/]) assert.match(js, re);
+      /v\.lp\.frequency\.setTargetAtTime\(500 \+ 3200 \* near \* near/, /v\.env\.gain\.setTargetAtTime\(v\.maxGain \* Math\.min\(1, near \* 1\.6\)/, /v\.pan\.pan\.setTargetAtTime\(/, /createDynamicsCompressor\(\)/]) assert.match(js, re);
     assert.match(js, /linearRampToValueAtTime\(audio\.targetGain, t \+ 1\.6\)/, "smooth fade-in"); assert.match(js, /function stopHum\(ms = 450\)/, "clean fade-out");
     assert.match(js, /stopHum\(450\);\s*stage\.classList\.add\("out"\)/, "fades out together with the splash");
     assert.match(js, /if \(PREVIEW\) return; \/\/ never play audio/);
@@ -858,40 +858,41 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
   });
 });
 
-describe("v1.2.7 splash linger + honeycomb hexagonal window reveal", () => {
+describe("v1.2.7 splash linger -> v1.2.9 transparent honeycomb jigsaw window assembly", () => {
   const lib = read("src-tauri", "src", "lib.rs"); const app = read("web", "app.js"); const html = read("web", "index.html");
   const boot = read("web", "boot_theme.js"); const css = read("web", "styles.css");
   const bootFn = lib.slice(lib.indexOf("fn boot(app: AppHandle)"), lib.indexOf("const SINGLE_INSTANCE_MUTEX"));
-  test("lib.rs: splash stays topmost, main is shown behind it, reveal triggered, ~1.6 s linger, ~450 ms fade, close, then focus main", () => {
+  test("lib.rs: cloaked show -> main_painted -> capture + jigsaw behind the topmost splash -> ~1.6 s linger, ~480 ms fade, close, uncloak failsafe, focus main", () => {
     assert.match(lib, /const SPLASH_LINGER: Duration = Duration::from_millis\(1600\);/);
     assert.match(lib, /const SPLASH_FADE: Duration = Duration::from_millis\(480\);/);
     assert.match(lib, /\.initialization_script\(REVEAL_INIT_JS\)/); assert.match(lib, /const REVEAL_INIT_JS: &str = "window\.__HMD_REVEAL__ = 1;";/);
-    assert.match(lib, /window\.hivemindReveal\(\)/);
-    const order = ["splash.set_always_on_top(true)", "main.show()", "main.eval(REVEAL_GO_JS)", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "main.set_focus()"].map((s) => bootFn.indexOf(s));
+    assert.doesNotMatch(lib, /REVEAL_GO_JS|hivemindReveal/, "the v1.2.7 in-page reveal trigger is gone");
+    const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));
     assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `handoff order ${order}`);
     assert.doesNotMatch(bootFn.slice(bootFn.indexOf("main.show()")), /Command::new/, "no console-spawning process in the handoff (zero ConsoleWindowClass flash)");
     assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).app.windows.find((w) => w.label === "splash").alwaysOnTop, true);
+    const mainCfg = JSON.parse(read("src-tauri", "tauri.conf.json")).app.windows.find((w) => w.label === "main");
+    assert.equal(mainCfg.transparent, undefined, "main stays NON-transparent (native Aero Snap, shadow, resizing, Mica)");
   });
-  test("index.html: #hexRevealCanvas covers from the first paint; boot_theme drops it pre-paint where the reveal never plays", () => {
-    assert.ok(html.indexOf('<canvas id="hexRevealCanvas" aria-hidden="true"></canvas>') > html.indexOf("<body") && html.indexOf("hexRevealCanvas") < html.indexOf("/boot_theme.js"));
-    assert.match(boot, /q\.get\("noReveal"\) === "1" \|\| q\.has\("popout"\) \|\| \(window\.matchMedia && window\.matchMedia\("\(prefers-reduced-motion: reduce\)"\)\.matches\)\) c\.parentNode\.removeChild\(c\)/);
-    assert.match(css, /#hexRevealCanvas \{ position: fixed; inset: 0;[^}]*z-index: 2147483000; pointer-events: none;[^}]*animation: hexRevealFailsafe \.25s ease 6s forwards; \}/);
-    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ #hexRevealCanvas \{ display: none; \} \}/);
+  test("index.html / boot_theme.js / styles.css: the opaque #hexRevealCanvas cover is gone for good", () => {
+    for (const [name, src] of [["index.html", html], ["boot_theme.js", boot], ["styles.css", css], ["app.js", app]]) assert.doesNotMatch(src, /hexRevealCanvas|hexRevealFailsafe/, name);
+    assert.match(html, /no reveal cover in this page any more/);
   });
-  test("app.js: ~700 ms centre-outward honeycomb sweep with golden rims; removes itself; skips on prefers-reduced-motion / ?noReveal=1", () => {
-    assert.match(app, /const HEX_REVEAL_MS = 700;/);
+  test("app.js: no in-page reveal; one-shot main_painted after the first real render, with timers so it can never hang", () => {
+    assert.doesNotMatch(app, /function hexReveal\(|HEX_REVEAL_MS|window\.hivemindReveal/);
     assert.match(app, /q\.get\("noReveal"\) === "1" \|\| q\.has\("popout"\) \|\| window\.matchMedia\?\.\("\(prefers-reduced-motion: reduce\)"\)\.matches === true/);
-    assert.match(app, /if \(hexRevealSkipped\(\)\) \{ canvas\.remove\(\); return Promise\.resolve\(false\); \}/);
-    assert.match(app, /delay: \(Math\.hypot\(x - cx, y - cy\) \/ maxD\) \* 0\.64/, "cells open from the centre outward");
-    assert.match(app, /rgba\(255,224,130,/, "warm golden honeycomb rim");
-    assert.match(app, /if \(T < 1\) \{ requestAnimationFrame\(draw\); return; \}\s*canvas\.remove\(\); resolve\(true\);/, "the canvas leaves the DOM when done");
-    assert.match(app, /window\.hivemindReveal = go;/); assert.match(app, /if \(window\.__HMD_REVEAL__\) \{ if \(window\.__HMD_REVEAL_GO__\) go\(\); else setTimeout\(go, 4000\); \}/);
-    assert.ok(app.indexOf("function initHexReveal") < app.indexOf("const S = {"), "runs before the rest of the app boots");
+    assert.match(app, /if \(mainPaintedSent \|\| !IN_SHELL \|\| !window\.__HMD_REVEAL__\) return;/, "boot-created shell window only, exactly once");
+    assert.match(app, /shellInvoke\("main_painted", \{ motion: revealMotionAllowed\(\), reason \}\)\.catch\(\(\) => \{\}\)/);
+    assert.match(app, /requestAnimationFrame\(\(\) => requestAnimationFrame\(\(\) => signalMainPainted\("painted"\)\)\)/, "double rAF = laid out and painted");
+    assert.match(app, /setTimeout\(\(\) => signalMainPainted\("painted-timer"\), 600\);/);
+    assert.match(app, /const MAIN_PAINTED_FALLBACK_MS = 5000;/); assert.match(app, /setTimeout\(\(\) => signalMainPainted\("fallback"\), MAIN_PAINTED_FALLBACK_MS\);/);
+    const bootIife = app.slice(app.indexOf("(async function boot() {"));
+    assert.ok(bootIife.indexOf("await refreshState();") < bootIife.indexOf("afterFirstPaint();"), "after the first state render (sidebar, chats, panes, theme)");
   });
-  test("honeycomb timing math: every cell finishes within the ~700 ms reveal", () => {
-    const maxDelay = 0.64 + 0.04; const CELL = 0.3;
-    assert.ok(maxDelay + CELL <= 1, "last cell done at T <= 1");
-    assert.ok(700 * (maxDelay + CELL) >= 600, "a visible sweep, not an instant cut");
+  test("jigsaw timing math: every piece lands and glints out well inside the 1.6 s splash linger", () => {
+    const maxDelay = 520, maxFlight = 600, glint = 160;
+    assert.ok(maxDelay + maxFlight + glint <= 1600, "assembled before the splash starts fading");
+    assert.ok(maxDelay + 320 >= 600, "a visible piece-by-piece assembly, not an instant cut");
   });
 });
 

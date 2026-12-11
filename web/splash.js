@@ -632,8 +632,8 @@ function frame(now) {
 // Warm distant colony hum (detuned, filtered, breathing voices) + close / mid / far flyby voices bound to the bees on
 // screen: StereoPannerNode L/R panning, true Doppler pitch shift from the radial velocity towards the listener,
 // distance-attenuated low-pass + gain envelope. A DynamicsCompressor keeps it soft and never clipping.
-const HIVE_GAIN = 0.32;       // master level (tasteful)
-const CLIP_GAIN = 0.18;       // optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
+const HIVE_GAIN = 0.105;      // master level: ~1/3 of v1.2.8-v1.2.9-pre 0.32 -> a light but dense hive hum
+const CLIP_GAIN = 0.06;       // ~1/3 of 0.18; optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
 const SOUND_SPEED = 1150;     // px/s in the scene's scale: bee darts give a clearly audible but natural Doppler
 const LAYERS = [
   { layer: "close", maxGain: 0.5, ref: 140 },
@@ -659,14 +659,16 @@ function buildHiveSoundscape(ac) {
   const master = ac.createGain(); master.gain.value = 0;
   const comp = ac.createDynamicsCompressor();
   comp.threshold.value = -20; comp.knee.value = 14; comp.ratio.value = 4; comp.attack.value = 0.008; comp.release.value = 0.3;
-  master.connect(comp).connect(ac.destination);
+  // gentle high-shelf on the bus takes the harsh edge off the wing harmonics, keeping the hum warm
+  const soften = ac.createBiquadFilter(); soften.type = "highshelf"; soften.frequency.value = 2400; soften.gain.value = -4;
+  master.connect(soften).connect(comp).connect(ac.destination);
   const wave = wingWave(ac), nbuf = noiseBuffer(ac, 2.5);
   const starts = [];
   const lfo = (hz, depth, target) => { const o = ac.createOscillator(); o.frequency.value = hz; const g = ac.createGain(); g.gain.value = depth; o.connect(g).connect(target); starts.push(o); return o; };
 
   // --- warm distant colony hum: 6 slightly detuned wing voices breathing organically
   const colony = ac.createGain(); colony.gain.value = 0.5;
-  const colonyLp = ac.createBiquadFilter(); colonyLp.type = "lowpass"; colonyLp.frequency.value = 820; colonyLp.Q.value = 0.5;
+  const colonyLp = ac.createBiquadFilter(); colonyLp.type = "lowpass"; colonyLp.frequency.value = 700; colonyLp.Q.value = 0.5;
   const colonyForm = ac.createBiquadFilter(); colonyForm.type = "peaking"; colonyForm.frequency.value = 470; colonyForm.Q.value = 1.1; colonyForm.gain.value = 5;
   colony.connect(colonyForm).connect(colonyLp).connect(master);
   for (let i = 0; i < 6; i++) {
@@ -727,7 +729,7 @@ function updateAudio(dt) {
     const f = v.base * doppler;
     v.osc.frequency.setTargetAtTime(f, now, 0.025);
     v.airBp.frequency.setTargetAtTime(f * 2.1, now, 0.03);
-    v.lp.frequency.setTargetAtTime(500 + 5200 * near * near, now, 0.05);
+    v.lp.frequency.setTargetAtTime(500 + 3200 * near * near, now, 0.05);
     v.env.gain.setTargetAtTime(v.maxGain * Math.min(1, near * 1.6) * b.alpha, now, 0.06);
     v.pan.pan.setTargetAtTime(clamp(dx / (W * 0.5), -1, 1) * 0.92, now, 0.04);
   }

@@ -23,4 +23,16 @@ for (const rel of files) {
   catch (e) { bad++; console.log(`FAIL ${rel.replace(/\\/g, "/")}\n${e.stderr}`); }
 }
 console.log(`\n${files.length - bad}/${files.length} files OK${bad ? `, ${bad} FAILED` : ""}`);
-process.exit(bad ? 1 : 0);
+
+// v1.2.9: no web UI module may read a top-level const / let / class before it is initialized while it is still being
+// evaluated (v1.2.8's blank-window crash: "Cannot access 'IN_SHELL' before initialization"). See scripts/tdz_audit.mjs.
+const { auditFiles, webModules } = await import("./tdz_audit.mjs");
+const tdz = auditFiles(webModules(root));
+let tdzBad = 0;
+for (const r of tdz) {
+  const rel = path.relative(root, r.file).replace(/\\/g, "/");
+  if (r.error) { tdzBad++; console.log(`FAIL tdz ${rel}: ${r.error}`); }
+  for (const f of r.findings) { tdzBad++; console.log(`FAIL tdz ${rel}:${f.useLine} reads '${f.name}' (declared at line ${f.declLine}) via ${f.via}`); }
+}
+console.log(`${tdz.length - tdz.filter((r) => r.error || r.findings.length).length}/${tdz.length} web modules TDZ-clean${tdzBad ? `, ${tdzBad} FINDING(S)` : ""}`);
+process.exit(bad || tdzBad ? 1 : 0);
