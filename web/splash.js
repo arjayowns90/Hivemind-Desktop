@@ -631,9 +631,10 @@ function frame(now) {
 // ---------------------------------------------------------------- layered multi-bee hive soundscape (Web Audio)
 // Warm distant colony hum (detuned, filtered, breathing voices) + close / mid / far flyby voices bound to the bees on
 // screen: StereoPannerNode L/R panning, true Doppler pitch shift from the radial velocity towards the listener,
-// distance-attenuated low-pass + gain envelope. A DynamicsCompressor keeps it soft and never clipping.
-const HIVE_GAIN = 0.03;       // v1.2.11: ~70% below v1.2.10 (0.105) -> a soft, gentle background hive hum
-const CLIP_GAIN = 0.018;      // v1.2.11: ~70% below 0.06; optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
+// distance-attenuated low-pass + gain envelope. A DynamicsCompressor keeps it soft and never clipping;
+// the master fader sits after it so compressor make-up gain cannot raise the final level.
+const HIVE_GAIN = 0.008;      // v1.2.12: ~73% below v1.2.11 (0.03) -> a whisper-quiet background hive hum
+const CLIP_GAIN = 0.006;      // v1.2.12: ~67% below 0.018; optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
 const SOUND_SPEED = 1150;     // px/s in the scene's scale: bee darts give a clearly audible but natural Doppler
 const LAYERS = [
   { layer: "close", maxGain: 0.35, ref: 140 },
@@ -656,12 +657,16 @@ function wingWave(ac) {
   return ac.createPeriodicWave(real, imag);
 }
 function buildHiveSoundscape(ac) {
+  // gain staging (v1.2.12): voices -> mix -> soften -> comp -> master -> destination. master sits strictly AFTER the
+  // compressor so the compressor's automatic make-up gain can never lift the final output above HIVE_GAIN.
+  const mix = ac.createGain(); mix.gain.value = 1;
   const master = ac.createGain(); master.gain.value = 0;
   const comp = ac.createDynamicsCompressor();
   comp.threshold.value = -20; comp.knee.value = 14; comp.ratio.value = 4; comp.attack.value = 0.008; comp.release.value = 0.3;
   // gentle high-shelf on the bus takes the harsh edge off the wing harmonics, keeping the hum warm
   const soften = ac.createBiquadFilter(); soften.type = "highshelf"; soften.frequency.value = 2400; soften.gain.value = -4;
-  master.connect(soften).connect(comp).connect(ac.destination);
+  mix.connect(soften).connect(comp);
+  comp.connect(master).connect(ac.destination);
   const wave = wingWave(ac), nbuf = noiseBuffer(ac, 2.5);
   const starts = [];
   const lfo = (hz, depth, target) => { const o = ac.createOscillator(); o.frequency.value = hz; const g = ac.createGain(); g.gain.value = depth; o.connect(g).connect(target); starts.push(o); return o; };
@@ -670,7 +675,7 @@ function buildHiveSoundscape(ac) {
   const colony = ac.createGain(); colony.gain.value = 0.5;
   const colonyLp = ac.createBiquadFilter(); colonyLp.type = "lowpass"; colonyLp.frequency.value = 700; colonyLp.Q.value = 0.5;
   const colonyForm = ac.createBiquadFilter(); colonyForm.type = "peaking"; colonyForm.frequency.value = 470; colonyForm.Q.value = 1.1; colonyForm.gain.value = 5;
-  colony.connect(colonyForm).connect(colonyLp).connect(master);
+  colony.connect(colonyForm).connect(colonyLp).connect(mix);
   for (let i = 0; i < 6; i++) {
     const o = ac.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = 200 + i * 9.5 + rand(-3, 3);
     lfo(rand(0.06, 0.21), rand(3, 8), o.frequency);           // slow organic pitch drift
@@ -695,7 +700,7 @@ function buildHiveSoundscape(ac) {
     const env = ac.createGain(); env.gain.value = 0;
     const pan = ac.createStereoPanner(); pan.pan.value = 0;
     osc.connect(am).connect(lp); air.connect(airBp).connect(airG).connect(lp);
-    lp.connect(env).connect(pan).connect(master);
+    lp.connect(env).connect(pan).connect(mix);
     starts.push(osc, air);
     return { ...L, osc, airBp, lp, env, pan, bee: null, prevD: null, base: rand(222, 248), hold: 0 };
   });

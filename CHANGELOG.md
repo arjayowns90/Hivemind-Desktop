@@ -2,6 +2,14 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.12
+
+**Whisper-quiet startup sound**
+- The splash screen's hive hum is now about 75% quieter again, down to a barely-there background whisper. A custom
+  buzz clip (see the FAQ) is lowered by a similar amount.
+- Fixed the audio gain staging: the volume fader now sits after the sound's compressor, so the compressor's automatic
+  make-up gain can no longer push the startup sound louder than intended.
+
 ## v1.2.11
 
 **Quieter startup sound**

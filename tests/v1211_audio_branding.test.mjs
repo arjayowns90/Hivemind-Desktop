@@ -9,16 +9,22 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
 
-describe("v1.2.11 quieter splash audio (web/splash.js)", () => {
+describe("v1.2.11/v1.2.12 quieter splash audio (web/splash.js)", () => {
   const js = read("web", "splash.js");
-  test("master 0.03, clip 0.018, close flyby 0.35; mid / far flybys and 6-voice hum unchanged", () => {
-    assert.match(js, /const HIVE_GAIN = 0\.03;/);
-    assert.match(js, /const CLIP_GAIN = 0\.018;/);
+  test("v1.2.12: master 0.008, clip 0.006, master after compressor, close flyby 0.35; mid / far flybys and 6-voice hum unchanged", () => {
+    assert.match(js, /const HIVE_GAIN = 0\.008;/);
+    assert.match(js, /const CLIP_GAIN = 0\.006;/);
     assert.match(js, /\{ layer: "close", maxGain: 0\.35, ref: 140 \}/);
     assert.match(js, /\{ layer: "mid", maxGain: 0\.3, ref: 220 \}/);
     assert.match(js, /\{ layer: "far", maxGain: 0\.18, ref: 320 \}/);
     assert.match(js, /for \(let i = 0; i < 6; i\+\+\)/);
     assert.match(js, /createStereoPanner/);
+    assert.match(js, /const mix = ac\.createGain\(\); mix\.gain\.value = 1;/);
+    assert.match(js, /mix\.connect\(soften\)\.connect\(comp\);/);
+    assert.match(js, /comp\.connect\(master\)\.connect\(ac\.destination\)/, "master strictly after the compressor");
+    assert.doesNotMatch(js, /master\.connect\(soften\)/, "master no longer feeds the compressor");
+    assert.match(js, /colonyLp\)\.connect\(mix\)/); assert.match(js, /connect\(pan\)\.connect\(mix\)/);
+    assert.ok(js.indexOf("comp.connect(master)") > js.indexOf("mix.connect(soften).connect(comp)"));
   });
 });
 
@@ -56,10 +62,12 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri)", () => {
     assert.match(rs, /spawn_audio_session_branding\(\);\n\s+Ok\(\(\)\)/);
     assert.match(rs, /RunEvent::Exit = event \{\s*save_window_states\(handle\);\s*kill_backend\(handle\);\s*AUDIO_BRANDING_STOP\.store\(true, Ordering::SeqCst\);/);
   });
-  test("CHANGELOG v1.2.11 is the newest entry and covers both changes", () => {
+  test("CHANGELOG v1.2.12 is newest (master after compressor, whisper-quiet) and v1.2.11 covers both changes", () => {
     const log = read("CHANGELOG.md");
     const at = log.indexOf("## v1.2.11");
-    assert.ok(at > 0 && at < log.indexOf("## v1.2.10"));
+    const at12 = log.indexOf("## v1.2.12");
+    assert.ok(at12 > 0 && at12 < at && at < log.indexOf("## v1.2.10"));
+    const v12 = log.slice(at12, at); assert.match(v12, /compressor/); assert.match(v12, /quieter/);
     const v = log.slice(at, log.indexOf("## v1.2.10"));
     assert.match(v, /70% quieter/); assert.match(v, /Volume Mixer/); assert.match(v, /Hivemind Desktop/);
   });

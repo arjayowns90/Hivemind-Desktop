@@ -317,13 +317,13 @@ describe("v1.2.9 jigsaw shell wiring (src-tauri, web/reveal.*)", () => {
 });
 
 describe("v1.2.9 version, changelog, wiring, privacy", () => {
-  test("version 1.2.11 everywhere; CHANGELOG v1.2.9 hotfix entry; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.12 everywhere; CHANGELOG v1.2.9 hotfix entry; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.11");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.11");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.11"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.11"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.11/);
+    assert.equal(pkg.version, "1.2.12");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.12");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.12"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.12"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.12/);
     const log = read("CHANGELOG.md");
     assert.ok(log.indexOf("## v1.2.9") > 0 && log.indexOf("## v1.2.9") < log.indexOf("## v1.2.8"), "v1.2.9 is the newest entry");
     const v = log.slice(log.indexOf("## v1.2.9"), log.indexOf("## v1.2.8"));
@@ -358,16 +358,17 @@ describe("v1.2.9 version, changelog, wiring, privacy", () => {
 describe("v1.2.9 softer splash hive audio (~1/3 of the v1.2.8 master gain, warmer top end)", () => {
   const js = read("web", "splash.js");
   const num = (re) => Number((js.match(re) || [])[1]);
-  test("v1.2.11 quiet gains: master 0.03 + clip 0.018 (~70% below v1.2.10's 0.105 / 0.06), close flyby peak 0.35, dense multi-voice hum + flybys intact", () => {
+  test("v1.2.12 whisper-quiet gains: master 0.008 + clip 0.006 (~73% below v1.2.11's 0.03 / 0.018), close flyby peak 0.35, dense multi-voice hum + flybys intact", () => {
     const hive = num(/const HIVE_GAIN = ([\d.]+);/), clip = num(/const CLIP_GAIN = ([\d.]+);/);
-    assert.equal(hive, 0.03, `HIVE_GAIN ${hive} == 0.03`); assert.ok(hive <= 0.105 * 0.31, "HIVE_GAIN ~70% below 0.105");
-    assert.equal(clip, 0.018, `CLIP_GAIN ${clip} == 0.018`); assert.ok(clip <= 0.06 * 0.31, "CLIP_GAIN ~70% below 0.06");
+    assert.equal(hive, 0.008, `HIVE_GAIN ${hive} == 0.008`); assert.ok(hive <= 0.03 * 0.27, "HIVE_GAIN ~73% below 0.03");
+    assert.equal(clip, 0.006, `CLIP_GAIN ${clip} == 0.006`); assert.ok(clip <= 0.018 * 0.34, "CLIP_GAIN ~67% below 0.018");
     assert.match(js, /\{ layer: "close", maxGain: 0\.35, ref: 140 \}/, "close flyby peak trimmed to 0.35");
     assert.match(js, /for \(let i = 0; i < 6; i\+\+\)/, "6 colony voices"); assert.match(js, /layer: "close"[\s\S]*layer: "mid"[\s\S]*layer: "far"/);
   });
-  test("harsh high-frequency edge softened: master high-shelf cut, lower colony + flyby low-pass ceilings", () => {
+  test("harsh high-frequency edge softened: bus high-shelf cut, lower colony + flyby low-pass ceilings", () => {
     assert.match(js, /soften\.type = "highshelf"; soften\.frequency\.value = 2400; soften\.gain\.value = -4;/);
-    assert.match(js, /master\.connect\(soften\)\.connect\(comp\)\.connect\(ac\.destination\)/);
+    assert.match(js, /mix\.connect\(soften\)\.connect\(comp\);/);
+    assert.match(js, /comp\.connect\(master\)\.connect\(ac\.destination\)/, "master strictly after the compressor");
     assert.ok(num(/colonyLp\.frequency\.value = (\d+);/) <= 720);
     assert.match(js, /v\.lp\.frequency\.setTargetAtTime\(500 \+ 3200 \* near \* near/);
   });
