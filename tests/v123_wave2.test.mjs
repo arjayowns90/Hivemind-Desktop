@@ -356,9 +356,9 @@ describe("v1.2.3 Wave 2: tray / exit / notifications in the web UI", () => {
     assert.match(app, /exportMarkdown: \(t\) => exportThreadMarkdown\(t\)/);
     assert.match(app, /\/api\/threads\/\$\{encodeURIComponent\(t\.id\)\}\/markdown/);
   });
-  test("hard constraints: version 1.2.7, zero npm dependencies, this suite in npm test", () => {
+  test("hard constraints: version 1.2.8, zero npm dependencies, this suite in npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.7"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
+    assert.equal(pkg.version, "1.2.8"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.match(pkg.scripts.test, /tests\/v123_wave2\.test\.mjs/); assert.match(pkg.scripts.test, /tests\/v123_wave2_shell\.test\.mjs/);
   });
 });

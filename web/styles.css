@@ -1819,3 +1819,28 @@ body[data-style="claude"][data-palette="light"] a.fc-name:hover { color: #b4532f
 #hexRevealCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2147483000; pointer-events: none; background: #0d0b08; animation: hexRevealFailsafe .25s ease 6s forwards; }
 @keyframes hexRevealFailsafe { to { opacity: 0; visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { #hexRevealCanvas { display: none; } }
+
+/* v1.2.8 Live Folder Sync panel (Settings › Window, Tray & Startup and the ↓ Import modal). Long folder paths ellipsize
+   (full path on hover) - nothing here ever scrolls sideways. */
+.ls-panel { display: grid; gap: 8px; min-width: 0; }
+.ls-panel.off .ls-rows { opacity: .55; }
+.ls-rows { display: grid; gap: 6px; min-width: 0; }
+.ls-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line-soft, var(--line)); border-radius: 9px; background: var(--surface-2, transparent); min-width: 0; }
+.ls-row.on { border-color: var(--accent-border, var(--line)); }
+.ls-check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12.5px; cursor: pointer; }
+.ls-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ls-dot.ok { background: var(--ok); }
+.ls-dot.miss { background: var(--danger); opacity: .8; }
+.ls-main { display: grid; min-width: 0; }
+.ls-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+.ls-main small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls-acts { display: inline-flex; gap: 4px; }
+.ls-edit { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+.ls-edit[hidden] { display: none; }
+.ls-edit input { min-width: 0; }
+.ls-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.ls-panel.compact .ls-master small { display: none; }
+.imp-sync { margin-top: 8px; border-top: 1px solid var(--line-soft, var(--line)); padding-top: 6px; }
+.imp-sync > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 0 6px; }
+.imp-sync[open] > summary { color: var(--text, inherit); }
+@media (max-width: 560px) { .ls-row { grid-template-columns: auto auto minmax(0, 1fr); } .ls-acts { grid-column: 1 / -1; justify-content: flex-end; } }

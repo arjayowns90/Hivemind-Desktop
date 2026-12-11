@@ -46,6 +46,8 @@ export function threadMenu(t, ctx) {
     },
     // v1.2.3 Wave 2: <thread-title>.md with timestamps, speaker labels and message bodies
     { label: "Export as Markdown", icon: "⤓", title: "Download this chat as a .md file", action: call(ctx.exportMarkdown, t) },
+    // v1.2.8 Antigravity Catch-Up Handoff: writes <dataDir>/handoff/<id>.md, copies a 1-line "catch up" prompt
+    { label: "Copy Catch-Up for Antigravity", icon: "⇢", title: "Save this chat's Hivemind turns as a catch-up file and copy a prompt for Antigravity", action: call(ctx.copyHandoff, t) },
     "-",
     { label: t.archived ? "Unarchive" : "Archive", icon: "▤", action: call(ctx.updateThread, t, { archived: !t.archived }) },
     { label: "Delete", icon: "✕", danger: true, action: call(ctx.deleteThread, t) },

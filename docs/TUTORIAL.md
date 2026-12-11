@@ -287,6 +287,13 @@ Hivemind threads stay at the top.
 **Export as Markdown.** Right-click a thread and choose **Export as Markdown** to save the whole
 conversation as a `.md` file.
 
+**Catch Antigravity up.** Continued an Antigravity chat inside Hivemind? Right-click the thread and choose **Copy
+Catch-Up for Antigravity**. Hivemind saves the turns that happened in Hivemind (messages, attached images, file changes
+and tool steps, but not the history Antigravity already has) to a catch-up file in the `handoff` folder of its own data
+folder, and copies a one-line prompt. Paste it into Antigravity and it reads the file. The file also updates by itself
+after every new Hivemind reply on an imported Antigravity chat, and `handoff/latest.json` lists the newest catch-up
+files. Hivemind never writes into Antigravity's own folders.
+
 **Voice mode.** Talk to Queen Bee instead of typing:
 
 - **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on this computer),

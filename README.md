@@ -59,7 +59,11 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   clickable web / file links; images open in a resizable side panel.
 - **📦 Guided installer.** Two optional setup pages: **Select Installed AI CLIs** and **Import Chats from Other
   CLIs**. Each auto-detects what's installed on this computer, read-only, and has a **Browse...** button for folders it can't find.
-  The picked chats are imported once on first launch, never twice.
+  The picked chats are imported once on first launch, never twice, and then stay live-synced.
+- **🔄 Live Folder Sync.** Imported Claude Code, Codex and Antigravity chats stay up to date on their own. New chats
+  and new replies show up automatically, without clicking Import. Hivemind only reads the CLI's files and never changes
+  them. Your pins, renamed titles, projects and replies you added in Hivemind are kept. Turn it on or off, and pick
+  the folders it watches, in **Settings → Window, Tray & Startup** or the **↓ Import** window.
 - **⬆ In-place updates.** Running a newer installer upgrades over the old version without an uninstall step and
   never touches your data.
 - **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
@@ -174,7 +178,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.7 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.8 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

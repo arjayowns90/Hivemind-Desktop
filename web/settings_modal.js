@@ -1,12 +1,13 @@
 // Settings modal (2-column snap layout): UI style switch + palettes, Account Safety Guards, Hardware & Anti-Lockup
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
-import { api, apiDelete, esc, longName, providerColor, toast } from "./api.js";
+import { api, apiDelete, apiPatch, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
 import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
 import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
+import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 
 const PALETTES = [
@@ -24,7 +25,7 @@ const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable
 const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {} }) {
+export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -62,7 +63,8 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
   }
 
   let kbEditor = null;
-  function close() { kbEditor?.destroy(); kbEditor = null; back.hidden = true; back.innerHTML = ""; const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian"); }
+  let liveSyncPanel = null;
+  function close() { kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null; back.hidden = true; back.innerHTML = ""; const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian"); }
 
   const num = (k, label, min, max, hint) => `<label class="field">${label}<input type="number" data-safety="${k}" min="${min}" max="${max}" step="1" value="${esc(draft.safety[k])}"><small>${hint}</small></label>`;
   const rerender = (id) => { const prev = section; section = id; if (back.querySelector(`[data-content="${id}"]`)) render(); section = prev; };
@@ -194,10 +196,13 @@ ${customizer ? customizerHtml() : ""}`;
         </div>
         <div class="key-row" style="margin-top:14px"><button type="button" class="btn" data-wtour>▶ Replay Quick Tour</button><span class="muted">The Welcome card and the 6-step tour of the main window (also in Ctrl+K).</span></div>
         <div class="key-row" style="margin-top:8px"><button type="button" class="btn danger" data-wquit>⏻ Exit Hivemind Desktop</button><span class="muted">Stops every worker and the local server, then quits.</span></div></div>
+        <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date: new chats and replies appear automatically (checked every few seconds, and instantly when you open a chat). Your pins, renames, projects and replies made here are never overwritten.</p><div data-ls-host></div></div>
         <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Extra folders scanned by Import Chats (besides each CLI's default folder). Picked on the installer's "Import Chats" page or set here. Read-only — Hivemind never writes to a CLI's own files. Leave empty to use only the default folder.</p>
           <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Absolute folder path · default: ${esc(hint)}</small></label>`).join("")}</div>
           <div class="key-row" style="margin-top:8px"><button type="button" class="btn" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
       c.querySelector("[data-wtour]").onclick = () => { close(); tour?.replay(); };
+      liveSyncPanel?.destroy();
+      liveSyncPanel = mountLiveSyncPanel(c.querySelector("[data-ls-host]"), { api, apiPatch, toast, pickFolder, onChange: () => onSaved?.() });
       c.querySelector("[data-chatdirs-save]").onclick = async () => {
         const m = c.querySelector("[data-chatdirs-msg]");
         const dirs = Object.fromEntries([...c.querySelectorAll("[data-chatdir]")].map((i) => [i.dataset.chatdir, i.value.trim()]));

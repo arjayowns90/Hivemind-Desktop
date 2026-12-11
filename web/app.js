@@ -421,6 +421,8 @@ const settings = createSettings({
   windowCtl: { inShell: () => IN_SHELL, setFlag: (k, v) => setWindowFlag(k, v), getStartWithWindows: () => (IN_SHELL ? shellInvoke("win_get_start_with_windows") : Promise.resolve(false)), quit: () => quitApp() },
   // v1.2.3 Wave 3: "Replay Quick Tour" button (Settings › Window, Tray & Startup)
   tour: { replay: () => replayTour() },
+  // v1.2.8 Live Folder Sync: native folder picker for the watched CLI folders (desktop app only)
+  pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null,
   onUpdateStatus: (s) => renderUpdatePill(s), // v1.2.5 GitHub Releases check
 });
 
@@ -673,10 +675,18 @@ function renderChatPane(id, force = false) {
   cp.el.querySelector(".cp-form").hidden = !th;
 }
 function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
+/** v1.2.8 Live Folder Sync: opening an imported chat checks its CLI log instantly (one stat(); parsed only if it grew). */
+function syncOpenedThread(id) {
+  const t = S.st?.threads?.find((x) => x.id === id);
+  if (!t?.importedKey) return;
+  api(`/api/sync/thread/${encodeURIComponent(id)}`, {}).then((r) => { if (r?.updated) refreshSoon(); }).catch(() => {});
+}
+const pickSyncFolder = (title) => shellInvoke("win_pick_folder", { title });
 /** Show a thread in the main chat (marks it read). */
 function openThread(id) {
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
+  syncOpenedThread(id);
   const t = S.st?.threads?.find((x) => x.id === id);
   if (t?.unread) api(`/api/threads/${encodeURIComponent(id)}/update`, { unread: false }).then(() => { t.unread = false; renderSidebar(); }).catch(() => {});
 }
@@ -711,8 +721,9 @@ async function openImportedThread(t) {
   if (th.projectId && th.projectId !== S.st.activeProjectId) await selectProject(th.projectId);
   S.threadId = th.id; localStorage.setItem("hmd_thread", th.id);
   renderSidebar(); renderChat(true); setTab("chat");
+  syncOpenedThread(th.id);
 }
-$("#importThreads").onclick = () => openChatImport({ back: $("#modalBack"), api, toast, onImported: (t) => openImportedThread(t) });
+$("#importThreads").onclick = () => openChatImport({ back: $("#modalBack"), api, apiPatch, toast, onImported: (t) => openImportedThread(t), pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null });
 $("#addThread").onclick = async () => {
   try { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
@@ -1208,6 +1219,7 @@ const menuCtx = {
   isActiveProject: (p) => p?.id === S.st?.activeProjectId,
   editResend: (index) => startEdit(index), isBusy: () => S.busy.has(S.threadId), // v1.2.5 Edit & Resend
   exportMarkdown: (t) => exportThreadMarkdown(t), // v1.2.3 Wave 2
+  copyHandoff: (t) => copyHandoffPrompt(t), // v1.2.8 Antigravity Catch-Up Handoff
   // v1.2.5: dark edit menu (text fields / selected text), divider lines, top bar
   cut: (st) => editCommand("cut", st), copySelection: (st) => copyText(st.selection, "selection"), paste: (st) => pasteInto(st.field), selectAll: (st) => selectAllIn(st),
   dividerAction: (name) => dock.dividerAction(name, menuSplitter), toggleLayoutEditor: () => toggleLayoutEditor(),
@@ -2114,6 +2126,8 @@ function connect() {
   ["checkpoint", "worktrees", "git"].forEach((t) => on(t, () => { refreshSoon(); if (dock.isVisible("diffs")) loadDiffs(); else if (S.st?.activeProjectId) loadGit(); }));
   // v1.2.2: compaction rewrote a thread / context setting changed / notes.md relay / subtle notices
   on("state", () => refreshSoon());
+  // v1.2.8 Live Folder Sync: new / updated imported chats (smart chat diff keeps the open chat and its charts steady)
+  on("sync", (d) => { refreshSoon(); try { window.dispatchEvent(new CustomEvent("hmd-sync", { detail: d })); } catch { /* old webview */ } });
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
   on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); });
@@ -2470,6 +2484,15 @@ async function exportThreadMarkdown(t) {
     const name = (() => { const m = /filename\*=UTF-8''([^;]+)/i.exec(cd); try { return m ? decodeURIComponent(m[1]) : "chat.md"; } catch { return "chat.md"; } })();
     downloadText(await r.text(), name, "text/markdown");
     toast(`Exported ${name}`, { ms: 1800 });
+  } catch (e) { failToast(e); }
+}
+
+// ---- v1.2.8 thread menu "Copy Catch-Up for Antigravity": GET /api/threads/<id>/handoff -> prompt on the clipboard
+async function copyHandoffPrompt(t) {
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(t.id)}/handoff`);
+    const n = Number(r?.newTurnsCount) || 0;
+    await copyText(r.prompt, `Antigravity catch-up link (${n} new turn${n === 1 ? "" : "s"})`);
   } catch (e) { failToast(e); }
 }
 

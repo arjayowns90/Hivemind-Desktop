@@ -801,6 +801,10 @@ function antigravityFiles(root) {
   return out;
 }
 const FINDERS = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles };
+/** v1.2.8: candidate chat logs of ONE source under ONE root folder (readdir only, read-only). */
+export function findChatFiles(source, root) { try { return FINDERS[source] ? FINDERS[source](root) : []; } catch { return []; } }
+/** v1.2.8: the Antigravity transcript of one conversation folder (null when missing). */
+export function antigravityTranscript(root, id) { return CHAT_ID_RE.test(String(id || "")) ? antigravityFile(root, id) : null; }
 
 /** Stable chat id from the file name (Claude forks share their parent's sessionId, so the file stem is the id). */
 export function idOf(c) {
@@ -1024,6 +1028,21 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
   const seen = new Set();
   const out = chats.filter((x) => CHAT_ID_RE.test(String(x.id || "")) && (seen.has(x.key) ? false : seen.add(x.key))).sort((a, b) => b.updatedAt - a.updatedAt);
   return { chats: out, hidden, zstdSupported: ZSTD_SUPPORTED && zstd !== false };
+}
+
+/**
+ * v1.2.8 Live Folder Sync: parse ONE candidate file ({ source, root, file, stem }) with the same rich parsers as Import
+ * (pasted images, visualizations, file-change cards) and return the importable chat, or null when it holds no turns.
+ */
+export async function loadChatFile(c, { zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
+  const st = safeStat(c.file);
+  if (!st?.isFile()) return null;
+  const cand = { ...c, mtime: st.mtimeMs || Date.now(), size: st.size ?? null };
+  const parsed = await parseChatFile(cand, { zstd, max, attachmentsDir });
+  if (!parsed.messages.some((m) => m.role !== "system")) return null;
+  const title = await resolveTitle(cand, parsed);
+  const id = idOf(cand);
+  return { ...summaryOf(cand, { title, parsed }), id, key: importedKey(c.source, id), messages: parsed.messages, truncated: parsed.truncated, total: parsed.total ?? null };
 }
 
 /** Back-compat: just the visible chats, newest first (async since v1.2.3 - logs are streamed). */

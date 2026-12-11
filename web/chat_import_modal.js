@@ -4,6 +4,7 @@
 // (POST /api/import/rescan re-reads every untouched imported chat) and a note about cloud-only web chats.
 import { esc } from "./api.js";
 import { formatMsgTime, formatMsgTimeFull } from "./render_utils.js";
+import { mountLiveSyncPanel } from "./live_sync_panel.js";
 
 export const IMPORT_FILTERS = Object.freeze([["all", "All"], ["claude", "Claude Code"], ["codex", "Codex"], ["antigravity", "Antigravity"]]);
 export const CLOUD_ONLY_NOTE = "claude.ai Chat-tab and ChatGPT web conversations are cloud-only (not stored on this PC), so they can't be imported.";
@@ -44,16 +45,18 @@ export function rowMeta(c, { now = Date.now(), locale, timeZone } = {}) {
 /**
  * Open the import modal. deps: { back (modal backdrop element), api, toast, onImported(thread) }
  */
-export function openChatImport({ back, api, toast, onImported }) {
+export function openChatImport({ back, api, apiPatch = null, toast, onImported, pickFolder = null }) {
   let chats = null; let hidden = {}; let source = "all"; let q = ""; let error = null; let showHidden = false; let scanning = false;
   const busy = new Set();
-  const close = () => { back.hidden = true; back.innerHTML = ""; };
+  let syncPanel = null;
+  const close = () => { syncPanel?.destroy(); syncPanel = null; back.hidden = true; back.innerHTML = ""; };
   back.innerHTML = `<div class="modal small import-modal" role="dialog" aria-label="Import CLI chats">
     <div class="imp-head"><h3>Import chats</h3><button class="set-close" data-x aria-label="Close">×</button></div>
     <input type="search" class="ext-search" data-q placeholder="Search by title, project or id…">
     <div class="imp-filters" data-filters></div>
     <div class="imp-list" data-list><div class="muted">Scanning Claude Code, Codex &amp; Antigravity sessions…</div></div>
     <div class="imp-foot"><span class="grow" data-hidden></span><button type="button" class="btn sm" data-rescan data-tip="Re-read every imported chat you haven't continued here and refresh this list">↻ Re-scan</button></div>
+    ${apiPatch ? `<details class="imp-sync"><summary>Live Folder Sync — keep imported chats up to date automatically</summary><div data-ls-host></div></details>` : ""}
     <div class="imp-note">${esc(CLOUD_ONLY_NOTE)}</div></div>`;
   back.hidden = false;
   back.querySelector("[data-x]").onclick = close;
@@ -61,6 +64,9 @@ export function openChatImport({ back, api, toast, onImported }) {
   const qi = back.querySelector("[data-q]"); qi.focus();
   qi.oninput = () => { q = qi.value; drawList(); };
   back.querySelector("[data-rescan]").onclick = () => rescan();
+  // v1.2.8: Live Folder Sync controls (toggle, watched folders, last-synced time, Sync now)
+  const lsHost = back.querySelector("[data-ls-host]");
+  if (lsHost) syncPanel = mountLiveSyncPanel(lsHost, { api, apiPatch, toast, pickFolder, compact: true, onChange: () => load() });
 
   function drawFilters() {
     const n = sourceCounts(chats || []);

@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset } from "./state_store.mjs";
+import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { discoverAll, buildModelCatalog, canonicalDirectModel } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
@@ -29,7 +29,9 @@ import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diff
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
+import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
+import { handoffPrompt } from "./handoff.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -136,6 +138,7 @@ export async function startServer({
   openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
   updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
   ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
+  liveSyncOptions = {}, // v1.2.8: Live Folder Sync overrides ({ pollMs, startDelayMs, watch, debounceMs }); false = off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -305,6 +308,8 @@ export async function startServer({
       } catch { /* never derail a run */ }
     }
     broadcast(type, data);
+    // v1.2.8 Live Folder Sync: a thread whose sync was held back by the active-turn guard syncs as soon as it is idle.
+    if (type === "queen_busy" && data?.busy === false && data.threadId) { try { liveSync?.turnFinished(data.threadId); } catch { /* not started yet */ } }
   };
   // ---- v1.2 Plugins / Skills / Rules / MCP (filesystem scans are cached for a few seconds) ----
   const activeProjectPath = () => { const pr = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null; return pr?.path || null; };
@@ -352,6 +357,13 @@ export async function startServer({
     },
     ...guardOptions,
   });
+
+  // v1.2.8 Live CLI Folder Sync (read-only on the CLI folders; first pass ~1.5 s after startup, after the one-time import).
+  const liveSync = liveSyncOptions === false ? null : new LiveSync({
+    store, homeDir, dataDir, broadcast, attachmentsDir: importAttDir, waitFor: chatImportDone,
+    isThreadBusy: (id) => orchestrator.isThreadBusy(id), ...liveSyncOptions,
+  });
+  const liveSyncOff = () => ({ enabled: false, running: false, watching: 0, sources: {}, readOnly: true });
 
   // v1.2.1: background scheduler. Runs go through orchestrator.handleMessage, so protocol, SAVE locks,
   // Account Safety and Hardware Anti-Lockup guards all apply exactly as for a typed chat message.
@@ -841,6 +853,13 @@ export async function startServer({
         res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}` });
         return res.end(text);
       }
+      // v1.2.8 Antigravity Catch-Up Handoff: (re)write <dataDir>/handoff/<id>.md and return a 1-line prompt to paste
+      const hoMatch = m === "GET" ? /^\/api\/threads\/([\w-]+)\/handoff$/.exec(p) : null;
+      if (hoMatch) {
+        if (!store.getThread(hoMatch[1])) return send(res, 404, { error: "unknown thread" });
+        const h = store.writeHandoff(hoMatch[1]);
+        return send(res, 200, { ok: true, path: h.path, newTurnsCount: h.newTurnsCount, updatedAt: h.updatedAt, prompt: handoffPrompt(h.path) });
+      }
       if (m === "GET" && p === "/api/project/files") {
         if ([...url.searchParams.keys()].some(k => k !== "projectId")) return send(res, 400, { error: "Unexpected path parameter" });
         const project = store.getProject(url.searchParams.get("projectId") || store.state.activeProjectId);
@@ -1157,6 +1176,47 @@ export async function startServer({
         extChanged();
         return send(res, 200, { dryRun: false, ...r });
       }
+      // ---- v1.2.8 Live CLI Folder Sync
+      if (m === "GET" && p === "/api/sync/status") return send(res, 200, liveSync ? liveSync.status() : liveSyncOff());
+      if (m === "POST" && p === "/api/sync/now") {
+        if (!liveSync) return send(res, 200, { result: null, status: liveSyncOff() });
+        const result = await liveSync.syncNow({ reason: "manual" });
+        return send(res, 200, { result, status: liveSync.status() });
+      }
+      if ((m === "PATCH" || m === "POST") && p === "/api/sync/config") {
+        const body = await readBody(req, 16 * 1024);
+        if (!body || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "config must be an object" });
+        const bad = Object.keys(body).find((k) => !["enabled", "sources", "dirs"].includes(k));
+        if (bad) return send(res, 400, { error: `unknown key: ${bad} (allowed: enabled, sources, dirs)` });
+        let dirs = null;
+        if ("dirs" in body) {
+          if (!body.dirs || typeof body.dirs !== "object" || Array.isArray(body.dirs)) return send(res, 400, { error: "dirs must be an object" });
+          dirs = {};
+          for (const [k, v] of Object.entries(body.dirs)) {
+            if (!IMPORT_SOURCES.includes(k)) return send(res, 400, { error: `dirs keys must be ${IMPORT_SOURCES.join(", ")}` });
+            dirs[k] = validateSyncDir(v); // absolute, existing folder, no ".." (throws a 400)
+          }
+        }
+        const cfg = {};
+        if ("enabled" in body) cfg.enabled = body.enabled;
+        if ("sources" in body) cfg.sources = body.sources;
+        // validate everything before saving anything
+        if (Object.keys(cfg).length) { const { explicit: _x, ...cur } = store.getLiveSyncConfig(); normalizeLiveSync(cfg, cur); }
+        if (dirs && Object.keys(dirs).length) store.setChatImportDirs(dirs);
+        if (Object.keys(cfg).length) store.setLiveSyncConfig(cfg);
+        return send(res, 200, liveSync ? await liveSync.reconfigure() : liveSyncOff());
+      }
+      if (m === "POST" && (mm = p.match(/^\/api\/sync\/thread\/([\w-]+)$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        return send(res, 200, liveSync ? await liveSync.syncThread(mm[1]) : { synced: false, reason: "disabled" });
+      }
+      if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        // Opening an imported thread: one stat() of its CLI log, re-parsed only when it changed (capped wait).
+        let sync = null;
+        if (liveSync) { try { sync = await Promise.race([liveSync.syncThread(mm[1]), new Promise((r) => setTimeout(() => r({ synced: false, reason: "timeout" }), 4000).unref?.())]); } catch (e) { sync = { synced: false, reason: String(e?.message || e) }; } }
+        return send(res, 200, { thread: store.getThread(mm[1]), messages: store.getMessages(mm[1]), sync });
+      }
       // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
       if (m === "GET" && p === "/api/import/chats") {
         // v1.2.3: real top-level chats only (classified from each log's head); ?all=1 adds worker / sub-agent runs.
@@ -1245,16 +1305,19 @@ export async function startServer({
     server.listen(port, host, () => { server.off("error", reject); resolve(); });
   });
   boundPort = server.address().port;
+  liveSync?.start();
   const url = `http://${host}:${boundPort}`;
 
   let closed = false;
   const close = async () => {
     if (closed) return; closed = true;
     clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
+    try { await liveSync?.stop(); } catch { /* best effort */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
     if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
+    try { store.flushHandoffs(); } catch { /* best effort */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
     for (const c of clients) { try { c.end(); } catch { /* gone */ } }
@@ -1263,7 +1326,7 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

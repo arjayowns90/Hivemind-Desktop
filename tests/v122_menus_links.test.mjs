@@ -483,7 +483,7 @@ describe("5. context menus: engine + every surface wired", () => {
     const { calls, ctx } = rec();
     const t = { id: "thr_1", title: "Chat", projectId: "p1", pinned: false, unread: false, archived: false };
     const items = threadMenu(t, ctx);
-    assert.deepEqual(labels(items), ["Open", "Split into side pane", "-", "Pin", "Mark as unread", "Rename", "Fork thread", "Move to project", "Copy", "Export as Markdown", "-", "Archive", "Delete"]);
+    assert.deepEqual(labels(items), ["Open", "Split into side pane", "-", "Pin", "Mark as unread", "Rename", "Fork thread", "Move to project", "Copy", "Export as Markdown", "Copy Catch-Up for Antigravity", "-", "Archive", "Delete"]);
     assert.deepEqual(labels(threadMenu({ ...t, pinned: true, unread: true, archived: true }, ctx)).filter((l) => /^(Pin|Unpin|Mark as|Archive|Unarchive)\b/.test(l)), ["Unpin", "Mark as read", "Unarchive"]);
     const move = find(items, "Move to project").submenu;
     assert.deepEqual(labels(move), ["Alpha", "Beta", "-", "No project"]);
@@ -577,6 +577,6 @@ describe("5. context menus: engine + every surface wired", () => {
     const pkg = JSON.parse(read("package.json"));
     assert.match(pkg.scripts.test, /tests\/v122_menus_links\.test\.mjs/);
     assert.ok(!pkg.dependencies && !pkg.devDependencies);
-    assert.equal(pkg.version, "1.2.7");
+    assert.equal(pkg.version, "1.2.8");
   });
 });

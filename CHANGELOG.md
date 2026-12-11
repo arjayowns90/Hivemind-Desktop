@@ -2,6 +2,49 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.8
+
+**Live Folder Sync: imported chats stay up to date on their own**
+- **New chats and replies appear automatically.** Once you've brought chats in from Claude Code, Codex or
+  Antigravity, Hivemind keeps watching those folders. A chat you start or continue in the CLI shows up in the
+  sidebar within seconds, and the open chat updates in place without flickering. Charts already on screen don't
+  reload.
+- **Read-only, as before.** Hivemind only looks at and reads the CLI's session files. It never writes, renames, locks
+  or deletes anything in `~/.claude`, `~/.codex` or `~/.gemini`, and it starts no programs to do this.
+- **Quick and light.** Hivemind remembers each file's size and last-changed time in `live_sync_index.json` in its
+  own data folder. A file is read again only after it actually changes. Checks happen 1.5 seconds after startup,
+  every 15 seconds in the background, as soon as Windows reports a change in a watched folder, and when you open an
+  imported chat.
+- **Your changes are kept.** Pins, projects, checkpoints and chats you renamed in Hivemind are never overwritten.
+  Replies you added in Hivemind are kept too:
+  - Claude Code and Codex: a reply that also reaches the CLI's log isn't shown twice.
+  - Antigravity: new turns are added and your Hivemind replies stay where they are.
+- **Safe while a reply is running.** A chat that Hivemind is replying in right now is left alone until the reply
+  finishes, then synced.
+- **Nothing is lost.** If a CLI deletes a session file, the chat stays in Hivemind. If you delete an imported chat
+  in Hivemind, sync won't bring it back. The first time a folder is watched, only chats you already imported are
+  updated; older chats you never imported stay one click away in **↓ Import**.
+- **Controls.** A **Live Folder Sync** section in **Settings → Window, Tray & Startup** and in the **↓ Import**
+  window. It has an on/off switch, a switch for each CLI, the watched folder (with **Edit** and, in the desktop app,
+  **Browse…**), whether the folder was found, the last sync time and **Sync now**. It's on by default for every CLI
+  you've imported chats from.
+
+**Antigravity Catch-Up Handoff**
+- **Copy Catch-Up for Antigravity.** Right-click a thread and choose **Copy Catch-Up for Antigravity**. Hivemind saves
+  a short catch-up file in the `handoff` folder of its own data folder and copies a one-line prompt ("Catch up on what we
+  worked on in Hivemind Desktop by reading: …"). Paste the prompt into Antigravity.
+  - For an imported chat, the file lists only the turns that happened in Hivemind, not the history Antigravity already
+    has. Each turn shows the time, who wrote it (you, Queen Bee or the model), the message, attached images, file
+    changes (+added / -removed) and short tool steps. It keeps the 120 newest turns and stays around 120 KB or less.
+  - It updates by itself after every new Hivemind turn on an imported Antigravity chat. `handoff/latest.json` lists the
+    30 newest catch-up files, so Antigravity can find the latest one when you just say "catch up from Hivemind".
+  - Hivemind never writes into Antigravity's own folders. File names only use letters, digits, `-` and `_`.
+
+**Installer**
+- **Import Chats page fits at every scale.** The note at the bottom of the "Import Chats from Other CLIs" page was
+  cut in half when it wrapped onto a second line. The three folder rows are now more compact, and the note has room
+  for two full lines above the bottom edge. The text now explains that ticked folders stay live-synced.
+
 ## v1.2.7
 
 **Imported Codex and Claude Code chats now look like they do in those apps**

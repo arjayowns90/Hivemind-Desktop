@@ -159,6 +159,10 @@ matched by its tool and session id, so running the installer again, or clicking 
 second copy of a chat you already have. The installer's one-time import runs in the background after the window opens
 and is capped at the newest 200 chats; everything else stays one click away in **↓ Import**.
 
+Since v1.2.8, **Live Folder Sync** keeps those chats up to date: new chats and new replies in the CLI's folder show up
+in Hivemind on their own. It is read-only too, so it never changes the CLI's files. If a CLI deletes a session file,
+the chat stays in Hivemind.
+
 ## Where did the window go when I clicked ×?
 
 It's in the Windows **system tray**, next to the clock. Your bees keep working. Click the tray icon to bring the window

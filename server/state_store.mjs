@@ -13,6 +13,7 @@ import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs"
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
+import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -244,6 +245,92 @@ export function migrateChatImportDirs(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return out;
   for (const k of IMPORT_SOURCES) out[k] = cleanImportDir(v[k]) || "";
   return out;
+}
+
+// ------------------------------------------------ v1.2.8 Live CLI Folder Sync (config + merge rules)
+
+/** Sources whose Hivemind replies are written back to the CLI's own log by --resume (two-way); Antigravity is one-way. */
+export const LIVE_SYNC_TWO_WAY = Object.freeze(["claude", "codex"]);
+const LIVE_SYNC_KEYS = Object.freeze(["enabled", "sources"]);
+
+/** Strict validation of a settings.liveSync patch ({ enabled?, sources?: { claude?, codex?, antigravity? } }). */
+export function normalizeLiveSync(v, cur) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("liveSync must be an object");
+  for (const k of Object.keys(v)) if (!LIVE_SYNC_KEYS.includes(k)) throw new Error(`liveSync keys must be ${LIVE_SYNC_KEYS.join(", ")}`);
+  const out = { enabled: cur?.enabled !== false, sources: { claude: false, codex: false, antigravity: false, ...(cur?.sources || {}) } };
+  if ("enabled" in v) {
+    if (typeof v.enabled !== "boolean") throw new Error("liveSync.enabled must be true or false");
+    out.enabled = v.enabled;
+  }
+  if ("sources" in v) {
+    if (!v.sources || typeof v.sources !== "object" || Array.isArray(v.sources)) throw new Error("liveSync.sources must be an object");
+    for (const [k, val] of Object.entries(v.sources)) {
+      if (!IMPORT_SOURCES.includes(k)) throw new Error(`liveSync.sources keys must be ${IMPORT_SOURCES.join(", ")}`);
+      if (typeof val !== "boolean") throw new Error(`liveSync.sources.${k} must be true or false`);
+      out.sources[k] = val;
+    }
+  }
+  for (const k of Object.keys(out.sources)) if (!IMPORT_SOURCES.includes(k)) delete out.sources[k];
+  return out;
+}
+
+const syncNorm = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 4000);
+/** Same conversational turn? (user <-> user; a Hivemind queen / worker / assistant reply <-> an imported assistant reply). */
+function sameTurn(local, ext) {
+  const lr = local.role === "user" ? "user" : ["queen", "worker", "assistant"].includes(local.role) ? "assistant" : null;
+  if (!lr || lr !== (ext.role === "user" ? "user" : ext.role === "assistant" ? "assistant" : null)) return false;
+  const a = syncNorm(local.text); const b = syncNorm(ext.text);
+  if (!a || !b) return false;
+  return a === b || (Math.min(a.length, b.length) >= 12 && (a.includes(b) || b.includes(a)));
+}
+const isLocalMsg = (m) => m?.meta?.imported !== true;
+/** Two-way dedupe: a local turn only matches a transcript copy written within this window of it (when both are dated). */
+export const SYNC_MATCH_WINDOW_MS = 6 * 60 * 60 * 1000;
+const dated = (m) => Number.isFinite(m?.at) && m.at > 0;
+const withinWindow = (a, b) => !dated(a) || !dated(b) || Math.abs(a.at - b.at) <= SYNC_MATCH_WINDOW_MS;
+const realTurns = (list) => list.reduce((n, m) => n + (m.role === "system" ? (Number.isInteger(m.meta?.omitted) ? m.meta.omitted : 0) : 1), 0);
+
+/**
+ * v1.2.8 pure merge for Live Folder Sync. `current` = the thread's stored messages, `fresh` = the freshly parsed CLI
+ * transcript (already shaped by importedMessageList, meta.imported === true). Rules:
+ *  - every Hivemind-only (local) message is kept, with its id / meta / usage / checkpoint links, in its own order;
+ *  - two-way sources (Claude Code / Codex --resume): a transcript copy of a turn Hivemind already holds locally is
+ *    dropped (the local copy wins), so continued turns never show twice; an unflushed local tail simply stays. Only
+ *    GENUINELY NEW transcript entries (ones that did not inherit an id from the already-synced imported prefix) dated
+ *    within SYNC_MATCH_WINDOW_MS of the local turn can match, so a later local "yes" / "ok" / "continue" never drops
+ *    a historic imported turn with the same text;
+ *  - one-way sources (Antigravity): the synced prefix is replaced and local replies are never touched;
+ *  - unchanged imported turns keep their message ids (smart chat diff: no flashing, no reloaded charts);
+ *  - a transcript with fewer real turns than already synced (file rewritten / truncated) is refused (never shrinks).
+ * Returns { list, changed, refused? }.
+ */
+export function mergeSyncedMessages(current, fresh, { twoWay = false } = {}) {
+  const cur = Array.isArray(current) ? current : [];
+  const oldImported = cur.filter((m) => !isLocalMsg(m));
+  const local = cur.filter(isLocalMsg);
+  if (realTurns(fresh) < realTurns(oldImported)) return { list: cur, changed: false, refused: "shorter" };
+  // keep ids of unchanged imported turns
+  const ids = new Map();
+  for (const m of oldImported) { const k = `${m.role}\u0000${m.at}\u0000${m.text}`; if (!ids.has(k)) ids.set(k, []); ids.get(k).push(m.id); }
+  const inherited = new Set();
+  let ext = fresh.map((m, i) => { const q = ids.get(`${m.role}\u0000${m.at}\u0000${m.text}`); if (!q?.length) return m; inherited.add(i); return { ...m, id: q.shift() }; });
+  if (twoWay && local.length) {
+    // never match inside the already-synced prefix: start after the last entry that inherited an imported id
+    const firstNew = inherited.size ? Math.max(...inherited) + 1 : 0;
+    const drop = new Set(); let from = firstNew;
+    for (const l of local) {
+      for (let i = from; i < ext.length; i++) if (!drop.has(i) && !inherited.has(i) && withinWindow(l, ext[i]) && sameTurn(l, ext[i])) { drop.add(i); from = i + 1; break; }
+    }
+    ext = ext.filter((_, i) => !drop.has(i));
+  }
+  // stable merge of the two ordered sequences by time (ties: transcript first); each keeps its own internal order
+  const list = []; let i = 0; let j = 0;
+  const atOf = (m) => (Number.isFinite(m?.at) ? m.at : 0);
+  while (i < ext.length || j < local.length) {
+    if (j >= local.length || (i < ext.length && atOf(ext[i]) <= atOf(local[j]))) list.push(ext[i++]); else list.push(local[j++]);
+  }
+  const sig = (l) => l.map((m) => `${m.id}|${m.role}|${m.text.length}|${m.at}|${JSON.stringify(m.meta || {}).length}`).join("\n");
+  return { list, changed: sig(list) !== sig(cur) };
 }
 
 export function defaultDataDir(env = process.env, platform = process.platform) {
@@ -752,8 +839,12 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
 }
 
 export class StateStore {
-  constructor({ dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange } = {}) {
+  constructor({ dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS } = {}) {
     this.dataDir = dataDir;
+    // v1.2.8 Antigravity Catch-Up Handoff: thread ids whose <dataDir>/handoff/<id>.md is due for a deferred refresh
+    this.handoffDelayMs = handoffDelayMs;
+    this.handoffPending = new Set();
+    this.handoffTimer = null;
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
@@ -1074,6 +1165,7 @@ export class StateStore {
     if ("title" in body) {
       if (typeof body.title !== "string" || !body.title.trim() || /[\r\n]/.test(body.title)) throw new Error("title must be a non-empty single line");
       patch.title = body.title.trim().slice(0, 200);
+      patch.titleCustomized = true; // v1.2.8: a user rename is never overwritten by Live Folder Sync / Re-scan
     }
     for (const k of ["pinned", "unread", "archived"]) {
       if (!(k in body)) continue;
@@ -1133,6 +1225,7 @@ export class StateStore {
       if (msgs) this.state.messages[id] = msgs;
       throw e;
     }
+    try { removeHandoff(this.dataDir, t); } catch { /* best-effort: never blocks the delete */ }
     this.emit("thread", { id, deleted: true });
     return { ok: true, id };
   }
@@ -1206,6 +1299,7 @@ export class StateStore {
     const t = {
       id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
       importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
+      syncedTitle: String(title || "Imported chat").slice(0, 200), // v1.2.8: last title read from the CLI's own files
       ...(typeof importedCwd === "string" && importedCwd ? { importedCwd: importedCwd.slice(0, 1024) } : {}),
     };
     const list = importedMessageList(t, messages, now);
@@ -1221,7 +1315,7 @@ export class StateStore {
 
   /** v1.2.3: an imported thread nobody has continued inside Hivemind (every message is still an imported one). */
   isUntouchedImport(t) {
-    if (!t?.importedKey) return false;
+    if (!t?.importedKey || t.syncFrozen) return false;
     return (this.state.messages[t.id] || []).every((m) => m?.meta?.imported === true);
   }
 
@@ -1236,7 +1330,7 @@ export class StateStore {
     const list = importedMessageList(t, chat.messages, now);
     if (!list.length) return false;
     this.state.messages[t.id] = list;
-    if (chat.title && !keepTitle) t.title = String(chat.title).slice(0, 200);
+    if (chat.title && !keepTitle && !t.titleCustomized) { t.title = String(chat.title).slice(0, 200); t.syncedTitle = t.title; }
     const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
     if (ats.length) t.updatedAt = Math.max(...ats);
     if (save) this.save();
@@ -1271,6 +1365,91 @@ export class StateStore {
     return this.state.importRefreshV3;
   }
 
+  // ------------------------------------------------ v1.2.8 Live CLI Folder Sync
+
+  /**
+   * Live Folder Sync config. Until the user changes it, it is derived (never written): ON, watching every CLI the user
+   * already brought chats from (installer "Import Chats" page, earlier imports or a custom chat folder).
+   */
+  getLiveSyncConfig() {
+    const saved = this.state.settings.liveSync;
+    if (saved && typeof saved === "object") { try { return { ...normalizeLiveSync({}, saved), explicit: true }; } catch { /* derived below */ } }
+    const on = new Set();
+    for (const s of this.state.setupPreset?.chatImport?.sources || []) if (IMPORT_SOURCES.includes(s)) on.add(s);
+    for (const t of this.state.threads) { const src = t?.importedKey ? String(t.importedKey).slice(0, String(t.importedKey).indexOf(":")) : ""; if (IMPORT_SOURCES.includes(src)) on.add(src); }
+    const dirs = this.getChatImportDirs();
+    for (const s of IMPORT_SOURCES) if (dirs[s]) on.add(s);
+    return { enabled: true, sources: Object.fromEntries(IMPORT_SOURCES.map((s) => [s, on.has(s)])), explicit: false };
+  }
+
+  /** Validate + persist a Live Folder Sync patch ({ enabled?, sources? }). Rolled back when the save fails. */
+  setLiveSyncConfig(patch = {}) {
+    const { explicit: _e, ...cur } = this.getLiveSyncConfig();
+    const next = normalizeLiveSync(patch, cur);
+    const prev = this.state.settings.liveSync;
+    this.state.settings.liveSync = next;
+    try { this.save(); } catch (e) { if (prev === undefined) delete this.state.settings.liveSync; else this.state.settings.liveSync = prev; throw e; }
+    this.emit("settings", { liveSync: next });
+    return { ...next, explicit: true };
+  }
+
+  /** Validate + persist custom chat folders (same rules as settings.chatImportDirs). */
+  setChatImportDirs(patch = {}) {
+    const next = normalizeChatImportDirs(patch, this.state.settings.chatImportDirs);
+    const prev = this.state.settings.chatImportDirs;
+    this.state.settings.chatImportDirs = next;
+    try { this.save(); } catch (e) { this.state.settings.chatImportDirs = prev; throw e; }
+    this.emit("settings", { chatImportDirs: next });
+    return { ...next };
+  }
+
+  /**
+   * v1.2.8 Live Folder Sync of ONE imported thread from a fresh read of its CLI log (`chat` as returned by
+   * loadChatFile). Never touches pin, project, archive, checkpoints or Hivemind-only turns (see mergeSyncedMessages);
+   * the title follows the CLI only while the user has not renamed the thread. Returns { changed, added, refused? }.
+   */
+  liveSyncThread(threadId, chat, { save = true } = {}) {
+    const t = this.getThread(threadId);
+    if (!t?.importedKey || !Array.isArray(chat?.messages)) return { changed: false, added: 0, refused: "invalid" };
+    const source = String(t.importedKey).slice(0, String(t.importedKey).indexOf(":"));
+    const fresh = importedMessageList(t, chat.messages);
+    if (!fresh.some((m) => m.role !== "system")) return { changed: false, added: 0, refused: "empty" };
+    const cur = this.state.messages[t.id] || [];
+    const twoWay = LIVE_SYNC_TWO_WAY.includes(source);
+    let r;
+    if (t.syncFrozen) {
+      // Compacted / Edit & Resend: the stored history up to the cutoff is the user's and is never rebuilt (dropped
+      // turns never come back). Only transcript entries with a REAL timestamp after the cutoff are merged in.
+      const cutoff = Number(t.syncCutoffAt) || 0;
+      const after = (m) => dated(m) && m.at > cutoff;
+      const head = cur.filter((m) => !after(m));
+      const tail = cur.filter(after);
+      const freshAfter = fresh.filter((m, i) => dated(chat.messages[i]) && after(m));
+      const rt = freshAfter.length ? mergeSyncedMessages(tail, freshAfter, { twoWay }) : { list: tail, changed: false, refused: "frozen" };
+      r = { ...rt, list: [...head, ...rt.list] };
+    } else r = mergeSyncedMessages(cur, fresh, { twoWay });
+    let titled = false;
+    const diskTitle = typeof chat.title === "string" && chat.title.trim() ? chat.title.trim().slice(0, 200) : null;
+    if (diskTitle) {
+      if (typeof t.syncedTitle !== "string") t.syncedTitle = diskTitle; // pre-1.2.8 thread: adopt as baseline, never retitle
+      if (diskTitle !== t.syncedTitle) {
+        if (!t.titleCustomized && t.title === t.syncedTitle) { t.title = diskTitle; titled = true; }
+        t.syncedTitle = diskTitle;
+      }
+    }
+    if (!r.changed && !titled) return { changed: false, added: 0, ...(r.refused ? { refused: r.refused } : {}) };
+    const added = Math.max(0, r.list.length - cur.length);
+    if (r.changed) {
+      this.state.messages[t.id] = r.list.map((m) => (m.threadId === t.id ? m : { ...m, threadId: t.id }));
+      const last = Math.max(0, ...r.list.map((m) => (Number.isFinite(m.at) ? m.at : 0)));
+      if (last > (Number(t.updatedAt) || 0)) t.updatedAt = last;
+    }
+    t.syncedAt = Date.now();
+    if (save) this.save();
+    this.emit("thread", t);
+    return { changed: true, added };
+  }
+
   addMessage(threadId, { role, text, meta = {}, usage = null }) {
     const t = this.getThread(threadId);
     if (!t) throw new Error("unknown thread");
@@ -1287,7 +1466,38 @@ export class StateStore {
     t.updatedAt = msg.at;
     this.save();
     this.emit("message", msg);
+    // v1.2.8: a Hivemind turn on an Antigravity-imported thread refreshes its catch-up handoff file (deferred, error-safe)
+    try { if (shouldAutoHandoff(t, msg)) this.queueHandoff(t.id); } catch { /* never breaks message saving */ }
     return msg;
+  }
+
+  // ------------------------------------------------ v1.2.8 Antigravity Catch-Up Handoff
+
+  /** Schedule a non-blocking refresh of a thread's handoff file (coalesced; runs off the request path). */
+  queueHandoff(threadId) {
+    this.handoffPending.add(threadId);
+    if (this.handoffTimer) return;
+    this.handoffTimer = setTimeout(() => { this.handoffTimer = null; this.flushHandoffs(); }, this.handoffDelayMs);
+    this.handoffTimer.unref?.();
+  }
+
+  /** Write every pending handoff now. Errors are swallowed per thread. Returns [{ threadId, ok, path?, error? }]. */
+  flushHandoffs() {
+    if (this.handoffTimer) { clearTimeout(this.handoffTimer); this.handoffTimer = null; }
+    const ids = [...this.handoffPending];
+    this.handoffPending.clear();
+    const out = [];
+    for (const id of ids) {
+      if (!this.getThread(id)) continue;
+      try { const r = writeHandoff(this, id); out.push({ threadId: id, ok: true, path: r.path, newTurnsCount: r.newTurnsCount }); } catch (e) { out.push({ threadId: id, ok: false, error: String(e?.message || e) }); }
+    }
+    return out;
+  }
+
+  /** On-demand handoff for any thread (GET /api/threads/:id/handoff). Throws on unknown thread / write failure. */
+  writeHandoff(threadId) {
+    this.handoffPending.delete(threadId);
+    return writeHandoff(this, threadId);
   }
 
   getMessages(threadId) { return this.state.messages[threadId] || []; }
@@ -1335,13 +1545,14 @@ export class StateStore {
     const { imported: _imp, ...meta } = orig.meta && typeof orig.meta === "object" ? orig.meta : {};
     const edited = { ...orig, text: text.slice(0, 200_000), at: now, meta: { ...meta, edited: true, editedAt: now } };
     delete edited.usage;
-    const prev = { list: all, cli: t.cliSessions, resume: t.resumeSessionId, updatedAt: t.updatedAt };
+    const prev = { list: all, cli: t.cliSessions, resume: t.resumeSessionId, updatedAt: t.updatedAt, frozen: this.freezeSync(t, now) };
     this.state.messages[threadId] = [...all.slice(0, index), edited];
     t.cliSessions = {};
     if (t.resumeSessionId) t.resumeSessionId = null;
     t.updatedAt = now;
     try { this.save(); } catch (e) {
       this.state.messages[threadId] = prev.list; t.cliSessions = prev.cli; t.resumeSessionId = prev.resume; t.updatedAt = prev.updatedAt;
+      this.unfreezeSync(t, prev.frozen);
       throw e;
     }
     this.emit("thread", t);
@@ -1361,14 +1572,30 @@ export class StateStore {
     return this.upsertWorker({ id: workerId, reviews: [...list, r].slice(-10), reviewVerdict: r.verdict, reviewScore: r.score });
   }
 
+  /**
+   * v1.2.8: an imported thread whose history the user reshaped (Compact / Edit & Resend) is frozen for Live Folder
+   * Sync: syncFrozen + syncCutoffAt are persisted on the thread so a later sync never re-adds the dropped turns.
+   * Returns the previous flags (for rollback).
+   */
+  freezeSync(t, now = Date.now()) {
+    const prev = { syncFrozen: t.syncFrozen, syncCutoffAt: t.syncCutoffAt };
+    if (t.importedKey) { t.syncFrozen = true; t.syncCutoffAt = now; }
+    return prev;
+  }
+
+  unfreezeSync(t, prev) {
+    for (const k of ["syncFrozen", "syncCutoffAt"]) { if (prev?.[k] === undefined) delete t[k]; else t[k] = prev[k]; }
+  }
+
   /** v1.2.2: replace a thread's message list (auto-compact / Compact now). Rolled back when the save fails. */
   setMessages(threadId, list) {
     const t = this.getThread(threadId);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     if (!Array.isArray(list)) throw new Error("messages must be an array");
     const prev = this.state.messages[threadId];
+    const frozen = this.freezeSync(t);
     this.state.messages[threadId] = list.map((m) => ({ ...m, threadId }));
-    try { this.save(); } catch (e) { this.state.messages[threadId] = prev; throw e; }
+    try { this.save(); } catch (e) { this.state.messages[threadId] = prev; this.unfreezeSync(t, frozen); throw e; }
     this.emit("state", { threadId, messages: this.state.messages[threadId].length });
     return this.state.messages[threadId];
   }

@@ -8,7 +8,7 @@
 ; defaultDataDir() in server/state_store.mjs). The CLI page stores CLI ids only - never user names - and the file is applied
 ; once on first launch (then marked "applied": true).
 ; v1.2.3: the chat page adds the chat folders the user confirmed (or browsed to) as "chatImport"; those are the only
-; paths ever written. The JSON is written as UTF-16LE with a BOM so non-ASCII folder names survive intact, and every
+; paths ever written. v1.2.8: those folders also seed the app's read-only Live Folder Sync (managed later in Settings). The JSON is written as UTF-16LE with a BOM so non-ASCII folder names survive intact, and every
 ; path goes through HmdJsonEscape (backslash -> \\, quote -> \") so Windows paths always produce valid JSON.
 ;
 ; Pure ASCII on purpose (no charset ambiguity in makensis). Standard headers are guarded so re-including them after
@@ -84,7 +84,7 @@
     ${NSD_CreateText} 0 ${TY} 100% 12u "${DIR}"
     Pop ${TX}
     ${NSD_Check} ${CB}
-    ${NSD_SetText} ${ST} "Found - ready to import"
+    ${NSD_SetText} ${ST} "Found - ready to sync"
   ${Else}
     ${NSD_CreateText} 0 ${TY} 100% 12u ""
     Pop ${TX}
@@ -581,14 +581,17 @@
       Abort
     ${EndIf}
 
-    ${NSD_CreateLabel} 0 0 100% 20u "Ticked folders are imported once on first launch (read-only: your CLI files are never changed). Use Browse... to pick a folder that was not found."
+    ; v1.2.8 layout (dialog units, 140u interior): note 0-20u | 3 rows on a 28u stride (checkbox / status / Browse... at
+    ; Y, 12-13u tall; path box at Y+14u, 12u tall) ending at 104u | bottom note 110u-132u (room for 2 lines at 150% DPI),
+    ; leaving 8u of clear margin above the footer line. The old 34u stride ended at 136u and clipped a wrapped note.
+    ${NSD_CreateLabel} 0 0 100% 20u "Ticked folders stay live-synced (read-only: your CLI files are never modified). Use Browse... to pick any folder not found."
     Pop $R0
 
-    !insertmacro HMD_IMPORT_ROW $HmdImpCbClaude $HmdImpStClaude $HmdImpBtClaude $HmdImpTxClaude $HmdImpDetClaude "$PROFILE\.claude\projects" 24u 38u "Claude Code" HmdImpBrowseClaude
-    !insertmacro HMD_IMPORT_ROW $HmdImpCbCodex $HmdImpStCodex $HmdImpBtCodex $HmdImpTxCodex $HmdImpDetCodex "$PROFILE\.codex\sessions" 58u 72u "Codex CLI" HmdImpBrowseCodex
-    !insertmacro HMD_IMPORT_ROW $HmdImpCbAgy $HmdImpStAgy $HmdImpBtAgy $HmdImpTxAgy $HmdImpDetAgy "$PROFILE\.gemini\antigravity\brain" 92u 106u "Antigravity" HmdImpBrowseAgy
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbClaude $HmdImpStClaude $HmdImpBtClaude $HmdImpTxClaude $HmdImpDetClaude "$PROFILE\.claude\projects" 22u 36u "Claude Code" HmdImpBrowseClaude
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbCodex $HmdImpStCodex $HmdImpBtCodex $HmdImpTxCodex $HmdImpDetCodex "$PROFILE\.codex\sessions" 50u 64u "Codex CLI" HmdImpBrowseCodex
+    !insertmacro HMD_IMPORT_ROW $HmdImpCbAgy $HmdImpStAgy $HmdImpBtAgy $HmdImpTxAgy $HmdImpDetAgy "$PROFILE\.gemini\antigravity\brain" 78u 92u "Antigravity" HmdImpBrowseAgy
 
-    ${NSD_CreateLabel} 0 124u 100% 12u "Already-imported chats are never duplicated. You can import more any time with the Import button."
+    ${NSD_CreateLabel} 0 110u 100% 22u "New chats and replies sync automatically. Manage folders anytime in Settings."
     Pop $R0
 
     nsDialogs::Show
