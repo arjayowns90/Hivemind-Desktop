@@ -211,7 +211,8 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.deepEqual(calls, [["dock", "projects"], ["rail", "projects"], ["open", [0, 0]], ["collapse", "projects", false], ["undo"]]);
     assert.ok(!labels(panelMenu("chat:t1", ctx)).includes("Pop out window ↗"), "chat-thread panes do not pop out");
     const p = { id: "p1", name: "A", path: "x" };
-    assert.ok(labels(projectMenu(p, { isActiveProject: () => true })).includes("Toggle project panes"));
+    // v1.2.5: the confusing pane toggle is gone from the project menu (clicking a project never docks a pane)
+    assert.ok(!labels(projectMenu(p, { isActiveProject: () => true })).includes("Toggle project panes"));
     assert.ok(!labels(projectMenu(p, { isActiveProject: () => false })).includes("Toggle project panes"));
   });
   test("static wiring: Esc fix, resize engine, edge tabs, hold-move, undo, thread drag-out, CSS", () => {
@@ -219,11 +220,11 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(dock, /drag\.cancelled = true;/, "Esc marks the drag cancelled instead of leaving suppressClick stuck");
     assert.doesNotMatch(dock, /endDrag\(\); suppressClick = true; \} \}\);/, "the v1.2.2 Esc bug is gone");
     for (const s of ["planDividerDrag(", "catchLine(", "snapLine(", "ev.altKey", "dock-edge-tab", "dock-strip", "data-expand", "Ctrl+Z", "startHeldDrag", "runAction(binds[\"divider.dblclick\"]", "elementsFromPoint", "dock-tab-marker", "Swap with", "Stack with"]) assert.ok(dock.includes(s), s);
-    for (const s of ["createHoldMove(", "chatPaneId(p.id)", "toggleProjectPanes", "reorderStageTabs", "renderChatPanes()", "dock.undo()", "aspectBucketSticky("]) assert.ok(app.includes(s), s);
+    for (const s of ["createHoldMove(", "chatPaneId(p.id)", "latestThreadOf(", "reorderStageTabs", "renderChatPanes()", "dock.undo()", "aspectBucketSticky("]) assert.ok(app.includes(s), s);
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.4");
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.5");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });

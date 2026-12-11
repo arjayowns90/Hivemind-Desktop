@@ -10,12 +10,12 @@ import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
-import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree } from "./flex_tree.js";
+import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml } from "./render_utils.js";
+import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
-import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu } from "./menu_items.js";
+import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
@@ -23,7 +23,7 @@ import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
-import { createQuickSearch } from "./quick_search.js";
+import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
 
@@ -31,6 +31,8 @@ import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
 const S = {
   st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
   live: new Map(), thinking: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
+  // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
+  busy: new Set(), queue: new Map(), editing: null, newChatReady: false,
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -343,6 +345,7 @@ const settings = createSettings({
   windowCtl: { inShell: () => IN_SHELL, setFlag: (k, v) => setWindowFlag(k, v), getStartWithWindows: () => (IN_SHELL ? shellInvoke("win_get_start_with_windows") : Promise.resolve(false)), quit: () => quitApp() },
   // v1.2.3 Wave 3: "Replay Quick Tour" button (Settings › Window, Tray & Startup)
   tour: { replay: () => replayTour() },
+  onUpdateStatus: (s) => renderUpdatePill(s), // v1.2.5 GitHub Releases check
 });
 
 // ------------------------------------------------------------------ v1.2.3 Wave 3: Welcome card + Quick Tour
@@ -444,6 +447,7 @@ $("#silk").addEventListener("animationend", () => $("#silk").classList.remove("r
 $("#metricsOn").onclick = () => $("#btnMetrics").click();
 $("#btnMetrics").onclick = async () => {
   const on = !(S.st?.metricsEnabled);
+  metricsUserToggle = on; // an explicit ON always brings the panel back (even if it was closed by hand earlier)
   try { const snap = await api("/api/metrics/toggle", { enabled: on }); S.st.metricsEnabled = snap.enabled; applyMetrics(snap); } catch (e) { toast(e.message, { error: true }); }
 };
 $("#btnSync").onclick = async () => {
@@ -489,7 +493,8 @@ function renderSidebar() {
   $("#projList").innerHTML = projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}${p.pinned ? " pinned" : ""}" data-tip="${esc(p.name)}${p.pinned ? " · pinned" : ""} · right-click for more">${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span></li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
   const threads = threadsForProject();
   const archived = threadsForProject({ archived: true });
-  if (!threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId)) S.threadId = threads[0]?.id || null;
+  // v1.2.5: a project picked with no threads yet stays on an empty chat (ready for a new one) instead of borrowing one.
+  if (S.threadId ? !threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = threads[0]?.id || null;
   const { native, groups } = groupThreadsByOrigin(threads);
   const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more">${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span></li>`;
   const rows = native.map(threadRow);
@@ -508,13 +513,9 @@ function renderSidebar() {
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
-// v1.2.3 (2cord server-icon toggle): clicking the ACTIVE project again docks / re-opens its panes.
-const PROJECT_PANES = ["threads", "diffs", "terminal"];
-function toggleProjectPanes() {
-  if (POPOUT) return;
-  if (!dock.toggleGroup(PROJECT_PANES)) toast("This layout has no separate project panes to toggle (Threads / Diffs / Terminal share a stack with other panels)", { ms: 2600 });
-}
-$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (!li) return; if (li.dataset.id === S.st?.activeProjectId) toggleProjectPanes(); else selectProject(li.dataset.id); });
+// v1.2.5: left-clicking ANY project (the active one included) selects it and switches the main chat to that project's
+// most recent thread. It never docks, closes or hides a pane (the old "toggle project panes" click is gone).
+$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (!li) return; selectProject(li.dataset.id); });
 $("#threadList").addEventListener("click", (e) => {
   if (e.target.closest("[data-archived-toggle]")) {
     showArchived = !showArchived; try { localStorage.setItem("hmd_show_archived", showArchived ? "1" : "0"); } catch { /* storage blocked */ }
@@ -556,6 +557,7 @@ function createChatPane(id) {
     + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread">Send</button></form>`;
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-cp=main]")) { goToThread(tid); return; }
+    if (copyReplyFromClick(e.target, S.st?.messages?.[tid], copyText, msgText)) return; // this pane's own thread
     const copyBtn = e.target.closest("[data-copy-code]"); // v1.2.3: code Copy, smart links + attachment chips work here too
     if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
     const link = e.target.closest("[data-link-kind]");
@@ -595,13 +597,24 @@ function renderChatPane(id, force = false) {
 function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
 /** Show a thread in the main chat (marks it read). */
 function openThread(id) {
-  S.threadId = id; localStorage.setItem("hmd_thread", id);
-  renderSidebar(); renderChat(true);
+  S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
+  renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   const t = S.st?.threads?.find((x) => x.id === id);
   if (t?.unread) api(`/api/threads/${encodeURIComponent(id)}/update`, { unread: false }).then(() => { t.unread = false; renderSidebar(); }).catch(() => {});
 }
+/** v1.2.5: the project's most recently updated (non-archived) thread, or null. */
+function latestThreadOf(projectId) {
+  return [...(S.st?.threads || [])].filter((t) => t.projectId === projectId && !t.archived).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0] || null;
+}
 async function selectProject(id) {
-  try { await api("/api/projects/active", { projectId: id }); S.st.activeProjectId = id; S.threadId = null; renderSidebar(); renderChat(true); loadGit(); loadPlanned(); } catch (e) { toast(e.message, { error: true }); }
+  try {
+    if (id !== S.st?.activeProjectId) await api("/api/projects/active", { projectId: id });
+    S.st.activeProjectId = id;
+    const t = latestThreadOf(id);
+    S.editing = null;
+    if (t) { openThread(t.id); } else { S.threadId = null; S.newChatReady = true; renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); }
+    loadGit(); loadPlanned();
+  } catch (e) { toast(e.message, { error: true }); }
 }
 $("#projPill").onclick = (e) => {
   e.stopPropagation();
@@ -623,7 +636,7 @@ async function openImportedThread(t) {
 }
 $("#importThreads").onclick = () => openChatImport({ back: $("#modalBack"), api, toast, onImported: (t) => openImportedThread(t) });
 $("#addThread").onclick = async () => {
-  try { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
+  try { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
 function addProjectModal() {
   const back = $("#modalBack");
@@ -673,7 +686,33 @@ export function md(text) {
 /** Imported user turns go through the wrapper safety net; native messages render as typed. */
 // Wrapper-stripping applies to imported USER turns only (assistant replies may legitimately contain "## My request:").
 const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.text);
+const attSrc = (u) => (String(u).startsWith("/api/") ? withToken(u) : previewUrl(u));
 const attHtml = (m) => attachmentsHtml(m.meta?.attachments, { imageSrc: (u) => (String(u).startsWith("/api/") ? withToken(u) : previewUrl(u)) });
+/** v1.2.5: small muted footer under every reply: Copy · provider / CLI badge · relative time. */
+// v1.2.5: plus the real token / cost pill of that turn when the CLI reported usage (e.g. 1.4k in · 620 out · $0.012)
+/**
+ * v1.2.5 Wave 3: "View turn diff" + "↩ Undo changes" pills on the assistant turn that changed files (checkpoint).
+ * Undo asks inline first (S.cpConfirm) and is itself undoable (the server records a safety checkpoint).
+ */
+const cpPillsHtml = (m) => {
+  const c = m.meta?.checkpoint; if (!c?.id) return "";
+  const cp = (currentThread()?.checkpoints || []).find((x) => x.checkpointId === c.id) || null;
+  const n = cp?.filesChanged ?? c.filesChanged ?? 0;
+  const view = `<button type="button" class="cp-pill" data-cp-diff="${esc(c.id)}" data-tip="What changed this turn">View turn diff · ${n} file${n === 1 ? "" : "s"}</button>`;
+  if (!cp) return `<div class="cp-pills">${view}</div>`;
+  if (cp.revertedAt) return `<div class="cp-pills">${view}<span class="cp-pill done" data-tip="These changes were undone">↩ undone</span></div>`;
+  if (S.cpConfirm === c.id) return `<div class="cp-pills confirm">${view}<span class="cp-ask">Undo ${n} file change${n === 1 ? "" : "s"} from this turn? Your current state is saved first.</span><button type="button" class="cp-pill" data-cp-undo-no>Cancel</button><button type="button" class="cp-pill undo" data-cp-undo-yes="${esc(c.id)}">↩ Undo changes</button></div>`;
+  return `<div class="cp-pills">${view}<button type="button" class="cp-pill undo" data-cp-undo="${esc(c.id)}" data-tip="Restore the files this turn touched (asks first)">↩ Undo changes</button></div>`;
+};
+async function revertCheckpoint(id) {
+  const tid = S.threadId; S.cpConfirm = null;
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(id)}/revert`, { confirm: true });
+    toast(`↩ Undone: ${r.restored.length} restored, ${r.removed.length} removed`);
+  } catch (e) { toast(e.message, { error: true }); }
+  await refreshState(); if (S.st?.activeProjectId) loadGit();
+}
+const msgFootHtml = (mi, m, badge) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg="${mi}" aria-label="Copy reply" data-tip="Copy reply"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M3 10.5V3.6C3 3 3.5 2.5 4.1 2.5H10.5"/></svg></button>${badge}${usagePillHtml(m.usage)}${footTimeHtml(m.at)}</div>`;
 
 // ------------------------------------------------------------------ chat
 const chatScroll = $("#chatScroll");
@@ -683,14 +722,14 @@ function scrollChat(force = false) { if (force || stickBottom) requestAnimationF
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
 const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[]"));
 
-function workerCard(w, text, { live = false } = {}) {
+function workerCard(w, text, { live = false, usage = null } = {}) {
   const pid = w?.providerId || "";
   const name = w?.name || w?.id || "worker";
   const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "";
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
   return `<div class="wcard${collapsed.has(key) ? " collapsed" : ""}" style="--wc:${providerColor(pid)}" data-card="${esc(key)}">
-    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name">${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span></div>
+    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name">${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
 }
 
@@ -701,23 +740,38 @@ function renderChat(force = false) {
   const html = [];
   msgs.forEach((m, mi) => {
     if (m.role === "user") {
-      html.push(`<div class="msg user" data-mi="${mi}"><div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div><div class="msg-head">${esc(me)}${msgTimeHtml(m.at)}</div><div class="msg-body">${md(msgText(m))}${attHtml(m)}</div></div>`);
+      // v1.2.5 (Antigravity layout): right-aligned rounded bubble, no name / avatar header; image attachments are square
+      // tiles perched above the bubble, other files stay compact chips inside it. Full time on hover.
+      const att = userAttachmentsHtml(m.meta?.attachments, { imageSrc: attSrc });
+      const when = Number(m.at) > 0 ? ` data-tip="${esc(`${me} · ${formatMsgTimeFull(m.at)}`)}"` : "";
+      if (S.editing && S.editing.threadId === S.threadId && S.editing.index === mi) {
+        // v1.2.5 Edit & Resend: inline edit box in place of the bubble
+        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="mef-row"><span class="mef-hint">Everything after this message is replaced by Queen Bee's new answer.</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
+        return;
+      }
+      const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
+      html.push(`<div class="msg user" data-mi="${mi}">${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">${edited}<button type="button" class="mf-btn msg-edit-btn" data-edit-msg="${mi}" aria-label="Edit &amp; Resend" data-tip="Edit &amp; Resend">✎</button></div></div>`);
     } else if (m.role === "queen") {
+      // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
-      html.push(`<div class="msg queen" data-mi="${mi}"><div class="avatar queen"><svg><use href="#i-bee"/></svg></div><div class="msg-head">Queen Bee <span class="tag queen">${esc(prov)}</span>${m.meta?.review ? `<span class="msg-time">review</span>` : ""}${msgTimeHtml(m.at)}</div><div class="msg-body">${md(m.text)}</div></div>`);
+      const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${esc(prov)}${m.meta?.review ? " · review" : ""}</span>`;
+      html.push(`<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>`);
+      const pills = cpPillsHtml(m); // v1.2.5 Wave 3: this turn changed files -> View turn diff / ↩ Undo changes row
+      if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
     } else if (m.role === "assistant") {
       // v1.2 imported CLI chat turn (Claude Code / Codex / Antigravity)
       const src = m.meta?.source || "";
       const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
-      // v1.2.4: signature CLI badge (or the user's custom icon, rendered only as <img src="data:...">)
-      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="avatar cli" data-cli="${esc(cliIconKey(src))}">${cliBadgeHtml(cliIconKey(src), appearance.cliIcons, { size: 22, title: label })}</div><div class="msg-head">${esc(label)} <span class="tag">imported</span>${msgTimeHtml(m.at)}</div><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div></div>`);
+      // v1.2.4: signature CLI badge (or the user's custom icon, rendered only as <img src="data:...">); v1.2.5: in the footer
+      const badge = `<span class="mf-who"><div class="avatar cli" data-cli="${esc(cliIconKey(src))}">${cliBadgeHtml(cliIconKey(src), appearance.cliIcons, { size: 14, title: label })}</div>${esc(label)} · imported</span>`;
+      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge)}</div>`);
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
-      html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text)}</div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text, { usage: m.usage })}</div>`);
     } else {
-      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}</div></div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}</div>${cpPillsHtml(m)}</div>`);
     }
   });
   // live workers of this thread (streaming output)
@@ -733,8 +787,60 @@ function renderChat(force = false) {
   list.innerHTML = html.join("");
   scrollChat(force);
   renderChatPanes();
+  restoreEditFocus();
 }
+
+// ---- v1.2.5 Edit & Resend (hover ✎ or right-click a user message)
+function startEdit(index) {
+  const m = (S.st?.messages?.[S.threadId] || [])[index];
+  if (!m || m.role !== "user") return;
+  if (S.busy.has(S.threadId)) { toast("Queen Bee is still working on this thread — wait for her to finish first", { ms: 2400 }); return; }
+  S.editing = { threadId: S.threadId, index, text: msgText(m), sel: null, focus: true };
+  setTab("chat"); renderChat();
+}
+function restoreEditFocus() {
+  if (!S.editing || S.editing.threadId !== S.threadId) return;
+  const ta = $(`#chatList [data-edit-form="${S.editing.index}"] textarea`); if (!ta) return;
+  if (!S.editing.focus) return;
+  ta.focus({ preventScroll: true });
+  const [a, b] = S.editing.sel || [ta.value.length, ta.value.length];
+  try { ta.setSelectionRange(a, b); } catch { /* detached */ }
+  ta.style.height = "auto"; ta.style.height = `${Math.min(320, ta.scrollHeight + 2)}px`;
+}
+async function submitEdit() {
+  const ed = S.editing; if (!ed) return;
+  const text = String(ed.text || "").trim();
+  if (!text) { toast("The message cannot be empty", { error: true }); return; }
+  try {
+    await api(`/api/threads/${encodeURIComponent(ed.threadId)}/edit-resend`, { index: ed.index, text });
+    S.editing = null; await refreshState(); scrollChat(true);
+  } catch (e) { toast(e.message, { error: true }); }
+}
+$("#chatList").addEventListener("input", (e) => {
+  const ta = e.target.closest(".msg-edit-ta"); if (!ta || !S.editing) return;
+  S.editing.text = ta.value; S.editing.sel = [ta.selectionStart, ta.selectionEnd];
+  ta.style.height = "auto"; ta.style.height = `${Math.min(320, ta.scrollHeight + 2)}px`;
+});
+$("#chatList").addEventListener("focusin", (e) => { if (S.editing && e.target.closest?.(".msg-edit-ta")) S.editing.focus = true; });
+$("#chatList").addEventListener("focusout", (e) => { const ta = e.target.closest?.(".msg-edit-ta"); if (S.editing && ta) { S.editing.sel = [ta.selectionStart, ta.selectionEnd]; S.editing.focus = false; } });
+$("#chatList").addEventListener("keydown", (e) => {
+  if (!e.target.closest?.(".msg-edit-ta")) return;
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); S.editing = null; renderChat(); }
+  else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitEdit(); }
+});
+$("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 $("#chatList").addEventListener("click", (e) => {
+  // v1.2.5 Wave 3 checkpoint pills
+  const cpd = e.target.closest("[data-cp-diff]");
+  if (cpd) { diffSource = { kind: "checkpoint", threadId: S.threadId, cid: cpd.dataset.cpDiff }; diffFile = null; setTab("diffs"); loadDiffs(); return; }
+  const cpu = e.target.closest("[data-cp-undo]");
+  if (cpu) { S.cpConfirm = cpu.dataset.cpUndo; renderChat(); return; }
+  if (e.target.closest("[data-cp-undo-no]")) { S.cpConfirm = null; renderChat(); return; }
+  const cpy = e.target.closest("[data-cp-undo-yes]");
+  if (cpy) { cpy.disabled = true; revertCheckpoint(cpy.dataset.cpUndoYes); return; }
+  const editBtn = e.target.closest("[data-edit-msg]");
+  if (editBtn) { startEdit(Number(editBtn.dataset.editMsg)); return; }
+  if (e.target.closest("[data-edit-cancel]")) { S.editing = null; renderChat(); return; }
   const decision = e.target.closest("[data-decision]");
   if (decision) {
     decision.disabled = true;
@@ -742,6 +848,7 @@ $("#chatList").addEventListener("click", (e) => {
       .then(refreshState).catch(err => { toast(err.message, { error: true }); refreshSoon(); });
     return;
   }
+  if (copyReplyFromClick(e.target, S.st?.messages?.[S.threadId], copyText, msgText)) return; // v1.2.5 footer Copy reply
   const copyBtn = e.target.closest("[data-copy-code]");
   if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
   const link = e.target.closest("[data-link-kind]");
@@ -951,12 +1058,63 @@ const menuCtx = {
   dockPanel: (id) => dock.dockPanel(id), collapsePanel: (id, on) => dock.collapse(id, on), stepRail: (id) => dock.stepRail(id),
   paneState: (id) => dock.paneState(id), dockedPanels: () => dock.dockedPanels(), openDocked: (path) => dock.openPath(path),
   undoLayout: () => dock.undo(), canUndoLayout: () => dock.canUndo(),
-  isActiveProject: (p) => p?.id === S.st?.activeProjectId, toggleProjectPanes: () => toggleProjectPanes(),
+  isActiveProject: (p) => p?.id === S.st?.activeProjectId,
+  editResend: (index) => startEdit(index), isBusy: () => S.busy.has(S.threadId), // v1.2.5 Edit & Resend
   exportMarkdown: (t) => exportThreadMarkdown(t), // v1.2.3 Wave 2
+  // v1.2.5: dark edit menu (text fields / selected text), divider lines, top bar
+  cut: (st) => editCommand("cut", st), copySelection: (st) => copyText(st.selection, "selection"), paste: (st) => pasteInto(st.field), selectAll: (st) => selectAllIn(st),
+  dividerAction: (name) => dock.dividerAction(name, menuSplitter), toggleLayoutEditor: () => toggleLayoutEditor(),
+  quickSearch: () => quickSearch.open(), openSettings: () => settings.open("appearance"), quitApp: () => quitApp(),
 };
+let menuSplitter = null; // the divider line a divider menu was opened on
+let menuSelectTarget = null; // where "Select All" applies outside a text field
+function editCommand(cmd, st) {
+  const f = st?.field; if (f?.isConnected) { try { f.focus({ preventScroll: true }); } catch { /* gone */ } }
+  try { if (document.execCommand(cmd)) return; } catch { /* unsupported */ }
+  if (cmd === "cut" && f && st.selection && "value" in f) { copyText(st.selection, "selection"); const a = f.selectionStart; f.setRangeText("", a, f.selectionEnd, "end"); f.dispatchEvent(new Event("input", { bubbles: true })); }
+}
+async function pasteInto(f) {
+  if (!f?.isConnected) return;
+  try { f.focus({ preventScroll: true }); } catch { /* gone */ }
+  let text = null;
+  try { text = await navigator.clipboard.readText(); } catch { text = null; }
+  if (text == null) { try { if (document.execCommand("paste")) return; } catch { /* blocked */ } toast("Press Ctrl+V to paste", { ms: 1600 }); return; }
+  try { if (document.execCommand("insertText", false, text)) return; } catch { /* fall through */ }
+  if ("value" in f) { f.setRangeText(text, f.selectionStart ?? f.value.length, f.selectionEnd ?? f.value.length, "end"); f.dispatchEvent(new Event("input", { bubbles: true })); }
+}
+function selectAllIn(st) {
+  const f = st?.field;
+  if (f?.isConnected) { try { f.focus({ preventScroll: true }); if (typeof f.select === "function") f.select(); else document.execCommand("selectAll"); } catch { /* gone */ } return; }
+  const host = menuSelectTarget?.closest?.(".msg-body, .dock-body, .dpanel") || menuSelectTarget;
+  if (!host?.isConnected) return;
+  const r = document.createRange(); r.selectNodeContents(host);
+  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+}
+/** The dock pane a node sits in (its active panel id), or null. */
+const paneIdOf = (el) => { const id = el?.closest?.(".dock-pane")?.dataset.active; return isPanelId(id) ? id : null; };
 
 // ---- context menus on every key surface (most specific selector first)
-const ctxMenu = createContextMenu({ onError: (e) => failToast(e) });
+const ctxMenu = createContextMenu({
+  onError: (e) => failToast(e),
+  // v1.2.5: never the white native WebView2 menu. Text fields / selected text: Cut / Copy / Paste / Select All first.
+  edit: (st, target) => { menuSelectTarget = target; return editMenu(st, menuCtx); },
+  // specific menus inside a pane (thread, message, link, bee...) get a "Panel ›" submenu with the pane's full menu
+  wrap: (items, el, e, selector) => {
+    const id = POPOUT ? null : paneIdOf(el);
+    return id && !PANE_LEVEL_SELECTORS.has(selector) ? [...items, "-", panelSubmenu(id, menuCtx)] : items;
+  },
+  // anything else: the pane's full panel menu (body, empty space, charts, cards...), the top-bar menu, or (pop-outs,
+  // modals) the edit menu only — the native menu is suppressed either way
+  fallback: (target) => {
+    menuSelectTarget = target;
+    if (target.closest("#modalBack, .modal, .qs-back, [class^=\"qt-\"]")) return null;
+    const id = POPOUT ? null : paneIdOf(target);
+    if (id) return panelMenu(id, menuCtx);
+    if (!POPOUT && target.closest(".topbar, #tabs, .tabs, .edge-bar, .dock-edges")) return topBarMenu(menuCtx);
+    return null;
+  },
+});
+const PANE_LEVEL_SELECTORS = new Set([".dock-head", ".dock-splitter"]);
 ctxMenu
   .register("[data-link-kind]", (el) => {
     const k = el.dataset.linkKind; const t = el.dataset.href;
@@ -966,7 +1124,7 @@ ctxMenu
   .register("#chatList .msg[data-mi]", (el, e) => {
     const m = (S.st?.messages?.[S.threadId] || [])[Number(el.dataset.mi)]; if (!m) return null;
     const pre = e.target.closest(".msg-body pre, .wcard-b pre");
-    return messageMenu({ text: m.text, index: Number(el.dataset.mi), code: pre ? pre.textContent : null }, menuCtx);
+    return messageMenu({ text: m.text, index: Number(el.dataset.mi), code: pre ? pre.textContent : null, role: m.role }, menuCtx);
   })
   .register("#threadList li[data-id]", (el) => { const t = S.st?.threads?.find((x) => x.id === el.dataset.id); return t ? threadMenu(t, menuCtx) : null; })
   .register("#projList li[data-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.id); return p ? projectMenu(p, menuCtx) : null; })
@@ -974,6 +1132,12 @@ ctxMenu
 if (!POPOUT) ctxMenu.register(".dock-head", (el, e) => {
   const id = e.target.closest(".dock-tab")?.dataset.panel || el.closest(".dock-pane")?.dataset.active;
   return isPanelId(id) ? panelMenu(id, menuCtx) : null;
+});
+// v1.2.5: right-click a divider line: Expand / Shrink <pane>, Split Evenly, Dock either side, Swap, Lock, Editor, Reset
+if (!POPOUT) ctxMenu.register(".dock-splitter", (el) => {
+  const info = dock.dividerInfo(el); if (!info) return null;
+  menuSplitter = el;
+  return dividerMenu(info, menuCtx);
 });
 // F2 renames the open thread (the hint shown in the thread menu)
 window.addEventListener("keydown", (e) => {
@@ -1087,15 +1251,27 @@ const composerMenu = createComposerMenu({ $, api, S, settings, project: activePr
     await api(`/api/threads/${S.threadId}/permission`, { mode }); await refreshState();
   }
 });
-$("#fileInput").onchange = async (e) => {
-  for (const f of [...e.target.files].slice(0, 6 - S.attachments.length)) {
-    if (f.size > 4 * 1024 * 1024) { toast(`${f.name} is larger than 4 MB`, { error: true }); continue; }
+/** One attachment pipeline for the + picker, Ctrl+V image paste and drag-and-drop onto the Chat pane (v1.2.5). */
+async function attachFiles(files, { pasted = false } = {}) {
+  const list = [...(files || [])];
+  if (list.length > 6 - S.attachments.length) toast("Attach up to six files per message", { error: true });
+  for (const [i, f] of list.slice(0, Math.max(0, 6 - S.attachments.length)).entries()) {
+    const isImg = /^image\/(?:png|jpeg|gif|webp)$/.test(f.type);
+    const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" }[f.type] || "png";
+    // clipboard images arrive as a generic "image.png": give each a distinct, readable name
+    const name = pasted && isImg && (!f.name || /^image\.\w+$/i.test(f.name)) ? `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}${i ? `-${i + 1}` : ""}.${ext}` : f.name;
+    await attachOne(f, name);
+  }
+  renderAttachments();
+}
+async function attachOne(f, name = f.name) {
+    if (f.size > 4 * 1024 * 1024) { toast(`${name} is larger than 4 MB`, { error: true }); return; }
     if (!/^image\/(?:png|jpeg|gif|webp)$/.test(f.type)) {
-      if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); continue; }
+      if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); return; }
       const content = await f.text();
-      if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); continue; }
-      attach({ name: f.name, text: `Attached file: ${f.name}\n${content}\nEnd of attached file: ${f.name}` });
-      continue;
+      if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); return; }
+      attach({ name, text: `Attached file: ${name}\n${content}\nEnd of attached file: ${name}` });
+      return;
     }
     const dataUrl = await new Promise(resolve => {
       const reader = new FileReader();
@@ -1103,11 +1279,65 @@ $("#fileInput").onchange = async (e) => {
       reader.onerror = () => resolve(null);
       reader.readAsDataURL(f);
     });
-    if (dataUrl) attach({ name: f.name, dataUrl });
-    else toast("Could not read " + f.name, { error: true });
-  }
-  e.target.value = ""; renderAttachments();
+    if (dataUrl) attach({ name, dataUrl });
+    else toast("Could not read " + name, { error: true });
+}
+// v1.2.5 Ctrl+V: an image on the clipboard is attached right away (plain text pastes normally)
+composer.addEventListener("paste", (e) => {
+  const imgs = filesFromTransfer(e.clipboardData).filter((f) => /^image\//.test(f.type || ""));
+  if (!imgs.length) return;
+  e.preventDefault();
+  attachFiles(imgs, { pasted: true });
+});
+// v1.2.5 drag & drop image / text files anywhere on the Chat pane (subtle drop border while dragging)
+{
+  const zone = $("#view-chat");
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  let depth = 0;
+  const off = () => { depth = 0; zone.classList.remove("drop-on"); };
+  zone.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; zone.classList.add("drop-on"); });
+  zone.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; zone.classList.add("drop-on"); });
+  zone.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) zone.classList.remove("drop-on"); });
+  zone.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); off();
+    const files = filesFromTransfer(e.dataTransfer);
+    if (files.length) { attachFiles(files); composer.focus(); }
+  });
+  window.addEventListener("dragend", off); window.addEventListener("drop", off);
+}
+$("#fileInput").onchange = async (e) => {
+  await attachFiles(e.target.files);
+  e.target.value = "";
 };
+// ---- v1.2.5 queued messages while Queen Bee is busy (chips above the composer: Send now / steer, Cancel ×)
+function renderQueue() {
+  const row = $("#queueRow"); if (!row) return;
+  const items = S.threadId ? S.queue.get(S.threadId) || [] : [];
+  row.hidden = !items.length;
+  row.innerHTML = queueChipsHtml(items);
+}
+async function loadQueue(threadId = S.threadId) {
+  if (!threadId) { renderQueue(); return; }
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(threadId)}/queue`);
+    S.queue.set(threadId, r.items || []);
+    if (r.busy) S.busy.add(threadId); else S.busy.delete(threadId);
+  } catch { /* thread gone */ }
+  if (threadId === S.threadId) renderQueue();
+}
+$("#queueRow").addEventListener("click", async (e) => {
+  const send = e.target.closest("[data-qsend]"); const x = e.target.closest("[data-qcancel]");
+  if (!send && !x || !S.threadId) return;
+  const tid = S.threadId; const qid = (send || x).dataset[send ? "qsend" : "qcancel"];
+  (send || x).disabled = true;
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/${send ? "send-now" : "cancel"}`, {});
+    if (send) toast(r.stopped ? "Steering Queen Bee with your message…" : "Sending your queued message next", { ms: 1800 });
+  } catch (err) { toast(err.message, { error: true }); }
+  loadQueue(tid);
+});
+
 function renderAttachments() {
   const row = $("#attachRow");
   row.hidden = !S.attachments.length;
@@ -1130,8 +1360,10 @@ async function send() {
     return;
   }
   try {
-    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
-    await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
+    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
+    const sent = await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
+    // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
+    if (sent?.queued) { toast(`Queen Bee is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
     composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
     await refreshState(); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
@@ -1185,31 +1417,207 @@ function renderGit() {
   const g = S.git;
   $("#gitText").textContent = g && !g.noGit ? `${g.branch || "detached"} · ${g.count}` : "no git";
   $("#diffBadge").hidden = !g?.count; $("#diffBadge").textContent = g?.count > 99 ? "99+" : String(g?.count || 0);
+  $("#gitActBranch").textContent = g && !g.noGit && g.branch ? g.branch : "";
+  for (const id of ["gitActCommit", "gitActPush", "gitActOpenPr"]) $(`#${id}`).disabled = !g || Boolean(g.noGit);
 }
 $("#gitInd").onclick = () => setTab("diffs");
+
+// v1.2.5 Wave 3: Diffs view modes (Uncommitted / This Turn / Branch vs Main) plus two drill-down sources:
+// a bee's isolated worktree ("worktree") and one turn's checkpoint ("checkpoint", from a chat pill).
+const DIFF_MODES = ["uncommitted", "turn", "branch"];
 let diffFile = null;
+let diffMode = DIFF_MODES.includes(localStorage.getItem("hmd_diff_mode")) ? localStorage.getItem("hmd_diff_mode") : "uncommitted";
+let diffSource = null; // null | { kind: "worktree", workerId, projectId, branch } | { kind: "checkpoint", threadId, cid }
+let diffData = { diff: "", files: [] };
+const enc = encodeURIComponent;
+/** Split a unified diff into per-file chunks: Map(path -> text). */
+function splitDiff(text) {
+  const out = new Map();
+  for (const chunk of String(text || "").split(/^(?=diff --git )/m)) {
+    const m = /^diff --git a\/(.+?) b\/(.+)$/m.exec(chunk);
+    if (m) out.set(m[2], (out.get(m[2]) || "") + chunk);
+  }
+  return out;
+}
+function diffUrl() {
+  const pid = S.st?.activeProjectId || "";
+  if (diffSource?.kind === "worktree") return `/api/projects/${enc(diffSource.projectId || pid)}/worktrees/${enc(diffSource.workerId)}/diff`;
+  if (diffSource?.kind === "checkpoint") return `/api/threads/${enc(diffSource.threadId)}/checkpoints/${enc(diffSource.cid)}/diff`;
+  const q = new URLSearchParams({ mode: diffMode });
+  if (diffMode === "uncommitted" && $("#diffStaged").checked) q.set("staged", "1");
+  if (diffMode === "turn" && S.threadId) q.set("threadId", S.threadId);
+  return `/api/projects/${enc(pid)}/diff?${q}`;
+}
+function diffHeadHtml(g) {
+  const n = (diffData.files || []).length;
+  const back = `<button type="button" class="btn ghost sm diff-back" data-diff-back data-tip="Back to the ${esc(diffMode)} view">✕</button>`;
+  if (diffSource?.kind === "worktree") return `<span class="diff-src">⎇ <b>${esc(diffSource.branch || `hmd/${diffSource.workerId}`)}</b> · ${n} file${n === 1 ? "" : "s"}</span>${back}`;
+  if (diffSource?.kind === "checkpoint") return `<span class="diff-src">Turn diff · ${n} file${n === 1 ? "" : "s"}${diffData.checkpoint?.revertedAt ? " · undone" : ""}</span>${back}`;
+  if (diffMode === "branch") return diffData.base ? `<b style="color:var(--text)">${esc(diffData.branch || g.branch || "HEAD")}</b> vs ${esc(diffData.base)} · ${n} file${n === 1 ? "" : "s"}` : esc(diffData.error || "No base branch (main / master) found");
+  if (diffMode === "turn") return diffData.checkpoint ? `Latest turn · ${n} file${n === 1 ? "" : "s"}${diffData.checkpoint.revertedAt ? " · undone" : ""}` : "No turn changed files yet";
+  return `<b style="color:var(--text)">${esc(g.branch || "detached")}</b> · ${g.count} changed`;
+}
 async function loadDiffs() {
   await loadGit();
   const g = S.git;
-  $("#diffBranch").innerHTML = g && !g.noGit ? `<b style="color:var(--text)">${esc(g.branch || "detached")}</b> · ${g.count} changed` : "No git repository for this project";
-  $("#diffFileList").innerHTML = (g?.changes || []).map((c) => `<li data-path="${esc(c.path)}" class="${c.path === diffFile ? "on" : ""}" title="${esc(c.path)}"><span class="st st-${esc(c.status.trim()[0] || "M")}">${esc(c.status.trim() || "M")}</span>${esc(c.path)}</li>`).join("") || `<li class="muted">Working tree clean</li>`;
-  if (diffFile || g?.changes?.length) showDiff(diffFile || null);
+  $$("#diffMode [data-mode]").forEach((b) => b.classList.toggle("on", !diffSource && b.dataset.mode === diffMode));
+  $("#diffStaged").disabled = Boolean(diffSource) || diffMode !== "uncommitted";
+  if (!S.st?.activeProjectId || !g || g.noGit) {
+    diffData = { diff: "", files: [] };
+    $("#diffBranch").innerHTML = "No git repository for this project";
+    $("#diffFileList").innerHTML = ""; $("#diffPre").innerHTML = `<span class="muted">Diffs, checkpoints and Git Actions need a git project.</span>`;
+    $("#diffWorktrees").hidden = true;
+    return;
+  }
+  try { diffData = await api(diffUrl()); } catch (e) { diffData = { diff: "", files: [], error: e.message }; }
+  $("#diffBranch").innerHTML = diffHeadHtml(g);
+  const files = diffData.files || [];
+  if (diffFile && !files.some((f) => f.path === diffFile)) diffFile = null;
+  $("#diffFileList").innerHTML = files.map((c) => `<li data-path="${esc(c.path)}" class="${c.path === diffFile ? "on" : ""}" title="${esc(c.path)}"><span class="st st-${esc(c.status === "?" ? "U" : c.status)}">${esc(c.status === "?" ? "U" : c.status)}</span>${esc(c.path)}</li>`).join("")
+    || `<li class="muted">${diffSource || diffMode !== "uncommitted" ? "No changed files" : "Working tree clean"}</li>`;
+  showDiff(diffFile);
+  loadWorktrees();
 }
-async function showDiff(file) {
+function showDiff(file) {
   diffFile = file;
   $$("#diffFileList li").forEach((li) => li.classList.toggle("on", li.dataset.path === file));
-  const q = new URLSearchParams({ projectId: S.st?.activeProjectId || "" });
-  if (file) q.set("path", file);
-  if ($("#diffStaged").checked) q.set("staged", "1");
-  try {
-    const { diff } = await api(`/api/git/diff?${q}`);
-    const lines = diff.split("\n");
-    $("#diffPre").innerHTML = diff.trim() ? lines.slice(0, 5000).map((l) => diffLineHtml(l)).join("") : `<span class="muted">${file ? "No unstaged changes in this file (new / untracked files have no diff until they are added)." : "No changes."}</span>`;
-  } catch (e) { $("#diffPre").innerHTML = `<span class="muted">${esc(e.message)}</span>`; }
+  const text = file ? (splitDiff(diffData.diff).get(file) ?? "") : String(diffData.diff || "");
+  if (diffData.error && !text) { $("#diffPre").innerHTML = `<span class="muted">${esc(diffData.error)}</span>`; return; }
+  $("#diffPre").innerHTML = text.trim()
+    ? text.split("\n").slice(0, 5000).map((l) => diffLineHtml(l)).join("") + (diffData.truncated ? `<span class="dl meta">… diff truncated</span>` : "")
+    : `<span class="muted">${file ? "No diff for this file (binary or unchanged)." : "No changes."}</span>`;
 }
-$("#diffFileList").addEventListener("click", (e) => { const li = e.target.closest("li[data-path]"); if (li) showDiff(li.dataset.path); });
+$("#diffFileList").addEventListener("click", (e) => { const li = e.target.closest("li[data-path]"); if (li) showDiff(li.dataset.path === diffFile ? null : li.dataset.path); });
 $("#diffRefresh").onclick = () => loadDiffs();
-$("#diffStaged").onchange = () => showDiff(diffFile);
+$("#diffStaged").onchange = () => loadDiffs();
+$("#diffMode").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mode]"); if (!b) return;
+  diffMode = b.dataset.mode; diffSource = null; diffFile = null;
+  try { localStorage.setItem("hmd_diff_mode", diffMode); } catch { /* storage blocked */ }
+  loadDiffs();
+});
+$("#diffBranch").addEventListener("click", (e) => { if (e.target.closest("[data-diff-back]")) { diffSource = null; diffFile = null; loadDiffs(); } });
+
+// ---- v1.2.5 Wave 3: bee worktrees list (Diffs panel) + shared View Diff / Merge / Discard actions
+async function loadWorktrees() {
+  const box = $("#diffWorktrees"); const pid = S.st?.activeProjectId;
+  if (!pid || !S.git || S.git.noGit) { box.hidden = true; return; }
+  let r; try { r = await api(`/api/projects/${enc(pid)}/worktrees`); } catch { box.hidden = true; return; }
+  const list = r?.worktrees || [];
+  box.hidden = !list.length;
+  box.innerHTML = list.length ? `<div class="dw-h">⎇ Bee worktrees (${list.length})</div>${list.map((w) => `<div class="dw-row${diffSource?.workerId === w.workerId ? " on" : ""}" title="${esc(w.worker?.task || w.path)}">
+    <span class="dw-name">${esc(w.branch)}</span><span class="dw-st">${esc(w.worker?.status || "")}</span>
+    <span class="dw-acts"><button type="button" class="bz-wt-btn" data-wt-diff="${esc(w.workerId)}">Diff</button>${w.worker?.status === "working" ? `<span class="dw-busy" data-tip="Merge / Discard unlock when this bee finishes">working…</span>` : `<button type="button" class="bz-wt-btn go" data-wt-merge="${esc(w.workerId)}">Merge</button><button type="button" class="bz-wt-btn bad" data-wt-discard="${esc(w.workerId)}">Discard</button>`}</span></div>`).join("")}` : "";
+}
+$("#diffWorktrees").addEventListener("click", (e) => { const b = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (b) worktreeAction(b); });
+function worktreeAction(btn) {
+  const kind = btn.dataset.wtDiff ? "diff" : btn.dataset.wtMerge ? "merge" : "discard";
+  const workerId = btn.dataset.wtDiff || btn.dataset.wtMerge || btn.dataset.wtDiscard;
+  const w = workerById(workerId);
+  const projectId = w?.worktree?.projectId || S.st?.activeProjectId || "";
+  const branch = w?.worktree?.branch || `hmd/${workerId}`;
+  if (!projectId) { toast("Select the bee's project first", { error: true }); return; }
+  setTab("diffs");
+  if (kind === "diff") { diffSource = { kind: "worktree", workerId, projectId, branch }; diffFile = null; loadDiffs(); return; }
+  if (kind === "merge") {
+    confirmBar({
+      title: `Merge ${branch} into ${S.git?.branch || "the current branch"}?`,
+      detail: "The bee's changes are committed on its own hmd/* branch, then merged with --no-ff. Refused (nothing touched) if your working tree is dirty or the merge would conflict.",
+      okLabel: "Merge",
+      run: async () => { const r = await api(`/api/projects/${enc(projectId)}/worktrees/${enc(workerId)}/merge`, { confirm: true }); toast(r.merged ? `Merged ${branch} into ${r.into}` : "Nothing to merge — the bee made no changes"); },
+    });
+  } else {
+    confirmBar({
+      title: `Discard ${branch}?`, danger: true, okLabel: "Discard",
+      detail: "Removes the bee's worktree folder and deletes its hmd/* branch. Unmerged changes in it are lost.",
+      run: async () => { await apiDelete(`/api/projects/${enc(projectId)}/worktrees/${enc(workerId)}?confirm=1`); toast(`Discarded ${branch}`); if (diffSource?.workerId === workerId) diffSource = null; },
+    });
+  }
+}
+
+// ---- v1.2.5 Wave 3: Git Actions (Commit / Push / Open PR). HARD RULE: every action needs a click + inline confirm.
+const gitBar = $("#gitActBar");
+function closeGitBar() { gitBar.hidden = true; gitBar.innerHTML = ""; }
+function gitBarError(err) {
+  const out = gitBar.querySelector(".gab-out"); if (!out) { toast(err.message, { error: true }); return; }
+  const d = err?.data || {};
+  const list = (label, arr) => (Array.isArray(arr) && arr.length ? `<div class="gab-list"><b>${label}</b>${arr.slice(0, 30).map((f) => `<code>${esc(f)}</code>`).join("")}</div>` : "");
+  out.hidden = false;
+  out.innerHTML = `<span class="gab-err">${esc(err.message)}</span>${list("Conflicting files:", d.conflicts)}${list("Uncommitted files:", d.dirty)}`;
+}
+/** Inline confirmation bar: nothing runs until the user clicks the confirm button. */
+function confirmBar({ title, detail = "", okLabel = "Confirm", danger = false, run }) {
+  gitBar.hidden = false;
+  gitBar.innerHTML = `<div class="gab-row"><div class="gab-text"><b>${esc(title)}</b>${detail ? `<span class="muted">${esc(detail)}</span>` : ""}</div><div class="gab-btns"><button type="button" class="btn sm" data-gab-cancel>Cancel</button><button type="button" class="btn sm ${danger ? "danger" : "primary"}" data-gab-ok>${esc(okLabel)}</button></div></div><div class="gab-out" hidden></div>`;
+  const ok = gitBar.querySelector("[data-gab-ok]");
+  ok.focus();
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try { await run(); closeGitBar(); loadDiffs(); } catch (err) { ok.disabled = false; gitBarError(err); }
+  };
+}
+gitBar.addEventListener("click", (e) => { if (e.target.closest("[data-gab-cancel]")) closeGitBar(); });
+gitBar.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeGitBar(); } });
+const gitProject = () => { const pid = S.st?.activeProjectId; if (!pid || !S.git || S.git.noGit) { toast("Git Actions need a git project", { error: true }); return null; } return pid; };
+
+$("#gitActCommit").onclick = () => {
+  const pid = gitProject(); if (!pid) return;
+  gitBar.hidden = false;
+  gitBar.innerHTML = `<form class="gab-commit" data-gab-commit>
+    <textarea class="gab-msg" rows="3" maxlength="5000" placeholder="Commit message (required)" aria-label="Commit message"></textarea>
+    <div class="gab-row"><label class="chk" data-tip="git add -A before committing (otherwise only already-staged changes are committed)"><input type="checkbox" class="gab-stage" checked><span>Stage all</span></label>
+    <button type="button" class="btn sm" data-gab-draft data-tip="Draft a concise message from the diff (editable)">✨ Draft message</button><span class="gab-spacer"></span>
+    <button type="button" class="btn sm" data-gab-cancel>Cancel</button><button type="submit" class="btn sm primary">Commit</button></div><div class="gab-out" hidden></div></form>`;
+  const form = gitBar.querySelector("[data-gab-commit]"); const ta = form.querySelector(".gab-msg");
+  ta.focus();
+  form.querySelector("[data-gab-draft]").onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { const r = await api(`/api/projects/${enc(pid)}/git/draft-message`, {}); if (r.message) ta.value = r.message; else toast("No changes to describe"); } catch (err) { gitBarError(err); }
+    b.disabled = false; ta.focus();
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const message = ta.value.trim();
+    if (!message) { gitBarError(new Error("The commit message cannot be empty")); return; }
+    const sub = form.querySelector("[type=submit]"); sub.disabled = true;
+    try {
+      const r = await api(`/api/projects/${enc(pid)}/git/commit`, { confirm: true, message, stageAll: form.querySelector(".gab-stage").checked });
+      toast(`Committed ${String(r.commit || "").slice(0, 7)} on ${r.branch || "HEAD"}`); closeGitBar(); loadDiffs();
+    } catch (err) { sub.disabled = false; gitBarError(err); }
+  };
+};
+$("#gitActPush").onclick = () => {
+  const pid = gitProject(); if (!pid) return;
+  const br = S.git.branch;
+  if (!br) { toast("Detached HEAD — check out a branch to push", { error: true }); return; }
+  confirmBar({
+    title: `Push ${br} to origin?`, okLabel: "⇡ Push",
+    detail: `git push -u origin ${br} — never --force.`,
+    run: async () => { const r = await api(`/api/projects/${enc(pid)}/git/push`, { confirm: true }); toast(`Pushed ${r.branch} to ${r.remote}`); },
+  });
+};
+$("#gitActOpenPr").onclick = async () => {
+  const pid = gitProject(); if (!pid) return;
+  let d;
+  try { d = await api(`/api/projects/${enc(pid)}/git/pr-draft`); } catch (err) { toast(err.message, { error: true }); return; }
+  gitBar.hidden = false;
+  gitBar.innerHTML = `<form class="gab-commit" data-gab-pr>
+    <div class="gab-text"><b>Open a pull request: ${esc(d.branch)} → ${esc(d.base)}</b><span class="muted">Uses gh pr create when GitHub CLI is installed &amp; signed in, otherwise opens the GitHub compare page in your browser. Push the branch first.</span></div>
+    <input class="gab-title" maxlength="200" value="${esc(d.title)}" aria-label="PR title">
+    <textarea class="gab-msg" rows="5" aria-label="PR description">${esc(d.body)}</textarea>
+    <div class="gab-row"><label class="chk"><input type="checkbox" class="gab-draftpr"><span>Draft PR</span></label><span class="gab-spacer"></span>
+    <button type="button" class="btn sm" data-gab-cancel>Cancel</button><button type="submit" class="btn sm primary">⤴ Open PR</button></div><div class="gab-out" hidden></div></form>`;
+  const form = gitBar.querySelector("[data-gab-pr]");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const sub = form.querySelector("[type=submit]"); sub.disabled = true;
+    try {
+      const r = await api(`/api/projects/${enc(pid)}/git/pr`, { confirm: true, base: d.base, title: form.querySelector(".gab-title").value, body: form.querySelector(".gab-msg").value, draft: form.querySelector(".gab-draftpr").checked });
+      toast(r.via === "gh" ? `PR opened${r.url ? `: ${r.url}` : ""}` : "Opened the GitHub compare page in your browser", { ms: 4000 });
+      closeGitBar();
+    } catch (err) { sub.disabled = false; gitBarError(err); }
+  };
+};
 
 // ------------------------------------------------------------------ CLI terminal
 const TERM_KINDS = [["claude", "Claude CLI", "claude"], ["codex", "Codex CLI", "codex"], ["agy", "Antigravity CLI", "agy"], ["qwen", "Qwen CLI", "qwen"], ["powershell", "PowerShell", null]];
@@ -1411,6 +1819,7 @@ function renderBees() {
   $("#bees").innerHTML = beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen });
 }
 $("#bees").addEventListener("click", (e) => {
+  const wt = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (wt) { e.stopPropagation(); worktreeAction(wt); return; }
   const s = e.target.closest("[data-stop]"); if (s) { e.stopPropagation(); stopWorker(s.dataset.stop); return; }
   const c = e.target.closest("[data-cancel]"); if (c) { e.stopPropagation(); stopWorker(c.dataset.cancel, "Queued bee cancelled"); return; }
   if (e.target.closest("[data-toggle-finished]")) { beesFinishedOpen = !beesFinishedOpen; try { localStorage.setItem("hmd_bees_finished", beesFinishedOpen ? "1" : "0"); } catch { /* storage blocked */ } renderBees(); return; }
@@ -1443,11 +1852,36 @@ function renderKpis() {
 // ------------------------------------------------------------------ metrics
 function applyMetrics(snap) {
   const on = Boolean(snap?.enabled);
-  $("#btnMetrics").classList.toggle("on", on);
   metricsWidget.setVisible(on);
   $("#metricsOff").hidden = on;
   if (snap?.history) metricsWidget.setHistory(snap.history);
+  syncMetricsPanel(on);
   renderKpis();
+}
+// v1.2.5: System Metrics OFF removes the Metrics panel from the layout completely (neighbours reclaim its space) and
+// remembers where it sat (per layout profile); ON puts it back there and live sampling resumes. The gauge button is
+// "on" only while metrics are enabled AND the panel is in the layout.
+const METRICS_SPOT_KEY = "hmd_metrics_spot";
+const metricsSpots = () => { try { return JSON.parse(localStorage.getItem(METRICS_SPOT_KEY) || "{}") || {}; } catch { return {}; } };
+function syncMetricsPanel(on) {
+  if (!POPOUT && S.layout) {
+    const profile = layoutNow().active; const spots = metricsSpots();
+    if (!on && dock.hasPanel("metrics")) {
+      const spot = panelSpot(dock.tree, "metrics");
+      if (dock.apply({ kind: "hidePanel", panel: "metrics" }, { chip: null })) { spots[profile] = spot || {}; localStorage.setItem(METRICS_SPOT_KEY, JSON.stringify(spots)); }
+    } else if (on && !dock.hasPanel("metrics") && (profile in spots || metricsUserToggle)) {
+      dock.apply({ kind: "showPanel", panel: "metrics", spot: spots[profile] || null }, { chip: null, animate: "metrics" });
+      delete spots[profile]; localStorage.setItem(METRICS_SPOT_KEY, JSON.stringify(spots));
+    }
+  }
+  metricsUserToggle = false;
+  syncMetricsBtn();
+}
+let metricsUserToggle = false;
+function syncMetricsBtn() {
+  const on = Boolean(S.st?.metricsEnabled) && (POPOUT || !S.layout || dock.hasPanel("metrics"));
+  $("#btnMetrics").classList.toggle("on", on);
+  $("#btnMetrics").setAttribute("aria-pressed", String(on));
 }
 
 // ------------------------------------------------------------------ data loading
@@ -1520,9 +1954,14 @@ function connect() {
     }
   });
   on("planned", () => loadPlanned());
+  // v1.2.5 Wave 3: a turn checkpoint / worktree merge or discard / commit changed what the Diffs panel shows
+  ["checkpoint", "worktrees", "git"].forEach((t) => on(t, () => { refreshSoon(); if (dock.isVisible("diffs")) loadDiffs(); else if (S.st?.activeProjectId) loadGit(); }));
   // v1.2.2: compaction rewrote a thread / context setting changed / notes.md relay / subtle notices
   on("state", () => refreshSoon());
   on("context", () => contextWidget.refreshSoon());
+  // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
+  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); });
+  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {
@@ -1746,6 +2185,9 @@ function resetPaneZoom() { const ids = Object.keys(paneZoom); paneZoom = {}; try
 }
 function afterDockRender() {
   for (const id of Object.keys(paneZoom)) applyZoom(id);
+  // v1.2.5: a profile switch / undo that brings the Metrics panel back while metrics are OFF hides it again
+  if (!POPOUT && S.st && !S.st.metricsEnabled && dock.hasPanel("metrics")) queueMicrotask(() => { if (!S.st.metricsEnabled && dock.hasPanel("metrics")) syncMetricsPanel(false); });
+  else syncMetricsBtn();
   if (layoutEditor) requestAnimationFrame(drawEditorCards);
 }
 
@@ -1825,8 +2267,23 @@ function emergencyLayoutReset() {
 }
 
 // ---- Ctrl+K Quick Search: threads (imported chats too), projects, panels, settings tabs
+/** v1.2.5: open a Ctrl+K message hit: its thread in the main chat, scrolled to (and briefly highlighting) the message. */
+async function jumpToMessage(r) {
+  await goToThread(r.threadId);
+  const msgs = S.st?.messages?.[r.threadId] || [];
+  const byId = r.messageId ? msgs.findIndex((m) => m.id === r.messageId) : -1;
+  const mi = byId >= 0 ? byId : r.messageIndex;
+  requestAnimationFrame(() => {
+    const el = $(`#chatList [data-mi="${Number(mi)}"]`); if (!el) return;
+    stickBottom = false;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("search-hit"); setTimeout(() => el.classList.remove("search-hit"), 1800);
+  });
+}
 const quickSearch = createQuickSearch({
   onError: (e) => failToast(e),
+  // v1.2.5 full-text: words inside message bodies (GET /api/search, token-protected) after the instant title matches
+  search: async (q) => messageResultItems((await api(`/api/search?q=${encodeURIComponent(q)}&limit=30`)).results, (r) => jumpToMessage(r)),
   getItems() {
     const projName = new Map((S.st?.projects || []).map((p) => [p.id, p.name]));
     const threads = [...(S.st?.threads || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((t) => ({
@@ -1860,6 +2317,20 @@ async function exportThreadMarkdown(t) {
   } catch (e) { failToast(e); }
 }
 
+// ---- v1.2.5 opt-in GitHub Releases update check: subtle top-bar pill -> release page in the default browser
+function renderUpdatePill(s) {
+  const b = $("#updatePill"); if (!b) return;
+  const on = Boolean(s?.enabled && s.updateAvailable && s.latest);
+  b.hidden = !on || Boolean(POPOUT);
+  b.textContent = on ? `Update available (v${s.latest})` : "";
+}
+async function checkUpdates({ force = false } = {}) {
+  try { const s = await api(`/api/updates/check${force ? "?force=1" : ""}`); renderUpdatePill(s); return s; } catch { return null; }
+}
+$("#updatePill").addEventListener("click", async () => {
+  try { await api("/api/updates/open", {}); toast("Opened the release page in your browser", { ms: 1600 }); } catch (e) { failToast(e); }
+});
+
 // ------------------------------------------------------------------ boot
 (async function boot() {
   renderSeasonBtn();
@@ -1877,6 +2348,9 @@ async function exportThreadMarkdown(t) {
   setInterval(() => { if (!document.hidden && S.st?.activeProjectId) loadGit(); }, 20_000);
   setInterval(() => { if (!document.hidden) refreshProviders(); }, 60_000);
   bus.emit("ready", true);
+  loadQueue();
+  // v1.2.5: never blocks startup; the server answers from its 6 h cache (and does nothing unless the user opted in)
+  if (!POPOUT) { setTimeout(() => checkUpdates(), 5000); setInterval(() => checkUpdates(), 6 * 60 * 60 * 1000); }
   // v1.2.3 Wave 3: first launch -> Welcome card (never in demo / screenshot runs or popped-out panel windows).
   if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
     markTourCompleted(); // shown exactly once, even if the app is closed mid-tour

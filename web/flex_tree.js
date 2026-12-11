@@ -1047,8 +1047,78 @@ export function restoreProfileSnapshot(layout, snap) {
 
 // ------------------------------------------------------------------ edits of the active profile (lock-aware)
 
-/** Ops allowed while the layout is locked (bring things back into view, never rearrange). */
-export const LOCK_SAFE_OPS = Object.freeze(["activate", "open"]);
+/** Ops allowed while the layout is locked (bring things back into view, never rearrange). v1.2.5: hidePanel /
+ *  showPanel follow a feature switch (System Metrics ON / OFF), so they work while locked too. */
+export const LOCK_SAFE_OPS = Object.freeze(["activate", "open", "hidePanel", "showPanel"]);
+
+// ------------------------------------------------------------------ v1.2.5 feature-driven hide / restore + divider nudges
+
+/**
+ * Where a panel sits, so it can be put back after being hidden: { near, zone, share? }. A panel stacked with others
+ * comes back as a tab next to its first stack mate (zone "center"); a pane of its own comes back split off the
+ * neighbouring pane on the same side it was on (row: left / right, col: top / bottom). null = not in the tree.
+ */
+export function panelSpot(tree, panelId) {
+  const f = findTabs(tree, panelId); if (!f) return null;
+  const mates = f.node.panels.filter((p) => p !== panelId);
+  if (mates.length) return { near: mates[0], zone: "center" };
+  if (!f.parent) return null;
+  const before = f.parent.children[f.index - 1]; const after = f.parent.children[f.index + 1];
+  const sib = before || after; const near = sib ? listPanels(sib)[0] : null;
+  if (!near) return null;
+  const row = f.parent.type === "row";
+  const zone = before ? (row ? "right" : "bottom") : (row ? "left" : "top");
+  const total = (f.parent.sizes || []).reduce((a, x) => a + x, 0) || 0;
+  const share = total ? Math.round(((f.parent.sizes[f.index] || 0) / total) * 1000) / 10 : null;
+  return { near, zone, ...(share ? { share } : {}) };
+}
+
+/** Hide a panel completely (neighbours reclaim its space). Returns { tree, spot } (tree unchanged when it can't go). */
+export function hidePanel(tree, panelId) {
+  const spot = panelSpot(tree, panelId);
+  if (!spot && !hasPanel(tree, panelId)) return { tree, spot: null };
+  const next = removePanel(tree, panelId);
+  return next ? { tree: next, spot } : { tree, spot: null };
+}
+
+/** Put a hidden panel back at its remembered spot (falls back to the normal re-open rule). Already shown = activated. */
+export function restorePanel(tree, panelId, spot) {
+  if (hasPanel(tree, panelId)) return activatePanel(tree, panelId);
+  if (spot && typeof spot === "object" && spot.near && hasPanel(tree, spot.near) && ZONES.includes(spot.zone)) {
+    let out = spot.zone === "center" ? tabDrop(tree, panelId, spot.near) : splitDrop(tree, panelId, spot.near, spot.zone);
+    if (out !== tree && out && spot.zone !== "center" && Number(spot.share) > 0 && Number(spot.share) < 100) {
+      // give the restored pane its old share of the new split (the neighbour keeps the rest)
+      const f = findTabs(out, panelId);
+      if (f?.parent && f.parent.children.length === 2) {
+        const p = f.parent; const tot = p.sizes.reduce((a, x) => a + x, 0) || 100;
+        const mine = Math.max(5, Math.min(95, Number(spot.share))) / 100 * tot;
+        const t = clone(out); const tp = nodeAt(t, f.path.slice(0, -1));
+        tp.sizes = tp.children.map((_, i) => (i === f.index ? mine : tot - mine));
+        out = normalizeTree(t);
+      }
+    }
+    if (out && out !== tree) return out;
+  }
+  return addPanel(tree, panelId);
+}
+
+/**
+ * Divider "Expand / Shrink <pane>": move `pct` % of the whole split from one neighbour to the other (a = index before
+ * the divider grows by +pct, b = the one after shrinks). Neither side drops under `minPct` %. Returns new sizes.
+ */
+export function nudgeSizes(sizes, a, b, pct = 10, minPct = 5) {
+  const out = [...sizes]; const tot = out.reduce((x, y) => x + y, 0) || 1;
+  if (out[a] == null || out[b] == null) return out;
+  const want = (pct / 100) * tot; const min = (minPct / 100) * tot;
+  const d = want >= 0 ? Math.min(want, Math.max(0, out[b] - min)) : -Math.min(-want, Math.max(0, out[a] - min));
+  out[a] += d; out[b] -= d;
+  return out;
+}
+/** Divider "Split Evenly (50 / 50)": the two neighbours share their combined size equally. */
+export function evenSizes(sizes, a, b) {
+  const out = [...sizes]; if (out[a] == null || out[b] == null) return out;
+  const avg = (out[a] + out[b]) / 2; out[a] = avg; out[b] = avg; return out;
+}
 
 /**
  * Apply one edit to the ACTIVE profile's tree. Refused (changed: false, reason: "locked") while the layout is locked,
@@ -1087,6 +1157,8 @@ export function applyLayoutOp(layout, op) {
     case "resize": next = applyResize(tree, op.path, op); if (next === tree) return { layout, tree, changed: false, reason: "last panel" }; break;
     case "mirror": next = mirrorTree(tree); break;
     case "moveChild": next = moveChild(tree, op.path, op.delta); break;
+    case "hidePanel": next = hidePanel(tree, op.panel).tree; break;
+    case "showPanel": next = restorePanel(tree, op.panel, op.spot); break;
     default: throw new Error(`unknown layout op '${op.kind}'`);
   }
   if (JSON.stringify(next) === JSON.stringify(tree)) return { layout, tree, changed: false, reason: "no change" };

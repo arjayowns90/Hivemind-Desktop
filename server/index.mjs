@@ -23,7 +23,11 @@ import { createKeyStore } from "./keystore.mjs";
 import { createVoiceService } from "./voice.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
-import { extensionsSnapshot, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
+import { createUpdateChecker } from "./updater.mjs";
+import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
+import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId } from "./checkpoints.mjs";
+import * as gitOps from "./git_ops.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 
@@ -130,6 +134,8 @@ export async function startServer({
   schedulerStaggerMs = undefined, // v1.2.2: gap between missed scheduled tasks fired in the same tick (tests inject 0..50)
   startScheduler = true, // v1.2.1: tests drive scheduler.tick() by hand
   openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
+  updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
+  ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -292,10 +298,22 @@ export async function startServer({
     return extCache;
   };
   const extSnapshot = () => extensionsSnapshot(extOpts());
-  const extChanged = () => { extCache = null; broadcast("extensions", { at: Date.now() }); };
+  // v1.2.5 Claude bees: enabled HMD MCP servers via --mcp-config, disabled Claude Code servers blocked (never --strict-mcp-config on writable runs; read-only runs get strict + an empty config).
+  const refreshClaudeMcp = () => {
+    if (typeof runners.configureMcp !== "function") return null;
+    try { return runners.configureMcp(writeClaudeMcpConfig({ homeDir, dataDir, extensions: store.getExtensions() })); } catch { return runners.configureMcp({ mcpConfig: null, disallow: [] }); }
+  };
+  refreshClaudeMcp();
+  const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
+  // v1.2.5 opt-in GitHub Releases update check (6 h cache, short timeout, never downloads or runs anything).
+  const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
 
   const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
+  // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
+  const worktrees = createWorktreeManager({ dataDir });
+  const checkpoints = createCheckpointService();
   const orchestrator = new Orchestrator({
+    worktrees, checkpoints,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, heavyActive }),
@@ -430,6 +448,155 @@ export async function startServer({
     if (r && r.ok === false) return send(res, 500, { error: r.error || "could not open" });
     return send(res, 200, { ok: true, ...extra });
   };
+
+  // ---- v1.2.5 Wave 3 git helpers (worktrees / checkpoints / diff modes / commit / push / PR)
+  const httpErr = (msg, status = 400) => Object.assign(new Error(msg), { status });
+  const sendGitError = (res, e) => send(res, e.status || 400, {
+    error: String(e?.message || e),
+    ...(Array.isArray(e?.conflicts) ? { conflicts: e.conflicts } : {}),
+    ...(Array.isArray(e?.dirty) ? { dirty: e.dirty } : {}),
+  });
+  const needConfirm = (body) => { if (body?.confirm !== true) throw httpErr("explicit confirmation required ({ confirm: true })", 428); };
+  const projectFolder = (pr) => {
+    if (!pr) throw httpErr("unknown project", 404);
+    if (!pr.path || !fs.existsSync(pr.path)) throw httpErr("project folder not found", 404);
+    return pr.path;
+  };
+  const latestCheckpoint = (projectId, threadId = null) => {
+    const threads = threadId ? [store.getThread(threadId)].filter(Boolean) : store.state.threads.filter((t) => t.projectId === projectId);
+    let best = null; let bestThread = null;
+    for (const t of threads) for (const c of t.checkpoints || []) if (!best || (c.at || 0) > (best.at || 0)) { best = c; bestThread = t; }
+    return best ? { cp: best, thread: bestThread } : null;
+  };
+  const ghCheck = ghAvailable || (() => gitOps.ghAvailable());
+
+  async function gitRoutes(req, res, url, m, pr, kind, rest) {
+    const dir = projectFolder(pr);
+    let r;
+    if (kind === "worktrees") {
+      if (m === "GET" && rest === "") {
+        const l = await worktrees.list(dir);
+        const workers = store.state.workers || [];
+        return send(res, 200, { projectId: pr.id, noGit: Boolean(l.noGit), worktrees: l.worktrees.map((w) => {
+          const wk = workers.find((x) => x.id === w.workerId) || null;
+          return { ...w, worker: wk ? { id: wk.id, status: wk.status, task: wk.task || "", providerId: wk.providerId || null, threadId: wk.threadId || null } : null };
+        }) });
+      }
+      if (!(r = /^([\w-]+)(?:\/(diff|merge))?$/.exec(rest)) || !isWorkerId(r[1])) throw httpErr("not found", 404);
+      const wid = r[1];
+      if (m === "GET" && r[2] === "diff") return send(res, 200, await worktrees.diff(dir, wid));
+      // v1.2.5: never merge or discard a worktree while its bee is still writing to it
+      const busy = () => orchestrator.activeWorkers?.has(wid) || (store.state.workers || []).some((x) => x.id === wid && x.status === "working");
+      if ((m === "POST" && r[2] === "merge") || (m === "DELETE" && !r[2])) {
+        if (busy()) throw httpErr("this bee is still working in that worktree — wait for it to finish (or stop it) before merging or discarding", 409);
+      }
+      if (m === "POST" && r[2] === "merge") {
+        const body = await readBody(req, 16 * 1024); needConfirm(body);
+        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "" });
+        if (out.merged && store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeMergedAt: Date.now() }); } catch { /* record optional */ } }
+        broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged });
+        return send(res, 200, out);
+      }
+      if (m === "DELETE" && !r[2]) {
+        if (url.searchParams.get("confirm") !== "1") throw httpErr("explicit confirmation required (?confirm=1)", 428);
+        const out = await worktrees.remove(dir, wid);
+        if (store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeRemovedAt: Date.now() }); } catch { /* record optional */ } }
+        broadcast("worktrees", { projectId: pr.id, workerId: wid, removed: true });
+        return send(res, 200, out);
+      }
+      throw httpErr("not found", 404);
+    }
+    if (kind === "diff" && m === "GET" && rest === "") {
+      const mode = url.searchParams.get("mode") || "uncommitted";
+      const root = await repoRoot(dir);
+      if (!root) return send(res, 200, { mode, noGit: true, diff: "", files: [] });
+      if (mode === "uncommitted") {
+        return send(res, 200, { mode, ...(await uncommittedDiff(root, { staged: url.searchParams.get("staged") === "1", file: url.searchParams.get("path") || null })) });
+      }
+      if (mode === "turn") {
+        const tid = url.searchParams.get("threadId") || null;
+        const hit = latestCheckpoint(pr.id, tid);
+        if (!hit) return send(res, 200, { mode, diff: "", files: [], checkpoint: null });
+        return send(res, 200, { mode, threadId: hit.thread.id, checkpoint: hit.cp, files: hit.cp.files || [], ...(await diffTrees(hit.cp.root, hit.cp.beforeTree, hit.cp.afterTree)) });
+      }
+      if (mode === "branch") {
+        const base = await resolveBaseBranch(root, url.searchParams.get("base") || "");
+        if (!base) return send(res, 200, { mode, base: null, diff: "", files: [], error: "no base branch (main / master) found" });
+        const branch = await gitOps.currentBranch(root);
+        return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base)) });
+      }
+      throw httpErr("mode must be uncommitted, turn or branch");
+    }
+    if (kind === "git") {
+      if (m === "GET" && rest === "info") return send(res, 200, await gitOps.gitInfo(dir));
+      if (m === "GET" && rest === "pr-draft") {
+        const d = await gitOps.draftPr(dir, { base: url.searchParams.get("base") || "" });
+        return send(res, 200, { branch: d.branch, base: d.base, title: d.title, body: d.body, commits: d.commits.length });
+      }
+      if (m === "POST" && rest === "draft-message") { await readBody(req, 1024); return send(res, 200, await gitOps.draftFromRepo(dir)); }
+      if (m === "POST" && rest === "commit") {
+        const body = await readBody(req, 64 * 1024); needConfirm(body);
+        const out = await gitOps.commit(dir, { message: body.message, stageAll: body.stageAll === true, paths: Array.isArray(body.paths) ? body.paths : null });
+        broadcast("git", { projectId: pr.id, action: "commit", commit: out.commit });
+        return send(res, 200, out);
+      }
+      if (m === "POST" && rest === "push") {
+        const body = await readBody(req, 4 * 1024); needConfirm(body);
+        if (body.force !== undefined) throw httpErr("force push is never allowed", 403);
+        const out = await gitOps.push(dir, { remote: body.remote === undefined ? "origin" : body.remote });
+        broadcast("git", { projectId: pr.id, action: "push", branch: out.branch });
+        return send(res, 200, out);
+      }
+      if (m === "POST" && rest === "pr") {
+        const body = await readBody(req, 128 * 1024); needConfirm(body);
+        const out = await gitOps.openPr(dir, { base: typeof body.base === "string" ? body.base : "", title: body.title, body: body.body, draft: body.draft === true }, { hasGh: ghCheck });
+        if (out.via === "compare" && out.url) {
+          const opened = await launchOpen(openCommand("external", validateWebUrl(out.url)));
+          out.opened = !(opened && opened.ok === false);
+        }
+        return send(res, 200, out);
+      }
+    }
+    throw httpErr("not found", 404);
+  }
+
+  async function checkpointRoutes(req, res, m, threadId, cid, action) {
+    const th = store.getThread(threadId);
+    if (!th) throw httpErr("unknown thread", 404);
+    if (!cid) {
+      if (m !== "GET") throw httpErr("not found", 404);
+      return send(res, 200, { threadId, checkpoints: [...(th.checkpoints || [])].reverse() });
+    }
+    const cp = findCheckpoint(th, cid);
+    if (!cp) throw httpErr("unknown checkpoint", 404);
+    const root = await repoRoot(cp.root);
+    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase()) throw httpErr("the checkpoint's git repository is no longer available", 409);
+    if (m === "GET" && (action === "diff" || action === null)) {
+      return send(res, 200, { threadId, checkpoint: cp, files: cp.files || [], ...(await diffTrees(root, cp.beforeTree, cp.afterTree)) });
+    }
+    if (m === "POST" && action === "revert") {
+      const body = await readBody(req, 4 * 1024); needConfirm(body);
+      if (orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
+      // 1. safety checkpoint of the current state FIRST, so the Undo itself can be undone
+      const safety = await snapshotTree(root);
+      if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
+      // 2. restore only the files this turn touched (added files are removed)
+      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
+      const after = await snapshotTree(root);
+      let undo = null;
+      if (after.ok && after.tree !== safety.tree) {
+        const files = await changedFiles(root, safety.tree, after.tree);
+        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
+        pushCheckpoint(store, threadId, undo);
+        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+        patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
+      }
+      patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
+      broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
+      return send(res, 200, { ok: true, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out });
+    }
+    throw httpErr("not found", 404);
+  }
 
   let boundPort = port;
   const allowedHosts = () => new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]);
@@ -607,6 +774,25 @@ export async function startServer({
         updateSyncWatcher();
         return send(res, 200, { syncAntigravity: on, protocol: store.getProtocol() });
       }
+      // ---- v1.2.5 Ctrl+K full-text message search (fast in-memory scan, snippets + match offsets)
+      if (m === "GET" && p === "/api/search") {
+        const q = String(url.searchParams.get("q") || "").slice(0, 200);
+        const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 30));
+        return send(res, 200, { query: q, results: store.searchMessages(q, { limit }) });
+      }
+      // ---- v1.2.5 opt-in GitHub Releases update check
+      if (m === "GET" && p === "/api/updates/check") return send(res, 200, await updates.check({ force: url.searchParams.get("force") === "1" }));
+      if (m === "POST" && p === "/api/updates/settings") {
+        const body = await readBody(req, 4 * 1024);
+        const s = store.setUpdateSettings(body);
+        return send(res, 200, { settings: s, status: s.check ? await updates.check({ force: true }) : updates.status() });
+      }
+      if (m === "POST" && p === "/api/updates/open") {
+        await readBody(req, 1024);
+        const st = updates.status();
+        if (!st.url) return send(res, 409, { error: "no release page known yet — run the update check first" });
+        return runOpen(res, openCommand("external", validateWebUrl(st.url)), { url: st.url });
+      }
       if (m === "POST" && p === "/api/projects") {
         const body = await readBody(req);
         return send(res, 201, store.addProject(body));
@@ -782,7 +968,6 @@ export async function startServer({
         const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
         if (draftToNotes) meta.draftToNotes = true;
         if (handoff) meta.notesHandoff = { name: "notes.md", path: path.join(handoff.project.path, "notes.md") };
-        const msg = store.addMessage(mm[1], { role: "user", text: body.text, meta });
         let prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
         if (handoff) {
           prompt += `\n\n## notes.md (attached: ${path.join(handoff.project.path, "notes.md")})\n\`\`\`\`markdown\n${handoff.notes}\n\`\`\`\``;
@@ -790,8 +975,33 @@ export async function startServer({
           try { ticked = markHandedOff(handoff.project.path); } catch { /* notes stay pending */ }
           broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
-        orchestrator.handleMessage(mm[1], prompt, { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes }).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
-        return send(res, 202, { accepted: true, messageId: msg.id });
+        // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
+        const sub = orchestrator.submitMessage(mm[1], { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes } });
+        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position } : { accepted: true, messageId: sub.messageId });
+      }
+      // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
+      if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        return send(res, 200, { threadId: mm[1], busy: orchestrator.isThreadBusy(mm[1]), items: orchestrator.listQueue(mm[1]) });
+      }
+      if ((m === "POST" || m === "DELETE") && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue\/([\w-]+)(?:\/(send-now|cancel))?$/))) {
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (m === "POST") await readBody(req);
+        if (m === "POST" && mm[3] === "send-now") return send(res, 200, await orchestrator.sendQueuedNow(mm[1], mm[2]));
+        if (m === "DELETE" || mm[3] === "cancel") return send(res, 200, orchestrator.cancelQueuedMessage(mm[1], mm[2]));
+        return send(res, 404, { error: "not found" });
+      }
+      // ---- v1.2.5 Edit & Resend: truncate from that user message, save the edit, clear stale CLI sessions, rerun Queen
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/edit-resend$/))) {
+        const body = await readBody(req, MAX_MESSAGE_BODY);
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
+        if (!Number.isInteger(body.index)) return send(res, 400, { error: "index must be an integer" });
+        const r = store.editResend(mm[1], body.index, body.text);
+        const atts = (r.message.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
+        const prompt = atts.length ? `${r.message.text}\n\nAttached image file(s) (read them with your Read tool):\n${atts.map((f) => `- ${f}`).join("\n")}` : r.message.text;
+        orchestrator.handleMessage(mm[1], prompt, {}).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
+        return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
         const w = store.getWorker(mm[1]);
@@ -804,6 +1014,16 @@ export async function startServer({
         const r = await runners.stopRun(runId);
         if (w) store.upsertWorker({ id: w.id, status: "stopped", endedAt: Date.now() });
         return send(res, r.ok ? 200 : 404, r);
+      }
+      // ---- v1.2.5 Wave 3: worktrees, per-turn checkpoints, diff view modes, Commit / Push / Open PR
+      // Every mutating call needs an explicit { confirm: true } (DELETE: ?confirm=1) from the user's click.
+      if ((mm = p.match(/^\/api\/projects\/([\w-]+)\/(worktrees|diff|git)(?:\/(.*))?$/))) {
+        try { return await gitRoutes(req, res, url, m, store.getProject(mm[1]) || null, mm[2], mm[3] || ""); }
+        catch (e) { return sendGitError(res, e); }
+      }
+      if ((mm = p.match(/^\/api\/threads\/([\w-]+)\/checkpoints(?:\/([\w-]+)(?:\/(diff|revert))?)?$/))) {
+        try { return await checkpointRoutes(req, res, m, mm[1], mm[2] || null, mm[3] || null); }
+        catch (e) { return sendGitError(res, e); }
       }
       if (m === "GET" && p === "/api/git/status") {
         const cwd = projectCwd(url);
@@ -982,7 +1202,7 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

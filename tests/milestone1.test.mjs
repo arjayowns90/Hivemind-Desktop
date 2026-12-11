@@ -496,7 +496,7 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
     assert.throws(() => normalizeSafety({ telemetryEnabled: true }), /always false/);
     assert.equal(normalizeSafety({ telemetryEnabled: false }).telemetryEnabled, false);
@@ -776,7 +776,10 @@ describe("account safety guards", () => {
   test("zero telemetry: no reads of the Claude account file and no non-local URLs in server code", () => {
     const accountFile = new RegExp("\\.claude" + "\\.json");
     // The ONLY external endpoint: the user-initiated, bring-your-own-key OpenAI Realtime voice session (Milestone 3).
-    const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime"] };
+    // v1.2.5: plus the opt-in (default OFF) GitHub Releases update check: one GET to the public API, release page opened in the browser.
+    const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime"], "updater.mjs": ["https://api.github.com", "https://github.com"],
+      // v1.2.5 Wave 3: Open PR without gh opens the GitHub compare page in the browser (explicit click only, nothing is sent).
+      "git_ops.mjs": ["https://github.com"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its

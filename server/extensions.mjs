@@ -396,6 +396,46 @@ export function discoverMcpServers({ homeDir = os.homedir(), dataDir = null, ext
   });
 }
 
+/** v1.2.5: file HMD writes for Claude bees (enabled HMD-managed MCP servers only; same folder as mcp_servers.json). */
+export const CLAUDE_BEES_MCP_FILE = "claude_bees_mcp.json";
+
+/**
+ * v1.2.5 Claude bee MCP launch plan. Claude Code already loads its own configured servers (user + project scope), so
+ * bees no longer pass `--strict-mcp-config`. Enabled HMD-managed servers (source "hmd") are added through a generated
+ * `--mcp-config` file; Claude Code servers switched OFF in the Extensions manager are blocked by tool prefix.
+ * Returns { config: { mcpServers } | null, disallow: [names], enabled: n }.
+ */
+export function claudeMcpPlan({ homeDir = os.homedir(), dataDir = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const disabled = new Set(normalizeExtensions(extensions).disabledMcp);
+  const servers = {}; const disallow = new Set();
+  for (const { source, name, def } of readMcpRaw({ homeDir, dataDir })) {
+    const on = !disabled.has(`${source}:${name}`) && def.disabled !== true && def.enabled !== false;
+    if (source === "hmd" && on) {
+      const { disabled: _d, enabled: _e, ...rest } = def;
+      servers[name] = rest;
+    } else if (source === "claude-code" && !on) disallow.add(name);
+  }
+  for (const n of Object.keys(servers)) disallow.delete(n); // an enabled HMD server of the same name wins
+  const n = Object.keys(servers).length;
+  return { config: n ? { mcpServers: servers } : null, disallow: [...disallow].sort(), enabled: n };
+}
+
+/**
+ * Write (or remove) <dataDir>/claude_bees_mcp.json for Claude bees. Returns { mcpConfig: path | null, disallow }.
+ * The file holds only HMD-managed servers the user enabled (they already live in <dataDir>/mcp_servers.json).
+ */
+export function writeClaudeMcpConfig({ homeDir = os.homedir(), dataDir = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+  const plan = claudeMcpPlan({ homeDir, dataDir, extensions });
+  const file = dataDir ? path.join(dataDir, CLAUDE_BEES_MCP_FILE) : null;
+  if (!file) return { mcpConfig: null, disallow: plan.disallow, enabled: plan.enabled };
+  if (!plan.config) {
+    try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+    return { mcpConfig: null, disallow: plan.disallow, enabled: 0 };
+  }
+  writeAtomic(file, `${JSON.stringify(plan.config, null, 2)}\n`);
+  return { mcpConfig: file, disallow: plan.disallow, enabled: plan.enabled };
+}
+
 /** Validate + apply an add / update / delete of an HMD-managed MCP server in <dataDir>/mcp_servers.json. */
 export function upsertCustomMcp(dataDir, body = {}) {
   if (!dataDir) throw new Error("no data folder");

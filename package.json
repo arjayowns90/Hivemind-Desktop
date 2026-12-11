@@ -1,6 +1,6 @@
 {
   "name": "hivemind-desktop",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "private": true,
   "description": "Local multi-CLI AI worker hub: auto-discovery, live quota telemetry, cost-aware routing, and a Queen Bee orchestrator served on 127.0.0.1.",
   "type": "module",
@@ -11,13 +11,14 @@
   "main": "server/index.mjs",
   "scripts": {
     "start": "node server/index.mjs",
-    "test": "node --test tests/milestone1.test.mjs tests/milestone2.test.mjs tests/milestone3.test.mjs tests/milestone4.test.mjs tests/milestone5_v11.test.mjs tests/v12_wave1.test.mjs tests/milestone6_v12.test.mjs tests/v121_ui.test.mjs tests/v121_installer_preset.test.mjs tests/v121_composer_perms.test.mjs tests/v121_scheduled.test.mjs tests/v122_menus_links.test.mjs tests/v122_context_relay.test.mjs tests/v123_dock_parity.test.mjs tests/v123_wave2_shell.test.mjs tests/v123_wave2.test.mjs tests/v123_installer_tour.test.mjs tests/v123_chat_import_1to1.test.mjs tests/v124_polish.test.mjs",
+    "test": "node --test tests/milestone1.test.mjs tests/milestone2.test.mjs tests/milestone3.test.mjs tests/milestone4.test.mjs tests/milestone5_v11.test.mjs tests/v12_wave1.test.mjs tests/milestone6_v12.test.mjs tests/v121_ui.test.mjs tests/v121_installer_preset.test.mjs tests/v121_composer_perms.test.mjs tests/v121_scheduled.test.mjs tests/v122_menus_links.test.mjs tests/v122_context_relay.test.mjs tests/v123_dock_parity.test.mjs tests/v123_wave2_shell.test.mjs tests/v123_wave2.test.mjs tests/v123_installer_tour.test.mjs tests/v123_chat_import_1to1.test.mjs tests/v124_polish.test.mjs tests/v125_ux_polish.test.mjs tests/v125_t3_wave2.test.mjs tests/v125_t3_wave3.test.mjs",
     "smoke": "node tests/smoke.mjs",
     "check": "node scripts/check.mjs",
     "demo": "node scripts/demo_server.mjs",
     "ui:verify": "node scripts/ui_screenshots.mjs",
     "ui:m4": "node scripts/m4_screenshots.mjs",
     "ui:v11": "node scripts/v11_screenshots.mjs",
+    "ui:v125": "node scripts/v125_chat_proof.mjs",
     "docs:screenshots": "node scripts/v12_docs_screenshots.mjs",
     "desktop:build": "cargo build --release --manifest-path src-tauri/Cargo.toml"
   }

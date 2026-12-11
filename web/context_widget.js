@@ -56,8 +56,17 @@ export function contextPopoverHtml(ctx, { busy = false } = {}) {
     <div class="ctx-bar" role="img" aria-label="${esc(`${Math.round(pct)}% of the context window used`)}">${segs.filter((s) => s.width > 0).map((s) => `<i style="width:${s.width}%;background:${s.color}" title="${esc(`${s.label}: ${fmtTokens(s.tokens)}`)}"></i>`).join("")}</div>
     <label class="ctx-row"><span>Auto-compact at</span><select data-ctx-select aria-label="Auto-compact at">${presets.map((p) => `<option value="${esc(p.value)}"${String(p.value) === String(ctx.autoCompactAt) ? " selected" : ""}>${esc(p.label)}${p.wouldCompactNow ? " · Would compact now" : ""}</option>`).join("")}</select></label>
     ${cur?.wouldCompactNow ? `<div class="ctx-hint">Would compact now</div>` : ""}
+    ${realUsageHtml(ctx)}
     <ul class="ctx-legend">${segs.map((s) => `<li><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${esc(fmtTokens(s.tokens))}</b></li>`).join("")}</ul>
     <button type="button" class="ctx-compact" data-ctx-act="compact"${busy || !ctx.compactable ? " disabled" : ""} data-tip="Condense older turns into one summary (the latest 4 messages stay verbatim)">${busy ? "Compacting…" : "Compact now"}</button>`;
+}
+
+/** v1.2.5: real CLI token usage line (only when the thread's replies carried usage from Claude Code / Codex). */
+export function realUsageHtml(ctx) {
+  const r = ctx?.real; if (!r || !r.turns) return "";
+  const c = Number(r.costUsd);
+  const cost = r.costUsd != null && Number.isFinite(c) ? ` · $${c < 1 ? c.toFixed(3) : c.toFixed(2)} total` : "";
+  return `<div class="ctx-real" data-tip="${esc(`Measured from the CLI's own usage reports (${r.turns} turn${r.turns === 1 ? "" : "s"}); estimate ${fmtTokens(ctx.estimatedTokens || 0)}`)}">Real usage · last turn ${esc(fmtTokens(r.lastTurnTokens))} · ${esc(fmtTokens(r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens))} in / ${esc(fmtTokens(r.outputTokens))} out${esc(cost)}</div>`;
 }
 
 /** Tiny ring meter for the pill (stroke-dasharray over a 2πr ≈ 37.7 circumference). */

@@ -2,6 +2,115 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.5
+
+**Queen Bee sees your other threads**
+- Queen Bee's context now includes a short, read-only list of your 25 newest threads (native chats and chats imported
+  from Claude Code, Codex and Antigravity). Each entry has the title, source CLI, message count, last-updated date and
+  thread ID. Only titles and metadata are included, never message text, so the prompt stays small.
+- Queen Bee is told that she has read-only access to the active project folder, and that you can attach any earlier
+  thread with **@** or the **+** menu. She can also ask which thread you mean.
+- A thread that isn't in a project now uses the active project's folder, so Queen Bee always runs in a real project path.
+
+**Cleaner panels and menus**
+- The BEES panel always labels the Queen card **Queen Bee**, never an internal ID.
+- Turning **System Metrics** off removes the Metrics panel from the layout, and the panels next to it fill the space.
+  Turning it on again puts the panel back where it was and restarts live sampling.
+- The white browser menu (Back / Refresh / Save as / Print) no longer appears anywhere in the app. Text boxes and
+  selected text get a dark **Cut / Copy / Paste / Select All** menu. Right-clicking anywhere inside a panel opens the
+  same panel menu as its tab. Right-clicking a thread, message, link or bee card opens that item's menu, which now
+  includes a **Panel ›** submenu. Right-clicking the top bar opens Layout Editor, Lock Layout, Quick Search, Settings
+  and Exit.
+- Right-clicking a divider line opens: **Expand / Shrink <pane>** (10 % at a time), **Split Evenly (50 / 50)**,
+  **Dock <pane> Closed** for the pane on either side, **Swap Neighbours**, **Lock Layout**, **Visual Layout Editor**
+  and **Reset Layout**.
+
+**Centered chat layout**
+- The chat and the chat box now share one centered column (up to 820 px wide) with space on both sides. In narrow
+  panes the column uses the full width.
+- Your messages appear on the right in rounded bubbles. Attached images appear as small square thumbnails above the
+  bubble; click one to preview it, or right-click for Explorer, Default app and Copy path.
+- Replies appear on the left without a border. A collapsible **Worked for …** line sits above the reply, and a small
+  footer below it shows Copy, who answered, and the time.
+
+**Projects and threads**
+- Clicking a project in **PROJECTS** (including the one already active) selects it and switches the chat to that
+  project's most recent thread. If the project has no threads yet, the chat stays empty and ready for a new one.
+  Clicking a project no longer docks, closes or hides any panel, and **Toggle project panes** has been removed.
+
+**Real CLI session continuity**
+- Hivemind now saves the real session ID that Claude Code (`session_id`) and Codex (`thread_id`) report for each
+  thread. The next Queen Bee turn in that thread resumes it (`--resume <id>` / `codex exec resume <id>`) instead of
+  pasting the last 20 messages into a brand-new process. Imported Claude Code and Codex chats resume their original
+  session.
+- If a session can't be resumed (for example, its file was deleted), the turn is retried once as a fresh session with
+  the 20-message handoff, and the new session ID replaces the old one.
+- An imported chat that isn't in a project runs in the folder it was recorded in, as long as that folder still exists.
+
+**One Queen Bee turn per thread**
+- Sending a message while Queen Bee is still working on that thread no longer starts a second Queen Bee in parallel.
+  The message waits in a queue, shown as a small chip above the chat box, and is sent automatically when the current
+  turn finishes. Each chip has **Send now**, which stops Queen Bee's current reply and sends this message next, and
+  **×** to cancel it.
+
+**Chat power-user pack**
+- **Ctrl+V** with an image on the clipboard attaches it right away. You can also drag and drop image or text files
+  onto the Chat pane; a dashed border shows where to drop. Both use the same attachment checks as the **+** button.
+- **Edit & Resend**: hover over one of your messages and click ✎, or right-click it. Edit the text, then click
+  **Save & Resend**. Everything after that message is removed, the thread's saved CLI sessions are cleared, and Queen
+  Bee answers again from that point.
+- **Ctrl+K** now also searches inside message text. Matches show the thread title and a snippet with the match
+  highlighted. Choosing one opens the thread and scrolls to that message.
+- Replies from Claude Code and Codex now show their real token and cost usage in the footer, for example
+  `1.4k in · 620 out · $0.012`. When real usage is available, the Context meter uses it instead of an estimate.
+
+**Parallel bees work in separate git worktrees**
+- When two or more bees that can edit files run in parallel on a git project, each one gets its own git worktree on
+  a branch named `hmd/<bee>`. The worktrees are stored in the Hivemind data folder, not in your repo, so bees can't
+  overwrite each other's files. You can turn this off with **Settings › Account Safety Guards › Isolated git worktrees
+  for parallel bees** (it is on by default). Read-only bees and folders that aren't git repos are not affected.
+- The Bees and Diffs panels show a worktree badge with **Diff**, **Merge** and **Discard** buttons. Merge asks you
+  first. It is refused if your working tree has uncommitted changes, and if the merge would conflict it lists the
+  conflicting files and changes nothing. Discard removes the worktree and deletes only its `hmd/*` branch.
+
+**See and undo what changed in a turn**
+- Before bees edit files in a git project, Hivemind saves a snapshot of the project. The snapshot uses a temporary
+  index, so your HEAD, index, `git status` and stash list are never changed.
+- Replies from turns that changed files show **View turn diff** and **↩ Undo changes**. Undo asks you first, saves the
+  current state, then restores only the files that turn changed and deletes files it created. Other files are left
+  alone. You can undo an Undo the same way.
+- The Diffs panel has three views: **Uncommitted** (now including the contents of untracked files), **This Turn** and
+  **Branch vs Main**.
+
+**Commit, Push and Open PR from the Diffs panel**
+- A new toolbar has **Commit** (message box, **✨ Draft message**, **Stage all**), **Push** (`git push -u origin
+  <branch>`, never `--force`) and **Open PR**. Open PR uses `gh pr create` if the GitHub CLI is installed and signed
+  in. Otherwise it opens the GitHub compare page in your browser.
+- Nothing is committed, pushed or opened unless you click the button and confirm. Commands are passed as argument
+  lists (no shell), and every git / gh process runs hidden, so no console window appears on Windows 10.
+
+**Fixes**
+- Claude bees no longer start with `--strict-mcp-config` and no config file, which used to disable every MCP server
+  you had enabled. Claude bees now load your own Claude Code MCP servers. Enabled Hivemind-managed servers are added
+  with `--mcp-config`, and Claude Code servers you switched off in Extensions are blocked.
+- Read-only Claude runs (Queen Bee, Read-Only mode and END NOW) load no MCP servers at all
+  (`--strict-mcp-config` with an empty config), so a read-only run can never call a write-capable MCP tool. Writable
+  bees still get your enabled servers.
+- **Undo changes** never deletes or restores a file through a folder link (symlink or junction) that points outside
+  the project. Such files are skipped and counted in the Undo message.
+- The **Copy reply** button under Queen Bee's replies now works in the main chat. Chat panes copy from their own thread.
+- Native Queen Bee replies now show **Worked for …** and their tool steps, like imported chats.
+- **Merge** and **Discard** are hidden for bees that are still working, and the server refuses them (409) until the
+  bee finishes.
+- **Open PR** without the GitHub CLI trims long descriptions so the compare link always opens (URL capped at 4000
+  characters). Explicit commit paths are matched literally, never as patterns.
+- Review Council scorecards on Board & Graph now show the score, verdict and notes from Queen Bee's review instead of
+  staying "pending". Queen Bee scores each worker. If she doesn't, the worker gets a verdict based on her review.
+- New optional update check, off by default (**Settings › Profile, Data & Sync › Updates**). Enter the GitHub
+  repository you install releases from. Hivemind then checks its latest release at most every 6 hours, with a short
+  timeout. If a newer version exists, an **Update available (vX.Y.Z)** pill in the top bar opens the release page in
+  your browser. Nothing is downloaded or installed automatically.
+
 ## v1.2.4
 
 **Zero console flash on Windows 10, now for grandchildren too**

@@ -14,6 +14,12 @@ export const FINISHED_LIMIT = 24;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isQueen = (w) => w?.role === "queen";
+/** v1.2.5: visible bee name. The Queen is always "Queen Bee" (never a raw id like queen_mxiv3iyf_uvyu); data-id keeps the real id. */
+export function beeDisplayName(w) {
+  if (!w) return "Queen Bee";
+  if (isQueen(w) || /^queen[_-]/i.test(String(w.id || ""))) return "Queen Bee";
+  return w.name || w.id;
+}
 
 // ---------------------------------------------------------------- pixel-art bee sprite (16 x 10 grid, crisp edges)
 // w wing · h head · B body · S stripe · E eye · T stinger · l leg · a antenna · C crown (queen only, replaces antennae)
@@ -83,6 +89,24 @@ const fmtDur = (ms) => {
   return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
 };
 const firstLine = (t, n = 90) => { const s = String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/[#*_`>]/g, "").split("\n").map((x) => x.trim()).find(Boolean) || ""; return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+/**
+ * v1.2.5 Wave 3: isolated git worktree badge (⎇ hmd/<id>) and, once the bee finished, quick View Diff / Merge /
+ * Discard actions. A merged or discarded worktree only shows a muted badge (no actions).
+ */
+export function worktreeHtml(w, { actions = false } = {}) {
+  const wt = w?.worktree;
+  if (!wt || !wt.branch) return "";
+  const gone = Boolean(w.worktreeRemovedAt); const merged = Boolean(w.worktreeMergedAt);
+  const state = gone ? " · discarded" : merged ? " · merged" : "";
+  const badge = `<span class="bz-wt${gone || merged ? " done" : ""}" data-tip="Isolated git worktree on branch ${esc(wt.branch)}${state}">⎇ ${esc(wt.branch)}${esc(state)}</span>`;
+  if (!actions || gone || w.status === "working") return `<div class="bz-wt-row">${badge}</div>`; // no Merge / Discard mid-run
+  const id = esc(w.id);
+  return `<div class="bz-wt-row">${badge}<span class="bz-wt-acts">`
+    + `<button type="button" class="bz-wt-btn" data-wt-diff="${id}" data-tip="View this bee's diff">Diff</button>`
+    + (merged ? "" : `<button type="button" class="bz-wt-btn go" data-wt-merge="${id}" data-tip="Merge into the current branch (asks first)">Merge</button>`)
+    + `<button type="button" class="bz-wt-btn bad" data-wt-discard="${id}" data-tip="Remove the worktree and its hmd/* branch (asks first)">Discard</button></span></div>`;
+}
+
 const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Failed"], blocked: ["bad", "✕", "Blocked"], stopped: ["off", "•", "Stopped"] };
 
 /**
@@ -98,35 +122,35 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   const qColor = color("fable");
   let queenCard;
   if (queen && queen.status === "working") {
-    queenCard = `<div class="bz-card bz-queen working" style="--bc:${esc(qColor)}" data-id="${esc(queen.id)}" data-tip="Inspect ${esc(queen.name || queen.id)}">
+    queenCard = `<div class="bz-card bz-queen working" style="--bc:${esc(qColor)}" data-id="${esc(queen.id)}" data-tip="Inspect ${esc(beeDisplayName(queen))}">
       <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(queen.effort || "high")}</div>
-      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(queen.name || queen.id)}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
       <div class="bz-role">${esc(firstLine(queen.task && queen.task !== "queen" ? queen.task : "Reviewing worker results & escalations"))}</div></div>
       <div class="bz-right"><span class="bz-time" data-elapsed="${esc(queen.startedAt || "")}">${queen.startedAt ? esc(fmtElapsed(now - queen.startedAt)) : ""}</span><span class="bz-sub">reviewing</span></div></div>`;
   } else {
     const idleFrom = queen?.endedAt || null;
-    queenCard = `<div class="bz-card bz-queen standby" style="--bc:${esc(qColor)}"${queen ? ` data-id="${esc(queen.id)}" data-tip="Inspect ${esc(queen.name || queen.id)}"` : ""}>
+    queenCard = `<div class="bz-card bz-queen standby" style="--bc:${esc(qColor)}"${queen ? ` data-id="${esc(queen.id)}" data-tip="Inspect ${esc(beeDisplayName(queen))}"` : ""}>
       <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons("high")}</div>
-      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(queen ? queen.name || queen.id : "Queen Bee")}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
       <div class="bz-role">${queen ? `Standby · last review ${esc(queen.status || "done")} — wakes on wave sign-off or escalation` : "Standby — wakes on wave sign-off & escalation only"}</div></div>
       <div class="bz-right">${idleFrom ? `<span class="bz-time" data-elapsed="${esc(idleFrom)}">${esc(fmtElapsed(now - idleFrom))}</span>` : `<span class="bz-time">—</span>`}<span class="bz-sub">idle</span></div></div>`;
   }
 
   // 2. Queued
   const queuedHtml = queued.length
-    ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(w.name || w.id)}">
+    ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 26 })}${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${pill(w, w.providerId)}</div>
         <div class="bz-role bz-wait">${esc(firstLine(w.waitReason || w.error || "Waiting for a free worker slot"))}</div></div>
         <div class="bz-right"><button type="button" class="bz-btn bz-cancel" data-cancel="${esc(w.id)}" aria-label="Cancel queued bee" data-tip="Cancel this queued bee">×</button></div></div>`).join("")}</div>`
     : `<div class="bz-empty slim">No bees queued.</div>`;
 
   // 3. Buzzing now
   const buzzHtml = buzzing.length
-    ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(w.name || w.id)}">
+    ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span>${pill(w, w.providerId)}</div>
-        <div class="bz-role">${esc(firstLine(w.task))}</div></div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-role">${esc(firstLine(w.task))}</div>${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span><button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop worker" data-tip="Stop this worker">■</button></div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 
@@ -136,10 +160,10 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     : finishedOpen ? `<div class="bz-grid">${shown.map((w) => {
       const [cls, mark, label] = STATUS_BADGE[w.status] || STATUS_BADGE.stopped;
       const d = w.startedAt && w.endedAt ? fmtDur(w.endedAt - w.startedAt) : "—";
-      return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(w.name || w.id)} in the Inspector">
+      return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(w.name || w.id)}</span><span class="bz-dur">${esc(d)}</span></div>
-        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div></div></div>`;
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span><span class="bz-dur">${esc(d)}</span></div>
+        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${worktreeHtml(w, { actions: true })}</div></div>`;
     }).join("")}</div>${finished.length > shown.length ? `<div class="bz-more">+${finished.length - shown.length} older</div>` : ""}` : "";
 
   return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`

@@ -48,11 +48,40 @@ export function clampToViewport(x, y, w, h, vw, vh, margin = 6) {
   };
 }
 
+/** v1.2.5: input types that hold editable text (checkboxes, buttons, ranges... are not text fields). */
+const TEXT_INPUTS = new Set(["", "text", "search", "url", "tel", "email", "password", "number"]);
+/** The text field a right-click landed in (input / textarea / contenteditable), or null. */
+export function editableTarget(target) {
+  const el = target?.closest?.("input, textarea, [contenteditable=''], [contenteditable='true']") || null;
+  if (!el) return null;
+  if (el.tagName === "INPUT" && !TEXT_INPUTS.has(String(el.getAttribute("type") || "").toLowerCase())) return null;
+  return el;
+}
+/**
+ * v1.2.5 edit state for the dark Cut / Copy / Paste / Select All menu: { field, editable, readOnly, selection }.
+ * `selection` is the selected text inside the field (selectionStart..End) or the page selection.
+ */
+export function editState(target, win = globalThis.window) {
+  const field = editableTarget(target);
+  let selection = "";
+  if (field && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) {
+    try { const a = field.selectionStart; const b = field.selectionEnd; if (a != null && b != null && b > a) selection = String(field.value || "").slice(a, b); } catch { /* type without selection API */ }
+  } else {
+    try { selection = String(win?.getSelection?.() || ""); } catch { selection = ""; }
+  }
+  const readOnly = Boolean(field && (field.readOnly || field.disabled || field.getAttribute?.("aria-readonly") === "true"));
+  return { field, editable: Boolean(field), readOnly, selection };
+}
+
 /**
  * DOM engine. register(selector, build) adds a provider; on `contextmenu` the first provider whose selector matches
- * the target (registration order) and returns items wins. No match = the native menu (inputs keep copy / paste).
+ * the target (registration order) and returns items wins.
+ * v1.2.5: the white native WebView2 menu (Back / Refresh / Save as / Print) never shows: every right-click is
+ * prevented. Text fields and selected text get the dark `edit(state, target)` items first (provider items below a
+ * separator), `wrap(items, providerEl, event, selector)` may decorate a provider's items (e.g. a "Panel ›" submenu),
+ * and `fallback(target, event)` supplies the menu when no provider matched (panel body / top bar / nothing).
  */
-export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e) } = {}) {
+export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e), edit = null, wrap = null, fallback = null } = {}) {
   const providers = [];
   let levels = []; // [{ el, items, active }]
   let lastFocus = null;
@@ -183,26 +212,45 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
   }, true);
 
   // ---- providers
-  doc.addEventListener("contextmenu", (e) => {
-    if (e.target.closest?.(".ctx-menu")) { e.preventDefault(); return; }
+  /** The items a right-click on `target` shows: [items, anchorElement] (items may be empty). */
+  function resolve(target, e) {
+    let items = null; let anchor = target;
     for (const p of providers) {
-      const el = e.target.closest?.(p.selector);
+      const el = target.closest?.(p.selector);
       if (!el) continue;
-      let items;
-      try { items = p.build(el, e); } catch (err) { onError(err); continue; }
-      if (!items || !normalizeItems(items).length) continue;
-      e.preventDefault();
-      let x = e.clientX; let y = e.clientY;
-      if (!x && !y) { const r = el.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; } // keyboard (ContextMenu / Shift+F10)
-      open(items, x, y);
-      return;
+      let got;
+      try { got = p.build(el, e); } catch (err) { onError(err); continue; }
+      if (!got || !normalizeItems(got).length) continue;
+      if (wrap) { try { got = wrap(got, el, e, p.selector) || got; } catch (err) { onError(err); } }
+      items = got; anchor = el; break;
     }
+    if (!items && fallback) { try { items = fallback(target, e) || null; } catch (err) { onError(err); items = null; } }
+    if (edit) {
+      const st = editState(target, win);
+      if (st.editable || st.selection) {
+        let ed = null;
+        try { ed = edit(st, target, e); } catch (err) { onError(err); }
+        if (ed?.length) items = [...ed, ...(items?.length ? [SEPARATOR, ...items] : [])];
+      }
+    }
+    return [items || [], anchor];
+  }
+  doc.addEventListener("contextmenu", (e) => {
+    e.preventDefault(); // never the white native browser menu, anywhere
+    if (!(e.target instanceof Element) || e.target.closest(".ctx-menu")) return;
+    const [items, el] = resolve(e.target, e);
+    if (!normalizeItems(items).length) { close(); return; }
+    let x = e.clientX; let y = e.clientY;
+    if (!x && !y) { const r = el.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; } // keyboard (ContextMenu / Shift+F10)
+    open(items, x, y);
   });
 
   return {
     /** Add a provider: build(element, event) -> items (falsy / [] = fall through to the next provider). */
     register(selector, build) { providers.push({ selector, build }); return this; },
     open, close, get isOpen() { return isOpen(); },
+    /** v1.2.5: the items a right-click on `target` would show (tests / keyboard callers). */
+    itemsFor: (target, e = {}) => resolve(target, e)[0],
     get selectors() { return providers.map((p) => p.selector); },
   };
 }

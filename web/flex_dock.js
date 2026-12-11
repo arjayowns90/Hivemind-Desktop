@@ -12,7 +12,7 @@
 import {
   PANEL_IDS, PANEL_TITLES, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage,
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
-  snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS,
+  snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -383,7 +383,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (r.reason === "last panel" && (op.kind === "dock" || op.kind === "resize" || op.kind === "remove")) { notify?.("At least one pane always stays open"); return false; }
     if (r.reason === "limit") { notify?.("That drop would nest the layout too deeply (max 8 levels / 12 panes per split)"); return false; }
     if (!r.changed) return false;
-    if (op.kind !== "activate") undoStack = pushUndo(undoStack, profileSnapshot(before)); // active profile only
+    // active profile only; v1.2.5: feature-driven hide / show (System Metrics OFF / ON) is not a layout edit to undo
+    if (op.kind !== "activate" && op.kind !== "hidePanel" && op.kind !== "showPanel") undoStack = pushUndo(undoStack, profileSnapshot(before));
     commit(r.layout, { render: rerender });
     if (rerender) render(); else tree = r.tree; // live resizes keep the DOM, but the model must not go stale
     const text = chip === undefined ? CHIP_OPS[op.kind] : chip;
@@ -813,8 +814,40 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
         if (step.action === "close") return apply({ kind: "resize", path: info.path, close: k.idx }, { chip: `Docked ${listPanels(k.node).map(titleFor).join(" + ")}` });
         return apply({ kind: "rail", panel: k.node.active, rail: step.action }, { chip: step.action === "icon64" ? "Icons only" : "Slim rail" });
       }
+      // v1.2.5 divider context menu: Expand / Shrink the pane before the line by 10 %, dock either neighbour, swap them
+      case "expandPrev": case "shrinkPrev": {
+        const d = dividerInfo(ctx.splitter); if (!d || d.fixed) return false;
+        const totals = d.kids.map((k) => k.idx.reduce((a, x) => a + (d.node.sizes[x] || 0), 0));
+        const next = nudgeSizes(totals, d.i - 1, d.i, name === "expandPrev" ? 10 : -10);
+        return apply({ kind: "sizes", path: d.path, sizes: cellSizes(d.box, d.kids.map((k, j) => (j === d.i - 1 || j === d.i ? next[j] : null))) });
+      }
+      case "dockPrev": case "dockNext": {
+        const d = dividerInfo(ctx.splitter); if (!d || d.fixed) return false;
+        const k = d.kids[name === "dockPrev" ? d.i - 1 : d.i];
+        return apply({ kind: "resize", path: d.path, close: k.idx }, { chip: `Docked ${name === "dockPrev" ? d.prevTitle : d.nextTitle}` });
+      }
+      case "swap": {
+        const d = dividerInfo(ctx.splitter); if (!d?.canSwap) return false;
+        const a = d.kids[d.i - 1].idx; return apply({ kind: "moveChild", path: [...d.path, a[a.length - 1]], delta: 1 }, { chip: `Swapped ${d.prevTitle} and ${d.nextTitle}` });
+      }
       default: return false;
     }
+  }
+  /** v1.2.5: what a divider line separates: { box, path, node, kids, i, prevTitle, nextTitle, canSwap, fixed } or null. */
+  function dividerInfo(sp) {
+    if (!sp?.classList?.contains("dock-splitter") || !root.contains(sp)) return null;
+    const box = sp.parentElement; const i = Number(sp.dataset.index);
+    let info; try { info = splitInfo(box); } catch { return null; }
+    const a = info.kids[i - 1]; const b = info.kids[i];
+    if (!a || !b || !info.node) return null;
+    const label = (k) => (k.node ? listPanels(k.node).map(titleFor).join(" + ") : "pane");
+    const aLast = a.idx[a.idx.length - 1]; const bFirst = b.idx[0];
+    return {
+      box, path: info.path, node: info.node, kids: info.kids, i, dir: info.dir,
+      prev: a.node ? listPanels(a.node)[0] : null, next: b.node ? listPanels(b.node)[0] : null,
+      prevTitle: label(a), nextTitle: label(b), fixed: Boolean(sp.dataset.fixed) || Boolean(fixedTree),
+      canSwap: !fixedTree && a.idx.length === 1 && b.idx.length === 1 && bFirst === aLast + 1,
+    };
   }
 
   const paneNode = (id) => findTabs(tree, id)?.node || null;
@@ -893,6 +926,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     get gestures() { return gestures ? { divider: { ...gestures.divider }, pane: { ...gestures.pane } } : null; },
     apply: (op, o) => apply(op, o),
     runAction,
+    /** v1.2.5: divider context menu support (titles of both neighbours) + its actions. */
+    dividerInfo: (sp) => { const d = dividerInfo(sp); return d ? { prev: d.prev, next: d.next, prevTitle: d.prevTitle, nextTitle: d.nextTitle, canSwap: d.canSwap, fixed: d.fixed, dir: d.dir } : null; },
+    dividerAction: (name, sp) => (name === "equalize" ? runAction("equalize", { splitter: sp }) : runAction(name, { splitter: sp })),
     /** Move a panel like a drag & drop would (Layout menu "split out"). */
     move(id, target, zone = "right") { return apply({ kind: "move", panel: id, target, zone }); },
     /** Start a panel drag from an element outside the dock (top-bar stage tabs). */

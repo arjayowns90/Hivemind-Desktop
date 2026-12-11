@@ -437,3 +437,122 @@ export function attachmentsHtml(list, { imageSrc = null } = {}) {
   });
   return `<div class="thumbs att-row">${chips.join("")}</div>`;
 }
+
+// ------------------------------------------------------------------ v1.2.5 Antigravity-style chat pieces
+
+/** Compact footer time: "now" · "5m ago" · today's clock time ("10:47") · "3d ago" (< 30 days) · else the date. */
+export function relTime(at, { now = Date.now(), locale = undefined, timeZone = undefined } = {}) {
+  const n = Number(at);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const diff = Math.max(0, now - n);
+  if (diff < 60_000) return "now";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (dayKey(new Date(n), timeZone) === dayKey(new Date(now), timeZone)) return formatMsgTime(n, { now, locale, timeZone });
+  const days = Math.max(1, Math.floor(diff / 86_400_000));
+  if (days < 30) return `${days}d ago`;
+  return formatMsgTime(n, { now, locale, timeZone });
+}
+/** <span class="msg-time"> for the reply footer (full date + time on hover). */
+export function footTimeHtml(at, opts) {
+  const s = relTime(at, opts);
+  return s ? `<span class="msg-time" data-tip="${esc(formatMsgTimeFull(at, opts))}">${esc(s)}</span>` : "";
+}
+
+/**
+ * User-message attachments, split the Antigravity way: images become square 52 x 52 tiles perched above the bubble
+ * (`tiles`), every other file stays a compact chip inside it (`chips`). Native uploads ({ url }) and imported image
+ * files ({ kind: "image" | image path }) are tiles; click = Side Preview, right-click = the image menu (Explorer /
+ * Default app / Copy path). An image without a usable path stays an "off" chip.
+ */
+export function userAttachmentsHtml(list, { imageSrc = null } = {}) {
+  const items = Array.isArray(list) ? list : [];
+  const tiles = []; const rest = [];
+  for (const a of items) {
+    if (a?.url) {
+      const name = String(a.name || "image");
+      tiles.push(`<img class="att-img att-tile" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(name)}" loading="lazy" data-tip="${esc(name)} · click to preview · right-click for more">`);
+      continue;
+    }
+    const link = a?.path ? classifyLink(a.path) : null;
+    if (link?.kind === "image" && imageSrc) {
+      const name = String(a.name || baseName(a.path) || "image");
+      tiles.push(`<a class="att-tile-link" role="link" tabindex="0" data-link-kind="image" data-href="${esc(link.target)}" data-tip="${esc(`${name} · click to preview · right-click for more`)}"><img class="att-tile" src="${esc(imageSrc(link.target))}" alt="${esc(name)}" loading="lazy"></a>`);
+      continue;
+    }
+    rest.push(a);
+  }
+  return { tiles: tiles.length ? `<div class="att-tiles">${tiles.join("")}</div>` : "", chips: attachmentsHtml(rest, { imageSrc }) };
+}
+
+// ---------------------------------------------------------------- v1.2.5 chat power-user pack (pure helpers)
+
+/** 1.4k / 12k / 1.2M / 620 (compact token counts for the per-turn usage pill). */
+export function fmtTokensShort(n) {
+  const v = Math.max(0, Math.round(Number(n) || 0));
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(v >= 10_000_000 ? 0 : 1).replace(/\.0$/, "")}M`;
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 10_000 ? 0 : 1).replace(/\.0$/, "")}k`;
+  return String(v);
+}
+
+/** $0.012 / $1.25 / <$0.001 (null when unknown). */
+export function fmtCostUsd(c) {
+  const v = Number(c);
+  if (c == null || !Number.isFinite(v) || v < 0) return null;
+  if (v === 0) return "$0";
+  if (v < 0.001) return "<$0.001";
+  return `$${v < 1 ? v.toFixed(3) : v.toFixed(2)}`;
+}
+
+/**
+ * Subtle per-turn usage pill for the reply footer: "1.4k in · 620 out · $0.012". "in" counts every prompt token the
+ * model read (fresh input + cache reads + cache writes); the tooltip has the exact breakdown. "" without usage.
+ */
+export function usagePillHtml(u) {
+  if (!u || typeof u !== "object") return "";
+  const n = (k) => Math.max(0, Math.round(Number(u[k]) || 0));
+  const inTok = n("inputTokens") + n("cacheReadTokens") + n("cacheWriteTokens");
+  const out = n("outputTokens");
+  const cost = fmtCostUsd(u.costUsd);
+  if (!inTok && !out && !cost) return "";
+  const text = [inTok ? `${fmtTokensShort(inTok)} in` : "", out ? `${fmtTokensShort(out)} out` : "", cost || ""].filter(Boolean).join(" · ");
+  const tip = [`input ${n("inputTokens").toLocaleString("en-US")}`, n("cacheReadTokens") ? `cache read ${n("cacheReadTokens").toLocaleString("en-US")}` : "", n("cacheWriteTokens") ? `cache write ${n("cacheWriteTokens").toLocaleString("en-US")}` : "", `output ${out.toLocaleString("en-US")}`, cost ? `cost ${cost}` : ""].filter(Boolean).join(" · ");
+  return `<span class="mf-usage" data-tip="${esc(`Real CLI usage for this turn: ${tip}`)}">${esc(text)}</span>`;
+}
+
+/** Queued-message chips above the composer (Send now / steer + Cancel ×). items: [{ id, text, position, attachments }]. */
+export function queueChipsHtml(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return "";
+  return `<span class="qchip-h">Queued for Queen Bee</span>` + list.map((q) => {
+    const t = String(q.text || "").replace(/\s+/g, " ").trim();
+    const short = t.length > 90 ? `${t.slice(0, 89)}…` : t;
+    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now — stop Queen Bee's current reply and steer her with this message">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
+  }).join("");
+}
+
+/** Search snippet with the match wrapped in <mark> (all text escaped). */
+export function snippetHtml(snippet, start, length) {
+  const s = String(snippet ?? "");
+  const a = Math.max(0, Math.min(s.length, Number(start) || 0));
+  const b = Math.max(a, Math.min(s.length, a + (Number(length) || 0)));
+  return b > a ? `${esc(s.slice(0, a))}<mark>${esc(s.slice(a, b))}</mark>${esc(s.slice(b))}` : esc(s);
+}
+
+/** Files from a paste or drop (DataTransfer) -> File[] (images first; strings ignored), at most `max`. */
+export function filesFromTransfer(dt, { max = 6 } = {}) {
+  const out = [];
+  const push = (f) => { if (f && typeof f.name === "string" && out.length < max && !out.includes(f)) out.push(f); };
+  for (const it of Array.from(dt?.items || [])) if (it?.kind === "file") push(it.getAsFile?.());
+  if (!out.length) for (const f of Array.from(dt?.files || [])) push(f);
+  return out.sort((x, y) => Number(/^image\//.test(y.type || "")) - Number(/^image\//.test(x.type || "")));
+}
+
+// v1.2.5: assistant footer "Copy reply" button. Shared by the main #chatList click handler and the chat panes so each
+// copies from the thread it actually renders (never a different S.threadId). Returns true when the click was handled.
+export function copyReplyFromClick(target, msgs, copy, textOf = (m) => m.text) {
+  const btn = target?.closest?.("[data-copymsg]");
+  if (!btn) return false;
+  const m = (msgs || [])[Number(btn.dataset?.copymsg)];
+  if (m) copy(textOf(m), "reply");
+  return true;
+}

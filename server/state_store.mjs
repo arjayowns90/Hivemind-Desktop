@@ -9,6 +9,7 @@ import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./ap
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
+import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
 import { cleanUserTurn } from "../web/import_text.js";
@@ -266,6 +267,78 @@ export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.st
 
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 
+// ------------------------------------------------ v1.2.5 session continuity / usage / review / search helpers
+
+/** CLIs whose native session HMD resumes on the next turn of the same thread. */
+export const CLI_SESSION_RUNNERS = Object.freeze(["claude", "codex"]);
+/** A CLI session id is a short opaque token (uuid-like); anything else is never passed to a command line. */
+export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,199}$/;
+
+const tokenCount = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+/** Normalize a turn's real usage ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd }) or null. */
+export function normalizeUsage(u) {
+  if (!u || typeof u !== "object") return null;
+  const out = { inputTokens: tokenCount(u.inputTokens), outputTokens: tokenCount(u.outputTokens), cacheReadTokens: tokenCount(u.cacheReadTokens), cacheWriteTokens: tokenCount(u.cacheWriteTokens) };
+  const cost = Number(u.costUsd);
+  if (u.costUsd != null && Number.isFinite(cost) && cost >= 0) out.costUsd = Math.round(cost * 1e6) / 1e6;
+  return out.inputTokens || out.outputTokens || out.cacheReadTokens || out.cacheWriteTokens || out.costUsd ? out : null;
+}
+
+export const REVIEW_VERDICTS = Object.freeze(["approve", "revise", "reject"]);
+/** One Review Council scorecard: { seat, score (0-10 | null), verdict, notes, reviewer, at } or null. */
+export function normalizeReview(r) {
+  if (!r || typeof r !== "object") return null;
+  const verdict = REVIEW_VERDICTS.includes(String(r.verdict || "").toLowerCase()) ? String(r.verdict).toLowerCase() : null;
+  const s = Number(r.score);
+  const score = r.score != null && r.score !== "" && Number.isFinite(s) ? Math.max(0, Math.min(10, Math.round(s * 10) / 10)) : null;
+  if (!verdict && score == null) return null;
+  return {
+    seat: String(r.seat || "queen").slice(0, 60), score, verdict: verdict || (score >= 7 ? "approve" : score >= 4 ? "revise" : "reject"),
+    notes: String(r.notes || "").replace(/\s+/g, " ").trim().slice(0, 600), reviewer: String(r.reviewer || "Queen Bee").slice(0, 60),
+    at: Number.isFinite(Number(r.at)) && Number(r.at) > 0 ? Number(r.at) : Date.now(),
+  };
+}
+
+export const SEARCH_MIN_CHARS = 2;
+export const SEARCH_MAX_RESULTS = 40;
+/**
+ * In-memory full-text scan over message bodies. Every space-separated word must occur in the message (case-insensitive).
+ * Returns [{ threadId, threadTitle, projectId, importedFrom, messageId, messageIndex, role, at, snippet, matchStart,
+ * matchLength }] (snippet offsets point at the first word's match inside `snippet`), newest threads first.
+ */
+export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread = 3, snippetChars = 160 } = {}) {
+  const query = String(q ?? "").trim().toLowerCase().slice(0, 200);
+  if (query.length < SEARCH_MIN_CHARS) return [];
+  const words = query.split(/\s+/).filter(Boolean);
+  const max = Math.max(1, Math.min(SEARCH_MAX_RESULTS * 5, Number(limit) || SEARCH_MAX_RESULTS));
+  const threads = [...(state?.threads || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  const out = [];
+  for (const t of threads) {
+    const msgs = state.messages?.[t.id] || [];
+    let n = 0;
+    for (let i = msgs.length - 1; i >= 0 && n < perThread; i--) {
+      const m = msgs[i];
+      const text = String(m?.text || "");
+      const low = text.toLowerCase();
+      if (!words.every((w) => low.includes(w))) continue;
+      const at = low.indexOf(words[0]);
+      const half = Math.max(20, Math.floor((snippetChars - words[0].length) / 2));
+      const start = Math.max(0, at - half);
+      const raw = text.slice(start, Math.min(text.length, at + words[0].length + half));
+      const lead = start > 0 ? "…" : "";
+      const collapsed = raw.replace(/\s/g, " ");
+      out.push({
+        threadId: t.id, threadTitle: String(t.title || "Untitled"), projectId: t.projectId || null, importedFrom: t.importedFrom || null,
+        messageId: m.id || null, messageIndex: i, role: m.role, at: Number(m.at) || null,
+        snippet: `${lead}${collapsed}${start + raw.length < text.length ? "…" : ""}`, matchStart: lead.length + (at - start), matchLength: words[0].length,
+      });
+      n++;
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 // telemetryEnabled is hardcoded false: this app never sends external telemetry and never reads the Claude account file.
 // Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
@@ -284,6 +357,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+  useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
 });
 
 /** Integer ranges for every numeric safety setting: [min, max]. */
@@ -326,7 +400,7 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
     if (!intIn(patch[k], lo, hi)) throw new Error(`${k} must be an integer from ${lo} to ${hi}`);
     out[k] = patch[k];
   }
-  for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask"]) {
+  for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask", "useGitWorktrees"]) {
     if (k in patch) {
       if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
       out[k] = patch[k];
@@ -784,6 +858,20 @@ export class StateStore {
     return this.state.settings;
   }
 
+  /** v1.2.5 opt-in GitHub Releases update check settings ({ check, repo }). */
+  getUpdateSettings() {
+    try { return normalizeUpdateSettings({}, this.state.settings.updates || DEFAULT_UPDATE_SETTINGS); } catch { return { ...DEFAULT_UPDATE_SETTINGS }; }
+  }
+
+  setUpdateSettings(patch = {}) {
+    const next = normalizeUpdateSettings(patch, this.getUpdateSettings());
+    const prev = this.state.settings.updates;
+    this.state.settings.updates = next;
+    try { this.save(); } catch (e) { this.state.settings.updates = prev; throw e; }
+    this.emit("settings", this.state.settings);
+    return next;
+  }
+
   /** Custom background image meta ({ ext, version } or null), set only by the upload / clear endpoint. */
   setBackgroundImage(meta) {
     this.state.settings.appearance = { ...migrateAppearance(this.state.settings.appearance), bgImage: meta ? { ext: meta.ext, version: meta.version } : null };
@@ -1046,10 +1134,12 @@ export class StateStore {
     return this.state.importReimport;
   }
 
-  addMessage(threadId, { role, text, meta = {} }) {
+  addMessage(threadId, { role, text, meta = {}, usage = null }) {
     const t = this.getThread(threadId);
     if (!t) throw new Error("unknown thread");
     const msg = { id: newId("msg"), threadId, role, text: String(text ?? ""), meta, at: Date.now() };
+    const u = normalizeUsage(usage);
+    if (u) msg.usage = u; // v1.2.5 real CLI token / cost usage of the turn that produced this message
     (this.state.messages[threadId] ||= []).push(msg);
     t.updatedAt = msg.at;
     this.save();
@@ -1058,6 +1148,74 @@ export class StateStore {
   }
 
   getMessages(threadId) { return this.state.messages[threadId] || []; }
+
+  // ------------------------------------------------ v1.2.5 CLI session continuity, Edit & Resend, full-text search
+
+  /** Remember the real CLI session id (Claude Code session_id / Codex thread_id) for this thread + runner. */
+  setCliSession(threadId, runner, sessionId) {
+    const t = this.getThread(threadId);
+    if (!t || !CLI_SESSION_RUNNERS.includes(runner)) return null;
+    const id = typeof sessionId === "string" && SESSION_ID_RE.test(sessionId) ? sessionId : null;
+    const cur = t.cliSessions && typeof t.cliSessions === "object" ? t.cliSessions : {};
+    if ((cur[runner] || null) === id) return cur;
+    const next = { ...cur };
+    if (id) next[runner] = id; else delete next[runner];
+    this.updateThread(threadId, { cliSessions: next });
+    return next;
+  }
+
+  /** The stored CLI session id for this thread + runner (imported Claude / Codex chats fall back to their own id). */
+  cliSessionFor(threadId, runner) {
+    const t = this.getThread(threadId);
+    if (!t || !CLI_SESSION_RUNNERS.includes(runner)) return null;
+    const own = t.cliSessions?.[runner];
+    if (typeof own === "string" && SESSION_ID_RE.test(own)) return own;
+    if (t.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) return t.resumeSessionId;
+    return null;
+  }
+
+  /**
+   * Edit & Resend: replace the user message at `index` with `text`, drop every later message, and clear the thread's
+   * stored CLI sessions (their native history still contains the dropped turns). Returns { thread, message, removed }.
+   */
+  editResend(threadId, index, text) {
+    const t = this.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
+    const all = this.getMessages(threadId);
+    if (!Number.isInteger(index) || index < 0 || index >= all.length) throw new Error(`index must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
+    const orig = all[index];
+    if (orig?.role !== "user") throw new Error("only a user message can be edited and resent");
+    if (typeof text !== "string" || !text.trim()) throw new Error("text required");
+    const now = Date.now();
+    const { imported: _imp, ...meta } = orig.meta && typeof orig.meta === "object" ? orig.meta : {};
+    const edited = { ...orig, text: text.slice(0, 200_000), at: now, meta: { ...meta, edited: true, editedAt: now } };
+    delete edited.usage;
+    const prev = { list: all, cli: t.cliSessions, resume: t.resumeSessionId, updatedAt: t.updatedAt };
+    this.state.messages[threadId] = [...all.slice(0, index), edited];
+    t.cliSessions = {};
+    if (t.resumeSessionId) t.resumeSessionId = null;
+    t.updatedAt = now;
+    try { this.save(); } catch (e) {
+      this.state.messages[threadId] = prev.list; t.cliSessions = prev.cli; t.resumeSessionId = prev.resume; t.updatedAt = prev.updatedAt;
+      throw e;
+    }
+    this.emit("thread", t);
+    this.emit("state", { threadId, messages: index + 1 });
+    return { thread: t, message: edited, removed: all.length - index - 1 };
+  }
+
+  /** Full-text search over every thread's message bodies (newest threads first). */
+  searchMessages(q, opts = {}) { return searchMessages(this.state, q, opts); }
+
+  /** v1.2.5 Review Council: record one reviewer's scorecard on a worker (replaces that reviewer's earlier card). */
+  recordReview(workerId, review) {
+    const w = this.getWorker(workerId);
+    const r = normalizeReview(review);
+    if (!w || !r) return null;
+    const list = (Array.isArray(w.reviews) ? w.reviews : []).filter((x) => x?.seat !== r.seat);
+    return this.upsertWorker({ id: workerId, reviews: [...list, r].slice(-10), reviewVerdict: r.verdict, reviewScore: r.score });
+  }
 
   /** v1.2.2: replace a thread's message list (auto-compact / Compact now). Rolled back when the save fails. */
   setMessages(threadId, list) {

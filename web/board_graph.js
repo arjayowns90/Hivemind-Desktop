@@ -102,7 +102,7 @@ export function createBoard(root, { onStop } = {}) {
   function renderTable() {
     const rows = [...workers].filter((w) => w.role !== "queen").reverse().slice(0, 100);
     tbody.innerHTML = rows.length ? rows.map((w) => `<tr data-id="${esc(w.id)}">
-      <td><span style="color:${providerColor(w.providerId)}">●</span> ${esc(w.name || w.id)}</td><td>${esc(longName(w.providerId || "—"))}</td>
+      <td><span style="color:${providerColor(w.providerId)}">●</span> ${esc(w.role === "queen" ? "Queen Bee" : (w.name || w.id))}</td><td>${esc(longName(w.providerId || "—"))}</td>
       <td><span class="st-pill st-${esc(w.status)}">${esc(w.status)}</span></td><td title="${esc(w.task)}">${esc(w.task || "")}</td>
       <td>${w.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "—"}</td></tr>`).join("")
       : `<tr><td colspan="5" class="muted" style="padding:16px 10px">The task stream is empty.</td></tr>`;
@@ -117,7 +117,7 @@ export function createBoard(root, { onStop } = {}) {
     const seats = reviews.length ? reviews : (council.seats || []).map((s) => ({ seat: s, score: null, verdict: "pending", notes: "No council review recorded for this worker yet." }));
     const iters = Array.isArray(w.iterations) && w.iterations.length ? w.iterations : [{ title: `Started on ${longName(w.providerId || "")}`, at: w.startedAt }, ...(w.endedAt ? [{ title: `Finished: ${w.status}`, at: w.endedAt }] : [])];
     insp.innerHTML = `<button class="close" aria-label="Close">×</button>
-      <h3>${esc(w.name || w.id)}</h3>
+      <h3>${esc(w.role === "queen" ? "Queen Bee" : (w.name || w.id))}</h3>
       <div class="muted" style="font-size:12px">${esc(longName(w.providerId || ""))} · <span class="st-pill st-${esc(w.status)}">${esc(w.status)}</span>${w.readOnly === false ? " · edit mode" : w.readOnly ? " · read-only" : ""}</div>
       <div class="insp-sec"><h4>TASK</h4><div style="font-size:12.5px">${esc(w.task || "—")}</div></div>
       <div class="insp-sec"><h4>REVIEW COUNCIL SCORECARDS</h4><div class="scorecards">${seats.map((s) => {

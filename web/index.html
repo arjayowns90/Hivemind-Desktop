@@ -66,6 +66,7 @@
   </nav>
   <div class="tb-right">
     <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
+    <button type="button" class="update-pill" id="updatePill" hidden data-tip="A newer Hivemind Desktop release is on GitHub — click to open the release page in your browser"></button>
     <button class="ico season-btn" id="btnSeason" data-season="off" data-tip="Seasons: Off — click for Winter (snow, plow &amp; winter critters)"><span class="sico" aria-hidden="true">❄</span><span class="lbl">Off</span></button>
     <button class="ico" id="btnLock" data-tip="Lock Layout — prevent accidental panel drags &amp; splitter moves"><svg><use href="#i-unlock"/></svg><span class="lbl">Unlocked</span></button>
     <button class="ico" id="btnLayout" data-tip="Layout profiles — switch, save, import / export, re-open panels"><svg><use href="#i-layout"/></svg><span class="lbl">Layout</span></button>
@@ -136,6 +137,8 @@
       <div class="handoff-bar" id="handoffBar" hidden></div>
       <div id="modeRow" class="attach-row" hidden></div>
       <div class="attach-row" id="attachRow" hidden></div>
+      <!-- v1.2.5: messages sent while Queen Bee is busy wait here (Send now / steer, Cancel) -->
+      <div class="queue-row" id="queueRow" aria-live="polite" hidden></div>
       <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
       <div class="composer" id="composerBox" data-voice="off">
         <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
@@ -164,10 +167,25 @@
   </section>
   <!-- DIFFS -->
   <section class="dpanel fill view" data-panel="diffs" id="view-diffs">
+    <!-- v1.2.5 Wave 3: view modes + Git Actions (nothing is ever committed / pushed / opened without a click + confirm) -->
+    <div class="diff-toolbar">
+      <div class="seg diff-mode" id="diffMode" role="tablist" aria-label="Diff view mode">
+        <button type="button" class="on" data-mode="uncommitted" data-tip="Uncommitted changes vs HEAD, including untracked files">Uncommitted</button>
+        <button type="button" data-mode="turn" data-tip="What changed in the latest assistant turn (checkpoint diff)">This Turn</button>
+        <button type="button" data-mode="branch" data-tip="Everything this branch adds on top of main (git diff main...HEAD)">Branch vs Main</button>
+      </div>
+      <div class="git-actions" id="gitActions" role="toolbar" aria-label="Git actions">
+        <button type="button" class="btn ghost sm" id="gitActCommit" data-tip="Commit — opens an inline commit form (never automatic)">✓ <span class="lbl">Commit</span></button>
+        <button type="button" class="btn ghost sm" id="gitActPush" data-tip="Push the current branch (git push -u origin &lt;branch&gt;, never --force)">⇡ <span class="lbl">Push</span> <span class="git-branch" id="gitActBranch"></span></button>
+        <button type="button" class="btn ghost sm" id="gitActOpenPr" data-tip="Open a pull request (gh pr create, or the GitHub compare page in your browser)">⤴ <span class="lbl">Open PR</span></button>
+      </div>
+    </div>
+    <div class="git-act-bar" id="gitActBar" hidden></div>
     <div class="diffs">
       <div class="diff-files">
         <div class="pane-head"><span id="diffBranch">—</span><label class="chk" data-tip="Show staged changes instead of unstaged"><input type="checkbox" id="diffStaged"><span class="lbl">staged</span></label><button class="btn ghost sm" id="diffRefresh" data-tip="Refresh the changed-file list"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button></div>
         <ul id="diffFileList" class="file-list"></ul>
+        <div class="diff-wts" id="diffWorktrees" hidden></div>
       </div>
       <div class="diff-view"><pre id="diffPre" class="diff-pre"><span class="muted">Select a file to view its diff.</span></pre></div>
     </div>

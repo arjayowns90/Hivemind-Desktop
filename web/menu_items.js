@@ -59,8 +59,7 @@ export function projectMenu(p, ctx) {
     { label: "Open in File Explorer", icon: "📂", action: call(ctx.openExplorer, p.path, p.id) },
     { label: "Project settings", icon: "⚙", action: call(ctx.projectSettings, p) },
     { label: "Copy path", icon: "⧉", action: call(ctx.copy, p.path, "project path") },
-    // v1.2.3 (2cord server-icon toggle): only for the active project — docks / re-opens its panes (Threads, ...)
-    { label: "Toggle project panes", icon: "◧", hidden: ctx.isActiveProject?.(p) !== true, title: "Dock or re-open this project's panes (same as clicking the active project again)", action: call(ctx.toggleProjectPanes, p) },
+    // v1.2.5: no pane toggle here any more: clicking a project only selects it and opens its latest thread.
     "-",
     { label: "Remove project", icon: "✕", danger: true, title: "Removes it from this list only — files on disk are never touched", action: call(ctx.removeProject, p) },
   ];
@@ -106,12 +105,15 @@ export function webLinkMenu(url, ctx) {
   ];
 }
 
-// 6. Chat messages & code blocks. msg: { text, index, code? }
+// 6. Chat messages & code blocks. msg: { text, index, code?, role? }
 export function messageMenu(msg, ctx) {
+  const editable = msg.role === "user" && Number.isInteger(msg.index);
   return [
     ...(msg.code != null ? [{ label: "Copy code block", icon: "⧉", action: call(ctx.copy, msg.code, "code block") }] : []),
     { label: "Copy message", icon: "⧉", action: call(ctx.copy, msg.text || "", "message") },
     { label: "Quote into composer", icon: "❝", action: call(ctx.quote, msg.text || "") },
+    // v1.2.5: edit an earlier user message and rerun the conversation from there
+    ...(editable ? [{ label: "Edit & Resend", icon: "✎", disabled: ctx.isBusy?.() === true, title: ctx.isBusy?.() === true ? "Queen Bee is still working on this thread" : "Edit this message, drop everything after it and ask Queen Bee again", action: call(ctx.editResend, msg.index) }] : []),
     "-",
     { label: "Fork thread from here", icon: "⑂", disabled: !Number.isInteger(msg.index), action: call(ctx.forkFrom, msg.index) },
   ];
@@ -156,5 +158,57 @@ export function panelMenu(panelId, ctx) {
     { label: "Undo layout", icon: "↶", hint: "Ctrl+Z", disabled: locked || ctx.canUndoLayout?.() === false, action: call(ctx.undoLayout) },
     "-",
     { label: "Reset Layout", icon: "↺", danger: true, action: call(ctx.resetLayout) },
+  ];
+}
+
+// ------------------------------------------------------------------ v1.2.5 menus (never the white native WebView2 menu)
+
+// 9. Text fields & selected text: the dark Cut / Copy / Paste / Select All menu. st = context_menu.js editState().
+export function editMenu(st, ctx) {
+  const sel = Boolean(st?.selection); const field = Boolean(st?.editable); const ro = Boolean(st?.readOnly);
+  return [
+    { label: "Cut", icon: "✂", hint: "Ctrl+X", hidden: !field, disabled: !sel || ro, action: call(ctx.cut, st) },
+    { label: "Copy", icon: "⧉", hint: "Ctrl+C", disabled: !sel, action: call(ctx.copySelection, st) },
+    { label: "Paste", icon: "📋", hint: "Ctrl+V", hidden: !field, disabled: ro, action: call(ctx.paste, st) },
+    { label: "Select All", icon: "▣", hint: "Ctrl+A", action: call(ctx.selectAll, st) },
+  ];
+}
+
+// 10. "Panel ›" submenu appended to specific menus (thread, message, link, bee...) inside a dock pane.
+export function panelSubmenu(panelId, ctx) {
+  return { label: "Panel", icon: "▦", submenu: panelMenu(panelId, ctx) };
+}
+
+// 11. Divider lines (.dock-splitter). info: { prev, next, prevTitle, nextTitle, canSwap, fixed } from the dock.
+export function dividerMenu(info, ctx) {
+  const locked = Boolean(ctx.isLocked?.());
+  const lockTip = locked ? "Unlock the layout to rearrange panels" : "";
+  const off = locked || Boolean(info?.fixed);
+  const a = info?.prevTitle || "previous pane"; const b = info?.nextTitle || "next pane";
+  return [
+    { label: `Expand ${a}`, icon: "⇲", disabled: off, title: lockTip || `Grow ${a} by 10 %`, action: call(ctx.dividerAction, "expandPrev") },
+    { label: `Shrink ${a}`, icon: "⇱", disabled: off, title: lockTip || `Shrink ${a} by 10 %`, action: call(ctx.dividerAction, "shrinkPrev") },
+    { label: "Split Evenly (50 / 50)", icon: "⇹", disabled: off, title: lockTip, action: call(ctx.dividerAction, "equalize") },
+    "-",
+    { label: `Dock ${a} Closed`, icon: "⇤", disabled: off, title: lockTip || "Close it to an edge tab", action: call(ctx.dividerAction, "dockPrev") },
+    { label: `Dock ${b} Closed`, icon: "⇥", disabled: off, title: lockTip || "Close it to an edge tab", action: call(ctx.dividerAction, "dockNext") },
+    { label: "Swap Neighbours", icon: "⇄", disabled: off || info?.canSwap === false, title: lockTip, action: call(ctx.dividerAction, "swap") },
+    "-",
+    { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
+    { label: "Visual Layout Editor", icon: "▦", hint: "Alt+L", action: call(ctx.toggleLayoutEditor) },
+    { label: "Reset Layout", icon: "↺", danger: true, action: call(ctx.resetLayout) },
+  ];
+}
+
+// 12. Top bar / app chrome.
+export function topBarMenu(ctx) {
+  const locked = Boolean(ctx.isLocked?.());
+  return [
+    { label: "Toggle Layout Editor", icon: "▦", hint: "Alt+L", action: call(ctx.toggleLayoutEditor) },
+    { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
+    { label: "Quick Search", icon: "⌕", hint: "Ctrl+K", action: call(ctx.quickSearch) },
+    { label: "Settings", icon: "⚙", action: call(ctx.openSettings) },
+    "-",
+    { label: "Exit Hivemind Desktop", icon: "⏻", danger: true, action: call(ctx.quitApp) },
   ];
 }

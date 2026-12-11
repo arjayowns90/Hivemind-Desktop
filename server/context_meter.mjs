@@ -47,6 +47,31 @@ export const presetLabel = (value) => (value === "auto" ? "Auto" : fmtTokens(val
 
 const enabledOnly = (list) => (Array.isArray(list) ? list.filter((x) => x && x.enabled !== false) : []);
 
+const tok = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+/**
+ * v1.2.5 real usage totals from messages carrying msg.usage (Claude Code / Codex JSON streams). windowTokens = the
+ * newest measured turn's full window (input + cache reads + cache writes + its output) plus the estimate of every
+ * message after it. null when no message has real usage.
+ */
+export function realUsage(messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  let last = -1; let turns = 0; let inputTokens = 0; let outputTokens = 0; let cacheReadTokens = 0; let cacheWriteTokens = 0; let costUsd = 0; let costKnown = false;
+  msgs.forEach((m, i) => {
+    const u = m?.usage;
+    if (!u || typeof u !== "object") return;
+    const sum = tok(u.inputTokens) + tok(u.cacheReadTokens) + tok(u.cacheWriteTokens) + tok(u.outputTokens);
+    if (!sum && !Number.isFinite(Number(u.costUsd))) return;
+    turns++; inputTokens += tok(u.inputTokens); outputTokens += tok(u.outputTokens); cacheReadTokens += tok(u.cacheReadTokens); cacheWriteTokens += tok(u.cacheWriteTokens);
+    if (Number.isFinite(Number(u.costUsd)) && u.costUsd != null) { costUsd += Number(u.costUsd); costKnown = true; }
+    if (sum) last = i;
+  });
+  if (!turns) return null;
+  const lu = last >= 0 ? msgs[last].usage : null;
+  const lastTurnTokens = lu ? tok(lu.inputTokens) + tok(lu.cacheReadTokens) + tok(lu.cacheWriteTokens) + tok(lu.outputTokens) : 0;
+  const after = last >= 0 ? msgs.slice(last + 1).reduce((s, m) => s + estimateTokens(m?.text) + MESSAGE_OVERHEAD_TOKENS, 0) : 0;
+  return { turns, lastTurnTokens, windowTokens: lastTurnTokens + after, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
+}
+
 /**
  * Live context-window snapshot for a thread.
  *  thread: { messages?: [{ text }] } (or pass `messages` directly)
@@ -65,7 +90,10 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     systemPrompt: (systemPrompt == null ? SYSTEM_PROMPT_TOKENS : estimateTokens(systemPrompt)) + ruleTokens,
     skills: skillTokens,
   };
-  const usedTokens = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  const estimated = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
+  const real = realUsage(msgs);
+  const usedTokens = real ? Math.max(estimated, real.windowTokens) : estimated;
   const setting = autoCompactAt === "auto" || AUTO_COMPACT_PRESETS.includes(Number(autoCompactAt)) ? (autoCompactAt === "auto" ? "auto" : Number(autoCompactAt)) : "auto";
   const limitTokens = resolveAutoCompact(setting);
   return {
@@ -75,6 +103,7 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     breakdown,
     messageCount: msgs.length,
     compactable: msgs.length > 4,
+    ...(real ? { source: "real", estimatedTokens: estimated, real } : {}),
     presets: AUTO_COMPACT_PRESETS.map((value) => ({ value, label: presetLabel(value), wouldCompactNow: usedTokens >= resolveAutoCompact(value) })),
   };
 }

@@ -4,6 +4,8 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, withZeroFlashEnv } from "./subprocess.mjs";
 
@@ -63,6 +65,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+  useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
 });
 let safety = { ...DEFAULT_SAFETY };
 // Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
@@ -274,10 +277,47 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function normEffort(e, fallback = "medium") { return EFFORTS.includes(e) ? e : fallback; }
 
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [] }) {
-  const a = ["-p", "--verbose", "--output-format", "stream-json", "--strict-mcp-config", "--model", model || "claude-opus-5-5", "--effort", normEffort(effort, "medium")];
-  if (readOnly) a.push("--tools", "Read,Grep,Glob", "--permission-mode", "bypassPermissions");
-  else a.push("--dangerously-skip-permissions");
+// ---------------------------------------------------------------- v1.2.5 Claude bee MCP servers
+// Claude bees used to start with a bare `--strict-mcp-config` and no config file, which stripped EVERY MCP server the
+// user had enabled. Now: no strict flag ever; Claude loads its own configured servers, HMD-managed enabled servers are
+// added with `--mcp-config <file>` and servers switched off in the Extensions manager are blocked per tool prefix.
+let mcpLaunch = { mcpConfig: null, disallow: [] };
+const MCP_TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** Set the Claude bee MCP launch options: { mcpConfig: path | null, disallow: [server names] }. */
+export function configureMcp({ mcpConfig = null, disallow = [] } = {}) {
+  mcpLaunch = {
+    mcpConfig: typeof mcpConfig === "string" && mcpConfig ? mcpConfig : null,
+    disallow: (Array.isArray(disallow) ? disallow : []).filter((n) => typeof n === "string" && MCP_TOOL_NAME_RE.test(n)).slice(0, 100),
+  };
+  return { ...mcpLaunch };
+}
+export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLaunch.disallow] }; }
+
+// v1.2.5: read-only Claude runs (the Queen, Read-Only mode, END NOW) run under bypassPermissions, and `--tools` only
+// limits BUILT-IN tools, so they must never load an MCP server: `--strict-mcp-config` with an explicit empty config file.
+export const EMPTY_MCP_CONFIG = Object.freeze({ mcpServers: {} });
+export function emptyMcpConfigPath(dir = os.tmpdir()) {
+  const file = path.join(dir, "hivemind-mcp-none.json");
+  const body = JSON.stringify(EMPTY_MCP_CONFIG);
+  try { if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) fs.writeFileSync(file, body); } catch { /* fall back below */ }
+  return file;
+}
+
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath }) {
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", model || "claude-opus-5-5", "--effort", normEffort(effort, "medium")];
+  if (readOnly) {
+    // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
+    const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
+    let ok = false; try { ok = Boolean(f) && JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8"))) === JSON.stringify(EMPTY_MCP_CONFIG); } catch { ok = false; }
+    a.push("--strict-mcp-config", "--mcp-config", ok ? f : JSON.stringify(EMPTY_MCP_CONFIG));
+    a.push("--tools", "Read,Grep,Glob", "--permission-mode", "bypassPermissions");
+  } else {
+    // Writable runs keep the user's own servers: only an existing HMD config file is added, never with strict mode.
+    if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
+    const blocked = (disallowMcp || []).filter((n) => MCP_TOOL_NAME_RE.test(n));
+    if (blocked.length) a.push("--disallowedTools", blocked.map((n) => `mcp__${n}`).join(","));
+    a.push("--dangerously-skip-permissions");
+  }
   if (resume) a.push("--resume", resume);
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
   return a;
@@ -304,7 +344,8 @@ export function buildAgyArgs({ prompt, model, effort, readOnly, resume, addDirs 
 
 export function buildCodexArgs({ model, effort, readOnly, resume, cwd }) {
   const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.2-astra", "-c", `model_reasoning_effort="${normEffort(effort, "medium") === "max" ? "xhigh" : normEffort(effort, "medium")}"`];
-  if (resume) return ["exec", "resume", resume, ...common, "-"];
+  // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
+  if (resume) return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
   return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];
 }
 
@@ -333,9 +374,35 @@ export function buildGenericArgs(cli, { prompt, readOnly }) {
 
 // ---------------------------------------------------------------- stream parsers
 
+const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+/**
+ * v1.2.5 real token / cost usage from a CLI JSON event, normalized to
+ * { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } (null when the event carries none).
+ * Claude Code: result.usage (input excludes cache) + total_cost_usd. Codex: turn.completed.usage (input INCLUDES the
+ * cached part, so it is split out) or the legacy token_count event.
+ */
+export function usageFromEvent(ev) {
+  if (!ev || typeof ev !== "object") return null;
+  const cost = Number.isFinite(Number(ev.total_cost_usd)) ? Number(ev.total_cost_usd) : (Number.isFinite(Number(ev.cost_usd)) ? Number(ev.cost_usd) : null);
+  const codexShape = (u) => {
+    const cached = num(u.cached_input_tokens);
+    return { inputTokens: Math.max(0, num(u.input_tokens) - cached), outputTokens: num(u.output_tokens) + num(u.reasoning_output_tokens), cacheReadTokens: cached, cacheWriteTokens: 0, costUsd: cost };
+  };
+  if (ev.type === "turn.completed" && ev.usage && typeof ev.usage === "object") return codexShape(ev.usage);
+  const tc = ev.msg?.type === "token_count" ? (ev.msg.info?.total_token_usage || ev.msg.info?.last_token_usage || ev.msg) : null;
+  if (tc && typeof tc === "object" && ("input_tokens" in tc || "output_tokens" in tc)) return codexShape(tc);
+  if (ev.type === "result" && (ev.usage || cost != null)) {
+    const u = ev.usage && typeof ev.usage === "object" ? ev.usage : {};
+    return { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens), cacheReadTokens: num(u.cache_read_input_tokens), cacheWriteTokens: num(u.cache_creation_input_tokens), costUsd: cost };
+  }
+  return null;
+}
+/** Tokens the model actually had in its context window for that turn (fresh input + cache reads + cache writes). */
+export function usageContextTokens(u) { return u ? num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens) : 0; }
+
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
-  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = [];
+  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = []; let usage = null;
   const push = (line) => {
     const s = String(line).trim();
     if (!s) return [];
@@ -344,6 +411,8 @@ export function createStreamParser(kind) {
     const out = [];
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
     if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }
+    const u = usageFromEvent(ev);
+    if (u) { usage = u; out.push({ type: "usage", usage: u }); }
     if (ev.type === "rate_limit_event" && ev.rate_limit_info) { rateLimits.push(ev.rate_limit_info); out.push({ type: "rate_limit", info: ev.rate_limit_info }); }
     // Claude-style assistant message blocks
     const content = ev.message?.content;
@@ -373,12 +442,12 @@ export function createStreamParser(kind) {
       out.push({ type: "result", text: t, isError });
     }
     if (ev.type === "turn.failed" || ev.type === "error") { isError = true; out.push({ type: "error", text: ev.error?.message || ev.message || "error" }); }
-    steps.push(...out);
+    steps.push(...out.filter((x) => x.type !== "usage"));
     return out;
   };
   return {
     push,
-    finish: () => ({ text: result != null ? result : texts.join(kind === "agy" ? "" : "\n\n"), steps, sessionId, isError, rateLimits }),
+    finish: () => ({ text: result != null ? result : texts.join(kind === "agy" ? "" : "\n\n"), steps, sessionId, isError, rateLimits, usage }),
   };
 }
 

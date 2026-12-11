@@ -38,7 +38,7 @@ export async function api(path, body) {
   const res = await fetch(path, opts);
   let data = null;
   try { data = await res.json(); } catch { data = null; }
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data }); // v1.2.5: body kept (e.g. merge conflicts)
   return data;
 }
 
@@ -47,7 +47,7 @@ export async function apiDelete(path) {
   const res = await fetch(path, { method: "DELETE", headers: accessToken ? { "x-hivemind-token": accessToken } : {} });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data }); // v1.2.5: body kept (e.g. merge conflicts)
   return data;
 }
 

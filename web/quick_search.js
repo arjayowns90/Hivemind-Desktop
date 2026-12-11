@@ -2,8 +2,23 @@
 // included), project, dock panel, Settings tab and action (e.g. "Replay Quick Tour"); arrows + Enter jump, Esc closes. Rebindable in Settings › Keybinds.
 // fuzzyScore / rankItems are pure (unit-tested in Node); createQuickSearch builds the modal on demand.
 
-const KIND_ORDER = { thread: 0, project: 1, panel: 2, settings: 3, action: 4 };
-export const KIND_LABEL = Object.freeze({ thread: "Thread", project: "Project", panel: "Panel", settings: "Settings", action: "Action" });
+import { snippetHtml } from "./render_utils.js";
+
+const KIND_ORDER = { thread: 0, project: 1, panel: 2, settings: 3, action: 4, message: 5 };
+export const KIND_LABEL = Object.freeze({ thread: "Thread", project: "Project", panel: "Panel", settings: "Settings", action: "Action", message: "Message" });
+/** v1.2.5: full-text message search starts at this many characters (mirror of server SEARCH_MIN_CHARS). */
+export const MESSAGE_SEARCH_MIN = 2;
+
+/**
+ * v1.2.5: GET /api/search results -> palette items (kind "message"): the thread title as label and the escaped snippet
+ * with the match in <mark> as subHtml. open(result) jumps to the thread and scrolls to the message.
+ */
+export function messageResultItems(results, open = () => {}) {
+  return (Array.isArray(results) ? results : []).map((r) => ({
+    kind: "message", label: r.threadTitle || "Untitled", subHtml: snippetHtml(r.snippet, r.matchStart, r.matchLength),
+    role: r.role, run: () => open(r),
+  }));
+}
 
 /**
  * Score how well `query` matches `text` (higher = better), or null when it does not match. Every space-separated word
@@ -49,13 +64,29 @@ export function rankItems(items, query, limit = 60) {
 const escH = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The palette. getItems() -> items with a run() each; it is rebuilt every time the palette opens. */
-export function createQuickSearch({ getItems, onError = () => {} }) {
+export function createQuickSearch({ getItems, search = null, onError = () => {}, debounceMs = 160 }) {
   let back = null; let items = []; let shown = []; let sel = 0;
+  // v1.2.5 inside-message hits for the current query (search(q) -> Promise<items>), appended after the instant matches
+  let remote = { q: "", items: [] }; let timer = null; let seq = 0;
+  function queueSearch(q) {
+    clearTimeout(timer);
+    const t = String(q || "").trim();
+    if (typeof search !== "function" || t.length < MESSAGE_SEARCH_MIN) { remote = { q: "", items: [] }; return; }
+    const mine = ++seq;
+    timer = setTimeout(async () => {
+      let found = [];
+      try { found = (await search(t)) || []; } catch (e) { onError(e); found = []; }
+      if (mine !== seq || !back) return;
+      remote = { q: t, items: found };
+      render(back.querySelector("input").value);
+    }, debounceMs);
+  }
   function render(q) {
-    shown = rankItems(items, q);
+    const local = rankItems(items, q);
+    shown = remote.q && remote.q === String(q || "").trim() ? [...local, ...remote.items] : local;
     sel = Math.max(0, Math.min(sel, shown.length - 1));
     const list = back.querySelector(".qs-list");
-    list.innerHTML = shown.map((it, i) => `<li class="qs-item${i === sel ? " sel" : ""}" data-i="${i}" role="option" aria-selected="${i === sel}"><span class="qs-kind" data-kind="${escH(it.kind)}">${escH(KIND_LABEL[it.kind] || it.kind)}</span><span class="qs-label">${escH(it.label)}</span>${it.sub ? `<span class="qs-sub">${escH(it.sub)}</span>` : ""}</li>`).join("")
+    list.innerHTML = shown.map((it, i) => `<li class="qs-item${i === sel ? " sel" : ""}" data-i="${i}" role="option" aria-selected="${i === sel}"><span class="qs-kind" data-kind="${escH(it.kind)}">${escH(KIND_LABEL[it.kind] || it.kind)}</span><span class="qs-label">${escH(it.label)}</span>${it.subHtml ? `<span class="qs-sub qs-snip">${it.subHtml}</span>` : it.sub ? `<span class="qs-sub">${escH(it.sub)}</span>` : ""}</li>`).join("")
       || '<li class="qs-empty">No matches</li>';
     list.querySelector(".qs-item.sel")?.scrollIntoView({ block: "nearest" });
   }
@@ -70,10 +101,10 @@ export function createQuickSearch({ getItems, onError = () => {} }) {
     sel = 0;
     back = document.createElement("div");
     back.className = "qs-back";
-    back.innerHTML = `<div class="qs" role="dialog" aria-label="Quick Search"><div class="qs-in"><span class="qs-ico" aria-hidden="true">⌕</span><input type="text" placeholder="Search threads, projects, panels, settings, actions…" aria-label="Quick Search" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><ul class="qs-list" role="listbox"></ul><div class="qs-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div>`;
+    back.innerHTML = `<div class="qs" role="dialog" aria-label="Quick Search"><div class="qs-in"><span class="qs-ico" aria-hidden="true">⌕</span><input type="text" placeholder="Search threads, messages, projects, panels, settings, actions…" aria-label="Quick Search" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><ul class="qs-list" role="listbox"></ul><div class="qs-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div>`;
     document.body.appendChild(back);
     const input = back.querySelector("input");
-    input.addEventListener("input", () => { sel = 0; render(input.value); });
+    input.addEventListener("input", () => { sel = 0; render(input.value); queueSearch(input.value); });
     input.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (shown.length) { sel = (sel + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length; render(input.value); } }
       else if (e.key === "Enter") { e.preventDefault(); pick(); }
@@ -88,6 +119,6 @@ export function createQuickSearch({ getItems, onError = () => {} }) {
     render("");
     input.focus();
   }
-  function close() { if (!back) return; back.remove(); back = null; }
+  function close() { clearTimeout(timer); seq++; remote = { q: "", items: [] }; if (!back) return; back.remove(); back = null; }
   return { open, close, toggle: () => (back ? close() : open()), get isOpen() { return Boolean(back); } };
 }

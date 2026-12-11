@@ -24,7 +24,7 @@ const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable
 const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null }) {
+export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {} }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -222,6 +222,7 @@ ${customizer ? customizerHtml() : ""}`;
           <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
           ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice › Keys, or ANTHROPIC_API_KEY) for headless loops. Off = the key is stripped from claude.exe.")}
           ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "In automated loops, consumer claude.exe is ranked after the other eligible seats.")}
+          ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees in a git project each work in their own worktree (branch hmd/&lt;bee&gt;) under the Hivemind data folder, so they never overwrite each other. Review, merge or discard them from Diffs / Bees. No effect outside git.")}
         </div>
         <div class="grid2" style="margin-top:12px"><label class="field">Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localModelOptions(provs)}</select><small>Discovered from Ollama / LM Studio.</small></label></div></div>`;
       c.querySelector("[data-permission-default]").onchange = e => { draft.safety.defaultPermissionMode = e.target.value; };
@@ -304,9 +305,35 @@ ${customizer ? customizerHtml() : ""}`;
       const st = getState();
       c.innerHTML = `<div class="set-sec"><h3>Display name</h3><p class="desc">Shown on your chat messages (stays on this computer).</p><div class="grid2"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"></label></div></div>
         <div class="set-sec"><h3>Data &amp; Sync</h3><p class="desc">Storage mode: <b>${esc(st.storage || "standalone")}</b>. Toggle Sync Antigravity from the top bar (↻).</p>
-        <p class="desc">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p></div>`;
+        <p class="desc">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p></div>
+        ${updatesHtml(st.settings?.updates)}`;
       c.querySelector("[data-name]").oninput = (e) => { draft.displayName = e.target.value; };
+      wireUpdates(c);
     }
+  }
+
+  // v1.2.5 opt-in GitHub Releases update check (OFF by default; one small request every 6 h at most, never downloads)
+  function updatesHtml(u = {}) {
+    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Optional: check the project's GitHub Releases for a newer version (one small request at most every 6 hours). Nothing is ever downloaded or installed automatically — a subtle pill opens the release page in your browser.</p>
+      <div class="grid2">${tog("data-upd-check", Boolean(u.check), "Check GitHub for new releases", "Off by default")}
+      <label class="field">GitHub repository<input type="text" data-upd-repo maxlength="140" placeholder="owner/repo" value="${esc(u.repo || "")}" spellcheck="false" autocomplete="off"><small>owner/repo of the Hivemind Desktop releases you install</small></label></div>
+      <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><span class="set-msg" data-upd-msg></span></div></div>`;
+  }
+  function wireUpdates(c) {
+    const box = c.querySelector("[data-updates]"); if (!box) return;
+    const msg = box.querySelector("[data-upd-msg]");
+    const show = (s) => {
+      onUpdateStatus(s);
+      msg.classList.toggle("err", Boolean(s?.error));
+      msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Update check is off") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
+    };
+    const save = async (patch) => {
+      try { const r = await api("/api/updates/settings", patch); const st = getState(); if (st?.settings) st.settings.updates = r.settings; show(r.status); }
+      catch (e) { msg.classList.add("err"); msg.textContent = e.message; }
+    };
+    box.querySelector("[data-upd-check]").onchange = (e) => save({ check: e.target.checked });
+    box.querySelector("[data-upd-repo]").onchange = (e) => save({ repo: e.target.value.trim() });
+    box.querySelector("[data-upd-now]").onclick = async () => { msg.textContent = "Checking…"; try { show(await api("/api/updates/check?force=1")); } catch (e) { msg.classList.add("err"); msg.textContent = e.message; } };
   }
 
   function panelRows() {
