@@ -8,7 +8,7 @@
     var d = JSON.parse(el.textContent || "null");
     if (!d || typeof d !== "object") return;
     var b = document.body; var r = document.documentElement.style; var a = d.appearance || {};
-    b.dataset.style = d.style === "command" ? "command" : "minimal";
+    b.dataset.style = ["command", "codex", "claude"].indexOf(d.style) >= 0 ? d.style : "minimal"; // v1.2.7: + codex / claude
     if (typeof d.palette === "string") b.dataset.palette = d.palette;
     var surf = a.surface === "image" && !a.bgImage ? "solid" : a.surface;
     if (surf === "solid" || surf === "pattern" || surf === "image") b.dataset.surface = surf;
@@ -19,4 +19,13 @@
     if (typeof a.dividerWidth === "number") r.setProperty("--divider-w", a.dividerWidth + "px");
     if (a.edgeBorders === true) b.classList.add("edge-borders");
   } catch (e) { /* the app applies everything again once it loads */ }
+})();
+// v1.2.7: drop the honeycomb reveal cover before the first paint wherever the reveal never plays.
+(function hmdRevealCover() {
+  try {
+    var c = document.getElementById("hexRevealCanvas");
+    if (!c) return;
+    var q = new URLSearchParams(location.search);
+    if (q.get("noReveal") === "1" || q.has("popout") || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) c.parentNode.removeChild(c);
+  } catch (e) { /* app.js decides again */ }
 })();

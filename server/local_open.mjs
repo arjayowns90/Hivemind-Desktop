@@ -10,6 +10,7 @@
 //  - UNC / network paths (\\server\share, //server/share) are refused: opening them could leak Windows credentials.
 //  - Paths may not contain NUL, quotes, wildcards or an NTFS alternate-data-stream colon.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -125,3 +126,141 @@ export function openCommand(kind, target, { isDir = false, platform = process.pl
 
 /** True when the first 8 KB contain a NUL byte (binary file). */
 export const looksBinary = (buf) => (Buffer.isBuffer(buf) ? buf : Buffer.from(buf || [])).subarray(0, 8192).includes(0);
+
+// ---------------------------------------------------------------- v1.2.7 inline visualizations (GET /api/file/viz)
+// Codex writes interactive charts as small HTML files and references them from its reply. Hivemind shows them inline in
+// a sandboxed iframe (sandbox="allow-scripts": opaque origin, no same-origin access, no forms / popups / top
+// navigation). The endpoint only ever serves .html / .htm files <= 512 KB whose REAL path (symlinks resolved) is inside
+// an allowed folder, with a CSP that permits inline script / style / data: images and nothing else: zero network
+// fetches, so a chart can never phone home or exfiltrate anything.
+
+export const VIZ_MAX_BYTES = 512 * 1024;
+export const VIZ_EXTENSIONS = Object.freeze([".html", ".htm"]);
+// `sandbox allow-scripts`: even when a /api/file/viz URL is opened top-level (outside the iframe) the document stays an
+// opaque origin with scripts sandboxed - no same-origin API access, forms, popups or navigation escape.
+export const VIZ_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts";
+
+// The app shell (index.html) only ever frames its own origin: a visualization iframe can never be navigated to a
+// network page. frame-src governs frames only - inline scripts / styles, blob: / data: URLs, fetch, EventSource and
+// WebSockets in the main app are unaffected.
+export const SHELL_CSP = "frame-src 'self'";
+
+/** Folders a visualization may live in: <home>/.codex/visualizations, <home>/.gemini/antigravity/brain + project folders. */
+export function vizRoots({ homeDir, projectPaths = [] } = {}) {
+  const out = [];
+  if (homeDir) out.push(path.join(homeDir, ".codex", "visualizations"), path.join(homeDir, ".gemini", "antigravity", "brain"));
+  for (const p of projectPaths) {
+    if (typeof p !== "string" || !p.trim()) continue;
+    const t = p.trim();
+    if (!path.isAbsolute(t) || /^[\\/]{2}/.test(t) || isBroadRoot(t, homeDir)) continue;
+    out.push(t);
+  }
+  return out;
+}
+
+/** True for a filesystem / drive root (C:\, /) or the user's home folder: never a visualization root (too broad). */
+export function isBroadRoot(p, homeDir = os.homedir()) {
+  const norm = (x) => { const r = path.resolve(String(x)).replace(/[\\/]+$/, ""); return /^[a-z]:/i.test(r) ? r.toLowerCase() : r; };
+  const r = norm(p);
+  if (r === norm(path.parse(path.resolve(String(p))).root)) return true; // "/", "C:\\", "D:/"
+  return [homeDir, os.homedir()].some((h) => typeof h === "string" && h.trim() !== "" && norm(h) === r);
+}
+
+const realOrNull = (p) => { try { return fs.realpathSync.native(p); } catch { try { return fs.realpathSync(p); } catch { return null; } } };
+const inside = (child, root, platform) => {
+  const norm = (x) => { const r = path.resolve(x).replace(/[\\/]+$/, ""); return platform === "win32" ? r.toLowerCase() : r; };
+  const c = norm(child); const r = norm(root);
+  return c === r || c.startsWith(r + path.sep) || (platform === "win32" && c.startsWith(`${r}/`));
+};
+
+/**
+ * Validate a visualization path. Returns the real absolute file path, or throws { status }: 400 bad path, 403 outside
+ * every allowed folder (also when a symlink / junction points outside), 404 missing, 413 too large, 415 not .html/.htm.
+ */
+export function resolveVizFile(raw, { roots = [], maxBytes = VIZ_MAX_BYTES, platform = process.platform } = {}) {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 1024) throw httpError(400, "path required");
+  const s = raw.trim();
+  if (/[\0-\x1f"*?<>|]/.test(s)) throw httpError(400, "invalid path");
+  if (/^[\\/]{2}/.test(s)) throw httpError(400, "network (UNC) paths are not allowed");
+  const isAbs = /^[a-z]:[\\/]/i.test(s) || s.startsWith("/");
+  if (!isAbs) throw httpError(400, "visualization path must be absolute");
+  if (/^[a-z]:/i.test(s) && s.indexOf(":", 2) !== -1) throw httpError(400, "invalid path (alternate data streams are not allowed)");
+  if (s.split(/[\\/]/).includes("..")) throw httpError(403, "path traversal is not allowed");
+  if (!VIZ_EXTENSIONS.includes(effectiveExtension(s))) throw httpError(415, "only .html / .htm visualizations can be shown");
+  const abs = path.resolve(s);
+  const okRoots = roots.map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) })).filter((r) => r.real);
+  if (!okRoots.some((r) => inside(abs, r.lexical, platform) || inside(abs, r.real, platform))) throw httpError(403, "outside the allowed visualization folders");
+  const real = realOrNull(abs);
+  if (!real) throw httpError(404, "visualization file not found");
+  if (!okRoots.some((r) => inside(real, r.real, platform))) throw httpError(403, "visualization resolves outside the allowed folders (symlink)");
+  if (!VIZ_EXTENSIONS.includes(effectiveExtension(real))) throw httpError(415, "only .html / .htm visualizations can be shown");
+  let st;
+  try { st = fs.statSync(real); } catch { throw httpError(404, "visualization file not found"); }
+  if (!st.isFile()) throw httpError(404, "visualization file not found");
+  if (st.size > maxBytes) throw httpError(413, `visualization is larger than ${Math.round(maxBytes / 1024)} KB`);
+  return real;
+}
+
+/**
+ * Tiny runtime injected at the top of every served visualization (inline, so the CSP allows it):
+ *  1. reports the document height to the parent (postMessage { hmdViz: 1, h }) so the iframe auto-sizes;
+ *  2. offline chart renderer for Codex's declarative charts (<script type="application/json" data-viz-chart>): Codex
+ *     mounts them with a module from its CDN, which the CSP blocks. When a [data-viz-container] stays empty, the spec
+ *     (title / description / columns / rows) is drawn locally as a sorted horizontal bar chart (leaderboard / bar
+ *     specs with one numeric column) or a plain table (anything else).
+ */
+export const VIZ_RUNTIME = `(function(){
+var d=document,de=d.documentElement,last=0;
+function post(){var h=Math.ceil(de.getBoundingClientRect().height);if(h&&Math.abs(h-last)>1){last=h;try{parent.postMessage({hmdViz:1,h:h},"*")}catch(e){}}}
+function el(t,c,x){var e=d.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e}
+function num(v){return typeof v==="number"&&isFinite(v)}
+function fmt(v){return Math.abs(v)>=1000?v.toLocaleString():String(Math.round(v*100)/100)}
+function draw(box,cfg){
+  var cols=Array.isArray(cfg.columns)?cfg.columns:[],rows=Array.isArray(cfg.rows)?cfg.rows.filter(Array.isArray):[];
+  var wrap=el("div","hv-chart");if(cfg.title)wrap.appendChild(el("div","hv-title",cfg.title));
+  if(cfg.description)wrap.appendChild(el("div","hv-desc",cfg.description));
+  var li=-1,vi=-1;for(var c=0;c<cols.length;c++){var allNum=rows.length&&rows.every(function(r){return num(r[c])});if(allNum&&vi<0)vi=c;else if(!allNum&&li<0)li=c}
+  var type=String((cfg.spec&&cfg.spec.type)||"bar");
+  if(vi>=0&&/leaderboard|bar|rank|column/i.test(type)){
+    if(li<0)li=vi===0?1:0;
+    var data=rows.map(function(r){return{l:String(r[li]==null?"":r[li]),v:r[vi]}});
+    if(!(cfg.spec&&cfg.spec.sortOrder==="none"))data.sort(function(a,b){return cfg.spec&&cfg.spec.sortOrder==="ascending"?a.v-b.v:b.v-a.v});
+    var max=Math.max.apply(null,data.map(function(x){return x.v}).concat([0]))||1,list=el("div","hv-bars"),N=5;
+    data.forEach(function(x,i){var row=el("div","hv-row"+(i>=N?" hv-more":""));row.title=x.l+" \\u00b7 "+(cols[vi]||"value")+": "+fmt(x.v);
+      var bar=el("div","hv-bar");bar.style.width=Math.max(2,Math.max(0,x.v)/max*100)+"%";bar.appendChild(el("span","hv-label",x.l));
+      var track=el("div","hv-track");track.appendChild(bar);row.appendChild(track);row.appendChild(el("span","hv-val",fmt(x.v)));list.appendChild(row)});
+    wrap.appendChild(list);
+    if(data.length>N){var b=el("button","hv-toggle","Show "+(data.length-N)+" more");b.type="button";b.onclick=function(){var on=list.classList.toggle("hv-all");b.textContent=on?"Show less":"Show "+(data.length-N)+" more";post()};wrap.appendChild(b)}
+  }else{
+    var t=el("table","hv-table"),hr=el("tr");cols.forEach(function(h){hr.appendChild(el("th","",h))});t.appendChild(hr);
+    rows.slice(0,200).forEach(function(r){var tr=el("tr");r.forEach(function(v){tr.appendChild(el("td",num(v)?"hv-n":"",num(v)?fmt(v):v))});t.appendChild(tr)});wrap.appendChild(t);
+  }
+  box.appendChild(wrap);
+}
+function fallback(){var specs=d.querySelectorAll("script[data-viz-chart]");for(var i=0;i<specs.length;i++){var s=specs[i],root=s.closest("[data-viz-composition]")||s.parentNode,box=root&&root.querySelector("[data-viz-container]");if(!box){box=el("div");s.parentNode.insertBefore(box,s)}if(box.childElementCount)continue;var cfg=null;try{cfg=JSON.parse(s.textContent)}catch(e){}if(cfg&&typeof cfg==="object")draw(box,cfg)}post()}
+if(d.readyState==="loading")d.addEventListener("DOMContentLoaded",function(){setTimeout(fallback,30)});else setTimeout(fallback,30);
+addEventListener("load",function(){post();setTimeout(fallback,250)});
+if(window.ResizeObserver)new ResizeObserver(post).observe(de);setInterval(post,1000);
+})();`;
+
+const VIZ_BASE_CSS = `:root{color-scheme:dark}html,body{margin:0;background:transparent;color:#e6e6e6;font:13.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}body{padding:12px 14px 10px}
+html[data-hmd-theme=light]{color-scheme:light}html[data-hmd-theme=light] body{color:#1f2328}
+.hv-chart{padding:2px 2px 6px}.hv-title{font-weight:600;font-size:14px;margin:0 0 2px}.hv-desc{color:#9a9a9a;font-size:12px;margin:0 0 10px}
+.hv-bars{display:flex;flex-direction:column;gap:6px}.hv-row{display:flex;align-items:center;gap:10px}.hv-row.hv-more{display:none}.hv-bars.hv-all .hv-more{display:flex}
+.hv-track{flex:1;min-width:0}.hv-bar{box-sizing:border-box;min-width:fit-content;height:30px;display:flex;align-items:center;padding:0 10px;border-radius:9px;background:#2c3445;transition:background .12s}
+.hv-row:hover .hv-bar{background:#3a4559}.hv-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#eef1f6}
+.hv-val{flex:none;min-width:28px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+html[data-hmd-theme=light] .hv-bar{background:#dfe5ef}html[data-hmd-theme=light] .hv-row:hover .hv-bar{background:#cdd6e4}html[data-hmd-theme=light] .hv-label{color:#1f2328}
+.hv-toggle{margin:8px 0 0;padding:4px 8px;border:0;border-radius:6px;background:transparent;color:#9a9a9a;font:inherit;font-size:12.5px;cursor:pointer}.hv-toggle:hover{color:inherit;background:#ffffff14}
+.hv-table{border-collapse:collapse;width:100%;font-size:12.5px}.hv-table th,.hv-table td{padding:4px 8px;border-bottom:1px solid #ffffff1a;text-align:left}.hv-table td.hv-n{text-align:right;font-variant-numeric:tabular-nums}`;
+
+/** The served document: visualization HTML with the base style + runtime injected first (theme: "dark" | "light"). */
+export function vizDocument(html, { theme = "dark" } = {}) {
+  const t = theme === "light" ? "light" : "dark";
+  const head = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${VIZ_BASE_CSS}</style><script>document.documentElement.setAttribute("data-hmd-theme",${JSON.stringify(t)});${VIZ_RUNTIME}</script>`;
+  const src = String(html ?? "").replace(/^\uFEFF/, "");
+  const m = /<head(?:\s[^>]*)?>/i.exec(src);
+  if (m) return `${src.slice(0, m.index + m[0].length)}${head}${src.slice(m.index + m[0].length)}`;
+  const dt = /^\s*<!doctype[^>]*>/i.exec(src);
+  return dt ? `${dt[0]}${head}${src.slice(dt[0].length)}` : `<!doctype html>${head}${src}`;
+}

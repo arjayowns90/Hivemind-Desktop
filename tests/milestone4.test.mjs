@@ -422,13 +422,14 @@ describe("splash hero: true alpha-transparent cutout", () => {
     const { width: w, height: h } = png;
     for (const [x, y] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [w >> 1, 0], [0, h >> 1], [w - 1, h >> 1], [5, 5], [w - 6, h - 6]]) assert.equal(png.px(x, y)[3], 0, `alpha at ${x},${y}`);
   });
-  test("see-through pockets between the honey strands are transparent (no black box under the tower)", () => {
-    assert.equal(png.px(247, 460)[3], 0); assert.equal(png.px(407, 470)[3], 0);
+  // v1.2.7 stepped-hex V6-floor plate (998 x 919, cut from a #00FFFF chroma matte)
+  test("see-through pockets between the honey strands and the floor-hole gap are transparent (no matte box)", () => {
+    assert.equal(png.px(410, 520)[3], 0); assert.equal(png.px(585, 540)[3], 0); assert.equal(png.px(480, 757)[3], 0, "floor hole");
   });
-  test("hive, dark cables / zip-ties and the dark floor-hole interior stay 100% opaque", () => {
-    const tower = png.px(338, 215);
+  test("hive and the dark braided cables stay 100% opaque", () => {
+    const tower = png.px(500, 262);
     assert.equal(tower[3], 255); assert.ok(tower[0] > 200, "glowing tower");
-    for (const [x, y, what] of [[325, 655, "floor hole"], [310, 654, "floor hole"], [380, 648, "floor hole"], [314, 437, "cable / zip-tie"], [352, 460, "cable"], [328, 485, "cable"], [430, 576, "cable"]]) {
+    for (const [x, y, what] of [[488, 552, "cable"], [480, 560, "cable"], [470, 600, "cable"], [462, 650, "cable"]]) {
       const p = png.px(x, y);
       assert.equal(p[3], 255, `${what} at ${x},${y} opaque`);
       assert.ok(Math.max(p[0], p[1], p[2]) < 60, `${what} at ${x},${y} is genuinely dark (not a global black-removal victim)`);
@@ -456,14 +457,14 @@ describe("splash page", () => {
   test("16-20 tiny pixel bees streaming on / off all four edges into mapped holes, with faint short trails", () => {
     const n = Number(/const BEE_COUNT = (\d+)/.exec(js)[1]); assert.ok(n >= 16 && n <= 20, `${n} bees`);
     for (const side of ["left", "right", "top", "bottom"]) assert.ok(js.includes(`"${side}"`), side);
-    assert.ok((js.match(/\[\d+, \d+, -?[01]\]/g) || []).length >= 12, "hole coordinates mapped on the tower");
+    assert.ok((js.match(/\[0\.\d{4}, 0\.\d{4}, -?[01]\]/g) || []).length >= 12, "hole coordinates mapped on the tower (normalized)");
     const sprite = /const BEE_UP = \[([\s\S]*?)\];/.exec(js)[1].match(/"([^"]+)"/g).map((s) => s.length - 2);
     assert.ok(sprite.every((w) => w >= 8 && w <= 12), "sprite ~8-12 px wide");
     assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/, "trail length ~35-60 px");
     assert.match(js, /imageSmoothingEnabled = false/); assert.match(js, /requestAnimationFrame/);
   });
-  test("quiet organic bee buzz with fade in / out, silent in preview, clip-capable, mutable", () => {
-    assert.match(js, /if \(PREVIEW\) return;/); assert.match(js, /const HUM_GAIN = 0\.04;/);
+  test("quiet layered hive soundscape with fade in / out, silent in preview, clip-capable, mutable", () => {
+    assert.match(js, /if \(PREVIEW\) return;/); assert.match(js, /const HIVE_GAIN = 0\.32;/); assert.match(js, /createDynamicsCompressor\(\)/);
     assert.match(js, /assets\/bee_buzz\.ogg/); assert.match(js, /linearRampToValueAtTime\(audio\.targetGain/);
     assert.match(js, /function stopHum/); assert.match(js, /ac\.resume\(\)/); assert.match(js, /hmd_splash_muted/);
   });
@@ -564,13 +565,13 @@ describe("M4 Blocker 1: hands-free Free Local Voice never loops on errors", () =
 });
 
 describe("splash buzz clip detection", () => {
-  test("clip accepted only for ok + audio/* content-type; onerror / play() failure fall back to the synth buzz", () => {
+  test("clip accepted only for ok + audio/* content-type; onerror / play() failure fall back to the hive soundscape", () => {
     const js = read("web", "splash.js");
     assert.match(js, /\(r\.headers\.get\("content-type"\) \|\| ""\)\.toLowerCase\(\)/);
     assert.match(js, /!r\.ok \|\| !type\.startsWith\("audio\/"\)/);
     assert.match(js, /el\.onerror = clipFailed/);
     assert.match(js, /\.catch\(clipFailed\)/);
-    assert.match(js, /const clipFailed = \(\) => \{[\s\S]{0,400}startSynthBuzz\(\)/);
+    assert.match(js, /const clipFailed = \(\) => \{[\s\S]{0,400}startHiveSoundscape\(\)/);
   });
 });
 

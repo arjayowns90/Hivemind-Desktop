@@ -2,6 +2,80 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.7
+
+**Imported Codex and Claude Code chats now look like they do in those apps**
+- **Codex charts show up in the chat.** When Codex made a chart or other visualization, it now appears inline, in a
+  dark frame under the reply, instead of as raw `visualize{...}` text. The frame sizes itself to the chart. Its header
+  has **Open in browser** and **Explorer** buttons, and a short note replaces the frame if the file was deleted.
+  - Codex loads its chart code from the internet. Hivemind never lets these files go online, so it draws Codex's
+    chart data (leaderboards, bar charts and tables) itself, offline.
+  - Inline charts run sandboxed and offline inside Hivemind. Hivemind only shows `.html` files of 512 KB or less
+    from Codex's visualizations folder, Antigravity's brain folder or one of your project folders (never a whole
+    drive or your entire home folder). Links that point outside those folders are refused. Inside Hivemind a chart
+    can't reach the network, navigate away or touch the rest of the app. Choosing **Open in browser** opens the local
+    file in your default browser, where the browser's own rules apply.
+- **Pasted screenshots are real images.** Images you pasted into Claude Code or Codex are copied into Hivemind's
+  `attachments` folder and shown as large rounded previews above your message, instead of a "Pasted image" label.
+  Click one to open it in the side preview. Right-click it to show it in Explorer or copy it. Each picture is saved
+  once, however many times you import it. Only real PNG, JPEG, GIF and WebP files of 10 MB or less are kept.
+- **"Created 3 files" cards.** A reply that created or edited files ends with a card like Claude Code's. It lists
+  each file with the lines added (+41) and removed. A **View changes** row at the bottom shows the totals. Click a
+  file name to show it in Explorer.
+- **Claude Code replies without the progress chatter.** Short updates Claude wrote before running a tool ("Checking
+  the map fix…", "The installer build is running…") now sit in the collapsible **Worked for …** list. Only the real
+  answer appears as the reply.
+- **One-time refresh after the update.** The first start of v1.2.7 saves a backup of your chats as
+  `state.json.import-v3.bak`. It then re-reads imported Claude Code and Codex chats in the background, so they get
+  the new display. Chats you continued in Hivemind or pinned are left as they are. So are your projects, your own
+  threads, priorities, keybinds and layout.
+
+**Smoother threads and panels**
+- **`+ New chat` is always in reach.** A pinned **+ New chat** button and a compact **↓** import button sit at the top
+  of **THREADS**, above the scrolling list, so they stay visible however many threads you have. The list also keeps
+  its scroll position when it refreshes.
+- **New chats name themselves.** A thread still called "New chat" takes its name from your first message.
+- **Slimmer panel headers.** Panel headers are borderless and slim (22 px; 20 px compact, 24 px cozy), with a small
+  inline **↗** pop-out button.
+- **Move panels by grabbing them.** Click and drag the empty space of a panel or its top label (or `Alt`+drag
+  anywhere) to move or dock it right away. Text, buttons, code, diffs, logs and charts are never grabbed, so selecting
+  text still works.
+- Inline charts no longer flash or reload when the app refreshes in the background, and they never slowly grow taller.
+
+**Two new styles: Codex and Claude Code**
+- **Settings › Appearance › Style** now has 4 styles. **Minimalist** (the default) and **Command Center** are
+  unchanged. The new ones are:
+  - **Codex / GPT:** dark charcoal panels, blue rounded bubbles for your messages, a round blue send button, a
+    centered chat column and a rounded chat box.
+  - **Claude Code:** warm dark panels, a terracotta accent, softer rounded bubbles with big image previews and a
+    rounded chat box.
+- Both are only a new look. Every panel, docking, keybinds, the customizer and all Hive features work the same. The
+  style changes instantly, without a flash, and stays after a restart. If you picked a color theme other than the
+  default, it still applies. With the **Light** theme both styles switch to clean light surfaces with dark, readable
+  text, keeping Codex's blue bubbles and Claude's terracotta accent.
+
+**New launch splash and honeycomb window reveal**
+- **New splash art.** The launch splash shows a new glowing honey hive, built from stepped hexagonal layers, standing on
+  a white tile floor. The background is fully transparent, with no colored fringe around the edges.
+- **The splash is alive.** A warm golden glow breathes around the hive. Electric flashes crackle inside it and shine
+  out through its holes, and the glossy tile floor reflects the glow and brightens with every flash. Honey drops form
+  at the hive's spouts, run down into the pools on the floor with small ripples, and keep dripping below the floor.
+  Pixel bees dart in and out of the holes from every edge of the window.
+- **A hive you can hear.** The single buzz is replaced by a soft hive soundscape: a distant colony hum plus bees
+  flying past at different distances, moving between your left and right speakers. Each one rises in pitch as it
+  approaches and drops as it passes, like a real fly-by. It fades in and out smoothly, and the mute button still
+  silences it. A custom `bee_buzz` sound file still replaces it (see the FAQ).
+- **Honeycomb reveal.** When Hivemind is ready, the main window opens behind the splash, and honeycomb cells sweep
+  outward from the center, each with a brief golden rim, to uncover your workspace (about 0.7 s). The splash stays
+  about 1.6 s longer, then fades out and the main window takes focus. The reveal is skipped if Windows is set to
+  reduce animations.
+- **Fixed squashed chips in Settings.** The Color Theme, Seasonal Weather and Background Surface options in
+  **Settings › Appearance** show as full, readable chips again.
+- **Updated screenshots.** All the README screenshots were retaken for v1.2.7, and a splash screenshot was added.
+  They show the slimmer panel headers, the pinned **+ New chat** button, an imported Codex chat with its chart,
+  pasted screenshot and "Created 3 files" card, and the Codex and Claude Code styles. All of them use made-up demo
+  data.
+
 ## v1.2.6
 
 **Direct per-thread CLI + model selection**
@@ -207,7 +281,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   Finish, Skip Tour, a step counter and Esc. It is never shown in demo or screenshot runs.
 - **Replay Quick Tour** is in Settings → Window, Tray & Startup and in Quick Search.
 
-**Docking & layout (2cord)**
+**Docking & layout**
 - Drag a divider to the window edge to dock a pane fully closed into an edge tab; double-click a divider to step a
   pane down or close it.
 - Press-and-hold to move a pane, a full-window **Visual Layout Editor** (`Alt+L`), layout undo (`Ctrl+Z`), and mirror

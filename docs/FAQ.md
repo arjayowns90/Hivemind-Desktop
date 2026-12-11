@@ -181,7 +181,7 @@ changes apply immediately. If a layout ever gets stuck, **Ctrl+Alt+Shift+L** is 
 
 ## Can I use my own splash sound?
 
-Yes. The launch splash plays a soft synthesized hum by default. To use your own sound, drop an audio file named
+Yes. The launch splash plays a soft, layered hive soundscape by default (a distant colony hum plus bees flying past). To use your own sound, drop an audio file named
 **`bee_buzz.ogg`**, **`bee_buzz.mp3`** or **`bee_buzz.wav`** into the `web/assets/` folder (checked in that order).
 In an installed copy, `web/assets/` is inside the app's install folder. The mute button in the splash's bottom-right
 corner silences it, and your choice is remembered.

@@ -6,7 +6,11 @@
 //!   3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, HIVEMIND_ACCESS_TOKEN and HIVEMIND_PARENT_PID;
 //!   4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
 //!   5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
-//!      http://127.0.0.1:<port>/#token=<token>, show it once loaded, fade the splash out and close it.
+//!      http://127.0.0.1:<port>/#token=<token>, show it once loaded;
+//!   6. v1.2.7 honeycomb handoff: the splash stays topmost (always_on_top) while `main` is shown BEHIND it and plays
+//!      its ~700 ms honeycomb hex reveal (web/app.js `hexReveal`, triggered through `window.hivemindReveal()`); the
+//!      splash lingers SPLASH_LINGER (~1.6 s) so the reveal draws in behind it, then fades (~450 ms), closes, and
+//!      `main` takes the focus.
 //! On exit the whole Node process tree is killed (taskkill /T /F), so no orphan survives the app.
 //!
 //! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
@@ -32,7 +36,14 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, Webvie
 const PREFERRED_PORT: u16 = 4789;
 const MIN_SPLASH: Duration = Duration::from_millis(1800);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(45);
-const SPLASH_FADE: Duration = Duration::from_millis(550);
+/// v1.2.7: after the backend + main window are ready the splash lingers this long (the honeycomb reveal plays behind it).
+const SPLASH_LINGER: Duration = Duration::from_millis(1600);
+/// Splash fade-out (splash.html `#stage.out` transition is .45 s) before the window is closed.
+const SPLASH_FADE: Duration = Duration::from_millis(480);
+/// Marks the boot-created main window: app.js keeps its #hexRevealCanvas cover up until the shell triggers the reveal.
+const REVEAL_INIT_JS: &str = "window.__HMD_REVEAL__ = 1;";
+/// Starts the honeycomb hex reveal once `main` is visible behind the splash (the flag covers a call that arrives early).
+const REVEAL_GO_JS: &str = "window.__HMD_REVEAL_GO__ = 1; if (typeof window.hivemindReveal === 'function') window.hivemindReveal();";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -916,6 +927,7 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     let main = match builder
+        .initialization_script(REVEAL_INIT_JS)
         .on_page_load(move |_w, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 if let Some(tx) = tx.lock().ok().and_then(|mut g| g.take()) {
@@ -935,16 +947,23 @@ fn boot(app: AppHandle) {
 
     shell.update(|s| {
         s.ready = true;
-        s.fade = true;
         s.progress = 1.0;
         s.text = "Ready".into();
     });
+    // Honeycomb handoff: keep the splash topmost, show `main` behind it and start its hex reveal there.
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.set_always_on_top(true);
+    }
     let _ = main.show();
-    let _ = main.set_focus();
+    let _ = main.eval(REVEAL_GO_JS);
+    // Linger so the reveal draws in behind the still-animated splash, then fade the splash out and close it.
+    std::thread::sleep(SPLASH_LINGER);
+    shell.update(|s| s.fade = true);
     std::thread::sleep(SPLASH_FADE);
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.close();
     }
+    let _ = main.set_focus();
 }
 
 /// Name of the per-session mutex that marks a running instance.

@@ -18,9 +18,10 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import zlib from "node:zlib";
-import { cleanUserTurn, cleanUserText, attachmentFromPath } from "../web/import_text.js";
+import crypto from "node:crypto";
+import { cleanUserTurn, cleanUserText, attachmentFromPath, extractVisualizations, vizTitleFromPath } from "../web/import_text.js";
 
-export { cleanUserText, cleanUserTurn };
+export { cleanUserText, cleanUserTurn, extractVisualizations };
 
 export const IMPORT_SOURCES = Object.freeze(["claude", "codex", "antigravity"]);
 export const SOURCE_LABEL = Object.freeze({ claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" });
@@ -206,6 +207,172 @@ const mkStep = (name, summary, kind = stepKind(name)) => ({ kind, name: clip(nam
 /** Files touched by an apply_patch body ("*** Update File: x" lines). */
 const patchFiles = (input) => [...String(input || "").matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1].trim());
 
+// ---------------------------------------------------------------- v1.2.7 rich display: pasted images, file changes, viz
+
+/** Largest pasted image copied out of a CLI log (decoded bytes). */
+export const IMPORT_IMAGE_MAX = 10 * 1024 * 1024;
+/** Longest base64 string ever kept / decoded (10 MB decoded is ~13.4 M chars; +1 M of slack for line breaks): bigger
+ *  pasted images are dropped during transcript parsing, before they are copied, retained or buffered. */
+export const IMPORT_IMAGE_B64_MAX = Math.ceil((IMPORT_IMAGE_MAX * 4) / 3) + 4 + 1024 * 1024;
+const IMAGE_EXT = Object.freeze({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" });
+/** Real image type from the file's magic bytes (PNG / JPEG / GIF / WebP), else null. Declared types are never trusted. */
+export function imageMagicType(buf) {
+  if (!buf || buf.length < 4) return null;
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.toString("latin1", 0, 6))) return "image/gif";
+  if (buf.length >= 12 && buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+/** "data:image/png;base64,AAAA" -> the base64 body ("" when it is not a base64 image data URL). */
+export const dataUrlBase64 = (u) => {
+  const m = /^data:image\/[a-z0-9.+-]{1,20};base64,/i.exec(typeof u === "string" ? u.slice(0, 64) : "");
+  if (!m || u.length - m[0].length > IMPORT_IMAGE_B64_MAX) return ""; // oversized: never copied
+  return u.slice(m[0].length);
+};
+/** Imported-image file names written by saveImportedImage (imp_<sha256_16>.<ext>). */
+export const isImportedImageFile = (f) => /^imp_[0-9a-f]{16}\.(?:png|jpg|gif|webp)$/.test(String(f || ""));
+
+/**
+ * Decode one base64 image pasted into a CLI chat and store it as <attachmentsDir>/imp_<sha256_16>.<ext>. Validates the
+ * real file type by magic bytes (PNG / JPEG / GIF / WebP only) and the size (<= 10 MB). Deduped by content hash: the
+ * same picture imported twice is one file, written once. Returns { name, kind: "image", url } or null when unusable.
+ */
+export function saveImportedImage(attachmentsDir, b64, { name = "Image" } = {}) {
+  if (!attachmentsDir || typeof b64 !== "string") return null;
+  const limit = Math.ceil((IMPORT_IMAGE_MAX * 4) / 3) + 4;
+  if (b64.length > IMPORT_IMAGE_B64_MAX) return null; // far too big even with line breaks: never decoded
+  const clean = b64.replace(/\s+/g, "");
+  if (!clean || clean.length > limit || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return null;
+  const buf = Buffer.from(clean, "base64");
+  if (!buf.length || buf.length > IMPORT_IMAGE_MAX) return null;
+  const ext = IMAGE_EXT[imageMagicType(buf)];
+  if (!ext) return null;
+  const file = `imp_${crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16)}.${ext}`;
+  const full = path.join(attachmentsDir, file);
+  const st = safeStat(full);
+  if (!(st?.isFile() && st.size === buf.length)) {
+    try {
+      fs.mkdirSync(attachmentsDir, { recursive: true });
+      const tmp = `${full}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+      fs.writeFileSync(tmp, buf);
+      try { fs.renameSync(tmp, full); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } if (!safeStat(full)?.isFile()) throw e; }
+    } catch { return null; }
+  }
+  return { name: clip(name, 200) || "Image", kind: "image", url: `/api/attachments/${file}` };
+}
+/** Pending pasted image: decoded + saved when the chat is finished, so turns dropped by the cap never write files. */
+export const pendingImage = (b64, name, keep) => ({ kind: "image", path: null, name, ...(keep && typeof b64 === "string" && b64 && b64.length <= IMPORT_IMAGE_B64_MAX ? { _img: b64 } : {}) });
+
+const splitLines = (s) => { const t = String(s ?? "").replace(/\r\n?/g, "\n"); if (!t) return []; const l = t.split("\n"); if (l[l.length - 1] === "") l.pop(); return l; };
+/** Line counts of a text replacement (common leading / trailing lines are unchanged): { added, removed }. */
+export function diffCounts(before, after) {
+  const a = splitLines(before); const b = splitLines(after);
+  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  return { added: b.length - p - s, removed: a.length - p - s };
+}
+/** +/- line counts of a unified diff / apply_patch body (file headers excluded). */
+export function patchCounts(text) {
+  let added = 0; let removed = 0;
+  for (const l of splitLines(text)) {
+    if (l.startsWith("+++") || l.startsWith("---") || l.startsWith("***")) continue;
+    if (l.startsWith("+")) added++; else if (l.startsWith("-")) removed++;
+  }
+  return { added, removed };
+}
+/** Claude Code structuredPatch hunks ([{ lines: ["+x", "-y", " z"] }]) -> { added, removed }. */
+export function structuredPatchCounts(hunks) {
+  let added = 0; let removed = 0;
+  for (const h of Array.isArray(hunks) ? hunks : []) for (const l of Array.isArray(h?.lines) ? h.lines : []) { if (typeof l !== "string") continue; if (l.startsWith("+")) added++; else if (l.startsWith("-")) removed++; }
+  return { added, removed };
+}
+const baseNameOf = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
+const mkChange = (p, action, added, removed) => {
+  const fp = typeof p === "string" ? p.trim() : "";
+  if (!fp || fp.length > 2048 || /[\0\r\n]/.test(fp)) return null;
+  return { path: fp, name: baseNameOf(fp).slice(0, 200), action, added: Math.max(0, added | 0), removed: Math.max(0, removed | 0) };
+};
+export const CLAUDE_FILE_TOOLS = Object.freeze(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+/** One Claude Code file tool call (Write / Edit / MultiEdit / NotebookEdit) -> provisional file change (or null). */
+export function claudeFileChange(name, input) {
+  const a = input && typeof input === "object" ? input : {};
+  if (name === "Write") return mkChange(a.file_path, "created", splitLines(a.content).length, 0);
+  if (name === "Edit") { const d = diffCounts(a.old_string, a.new_string); return mkChange(a.file_path, "edited", d.added, d.removed); }
+  if (name === "MultiEdit") {
+    let added = 0; let removed = 0;
+    for (const e of Array.isArray(a.edits) ? a.edits.slice(0, 500) : []) { const d = diffCounts(e?.old_string, e?.new_string); added += d.added; removed += d.removed; }
+    return mkChange(a.file_path, "edited", added, removed);
+  }
+  if (name === "NotebookEdit") {
+    const src = splitLines(a.new_source).length;
+    if (a.edit_mode === "delete") return mkChange(a.notebook_path, "edited", 0, 1);
+    return mkChange(a.notebook_path, "edited", src, 0);
+  }
+  return null;
+}
+/** Refine a Claude file change from its tool result (toolUseResult: type create / update + structuredPatch hunks). */
+function refineClaudeChange(fc, r) {
+  if (!fc || !r || typeof r !== "object") return;
+  if (r.type === "create") fc.action = "created"; else if (r.type === "update" || typeof r.oldString === "string") fc.action = "edited";
+  if (Array.isArray(r.structuredPatch) && r.structuredPatch.length) Object.assign(fc, structuredPatchCounts(r.structuredPatch));
+  else if (r.type === "create" && typeof r.content === "string") { fc.added = splitLines(r.content).length; fc.removed = 0; }
+}
+/** Codex apply_patch body -> [{ path, name, action, added, removed }] per "*** Add / Update / Delete File:" section. */
+export function applyPatchChanges(input) {
+  const out = []; let cur = null; let curLines = [];
+  const done = () => {
+    if (cur) { const d = cur.action === "deleted" ? { added: 0, removed: 0 } : patchCounts(curLines.join("\n")); const c = mkChange(cur.path, cur.action, d.added, d.removed); if (c) out.push(c); }
+    cur = null; curLines = [];
+  };
+  for (const l of splitLines(input)) {
+    const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(l);
+    if (m) { done(); cur = { path: m[2].trim(), action: m[1] === "Add" ? "created" : m[1] === "Delete" ? "deleted" : "edited" }; continue; }
+    if (/^\*\*\* (?:Begin|End) Patch|^\*\*\* Move to:/.test(l)) continue;
+    if (cur) curLines.push(l);
+  }
+  done();
+  return out.slice(0, 50);
+}
+/** Codex FileChange item changes ({ <path>: { type: add | update | delete, content | unified_diff } }) -> file changes. */
+export function codexItemChanges(changes) {
+  const out = [];
+  for (const [p, v] of Object.entries(changes && typeof changes === "object" ? changes : {}).slice(0, 50)) {
+    let c = null;
+    if (v?.type === "add") c = mkChange(p, "created", splitLines(v.content).length, 0);
+    else if (v?.type === "delete") c = mkChange(p, "deleted", 0, splitLines(v.content).length);
+    else { const d = patchCounts(v?.unified_diff || ""); c = mkChange(typeof v?.move_path === "string" && v.move_path ? v.move_path : p, "edited", d.added, d.removed); }
+    if (c) out.push(c);
+  }
+  return out;
+}
+/** Merge one turn's file changes by path (a create stays "created"; a file deleted last is "deleted"; lines summed). */
+export function mergeFileChanges(list) {
+  const by = new Map();
+  for (const c of list) {
+    if (!c) continue;
+    const k = c.path.replace(/\\/g, "/").toLowerCase();
+    const prev = by.get(k);
+    if (!prev) { by.set(k, { path: c.path, name: c.name, action: c.action, added: c.added, removed: c.removed }); continue; }
+    prev.added += c.added; prev.removed += c.removed;
+    if (c.action === "deleted") prev.action = "deleted"; else if (prev.action === "deleted") prev.action = c.action;
+  }
+  return [...by.values()].slice(0, 50);
+}
+const VIZ_READ_MAX = 512 * 1024;
+/** Title of a visualization file (its chart "title", else <title>), read-only; null when unreadable. */
+export function vizFileTitle(p) {
+  const st = safeStat(p);
+  if (!st?.isFile() || st.size > VIZ_READ_MAX) return null;
+  let text = "";
+  try { text = fs.readFileSync(p, "utf8"); } catch { return null; }
+  const m = /"title"\s*:\s*"((?:[^"\\]|\\.){1,200})"/.exec(text) || /<title>([^<]{1,200})<\/title>/i.exec(text);
+  return m ? clip(jsonStr(m[1]), 120) || null : null;
+}
+/** Work steps end a stretch of progress narration; bookkeeping calls (plan updates, wrap-up, tool search) do not. */
+const BOOKKEEPING_TOOL = /^(?:mcp__ccd_turn__\w+|TodoWrite|ToolSearch|update_plan)$/i;
+const NOTE_TEXT = 1000;
+
 // ---------------------------------------------------------------- turn builder (shared by all three parsers)
 
 /**
@@ -213,19 +380,74 @@ const patchFiles = (input) => [...String(input || "").matchAll(/^\*\*\* (?:Updat
  * assistant reply they belong to, tracks per-turn durations and keeps only the newest `max` messages (ring buffer).
  */
 class Turns {
-  constructor(max = MAX_MESSAGES) {
+  /**
+   * v1.2.7 options: narrate = assistant text written BEFORE a work tool call in the same turn is progress narration
+   * (kept as a "note" step in the collapsible activity list, not the reply); attachmentsDir = where pasted images are
+   * saved when the chat is finished (null = placeholders only, e.g. while listing).
+   */
+  constructor(max = MAX_MESSAGES, { narrate = false, attachmentsDir = null } = {}) {
     this.max = Math.max(1, max); this.msgs = []; this.dropped = 0; this.total = 0;
     this.lastAt = null; this.turnStart = null; this.pending = []; this.byId = new Map(); this.queue = [];
     this.turnHasAssistant = false; this.firstUser = null;
+    this.narrate = Boolean(narrate); this.attachmentsDir = attachmentsDir || null;
+    this.textBuf = []; this.turnNotes = []; this.noteSrc = new Map(); this.turnFiles = []; this.fileById = new Map();
   }
+  get keepImages() { return Boolean(this.attachmentsDir); }
   touch(at) { if (at && (!this.lastAt || at > this.lastAt)) this.lastAt = at; }
   trim() { if (this.msgs.length > this.max * 2) { const cut = this.msgs.length - this.max; this.msgs.splice(0, cut); this.dropped += cut; } }
   addStep(step, id = null) {
     if (!step) return null;
+    // v1.2.7: text written before this work step was progress narration -> note steps, ahead of the step itself
+    if (this.narrate && this.textBuf.length && step.kind !== "thinking" && step.kind !== "note" && !BOOKKEEPING_TOOL.test(step.name || "")) this.narrationToNotes();
     if (this.pending.length < STEP_MAX) this.pending.push(step); else this.pendingMore = (this.pendingMore || 0) + 1;
     if (id) this.byId.set(id, step);
     if (step.kind !== "thinking" && step.kind !== "note") this.queue.push(step); // only tool calls get a result line
     return step;
+  }
+  narrationToNotes() {
+    for (const { t, at } of this.textBuf) {
+      const summary = clip(extractVisualizations(t).text, NOTE_TEXT);
+      if (!summary) continue;
+      const note = { kind: "note", name: "Update", summary };
+      this.noteSrc.set(note, { t, at });
+      this.turnNotes.push(note);
+      if (this.pending.length < STEP_MAX) this.pending.push(note);
+    }
+    this.textBuf = [];
+  }
+  /** Buffered text that no work step followed is the real reply. A turn that only narrated keeps its last note as reply. */
+  commitText() {
+    if (this.textBuf.length) { const buf = this.textBuf; this.textBuf = []; for (const { t, at } of buf) this.emit(t, at); return; }
+    if (!this.turnHasAssistant && this.turnNotes.length) {
+      const note = this.turnNotes.pop();
+      const src = this.noteSrc.get(note);
+      const i = this.pending.indexOf(note); if (i >= 0) this.pending.splice(i, 1);
+      if (src) this.emit(src.t, src.at);
+    }
+  }
+  /** v1.2.7: a file created / edited / deleted in this turn (id = tool call id, refined or dropped by its result). */
+  fileChange(fc, id = null, origin = "call") {
+    if (!fc) return;
+    const c = { ...fc, origin };
+    this.turnFiles.push(c);
+    if (id) this.fileById.set(id, c);
+  }
+  resolveFile(id, ok, result = null) {
+    const c = id ? this.fileById.get(id) : null;
+    if (!c) return;
+    if (!ok) { const i = this.turnFiles.indexOf(c); if (i >= 0) this.turnFiles.splice(i, 1); return; }
+    refineClaudeChange(c, result);
+  }
+  /** End of a turn: commit the reply, then hang the turn's merged file changes on it. */
+  closeTurn() {
+    if (this.narrate) this.commitText();
+    if (this.turnFiles.length) {
+      const events = this.turnFiles.filter((c) => c.origin === "event"); // Codex reports a patch twice: prefer its FileChange item
+      const files = mergeFileChanges(events.length ? events : this.turnFiles);
+      const last = this.msgs[this.msgs.length - 1];
+      if (files.length && last && last.role === "assistant" && this.turnHasAssistant) last.fileChanges = mergeFileChanges([...(last.fileChanges || []), ...files]);
+    }
+    this.turnFiles = []; this.fileById.clear(); this.turnNotes = []; this.noteSrc.clear();
   }
   resolve(id, ok) { const s = this.byId.get(id); if (s) s.status = ok ? "done" : "error"; }
   resolveNext(status) { const s = this.queue.shift(); if (s) s.status = status; }
@@ -238,10 +460,13 @@ class Turns {
   }
   user(raw, at, extraAttachments = []) {
     const { text, attachments } = cleanUserTurn(raw);
-    const atts = [...attachments];
+    // v1.2.7: an image pasted inline (base64) wins over the same picture's "Files mentioned" path entry
+    const embedded = new Set(extraAttachments.filter((a) => a && !a.path && a.kind === "image" && a.name).map((a) => a.name.toLowerCase()));
+    const atts = attachments.filter((a) => !(a.kind === "image" && embedded.has(String(a.name).toLowerCase())));
     for (const a of extraAttachments) if (a && !atts.some((x) => x.path && x.path === a.path)) atts.push(a);
     if (!text && !atts.length) return false;
     if (text && SYSTEMISH.test(text)) return false;
+    this.closeTurn();
     this.flushPending();
     this.touch(at);
     const m = { role: "user", text: capText(text), at: at || null };
@@ -255,45 +480,76 @@ class Turns {
   assistant(raw, at) {
     const t = String(raw ?? "").trim();
     if (!t) return false;
+    if (this.narrate) { this.touch(at); this.textBuf.push({ t, at }); return true; } // decided at the next step / turn end
+    return this.emit(t, at);
+  }
+  emit(raw, at) {
+    // v1.2.7: Codex visualization markers -> structured msg.visualizations (raw marker text never reaches the chat)
+    const { text: t, visualizations: viz } = extractVisualizations(String(raw ?? "").trim());
+    if (!t && !viz.length) return false;
     this.touch(at);
     const last = this.msgs[this.msgs.length - 1];
+    let cur;
     if (last && last.role === "assistant" && this.turnHasAssistant) {
-      last.text = capText(`${last.text}\n\n${t}`);
+      last.text = capText([last.text, t].filter(Boolean).join("\n\n"));
       if (this.pending.length) last.steps = [...(last.steps || []), ...this.pending].slice(0, STEP_MAX);
       if (at) last.at = at;
+      cur = last;
     } else {
-      const m = { role: "assistant", text: capText(t), at: at || null };
-      if (this.pending.length) m.steps = this.pending.slice(0, STEP_MAX);
-      this.msgs.push(m); this.total++; this.turnHasAssistant = true;
+      cur = { role: "assistant", text: capText(t), at: at || null };
+      if (this.pending.length) cur.steps = this.pending.slice(0, STEP_MAX);
+      this.msgs.push(cur); this.total++; this.turnHasAssistant = true;
+    }
+    if (viz.length) {
+      const seen = new Set((cur.visualizations || []).map((v) => v.path.toLowerCase()));
+      cur.visualizations = [...(cur.visualizations || []), ...viz.filter((v) => !seen.has(v.path.toLowerCase()))].slice(0, 12);
     }
     this.pending = []; this.pendingMore = 0;
-    const cur = this.msgs[this.msgs.length - 1];
     if (at && this.turnStart && at >= this.turnStart && !cur.durationFixed) cur.durationMs = at - this.turnStart;
     this.trim();
     return true;
   }
   /** Explicit turn duration from the log (Codex task_complete.duration_ms, Claude turn_duration). */
   turnDuration(ms) {
+    if (this.narrate) this.commitText();
     const n = Number(ms);
     const last = this.msgs[this.msgs.length - 1];
     if (Number.isFinite(n) && n > 0 && last && last.role === "assistant" && this.turnHasAssistant) { last.durationMs = Math.round(n); last.durationFixed = true; }
   }
   finish() {
+    this.closeTurn();
     this.flushPending();
     let msgs = this.msgs;
     let dropped = this.dropped;
     if (msgs.length > this.max) { dropped += msgs.length - this.max; msgs = msgs.slice(-this.max); }
-    msgs = msgs.map(({ durationFixed, ...m }) => m);
+    msgs = msgs.map(({ durationFixed, ...m }) => this.finishMessage(m));
     if (dropped > 0) msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
     return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser };
+  }
+  /** v1.2.7: kept turns only - pasted images saved (deduped) or left as placeholders; visualization titles from the file. */
+  finishMessage(m) {
+    if (Array.isArray(m.attachments) && m.attachments.some((a) => "_img" in a)) {
+      m.attachments = m.attachments.map(({ _img, ...a }) => {
+        if (!_img) return a;
+        return saveImportedImage(this.attachmentsDir, _img, { name: a.name }) || { kind: "image", path: null, name: a.name || "Image" };
+      });
+    }
+    if (Array.isArray(m.visualizations)) {
+      m.visualizations = m.visualizations.map((v) => {
+        if (v.title && v.title !== vizTitleFromPath(v.path)) return v;
+        const t = vizFileTitle(v.path);
+        return t ? { ...v, title: t } : v;
+      });
+    }
+    return m;
   }
 }
 
 // ---------------------------------------------------------------- per-source line handlers
 
 /** Claude Code: <home>/.claude/projects/<slug>/<sessionId>.jsonl */
-function claudeHandler(stem, max) {
-  const T = new Turns(max); let sid = null; let cwd = null; let customTitle = null;
+function claudeHandler(stem, max, { attachmentsDir = null } = {}) {
+  const T = new Turns(max, { narrate: true, attachmentsDir }); let sid = null; let cwd = null; let customTitle = null;
   return {
     T,
     wants: (line) => !line.startsWith('{"type":"api-request') && (line.includes('"type":"user"') || line.includes('"type":"assistant"') || line.includes('"custom-title"') || line.includes('"turn_duration"')),
@@ -306,8 +562,12 @@ function claudeHandler(stem, max) {
       const at = tsOf(j.timestamp);
       const c = j.message?.content;
       if (j.type === "user") {
-        if (Array.isArray(c) && c.length && c.every((b) => b?.type === "tool_result")) { for (const b of c) T.resolve(b.tool_use_id, !b.is_error); return; }
-        const atts = Array.isArray(c) ? c.filter((b) => b?.type === "image").map(() => ({ kind: "image", path: null, name: "Pasted image" })) : [];
+        if (Array.isArray(c) && c.length && c.every((b) => b?.type === "tool_result")) {
+          for (const b of c) { T.resolve(b.tool_use_id, !b.is_error); T.resolveFile(b.tool_use_id, !b.is_error, c.length === 1 ? j.toolUseResult : null); }
+          return;
+        }
+        // v1.2.7: pasted screenshots are inline base64 blocks -> real image files (saved when the chat is finished)
+        const atts = Array.isArray(c) ? c.filter((b) => b?.type === "image").map((b, i) => pendingImage(b.source?.type === "base64" ? b.source.data : null, `Image ${i + 1}`, T.keepImages)) : [];
         T.user(contentText(c), at, atts);
         return;
       }
@@ -319,6 +579,7 @@ function claudeHandler(stem, max) {
             const step = mkStep(name, argSummary(b.input));
             if (/^(task|agent)$/i.test(name) && b.input && typeof b.input === "object") { step.kind = "agent"; step.summary = clip([b.input.subagent_type, b.input.description].filter(Boolean).join(": ") || step.summary); }
             T.addStep(step, b.id);
+            if (CLAUDE_FILE_TOOLS.includes(name)) T.fileChange(claudeFileChange(name, b.input), b.id);
           } else if (b.type === "thinking") {
             const txt = clip(b.thinking || "");
             const secs = Number(j.thinkingDurationMs) > 0 ? `${Math.max(1, Math.round(j.thinkingDurationMs / 1000))}s` : "";
@@ -336,9 +597,27 @@ function claudeHandler(stem, max) {
 }
 
 /** Codex CLI / Desktop: <home>/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst] (session_meta + response_item / event_msg). */
-function codexHandler(stem, max) {
+/** Codex user content parts -> { text, images }: inline input_image data URLs become pending images named after their
+ * `<image name=[Image #1] path="...">` wrapper (whose own lines are dropped from the text). */
+function codexUserParts(content, keep) {
+  const parts = Array.isArray(content) ? content : [];
+  const images = []; let lastName = null;
+  for (const b of parts) {
+    if (b && typeof b === "object" && typeof b.text === "string") {
+      const m = /<image\b[^>]*?\bpath="([^"]{1,2048})"/.exec(b.text);
+      if (m) lastName = baseNameOf(m[1]);
+    } else if (b?.type === "input_image") {
+      const url = typeof b.image_url === "string" ? b.image_url : b.image_url?.url;
+      images.push(pendingImage(dataUrlBase64(url), lastName || `Image ${images.length + 1}`, keep)); lastName = null;
+    }
+  }
+  const text = contentText(content).split("\n").filter((l) => !/^\s*<image\b[^>\n]*>\s*$|^\s*<\/image>\s*$/.test(l)).join("\n");
+  return { text, images };
+}
+
+function codexHandler(stem, max, { attachmentsDir = null } = {}) {
   // Two views of the same log: response_item messages (preferred) and event_msg items (fallback for logs without them).
-  const R = new Turns(max); const E = new Turns(max);
+  const R = new Turns(max, { attachmentsDir }); const E = new Turns(max, { attachmentsDir });
   let id = null; let cwd = null; let rNotes = []; let eNotes = [];
   const endTurn = (T, notes, at) => { if (!T.turnHasAssistant && notes.length) T.assistant(notes[notes.length - 1], at); notes.length = 0; };
   const both = (fn) => { fn(R); fn(E); };
@@ -352,14 +631,18 @@ function codexHandler(stem, max) {
       if (j.type === "event_msg") {
         if (p.type === "task_started") { endTurn(R, rNotes, at); endTurn(E, eNotes, at); return; }
         if (p.type === "task_complete" || p.type === "turn_aborted") { endTurn(R, rNotes, at); endTurn(E, eNotes, at); both((T) => T.turnDuration(p.duration_ms)); return; }
-        if (p.type === "user_message") { endTurn(E, eNotes, at); E.user(p.message, at, (p.images || []).map(() => ({ kind: "image", path: null, name: "Image" }))); return; }
+        if (p.type === "user_message") { endTurn(E, eNotes, at); E.user(p.message, at, (Array.isArray(p.images) ? p.images : []).map((u, i) => pendingImage(dataUrlBase64(u), `Image ${i + 1}`, E.keepImages))); return; }
         if (p.type === "agent_message") { E.assistant(p.message, at); return; }
         if (p.type === "item_completed" && p.item && typeof p.item === "object") {
           const it = p.item;
           if (it.type === "UserMessage") { endTurn(E, eNotes, at); E.user(contentText(it.content), at); }
-          else if (it.type === "AgentMessage") { const t = contentText(it.content); if (it.phase === "commentary") { eNotes.push(t); E.addStep({ kind: "note", name: "Update", summary: clip(t) }); } else E.assistant(t, at); }
+          else if (it.type === "AgentMessage") { const t = contentText(it.content); if (it.phase === "commentary") { eNotes.push(t); E.addStep({ kind: "note", name: "Update", summary: clip(extractVisualizations(t).text) }); } else E.assistant(t, at); }
           else if (it.type === "CommandExecution") E.addStep(mkStep("shell", Array.isArray(it.command) ? it.command[it.command.length - 1] : it.command, "command"));
-          else if (it.type === "FileChange") for (const f of Object.keys(it.changes || {}).slice(0, 10)) E.addStep(mkStep("edit", f, "edit"));
+          else if (it.type === "FileChange") {
+            for (const f of Object.keys(it.changes || {}).slice(0, 10)) E.addStep(mkStep("edit", f, "edit"));
+            // v1.2.7: real per-file line counts for the "Edited N files" card (both views; preferred over patch bodies)
+            if (it.status !== "failed") both((T) => { for (const fc of codexItemChanges(it.changes)) T.fileChange(fc, null, "event"); });
+          }
           else if (it.type === "McpToolCall") E.addStep(mkStep(`${it.server || "mcp"}.${it.tool || "tool"}`, argSummary(it.arguments), "tool"));
           else if (it.type === "WebSearch" || it.type === "Extension") E.addStep(mkStep("web_search", it.query || argSummary(it.action), "search"));
           else if (it.type === "SubAgentActivity" && it.kind === "started") E.addStep(mkStep("sub-agent", [it.agent_path, it.model].filter(Boolean).join(" · "), "agent"));
@@ -369,20 +652,22 @@ function codexHandler(stem, max) {
       }
       if (j.type === "response_item" || (!j.type && p.role)) {
         if (p.type === "message" || (!j.type && p.role)) {
-          if (p.role === "user") { endTurn(R, rNotes, at); R.user(contentText(p.content), at, (Array.isArray(p.content) ? p.content : []).filter((b) => b?.type === "input_image").map(() => ({ kind: "image", path: null, name: "Image" }))); }
+          if (p.role === "user") { endTurn(R, rNotes, at); const u = codexUserParts(p.content, R.keepImages); R.user(u.text, at, u.images); }
           else if (p.role === "assistant") {
             const t = contentText(p.content);
-            if (p.phase === "commentary") { rNotes.push(t); R.addStep({ kind: "note", name: "Update", summary: clip(t) }); } else R.assistant(t, at);
+            if (p.phase === "commentary") { rNotes.push(t); R.addStep({ kind: "note", name: "Update", summary: clip(extractVisualizations(t).text) }); } else R.assistant(t, at);
           }
           return;
         }
         if (p.type === "function_call" || p.type === "local_shell_call") {
           const name = String(p.name || (p.type === "local_shell_call" ? "shell" : "tool"));
           R.addStep(mkStep(name, argSummary(p.arguments ?? p.action)), p.call_id);
+          if (name === "apply_patch") { const a = parseJsonLine(String(p.arguments || "")); for (const fc of applyPatchChanges(a?.input ?? a?.patch ?? "")) R.fileChange(fc, null, "call"); }
         } else if (p.type === "custom_tool_call") {
           const files = patchFiles(p.input);
           if (files.length) for (const f of files.slice(0, 10)) R.addStep(mkStep(p.name || "apply_patch", f, "edit"), p.call_id);
           else R.addStep(mkStep(p.name || "tool", argSummary(p.input)), p.call_id);
+          if (files.length) for (const fc of applyPatchChanges(p.input)) R.fileChange(fc, null, "call");
         } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
           const out = typeof p.output === "string" ? p.output : contentText(p.output?.content ?? p.output);
           const code = /Exit code: (-?\d+)/.exec(out || "");
@@ -454,13 +739,13 @@ const HANDLERS = { claude: claudeHandler, codex: codexHandler, antigravity: anti
 const runSync = (h, lines) => { for (const j of lines) if (j && typeof j === "object") h.feed(j); return h.result(); };
 
 /** Sync parsers over already-parsed line objects (tests / small inputs). */
-export function parseClaudeSession(lines, fileStem, { max = MAX_MESSAGES } = {}) { return runSync(claudeHandler(fileStem, max), lines); }
-export function parseCodexSession(lines, fileStem, { max = MAX_MESSAGES } = {}) { return runSync(codexHandler(fileStem, max), lines); }
+export function parseClaudeSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) { return runSync(claudeHandler(fileStem, max, { attachmentsDir }), lines); }
+export function parseCodexSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) { return runSync(codexHandler(fileStem, max, { attachmentsDir }), lines); }
 export function parseAntigravityTranscript(lines, folderId, { max = MAX_MESSAGES } = {}) { return runSync(antigravityHandler(folderId, max), lines); }
 
 /** Stream-parse one candidate file (any size; .zst decompressed on the fly). */
-export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORTED } = {}) {
-  const h = HANDLERS[c.source](c.stem, max);
+export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORTED, attachmentsDir = null } = {}) {
+  const h = HANDLERS[c.source](c.stem, max, { attachmentsDir });
   let n = 0;
   for await (const line of streamLines(c.file, { zstd })) {
     if (++n % 5000 === 0) await yieldToLoop(); // giant logs never starve the HTTP server
@@ -697,7 +982,7 @@ function summaryOf(c, { title, parsed = null, cached = null, cwd = null, kind = 
  * one source's sub-agents can never starve another. Returns { chats, hidden: { headless, subagent, scheduled,
  * released }, zstdSupported }. includeHidden adds the hidden runs (flagged hidden: true).
  */
-export async function scanImportableChats({ homeDir = os.homedir(), limit = 200, sources = IMPORT_SOURCES, extraDirs = {}, roots = null, withMessages = false, includeHidden = false, zstd = ZSTD_SUPPORTED, chunk = 16 } = {}) {
+export async function scanImportableChats({ homeDir = os.homedir(), limit = 200, sources = IMPORT_SOURCES, extraDirs = {}, roots = null, withMessages = false, includeHidden = false, zstd = ZSTD_SUPPORTED, chunk = 16, attachmentsDir = null } = {}) {
   const rootLists = roots || importRootLists(homeDir, extraDirs);
   const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
   const cands = discover(rootLists, sources);
@@ -727,7 +1012,7 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
       const k = cacheKey(c);
       const cached = k ? summaryCache.get(k) : null;
       const est = isZst(c.file) ? c.size * 6 : c.size;
-      try { if (withMessages || (!cached && est <= QUICK_PARSE_MAX)) parsed = await parseChatFile(c, { zstd }); } catch { parsed = null; }
+      try { if (withMessages || (!cached && est <= QUICK_PARSE_MAX)) parsed = await parseChatFile(c, { zstd, attachmentsDir: withMessages ? attachmentsDir : null }); } catch { parsed = null; }
       if (parsed && !parsed.messages.some((m) => m.role !== "system")) continue; // nothing importable
       if (!parsed && cached && cached.total === 0) continue; // cached as empty on an earlier scan: still nothing importable
       const title = await resolveTitle(c, parsed || (cached ? { customTitle: cached.customTitle, firstUser: cached.firstUser } : null));
@@ -745,7 +1030,7 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
 export async function listImportableChats(opts = {}) { return (await scanImportableChats(opts)).chats; }
 
 /** Load the full (newest MAX_MESSAGES) turns of one chat. Throws {status: 400} on a bad id / source, {status: 404} when not found. */
-export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {}, roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES } = {}) {
+export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {}, roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
   if (!IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${IMPORT_SOURCES.join(", ")}`), { status: 400 });
   if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes("..")) throw Object.assign(new Error("invalid chat id"), { status: 400 });
   const roots = rootsOverride?.[source] || importRootLists(homeDir, extraDirs)[source];
@@ -764,7 +1049,7 @@ export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs =
     const resolved = path.resolve(c.file);
     if (!roots.some((r) => resolved.startsWith(path.resolve(r) + path.sep))) continue; // containment (defence in depth)
     const st = safeStat(c.file); c.mtime = st?.mtimeMs || Date.now(); c.size = st?.size ?? null;
-    const parsed = await parseChatFile(c, { zstd, max });
+    const parsed = await parseChatFile(c, { zstd, max, attachmentsDir });
     if (!parsed.messages.some((m) => m.role !== "system")) continue;
     const title = await resolveTitle(c, parsed);
     return { ...summaryOf(c, { title, parsed }), id, key: importedKey(source, id), messages: parsed.messages, truncated: parsed.truncated };
@@ -813,7 +1098,7 @@ export const AUTO_IMPORT_CHUNK = 8;
  * BEFORE a log is read; yields between chunks; threads inserted with { save: false } and state.json written ONCE.
  * `onRead(file)` is called for every log that is actually parsed; `shouldStop` ends it early (server close). Never rejects.
  */
-export async function autoImportChats(store, dirs = {}, { roots = null, limit = AUTO_IMPORT_MAX, chunk = AUTO_IMPORT_CHUNK, onRead, shouldStop = () => false, zstd = ZSTD_SUPPORTED } = {}) {
+export async function autoImportChats(store, dirs = {}, { roots = null, limit = AUTO_IMPORT_MAX, chunk = AUTO_IMPORT_CHUNK, onRead, shouldStop = () => false, zstd = ZSTD_SUPPORTED, attachmentsDir = store?.dataDir ? path.join(store.dataDir, "attachments") : null } = {}) {
   const rootLists = {};
   if (roots) { for (const s of IMPORT_SOURCES) if (Array.isArray(roots[s]) && roots[s].length) rootLists[s] = roots[s]; }
   else for (const s of IMPORT_SOURCES) { const d = cleanImportDir(dirs?.[s]); if (d) rootLists[s] = [d]; }
@@ -849,7 +1134,7 @@ export async function autoImportChats(store, dirs = {}, { roots = null, limit = 
     seen.add(key);
     try {
       onRead?.(c.file);
-      const parsed = await parseChatFile(c, { zstd });
+      const parsed = await parseChatFile(c, { zstd, attachmentsDir });
       if (parsed.messages.some((m) => m.role !== "system")) {
         const title = await resolveTitle(c, parsed);
         const chat = { ...summaryOf(c, { title, parsed }), key, messages: parsed.messages };

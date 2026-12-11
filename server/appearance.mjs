@@ -5,6 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 
+/**
+ * Whole-app style presets (settings.style). minimal = Antigravity-like default, command = Command Center Gen 2;
+ * v1.2.7 adds codex (Codex / GPT desktop look) and claude (Claude Code desktop look). Pure skins: every panel, the
+ * FlexLayout dock, keybinds, the customizer and all Hive features work the same in each.
+ */
+export const STYLES = Object.freeze(["minimal", "command", "codex", "claude"]);
+export const STYLE_LABELS = Object.freeze({ minimal: "Minimalist Gen 1", command: "Command Center Gen 2", codex: "Codex / GPT", claude: "Claude Code" });
+/** A stored / bootstrapped style value, or "minimal" when it is not one of STYLES. */
+export const cleanStyle = (v) => (STYLES.includes(v) ? v : "minimal");
 export const SURFACES = Object.freeze(["solid", "pattern", "image"]);
 export const PATTERNS = Object.freeze(["none", "hex", "dots", "carbon", "topo", "circuit", "grid", "diagonal", "honeyfine", "waves", "stars"]);
 /** v1.2.3 Wave 2: where the pattern / image shows ("app" = behind every pane, "chat" = only behind the chat). */
@@ -23,7 +32,7 @@ export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlph
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
-  // v1.2.3 Wave 2 (2cord visual controls): background scope, window effect, pane edge borders ("" = theme color)
+  // v1.2.3 Wave 2 (visual layout controls): background scope, window effect, pane edge borders ("" = theme color)
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
   // v1.2.4: optional custom chat icons per CLI (key -> data:image/...;base64 URL, <= 128 KB each)
   cliIcons: Object.freeze({}),

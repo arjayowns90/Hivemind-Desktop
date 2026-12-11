@@ -16,7 +16,7 @@ export const PANEL_SLOTS = Object.freeze(["projects", "threads", "bees", "charts
  * text: false = never fires while typing in a text field (Ctrl+Z stays text undo there).
  */
 export const KEYBIND_ACTIONS = Object.freeze([
-  { id: "divider.stepDown", group: "layout", label: "Divider double-click: 2cord step-down / close", kind: "divider", dock: "stepDown" },
+  { id: "divider.stepDown", group: "layout", label: "Divider double-click: step down / close", kind: "divider", dock: "stepDown" },
   { id: "divider.equalize", group: "layout", label: "Divider double-click: split evenly", kind: "divider", dock: "equalize" },
   { id: "layout.editor", group: "layout", label: "Toggle Visual Layout Editor", kind: "key" },
   { id: "layout.emergencyReset", group: "layout", label: "Emergency Layout Reset", kind: "key" },

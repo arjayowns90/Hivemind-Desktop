@@ -601,8 +601,9 @@ describe("UI wiring", () => {
     // system lines + the side panel keep the header timestamp
     assert.ok((app.match(/\$\{msgTimeHtml\(m\.at\)\}/g) || []).length >= 2, "system / side-panel headers");
     assert.ok(app.includes("${footTimeHtml(m.at)}") && app.includes("formatMsgTimeFull(m.at)"), "reply footer + user bubble times");
-    assert.ok(app.includes("<div class=\"msg-body\">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div>"));
-    assert.ok(app.includes('const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.text);'), "wrapper-stripping only on imported USER turns (side pane + main chat)");
+    // v1.2.7: imported replies add inline visualizations + the file-changes card (raw viz markers stripped at render)
+    assert.ok(app.includes("<div class=\"msg-body\">${stepsHtml(m.meta)}${vizFramesHtml(rp.visualizations.filter((v) => v.lead), { heightOf: (p) => vizHeights.get(p) })}${md(rp.text)}${vizFramesHtml(rp.visualizations.filter((v) => !v.lead), { heightOf: (p) => vizHeights.get(p) })}${attHtml(m)}${fileChangesHtml(m.meta?.fileChanges)}</div>"));
+    assert.ok(app.includes('const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.role === "assistant" && m.meta?.imported ? importedReplyParts(m).text : m.text);'), "wrapper-stripping only on imported USER turns (side pane + main chat)");
     assert.ok(app.includes('<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>'));
     assert.ok((app.match(/closest\("\[data-copy-code\]"\)/g) || []).length >= 2, "main chat + docked chat panes");
   });
@@ -623,11 +624,11 @@ describe("UI wiring", () => {
     assert.match(css, /\.md-table table \{ width: 100%; table-layout: fixed;/);
     assert.match(css, /\.ms-text \{[^}]*overflow-wrap: anywhere/);
   });
-  test("version stays 1.2.6 everywhere; zero new dependencies", () => {
+  test("version stays 1.2.7 everywhere; zero new dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.6");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.6");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.6"$/m);
+    assert.equal(pkg.version, "1.2.7");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.7");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.7"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v123_chat_import_1to1.test.mjs"));
   });

@@ -595,11 +595,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.6 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.7 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.6");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.6");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.6"$/m);
+    assert.equal(pkg.version, "1.2.7");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.7");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.7"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

@@ -5,31 +5,51 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hivemind Desktop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cellipse cx=%2212%22 cy=%2213%22 rx=%228%22 ry=%226.5%22 fill=%22%23f5b942%22/%3E%3C/svg%3E">
+<!--
+  v1.2.7 dynamic splash (stepped-hex V6-floor hero). Layers, back to front:
+    .halo / .glow  - layered HDR golden-amber breathing glow (#ffe066 / #ffa822 / #ff7300) behind the tower;
+    #hive          - the alpha-cut hero plate (assets/splash_hive.png);
+    .seams         - screen-blended breathing pulse over the glowing seams;
+    .flashbloom    - brief bloom linked to every internal electric burst (opacity driven by --flash from splash.js);
+    #fx-canvas     - screen-blended light: hive core glow, seam bloom, electric hole flashes + micro-sparks;
+    #bee-canvas    - normal compositing: shimmering golden floor-tile reflection, animated dripping honey + ripple
+                     rings, fast pixel bees with subtle trails.
+  splash.js drives everything (plus the layered Doppler multi-bee Web Audio soundscape) and keeps the Tauri IPC
+  (`splash_status` / `app_quit`) + close-fade handoff.
+-->
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-  /* ?preview=1 only: subtle dark backdrop so the transparent splash can be judged in a normal browser screenshot. */
-  body.preview { background: radial-gradient(ellipse 70% 62% at 50% 44%, #1d1811 0%, #110e0b 55%, #070605 100%); }
-  #stage { position: fixed; inset: 0; opacity: 0; transition: opacity .55s ease; }
+  /* ?preview=1 only: dark slate desktop backdrop so the transparent splash can be judged in a normal browser screenshot. */
+  body.preview { background: radial-gradient(ellipse 75% 68% at 50% 44%, #26303d 0%, #161c25 55%, #0b0f15 100%); }
+  #stage { position: fixed; inset: 0; opacity: 0; transition: opacity .55s ease; --pulse: .5; --flash: 0; }
   #stage.in { opacity: 1; }
-  #stage.out { opacity: 0; transition: opacity .5s ease; }
+  #stage.out { opacity: 0; transition: opacity .45s ease; }
 
-  .hero { position: absolute; left: 50%; top: calc(50% - 298px); height: 476px; aspect-ratio: 843 / 788; transform: translateX(-50%); }
-  .hero img { position: relative; display: block; height: 100%; width: 100%; filter: drop-shadow(0 16px 26px rgba(0,0,0,.42)); -webkit-user-drag: none; }
-  /* warm HDR glow: a soft halo behind the tower + a screen-blended pulse over its glowing seams */
-  .glow { position: absolute; left: 22%; top: -4%; width: 56%; height: 66%; border-radius: 50%; pointer-events: none;
-    background: radial-gradient(closest-side, rgba(255,196,92,.34), rgba(255,160,40,.13) 55%, rgba(255,140,20,0) 100%);
-    filter: blur(14px); animation: hivePulse 3.8s ease-in-out infinite; }
-  .seams { position: absolute; left: 30%; top: 1%; width: 40%; height: 52%; pointer-events: none; mix-blend-mode: screen;
-    background: radial-gradient(ellipse 60% 55% at 50% 52%, rgba(255,214,120,.30), rgba(255,170,50,.10) 60%, rgba(255,170,50,0) 100%);
+  .hero { position: absolute; left: 50%; top: calc(50% - 302px); height: 494px; aspect-ratio: 998 / 919; transform: translateX(-50%); }
+  .hero img { position: relative; display: block; height: 100%; width: 100%; filter: drop-shadow(0 18px 28px rgba(0,0,0,.45)); -webkit-user-drag: none; }
+  /* Layered HDR golden-amber glow: a wide ember halo + a hot honey core, both breathing with the hive pulse. */
+  .halo { position: absolute; left: 6%; top: -12%; width: 88%; height: 84%; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(255,115,0,.30), rgba(255,115,0,.12) 58%, rgba(255,115,0,0) 100%);
+    filter: blur(22px); animation: hivePulse 3.8s ease-in-out infinite; animation-delay: -.6s; }
+  .glow { position: absolute; left: 20%; top: -6%; width: 60%; height: 66%; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(255,224,102,.62), rgba(255,168,34,.34) 45%, rgba(255,115,0,.12) 72%, rgba(255,115,0,0) 100%);
+    filter: blur(16px); animation: hivePulse 3.8s ease-in-out infinite; }
+  .seams { position: absolute; left: 27%; top: 6%; width: 46%; height: 48%; pointer-events: none; mix-blend-mode: screen;
+    background: radial-gradient(ellipse 58% 56% at 50% 52%, rgba(255,224,102,.40), rgba(255,168,34,.16) 58%, rgba(255,115,0,0) 100%);
     animation: hivePulse 3.8s ease-in-out infinite; animation-delay: -1.1s; }
+  .flashbloom { position: absolute; left: 22%; top: 4%; width: 56%; height: 52%; pointer-events: none; mix-blend-mode: screen;
+    background: radial-gradient(ellipse 55% 52% at 50% 50%, rgba(255,248,216,.55), rgba(255,224,102,.22) 50%, rgba(255,168,34,0) 100%);
+    opacity: calc(var(--flash) * .9); }
   @keyframes hivePulse {
-    0%, 100% { opacity: .55; transform: scale(.985); }
-    50% { opacity: 1; transform: scale(1.02); }
+    0%, 100% { opacity: .5; transform: scale(.982); }
+    50% { opacity: 1; transform: scale(1.025); }
   }
 
-  #bee-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; image-rendering: pixelated; }
+  #fx-canvas, #bee-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #fx-canvas { mix-blend-mode: screen; }
+  #bee-canvas { image-rendering: pixelated; }
 
-  .loader { position: absolute; left: 50%; top: calc(50% + 200px); width: 360px; transform: translateX(-50%); padding: 12px 18px 11px; border-radius: 12px;
+  .loader { position: absolute; left: 50%; top: calc(50% + 206px); width: 360px; transform: translateX(-50%); padding: 12px 18px 11px; border-radius: 12px;
     background: rgba(12,10,8,.58); box-shadow: 0 6px 24px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,210,120,.08); backdrop-filter: blur(6px); }
   .bar { position: relative; height: 3px; border-radius: 3px; background: rgba(255,255,255,.09); overflow: hidden; }
   .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 3px; background: linear-gradient(90deg, #a86c10, #f2bc45 60%, #ffe39a); box-shadow: 0 0 8px rgba(255,196,80,.55); transition: width .5s cubic-bezier(.3,.7,.3,1); }
@@ -48,22 +68,29 @@
   .mute .x { display: none; }
   .mute.off .x { display: inline; }
   .mute.off .w { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .halo, .glow, .seams { animation: none; opacity: .8; }
+  }
 </style>
 </head>
 <body>
 <div id="stage">
   <div class="hero" id="hero">
+    <div class="halo"></div>
     <div class="glow"></div>
     <img id="hive" src="assets/splash_hive.png" alt="Hivemind Desktop" draggable="false">
     <div class="seams"></div>
+    <div class="flashbloom"></div>
   </div>
+  <canvas id="fx-canvas"></canvas>
   <canvas id="bee-canvas"></canvas>
   <div class="loader" role="status" aria-live="polite">
     <div class="bar"><i id="barFill"></i></div>
     <div class="status" id="status">Starting Queen Bee &amp; CLI bridge...</div>
     <div class="err" id="err"><span id="errText"></span><br><button id="quit" type="button">Quit</button></div>
   </div>
-  <button class="mute" id="mute" type="button" aria-label="Mute splash hum" title="Mute hum">
+  <button class="mute" id="mute" type="button" aria-label="Mute hive sound" title="Mute hive">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3H2.5z" fill="currentColor" stroke="none"/><path class="w" d="M11 5.5a3.5 3.5 0 0 1 0 5"/><path class="x" d="M11 6l3.5 4M14.5 6L11 10"/></svg>
   </button>
 </div>

@@ -30,7 +30,7 @@ Context meter, Draft-to-`notes.md`, steering a running bee, and Quick Search, ke
 3. Start **Hivemind Desktop** from the Start menu.
 
 **Pick your AI CLIs during setup.** Just before the last installer screen, a **Select Installed AI CLIs** page lists
-every supported CLI (plus local models via Ollama / LM Studio). The ones it finds on your PC are already ticked and
+every supported CLI (plus local models via Ollama / LM Studio). The ones it finds on this computer are already ticked and
 marked *(detected)*. Tick or untick as you like. On first launch Hivemind puts your selected CLIs first and keeps the
 ones you left unticked on **Save**, so they're never picked automatically. You can change this any time. The choice
 is applied once, so later launches keep your own edits. This page stores only the CLI names, never user names.
@@ -71,8 +71,10 @@ address in your browser. There's no `npm install` step, because there are zero d
 
 ## 2. First Launch & Adding a Project
 
-When Hivemind starts, a small animated hive splash appears while the local server boots. A few seconds later the main
-window opens.
+When Hivemind starts, an animated hive splash appears while the local server boots: a glowing honey hive on a tile
+floor, with electric flashes inside it, dripping honey, pixel bees and a quiet hive hum (the button in its bottom-right
+corner mutes it). When the app is ready, the main window opens behind the splash with a quick honeycomb reveal, and the
+splash fades away about a second and a half later.
 
 **Welcome & Quick Tour.** The very first time, a **Welcome to Hivemind Desktop** card appears. Click
 **Start Quick Tour** for a 6-step walkthrough: each step dims the window and lights up the real panel it describes
@@ -94,7 +96,7 @@ can't find are listed as *not installed*. If a CLI lives somewhere unusual, set 
 3. Click the project to make it active. The top bar shows it, and the git indicator shows its branch and number of
    changed files.
 
-Each project has its own **Threads** (conversations). Click **+ New** to start one.
+Each project has its own **Threads** (conversations). Click **+ New chat** (pinned at the top of **Threads**) to start one.
 
 ---
 
@@ -191,7 +193,7 @@ moved.
 - **Drag & drop with 5 zones.** Drag a panel's tab onto another panel. Drop it on the **left, right, top or bottom**
   edge to split, or in the **center** to stack it as a tab. A preview shows where it will land.
 - **Splitters.** Drag the lines between panels to resize them.
-- **Edge tabs (2cord docking).** Drag a divider all the way to the window edge and the pane docks fully closed into
+- **Edge tabs (edge docking).** Drag a divider all the way to the window edge and the pane docks fully closed into
   a slim **edge tab**. Click the tab to bring the pane back. Double-clicking a divider steps a pane down, then closes it.
 - **Hold-click to move.** Press and hold still on a pane for half a second (a ring grows under the pointer), then drag
   the pane anywhere. Moving early, scrolling or pressing **Esc** cancels.
@@ -287,7 +289,7 @@ conversation as a `.md` file.
 
 **Voice mode.** Talk to Queen Bee instead of typing:
 
-- **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on your PC),
+- **GPT Realtime Voice:** add your own OpenAI API key under **Settings → Voice** (it's stored encrypted on this computer),
   then click the **mic button inside the chat box** (or hold **Space** while the chat box is empty) — the chat box flips into
   a compact voice bar with a live audio wave, status and timer; click **×** to go back to typing. Hands-free mode
   auto-mutes after a silence.

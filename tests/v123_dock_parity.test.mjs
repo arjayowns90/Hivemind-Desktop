@@ -1,4 +1,4 @@
-// v1.2.3 Wave 1: 2cord docking parity — layout model v2 (closed / back / collapsed / rail / px, per-profile options),
+// v1.2.3 Wave 1: multi-level docking engine — layout model v2 (closed / back / collapsed / rail / px, per-profile options),
 // the pure divider-drag engine (push-through, never-pull, edge-first docking at 24 px, rails, snap, catch), double-click
 // step-down, swap / reorder / mirror / duplicate, undo history, multi-chat panes, and static wiring of the dock engine.
 import { test, describe } from "node:test";
@@ -114,7 +114,7 @@ describe("v1.2.3 layout model v2", () => {
   });
 });
 
-describe("v1.2.3 divider drag engine (2cord rules)", () => {
+describe("v1.2.3 divider drag engine (dock rules)", () => {
   const four = [K(300, 150), K(300, 150), K(300, 150), K(300, 150)];
   test("push-through: the nearest pane gives way first, then the next; never-pull behind the line", () => {
     assert.deepEqual(F.planDividerDrag(four, 0, 100).px, [400, 200, 300, 300]);
@@ -224,7 +224,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.6");
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.7");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });

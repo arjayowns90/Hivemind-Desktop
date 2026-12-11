@@ -5,16 +5,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS } from "./router.mjs";
 import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE } from "./discovery.mjs";
-import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
+import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
-import { cleanUserTurn } from "../web/import_text.js";
+import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 
-export { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
+export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
 /** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray + trayNotifications default ON). */
 export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false });
@@ -32,20 +32,48 @@ function cleanSteps(steps) {
   const out = [];
   for (const s of steps.slice(0, 40)) {
     if (!s || typeof s !== "object") continue;
-    const step = { kind: IMPORT_STEP_KINDS.has(s.kind) ? s.kind : "tool", name: cut(s.name || s.kind || "tool", 80), summary: cut(s.summary, 240) };
+    const kind = IMPORT_STEP_KINDS.has(s.kind) ? s.kind : "tool";
+    // v1.2.7: a progress note (pre-tool narration moved out of the reply) keeps up to 1000 characters
+    const step = { kind, name: cut(s.name || s.kind || "tool", 80), summary: cut(s.summary, kind === "note" ? 1000 : 240) };
     if (["done", "error", "canceled"].includes(s.status)) step.status = s.status;
     out.push(step);
   }
   return out.length ? out : null;
 }
-/** Sanitized `attachments` of an imported turn: [{ kind: "image" | "file", path | null, name }]. */
+/** v1.2.7: same-origin attachment URL of a saved image (/api/attachments/<file>.<png|jpg|gif|webp>). */
+export const ATTACHMENT_URL_RE = /^\/api\/attachments\/[\w-]{1,80}\.(?:png|jpg|gif|webp)$/;
+/** Sanitized `attachments` of an imported turn: [{ kind: "image" | "file", path | null, name }] or (v1.2.7 pasted images
+ * saved under <dataDir>/attachments) [{ name, kind: "image", url }]. */
 function cleanAttachments(list) {
   if (!Array.isArray(list)) return null;
   const out = [];
   for (const a of list.slice(0, 20)) {
     if (!a || typeof a !== "object") continue;
+    if (typeof a.url === "string" && ATTACHMENT_URL_RE.test(a.url)) { out.push({ name: cut(a.name || "Image", 200), kind: "image", url: a.url }); continue; }
     const p = typeof a.path === "string" && a.path.length <= 2048 && !/[\0\r\n]/.test(a.path) ? a.path : null;
     out.push({ kind: a.kind === "image" ? "image" : "file", path: p, name: cut(a.name || (p ? p.split(/[\\/]/).pop() : "attachment"), 200) });
+  }
+  return out.length ? out : null;
+}
+const FILE_ACTIONS = new Set(["created", "edited", "deleted"]);
+const lineNum = (n) => (Number.isFinite(n) ? Math.max(0, Math.min(10_000_000, Math.round(n))) : 0);
+/** v1.2.7: sanitized `fileChanges` of an imported reply: [{ path, name, action: created | edited | deleted, added, removed }]. */
+export function cleanFileChanges(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const c of list.slice(0, 50)) {
+    if (!c || typeof c !== "object" || typeof c.path !== "string" || !c.path || c.path.length > 2048 || /[\0\r\n]/.test(c.path)) continue;
+    out.push({ path: c.path, name: cut(c.name || c.path.split(/[\\/]/).pop(), 200), action: FILE_ACTIONS.has(c.action) ? c.action : "edited", added: lineNum(c.added), removed: lineNum(c.removed) });
+  }
+  return out.length ? out : null;
+}
+/** v1.2.7: sanitized `visualizations` of an imported reply: [{ path (absolute .html / .htm), title }]. */
+export function cleanVisualizations(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const v of list.slice(0, 12)) {
+    const p = cleanVizPath(v?.path);
+    if (p) out.push({ path: p, title: cut(v.title || "Visualization", 120), ...(v.lead === true ? { lead: true } : {}) });
   }
   return out.length ? out : null;
 }
@@ -60,6 +88,10 @@ function importedMessageList(t, messages, now = Date.now()) {
     const atts = cleanAttachments(m?.attachments);
     if (steps) meta.steps = steps;
     if (atts) meta.attachments = atts;
+    const files = role === "assistant" ? cleanFileChanges(m?.fileChanges) : null;
+    const viz = role === "assistant" ? cleanVisualizations(m?.visualizations) : null;
+    if (files) meta.fileChanges = files;
+    if (viz) meta.visualizations = viz;
     if (role === "assistant" && Number.isFinite(m?.durationMs) && m.durationMs > 0) meta.durationMs = Math.round(m.durationMs);
     if (role === "system" && Number.isInteger(m?.omitted)) meta.omitted = m.omitted;
     list.push({ id: newId("msg"), threadId: t.id, role, text: String(m?.text ?? ""), meta, at });
@@ -68,7 +100,9 @@ function importedMessageList(t, messages, now = Date.now()) {
 }
 
 /** importCleanupV2: state schema version written once the one-time chat-import cleanup has run. */
-export const IMPORT_SCHEMA = 2;
+export const IMPORT_SCHEMA_V2 = 2;
+/** v1.2.7 importCleanupV3: current import schema (rich display: pasted images, visualizations, file-change cards). */
+export const IMPORT_SCHEMA = 3;
 const segs = (p) => String(p || "").replace(/\\/g, "/").split("/").filter(Boolean).map((s) => s.toLowerCase());
 /**
  * Generic "never a real user project" folders the old auto-import turned into projects: a bare drive root, the OS temp
@@ -162,8 +196,33 @@ export function migrateImportCleanupV2(state, { cleanText = cleanUserTurn, tmpDi
   for (const s of state.setupPreset?.chatImport?.sources || []) if (IMPORT_SOURCES.includes(s) && drop.size) sources.add(s);
   report.reimportSources = IMPORT_SOURCES.filter((s) => sources.has(s));
   if (report.reimportSources.length) state.importReimport = { pending: true, sources: report.reimportSources, at: now };
-  state.importSchema = IMPORT_SCHEMA;
+  state.importSchema = IMPORT_SCHEMA_V2;
   return report;
+}
+
+/** Sources whose imported threads get the v1.2.7 rich-display refresh (Antigravity turns carry no inline images / viz). */
+export const IMPORT_V3_SOURCES = Object.freeze(["claude", "codex"]);
+/**
+ * v1.2.7 one-time importCleanupV3 (pure; mutates `state`). Flags every UNTOUCHED imported Claude Code / Codex thread
+ * (every message still an imported one, not pinned) for a background refresh from its CLI log, so chats imported by
+ * v1.2.6 get their real pasted images, Codex visualizations and "Created / Edited N files" cards. Nothing is deleted:
+ * projects, native threads, continued or pinned imports, priorities, keybinds and layout are never touched here.
+ * Returns { refreshThreads }; state.importSchema is set to IMPORT_SCHEMA (3).
+ */
+export function migrateImportCleanupV3(state, { now = Date.now() } = {}) {
+  const threads = Array.isArray(state.threads) ? state.threads : [];
+  const msgs = state.messages && typeof state.messages === "object" ? state.messages : {};
+  const ids = [];
+  for (const t of threads) {
+    if (!t || typeof t.importedKey !== "string" || !t.importedKey || t.pinned) continue;
+    const source = t.importedKey.slice(0, t.importedKey.indexOf(":"));
+    if (!IMPORT_V3_SOURCES.includes(source)) continue;
+    const list = Array.isArray(msgs[t.id]) ? msgs[t.id] : [];
+    if (list.length && list.every((m) => m?.meta?.imported === true)) ids.push(t.id);
+  }
+  if (ids.length) state.importRefreshV3 = { pending: true, threadIds: ids, at: now };
+  state.importSchema = IMPORT_SCHEMA;
+  return { refreshThreads: ids.length };
 }
 
 /** Strict validation of settings.chatImportDirs (partial patches merge onto cur). Throws on bad values. */
@@ -265,6 +324,17 @@ export function writeFileAtomic(p, data, renameOpts = {}) {
 
 export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.stringify(obj, null, 2), renameOpts); }
 
+/** v1.2.7: placeholder titles a thread's first user message replaces (case-insensitive, trimmed). */
+export const PLACEHOLDER_TITLES = Object.freeze(["new chat", "untitled", "untitled chat", ""]);
+export const AUTO_TITLE_MAX = 60;
+/** v1.2.7 pure: a short single-line thread title from a user message (slash commands / headings dropped, <= 60 chars). */
+export function autoTitleFrom(text, max = AUTO_TITLE_MAX) {
+  const line = String(text ?? "").split(/\r?\n/).map((l) => l.replace(/^#+\s*/, "").replace(/^(\/[a-z][\w-]*\s+)+/i, "").trim()).find(Boolean) || "";
+  const t = line.replace(/\s+/g, " ").trim();
+  if (!t) return "";
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+}
+export const isPlaceholderTitle = (title) => PLACEHOLDER_TITLES.includes(String(title ?? "").trim().toLowerCase());
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 
 // ------------------------------------------------ v1.2.5 session continuity / usage / review / search helpers
@@ -442,7 +512,6 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
   return out;
 }
 
-export const STYLES = Object.freeze(["minimal", "command"]);
 export const PALETTES = Object.freeze(["obsidian", "amber", "emerald", "sakura", "amethyst", "cyan", "light"]);
 export const VOICE_MODES = Object.freeze(["realtime", "local"]);
 export const REALTIME_MODELS = Object.freeze(["gpt-realtime-mini", "gpt-realtime"]);
@@ -724,15 +793,28 @@ export class StateStore {
     // v1.2.3 importCleanupV2: one-time cleanup of the old chat import (state.json backed up first; fresh installs skip it).
     this.importMigration = null;
     let migrated = false;
+    this.importMigrationV3 = null;
     if (!saved) this.state.importSchema = IMPORT_SCHEMA;
-    else if (!(Number(saved.importSchema) >= IMPORT_SCHEMA)) {
-      const needsWork = this.state.threads.some((t) => t?.importedKey) || this.state.projects.length > 0;
-      let backedUp = !needsWork;
-      if (needsWork) {
-        this.importBackupPath = `${this.statePath}.import-v2.bak`;
-        try { if (!fs.existsSync(this.importBackupPath)) fs.copyFileSync(this.statePath, this.importBackupPath); backedUp = true; } catch { backedUp = false; }
+    else {
+      if (!(Number(saved.importSchema) >= IMPORT_SCHEMA_V2)) {
+        const needsWork = this.state.threads.some((t) => t?.importedKey) || this.state.projects.length > 0;
+        let backedUp = !needsWork;
+        if (needsWork) {
+          this.importBackupPath = `${this.statePath}.import-v2.bak`;
+          try { if (!fs.existsSync(this.importBackupPath)) fs.copyFileSync(this.statePath, this.importBackupPath); backedUp = true; } catch { backedUp = false; }
+        }
+        if (backedUp) { this.importMigration = migrateImportCleanupV2(this.state); migrated = true; }
       }
-      if (backedUp) { this.importMigration = migrateImportCleanupV2(this.state); migrated = true; }
+      // v1.2.7 importCleanupV3: refresh untouched Claude Code / Codex imports for the rich display (backup first, once).
+      if (Number(this.state.importSchema) === IMPORT_SCHEMA_V2) {
+        const needsWork = this.state.threads.some((t) => t?.importedKey);
+        let backedUp = !needsWork;
+        if (needsWork) {
+          this.importBackupV3Path = `${this.statePath}.import-v3.bak`;
+          try { if (!fs.existsSync(this.importBackupV3Path)) fs.copyFileSync(this.statePath, this.importBackupV3Path); backedUp = true; } catch { backedUp = false; }
+        }
+        if (backedUp) { this.importMigrationV3 = migrateImportCleanupV3(this.state); migrated = true; }
+      }
     }
     if (stale || migrated || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
@@ -1147,14 +1229,14 @@ export class StateStore {
    * v1.2.3 Re-scan: replace an UNTOUCHED imported thread's turns / title with a fresh read of its CLI log (keeps the
    * thread id, pin, archive and project). Returns true when refreshed. Continued threads are never rewritten.
    */
-  refreshImportedThread(threadId, chat, { save = true } = {}) {
+  refreshImportedThread(threadId, chat, { save = true, keepTitle = false } = {}) {
     const t = this.getThread(threadId);
     if (!t || !this.isUntouchedImport(t) || !Array.isArray(chat?.messages)) return false;
     const now = Date.now();
     const list = importedMessageList(t, chat.messages, now);
     if (!list.length) return false;
     this.state.messages[t.id] = list;
-    if (chat.title) t.title = String(chat.title).slice(0, 200);
+    if (chat.title && !keepTitle) t.title = String(chat.title).slice(0, 200);
     const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
     if (ats.length) t.updatedAt = Math.max(...ats);
     if (save) this.save();
@@ -1171,13 +1253,37 @@ export class StateStore {
     return this.state.importReimport;
   }
 
+  /**
+   * v1.2.7 importCleanupV3: the threads still to refresh (untouched, unpinned Claude Code / Codex imports that still
+   * exist). [] once the one-time refresh finished.
+   */
+  pendingImportRefreshV3() {
+    const r = this.state.importRefreshV3;
+    if (!r?.pending || !Array.isArray(r.threadIds)) return [];
+    return r.threadIds.map((id) => this.getThread(id)).filter((t) => t && !t.pinned && this.isUntouchedImport(t));
+  }
+  /** v1.2.7: the one-time importCleanupV3 refresh finished (counts recorded, state.json written once). */
+  finishImportRefreshV3(r = {}) {
+    if (!this.state.importRefreshV3) return null;
+    const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
+    this.state.importRefreshV3 = { pending: false, refreshed: n(r.refreshed), failed: n(r.failed), at: Date.now() };
+    try { this.save(); } catch { /* reported on the next save */ }
+    return this.state.importRefreshV3;
+  }
+
   addMessage(threadId, { role, text, meta = {}, usage = null }) {
     const t = this.getThread(threadId);
     if (!t) throw new Error("unknown thread");
     const msg = { id: newId("msg"), threadId, role, text: String(text ?? ""), meta, at: Date.now() };
     const u = normalizeUsage(usage);
     if (u) msg.usage = u; // v1.2.5 real CLI token / cost usage of the turn that produced this message
-    (this.state.messages[threadId] ||= []).push(msg);
+    const list = (this.state.messages[threadId] ||= []);
+    // v1.2.7: the first user message of a "New chat" names the thread (never touches imported / renamed threads)
+    if (role === "user" && !t.importedKey && isPlaceholderTitle(t.title) && !list.some((m) => m.role === "user")) {
+      const title = autoTitleFrom(msg.text);
+      if (title) { t.title = title; this.emit("thread", t); }
+    }
+    list.push(msg);
     t.updatedAt = msg.at;
     this.save();
     this.emit("message", msg);

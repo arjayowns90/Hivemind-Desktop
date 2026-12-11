@@ -1,13 +1,17 @@
-// v1.2 GitHub showcase screenshots (docs/screenshots/*.png, 1440x900): boots the demo server against 100 % SYNTHETIC
-// data and drives headless Chrome / Edge over the DevTools protocol (zero dependencies), exactly like v11_screenshots.
-//   01-main-workspace.png         Minimalist Gen 1 workspace (graphite palette, Commands inline above the slimline chat box,
-//                                 Context % pill in the composer, single-row LIVE USAGE header with BOTH charts fully visible,
-//                                 unified top-bar stage tabs, 4-section Bees panel)
+// v1.2.7 GitHub showcase screenshots (docs/screenshots/*.png, 1440x900 + the 1920x1240 splash): boots the demo server
+// against 100 % SYNTHETIC data and drives headless Chrome / Edge over the DevTools protocol (zero dependencies).
+//   01-main-workspace.png         Minimalist Gen 1 workspace with an imported rich Codex chat (pasted screenshot preview,
+//                                 inline sandboxed chart, "Created 3 files" card), borderless slim pane headers with a small
+//                                 inline ↗, the pinned "+ New chat" row, Commands inline above the slimline chat box,
+//                                 Context % pill, single-row LIVE USAGE header, 4-section Bees panel
 //   02-minimal-usage-narrow.png   Live Usage Minimal + instant hover tooltip, narrow right rail (icon-only collapse)
 //   03-horizontal-dock-custom.png custom profile with wide + short edge docks (horizontal strip mode), hex grid + accent divider
 //   04-extensions-bridges.png     Settings › Extensions: synthetic skills / rules / masked MCP / theme plugin / bridge preview
 //   05-chat-import-modal.png      ↓ Import modal with synthetic Claude Code / Codex / Antigravity chats
-//   06-visual-customizer.png      Settings › Appearance & Customizer
+//   06-visual-customizer.png      Settings › Appearance: the 4 UI style presets (Minimalist / Command Center / Codex / Claude
+//                                 Code) with the Claude Code preset applied live, + the color themes
+//   07-splash-screen.png          the dynamic transparent splash (web/splash.html?preview=1) over a dark slate backdrop:
+//                                 golden glow + floor-tile reflection, electric hole flashes, dripping honey, pixel bees
 //
 // PRIVACY: the server's homeDir is a synthetic folder seeded below (never the real ~/.claude, ~/.codex or ~/.gemini), the
 // throwaway data folder lives in the Windows *Public* profile (so no visible path contains a personal user folder or the
@@ -21,10 +25,11 @@ import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startDemo } from "./demo_server.mjs";
 import { builtinTree, tabsNode, splitNode } from "../web/flex_tree.js";
+import { seedRichCodexChat, RICH_CODEX_TITLE } from "./rich_chat_fixture.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HARD_TIMEOUT_MS = 180_000;
-const SHOTS = 6;
+const SHOTS = 7;
 const isWin = process.platform === "win32";
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440; const VH = 900;
@@ -58,7 +63,7 @@ function privacyRules() {
   for (const t of String(process.env.HIVEMIND_PRIVACY_TERMS || "").split(",")) add(t);
   const rules = [
     { why: "user-profile path", re: /[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|Default\b|<|%|\$)[A-Za-z0-9]/i },
-    { why: "macOS / Linux home path", re: /\/(?:Users|home)\/(?!Shared\b|user\b|<|\$)[A-Za-z0-9]/ },
+    { why: "macOS / Linux home path", re: /\/(?:Users|home)\/(?!Shared\b|Public\b|user\b|<|\$)[A-Za-z0-9]/ }, // Public = Windows' shared profile
     { why: "path on a private (non-system) drive", re: /\b[D-Z]:[\\/]+[A-Za-z0-9]/ },
   ];
   for (const t of terms) rules.push({ why: `identity term #${rules.length}`, re: t.length >= 5 ? new RegExp(reEsc(t), "i") : new RegExp(`\\b${reEsc(t)}\\b`, "i") });
@@ -173,7 +178,7 @@ const edgeTree = () => col([
   row([T(["projects"]), T(["metrics"])], [40, 60]),
   row([stage(["chat", "diffs", "terminal", "board", "arcade"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
   row([T(["threads"]), T(["protocol"])], [40, 60]),
-], [13, 68, 19]); // v1.2.2: taller bottom strip so the Threads "+ New / Import" row is never cropped
+], [13, 66, 21]); // v1.2.2 / v1.2.7: taller bottom strip so every Threads row (incl. the rich Codex chat) stays visible
 // v1.2.2: right rail split for 01 so the LIVE 5-HOUR chart is fully visible above Model Controls / Protocol / Bees
 const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2].sizes = [42, 18.5, 14.9, 24.6]; return t; };
 // every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
@@ -197,6 +202,7 @@ try {
   check(path.resolve(demo.homeDir).startsWith(path.resolve(demo.dataDir)) && path.resolve(demo.homeDir) !== path.resolve(os.homedir()), "server homeDir is a synthetic folder inside the throwaway data folder");
   check(leaks(demo.dataDir).length === 0, "throwaway data folder path contains no personal identifier");
   const fx = seedFixtures(demo);
+  const rich = seedRichCodexChat(demo.homeDir, { cwd: DEMO_CWD.web }); // v1.2.7 rich Codex chat (pasted screenshot + chart + 3 new files)
   const hdr = { "content-type": "application/json", "x-hivemind-token": token };
   const apiCall = async (p, body, method = body ? "POST" : "GET") => {
     const r = await fetch(`${demo.url}${p}`, { method, headers: hdr, body: body ? JSON.stringify(body) : undefined });
@@ -217,7 +223,10 @@ try {
   check(ext.skills?.length === 3 && ext.rules?.length === 2 && ext.mcpServers?.length === 3 && ext.plugins?.length === 1, `synthetic extensions: ${ext.skills?.length} skills · ${ext.rules?.length} rules · ${ext.mcpServers?.length} MCP · ${ext.plugins?.length} plugin`);
   check(!JSON.stringify(ext).includes("demo-not-a-real-token"), "MCP secret values never leave the server (masked ••••)");
   const chats = await apiCall("/api/import/chats");
-  check(chats.chats?.length === 6 && new Set(chats.chats.map((c) => c.source)).size === 3, `synthetic importable chats: ${chats.chats?.length} from ${[...new Set((chats.chats || []).map((c) => c.sourceLabel))].join(", ")}`);
+  check(chats.chats?.length === 7 && new Set(chats.chats.map((c) => c.source)).size === 3, `synthetic importable chats: ${chats.chats?.length} from ${[...new Set((chats.chats || []).map((c) => c.sourceLabel))].join(", ")}`);
+  const richImp = await apiCall("/api/import/chats", { items: [{ source: "codex", id: rich.SID }] });
+  const richId = richImp.imported?.[0]?.id;
+  check(Boolean(richId) && store.state.messages[richId]?.[1]?.meta?.visualizations?.length === 1, `rich Codex chat "${RICH_CODEX_TITLE}" imported with 1 inline visualization`);
   for (const [what, j] of [["/api/state", await apiCall("/api/state")], ["/api/extensions", ext], ["/api/import/chats", chats]]) {
     const hit = leaks(JSON.stringify(j)); check(hit.length === 0, `${what}: no personal identifiers${hit.length ? ` (${hit.join(", ")})` : ""}`);
   }
@@ -271,7 +280,7 @@ try {
     results.push(file); console.log(`screenshot ${path.relative(ROOT, file)} (${Math.round(fs.statSync(file).size / 1024)} KB)`);
   };
   const load = async () => {
-    await S("Page.navigate", { url: `${demo.url}/#token=${token}` });
+    await S("Page.navigate", { url: `${demo.url}/?noReveal=1#token=${token}` }); // honeycomb reveal skipped for stable shots
     await waitFor("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd && !!document.querySelector('#dock .dock-pane')", 15000);
     await sleep(900);
   };
@@ -290,6 +299,8 @@ try {
   await load();
   check(!(await evaluate("location.hash.includes('token')")), "#token= stripped from the address bar");
   check(await evaluate("window.__hmd.layout().active") === "Minimalist Gen 1", "first launch uses the Minimalist Gen 1 profile");
+  check(await evaluate("!document.querySelector('#hexRevealCanvas')"), "?noReveal=1 drops the honeycomb reveal cover");
+  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(richId)}); true`); // open the rich Codex chat
   await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": mainTree() } }));
   await evaluate("document.querySelector('#btnMetrics').click(); true");
   await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);
@@ -336,16 +347,36 @@ try {
   check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "Bees pane stays a vertical list (tall enough, no cut-off cards)");
   const charts1 = await evaluate(PANE_FITS("charts", "#wkChart, #fhChart, #fhChart .hb-row, #fhChart > *"));
   check(charts1.n >= 3 && charts1.out.length === 0, `LIVE WEEKLY + LIVE 5-HOUR charts fully visible (${charts1.n} chart parts inside the pane${charts1.out.length ? `; cropped: ${charts1.out.join(", ")}` : ""})`);
-  const models1 = await evaluate(PANE_FITS("models", ".mcard", { right: false }));
-  check(models1.n >= 3 && models1.out.length === 0, `model cards not cropped at the bottom (${models1.n} cards${models1.out.length ? `; cropped: ${models1.out.join(", ")}` : ""})`);
+  // v1.2.6+ lists every direct model (7 cards; the pane scrolls): the first row of 3 cards must be fully visible
+  const models1 = await evaluate(PANE_FITS("models", ".mcard:nth-child(-n+3)", { right: false }));
+  check(models1.n === 3 && models1.out.length === 0, `first row of model cards not cropped (${models1.n} cards${models1.out.length ? `; cropped: ${models1.out.join(", ")}` : ""})`);
   const proto1 = await evaluate(PANE_FITS("protocol", "button", { right: false }));
   check(proto1.n >= 5 && proto1.out.length === 0, `Protocol & Wave buttons not cropped (${proto1.n} buttons${proto1.out.length ? `; cropped: ${proto1.out.join(", ")}` : ""})`);
   await waitFor("/^\\d+%$/.test(document.querySelector('#btnContext .ctx-pill-pct')?.textContent || '')", 6000);
   const ctxPill = await evaluate(`(() => { const b = document.querySelector('#btnContext'); const r = b.getBoundingClientRect(); const box = document.querySelector('#composerBox').getBoundingClientRect();
     return { text: b.textContent.trim(), tip: b.dataset.tip, inBox: r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.right <= box.right }; })()`);
   check(ctxPill.inBox && /^\d+%$/.test(ctxPill.text) && ctxPill.tip === "Context window usage & auto-compact", `Context pill "${ctxPill.text}" inside the composer controls`);
+  // v1.2.7: rich Codex chat (pasted screenshot -> chart -> "Created 3 files") scrolled into view + slim chrome
+  await waitFor("(() => { const f = document.querySelector('#chatList iframe.viz-frame'); return f && parseInt(f.style.height, 10) > 150; })()", 15000);
+  await sleep(900);
+  await evaluate("(() => { const s = document.querySelector('#chatScroll'); const img = document.querySelector('#chatList .msg.user .att-tiles img'); s.scrollTop += img.getBoundingClientRect().top - s.getBoundingClientRect().top - 10; return true; })()");
+  await sleep(600);
+  const rich1 = await evaluate(`(() => {
+    const r = (el) => el?.getBoundingClientRect(); const sc = r(document.querySelector('#chatScroll'));
+    const img = document.querySelector('#chatList .msg.user .att-tiles img'); const frame = document.querySelector('#chatList iframe.viz-frame'); const card = document.querySelector('#chatList .fc-card');
+    const pops = [...document.querySelectorAll('#dock .dock-head .dock-act[data-popout]')].filter((b) => b.getBoundingClientRect().height > 0);
+    const nb = document.querySelector('#addThread'); const list = document.querySelector('#threadList');
+    return { img: !!img && img.complete && img.naturalWidth > 0 && r(img).top >= sc.top - 1, frame: !!frame && r(frame).bottom <= sc.bottom + 1, cardHead: card?.querySelector('.fc-head')?.textContent,
+      cardIn: !!card && r(card).top < sc.bottom, pops: pops.length, popMax: Math.max(0, ...pops.map((b) => Math.round(b.getBoundingClientRect().height))),
+      newChat: !!nb && nb.textContent.replace(/\\s+/g, '') === '+Newchat' && r(nb).height > 0 && r(nb).bottom <= r(list).top + 1,
+      nb: nb ? [nb.textContent, Math.round(r(nb).bottom), Math.round(r(list).top)] : null };
+  })()`);
+  check(rich1.img && rich1.frame && rich1.cardHead === "Created 3 files" && rich1.cardIn, `rich Codex chat in view: pasted screenshot + inline chart + "${rich1.cardHead}" card`);
+  check(rich1.pops >= 3 && rich1.popMax <= 22, `borderless slim pane headers with a small inline ↗ (${rich1.pops} pop-out buttons, <= ${rich1.popMax}px)`);
+  check(rich1.newChat, `pinned "+ New chat" row above the scrolling thread list ${JSON.stringify(rich1.nb)}`);
   await park(); await sleep(300);
   await shot("01-main-workspace.png");
+  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); true`);
 
   // v1.2.1 Scheduled stage tab: 2 synthetic tasks + 6 starter templates (checked, not part of the 6 PNGs)
   await evaluate("document.querySelector('#tabs .tab[data-tab=scheduled]').click(); true");
@@ -420,24 +451,44 @@ try {
   const flaky = chats.chats.find((c) => c.title.startsWith("Fix the flaky cart totals"));
   if (flaky) await apiCall("/api/import/chats", { items: [{ source: flaky.source, id: flaky.id }] });
   await evaluate("document.querySelector('#importThreads').click(); true");
-  await waitFor("document.querySelectorAll('.import-modal .imp-row').length >= 6", 8000);
+  await waitFor("document.querySelectorAll('.import-modal .imp-row').length >= 7", 8000);
   const imp = await evaluate("(() => ({ rows: [...document.querySelectorAll('.import-modal .imp-row b')].map((b) => b.textContent), done: document.querySelectorAll('.import-modal .btn.done').length, src: [...new Set([...document.querySelectorAll('.import-modal .imp-row .ext-badge')].map((b) => b.textContent))] }))()");
-  check(imp.rows.length === 6 && imp.src.length === 3 && imp.done === 1, `import modal: ${imp.rows.length} synthetic chats from ${imp.src.join(" / ")}, ${imp.done} already imported`);
+  check(imp.rows.length === 7 && imp.src.length === 3 && imp.done === 2, `import modal: ${imp.rows.length} synthetic chats from ${imp.src.join(" / ")}, ${imp.done} already imported`);
   await evaluate("document.activeElement?.blur(); true");
   await park(); await sleep(200);
   await shot("05-chat-import-modal.png");
   await evaluate("document.querySelector('.import-modal [data-x]').click(); true");
 
-  // ---- 06 Settings › Appearance & Customizer
+  // ---- 06 Settings › Appearance: the 4 UI style presets (Codex / GPT + Claude Code new in v1.2.7), Claude Code applied live
   await evaluate("document.querySelector('#btnSettings').click(); true");
-  await waitFor("!!document.querySelector('.modal [data-seasonpick]') && !!document.querySelector('.modal [data-abucket]')", 6000);
-  await evaluate(`(() => { const b = document.querySelector('.set-body'); const h = [...b.querySelectorAll('h3')].find((x) => x.textContent.startsWith('Seasonal')); b.scrollTop = h.closest('.set-sec').offsetTop - 12; return true; })()`);
-  await sleep(500);
-  const custMissing = await visibleIn(".set-body", ["Seasonal Weather", "Winter", "Autumn", "Divider line color", "Divider thickness", "Panel opacity", "Backdrop blur", "Background Surface", "Hex Grid", "Provider Bar Colors", "Reset Defaults"]);
-  check(custMissing.length === 0, `customizer controls visible in one view${custMissing.length ? ` (missing: ${custMissing.join(", ")})` : ""}`);
+  await waitFor("document.querySelectorAll('.modal .style-card').length === 4", 6000);
+  await evaluate("document.querySelector('.modal .style-card[data-style=claude]').click(); true");
+  await waitFor("document.body.dataset.style === 'claude'", 4000);
+  await evaluate(`(() => { const b = document.querySelector('.set-body'); const h = [...b.querySelectorAll('h3')].find((x) => x.textContent.startsWith('UI Style')); b.scrollTop = h.closest('.set-sec').offsetTop - 12; return true; })()`);
+  await sleep(600);
+  const styleMissing = await visibleIn(".set-body", ["UI Style", "Minimalist Gen 1 (Default)", "Command Center (Gen 2)", "Codex / GPT", "Claude Code", "Color Theme"]);
+  check(styleMissing.length === 0, `4 UI style presets (incl. Codex / GPT + Claude Code) visible in one view${styleMissing.length ? ` (missing: ${styleMissing.join(", ")})` : ""}`);
   await park(); await sleep(200);
   await shot("06-visual-customizer.png");
   await evaluate("document.querySelector('.set-close').click(); true");
+
+  // ---- 07 dynamic transparent splash (?preview=1: dark slate backdrop, silent, never navigates), high-res 2x frame
+  await S("Emulation.setDeviceMetricsOverride", { width: 960, height: 620, deviceScaleFactor: 2, mobile: false });
+  await S("Page.navigate", { url: `${demo.url}/splash.html?preview=1` });
+  await waitFor("document.readyState === 'complete' && !!window.hivemindSplash && document.querySelector('#stage').classList.contains('in')", 10000);
+  await sleep(3000); // glow pulse, drips, bees and the floor reflection are all running
+  const sp = await evaluate(`(() => ({ img: document.querySelector('#hive').naturalWidth, fx: !!document.querySelector('#fx-canvas'), bees: !!document.querySelector('#bee-canvas'),
+    stage: getComputedStyle(document.querySelector('#stage')).opacity, htmlBg: getComputedStyle(document.documentElement).backgroundColor }))()`);
+  check(sp.img === 998 && sp.fx && sp.bees && Number(sp.stage) > 0.99 && sp.htmlBg === "rgba(0, 0, 0, 0)", `splash: 998 px alpha-cut hero, fx + bee canvases, transparent <html> (${JSON.stringify(sp)})`);
+  await evaluate("window.hivemindSplash.burst(4); window.hivemindSplash.burst(13); window.hivemindSplash.burst(21); true"); // internal electric flashes
+  await sleep(45);
+  const html7 = await evaluate("document.documentElement.outerHTML"); const hit7 = leaks(html7);
+  check(hit7.length === 0, `07-splash-screen.png: DOM privacy scan clean${hit7.length ? ` (${hit7.join(", ")})` : ""}`);
+  const { data: splashPng } = await S("Page.captureScreenshot", { format: "png" });
+  const f7 = path.join(outDir, "07-splash-screen.png"); fs.writeFileSync(f7, Buffer.from(splashPng, "base64"));
+  results.push(f7); console.log(`screenshot ${path.relative(ROOT, f7)} (${Math.round(fs.statSync(f7).size / 1024)} KB)`);
+  for (const extra of process.argv.slice(2).filter((a) => a.startsWith("--splash-copy=")).map((a) => a.slice(14))) { fs.copyFileSync(f7, extra); console.log(`copied splash frame -> ${extra}`); }
+  await S("Emulation.setDeviceMetricsOverride", { width: VW, height: VH, deviceScaleFactor: 1, mobile: false });
 } catch (e) {
   errors.push(`script: ${e.message}`);
 } finally {

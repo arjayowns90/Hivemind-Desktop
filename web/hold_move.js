@@ -1,4 +1,4 @@
-// v1.2.3 press-and-hold pane move (2cord holdMove): press anywhere on a pane body and hold still for `ms` (500 ms by
+// v1.2.3 press-and-hold pane move (holdMove): press anywhere on a pane body and hold still for `ms` (500 ms by
 // default, clamped 300-3000) -> the pane is picked up and dragged like its tab. A progress ring grows at the pointer
 // from `ringAt`; moving more than `slop` px, the wheel, a right-click, Esc or leaving the window cancels. Inputs,
 // buttons, links, code blocks, canvases, iframes, scrollbars and the composer are never hold targets.
@@ -7,6 +7,36 @@ import { HOLD_MOVE_MS, HOLD_SLOP_PX } from "./flex_tree.js";
 export const HOLD_LIMITS = Object.freeze({ min: 300, max: 3000 });
 export const HOLD_EXCLUDE = "input, textarea, select, button, a[href], pre, code, canvas, iframe, video, [contenteditable], [contenteditable=''], [contenteditable='true'], .composer-wrap, .dock-head, .dock-strip, .dock-popped, .term-out, [data-no-hold]";
 export const clampHoldMs = (ms) => Math.max(HOLD_LIMITS.min, Math.min(HOLD_LIMITS.max, Math.round(Number(ms) || HOLD_MOVE_MS)));
+
+// v1.2.7 immediate pane drag: a left-press on the slim label line or on EMPTY panel background that moves past 6 px
+// picks the pane up at once (no 500 ms hold). Interactive controls, list rows, draggable provider cards, chat text,
+// visualizations, iframes, splitters and scrollbars never start it, so clicking, text selection and card reordering
+// work exactly as before. Alt+drag (without Ctrl, so AltGr typing is safe) moves the pane from anywhere but text fields.
+export const BODY_DRAG_EXCLUDE = [
+  "button", "a", "input", "textarea", "select", "option", "label", "summary", "details > *", "[role='button']", "[role='slider']", "[role='tab']", "[role='menuitem']",
+  "[draggable='true']", "[contenteditable]", "[tabindex]:not([tabindex='-1'])", "img", "svg", "canvas", "video", "iframe", "pre", "code",
+  ".provider-card", ".mcard", ".thread-item", ".project-item", ".sb-list", ".chat-list", "#chatList", ".chat-scroll", ".msg", ".viz", ".viz-frame",
+  ".composer-wrap", ".term-out", ".dock-splitter", ".dock-edge-tab", ".dock-strip", ".dock-popped", ".dock-tab", "[data-drag-panel]", "[data-close]",
+  ".resize-handle", "[data-resize]", "[data-no-drag]", "[data-no-hold]",
+  ".diff-view", ".stream", ".insp-out", ".sp-body", ".sched-main", // v1.2.7: text selection from their padding never drags
+].join(", ");
+export const ALT_DRAG_EXCLUDE = "input, textarea, select, iframe, [contenteditable], .dock-splitter, .dock-edge-tab, .dock-strip";
+/** Pure: true when `el` holds no visible text of its own (padding / gap / container background, not a text run). */
+export function isEmptySpace(el) {
+  if (!el) return false;
+  for (const n of el.childNodes || []) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return false;
+  return true;
+}
+/**
+ * Pure: may a left-press on `target` start an immediate pane drag?
+ * { inHead } presses on the slim label line (its label text is a drag handle too); { alt } = Alt+drag fallback.
+ */
+export function canBodyDrag(target, { inHead = false, alt = false } = {}) {
+  if (!target?.closest) return false;
+  if (alt) return !target.closest(ALT_DRAG_EXCLUDE);
+  if (target.closest(BODY_DRAG_EXCLUDE)) return false;
+  return inHead || isEmptySpace(target);
+}
 
 /** Pure: true when a press at (x, y) inside `el`'s box lands on its own scrollbar gutter. */
 export function onScrollbar(el, x, y) {

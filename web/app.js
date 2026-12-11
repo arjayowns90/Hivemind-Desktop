@@ -13,7 +13,7 @@ import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick } from "./render_utils.js";
+import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -26,6 +26,77 @@ import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromK
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
+
+// ------------------------------------------------------------------ v1.2.7 honeycomb hexagonal window reveal
+// The boot-created desktop window (window.__HMD_REVEAL__ comes from the shell's initialization script) keeps the opaque
+// #hexRevealCanvas cover up until the shell calls window.hivemindReveal() right after showing it BEHIND the topmost,
+// lingering splash; a plain browser load plays it at once. In ~700 ms hexagonal honeycomb cells sweep from the centre
+// outward, each flaring a warm golden honeycomb rim as it unveils the real workspace, then the canvas removes itself
+// from the DOM. Skipped instantly on prefers-reduced-motion: reduce, ?noReveal=1 and in pop-out windows.
+const HEX_REVEAL_MS = 700;
+const HEX_REVEAL_COVER = "#0d0b08";
+function hexRevealSkipped() {
+  try {
+    const q = new URLSearchParams(location.search);
+    return q.get("noReveal") === "1" || q.has("popout") || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+  } catch { return false; }
+}
+function hexReveal(canvas = document.getElementById("hexRevealCanvas")) {
+  if (!canvas) return Promise.resolve(false);
+  if (hexRevealSkipped()) { canvas.remove(); return Promise.resolve(false); }
+  return new Promise((resolve) => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = window.innerWidth, H = window.innerHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    const g = canvas.getContext("2d");
+    if (!g) { canvas.remove(); resolve(false); return; }
+    // pointy-top honeycomb covering the whole viewport; each cell's start is its distance from the centre
+    const R = Math.max(26, Math.min(46, Math.hypot(W, H) / 40)), hw = Math.sqrt(3) * R;
+    const cx = W / 2, cy = H / 2, maxD = Math.hypot(cx + hw, cy + R);
+    const cells = [];
+    for (let row = -1; (row - 1) * 1.5 * R < H + R; row++) {
+      for (let col = -1; (col - 1) * hw < W + hw; col++) {
+        const x = col * hw + (row & 1 ? hw / 2 : 0), y = row * 1.5 * R;
+        cells.push({ x, y, delay: (Math.hypot(x - cx, y - cy) / maxD) * 0.64 + Math.random() * 0.04 });
+      }
+    }
+    const CELL = 0.3; // share of the total time one cell takes to open
+    const hex = (x, y, r) => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + (k * Math.PI) / 3; const px = x + r * Math.cos(a), py = y + r * Math.sin(a); if (k) g.lineTo(px, py); else g.moveTo(px, py); } g.closePath(); };
+    let t0 = 0;
+    const draw = (now) => {
+      if (!t0) { t0 = now; canvas.style.background = "transparent"; }
+      const T = (now - t0) / HEX_REVEAL_MS;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+      g.lineJoin = "round";
+      for (const c of cells) {
+        const p = Math.min(1, Math.max(0, (T - c.delay) / CELL));
+        if (p >= 1) continue;
+        const e = 1 - Math.pow(1 - p, 3);
+        hex(c.x, c.y, R * (1 - e) + 0.6); g.fillStyle = HEX_REVEAL_COVER; g.fill(); // the cover cell shrinks away
+        if (p > 0) {
+          const a = Math.sin(p * Math.PI);
+          hex(c.x, c.y, R * (1 - 0.3 * e) - 1);
+          g.fillStyle = `rgba(255,168,34,${(0.1 * a).toFixed(3)})`; g.fill();
+          g.strokeStyle = `rgba(255,176,56,${(0.38 * a).toFixed(3)})`; g.lineWidth = 5; g.stroke();
+          g.strokeStyle = `rgba(255,224,130,${(0.9 * a).toFixed(3)})`; g.lineWidth = 1.6; g.stroke();
+        }
+      }
+      if (T < 1) { requestAnimationFrame(draw); return; }
+      canvas.remove(); resolve(true);
+    };
+    requestAnimationFrame(draw);
+  });
+}
+(function initHexReveal() {
+  const cover = document.getElementById("hexRevealCanvas");
+  if (!cover) return;
+  if (hexRevealSkipped()) { cover.remove(); return; }
+  let started = false;
+  const go = () => { if (started) return; started = true; hexReveal(cover); };
+  window.hivemindReveal = go;
+  if (window.__HMD_REVEAL__) { if (window.__HMD_REVEAL_GO__) go(); else setTimeout(go, 4000); } // failsafe: never stays covered
+  else requestAnimationFrame(go);
+})();
 
 // ------------------------------------------------------------------ app state
 const S = {
@@ -338,7 +409,12 @@ const customizer = {
 const settings = createSettings({
   getState: () => S.st || {}, getProviders: () => S.prov || {},
   applyStyle: (style, palette) => applyStyle(style, palette), onSaved: () => { refreshAll(); voice.refresh(); },
-  onStylePicked: (style) => switchProfile(style === "command" ? "Command Center Gen 2" : "Minimalist Gen 1", { toastText: false }),
+  // v1.2.7: Codex / Claude Code are pure skins over the Minimalist layout: they leave the user's layout alone and only
+  // step off the Command Center layout profile when switching away from it.
+  onStylePicked: (style) => {
+    if (style === "command" || style === "minimal") switchProfile(style === "command" ? "Command Center Gen 2" : "Minimalist Gen 1", { toastText: false });
+    else if (layoutNow().active === "Command Center Gen 2") switchProfile("Minimalist Gen 1", { toastText: false });
+  },
   customizer, layout: layoutActions, onExtensions: (snap) => applyExtensions(snap),
   // v1.2.3 Wave 2: Keybinds page + Window, Tray & Startup
   keybinds: { getRows: () => keybindRows, setRows: (rows) => setKeybinds(rows) },
@@ -369,10 +445,12 @@ async function loadExtensions() {
 }
 
 // ------------------------------------------------------------------ style switch
+/** v1.2.7: the 4 style presets (same list as server/appearance.mjs STYLES). */
+const STYLE_IDS = ["minimal", "command", "codex", "claude"];
 function applyStyle(style, palette) {
   const b = document.body;
   const styleChanged = b.dataset.style !== style;
-  b.dataset.style = style === "command" ? "command" : "minimal";
+  b.dataset.style = STYLE_IDS.includes(style) ? style : "minimal";
   b.dataset.palette = palette || "obsidian";
   if (styleChanged) { renderKpis(); requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); }
 }
@@ -685,7 +763,8 @@ export function md(text) {
 }
 /** Imported user turns go through the wrapper safety net; native messages render as typed. */
 // Wrapper-stripping applies to imported USER turns only (assistant replies may legitimately contain "## My request:").
-const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.text);
+// v1.2.7: imported replies never show raw Codex visualization / citation markers (older imports are cleaned at render time)
+const msgText = (m) => (m.role === "user" && m.meta?.imported ? stripImportWrappers(m.text) : m.role === "assistant" && m.meta?.imported ? importedReplyParts(m).text : m.text);
 const attSrc = (u) => (String(u).startsWith("/api/") ? withToken(u) : previewUrl(u));
 const attHtml = (m) => attachmentsHtml(m.meta?.attachments, { imageSrc: (u) => (String(u).startsWith("/api/") ? withToken(u) : previewUrl(u)) });
 /** v1.2.5: small muted footer under every reply: Copy · provider / CLI badge · relative time. */
@@ -734,6 +813,45 @@ function workerCard(w, text, { live = false, usage = null } = {}) {
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
 }
 
+// ------------------------------------------------------------------ v1.2.7 inline visualizations (sandboxed iframes)
+// Each <figure class="viz"> gets its iframe src from POST /api/file/viz-urls (per-file token; deleted / disallowed files
+// show the fallback instead). The page inside reports its height via postMessage; heights are remembered per file so a
+// re-render never jumps.
+const vizUrls = new Map(); // path -> { ok, url } | { ok: false, error }
+const vizHeights = new Map(); // path -> last reported px height
+async function hydrateViz(root) {
+  const figs = [...root.querySelectorAll("figure.viz[data-viz-path]")];
+  if (!figs.length) return;
+  const need = [...new Set(figs.map((f) => f.dataset.vizPath).filter((p) => !vizUrls.has(p)))];
+  if (need.length) {
+    try { const r = await api("/api/file/viz-urls", { paths: need }); for (const p of need) vizUrls.set(p, r.items?.[p] || { ok: false, error: "unavailable" }); }
+    catch (e) { for (const p of need) vizUrls.set(p, { ok: false, error: e.message, retry: true }); }
+  }
+  const theme = document.body.dataset.palette === "light" ? "&theme=light" : "";
+  for (const f of figs) {
+    if (!f.isConnected) continue;
+    const info = vizUrls.get(f.dataset.vizPath);
+    const frame = f.querySelector("iframe.viz-frame");
+    if (info?.ok && frame && !frame.getAttribute("src")) frame.setAttribute("src", `${info.url}${theme}`);
+    else if (!info?.ok) {
+      f.classList.add("viz-gone"); if (frame) frame.remove();
+      const miss = f.querySelector(".viz-missing"); if (miss) { miss.hidden = false; if (info?.status !== 404 && info?.error) miss.textContent = `Visualization unavailable: ${info.error}`; }
+      if (info?.retry) vizUrls.delete(f.dataset.vizPath);
+    }
+  }
+}
+window.addEventListener("message", (e) => {
+  const h = Number(e.data?.h);
+  if (!e.data || e.data.hmdViz !== 1 || !Number.isFinite(h)) return;
+  for (const fr of document.querySelectorAll("iframe.viz-frame")) {
+    if (fr.contentWindow !== e.source) continue; // only our own sandboxed frames, matched by window identity
+    const px = Math.max(80, Math.min(1600, Math.ceil(h))); // no "+ 2": 100vh pages must never creep up
+    fr.style.height = `${px}px`;
+    const p = fr.closest("figure.viz")?.dataset.vizPath; if (p) vizHeights.set(p, px);
+  }
+});
+
+let chatRendered = { threadId: null, sigs: [] };
 function renderChat(force = false) {
   const list = $("#chatList");
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
@@ -743,7 +861,7 @@ function renderChat(force = false) {
     if (m.role === "user") {
       // v1.2.5 (Antigravity layout): right-aligned rounded bubble, no name / avatar header; image attachments are square
       // tiles perched above the bubble, other files stay compact chips inside it. Full time on hover.
-      const att = userAttachmentsHtml(m.meta?.attachments, { imageSrc: attSrc });
+      const att = userAttachmentsHtml(m.meta?.attachments, { imageSrc: attSrc, large: Boolean(m.meta?.imported) });
       const when = Number(m.at) > 0 ? ` data-tip="${esc(`${me} · ${formatMsgTimeFull(m.at)}`)}"` : "";
       if (S.editing && S.editing.threadId === S.threadId && S.editing.index === mi) {
         // v1.2.5 Edit & Resend: inline edit box in place of the bubble
@@ -765,7 +883,9 @@ function renderChat(force = false) {
       const label = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }[src] || SOURCE_BADGE[src] || "Assistant";
       // v1.2.4: signature CLI badge (or the user's custom icon, rendered only as <img src="data:...">); v1.2.5: in the footer
       const badge = `<span class="mf-who"><div class="avatar cli" data-cli="${esc(cliIconKey(src))}">${cliBadgeHtml(cliIconKey(src), appearance.cliIcons, { size: 14, title: label })}</div>${esc(label)} · imported</span>`;
-      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge)}</div>`);
+      // v1.2.7: inline sandboxed visualizations + the "Created / Edited N files" card under the reply
+      const rp = importedReplyParts(m);
+      html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${vizFramesHtml(rp.visualizations.filter((v) => v.lead), { heightOf: (p) => vizHeights.get(p) })}${md(rp.text)}${vizFramesHtml(rp.visualizations.filter((v) => !v.lead), { heightOf: (p) => vizHeights.get(p) })}${attHtml(m)}${fileChangesHtml(m.meta?.fileChanges)}</div>${msgFootHtml(mi, m, badge)}</div>`);
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -792,8 +912,22 @@ function renderChat(force = false) {
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   const th = S.thinking.get(S.threadId);
   if (th) html.push(`<div class="typing">${th === "direct" ? `${esc(currentThread()?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`}…</div>`);
-  if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New</b> to start chatting."}</div>`);
-  list.innerHTML = html.join("");
+  if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New chat</b> to start chatting."}</div>`);
+  // v1.2.7: background state refreshes must not flash / reload inline charts. Each html part is one top-level node;
+  // nodes whose markup (viz iframe heights ignored) is unchanged are kept as-is, so their iframes never reload.
+  const sigs = html.map(chatPartSig);
+  const prev = !force && chatRendered.threadId === S.threadId && list.children.length === chatRendered.sigs.length ? chatRendered.sigs : null;
+  if (!prev) list.innerHTML = html.join("");
+  else {
+    let k = 0;
+    while (k < sigs.length && k < prev.length && sigs[k] === prev[k]) k++;
+    if (k < sigs.length || k < prev.length) {
+      while (list.children.length > k) list.lastElementChild.remove();
+      if (k < html.length) list.insertAdjacentHTML("beforeend", html.slice(k).join(""));
+    }
+  }
+  chatRendered = { threadId: S.threadId, sigs: list.children.length === sigs.length ? sigs : [] };
+  hydrateViz(list);
   scrollChat(force);
   renderChatPanes();
   restoreEditFocus();
@@ -860,10 +994,14 @@ $("#chatList").addEventListener("click", (e) => {
   if (copyReplyFromClick(e.target, S.st?.messages?.[S.threadId], copyText, msgText)) return; // v1.2.5 footer Copy reply
   const copyBtn = e.target.closest("[data-copy-code]");
   if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
+  const vizOpen = e.target.closest("[data-viz-open]"); // v1.2.7 visualization header: Open in browser / Explorer
+  if (vizOpen) { const p = vizOpen.closest("figure.viz")?.dataset.vizPath; if (p) (vizOpen.dataset.vizOpen === "explorer" ? openExplorer(p) : openDefault(p)); return; }
+  const fcToggle = e.target.closest("[data-fc-toggle]"); // v1.2.7 file-changes card: View changes = every file
+  if (fcToggle) { fcToggle.closest(".fc-card")?.classList.toggle("fc-open"); return; }
   const link = e.target.closest("[data-link-kind]");
   if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
-  const img = e.target.closest("img.att-img");
-  if (img) { sidePreview.showImage(img.dataset.src || img.getAttribute("src")); return; }
+  const img = e.target.closest("img.att-img, .att-large img.att-tile");
+  if (img) { sidePreview.showImage(img.dataset.src || img.closest("[data-href]")?.dataset.href || img.getAttribute("src")); return; }
   const h = e.target.closest(".wcard-h");
   if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? collapsed.add(k) : collapsed.delete(k); localStorage.setItem("hmd_collapsed", JSON.stringify([...collapsed].slice(-200))); }
 });

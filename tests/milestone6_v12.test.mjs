@@ -567,7 +567,9 @@ describe("3. 1-click CLI chat import", () => {
     assert.equal(ag.id, "33333333-cccc-4ddd-8eee-000000000003"); assert.equal(ag.messageCount, 2); assert.equal(ag.resumeSessionId, null);
     assert.equal(cl.updatedAt, Date.parse("2026-11-01T10:00:09Z"));
     const full = await CI.loadChat({ homeDir: home, source: "claude", id: cl.id });
-    assert.deepEqual(full.messages.map((m) => [m.role, m.text]), [["user", "Fix the flaky login test please"], ["assistant", "Looking at it.\n\nFixed: added an await."]]);
+    // v1.2.7: "Looking at it." came right before a tool call -> progress narration (a note step), not part of the reply
+    assert.deepEqual(full.messages.map((m) => [m.role, m.text]), [["user", "Fix the flaky login test please"], ["assistant", "Fixed: added an await."]]);
+    assert.ok(full.messages[1].steps.some((s) => s.kind === "note" && s.summary === "Looking at it."));
     await assert.rejects(CI.loadChat({ homeDir: home, source: "claude", id: "../../secrets" }), (e) => e.status === 400);
     await assert.rejects(CI.loadChat({ homeDir: home, source: "antigravity", id: ".." }), (e) => e.status === 400);
     await assert.rejects(CI.loadChat({ homeDir: home, source: "evil", id: "x" }), (e) => e.status === 400);
@@ -627,8 +629,8 @@ describe("3. 1-click CLI chat import", () => {
     assert.deepEqual(filterChats(chats, { q: "csv" }).map((c) => c.id), ["b"]);
     assert.deepEqual(sourceCounts(chats), { all: 3, claude: 1, codex: 1, antigravity: 1 });
     const html = read("web", "index.html");
-    assert.match(html, /<button class="sb-add" id="addThread">\+ New<\/button><button class="sb-add sb-import" id="importThreads" data-tip="[^"]+">↓<span class="lbl"> Import<\/span><\/button>/);
-    assert.ok(read("web", "styles.css").includes(".dock-pane[data-narrow] .sb-import .lbl { display: none; }"), "collapses to ↓ when narrow");
+    // v1.2.7: + New chat and the compact ↓ Import share one pinned row above the thread list
+    assert.match(html, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*>.*New chat.*<\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs"[^>]*>↓<\/button><\/div>\s*<ul class="sb-list" id="threadList">/);
     const modal = read("web", "chat_import_modal.js");
     for (const s of ["Imported ✓", '["all", "All"]', '["claude", "Claude Code"]', '["codex", "Codex"]', '["antigravity", "Antigravity"]']) assert.ok(modal.includes(s), s);
     assert.match(read("web", "app.js"), /\$\("#importThreads"\)\.onclick = \(\) => openChatImport/);
@@ -685,15 +687,15 @@ describe("Extensions UI + GET /api/extensions", () => {
 });
 
 // ============================================================ 4. qwen color + version
-describe("4. Qwen cyan + version 1.2.6", () => {
+describe("4. Qwen cyan + version 1.2.7", () => {
   test("qwen is cyan #06b6d4 everywhere (distinct from codex #10b981)", () => {
     for (const map of [DEFAULT_PROVIDER_COLORS, WEB_COLORS, PROVIDER_COLORS]) { assert.equal(map.qwen, "#06b6d4"); assert.equal(map.codex, "#10b981"); }
   });
-  test("version 1.2.6 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
+  test("version 1.2.7 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.6");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.6");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.6"$/m);
+    assert.equal(pkg.version, "1.2.7");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.7");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.7"$/m);
     assert.match(pkg.scripts.test, /tests\/milestone6_v12\.test\.mjs/);
     assert.ok(!Object.keys(pkg).includes("dependencies") && !Object.keys(pkg).includes("devDependencies"), "zero npm dependencies");
   });

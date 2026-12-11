@@ -1,6 +1,7 @@
 // v1.2.3 Wave 2: "Export as Markdown" for a chat thread + the zero-flash UI bootstrap injected into index.html.
 // Pure functions (unit-tested): no file system, no secrets.
 
+import { cleanStyle } from "./appearance.mjs";
 const SPEAKER = { user: "You", assistant: "Queen Bee", queen: "Queen Bee", system: "System", worker: "Worker", tool: "Tool" };
 
 /** Safe download name "<thread-title>.md" (Windows-reserved characters / names removed, at most 80 chars). */
@@ -35,7 +36,7 @@ export function threadToMarkdown(thread, messages, { displayName = "", projectNa
 export function uiBootstrap(settings = {}) {
   const s = settings || {};
   const ap = s.appearance && typeof s.appearance === "object" ? { ...s.appearance } : null;
-  return { v: 1, style: typeof s.style === "string" ? s.style : "minimal", palette: typeof s.palette === "string" ? s.palette : "obsidian", appearance: ap, layout: s.layout && typeof s.layout === "object" ? s.layout : null };
+  return { v: 1, style: cleanStyle(s.style), palette: typeof s.palette === "string" ? s.palette : "obsidian", appearance: ap, layout: s.layout && typeof s.layout === "object" ? s.layout : null };
 }
 
 /** JSON safe inside <script type="application/json">: "</" -> "<\/" and "<!--" never appears. */

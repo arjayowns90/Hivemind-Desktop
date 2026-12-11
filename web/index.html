@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="frame-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hivemind Desktop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cellipse cx=%2212%22 cy=%2213%22 rx=%228%22 ry=%226.5%22 fill=%22%23f5b942%22/%3E%3C/svg%3E">
@@ -41,6 +42,9 @@
   </defs>
 </svg>
 
+<!-- v1.2.7 honeycomb hex window reveal: an opaque cover from the very first paint; app.js hexReveal() sweeps it away in
+     ~700 ms and removes it from the DOM (boot_theme.js drops it pre-paint on prefers-reduced-motion / ?noReveal=1 / pop-outs). -->
+<canvas id="hexRevealCanvas" aria-hidden="true"></canvas>
 <!-- v1.2.3 Wave 2: zero-flash theme (reads the #hmdBootstrap JSON the server injects right after <body>) -->
 <script src="/boot_theme.js"></script>
 <div class="app-bg" id="appBg" aria-hidden="true"></div>
@@ -101,8 +105,9 @@
     <button class="gitind" id="gitInd" data-tip="Open Diffs"><svg><use href="#i-branch"/></svg><span id="gitText">no git</span></button>
   </div>
   <div class="dpanel" data-panel="threads" data-tone="side">
+    <!-- v1.2.7: pinned top row (never scrolls away with the thread list) -->
+    <div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread" data-tip="Start a new chat thread"><span class="pl" aria-hidden="true">+</span><span class="lbl">New chat</span></button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓</button></div>
     <ul class="sb-list" id="threadList"></ul>
-    <div class="sb-actions"><button class="sb-add" id="addThread">+ New</button><button class="sb-add sb-import" id="importThreads" data-tip="Import chats from Claude Code, Codex &amp; Antigravity">↓<span class="lbl"> Import</span></button></div>
   </div>
   <div class="dpanel" data-panel="metrics" data-tone="side">
     <div id="metricsWidget" class="metrics" hidden></div>

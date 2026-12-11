@@ -723,7 +723,7 @@ export function mirrorTree(tree) {
 export const RAIL_PANELS = Object.freeze(["projects", "threads", "bees", "models", "protocol"]);
 export const canRail = (node) => isObj(node) && node.type === "tabs" && node.panels.every((p) => RAIL_PANELS.includes(p));
 export const RIGID_PANELS = Object.freeze([COMMANDS_PANEL]);
-/** A Commands-only stack keeps its height and moves with the lines beside it (2cord "box"). */
+/** A Commands-only stack keeps its height and moves with the lines beside it (a "box"). */
 export const isRigidNode = (node) => isObj(node) && node.type === "tabs" && node.panels.length === 1 && RIGID_PANELS.includes(node.panels[0]);
 export const COMMANDS_BOX_PX = 72;
 
@@ -780,7 +780,7 @@ export function setRail(tree, panelId, kind) {
 /** The next width step of a list pane: full -> icons (64 px) -> slim (40 px) -> docked. */
 export const nextRailStep = (rail) => (!rail ? "icon64" : rail === "icon64" ? "slim40" : "close");
 
-/** Center drop (2cord): swap two panes. A dragged panel alone in its stack trades places with the whole target
+/** Center drop: swap two panes. A dragged panel alone in its stack trades places with the whole target
  *  stack; a dragged tab out of a bigger stack trades places with the target's active panel. */
 export function swapPanels(tree, a, b) {
   if (a === b) return tree;
@@ -824,7 +824,7 @@ export function applyResize(tree, path, { sizes, close = [], rail = {} } = {}) {
   return normalizeTree(t);
 }
 
-// ------------------------------------------------------------------ v1.2.3 resize algorithms (pure, ported from 2cord)
+// ------------------------------------------------------------------ v1.2.3 resize algorithms (pure)
 
 /** How close to nothing a pane must be dragged before it docks closed. */
 export const CLOSE_PX = 24;
@@ -870,7 +870,7 @@ export function scaleMins(mins, room) {
   return tot > room && tot > 0 ? mins.map((m) => (m * Math.max(0, room)) / tot) : [...mins];
 }
 
-/** Whether a divider drag has gone far enough to dock the pane it pushes against (2cord rule): a rail pane once it
+/** Whether a divider drag has gone far enough to dock the pane it pushes against: a rail pane once it
  *  would be narrower than CLOSE_PX; any other once the pointer is `max(CLOSE_PX, min - CLOSE_PX)` past where it stopped. */
 export function dragCloses({ px, min, delta, room, rail }) {
   const d = Math.abs(delta);
@@ -977,7 +977,7 @@ export function planDividerDrag(kids, at, delta, { row = true } = {}) {
   return { px: px.map((v) => Math.max(0, Math.round(v))), closed, rail, moved: grow };
 }
 
-/** Double-click on a divider (2cord rule 10): only the pane on the side nearer the group's edge steps down one step:
+/** Double-click on a divider: only the pane on the side nearer the group's edge steps down one step:
  *  a list pane in a row full -> icons -> slim -> docked; any other pane docks. null: nothing to do. */
 export function doubleClickStep({ outer, a, b, row = true }) {
   const k = outer === "a" ? a : b;

@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.2.6 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.6");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.6");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.6"$/m);
+  test("version 1.2.7 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.7");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.7");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.7"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -137,30 +137,30 @@ function decodePng(buf) {
   return { width, height, colorType, px: (x, y) => [...out.subarray(y * stride + x * bpp, y * stride + x * bpp + bpp)] };
 }
 
-describe("TASK 2: cleaner approved v2 splash floor", () => {
+describe("TASK 2 (updated for the v1.2.7 stepped-hex V6-floor plate): splash floor", () => {
   const png = decodePng(fs.readFileSync(path.join(ROOT, "web", "assets", "splash_hive.png")));
   const splash = read("web", "splash.js");
-  test("v2 hero: valid RGBA PNG at the v2 crop size (677 x 788), splash.js uses the same bounds", () => {
-    assert.equal(png.colorType, 6); assert.deepEqual([png.width, png.height], [677, 788]);
-    assert.match(splash, /const IMG_W = 677, IMG_H = 788;/);
+  test("hero: valid RGBA PNG at the V6-floor crop size (998 x 919), splash.js uses the same bounds", () => {
+    assert.equal(png.colorType, 6); assert.deepEqual([png.width, png.height], [998, 919]);
+    assert.match(splash, /const IMG_W = 998, IMG_H = 919;/);
   });
   test("corners + border midpoints fully transparent", () => {
     const { width: w, height: h } = png;
     for (const [x, y] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [w >> 1, 0], [0, h >> 1], [w - 1, h >> 1], [w >> 1, h - 1]]) assert.equal(png.px(x, y)[3], 0, `alpha at ${x},${y}`);
   });
-  test("braided cables + the central floor hole stay opaque and dark; the tower glows", () => {
-    for (const [x, y, what] of [[314, 437, "cable / zip-tie"], [352, 460, "cable"], [328, 485, "cable"], [430, 576, "cable"], [325, 655, "floor hole"], [310, 654, "floor hole"], [380, 648, "floor hole"]]) {
+  test("braided cables stay opaque and dark; the tower glows; pockets and the floor-hole gap are see-through", () => {
+    for (const [x, y, what] of [[488, 552, "cable"], [480, 560, "cable"], [470, 600, "cable"], [462, 650, "cable"]]) {
       const p = png.px(x, y); assert.equal(p[3], 255, `${what} at ${x},${y} opaque`); assert.ok(Math.max(p[0], p[1], p[2]) < 60, `${what} dark`);
     }
-    const tower = png.px(338, 215); assert.equal(tower[3], 255); assert.ok(tower[0] > 200);
-    for (const [x, y] of [[247, 460], [407, 470]]) assert.equal(png.px(x, y)[3], 0, "see-through pocket between honey strands");
+    const tower = png.px(500, 262); assert.equal(tower[3], 255); assert.ok(tower[0] > 200);
+    for (const [x, y] of [[410, 520], [585, 540], [480, 757]]) assert.equal(png.px(x, y)[3], 0, "see-through pocket / floor-hole gap");
   });
-  test("re-mapped bee holes all land on the opaque tower of the v2 image", () => {
-    const holes = [...(/const HOLES = \[([\s\S]*?)\];/.exec(splash)[1]).matchAll(/\[(\d+), (\d+), (-?[01])\]/g)].map((m) => [Number(m[1]), Number(m[2])]);
+  test("re-mapped (normalized) bee holes all land on the opaque tower of the V6-floor image", () => {
+    const holes = [...(/const HOLES = \[([\s\S]*?)\];/.exec(splash)[1]).matchAll(/\[(0\.\d+), (0\.\d+), (-?[01])\]/g)].map((m) => [Math.round(Number(m[1]) * png.width), Math.round(Number(m[2]) * png.height)]);
     assert.ok(holes.length >= 12);
     for (const [x, y] of holes) assert.equal(png.px(x, y)[3], 255, `hole ${x},${y} on the tower`);
-    const [cx, cy] = /const TOWER_CENTER = \[(\d+), (\d+)\]/.exec(splash).slice(1).map(Number);
-    assert.equal(png.px(cx, cy)[3], 255, "tower center");
+    const [cx, cy] = /const TOWER_CENTER = \[(0\.\d+), (0\.\d+)\]/.exec(splash).slice(1).map(Number);
+    assert.equal(png.px(Math.round(cx * png.width), Math.round(cy * png.height))[3], 255, "tower center");
   });
   test("app icons regenerated from the v2 hero", () => {
     const i32 = decodePng(fs.readFileSync(path.join(ROOT, "src-tauri", "icons", "32x32.png")));

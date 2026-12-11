@@ -76,6 +76,8 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
         <div class="style-cards">
           <button class="style-card" data-style="minimal"><div class="sc-prev min"><i></i><i></i><i></i></div><b>Minimalist Gen 1 (Default)</b><small>Frameless 3-column layout: sidebar, Queen Bee chat, classic dashboard.</small></button>
           <button class="style-card" data-style="command"><div class="sc-prev cmd"><i></i><i></i><i></i></div><b>Command Center (Gen 2)</b><small>2-column bento layout, top KPI strip, color themes and silk-wave tab transitions.</small></button>
+          <button class="style-card" data-style="codex"><div class="sc-prev codex"><i></i><i></i><i></i></div><b>Codex / GPT</b><small>Deep neutral charcoal, blue right-aligned bubbles, round blue send button and an airy centered chat column.</small></button>
+          <button class="style-card" data-style="claude"><div class="sc-prev claude"><i></i><i></i><i></i></div><b>Claude Code</b><small>Warm obsidian surfaces, terracotta accent, matte rounded bubbles with big image previews and a rounded composer.</small></button>
         </div></div>
         <div class="set-sec"><h3>Color Theme</h3><p class="desc">Theme presets (used by the Command Center style; the minimalist style keeps its matte look unless you pick another theme).</p>
         <div class="swatches">${PALETTES.map(([id, n, col]) => `<button class="swatch" data-pal="${id}"><i style="background:${col}"></i>${n}</button>`).join("")}</div></div>
@@ -88,7 +90,7 @@ ${customizer ? customizerHtml() : ""}`;
           <div class="grid5">${ASPECT_BUCKETS.map((b) => `<label class="field${b === bucket ? " cur" : ""}">${esc(ASPECT_LABELS[b])}<select data-abucket="${b}">${opts(lay.aspectProfiles[b])}</select><small>${BUCKET_HINT[b]}${b === bucket ? " · current" : ""}</small></label>`).join("")}</div></div>`);
         c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => { L.setBucket(sel.dataset.abucket, sel.value); rerender("layout"); }));
       }
-      if (L && customizer) { // v1.2.3 Wave 2 (2cord): pane gap / padding / radius / title + top bar height, per layout profile
+      if (L && customizer) { // v1.2.3 Wave 2: pane gap / padding / radius / title + top bar height, per layout profile
         const o = L.opts; const lim = PROFILE_OPT_LIMITS;
         const typo = [...c.querySelectorAll(".set-sec")].find((x) => x.querySelector("h3")?.textContent.startsWith("Typography"));
         const orng = (k, label, lo, hi, hint, auto = false) => `<label class="field">${label} <b class="rv" data-lov="${k}">${auto && !o[k] ? "auto" : `${o[k]}px`}</b><input type="range" class="rng" data-lopt="${k}" data-auto="${auto ? 1 : ""}" min="${auto ? lo - 1 : lo}" max="${hi}" step="1" value="${auto && !o[k] ? lo - 1 : o[k]}"><small>${hint}</small></label>`;

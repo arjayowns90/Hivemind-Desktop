@@ -1,6 +1,8 @@
 // Pure rendering helpers shared by the UI and the unit tests (no DOM access at import time).
 import { esc } from "./api.js";
-import { cleanUserText, hasImportWrappers } from "./import_text.js";
+import { cleanUserText, hasImportWrappers, extractVisualizations, hasVizMarkers } from "./import_text.js";
+
+export { extractVisualizations };
 
 const KEYWORDS = new Set(["const", "let", "var", "function", "return", "if", "else", "for", "while", "import", "export", "from", "class", "new", "await", "async", "try", "catch", "throw", "def", "fn", "pub", "use", "struct", "impl", "true", "false", "null", "undefined", "None", "True", "False", "self", "this", "type", "interface", "enum", "match", "switch", "case", "break", "continue", "static", "public", "private"]);
 const isIdStart = (c) => /[A-Za-z_$]/.test(c);
@@ -464,9 +466,11 @@ export function footTimeHtml(at, opts) {
  * files ({ kind: "image" | image path }) are tiles; click = Side Preview, right-click = the image menu (Explorer /
  * Default app / Copy path). An image without a usable path stays an "off" chip.
  */
-export function userAttachmentsHtml(list, { imageSrc = null } = {}) {
+export function userAttachmentsHtml(list, { imageSrc = null, large = false } = {}) {
   const items = Array.isArray(list) ? list : [];
   const tiles = []; const rest = [];
+  // v1.2.7: imported chats show their real pasted screenshots as generous rounded previews (Claude Code / Codex look)
+  const wrap = (html) => (tiles.length ? `<div class="att-tiles${large ? " att-large" : ""}">${html}</div>` : "");
   for (const a of items) {
     if (a?.url) {
       const name = String(a.name || "image");
@@ -481,7 +485,7 @@ export function userAttachmentsHtml(list, { imageSrc = null } = {}) {
     }
     rest.push(a);
   }
-  return { tiles: tiles.length ? `<div class="att-tiles">${tiles.join("")}</div>` : "", chips: attachmentsHtml(rest, { imageSrc }) };
+  return { tiles: wrap(tiles.join("")), chips: attachmentsHtml(rest, { imageSrc }) };
 }
 
 // ---------------------------------------------------------------- v1.2.5 chat power-user pack (pure helpers)
@@ -556,3 +560,70 @@ export function copyReplyFromClick(target, msgs, copy, textOf = (m) => m.text) {
   if (m) copy(textOf(m), "reply");
   return true;
 }
+
+// ---------------------------------------------------------------- v1.2.7 rich imported replies
+
+/**
+ * Imported reply -> { text, visualizations }: stored msg.meta.visualizations plus (render-time safety net for chats
+ * imported before v1.2.7) any visualization / citation marker still inside the text. Raw markers never render.
+ */
+export function importedReplyParts(m) {
+  const stored = Array.isArray(m?.meta?.visualizations) ? m.meta.visualizations.filter((v) => v && typeof v.path === "string") : [];
+  const text = String(m?.text ?? "");
+  if (!hasVizMarkers(text)) return { text, visualizations: stored };
+  const ex = extractVisualizations(text);
+  const seen = new Set(stored.map((v) => v.path.toLowerCase()));
+  return { text: ex.text, visualizations: [...stored, ...ex.visualizations.filter((v) => !seen.has(v.path.toLowerCase()))] };
+}
+
+export const VIZ_DEFAULT_HEIGHT = 320;
+/**
+ * Inline visualization frames. The iframe starts without a src: the app asks POST /api/file/viz-urls for a per-file
+ * URL (or learns the file is gone -> the "missing" fallback) and fills it in. sandbox="allow-scripts" only: opaque
+ * origin, no same-origin access, no forms, popups or top navigation. heightOf(path) = last reported height.
+ */
+export function vizFramesHtml(list, { heightOf = () => 0 } = {}) {
+  const items = Array.isArray(list) ? list : [];
+  if (!items.length) return "";
+  return items.map((v) => {
+    const p = String(v.path); const title = String(v.title || "Visualization");
+    const h = Math.max(80, Math.min(1600, Number(heightOf(p)) || VIZ_DEFAULT_HEIGHT));
+    return `<figure class="viz" data-viz-path="${esc(p)}"><figcaption class="viz-head"><span class="viz-title" data-tip="${esc(p)}">${esc(title)}</span><span class="viz-acts"><button type="button" class="viz-act" data-viz-open="default" data-tip="Open in your browser">Open in browser</button><button type="button" class="viz-act" data-viz-open="explorer" data-tip="Show the file in Explorer">Explorer</button></span></figcaption><iframe class="viz-frame" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" title="${esc(title)}" style="height:${h}px"></iframe><div class="viz-missing" hidden>This visualization file is no longer on disk.</div></figure>`;
+  }).join("");
+}
+
+const FC_VISIBLE = 6;
+const FC_VERB = { created: "Created", edited: "Edited", deleted: "Deleted" };
+/** Card header: "Created 3 files" / "Edited 1 file" / "Changed 4 files" (mixed actions). */
+export function fileChangesTitle(list) {
+  const items = Array.isArray(list) ? list : [];
+  const acts = new Set(items.map((c) => (FC_VERB[c?.action] ? c.action : "edited")));
+  const verb = acts.size === 1 ? FC_VERB[[...acts][0]] : "Changed";
+  return `${verb} ${plural(items.length, "file")}`;
+}
+/**
+ * "Created 3 files" card at the bottom of an imported reply (Claude Code style): one row per file with its +added /
+ * -removed line counts (file name = link: click = Explorer, right-click = file menu) and a "View changes" footer with
+ * the totals that expands the full list when there are more than 6 files.
+ */
+export function fileChangesHtml(list) {
+  const items = (Array.isArray(list) ? list : []).filter((c) => c && typeof c.path === "string" && c.path);
+  if (!items.length) return "";
+  const n = (x) => (Number.isFinite(Number(x)) ? Math.max(0, Math.round(Number(x))) : 0);
+  const counts = (a, r) => `${a ? `<span class="fc-add">+${a}</span>` : ""}${r ? `<span class="fc-del">-${r}</span>` : ""}`;
+  let tA = 0; let tR = 0;
+  const rows = items.map((c, i) => {
+    const a = n(c.added); const r = n(c.removed); tA += a; tR += r;
+    const name = String(c.name || baseName(c.path) || c.path);
+    const link = classifyLink(c.path);
+    const label = link ? `<a class="fc-name" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(c.path)}">${esc(name)}</a>` : `<span class="fc-name" data-tip="${esc(c.path)}">${esc(name)}</span>`;
+    const act = FC_VERB[c.action] ? c.action : "edited";
+    return `<li class="fc-row fc-${act}${i >= FC_VISIBLE ? " fc-extra" : ""}"><span class="fc-ico" aria-hidden="true">&lt;&gt;</span>${label}${act === "deleted" ? `<span class="fc-tag">deleted</span>` : ""}<span class="fc-n">${counts(a, r)}</span></li>`;
+  }).join("");
+  const more = items.length > FC_VISIBLE ? ` data-fc-more="${items.length - FC_VISIBLE}"` : "";
+  return `<div class="fc-card"${more}><div class="fc-head">${esc(fileChangesTitle(items))}</div><ul class="fc-list">${rows}</ul><button type="button" class="fc-foot" data-fc-toggle${more ? "" : " disabled"}><span>View changes</span>${counts(tA, tR)}</button></div>`;
+}
+
+/** v1.2.7: signature of one rendered chat node - its markup minus the live-measured viz iframe heights, so a height
+ *  report never counts as a change (renderChat keeps unchanged nodes and their loaded iframes). */
+export const chatPartSig = (part) => String(part ?? "").replace(/(<iframe class="viz-frame"[^>]*?) style="height:\d+px"/g, "$1");

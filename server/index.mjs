@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES } from "./local_open.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -147,6 +147,8 @@ export async function startServer({
   };
 
   const store = new StateStore({ dataDir, swarmStatePath, onChange: (type, data) => broadcast(type, data) });
+  // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
+  const importAttDir = path.join(dataDir, "attachments");
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
   let installerPreset;
   try { installerPreset = applyInstallerPreset(store); } catch (e) { installerPreset = { status: "error", error: String(e?.message || e) }; }
@@ -160,7 +162,8 @@ export async function startServer({
     const dirs = installerPreset?.status === "applied" ? installerPreset.chatImport : null;
     const presetJob = Boolean(dirs && Object.values(dirs).some(Boolean));
     const reimport = store.state.importReimport?.pending ? store.state.importReimport : null;
-    if (!presetJob && !reimport) return resolve(null);
+    const refreshV3 = store.state.importRefreshV3?.pending === true; // v1.2.7 importCleanupV3 (one time)
+    if (!presetJob && !reimport && !refreshV3) return resolve(null);
     // Async + chunked (yields between files, one state.json save at the end), so /api/health answers the splash poll.
     chatImportTimer = setTimeout(async () => {
       chatImportTimer = null;
@@ -181,6 +184,25 @@ export async function startServer({
         if (!chatImportStop) { try { store.finishImportReimport(r); } catch { /* best effort */ } }
         add(r);
         broadcast("state", { reimported: r.imported });
+      }
+      if (refreshV3 && !chatImportStop) {
+        // v1.2.7 importCleanupV3: re-read every untouched, unpinned Claude Code / Codex import from its CLI log (real
+        // pasted images, visualizations, file-change cards). Titles, ids, pins and projects are kept; one save at the end.
+        const r = { refreshed: 0, failed: 0 };
+        let i = 0;
+        for (const t of store.pendingImportRefreshV3()) {
+          if (chatImportStop) break;
+          const k = t.importedKey.indexOf(":");
+          const source = t.importedKey.slice(0, k); const id = t.importedKey.slice(k + 1);
+          try {
+            const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir });
+            if (store.refreshImportedThread(t.id, chat, { save: false, keepTitle: true })) r.refreshed++;
+          } catch { r.failed++; }
+          if (++i % 4 === 0) await new Promise((ok) => setImmediate(ok));
+        }
+        if (!chatImportStop) { try { store.finishImportRefreshV3(r); } catch { /* best effort */ } } else if (r.refreshed) { try { store.save(); } catch { /* best effort */ } }
+        sum.refreshed = r.refreshed;
+        if (r.refreshed) broadcast("state", { refreshed: r.refreshed });
       }
       resolve(sum);
     }, 0);
@@ -444,6 +466,9 @@ export async function startServer({
     return (pr || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null))?.path || null;
   };
   const resolveLink = (raw, projectId) => resolveLocalPath(raw, { baseDir: linkBaseDir(projectId), attachmentsDir: path.join(dataDir, "attachments") });
+  // v1.2.7 visualizations: allowed folders (CLI viz folders + the user's own project folders) and per-file viz tokens
+  const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.map((pr) => pr?.path).filter(Boolean) });
+  const vizToken = (vp) => (token ? crypto.createHmac("sha256", token).update(`viz:${String(vp ?? "")}`).digest("hex").slice(0, 40) : "");
   const runOpen = async (res, cmd, extra) => {
     const r = await launchOpen(cmd);
     if (r && r.ok === false) return send(res, 500, { error: r.error || "could not open" });
@@ -618,7 +643,10 @@ export async function startServer({
         return send(res, 200, { ok: true, name: PKG.name, version: PKG.version, pid: process.pid, uptimeSec: Math.round(process.uptime()), protocol: store.getProtocol(), storage: store.syncOn ? "antigravity-sync" : "standalone", auth: Boolean(token) });
       }
       // Per-launch access token: every other /api/* call needs X-Hivemind-Token (or ?token= for EventSource / <img>).
-      if (token && p.startsWith("/api/") && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
+      // v1.2.7: GET /api/file/viz also takes a per-file token (HMAC of the access token + path) so the sandboxed iframe
+      // never sees the real access token in its URL.
+      const vizScoped = token && m === "GET" && p === "/api/file/viz" && tokenMatches(String(url.searchParams.get("token") || ""), vizToken(url.searchParams.get("path")));
+      if (token && p.startsWith("/api/") && !vizScoped && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
         res.setHeader("www-authenticate", "X-Hivemind-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
       }
@@ -854,6 +882,28 @@ export async function startServer({
         if (!sniffImage(head, effectiveExtension(abs))) return send(res, 415, { error: "file content is not a valid image" });
         res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline" });
         return fs.createReadStream(abs).pipe(res);
+      }
+      // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
+      if (m === "GET" && p === "/api/file/viz") {
+        const real = resolveVizFile(url.searchParams.get("path"), { roots: allowedVizRoots() });
+        const html = vizDocument(fs.readFileSync(real, "utf8"), { theme: url.searchParams.get("theme") === "light" ? "light" : "dark" });
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": VIZ_CSP, "x-content-type-options": "nosniff", "cache-control": "private, no-cache", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
+        return res.end(html);
+      }
+      if (m === "POST" && p === "/api/file/viz-urls") {
+        // Batch: path -> { ok, url } (per-file token) or { ok: false, status, error } (deleted file, outside the roots, ...)
+        const body = await readBody(req, 64 * 1024);
+        const paths = Array.isArray(body.paths) ? body.paths.filter((x) => typeof x === "string").slice(0, 24) : null;
+        if (!paths) return send(res, 400, { error: "paths must be a list of visualization file paths" });
+        const roots = allowedVizRoots(); const out = {};
+        for (const vp of paths) {
+          try {
+            resolveVizFile(vp, { roots });
+            const q = new URLSearchParams({ path: vp, ...(token ? { token: vizToken(vp) } : {}) });
+            out[vp] = { ok: true, url: `/api/file/viz?${q}` };
+          } catch (e) { out[vp] = { ok: false, status: e.status || 400, error: String(e?.message || e) }; }
+        }
+        return send(res, 200, { items: out });
       }
       if (m === "GET" && p === "/api/file/content") {
         const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
@@ -1122,7 +1172,7 @@ export async function startServer({
           const i = t.importedKey.indexOf(":");
           const source = t.importedKey.slice(0, i); const id = t.importedKey.slice(i + 1);
           if (!IMPORT_SOURCES.includes(source)) continue;
-          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
+          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
           catch (e) { failed.push({ threadId: t.id, reason: String(e?.message || e) }); }
         }
         if (refreshed.length) store.save();
@@ -1144,7 +1194,7 @@ export async function startServer({
           const existing = key ? store.findThreadByImportedKey(key) : null;
           if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
           let chat;
-          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs() }); } catch (e) {
+          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir }); } catch (e) {
             if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
             skipped.push({ source, id, reason: String(e?.message || e) }); continue;
           }
@@ -1172,7 +1222,7 @@ export async function startServer({
           if (err) return send(res, 404, { error: "not found" });
           let out = html;
           try { out = injectBootstrap(html, uiBootstrap(store.state.settings)); } catch { /* serve the plain page */ }
-          res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store", "x-content-type-options": "nosniff" });
+          res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": SHELL_CSP });
           res.end(m === "HEAD" ? undefined : out);
         });
       }

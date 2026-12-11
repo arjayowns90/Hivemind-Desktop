@@ -1,4 +1,4 @@
-// v1.2.3 Wave 2: Discord-style Keybinds (model, strict server validation, live wiring), 2cord visual editor + layout
+// v1.2.3 Wave 2: Discord-style Keybinds (model, strict server validation, live wiring), visual layout editor + layout
 // settings, 11 background patterns / chat-only scope / window effect / edge borders, close to tray + notifications +
 // start with Windows settings, zero-flash bootstrap, Ctrl+K Quick Search and Export chat to Markdown.
 import { test, describe, before, after } from "node:test";
@@ -127,7 +127,7 @@ describe("v1.2.3 Wave 2: settings persisted + validated in state.json", () => {
   });
 });
 
-describe("v1.2.3 Wave 2: 2cord visual appearance controls", () => {
+describe("v1.2.3 Wave 2: visual layout appearance controls", () => {
   test("11 background patterns (5 original + 6 new), web labels == server list, every one styled + previewed", () => {
     assert.deepEqual([...PATTERNS], ["none", "hex", "dots", "carbon", "topo", "circuit", "grid", "diagonal", "honeyfine", "waves", "stars"]);
     assert.deepEqual(Object.keys(PATTERN_LABELS), [...PATTERNS]);
@@ -356,9 +356,9 @@ describe("v1.2.3 Wave 2: tray / exit / notifications in the web UI", () => {
     assert.match(app, /exportMarkdown: \(t\) => exportThreadMarkdown\(t\)/);
     assert.match(app, /\/api\/threads\/\$\{encodeURIComponent\(t\.id\)\}\/markdown/);
   });
-  test("hard constraints: version 1.2.6, zero npm dependencies, this suite in npm test", () => {
+  test("hard constraints: version 1.2.7, zero npm dependencies, this suite in npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.6"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
+    assert.equal(pkg.version, "1.2.7"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.match(pkg.scripts.test, /tests\/v123_wave2\.test\.mjs/); assert.match(pkg.scripts.test, /tests\/v123_wave2_shell\.test\.mjs/);
   });
 });

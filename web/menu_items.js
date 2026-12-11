@@ -147,7 +147,7 @@ export function panelMenu(panelId, ctx) {
     { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
     { label: "Close panel", icon: "×", disabled: locked, title: locked ? "Unlock the layout to close panels" : "", action: call(ctx.closePanel, panelId) },
     "-",
-    // v1.2.3 (2cord): dock closed to an edge tab, 26 px strip, rail steps for list panes, docked list, undo
+    // v1.2.3: dock closed to an edge tab, 26 px strip, rail steps for list panes, docked list, undo
     { label: "Dock closed (edge tab)", icon: "⇤", hint: "Ctrl+Middle", disabled: locked, title: lockTip || "Close it to a small tab on the edge — click the tab to bring it back at its old size", action: call(ctx.dockPanel, panelId) },
     { label: st.collapsed ? "Expand strip" : "Collapse to strip", icon: st.collapsed ? "▭" : "▬", disabled: locked, title: lockTip, action: call(ctx.collapsePanel, panelId, !st.collapsed) },
     { label: RAIL_LABEL[st.rail || null] || "Icons only (64 px rail)", icon: "▥", hidden: !st.canRail, disabled: locked, title: lockTip || "Width steps: full → icons (64 px) → slim (40 px)", action: call(ctx.stepRail, panelId) },

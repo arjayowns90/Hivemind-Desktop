@@ -4,7 +4,7 @@
 // outer dock edge wraps the whole layout). Panel DOM elements are MOVED between panes (never re-created), so chat
 // scroll, terminal output, canvases and listeners survive every drag, drop and profile switch.
 //
-// v1.2.3 (2cord parity, layout v2): push-through splitters with never-pull, per-pane minimums, live drag-to-dock at
+// v1.2.3 (layout v2): push-through splitters with never-pull, per-pane minimums, live drag-to-dock at
 // 24 px (edge first; dragging back re-opens in the same drag), 64 / 40 px icon rails, snap (Alt skips), 6 px line
 // catching, whole pixels, Esc cancels; edge tabs (10 x 56) where docked panes went, 26 px collapsed strips,
 // Ctrl+middle-click docks a pane, press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
@@ -14,6 +14,7 @@ import {
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
+import { canBodyDrag, onScrollbar } from "./hold_move.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
@@ -68,11 +69,11 @@ const shapeObserver = typeof ResizeObserver === "function"
   : null;
 /** Keep `el`'s responsive data attributes in sync with its size (used for the top bar; panes are observed on render). */
 export function observeShape(el) { if (el && shapeObserver) { shapeObserver.observe(el); const r = el.getBoundingClientRect(); applyPaneShape(el, r.width, r.height, el.classList.contains("topbar") ? TOPBAR_SHAPE : undefined); } }
-const SCROLLERS = ".chat-scroll, .term-out, .diff-view, .file-list, .stream, .models, .bees";
+export const SCROLLERS = ".chat-scroll, .term-out, .diff-view, .file-list, .stream, .models, .bees, #threadList";
 const reducedMotion = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
 
 /**
- * Pure: merge edge tabs that sit on the same kind of edge within `gap` px of each other (2cord mergeEdgeTabs).
+ * Pure: merge edge tabs that sit on the same kind of edge within `gap` px of each other (mergeEdgeTabs).
  * items: [{ dir: "row" | "col", pos, cross, entries: [...] }] -> merged list (entries concatenated, first item's place).
  */
 export function mergeEdgeTabs(items, gap = EDGE_TAB.merge) {
@@ -167,6 +168,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     pane.dataset.tone = elFor(node.active)?.dataset.tone || "main";
     pane.dataset.kind = kindOf(node.active);
     const head = div("dock-head");
+    if (node.panels.length === 1) head.dataset.single = ""; // v1.2.7: borderless slim label; 2+ stacked = slim inline tabs
     const strip = div("dock-tabs");
     for (const p of node.panels) {
       const b = document.createElement("button");
@@ -557,11 +559,24 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   }
 
   /** Start a (potential) panel drag from `handle` — a dock tab, the inline Commands grip or a top-bar stage tab. */
-  function beginDrag(id, e, handle) {
+  function beginDrag(id, e, handle, { body = false } = {}) {
     if (!draggable(id) || e.button !== 0) return false;
-    drag = { id, x0: e.clientX, y0: e.clientY, started: false, tab: handle, hit: null };
-    try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    drag = { id, x0: e.clientX, y0: e.clientY, started: false, tab: handle, hit: null, body, pointerId: e.pointerId };
+    // a pane-body press only captures the pointer once it really moves (a plain click stays a plain click)
+    if (!body) { try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic event */ } }
     return true;
+  }
+  /** v1.2.7: the pane (by its active panel) a left-press may pick up at once — slim label line or empty background. */
+  function bodyDragPane(e) {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || fixedTree || locked()) return null;
+    const pane = e.target.closest?.(".dock-pane");
+    if (!pane || !root.contains(pane) || !pane.dataset.active || pane.classList.contains("dock-strip")) return null;
+    const head = e.target.closest(".dock-head");
+    const body = e.target.closest(".dock-body");
+    if (!head && !body) return null;
+    if (!canBodyDrag(e.target, { inHead: Boolean(head), alt: e.altKey })) return null;
+    if (body) for (let el = e.target; el && el !== body.parentElement; el = el.parentElement) if (onScrollbar(el, e.clientX, e.clientY)) return null;
+    return pane;
   }
   /** v1.2.3: start a drag that is already under way (press-and-hold body move, a thread dragged out of its list). */
   function startHeldDrag(id, e) {
@@ -591,8 +606,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const sp = e.target.closest(".dock-splitter");
     if (sp && root.contains(sp)) { if (!locked() && !sp.dataset.fixed) startResize(e, sp); return; }
     const tab = e.target.closest(".dock-tab, [data-drag-panel]");
-    if (!tab || e.target.closest("[data-close]")) return;
-    beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab);
+    if (tab) { if (!e.target.closest("[data-close]")) beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab); return; }
+    const pane = bodyDragPane(e); // v1.2.7 immediate click-and-drag on the slim label line / empty panel space
+    if (pane) beginDrag(pane.dataset.active, e, pane, { body: true });
   });
   root.addEventListener("mousedown", (e) => { // no autoscroll on a bound middle-click
     if (e.button !== 1) return;
@@ -612,6 +628,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!drag.started) {
       if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_START_PX) return;
       drag.started = true;
+      if (drag.body) { try { drag.tab?.setPointerCapture(drag.pointerId); } catch { /* released */ } try { window.getSelection?.()?.removeAllRanges(); } catch { /* none */ } }
       startVisual(drag.id, e.clientX, e.clientY);
     }
     Object.assign(ghost.style, { left: `${e.clientX + 12}px`, top: `${e.clientY + 10}px` });
@@ -625,6 +642,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     endDrag();
     if (!d.started) return; // a plain click: handled by the click listener (activate)
     suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); // swallow only the click of THIS release
+    if (d.body) { // a body drag's release click must not reach the panel's own handlers either
+      const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      window.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 0);
+    }
     if (d.cancelled) return; // Esc already cancelled it (and stamped lastDragEnd then)
     lastDragEnd = performance.now();
     const h = cancel ? null : hitTest(e.clientX, e.clientY, { shift: e.shiftKey, id: d.id });
@@ -637,7 +659,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (h.target === id && h.zone === "center") return;
     if (h.zone === "center" && h.target !== ROOT_TARGET && findTabs(tree, h.target)?.node.panels.includes(id)) { apply({ kind: "activate", panel: id }); return; } // already stacked there
     const attach = id === COMMANDS_PANEL && findTabs(tree, h.target)?.node.panels.includes("chat");
-    if (h.zone === "center" && !h.stack && !attach) { // 2cord: center drop swaps the two panes (Shift = stack as tabs)
+    if (h.zone === "center" && !h.stack && !attach) { // center drop swaps the two panes (Shift = stack as tabs)
       if (apply({ kind: "swap", panel: id, target: h.target }, { animate: id })) notify?.(`${titleFor(id)} ⇄ ${titleFor(h.target)}`);
       return;
     }
@@ -778,7 +800,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       redrawEdges();
     }
   }
-  root.addEventListener("dblclick", (e) => { // double-click a splitter: the bound action (default: 2cord step-down)
+  root.addEventListener("dblclick", (e) => { // double-click a splitter: the bound action (default: step-down)
     const sp = e.target.closest(".dock-splitter"); if (!sp || locked() || sp.dataset.fixed) return;
     if (gestures) { const name = gestures.divider?.[gestureCombo(e, "DblClick")]; if (name) runAction(name, { splitter: sp }); return; }
     runAction(binds["divider.dblclick"], { splitter: sp });

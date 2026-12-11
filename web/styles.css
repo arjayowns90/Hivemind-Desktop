@@ -22,13 +22,13 @@
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   /* v1.1 customizer (live, set by web/customizer.js) */
   --divider-w: 1px; --panel-alpha: 1; --panel-alpha-pct: 100%; --panel-blur: 0px; --bg-dim: 0; --ui-scale: 1;
-  --head-h: 24px; --body-pad: 12px; /* v1.2.1 slimline 24 px panel title bars */
+  --head-h: 22px; --body-pad: 12px; /* v1.2.7 borderless 22 px slim panel labels (no boxed title strip) */
 }
 body { --divider: var(--divider-custom, var(--line)); } /* default #3c4043 (= --line of the default theme) */
 body[data-font="inter"] { --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 body[data-font="mono"] { --font: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace; }
-body[data-density="compact"] { --head-h: 22px; --body-pad: 8px; }
-body[data-density="cozy"] { --head-h: 26px; --body-pad: 16px; }
+body[data-density="compact"] { --head-h: 20px; --body-pad: 8px; }
+body[data-density="cozy"] { --head-h: 24px; --body-pad: 16px; }
 /* ---- Command Center palettes ---- */
 body[data-palette="amber"]    { --bg:#100d08; --panel:#15110b; --surface:#1d1710; --surface-2:#251d13; --line:#382c1c; --line-soft:#2a2116; --accent:#f59e0b; --accent-soft:rgba(245,158,11,.14); --accent-border:rgba(245,158,11,.42); }
 body[data-palette="emerald"]  { --bg:#080f0c; --panel:#0b1410; --surface:#111c17; --surface-2:#15241e; --line:#1f3329; --line-soft:#18271f; --accent:#34d399; --accent-soft:rgba(52,211,153,.14); --accent-border:rgba(52,211,153,.42); --accent-ink:#061810; }
@@ -137,7 +137,7 @@ body.dock-resize-y, body.dock-resize-y * { cursor: row-resize !important; user-s
 .dock-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: 100%; height: 100%; background: color-mix(in srgb, var(--bg) var(--panel-alpha-pct), transparent); }
 .dock-pane[data-tone="side"] { background: color-mix(in srgb, var(--panel) var(--panel-alpha-pct), transparent); }
 body.glass .dock-pane { backdrop-filter: blur(var(--panel-blur)); -webkit-backdrop-filter: blur(var(--panel-blur)); }
-.dock-head { flex: none; height: var(--head-h); min-height: var(--head-h); display: flex; align-items: stretch; gap: 4px; padding: 0 3px 0 5px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+.dock-head { flex: none; height: var(--head-h); min-height: var(--head-h); display: flex; align-items: stretch; gap: 4px; padding: 3px 4px 0 6px; border: 0; background: none; box-shadow: none; min-width: 0; overflow: hidden; cursor: grab; }
 .dock-tabs { display: flex; align-items: stretch; gap: 2px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .dock-tab { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 190px; padding: 0 7px 0 3px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .7px; line-height: 1; text-transform: uppercase; white-space: nowrap; cursor: grab; touch-action: none; }
 .dock-tab .t { overflow: hidden; text-overflow: ellipsis; }
@@ -150,8 +150,15 @@ body.glass .dock-pane { backdrop-filter: blur(var(--panel-blur)); -webkit-backdr
 .dock-tab:hover .x { opacity: .8; } .dock-tab .x:hover { background: var(--surface-2); color: var(--text); opacity: 1; }
 .dock-root.locked .dock-tab { cursor: pointer; } .dock-root.locked .dock-tab .grip, .dock-root.locked .dock-tab .x { display: none; }
 .dock-acts { display: flex; align-items: center; flex: none; }
-.dock-act { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 11px; line-height: 1; opacity: .55; }
-.dock-pane:hover .dock-act { opacity: 1; } .dock-act:hover { background: var(--surface-2); color: var(--accent); }
+.dock-act { display: inline-grid; place-items: center; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 10.5px; line-height: 1; opacity: .5; cursor: pointer; transition: opacity .12s, color .12s, background .12s; }
+.dock-pane:hover .dock-act { opacity: .85; } .dock-act:hover { opacity: 1; background: var(--surface-2); color: var(--accent); }
+/* v1.2.7 borderless slim labels: a single-tab pane shows just its small muted name blending into the panel surface
+   (no fill, no divider line); 2+ stacked tabs keep minimal inline labels with a slim accent underline on the active one. */
+.dock-head[data-single] .dock-tab, .dock-head[data-single] .dock-tab.on { border-bottom-color: transparent; color: var(--muted); padding-left: 2px; }
+.dock-head[data-single] .dock-tab:hover { color: var(--text-2); }
+.dock-head:not([data-single]) .dock-tab { border-bottom-width: 1.5px; }
+.dock-head:not([data-single]) .dock-tab.on { color: var(--text); }
+.dock-root.locked .dock-head { cursor: default; }
 .dock-body { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; }
 .dock-body.fill { overflow: hidden; }
 .dock-body.scroll { overflow-y: auto; overflow-x: hidden; padding: 10px var(--body-pad) 12px; }
@@ -518,7 +525,7 @@ body[data-style="command"] .dock-split.col > .dock-splitter::before { height: va
 body[data-style="command"] .dock-splitter:hover::before, body[data-style="command"] .dock-splitter.drag::before { background: var(--accent); }
 body[data-style="command"] .dock-splitter:hover { background: transparent; }
 body[data-style="command"] .dock-pane, body[data-style="command"] .dock-pane[data-tone="side"] { border: 1px solid var(--divider); border-radius: 14px; overflow: hidden; background: color-mix(in srgb, var(--panel) var(--panel-alpha-pct), transparent); }
-body[data-style="command"] .dock-head { padding-left: 10px; }
+body[data-style="command"] .dock-head { padding-left: 10px; border: 0; background: none; } /* v1.2.7: borderless slim label in every style */
 body[data-style="command"] .dock-body.scroll { padding: 10px 14px 12px; }
 body[data-style="command"] .chart-card .dh { flex-direction: column; align-items: flex-start; gap: 4px; }
 body[data-style="command"] .chart-card .legend { justify-content: flex-start; }
@@ -815,9 +822,21 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .dock-pane[data-narrow] .cmd { padding: 0 6px; }
 
 /* ---------------------------------------------------------------- v1.2 Wave 2: Threads ↓ Import, Extensions, imported chats */
-.sb-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
-.sb-import { white-space: nowrap; }
-.dock-pane[data-narrow] .sb-import .lbl { display: none; }
+/* v1.2.7: pinned "+ New chat" row at the TOP of Threads; only #threadList scrolls below it */
+.sb-top { display: flex; align-items: center; gap: 4px; flex: none; min-width: 0; margin: 0 0 6px; }
+.sb-new { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.sb-new .pl { font-size: 15px; font-weight: 500; line-height: 1; color: var(--accent); }
+.sb-new .lbl { overflow: hidden; text-overflow: ellipsis; }
+.sb-new:hover { border-color: var(--accent-border, var(--accent)); background: var(--surface-2); }
+.sb-import { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.sb-import:hover { color: var(--text); background: var(--surface-2); }
+.dock-pane:not([data-orient="horizontal"]) > .dock-body.scroll:has(> .dpanel[data-panel="threads"]) { overflow: hidden; display: flex; flex-direction: column; }
+.dock-pane:not([data-orient="horizontal"]) > .dock-body > .dpanel[data-panel="threads"] { flex: 1 1 auto; min-height: 0; }
+.dock-pane:not([data-orient="horizontal"]) #threadList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.dock-pane[data-orient="horizontal"] .sb-top { margin: 0; flex: none; }
+.dock-pane[data-orient="horizontal"] .sb-new { flex: none; height: 24px; border-radius: 14px; padding: 0 11px; }
+.dock-pane[data-orient="horizontal"] .sb-import { width: 24px; height: 24px; border-radius: 14px; }
+.dock-pane[data-orient="horizontal"] .dpanel[data-panel="threads"] { overflow-x: hidden; }
 .slash-item.skill { grid-template-columns: 10px minmax(64px, 200px) 1fr auto; }
 .slash-item .cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-item > span:nth-child(3) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1000,8 +1019,9 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .sketchpad canvas { display: block; width: 100%; max-height: 60vh; touch-action: none; border-radius: 6px; }
 .sketchpad footer { justify-content: end; margin-top: 8px; }
 .sketchpad button { padding: 5px 9px; }
-.swatches button { padding: 0; width: 20px; height: 20px; border-radius: 50%; }
-.swatches [aria-pressed="true"] { outline: 2px solid currentColor; }
+/* v1.2.7: scoped to the sketchpad colour dots (these rules used to squash the Settings theme / season / surface chips) */
+.sketchpad .swatches button { padding: 0; width: 20px; height: 20px; border-radius: 50%; }
+.sketchpad .swatches [aria-pressed="true"] { outline: 2px solid currentColor; }
 @container (max-width: 560px) { .composer-pill span { display: none; } .composer-pill { padding-inline: 5px; } }
 @container (max-width: 380px) { #btnComposerAdd { width: 24px; height: 24px; font-size: 18px; margin-left: 4px; } .composer-pill { margin-inline: 1px; padding: 3px 4px; font-size: 10px; } .composer-tools .ico.sm { width: 26px; height: 26px; } }
 
@@ -1210,7 +1230,7 @@ body[data-palette="amber"] .sb-list li .unread-dot, body[data-palette="obsidian"
 #modeRow .steer-seg button.on { background: rgba(16,185,129,.18); border-color: rgba(16,185,129,.55); color: #34d399; }
 #modeRow .steer-x { border: 0; background: none; padding: 0 5px; color: var(--muted); }
 
-/* ================================================================ v1.2.3 2cord docking parity: lines, edge tabs, strips, rails, undo, hold-move */
+/* ================================================================ v1.2.3 multi-level docking: lines, edge tabs, strips, rails, undo, hold-move */
 /* per-profile look (flex_dock applyOpts): gap / padding / radius; 0 = theme default */
 .dock-root { box-sizing: border-box; padding: var(--dock-pad, 0px); }
 .dock-root[data-gap] .dock-splitter { flex-basis: var(--dock-gap); background: transparent; }
@@ -1659,3 +1679,143 @@ body[data-palette="light"] .chat .msg .msg-body :not(pre) > code { color: #1e3a8
 .bz-direct svg { width: 11px; height: 11px; }
 .mf-who.direct .cli-badge { display: inline-flex; width: 14px; height: 14px; }
 .mf-who.direct .direct-tag { margin-left: 4px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 700; color: #e6f7f0; background: #10b98133; border: 1px solid #10b98188; }
+
+/* ======================================================================================================================
+   v1.2.7 rich imported replies: inline sandboxed visualizations, "Created N files" cards, big pasted-image previews.
+   ====================================================================================================================== */
+.viz { position: relative; margin: 10px 0 8px; min-width: 0; max-width: 100%; border: 1px solid var(--line-soft); border-radius: 12px; background: color-mix(in srgb, var(--surface) 55%, transparent); overflow: hidden; }
+/* subtle header: the chart draws its own title, so only the actions show, top-right, on hover / focus */
+.viz-head { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
+.viz-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.viz-acts { flex: none; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--panel) 88%, transparent); opacity: 0; transition: opacity .15s; }
+.viz:hover .viz-acts, .viz-acts:focus-within, .viz.viz-gone .viz-acts { opacity: 1; }
+.viz.viz-gone .viz-head { position: static; justify-content: flex-end; padding: 6px 6px 0; }
+.viz-act { border: 0; background: none; color: var(--muted); font: inherit; font-size: 11.5px; padding: 2px 7px; border-radius: 6px; cursor: pointer; }
+.viz-act:hover { background: var(--surface-2); color: var(--text); }
+.viz-frame { display: block; width: 100%; max-width: 100%; height: 320px; border: 0; background: transparent; padding: 0; box-sizing: border-box; }
+.viz-missing { padding: 12px 14px; font-size: 12.5px; color: var(--muted); font-style: italic; }
+.viz.viz-gone .viz-acts [data-viz-open="default"] { display: none; }
+
+.fc-card { margin: 12px 0 4px; max-width: 100%; min-width: 0; border: 1px solid var(--line-soft); border-radius: 12px; background: color-mix(in srgb, var(--surface) 60%, transparent); overflow: hidden; font-size: 12.5px; }
+.fc-head { padding: 8px 12px 6px; color: var(--text-2); font-weight: 600; }
+.fc-list { list-style: none; margin: 0; padding: 0 0 2px; }
+.fc-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 12px; border-top: 1px solid color-mix(in srgb, var(--line-soft) 60%, transparent); }
+.fc-row.fc-extra { display: none; }
+.fc-card.fc-open .fc-row.fc-extra { display: flex; }
+.fc-ico { flex: none; color: var(--muted); font: 10.5px/1 var(--mono); letter-spacing: -1px; }
+.fc-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; cursor: pointer; font-family: var(--mono); font-size: 12px; }
+a.fc-name:hover, a.fc-name:focus-visible { text-decoration: underline; color: #7ab4f5; outline: 0; }
+.fc-tag { flex: none; font-size: 10.5px; color: var(--muted); border: 1px solid var(--line-soft); border-radius: 99px; padding: 0 6px; }
+.fc-row.fc-deleted .fc-name { text-decoration: line-through; color: var(--muted); }
+.fc-n, .fc-foot { font-variant-numeric: tabular-nums; }
+.fc-n { flex: none; display: flex; gap: 6px; font: 11.5px var(--mono); }
+.fc-add { color: #3fb950; } .fc-del { color: #f0716b; }
+.fc-foot { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 12px 8px; border: 0; border-top: 1px solid color-mix(in srgb, var(--line-soft) 60%, transparent); background: none; color: var(--text-2); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.fc-foot .fc-add, .fc-foot .fc-del { font: 11.5px var(--mono); }
+.fc-foot:disabled { cursor: default; color: var(--muted); }
+.fc-foot:not(:disabled):hover { background: var(--surface-2); color: var(--text); }
+body[data-palette="light"] .fc-add { color: #1a7f37; } body[data-palette="light"] .fc-del { color: #cf222e; }
+
+/* real pasted screenshots of imported chats: generous rounded previews above the bubble (not 52 px tiles) */
+.att-tiles.att-large { gap: 8px; }
+.att-tiles.att-large img.att-tile, .att-tiles.att-large img.att-img { width: auto; height: auto; max-width: min(100%, 300px); max-height: 240px; object-fit: contain; border-radius: 12px; background: var(--surface-2); }
+.att-tiles.att-large .att-tile-link { max-width: 100%; }
+
+/* ---- Settings > Style: preview thumbnails of the two new presets */
+.style-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.sc-prev.codex { grid-template-columns: 1fr 3fr; background: #171717; border-color: #2a2a2a; }
+.sc-prev.codex i { background: #262626; }
+.sc-prev.codex i:nth-child(2) { background: linear-gradient(#2563eb, #2563eb) no-repeat right 6px top 8px / 42% 11px, linear-gradient(#3a3a3a, #3a3a3a) no-repeat left 6px top 26px / 70% 5px, linear-gradient(#3a3a3a, #3a3a3a) no-repeat left 6px top 35px / 55% 5px, linear-gradient(#262626, #262626) no-repeat center bottom 5px / 86% 11px, #1e1e1e; border-radius: 4px; }
+.sc-prev.codex i:nth-child(3) { display: none; }
+.sc-prev.claude { grid-template-columns: 1fr 3fr; background: #1c1b18; border-color: #3a3730; }
+.sc-prev.claude i { background: #2f2d28; }
+.sc-prev.claude i:nth-child(2) { background: linear-gradient(#3b3832, #3b3832) no-repeat right 6px top 8px / 42% 11px, linear-gradient(#4a463e, #4a463e) no-repeat left 6px top 26px / 70% 5px, linear-gradient(#4a463e, #4a463e) no-repeat left 6px top 35px / 55% 5px, linear-gradient(#d97757, #d97757) no-repeat right 9px bottom 7px / 8px 7px, linear-gradient(#2f2d28, #2f2d28) no-repeat center bottom 5px / 86% 11px, #252420; border-radius: 4px; }
+.sc-prev.claude i:nth-child(3) { display: none; }
+
+/* ======================================================================================================================
+   v1.2.7 style preset "codex" (Codex / GPT desktop look). Pure skin: every panel, the FlexLayout dock, keybinds, the
+   customizer and Hive features are unchanged. Its surfaces apply with the default theme; another picked theme wins.
+   ====================================================================================================================== */
+body[data-style="codex"]:not([data-palette]), body[data-style="codex"][data-palette="obsidian"] {
+  --bg: #171717; --panel: #1a1a1a; --surface: #1e1e1e; --surface-2: #262626; --line: #303030; --line-soft: #262626; --divider-default: #2a2a2a;
+  --text: #ececec; --text-2: #c9c9c9; --muted: #8f8f8f;
+  --accent: #2563eb; --accent-soft: rgba(37, 99, 235, 0.14); --accent-border: rgba(37, 99, 235, 0.45); --accent-ink: #ffffff;
+}
+body[data-style="codex"] .chat { max-width: 780px; padding: 28px 28px 14px; gap: 26px; }
+body[data-style="codex"] .chat .msg.user .msg-bubble { background: #2563eb; border: 0; color: #fff; border-radius: 20px; padding: 10px 16px; box-shadow: none; max-width: min(72%, 560px); }
+body[data-style="codex"] .chat .msg.user .msg-bubble a, body[data-style="codex"] .chat .msg.user .msg-bubble :not(pre) > code { color: #fff; }
+body[data-style="codex"] .chat .msg.user .msg-bubble :not(pre) > code { background: rgba(255, 255, 255, 0.18); }
+body[data-style="codex"] .chat .msg.queen > .msg-body, body[data-style="codex"] .chat .msg.imported > .msg-body { font-size: 14px; line-height: 1.65; overflow-x: hidden; }
+body[data-style="codex"] .composer-wrap { border-top: 0; padding: 4px 16px 14px; }
+body[data-style="codex"] .composer { max-width: 780px; margin: 0 auto; border-radius: 22px; padding-right: 6px; }
+body[data-style="codex"] .composer textarea { padding: 11px 16px; }
+body[data-style="codex"] #btnSend { width: 30px; height: 30px; border-radius: 50%; background: #2563eb; color: #fff; justify-content: center; }
+body[data-style="codex"] #btnSend:hover { background: #1d4ed8; color: #fff; }
+body[data-style="codex"] .composer-pill { border-radius: 99px; }
+body[data-style="codex"] .att-tiles img.att-tile, body[data-style="codex"] .att-tiles img.att-img { border-radius: 14px; }
+body[data-style="codex"] .viz, body[data-style="codex"] .fc-card { border-radius: 14px; }
+/* dark-surface colors: only with the default / Obsidian theme (Light and the other picked themes keep their own) */
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.queen > .msg-body, body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.imported > .msg-body { color: #e3e3e3; overflow-x: hidden; }
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer { background: #262626; border-color: #333; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25); }
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer:focus-within { border-color: #474747; }
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles img.att-tile, body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles img.att-img { border-color: #333; }
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .viz, body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .fc-card { background: #1e1e1e; border-color: #2c2c2c; }
+body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg-steps[open] { background: #1e1e1e; border-color: #2c2c2c; }
+/* Light: crisp white composer / cards, dark readable text, Codex blue accent */
+body[data-style="codex"][data-palette="light"] { --accent: #2563eb; --accent-soft: rgba(37, 99, 235, 0.10); --accent-border: rgba(37, 99, 235, 0.40); --accent-ink: #ffffff; }
+body[data-style="codex"][data-palette="light"] .chat .msg.queen > .msg-body, body[data-style="codex"][data-palette="light"] .chat .msg.imported > .msg-body { color: #1c2330; overflow-x: hidden; }
+body[data-style="codex"][data-palette="light"] .composer { background: #ffffff; border-color: #d9dde4; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08); }
+body[data-style="codex"][data-palette="light"] .composer:focus-within { border-color: #b8c0cc; }
+body[data-style="codex"][data-palette="light"] .viz, body[data-style="codex"][data-palette="light"] .fc-card { background: #ffffff; border-color: #e3e6ec; }
+body[data-style="codex"][data-palette="light"] .chat .msg-steps[open] { background: #f7f8fa; border-color: #e3e6ec; }
+
+/* ======================================================================================================================
+   v1.2.7 style preset "claude" (Claude Code desktop look): warm obsidian, terracotta accent, matte rounded bubbles.
+   ====================================================================================================================== */
+body[data-style="claude"]:not([data-palette]), body[data-style="claude"][data-palette="obsidian"] {
+  --bg: #1c1b18; --panel: #201f1c; --surface: #252420; --surface-2: #2f2d28; --line: #3a3832; --line-soft: #2e2c27; --divider-default: #34322c;
+  --text: #ece8df; --text-2: #cdc7bb; --muted: #9b958a;
+  --accent: #d97757; --accent-soft: rgba(217, 119, 87, 0.14); --accent-border: rgba(217, 119, 87, 0.45); --accent-ink: #1c1009;
+}
+body[data-style="claude"] .chat { max-width: 800px; padding: 26px 26px 14px; gap: 24px; }
+body[data-style="claude"] .chat .msg.user .msg-bubble { border-radius: 14px; padding: 10px 15px; box-shadow: none; }
+body[data-style="claude"] .chat .msg.queen > .msg-body, body[data-style="claude"] .chat .msg.imported > .msg-body { font-size: 14px; line-height: 1.65; letter-spacing: .005em; overflow-x: hidden; }
+body[data-style="claude"] .composer-wrap { border-top: 0; padding: 4px 16px 14px; }
+body[data-style="claude"] .composer { max-width: 800px; margin: 0 auto; border-radius: 16px; padding-right: 6px; }
+body[data-style="claude"] .composer:focus-within { border-color: rgba(217, 119, 87, 0.55); }
+body[data-style="claude"] .composer textarea { padding: 11px 14px; }
+body[data-style="claude"] #btnSend { width: 30px; height: 30px; border-radius: 9px; background: #d97757; color: #1c1009; justify-content: center; }
+body[data-style="claude"] #btnSend:hover { background: #e3896b; color: #1c1009; }
+body[data-style="claude"] .att-tiles.att-large img.att-tile, body[data-style="claude"] .att-tiles.att-large img.att-img { max-width: min(100%, 340px); max-height: 280px; border-radius: 14px; }
+body[data-style="claude"] .viz, body[data-style="claude"] .fc-card { border-radius: 12px; }
+/* dark-surface colors: only with the default / Obsidian theme (Light and the other picked themes keep their own) */
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.user .msg-bubble { background: #2b2925; border: 1px solid #36332d; color: #ece8df; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.queen > .msg-body, body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.imported > .msg-body { color: #e6e1d6; overflow-x: hidden; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.queen .msg-body strong { color: #f3efe7; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg .msg-body :not(pre) > code { background: rgba(217, 119, 87, 0.12); color: #e9b6a2; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer { background: #2b2925; border-color: #3a3832; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer:focus-within { border-color: rgba(217, 119, 87, 0.55); }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles.att-large img.att-tile, body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles.att-large img.att-img { border-color: #3a3832; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .viz, body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .fc-card { background: #23221e; border-color: #34322c; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg-steps[open] { background: #23221e; border-color: #34322c; }
+body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) a.fc-name:hover { color: #e9a184; }
+/* Light: warm off-white surfaces, dark readable text, Claude terracotta accent */
+body[data-style="claude"][data-palette="light"] { --accent: #d97757; --accent-soft: rgba(217, 119, 87, 0.12); --accent-border: rgba(217, 119, 87, 0.45); --accent-ink: #ffffff; }
+body[data-style="claude"][data-palette="light"] .chat .msg.user .msg-bubble { background: #f4f1ea; border: 1px solid #e4ded2; color: #1f1d1a; }
+body[data-style="claude"][data-palette="light"] .chat .msg.queen > .msg-body, body[data-style="claude"][data-palette="light"] .chat .msg.imported > .msg-body { color: #1f1d1a; overflow-x: hidden; }
+body[data-style="claude"][data-palette="light"] .chat .msg.queen .msg-body strong { color: #12110f; }
+body[data-style="claude"][data-palette="light"] .chat .msg .msg-body :not(pre) > code { background: rgba(217, 119, 87, 0.12); color: #9a3f22; }
+body[data-style="claude"][data-palette="light"] .composer { background: #fffdf9; border-color: #e4ded2; }
+body[data-style="claude"][data-palette="light"] .viz, body[data-style="claude"][data-palette="light"] .fc-card { background: #fffdf9; border-color: #e8e2d6; }
+body[data-style="claude"][data-palette="light"] .chat .msg-steps[open] { background: #faf8f3; border-color: #e8e2d6; }
+body[data-style="claude"][data-palette="light"] #btnSend, body[data-style="claude"][data-palette="light"] #btnSend:hover { color: #ffffff; }
+body[data-style="claude"][data-palette="light"] a.fc-name:hover { color: #b4532f; }
+
+/* zero horizontal scrollbars in every style (the new cards / frames included) */
+.viz, .fc-card, .fc-list, .att-tiles.att-large { overflow-x: hidden; }
+
+/* v1.2.7 honeycomb hexagonal window reveal (app.js hexReveal): full-viewport cover from the first paint; a CSS failsafe
+   fades it out even if the script never runs, and reduced-motion users never see it. */
+#hexRevealCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2147483000; pointer-events: none; background: #0d0b08; animation: hexRevealFailsafe .25s ease 6s forwards; }
+@keyframes hexRevealFailsafe { to { opacity: 0; visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { #hexRevealCanvas { display: none; } }

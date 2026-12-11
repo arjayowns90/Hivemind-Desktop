@@ -8,7 +8,7 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [License](LICENSE)
 
-![Hivemind Desktop main workspace](docs/screenshots/01-main-workspace.png)
+![Hivemind Desktop main workspace with an imported Codex chat: pasted screenshot, inline chart and a Created 3 files card](docs/screenshots/01-main-workspace.png)
 
 </div>
 
@@ -58,7 +58,7 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 - **🖱 Right-click menus, smart links & side preview.** Context menus on threads, projects, messages, bees and panels;
   clickable web / file links; images open in a resizable side panel.
 - **📦 Guided installer.** Two optional setup pages: **Select Installed AI CLIs** and **Import Chats from Other
-  CLIs**. Each auto-detects what's on your PC, read-only, and has a **Browse...** button for folders it can't find.
+  CLIs**. Each auto-detects what's installed on this computer, read-only, and has a **Browse...** button for folders it can't find.
   The picked chats are imported once on first launch, never twice.
 - **⬆ In-place updates.** Running a newer installer upgrades over the old version without an uninstall step and
   never touches your data.
@@ -77,10 +77,12 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
     <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats from Claude Code, Codex and Antigravity"><br><sub><b>↓ Import</b>: bring Claude Code, Codex and Antigravity chats in with one click.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance and Customizer settings"><br><sub><b>Visual customizer</b>: seasons, dividers, glass, surfaces and provider colors.</sub></td>
-    <td width="50%"><sub>Every screenshot uses <b>100 % synthetic demo data</b> (the <code>acme-web-app</code> sample project, fake usage and made-up chats), captured by <code>npm run docs:screenshots</code>.</sub></td>
+    <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the Minimalist, Command Center, Codex and Claude Code style presets"><br><sub><b>Styles &amp; customizer</b>: Minimalist, Command Center, Codex and Claude Code presets, plus themes, seasons, dividers and glass.</sub></td>
+    <td width="50%"><img src="docs/screenshots/07-splash-screen.png" alt="Animated launch splash: glowing honey hive with electric flashes, dripping honey and pixel bees"><br><sub><b>Launch splash</b>: a glowing hive with electric flashes, dripping honey, a golden floor reflection and pixel bees. The app then opens with a honeycomb reveal.</sub></td>
   </tr>
 </table>
+
+<sub>Every screenshot uses <b>100 % synthetic demo data</b> (the <code>acme-web-app</code> sample project, fake usage and made-up chats), captured by <code>npm run docs:screenshots</code>.</sub>
 
 ## 🚀 Quick Start
 
@@ -172,7 +174,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.6 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.7 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 
@@ -180,3 +182,5 @@ You remain responsible for following each AI vendor's Terms of Service.
 
 Hivemind Desktop is released under the [MIT License](LICENSE). © 2026 Hivemind Desktop Contributors.
 It does not bundle or redistribute any vendor's AI CLI. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+Built with **Claude**, **Gemini**, and **OpenAI Codex**.
