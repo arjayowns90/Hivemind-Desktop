@@ -562,8 +562,8 @@ describe("5. zero-flash, zero raw execFile / spawn, UI wiring, constraints", () 
     assert.match(css, /\.git-actions/); assert.match(css, /\.cp-pill/); assert.match(css, /\.bz-wt/);
   });
 
-  test("version stays 1.2.10 and no personal data in the new files", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.10");
+  test("version stays 1.2.11 and no personal data in the new files", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.11");
     assert.match(read("package.json"), /tests\/v125_t3_wave3\.test\.mjs/);
     for (const f of [["server", "git_worktrees.mjs"], ["server", "checkpoints.mjs"], ["server", "git_ops.mjs"], ["tests", "v125_t3_wave3.test.mjs"]]) {
       const src = read(...f);

@@ -2,6 +2,19 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.11
+
+**Quieter startup sound**
+- The splash screen's hive sound now plays about 70% quieter, so it stays a soft, gentle background hum. Close bee
+  flybys were trimmed a little too, so they blend into the hum instead of jumping out above it. The layered colony
+  hum, left/right panning, Doppler pitch sweep and smooth fade-in/fade-out are unchanged. A custom buzz clip
+  (see the FAQ) is lowered by the same amount.
+
+**Shows as "Hivemind Desktop" in the Windows Volume Mixer**
+- Sound from the app (splash, voice, read-aloud) used to appear in the Windows Volume Mixer and EarTrumpet as
+  "msedgewebview2" with the generic WebView2 icon. It now shows as "Hivemind Desktop" with the honey-gold hexagon
+  icon. Only Hivemind Desktop's own audio is renamed; other apps that use WebView2 are never touched.
+
 ## v1.2.10
 
 **New: Chat Turn Scrubber (a quick way to jump through chat history)**

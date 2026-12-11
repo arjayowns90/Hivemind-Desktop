@@ -464,7 +464,7 @@ describe("splash page", () => {
     assert.match(js, /imageSmoothingEnabled = false/); assert.match(js, /requestAnimationFrame/);
   });
   test("quiet layered hive soundscape with fade in / out, silent in preview, clip-capable, mutable", () => {
-    assert.match(js, /if \(PREVIEW\) return;/); assert.match(js, /const HIVE_GAIN = 0\.105;/); assert.match(js, /createDynamicsCompressor\(\)/);
+    assert.match(js, /if \(PREVIEW\) return;/); assert.match(js, /const HIVE_GAIN = 0\.03;/); assert.match(js, /const CLIP_GAIN = 0\.018;/); assert.match(js, /createDynamicsCompressor\(\)/);
     assert.match(js, /assets\/bee_buzz\.ogg/); assert.match(js, /linearRampToValueAtTime\(audio\.targetGain/);
     assert.match(js, /function stopHum/); assert.match(js, /ac\.resume\(\)/); assert.match(js, /hmd_splash_muted/);
   });

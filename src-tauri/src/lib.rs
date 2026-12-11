@@ -1297,6 +1297,135 @@ fn surface_running_instance() {
 #[cfg(not(windows))]
 fn surface_running_instance() {}
 
+// ---------------------------------------------------------------------------------------------------------------
+// Windows Volume Mixer / EarTrumpet branding (v1.2.11).
+// WebView2 plays Web Audio from its own msedgewebview2.exe audio utility process, so the mixer would show
+// "msedgewebview2" with the generic WebView2 icon. A low-cost background thread uses Win32 Core Audio
+// (IAudioSessionManager2) to rename and re-icon ONLY the audio sessions owned by our own process tree (this
+// process + its descendants) to "Hivemind Desktop" with the exe's embedded honey-gold hexagon icon (index 0).
+// No subprocesses, no windows; every failure is swallowed, and the thread stops when the app exits.
+// ---------------------------------------------------------------------------------------------------------------
+static AUDIO_BRANDING_STOP: AtomicBool = AtomicBool::new(false);
+const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";
+
+#[cfg(windows)]
+fn own_process_tree() -> std::collections::HashSet<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let root = std::process::id();
+    let mut tree = std::collections::HashSet::from([root]);
+    let mut pairs: Vec<(u32, u32)> = Vec::new(); // (pid, parent pid)
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return tree };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    // Grow the set until no new descendants appear (handles any snapshot ordering).
+    loop {
+        let before = tree.len();
+        for &(pid, parent) in &pairs {
+            if pid != 0 && pid != parent && tree.contains(&parent) {
+                tree.insert(pid);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    tree
+}
+
+#[cfg(windows)]
+fn brand_audio_sessions_once(icon_path: &str) {
+    use windows::core::{Interface, GUID, HSTRING, PWSTR};
+    use windows::Win32::Media::Audio::{
+        eConsole, eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+    fn take(p: PWSTR) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { p.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+        s
+    }
+    let tree = own_process_tree();
+    let name = HSTRING::from(AUDIO_SESSION_NAME);
+    let icon = HSTRING::from(icon_path);
+    let ctx = GUID::zeroed();
+    let run = || -> windows::core::Result<()> {
+        let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        let mut seen_endpoints: Vec<String> = Vec::new();
+        for role in [eConsole, eMultimedia] {
+            let Ok(device) = (unsafe { devices.GetDefaultAudioEndpoint(eRender, role) }) else { continue };
+            let id = unsafe { device.GetId() }.map(take).unwrap_or_default();
+            if seen_endpoints.contains(&id) {
+                continue; // console and multimedia usually resolve to the same endpoint
+            }
+            seen_endpoints.push(id);
+            let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else { continue };
+            let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else { continue };
+            let count = unsafe { sessions.GetCount() }.unwrap_or(0);
+            for i in 0..count {
+                let Ok(control) = (unsafe { sessions.GetSession(i) }) else { continue };
+                let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
+                let Ok(pid) = (unsafe { control2.GetProcessId() }) else { continue };
+                if pid == 0 || !tree.contains(&pid) {
+                    continue; // never touch another app's sessions (including other apps' WebView2)
+                }
+                // Only write when needed so mixers are not spammed with change notifications.
+                if unsafe { control.GetDisplayName() }.map(take).unwrap_or_default() != AUDIO_SESSION_NAME {
+                    let _ = unsafe { control.SetDisplayName(&name, &ctx) };
+                }
+                if unsafe { control.GetIconPath() }.map(take).unwrap_or_default() != icon_path {
+                    let _ = unsafe { control.SetIconPath(&icon, &ctx) };
+                }
+            }
+        }
+        Ok(())
+    };
+    let _ = run();
+}
+
+#[cfg(windows)]
+fn spawn_audio_session_branding() {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    let Ok(exe) = std::env::current_exe() else { return };
+    // "<exe>,0" = first icon group in the exe (Tauri embeds icons/icon.ico as the app icon at index 0).
+    let icon_path = format!("{},0", exe.display());
+    let _ = std::thread::Builder::new().name("audio-branding".into()).spawn(move || {
+        let _ = std::panic::catch_unwind(move || {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let started = std::time::Instant::now();
+            while !AUDIO_BRANDING_STOP.load(Ordering::SeqCst) {
+                brand_audio_sessions_once(&icon_path);
+                // Fast 250 ms polling through the splash / startup (first 6 s), then a soft 5 s check for later
+                // voice / TTS / arcade audio. Sleep in 250 ms slices so app exit stops the thread promptly.
+                let wait_ms = if started.elapsed() < std::time::Duration::from_secs(6) { 250 } else { 5000 };
+                let mut slept = 0;
+                while slept < wait_ms && !AUDIO_BRANDING_STOP.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    slept += 250;
+                }
+            }
+            if com_ok {
+                unsafe { CoUninitialize() };
+            }
+        });
+    });
+}
+#[cfg(not(windows))]
+fn spawn_audio_session_branding() {}
+
 pub fn run() {
     if another_instance_running() {
         return; // clean exit: the running instance keeps its backend, port and state untouched
@@ -1360,6 +1489,7 @@ pub fn run() {
             shell.tray_ok.store(tray_ok, Ordering::SeqCst);
             shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
             std::thread::spawn(move || boot(handle));
+            spawn_audio_session_branding();
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1369,6 +1499,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             save_window_states(handle);
             kill_backend(handle);
+            AUDIO_BRANDING_STOP.store(true, Ordering::SeqCst);
         }
     });
 }

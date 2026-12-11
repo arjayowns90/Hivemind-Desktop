@@ -632,11 +632,11 @@ function frame(now) {
 // Warm distant colony hum (detuned, filtered, breathing voices) + close / mid / far flyby voices bound to the bees on
 // screen: StereoPannerNode L/R panning, true Doppler pitch shift from the radial velocity towards the listener,
 // distance-attenuated low-pass + gain envelope. A DynamicsCompressor keeps it soft and never clipping.
-const HIVE_GAIN = 0.105;      // master level: ~1/3 of v1.2.8-v1.2.9-pre 0.32 -> a light but dense hive hum
-const CLIP_GAIN = 0.06;       // ~1/3 of 0.18; optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
+const HIVE_GAIN = 0.03;       // v1.2.11: ~70% below v1.2.10 (0.105) -> a soft, gentle background hive hum
+const CLIP_GAIN = 0.018;      // v1.2.11: ~70% below 0.06; optional user clip (web/assets/bee_buzz.ogg|mp3|wav, see docs/FAQ.md)
 const SOUND_SPEED = 1150;     // px/s in the scene's scale: bee darts give a clearly audible but natural Doppler
 const LAYERS = [
-  { layer: "close", maxGain: 0.5, ref: 140 },
+  { layer: "close", maxGain: 0.35, ref: 140 },
   { layer: "mid", maxGain: 0.3, ref: 220 },
   { layer: "far", maxGain: 0.18, ref: 320 },
 ];
