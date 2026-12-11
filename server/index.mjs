@@ -11,7 +11,7 @@ import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, image
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
-import { discoverAll } from "./discovery.mjs";
+import { discoverAll, buildModelCatalog, canonicalDirectModel } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
 import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
 import * as realRunners from "./runners.mjs";
@@ -405,6 +405,7 @@ export async function startServer({
       providers: rs.order.map((id) => ({ ...rs.providers[id], usage: t.providers[id] || null })),
       telemetry: { pacePerHour: t.pacePerHour, agy: t.agy, lastTelemetryAt: telemetry.lastTelemetryAt },
       slashCommands: slashCommandTable(rs.providers),
+      modelCatalog: buildModelCatalog(rs.providers), // v1.2.6 grouped CLI -> models picker
       localModel: store.state.settings.localModel || "",
       localModels: rs.order.map((id) => rs.providers[id]).filter((x) => x && x.tier === "local").map((x) => ({
         providerId: x.id, baseUrl: x.baseUrl || null, available: x.available !== false, models: [...(x.models || [])],
@@ -608,7 +609,7 @@ export async function startServer({
       const url = new URL(req.url, `http://${req.headers.host}`);
       const p = url.pathname;
       const m = req.method;
-      if (m === "POST" && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
+      if ((m === "POST" || m === "PATCH") && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
         return send(res, 415, { error: "content-type must be application/json" });
       }
 
@@ -624,7 +625,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
         try { slashProviders = (await getRouterState()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
-        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       if (m === "POST" && p === "/api/setup/dismiss") {
         await readBody(req);
@@ -866,7 +867,17 @@ export async function startServer({
       }
       let mm;
       // ---- v1.2.2 thread / project context-menu actions
-      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) return send(res, 200, store.patchThread(mm[1], await readBody(req)));
+      // v1.2.6: PATCH /api/threads/:id (same validated fields as /update, plus directModel checked against the live catalog)
+      if ((m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/)))) {
+        const body = await readBody(req);
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (body && typeof body === "object" && !Array.isArray(body) && "directModel" in body && body.directModel !== null) {
+          let catalog = [];
+          try { catalog = buildModelCatalog((await getRouterState()).providers); } catch { catalog = buildModelCatalog({}); }
+          body.directModel = canonicalDirectModel(body.directModel, catalog);
+        }
+        return send(res, 200, store.patchThread(mm[1], body));
+      }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fork$/))) {
         const body = await readBody(req);
         return send(res, 201, store.forkThread(mm[1], { upToMessageIndex: body.upToMessageIndex }));
@@ -976,7 +987,7 @@ export async function startServer({
           broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
-        const sub = orchestrator.submitMessage(mm[1], { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes } });
+        const sub = orchestrator.submitMessage(mm[1], { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}) } });
         return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position } : { accepted: true, messageId: sub.messageId });
       }
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel

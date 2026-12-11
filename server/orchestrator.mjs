@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
-import { applyPlannedOps, CLI_SESSION_RUNNERS } from "./state_store.mjs";
+import { applyPlannedOps, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey } from "./state_store.mjs";
+import { buildModelCatalog, findCatalogModel } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
+import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages } from "./context_meter.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint } from "./checkpoints.mjs";
@@ -357,7 +359,7 @@ export class Orchestrator {
     if (i < 0) throw Object.assign(new Error("queued message not found"), { status: 404 });
     list.unshift(...list.splice(i, 1));
     if (!this.isThreadBusy(threadId)) { this.drainQueue(threadId); return { ok: true, queueId, stopped: 0, dispatched: true }; }
-    const queens = (this.store.state?.workers || []).filter((w) => w.threadId === threadId && w.role === "queen" && w.status === "working");
+    const queens = (this.store.state?.workers || []).filter((w) => w.threadId === threadId && (w.role === "queen" || w.role === "direct") && w.status === "working");
     let stopped = 0;
     for (const w of queens) {
       try { if ((await this.runners.stopRun?.(w.runId || w.id))?.ok) stopped++; } catch { /* already finished */ }
@@ -444,6 +446,7 @@ export class Orchestrator {
     if (text.length > STEER_TEXT_MAX) throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
     const w = this.store.getWorker(workerId);
     if (!w || w.role === "queen") throw Object.assign(new Error("unknown bee"), { status: 404 });
+    if (w.role === "direct") throw Object.assign(new Error("Direct model chat: send your next message in its thread instead (it queues until this reply finishes)"), { status: 409 });
     const note = text.trim();
     const queued = this.queuedIds.has(workerId) && QUEUED_STATUSES.includes(w.status);
     const active = this.activeWorkers.has(workerId) && w.status === "working";
@@ -522,6 +525,9 @@ export class Orchestrator {
     const project = thread.projectId ? this.store.getProject(thread.projectId) : (this.store.state?.activeProjectId ? this.store.getProject(this.store.state.activeProjectId) : null);
     if (!project?.path) throw Object.assign(new Error("Draft to notes.md needs a project (select one first)"), { status: 400 });
     const slash = parseSlash(text);
+    // v1.2.6: no one-shot slash -> the thread's pinned Direct model drafts the note (exact CLI + model + effort)
+    const dm = !slash.provider ? thread.directModel : null;
+    if (dm?.providerId) { slash.provider = dm.providerId; slash.model = dm.model || ""; slash.effort = slash.effort || dm.effort || null; }
     if (!slash.provider || slash.queen) throw Object.assign(new Error("Draft to notes.md needs a worker model (Local, Qwen, G-Opus, Opus, Astra...), not Queen Bee"), { status: 400 });
     if (this.mode(threadId) === "readonly") throw Object.assign(new Error("Read-Only conversation: notes.md is not written"), { status: 409 });
     const note = slash.text.trim();
@@ -538,7 +544,18 @@ export class Orchestrator {
       "", "## User note", note,
     ].join("\n");
     const taskType = ["qwen", "local", "ollama", "lmstudio"].includes(slash.provider) ? "read_heavy" : "summarize";
-    const results = await this.runWorkers({ threadId, project, items: [{ task, taskType, provider: slash.provider, effort: slash.effort || "low", readOnly: true }], manual: true, approved: true });
+    const st = await this.routerState();
+    if (st.providers?.[slash.provider]?.runner === "generic") {
+      const why = `Draft to notes.md runs read-only, and ${st.providers[slash.provider].label || slash.provider} does not support Read-Only mode - pick another model.`;
+      this.store.addMessage(threadId, { role: "system", text: `notes.md not written: ${why}` });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false });
+      return { ok: false, error: why };
+    }
+    // v1.2.6: respect the model's own effort support (a no-effort model such as Haiku 4.5 gets no --effort flag at all)
+    let effort = slash.effort || "low";
+    const entry = typeof slash.model === "string" ? findCatalogModel(buildModelCatalog(st.providers), { providerId: slash.provider, model: slash.model }) : null;
+    if (entry) effort = entry.efforts.length ? ([slash.effort, entry.defaultEffort, "low"].find((e) => entry.efforts.includes(e)) || entry.efforts[0]) : NO_EFFORT;
+    const results = await this.runWorkers({ threadId, project, items: [{ task, taskType, provider: slash.provider, effort, readOnly: true, ...(typeof slash.model === "string" ? { model: slash.model } : {}) }], manual: true, approved: true });
     const r = results[0] || {};
     const answer = r.ok ? String(r.text || "").trim() : "";
     const providerId = r.providerId || slash.provider;
@@ -579,15 +596,17 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null }) {
     if (role === "worker") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
     try {
-      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: provider.model, role, task, readOnly: Boolean(readOnly), effort: effort || null, status: "working", startedAt: Date.now() });
+      // v1.2.6: model = explicit per-run model override (Direct model chat / pinned Draft model); record = extra fields
+      const hasModel = typeof model === "string";
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: hasModel ? (model || provider.model || "") : provider.model, role, task, readOnly: Boolean(readOnly), effort: effort || null, status: "working", startedAt: Date.now(), ...(record || {}) });
       let handle;
       try {
         handle = this.runners.startRun({
-          provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}),
+          provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, event: scrubDeep(ev, this.scrub) }),
         });
       } catch (e) {
@@ -611,7 +630,7 @@ export class Orchestrator {
     } finally {
       this.activeWorkers.delete(workerId);
       this.heavyWorkers.delete(workerId);
-      if (role === "worker") this.wakeGuardWaiters(); // a finished worker may free RAM / GPU / the heavy slot
+      if (role !== "queen") this.wakeGuardWaiters(); // a finished worker / direct chat may free RAM / GPU / the heavy slot
     }
   }
 
@@ -628,7 +647,9 @@ export class Orchestrator {
     if (!pick.ok) return { ok: false, error: pick.reason };
     const runner = pick.provider?.runner;
     const continuity = Boolean(threadId) && CLI_SESSION_RUNNERS.includes(runner) && typeof this.store.cliSessionFor === "function";
-    const stored = continuity ? this.store.cliSessionFor(threadId, runner) : null;
+    // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
+    // pasted recent history (handoff) instead of resuming, so switching back to 👑 Queen Bee keeps the full context.
+    const stored = continuity && !this.directTurnsSinceQueen(threadId) ? this.store.cliSessionFor(threadId, runner) : null;
     const make = async (resuming) => (typeof buildPrompt === "function" ? await buildPrompt({ resuming }) : prompt);
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -707,7 +728,7 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
 
   /** Relaunch a bee with a steering note (interrupt / follow-up). */
@@ -981,6 +1002,14 @@ export class Orchestrator {
 
     // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
     if (!(slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch)) await this.maybeAutoCompact(threadId, project);
+    // v1.2.6 Direct model chat: a pinned thread.directModel answers straight from its CLI (zero Queen Bee tokens). A
+    // one-shot /x slash typed on this message still wins for this message only (thread.directModel is untouched).
+    // Scheduled (unattended) runs and forceQueen hand-offs never take the direct path: they always follow the Hive
+    // path, so the SAVE lock, Queen review and the "Allow SAVE override" tick stay in force.
+    const pinned = this.store.getThread(threadId)?.directModel;
+    if (pinned?.providerId && !slash.provider && options.scheduled !== true && options.forceQueen !== true) {
+      return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief, readOnly: options.deepResearch === true });
+    }
     const telemetry = await this.getTelemetry();
     const ctxFor = async ({ resuming = false } = {}) => {
       let hardware = null;
@@ -1049,6 +1078,177 @@ export class Orchestrator {
     }
 
     return this.finish(threadId, project, results, slash.text, await ctxFor(), options.deepResearch === true);
+  }
+
+  // ------------------------------------------------ v1.2.6 Direct model chat (per-thread pinned CLI + model)
+
+  /** Did a Direct model reply land after the Queen's last reply in this thread? (Then her native session is stale.) */
+  directTurnsSinceQueen(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m?.role === "queen") return false;
+      if (m?.meta?.direct === true) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The native session a Direct turn on `runner` may resume: only when the thread's latest assistant reply came from
+   * that same direct session (cliSessions["direct:<runner>"]), or - for an imported Claude Code / Codex chat nobody has
+   * answered in Hivemind yet - the imported chat's own session. Anything in between (Queen / Hive / another CLI) means a
+   * fresh session with the pasted recent history instead, so no CLI ever resumes another CLI's session id.
+   */
+  directResumeId(threadId, runner) {
+    const key = directSessionKey(runner);
+    if (!key || typeof this.store.cliSessionFor !== "function") return null;
+    const list = this.store.getMessages?.(threadId) || [];
+    let last = null;
+    for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m && m.role !== "user" && m.role !== "system") { last = m; break; } }
+    if (last?.meta?.direct === true) return last.meta.directSession === key ? this.store.cliSessionFor(threadId, key) : null;
+    const t = this.store.getThread(threadId);
+    if ((!last || last.meta?.imported === true) && t?.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) return t.resumeSessionId;
+    return null;
+  }
+
+  /** Prompt for a Direct model turn (a resumed native session gets only the new message, a fresh one the handoff). */
+  directPrompt(threadId, { resuming = false, project = null, readOnly = false, text = "", brief = "", label = "" } = {}) {
+    const lines = [];
+    if (!resuming) {
+      lines.push(`You are ${label || "the selected model"}, chatting directly with the user in Hivemind Desktop (Direct model chat: no Queen Bee orchestration, answer the user yourself).`);
+      lines.push(project?.path ? `Project: ${project.name} (${project.path}) - this folder is your working directory.` : "No project folder is selected.");
+    }
+    if (readOnly) lines.push("Permissions: READ-ONLY for this turn - do not edit files or run mutating commands; answer and analyse only.");
+    else if (!resuming) lines.push("Permissions: Turbo - you may read and edit files in the project folder.");
+    if (brief) lines.push("", brief);
+    if (!resuming) {
+      const all = this.store.getMessages(threadId) || [];
+      const prior = all.length && all[all.length - 1]?.role === "user" ? all.slice(0, -1) : all;
+      const hist = prior.slice(-20);
+      if (hist.length) {
+        lines.push("", "## Recent thread history (handoff)");
+        for (const m of hist) lines.push(`[${m.role}${m.meta?.modelLabel ? ` · ${oneLine(m.meta.modelLabel, 60)}` : ""}] ${String(m.text || "").slice(0, 4000)}`);
+      }
+      lines.push("", "## New message from the user");
+    }
+    lines.push(text);
+    return lines.join("\n");
+  }
+
+  /**
+   * One Direct model turn: the thread's pinned { providerId, model, effort } answers straight from its CLI / local
+   * server. Zero Queen Bee calls; SAVE is overridden (the user picked this model). Still honors END NOW, the worker
+   * slot pool + hardware guards, the thread's permission mode (anything but Turbo runs read-only, so read-only Claude
+   * runs get the strict empty MCP config), per-turn checkpoints, real usage + duration and native --resume continuity.
+   * The run is a visible `role: "direct"` bee (Bees panel: Buzzing Now, Stop ■).
+   */
+  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", readOnly: forceReadOnly = false } = {}) {
+    const dm = this.store.getThread(threadId)?.directModel || null;
+    const label = dm?.label || dm?.model || dm?.providerId || "Direct model";
+    this.emit("orchestrator", { threadId, phase: "start", direct: true, providerId: dm?.providerId || null, model: dm?.model ?? null });
+    const stop = (msgText, reason) => {
+      const msg = this.store.addMessage(threadId, { role: "system", text: msgText, meta: { direct: true, providerId: dm?.providerId || null, modelLabel: label } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason });
+      return { ok: false, direct: true, error: msgText, reason, messageId: msg.id };
+    };
+    if (!dm?.providerId) return stop("No Direct model is pinned on this thread.", "missing");
+    if (this.store.getProtocol() === "end_now") return stop(`END NOW is active - ${label} was not started.`, "end_now");
+    const st = await this.routerState();
+    const provider = st.providers?.[dm.providerId];
+    const entry = findCatalogModel(buildModelCatalog(st.providers), dm);
+    if (!provider || !entry) return stop(`${label} is not available on this PC any more - pick another model or 👑 Queen Bee in the model menu.`, "missing");
+    if (provider.available === false || provider.enabled === false) return stop(`${label} (${provider.label || provider.id}) is not installed, not reachable or switched off - pick another model or 👑 Queen Bee.`, "unavailable");
+    const eff = entry.efforts.length ? [effort, dm.effort, entry.defaultEffort].find((e) => entry.efforts.includes(e)) || null : null;
+    const runEffort = eff || "none"; // "none": no effort flag at all for models without an effort control
+    const workerId = `direct_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const task = `Direct chat · ${label}`;
+    const record = { direct: true, modelLabel: label, cli: entry.cli };
+    const model = dm.model || provider.model || "";
+    const modeNow = () => this.mode(threadId);
+    this.queuedIds.add(workerId);
+    this.safeUpsertWorker({ id: workerId, threadId, role: "direct", providerId: provider.id, model, task, effort: eff, readOnly: forceReadOnly || modeNow() !== "turbo", status: "queued", queuedAt: Date.now(), ...record });
+    const t0 = Date.now();
+    let release = null;
+    const blocked = (reason) => {
+      this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
+      this.safeUpsertWorker({ id: workerId, status: "blocked", error: reason, endedAt: Date.now() });
+      return stop(`${label} not started: ${reason}`, "blocked");
+    };
+    // Worker slot pool + hardware anti-lockup guards (same rules as Hive bees; no launch stagger for a live chat).
+    for (;;) {
+      if (this.cancelledIds.has(workerId)) return blocked("cancelled by user");
+      try { release = await this.acquireWorkerSlot(workerId); } catch (e) { return blocked(e.message); }
+      if (this.cancelledIds.has(workerId)) { release(); return blocked("cancelled by user"); }
+      if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
+      let g = { ok: true };
+      if (this.checkGuards) {
+        try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code", direct: true } })) || { ok: true }; } catch { g = { ok: true }; }
+      }
+      if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
+      if (g.ok !== false) break;
+      release(); release = null;
+      if (Date.now() - t0 >= this.guardMaxWaitMs) return blocked(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
+      this.safeUpsertWorker({ id: workerId, waitReason: g.reason || "hardware guard" });
+      this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason, direct: true });
+      try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { return blocked(e.message); }
+    }
+    this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
+    try {
+      const mode = modeNow();
+      const readOnly = forceReadOnly || mode !== "turbo";
+      // Aider / OpenCode (generic runner) have no read-only switch: never launch them for a read-only turn.
+      if (readOnly && provider.runner === "generic") {
+        this.safeUpsertWorker({ id: workerId, status: "blocked", error: "read-only not supported", endedAt: Date.now() });
+        return stop(`${label} does not support Read-Only / Request Review mode (it cannot be stopped from editing files) - it was not started. Switch this conversation to Turbo, or choose another model in the model menu.`, "readonly_unsupported");
+      }
+      let begun = null;
+      if (!readOnly && this.checkpoints && project?.path) { try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; } }
+      const runner = provider.runner;
+      const key = directSessionKey(runner);
+      const stored = key ? this.directResumeId(threadId, runner) : null;
+      const once = (resume) => {
+        this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
+        const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label });
+        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record });
+      };
+      const t1 = Date.now();
+      let res = await once(stored);
+      let session = stored ? { runner, resumed: true } : null;
+      if (stored && looksLikeResumeFailure(res)) {
+        this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: provider.id, direct: true });
+        this.forgetSession(threadId, key, stored);
+        res = await once(null);
+        session = { runner, resumed: false, fallback: true };
+      }
+      const durationMs = Date.now() - t1;
+      if (key && res.sessionId && (res.ok || String(res.text || "").trim())) {
+        try { this.store.setCliSession(threadId, key, res.sessionId); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
+        session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId };
+      }
+      let cp = null;
+      if (begun) {
+        try {
+          const turnIndex = Math.max(0, this.store.getMessages(threadId).filter((m) => m.role === "user").length - 1);
+          cp = await this.checkpoints.end(begun, { turnIndex, projectId: project?.id || null });
+          if (cp) pushCheckpoint(this.store, threadId, cp);
+        } catch (e) { cp = null; this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` }); }
+        if (cp) this.emit("checkpoint", { threadId, checkpointId: cp.checkpointId, filesChanged: cp.filesChanged });
+      }
+      const answer = String(res.text || "").trim()
+        ? res.text
+        : (res.stopped ? `${label} stopped.` : `${label} unavailable: ${res.error || String(res.stderr || "").trim().slice(-400) || "run failed"}`);
+      const note = mode === "readonly" ? "\n\nRead-Only mode active - no edits." : (mode === "review" && readOnly && !forceReadOnly ? "\n\nRequest Review mode: Direct models answer read-only - switch to Turbo to let them edit." : "");
+      const meta = {
+        direct: true, directSession: key, workerId, providerId: provider.id, model, modelLabel: label, effort: eff,
+        ok: Boolean(res.ok), stopped: Boolean(res.stopped), readOnly,
+        ...(session ? { cliSession: session } : {}), ...queenActivityMeta({ durationMs, steps: res.steps }),
+        ...(cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {}),
+      };
+      const msg = this.store.addMessage(threadId, { role: "worker", text: answer + note, meta, usage: res.usage });
+      this.linkCheckpoint(threadId, cp, msg);
+      this.emit("orchestrator", { threadId, phase: "done", ok: Boolean(res.ok), direct: true });
+      return { ok: Boolean(res.ok), direct: true, providerId: provider.id, model, effort: eff, workerId, messageId: msg.id, stopped: Boolean(res.stopped), usage: res.usage || null, durationMs, ...(session ? { session } : {}), ...(cp ? { checkpoint: cp } : {}) };
+    } finally { release?.(); }
   }
 
   /**

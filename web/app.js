@@ -1,7 +1,7 @@
 import { createComposerMenu, groupThreadsByOrigin, steerRequest } from "./composer_menu.js";
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
-import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete } from "./api.js";
+import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
@@ -724,7 +724,8 @@ const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[
 
 function workerCard(w, text, { live = false, usage = null } = {}) {
   const pid = w?.providerId || "";
-  const name = w?.name || w?.id || "worker";
+  // v1.2.6: a Direct model bee shows its friendly model label, never the raw direct_... worker id
+  const name = w?.modelLabel || w?.name || (w?.role === "direct" ? (w?.model || "Direct model") : w?.id) || "worker";
   const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "";
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
@@ -767,6 +768,14 @@ function renderChat(force = false) {
       html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge)}</div>`);
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
+    } else if (m.role === "worker" && m.meta?.direct === true) {
+      // v1.2.6 Direct model reply: a plain chat reply; the footer names the exact CLI + model + effort that answered
+      const key = cliIconKey(m.meta.providerId || "");
+      const eff = { low: "Low", medium: "Med", high: "High", xhigh: "Extra" }[m.meta.effort] || "";
+      const badge = `<span class="mf-who direct" style="--wc:${esc(providerColor(m.meta.providerId || ""))}"><span class="cli-badge" data-cli="${esc(key)}">${cliBadgeHtml(key, appearance.cliIcons, { size: 14 })}</span>${esc([m.meta.modelLabel || m.meta.model || longName(m.meta.providerId || ""), eff].filter(Boolean).join(" · "))}<span class="direct-tag">Direct</span>${m.meta.stopped ? " · stopped" : ""}</span>`;
+      html.push(`<div class="msg queen direct" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>`);
+      const pills = cpPillsHtml(m);
+      if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
       html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text, { usage: m.usage })}</div>`);
@@ -776,13 +785,13 @@ function renderChat(force = false) {
   });
   // live workers of this thread (streaming output)
   const carded = new Set(msgs.filter((m) => m.role === "worker").map((m) => m.meta?.workerId));
-  for (const w of (S.st?.workers || []).filter((x) => x.threadId === S.threadId && x.status === "working" && x.role === "worker" && !carded.has(x.id))) {
+  for (const w of (S.st?.workers || []).filter((x) => x.threadId === S.threadId && x.status === "working" && (x.role === "worker" || x.role === "direct") && !carded.has(x.id))) {
     html.push(`<div class="msg"><div></div>${workerCard(w, (S.live.get(w.id) || "").slice(-1200) || "_working…_", { live: true })}</div>`);
   }
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   const th = S.thinking.get(S.threadId);
-  if (th) html.push(`<div class="typing">Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}…</div>`);
+  if (th) html.push(`<div class="typing">${th === "direct" ? `${esc(currentThread()?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`}…</div>`);
   if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New</b> to start chatting."}</div>`);
   list.innerHTML = html.join("");
   scrollChat(force);
@@ -1249,7 +1258,16 @@ const composerMenu = createComposerMenu({ $, api, S, settings, project: activePr
       S.threadId = t.id; localStorage.setItem("hmd_thread", t.id);
     }
     await api(`/api/threads/${S.threadId}/permission`, { mode }); await refreshState();
-  }
+  },
+  // v1.2.6: pin a Direct model on this thread (null = 👑 Queen Bee / Hive mode); a new chat gets its thread first.
+  async setDirectModel(directModel) {
+    if (!S.threadId) {
+      const t = await api("/api/threads", { projectId: activeProject()?.id, title: "New chat" });
+      S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
+    }
+    await apiPatch(`/api/threads/${encodeURIComponent(S.threadId)}`, { directModel }); await refreshState();
+    toast(directModel ? `Pinned ${currentThread()?.directModel?.label || "model"} on this thread` : "👑 Queen Bee (Hive Mode) is back on this thread", { ms: 1600 });
+  },
 });
 /** One attachment pipeline for the + picker, Ctrl+V image paste and drag-and-drop onto the Chat pane (v1.2.5). */
 async function attachFiles(files, { pasted = false } = {}) {
@@ -1363,7 +1381,7 @@ async function send() {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
     const sent = await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
     // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
-    if (sent?.queued) { toast(`Queen Bee is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
+    if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
     composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
     await refreshState(); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
@@ -1941,7 +1959,7 @@ function connect() {
   on("orchestrator", (d) => {
     if (d?.phase === "guard_wait") toast(`Held back: ${d.reason}`, { ms: 4000 });
     if (!d?.threadId) return;
-    if (d.phase === "done") S.thinking.delete(d.threadId); else if (["start", "queen", "review"].includes(d.phase)) S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen");
+    if (d.phase === "done") S.thinking.delete(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen");
     if (d.threadId === S.threadId) renderChat();
     if (d.phase === "done") { if (S.st?.activeProjectId) loadGit(); loadPlanned(); }
   });

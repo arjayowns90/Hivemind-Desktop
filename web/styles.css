@@ -1643,3 +1643,19 @@ body[data-palette="light"] .chat .msg .msg-body :not(pre) > code { color: #1e3a8
 .cp-pill.done { cursor: default; opacity: .65; }
 .cp-pills .cp-ask { font-size: 11.5px; color: var(--text-2); flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .dpanel[data-panel="diffs"] { overflow-x: hidden; }
+
+/* ---- v1.2.6 Direct per-thread CLI + model picker (grouped, scrollable, zero horizontal scrollbars) ---- */
+.composer-menu.model-pop { width: min(310px, calc(100% - 24px)); max-height: min(60vh, 480px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.composer-menu .mp-queen { font-weight: 600; }
+.composer-menu .mp-oneshot { color: #ffd54a; font-size: 12px; }
+.composer-menu .mp-grp { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: hidden; position: sticky; top: -8px; z-index: 1; background: #1b2029; }
+.composer-menu .mp-grp .mp-cli { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu .mp-badge { display: inline-flex; flex: none; width: 14px; height: 14px; }
+.composer-menu .mp-badge svg, .composer-menu .mp-badge img { width: 14px; height: 14px; border-radius: 50%; }
+.composer-menu .mp-model { padding-left: 28px; }
+.composer-menu .effort-row button:disabled { opacity: .4; cursor: not-allowed; }
+#btnModel.pinned { border-color: color-mix(in srgb, #10b981 55%, transparent); }
+.bz-direct { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px 0 3px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px; letter-spacing: .02em; color: #e6f7f0; background: #10b98133; border: 1px solid #10b98188; }
+.bz-direct svg { width: 11px; height: 11px; }
+.mf-who.direct .cli-badge { display: inline-flex; width: 14px; height: 14px; }
+.mf-who.direct .direct-tag { margin-left: 4px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 700; color: #e6f7f0; background: #10b98133; border: 1px solid #10b98188; }

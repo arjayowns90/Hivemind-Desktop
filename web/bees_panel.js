@@ -5,6 +5,8 @@
 //   4. ▾ FINISHED (N)                       collapsible responsive card grid with ✓ / ✕ / • corner badges (click -> Inspector)
 // Pure string rendering (no DOM), so the section order and markup are unit-tested in Node.
 
+import { cliIconSvg, cliIconKey } from "./cli_icons.js";
+
 export const BEE_SECTIONS = Object.freeze(["queen", "queued", "buzzing", "finished"]);
 export const SECTION_LABELS = Object.freeze({
   queen: "👑 QUEEN BEE (REVIEW & ESCALATION)", queued: "⏳ QUEUED", buzzing: "🐝 BUZZING NOW", finished: "FINISHED",
@@ -18,6 +20,7 @@ const isQueen = (w) => w?.role === "queen";
 export function beeDisplayName(w) {
   if (!w) return "Queen Bee";
   if (isQueen(w) || /^queen[_-]/i.test(String(w.id || ""))) return "Queen Bee";
+  if (w.role === "direct") return w.name || "Direct chat"; // v1.2.6
   return w.name || w.id;
 }
 
@@ -107,6 +110,15 @@ export function worktreeHtml(w, { actions = false } = {}) {
     + `<button type="button" class="bz-wt-btn bad" data-wt-discard="${id}" data-tip="Remove the worktree and its hmd/* branch (asks first)">Discard</button></span></div>`;
 }
 
+/**
+ * v1.2.6: a Direct model chat (thread pinned to one CLI + model, no Queen Bee) gets its own "Direct" tag with the CLI
+ * badge, so it never reads as a Hive wave worker. "" for every other bee.
+ */
+export function directTagHtml(w) {
+  if (w?.role !== "direct") return "";
+  return `<span class="bz-direct" data-tip="Direct model chat - answers this thread itself, no Queen Bee">${cliIconSvg(cliIconKey(w.providerId || ""), { size: 11 })}Direct</span>`;
+}
+
 const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Failed"], blocked: ["bad", "✕", "Blocked"], stopped: ["off", "•", "Stopped"] };
 
 /**
@@ -140,7 +152,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   const queuedHtml = queued.length
     ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 26 })}${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
         <div class="bz-role bz-wait">${esc(firstLine(w.waitReason || w.error || "Waiting for a free worker slot"))}</div></div>
         <div class="bz-right"><button type="button" class="bz-btn bz-cancel" data-cancel="${esc(w.id)}" aria-label="Cancel queued bee" data-tip="Cancel this queued bee">×</button></div></div>`).join("")}</div>`
     : `<div class="bz-empty slim">No bees queued.</div>`;
@@ -149,7 +161,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   const buzzHtml = buzzing.length
     ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${pill(w, w.providerId)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
         <div class="bz-role">${esc(firstLine(w.task))}</div>${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span><button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop worker" data-tip="Stop this worker">■</button></div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
@@ -162,7 +174,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
       const d = w.startedAt && w.endedAt ? fmtDur(w.endedAt - w.startedAt) : "—";
       return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span><span class="bz-dur">${esc(d)}</span></div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
         <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${worktreeHtml(w, { actions: true })}</div></div>`;
     }).join("")}</div>${finished.length > shown.length ? `<div class="bz-more">+${finished.length - shown.length} older</div>` : ""}` : "";
 
@@ -175,7 +187,8 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
 /** Model pill text: provider short name + effort ("Astra High"), or the worker's own model label. */
 export function modelLabel(w, shortName = (p) => p) {
   if (!w) return "";
-  const base = shortName(w.providerId || "") || w.model || "";
+  // v1.2.6: a Direct chat shows the exact pinned model ("Sonnet 5.5 Med"), not just the seat name
+  const base = (w.role === "direct" && w.modelLabel) || shortName(w.providerId || "") || w.model || "";
   const eff = { low: "Low", medium: "Med", high: "High", xhigh: "XHigh" }[w.effort] || "";
   return eff ? `${base} ${eff}` : base;
 }

@@ -1,6 +1,7 @@
 import { splitLead, joinLead, PROVIDER_PILLS, EFFORT_CMDS } from "./commands_strip.js";
 import { openSketchpad } from "./sketchpad.js";
 import { beeSections } from "./bees_panel.js";
+import { cliBadgeHtml } from "./cli_icons.js";
 
 const modes = {
   review: ["🔒", "Review", "Request Review", "Approve every worker dispatch & edit plan before anything runs."],
@@ -9,6 +10,29 @@ const modes = {
 };
 const research = { webSearch: "🌐 Web search", deepResearch: "🔬 Deep research" };
 const efforts = { "/low": "Low", "/med": "Med", "/high": "High", "/extra": "Extra" };
+
+// ---- v1.2.6 grouped CLI -> Models picker (per-thread pinned Direct model)
+export const QUEEN_OPTION = "👑 Queen Bee (Hive Mode)";
+export const EFFORT_LABELS = Object.freeze({ low: "Low", medium: "Med", high: "High", xhigh: "Extra" });
+export const EFFORT_BY_CMD = Object.freeze({ "/low": "low", "/med": "medium", "/high": "high", "/extra": "xhigh" });
+/** Picker sections: installed / reachable CLIs only, each with its selectable (available) models. */
+export function pickerGroups(catalog) {
+  return (Array.isArray(catalog) ? catalog : [])
+    .filter((g) => g && g.available && Array.isArray(g.models) && g.models.some((m) => m && m.available))
+    .map((g) => ({ ...g, models: g.models.filter((m) => m && m.available) }));
+}
+/** Is catalog model m the thread's pinned directModel? */
+export function isPinnedModel(dm, m) { return Boolean(dm && m) && dm.providerId === m.providerId && (dm.model || "") === (m.model || ""); }
+/** The catalog entry of a pinned directModel (or null). */
+export function catalogEntry(catalog, dm) {
+  for (const g of Array.isArray(catalog) ? catalog : []) for (const m of g?.models || []) if (isPinnedModel(dm, m)) return { ...m, icon: g.icon, cliLabel: g.label };
+  return null;
+}
+/** The directModel PATCH body for a picked catalog model (keeps the current pinned effort when the new model supports it). */
+export function directModelPick(m, current = null) {
+  const effort = m.efforts?.length ? (m.efforts.includes(current?.effort) ? current.effort : (m.defaultEffort || m.efforts[0])) : null;
+  return { providerId: m.providerId, model: m.model || "", effort };
+}
 
 /** v1.2.2 Direct Bee Steering modes per bee section. */
 export const STEER_LABELS = Object.freeze({ append: "Append to brief", followup: "Queue follow-up", interrupt: "Interrupt & steer" });
@@ -25,7 +49,8 @@ export function beeDisplayName(w, shortName = (p) => p) {
 /** Steerable bees: [{ w, kind: "queued" | "buzzing" }] (queued first, in queue order). */
 export function steerableBees(workers) {
   const { queued, buzzing } = beeSections(workers || []);
-  return [...queued.map((w) => ({ w, kind: "queued" })), ...buzzing.map((w) => ({ w, kind: "buzzing" }))];
+  const hive = (w) => w.role !== "direct"; // v1.2.6: a Direct chat is steered by sending the next message in its thread
+  return [...queued.filter(hive).map((w) => ({ w, kind: "queued" })), ...buzzing.filter(hive).map((w) => ({ w, kind: "buzzing" }))];
 }
 
 /**
@@ -55,7 +80,7 @@ export function groupThreadsByOrigin(threads) {
   return { native, groups };
 }
 
-export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, attach, applyExtensions, openSlash, toast, shortName = (p) => p, onRelayChange = () => {} }) {
+export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, setDirectModel = async () => {}, attach, applyExtensions, openSlash, toast, shortName = (p) => p, onRelayChange = () => {} }) {
   const pop = $("#composerMenu"), composer = $("#composer");
   const flags = { webSearch: false, deepResearch: false };
   // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
@@ -66,6 +91,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     sequence++; panel = name; pop.replaceChildren(); pop.hidden = false;
     $("#slashPop").hidden = true;
     pop.classList.toggle("right", right);
+    pop.classList.toggle("model-pop", name === "model");
     const h = document.createElement("strong"); h.textContent = title; pop.append(h);
   }
   function button(label, fn, hint = "", parent = pop) {
@@ -99,11 +125,16 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
       if (!live) { relay.steer = null; showFlags(); onRelayChange(); }
       else if (live.kind !== relay.steer.kind) { relay.steer = { ...relay.steer, kind: live.kind, mode: live.kind === "queued" ? "append" : "followup" }; showFlags(); onRelayChange(); }
     }
-    if (relay.draft && !model) { relay.draft = false; showFlags(); onRelayChange(); }
-    const [icon, label] = modelPillLabel({ steer: relay.steer, model, draft: relay.draft, effortLabel: efforts[lead.effort] || (model ? (command?.provider === "fable" ? "High" : "Med") : "") });
+    // v1.2.6: no one-shot slash typed -> the thread's pinned Direct model (it stays on #btnModel across every turn)
+    const dm = thread()?.directModel || null;
+    const shown = model || (dm ? dm.label || dm.model || dm.providerId : null);
+    if (relay.draft && !shown) { relay.draft = false; showFlags(); onRelayChange(); }
+    const effortLabel = efforts[lead.effort] || (model ? (command?.provider === "fable" ? "High" : "Med") : (dm ? EFFORT_LABELS[dm.effort] || "" : ""));
+    const [icon, label] = modelPillLabel({ steer: relay.steer, model: shown, draft: relay.draft, effortLabel });
     pill("#btnModel", icon, label);
     $("#btnModel").classList.toggle("steering", Boolean(relay.steer));
     $("#btnModel").classList.toggle("drafting", relay.draft);
+    $("#btnModel").classList.toggle("pinned", Boolean(dm && !model && !relay.steer));
     const mode = modes[thread()?.permissionMode || S.st?.settings?.safety?.defaultPermissionMode] || modes.turbo;
     pill("#btnPermissions", mode[0], mode[1]);
   }
@@ -123,22 +154,59 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     close(); composer.focus();
     return true;
   }
+  /** v1.2.6: pin a catalog model on this thread (PATCH directModel); a typed one-shot provider slash is dropped. */
+  async function pickModel(m) {
+    if (relay.steer) setSteer(null);
+    await setDirectModel(directModelPick(m, thread()?.directModel || null));
+    const lead = splitLead(composer.value);
+    if (lead.prov) composer.value = joinLead({ ...lead, prov: null });
+    close(); changed();
+  }
   function modelPanel() {
     start("model", "Model & effort", true);
     const lead = splitLead(composer.value);
+    const dm = thread()?.directModel || null;
+    const catalog = S.st?.modelCatalog || [];
     if (relay.steer) button("✕ Stop steering " + relay.steer.name, () => { setSteer(null); modelPanel(); }, "back to chat");
-    button("👑 Queen Bee (Auto)", () => { if (relay.steer) setSteer(null); setLead("prov", null); }, !lead.prov && !relay.steer ? "✓" : "");
-    for (const [cmd,label] of [...PROVIDER_PILLS, ["/d", "Aider"], ["/oc", "OpenCode"]]) {
-      if (S.st?.slashCommands?.some(r => r.cmd === cmd && (r.installed || r.available)))
-        button(label, () => setLead("prov", cmd), lead.prov === cmd ? "✓" : cmd);
+    const queen = button(QUEEN_OPTION, async () => {
+      if (relay.steer) setSteer(null);
+      if (dm) await setDirectModel(null);
+      if (lead.prov) composer.value = joinLead({ ...splitLead(composer.value), prov: null });
+      changed(); modelPanel();
+    }, !dm && !lead.prov && !relay.steer ? "✓" : "");
+    queen.classList.add("mp-queen"); queen.setAttribute("aria-pressed", String(!dm && !lead.prov && !relay.steer));
+    // A typed one-shot slash (/o, /a, ...) answers this ONE message; the pinned model / Queen takes over again after.
+    if (lead.prov) {
+      const one = button("One-shot " + lead.prov + " · this message only", () => setLead("prov", null), "× clear");
+      one.classList.add("mp-oneshot");
+    }
+    for (const g of pickerGroups(catalog)) {
+      const h = document.createElement("div"); h.className = "menu-sec mp-grp"; h.dataset.cli = g.cli;
+      const badge = document.createElement("span"); badge.className = "cli-badge mp-badge";
+      badge.innerHTML = cliBadgeHtml(g.icon, S.st?.settings?.appearance?.cliIcons || null, { size: 14 });
+      const name = document.createElement("span"); name.className = "mp-cli"; name.textContent = g.label;
+      h.append(badge, name); pop.append(h);
+      for (const m of g.models) {
+        const on = isPinnedModel(dm, m) && !lead.prov;
+        const b = button(m.label, () => pickModel(m), on ? "✓" : "");
+        b.classList.add("mp-model"); b.dataset.key = m.key; b.setAttribute("aria-pressed", String(on));
+      }
     }
     const row = document.createElement("div"); row.className = "effort-row"; pop.append(row);
-    for (const cmd of EFFORT_CMDS) button(efforts[cmd], () => setLead("effort", cmd), lead.effort === cmd ? "✓" : "", row);
-    // v1.2.2 Draft-to-notes.md relay: only for a non-Queen worker model (zero Queen tokens).
-    if (lead.prov && !relay.steer) {
+    // Effort: a pinned model's effort is saved on the thread; otherwise (Queen / one-shot slash) it is a lead prefix.
+    const entry = dm && !lead.prov ? catalogEntry(catalog, dm) : null;
+    for (const cmd of EFFORT_CMDS) {
+      if (entry) {
+        const e = EFFORT_BY_CMD[cmd];
+        const b = button(efforts[cmd], async () => { await setDirectModel({ providerId: dm.providerId, model: dm.model || "", effort: e }); sync(); modelPanel(); }, dm.effort === e ? "✓" : "", row);
+        if (!entry.efforts.includes(e)) { b.disabled = true; b.title = entry.efforts.length ? `${entry.label} supports ${entry.efforts.map((x) => EFFORT_LABELS[x]).join(" / ")}` : `${entry.label} has no effort setting`; }
+      } else button(efforts[cmd], () => setLead("effort", cmd), lead.effort === cmd ? "✓" : "", row);
+    }
+    // v1.2.2 Draft-to-notes.md relay: only for a non-Queen model (one-shot slash or the pinned model; zero Queen tokens).
+    if ((lead.prov || dm) && !relay.steer) {
       const d = button(DRAFT_LABEL, () => { relay.draft = !relay.draft; showFlags(); sync(); onRelayChange(); modelPanel(); }, relay.draft ? "✓" : "notes.md", pop);
       d.classList.add("relay-item"); d.setAttribute("aria-pressed", String(relay.draft));
-      const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = "This worker structures your note and Hivemind appends it to <project>/notes.md — Queen Bee is not called."; d.append(help);
+      const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = "This model structures your note and Hivemind appends it to <project>/notes.md — Queen Bee is not called."; d.append(help);
     }
     // v1.2.2 Direct Bee Steering: every Queued / Buzzing Now bee.
     const bees = steerableBees(S.st?.workers);

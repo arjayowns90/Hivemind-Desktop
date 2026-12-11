@@ -183,10 +183,14 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     for (;;) {
       const msgs = store.getMessages(thread.id);
       const i = msgs.findIndex((m) => m.id === msg.id);
-      const reply = msgs.slice(i + 1).find((m) => m.role === "queen" || m.role === "system");
+      // v1.2.6: a Voice thread pinned to a Direct model answers with a direct reply (role "direct", or a worker
+      // message flagged meta.direct) instead of a Queen reply.
+      const isDirect = (m) => m.role === "direct" || (m.role === "worker" && m.meta?.direct === true);
+      const reply = msgs.slice(i + 1).find((m) => m.role === "queen" || isDirect(m) || m.role === "system");
       if (reply) {
-        const spoken = reply.role === "queen" ? plainSpeech(reply.text) : `Queen Bee could not answer: ${plainSpeech(reply.text)}`;
-        return { result: spoken, reply: reply.text, threadId: thread.id, ok: reply.role === "queen" };
+        const answered = reply.role === "queen" || isDirect(reply);
+        const spoken = answered ? plainSpeech(reply.text) : `Queen Bee could not answer: ${plainSpeech(reply.text)}`;
+        return { result: spoken, reply: reply.text, threadId: thread.id, ok: answered };
       }
       if (Date.now() - t0 > waitMs) return { result: "Queen Bee is still thinking. Her reply will appear in the Voice chat thread.", threadId: thread.id, pending: true };
       await new Promise((r) => setTimeout(r, pollMs));

@@ -73,6 +73,105 @@ export const PROVIDER_CATALOG = {
   },
 };
 
+// ---------------------------------------------------------------- v1.2.6 per-CLI model catalog (Direct model chat)
+
+/**
+ * A model id handed to a CLI (`--model <id>` / `-m <id>`) or a local server. Strict allow-list: letters, digits and
+ * . _ : @ / - only, 1..120 chars, and never a leading "-" (so a model id can never be read as a CLI flag).
+ */
+export const MODEL_ID_RE = /^[A-Za-z0-9._:@/-]{1,120}$/;
+export function isValidModelId(v) { return typeof v === "string" && MODEL_ID_RE.test(v) && !v.startsWith("-"); }
+
+/** Effort levels the composer can pin (Low / Med / High / Extra). */
+export const MODEL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh"]);
+const E4 = Object.freeze(["low", "medium", "high", "xhigh"]);
+const E3 = Object.freeze(["low", "medium", "high"]);
+const NONE = Object.freeze([]);
+const mdl = (providerId, model, label, efforts, defaultEffort = efforts.length ? "medium" : null) => Object.freeze({ providerId, model, label, efforts, defaultEffort });
+
+/**
+ * Static model lists per CLI. `model` is the exact id the runner passes to the CLI ("" = the CLI's own default, no
+ * flag). Antigravity (agy) ids are base ids: runners.agyModelId() appends the effort suffix (claude-sonnet-5-5-high),
+ * and Opus / Sonnet / Carbon top out at High. Copilot ids use its own dotted names (`copilot help config`).
+ * Local model servers (Ollama / LM Studio / custom) are filled in live from discovery in buildModelCatalog().
+ */
+export const CLI_MODELS = Object.freeze({
+  claude: Object.freeze({ label: "Claude Code", icon: "claude", models: Object.freeze([
+    mdl("claude", "claude-fable-5-2", "Fable 5.2", E4, "high"),
+    mdl("claude", "claude-opus-5-5", "Opus 5.5", E4),
+    mdl("claude", "claude-sonnet-5-5", "Sonnet 5.5", E4),
+    mdl("claude", "claude-haiku-4-5", "Haiku 4.5", NONE),
+  ]) }),
+  codex: Object.freeze({ label: "Codex CLI", icon: "codex", models: Object.freeze([
+    mdl("codex", "gpt-6.2-astra", "GPT-6.2 Astra", E4),
+    mdl("codex", "gpt-6.2-sol", "GPT-6.2 Sol", E4),
+    mdl("codex", "gpt-5.4", "GPT-5.4", E4),
+    mdl("codex", "o4-mini", "o4-mini", E3),
+  ]) }),
+  agy: Object.freeze({ label: "Antigravity", icon: "antigravity", models: Object.freeze([
+    mdl("gclaude", "claude-opus-5-5", "Claude Opus 5.5", E3),
+    mdl("gclaude", "claude-sonnet-5-5", "Claude Sonnet 5.5", E3),
+    mdl("gemini", "gemini-4-neon", "Gemini 4 Neon", E4),
+    mdl("gemini", "gemini-4-carbon", "Gemini 4 Carbon", E3),
+    mdl("gemini", "gemini-4-hydrogen", "Gemini 4 Hydrogen", E4),
+  ]) }),
+  copilot: Object.freeze({ label: "GitHub Copilot", icon: "copilot", models: Object.freeze([
+    mdl("copilot", "", "Copilot (default)", NONE),
+    mdl("copilot", "claude-sonnet-5.5", "Claude Sonnet 5.5", NONE),
+    mdl("copilot", "claude-opus-5.5", "Claude Opus 5.5", NONE),
+    mdl("copilot", "gpt-6.2-sol", "GPT-6.2 Sol", NONE),
+    mdl("copilot", "gpt-6.2-astra", "GPT-6.2 Astra", NONE),
+    mdl("copilot", "gpt-5.3-codex", "GPT-5.3 Codex", NONE),
+  ]) }),
+  qwen: Object.freeze({ label: "Qwen Code", icon: "qwen", models: Object.freeze([
+    mdl("qwen", "", "Qwen (default)", NONE),
+    mdl("qwen", "qwen3-coder-plus", "Qwen3 Coder Plus", NONE),
+    mdl("qwen", "qwen3-coder-flash", "Qwen3 Coder Flash", NONE),
+  ]) }),
+  aider: Object.freeze({ label: "Aider", icon: "neutral", models: Object.freeze([mdl("aider", "", "Aider (default)", NONE)]) }),
+  opencode: Object.freeze({ label: "OpenCode", icon: "neutral", models: Object.freeze([mdl("opencode", "", "OpenCode (default)", NONE)]) }),
+});
+
+/**
+ * The live model picker catalog: [{ cli, label, icon, available, models: [{ key, providerId, model, label, efforts,
+ * defaultEffort, available }] }]. Static CLI groups are always listed (available = that seat is installed); every local
+ * model server contributes a group with EVERY model it reports right now. Model ids failing isValidModelId are dropped.
+ */
+/** A pinnable Direct model provider id (state_store.normalizeDirectModel uses the same rule). */
+export const DIRECT_PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}(?::[A-Za-z0-9_.-]{1,64})?$/;
+export function buildModelCatalog(providers = {}) {
+  const provs = providers && typeof providers === "object" ? providers : {};
+  const ok = (p) => Boolean(p) && p.available !== false && p.enabled !== false;
+  const groups = [];
+  for (const [cli, g] of Object.entries(CLI_MODELS)) {
+    const models = g.models
+      .filter((m) => provs[m.providerId])
+      .map((m) => ({ key: `${m.providerId}::${m.model}`, providerId: m.providerId, model: m.model, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, available: ok(provs[m.providerId]) }));
+    if (models.length) groups.push({ cli, label: g.label, icon: g.icon, available: models.some((m) => m.available), models });
+  }
+  for (const p of Object.values(provs)) {
+    if (!p || p.tier !== "local" || p.runner !== "local") continue;
+    // a custom local endpoint id that could never be pinned (spaces, odd characters) is not offered in the picker
+    if (typeof p.id !== "string" || !DIRECT_PROVIDER_RE.test(p.id)) continue;
+    const names = [...new Set((Array.isArray(p.models) ? p.models : []).filter(isValidModelId))];
+    if (!names.length) continue;
+    groups.push({
+      cli: p.id, label: p.label || p.id, icon: "local", available: ok(p),
+      models: names.map((n) => ({ key: `${p.id}::${n}`, providerId: p.id, model: n, label: n, efforts: [], defaultEffort: null, available: ok(p) })),
+    });
+  }
+  return groups;
+}
+
+/** The catalog entry for { providerId, model } (or null). */
+export function findCatalogModel(catalog, { providerId, model } = {}) {
+  for (const g of Array.isArray(catalog) ? catalog : []) {
+    const hit = (g.models || []).find((m) => m.providerId === providerId && m.model === (model ?? ""));
+    if (hit) return { ...hit, cli: g.cli, cliLabel: g.label, icon: g.icon };
+  }
+  return null;
+}
+
 export const DEFAULT_ORDER = [
   "gclaude", "claude", "codex", "copilot", "qwen", "gemini", "aider", "opencode", "ollama", "lmstudio", "fable",
 ];
@@ -373,4 +472,22 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
     };
   }
   return { at: Date.now(), clis, local, providers };
+}
+
+/**
+ * v1.2.6: validate a requested thread.directModel against the live catalog. Returns the canonical
+ * { providerId, model, label, effort } (label always from the catalog, effort clamped to what that model supports;
+ * null when it has no effort control) or throws a 400 error.
+ */
+export function canonicalDirectModel(dm, catalog) {
+  if (dm === null) return null;
+  if (!dm || typeof dm !== "object" || Array.isArray(dm)) throw Object.assign(new Error("directModel must be null or { providerId, model, effort }"), { status: 400 });
+  const model = dm.model == null ? "" : dm.model;
+  if (typeof model !== "string" || (model !== "" && !isValidModelId(model))) throw Object.assign(new Error("invalid model id"), { status: 400 });
+  const hit = findCatalogModel(catalog, { providerId: dm.providerId, model });
+  if (!hit) throw Object.assign(new Error(`unknown model '${model || "default"}' for '${String(dm.providerId || "").slice(0, 40)}'`), { status: 400 });
+  let effort = dm.effort == null ? hit.defaultEffort : dm.effort;
+  if (!hit.efforts.length) effort = null;
+  else if (!hit.efforts.includes(effort)) throw Object.assign(new Error(`effort must be one of ${hit.efforts.join(", ")}`), { status: 400 });
+  return { providerId: hit.providerId, model: hit.model, label: hit.label, effort };
 }

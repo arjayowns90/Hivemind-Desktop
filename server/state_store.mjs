@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS } from "./router.mjs";
-import { DEFAULT_ORDER, PROVIDER_CATALOG } from "./discovery.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE } from "./discovery.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
@@ -273,6 +273,36 @@ const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 export const CLI_SESSION_RUNNERS = Object.freeze(["claude", "codex"]);
 /** A CLI session id is a short opaque token (uuid-like); anything else is never passed to a command line. */
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,199}$/;
+
+// ------------------------------------------------ v1.2.6 per-thread pinned Direct model
+
+/**
+ * Direct model chats keep their OWN native CLI session per runner under thread.cliSessions["direct:<runner>"], apart
+ * from the Queen's cliSessions[runner], so a Claude session id is never resumed by Codex (or by the Queen) and back.
+ */
+export const DIRECT_SESSION_RUNNERS = Object.freeze(["claude", "codex", "agy"]);
+export const directSessionKey = (runner) => (DIRECT_SESSION_RUNNERS.includes(runner) ? `direct:${runner}` : null);
+const isSessionKey = (k) => CLI_SESSION_RUNNERS.includes(k) || DIRECT_SESSION_RUNNERS.some((r) => k === `direct:${r}`);
+
+const DIRECT_MODEL_RE = /^[A-Za-z0-9._:@/-]{1,120}$/;
+export const DIRECT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh"]);
+/**
+ * thread.directModel: null (= 👑 Queen Bee / Hive mode) or { providerId, model, label, effort }. Strict shape check
+ * (the server additionally checks the pick against the live model catalog). model "" = that CLI's own default model;
+ * a model id never starts with "-". Throws on anything else.
+ */
+export function normalizeDirectModel(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("directModel must be null or an object");
+  const providerId = v.providerId;
+  if (typeof providerId !== "string" || !DIRECT_PROVIDER_RE.test(providerId)) throw new Error("directModel.providerId is invalid");
+  const model = v.model == null ? "" : v.model;
+  if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-")))) throw new Error("directModel.model is invalid");
+  const label = typeof v.label === "string" ? v.label.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80) : "";
+  const effort = v.effort == null ? null : v.effort;
+  if (effort !== null && !DIRECT_EFFORTS.includes(effort)) throw new Error(`directModel.effort must be one of ${DIRECT_EFFORTS.join(", ")}`);
+  return { providerId, model, label: label || model || providerId, effort };
+}
 
 const tokenCount = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
 /** Normalize a turn's real usage ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd }) or null. */
@@ -666,6 +696,11 @@ export class StateStore {
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!this.state[k] || typeof this.state[k] !== "object") this.state[k] = base[k];
     stripRemovedProviders(this.state);
+    // v1.2.6: older threads have no directModel (= Queen Bee); a damaged value falls back to Queen Bee too.
+    for (const t of this.state.threads) {
+      if (!t || typeof t !== "object") continue;
+      try { t.directModel = normalizeDirectModel(t.directModel); } catch { t.directModel = null; }
+    }
     this.state.settings.voice = migrateVoice(this.state.settings.voice);
     try { Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} })); } catch {
       Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });
@@ -918,7 +953,7 @@ export class StateStore {
 
   addThread({ projectId, title } = {}) {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
-    const t = { id: newId("thr"), permissionMode: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
+    const t = { id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
     this.state.threads.push(t);
     this.state.messages[t.id] = [];
     this.save();
@@ -967,7 +1002,9 @@ export class StateStore {
       if (body.projectId !== null && (typeof body.projectId !== "string" || !this.getProject(body.projectId))) throw new Error("unknown project");
       patch.projectId = body.projectId;
     }
-    if (!Object.keys(patch).length) throw new Error("nothing to update (title, pinned, unread, archived or projectId)");
+    // v1.2.6: pin a Direct model on this thread (null = back to 👑 Queen Bee / Hive mode)
+    if ("directModel" in body) patch.directModel = normalizeDirectModel(body.directModel);
+    if (!Object.keys(patch).length) throw new Error("nothing to update (title, pinned, unread, archived, projectId or directModel)");
     return this.updateThread(id, patch);
   }
 
@@ -987,7 +1024,7 @@ export class StateStore {
     const now = Date.now();
     const t = {
       id: newId("thr"), permissionMode: src.permissionMode ?? null, projectId: src.projectId || null,
-      title: `${String(src.title || "Chat").slice(0, 190)} (fork)`, createdAt: now, updatedAt: now, forkedFrom: src.id,
+      title: `${String(src.title || "Chat").slice(0, 190)} (fork)`, createdAt: now, updatedAt: now, forkedFrom: src.id, directModel: src.directModel || null,
       ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
     };
     const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
@@ -1085,7 +1122,7 @@ export class StateStore {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
     const now = Date.now();
     const t = {
-      id: newId("thr"), permissionMode: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
+      id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
       importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
       ...(typeof importedCwd === "string" && importedCwd ? { importedCwd: importedCwd.slice(0, 1024) } : {}),
     };
@@ -1154,7 +1191,7 @@ export class StateStore {
   /** Remember the real CLI session id (Claude Code session_id / Codex thread_id) for this thread + runner. */
   setCliSession(threadId, runner, sessionId) {
     const t = this.getThread(threadId);
-    if (!t || !CLI_SESSION_RUNNERS.includes(runner)) return null;
+    if (!t || !isSessionKey(runner)) return null;
     const id = typeof sessionId === "string" && SESSION_ID_RE.test(sessionId) ? sessionId : null;
     const cur = t.cliSessions && typeof t.cliSessions === "object" ? t.cliSessions : {};
     if ((cur[runner] || null) === id) return cur;
@@ -1167,9 +1204,10 @@ export class StateStore {
   /** The stored CLI session id for this thread + runner (imported Claude / Codex chats fall back to their own id). */
   cliSessionFor(threadId, runner) {
     const t = this.getThread(threadId);
-    if (!t || !CLI_SESSION_RUNNERS.includes(runner)) return null;
+    if (!t || !isSessionKey(runner)) return null;
     const own = t.cliSessions?.[runner];
     if (typeof own === "string" && SESSION_ID_RE.test(own)) return own;
+    if (runner.startsWith("direct:")) return null; // the imported session fallback is decided by the orchestrator
     if (t.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) return t.resumeSessionId;
     return null;
   }

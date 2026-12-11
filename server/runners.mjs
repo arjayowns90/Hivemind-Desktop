@@ -8,8 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, withZeroFlashEnv } from "./subprocess.mjs";
+import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 
-export { stripAccessToken };
+export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
 /** runId -> { runId, pid, providerId, kind, startedAt, child?, abort?, done } */
 export const activeRuns = new Map();
@@ -276,6 +277,8 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function normEffort(e, fallback = "medium") { return EFFORTS.includes(e) ? e : fallback; }
+/** v1.2.6: effort "none" = a model without an effort control (e.g. Haiku 4.5): no --effort flag is passed at all. */
+export const NO_EFFORT = "none";
 
 // ---------------------------------------------------------------- v1.2.5 Claude bee MCP servers
 // Claude bees used to start with a bare `--strict-mcp-config` and no config file, which stripped EVERY MCP server the
@@ -304,7 +307,7 @@ export function emptyMcpConfigPath(dir = os.tmpdir()) {
 }
 
 export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath }) {
-  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", model || "claude-opus-5-5", "--effort", normEffort(effort, "medium")];
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", model || "claude-opus-5-5", ...(effort === NO_EFFORT ? [] : ["--effort", normEffort(effort, "medium")])];
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
@@ -499,6 +502,8 @@ export function resolveReadOnly(readOnly, provider = {}) {
  */
 export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl } = {}) {
   if (!provider) throw new Error("provider required");
+  // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
+  if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
   const m = model || provider.model || "";
   const eff = effort || provider.effort || "medium";
   const ro = resolveReadOnly(readOnly, provider);
@@ -528,6 +533,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   }
 
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
+  if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   let args; let stdinText = fullPrompt; let parserKind = "text";
   switch (provider.runner) {
     case "claude": args = buildClaudeArgs({ model: m, effort: eff, readOnly: ro, resume, addDirs }); parserKind = "claude"; break;

@@ -685,15 +685,15 @@ describe("Extensions UI + GET /api/extensions", () => {
 });
 
 // ============================================================ 4. qwen color + version
-describe("4. Qwen cyan + version 1.2.5", () => {
+describe("4. Qwen cyan + version 1.2.6", () => {
   test("qwen is cyan #06b6d4 everywhere (distinct from codex #10b981)", () => {
     for (const map of [DEFAULT_PROVIDER_COLORS, WEB_COLORS, PROVIDER_COLORS]) { assert.equal(map.qwen, "#06b6d4"); assert.equal(map.codex, "#10b981"); }
   });
-  test("version 1.2.5 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
+  test("version 1.2.6 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.5");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.5");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.5"$/m);
+    assert.equal(pkg.version, "1.2.6");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.6");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.6"$/m);
     assert.match(pkg.scripts.test, /tests\/milestone6_v12\.test\.mjs/);
     assert.ok(!Object.keys(pkg).includes("dependencies") && !Object.keys(pkg).includes("devDependencies"), "zero npm dependencies");
   });

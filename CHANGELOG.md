@@ -2,6 +2,54 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.6
+
+**Direct per-thread CLI + model selection**
+- The **model** button under the composer is now a grouped, scrollable **CLI → Models** picker. The top option is
+  **👑 Queen Bee (Hive Mode)**. Below it, every installed CLI has its own section with its color badge and models:
+  - **Claude Code:** Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 4.5
+  - **Codex CLI:** GPT-6.2 Astra, GPT-6.2 Sol, GPT-5.4, o4-mini
+  - **Antigravity:** Claude Opus 5.5, Claude Sonnet 5.5, Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen
+  - **GitHub Copilot:** its default model plus Claude Sonnet 5.5, Claude Opus 5.5, GPT-6.2 Sol, GPT-6.2 Astra and
+    GPT-5.3 Codex
+  - **Qwen Code:** its default model, Qwen3 Coder Plus and Qwen3 Coder Flash
+  - **Aider / OpenCode:** their default model
+  - **Local models:** every model that Ollama, LM Studio or a custom local server reports right now
+- Picking a model pins it to that thread. The button keeps showing it (for example **Sonnet 5.5 · Med**) on every
+  turn, and it doesn't switch back to Queen Bee after you send. Picking **👑 Queen Bee** unpins it. New threads and
+  imported chats start in Queen Bee mode, and you can switch any thread at any time.
+- The **Low / Med / High / Extra** row sets the pinned model's effort. Effort levels that a model doesn't support are
+  greyed out.
+- A pinned model answers directly, without Queen Bee, so no Queen Bee tokens are used. It runs even when that seat is
+  set to SAVE, because you picked it yourself.
+- Direct chats keep the Hive safety rules:
+  - **Visible and stoppable:** each reply appears under **Buzzing Now** with a **Direct** tag, the model name and a
+    Stop button.
+  - **Safety limits:** **End Now**, the worker-slot limit and the hardware guards apply.
+  - **Permissions:** in Read-Only mode, direct Claude runs get no MCP servers at all. In Request Review mode, direct
+    models answer read-only.
+  - **Undo:** per-turn checkpoints with **↩ Undo changes** work for direct replies.
+  - **Message queue:** a message sent while a reply is running waits in the thread's queue.
+  - **Usage:** real token and cost usage is recorded, along with **Worked for …**.
+- **Session continuity:** each direct CLI resumes its own native session for the thread (`--resume`). A Claude
+  session is never resumed by Codex or by Queen Bee, or the other way round. When you switch back to Queen Bee, she
+  starts a fresh session that includes the recent thread history, so she sees what the direct model said.
+- One-shot slash commands (`/o`, `/a`, `/g`, `/n`, `/q`, `/c`, `/l`, `/f`) still apply only to the message they're
+  typed in and don't change the pinned model. **Draft to notes.md** uses the pinned model when no slash command is
+  typed.
+- New `PATCH /api/threads/:id` endpoint. `/api/state` now includes `modelCatalog`. Model IDs are checked against the
+  live catalog and a strict allow-list, and a model ID can never start with `-`.
+- **Aider and OpenCode** have no read-only switch, so they don't run in Read-Only or Request Review mode, or for
+  Deep Research and Draft to notes.md. The bee is marked blocked and the reply asks you to switch the thread to Turbo
+  or pick another model.
+- **Scheduled tasks** on a pinned thread always go through Queen Bee and the SAVE lock. They never run the pinned
+  model unattended.
+- **Hand off notes.md to Queen** always reaches Queen Bee, even on a pinned thread.
+- **Draft to notes.md** with a model that has no effort control (such as Haiku 4.5) passes no effort flag.
+- **Voice:** a Voice thread pinned to a model returns that model's reply.
+- Custom local endpoints whose ID can't be pinned are left out of the picker.
+- The live reply card shows the model's name instead of an internal worker ID.
+
 ## v1.2.5
 
 **Queen Bee sees your other threads**
