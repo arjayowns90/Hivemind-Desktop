@@ -2,6 +2,35 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.10
+
+**New: Chat Turn Scrubber (a quick way to jump through chat history)**
+- A slim vertical rail now sits in the empty left margin of the chat. Each of your prompts, together with its reply,
+  counts as one turn. Turns near where you're reading show as dots, and older turns fold into small ticks with a `^` at
+  the top that jumps to the first turn. That keeps even a 500-turn chat to at most 28 marks. The turn you're reading
+  glows, and the latest turn is always the bottom dot.
+- Hover over a mark, or drag along the rail, to see a preview card: your prompt, a 3-line summary of the reply,
+  "N of Total" and the time. Click a mark to scroll smoothly to that turn, which briefly lights up.
+- The rail hides itself when the chat is too narrow, when Side Preview takes up the margin, or when a chat has fewer
+  than 2 turns, so it never covers your messages. Clicking or dragging on it never moves the panel, and it works with
+  all 4 styles in both dark and light themes.
+
+**Fix: dragging a divider line no longer moves the panel or leaves a stuck resize cursor**
+- **Divider lines only resize now.** Dragging the edge of the Side Preview panel inside Chat could pick up the whole
+  Chat pane instead and show the docking overlay (for example "Chat → Dock Right of Chat"). The divider is an empty
+  strip with no text, so it was treated like empty panel space, which you can drag to move a panel. Every divider
+  (the Side Preview edge, the line above the chat box and the lines between panes) is now explicitly excluded from
+  panel moves, press-and-hold moves and Alt+drag. As an extra safeguard, anything that shows a resize cursor can
+  never start a panel move.
+- **The resize cursor no longer gets stuck.** After a divider drag was taken over, or the window lost focus
+  mid-drag, the double-arrow resize cursor could stay on screen until the app was restarted. Every divider now ends
+  its drag the same way, whether you release the mouse, the drag is cancelled, the window loses focus or you
+  press Esc, and the normal cursor always comes back. Starting or ending a panel move also clears any leftover
+  resize cursor.
+- **Guarded by new tests.** New tests drag each kind of divider in a real headless browser. They check that the
+  panel resizes, that the docking overlay never appears and that the cursor is restored on release, focus loss
+  and Esc.
+
 ## v1.2.9
 
 **Hotfix: the window no longer stays blank on startup**

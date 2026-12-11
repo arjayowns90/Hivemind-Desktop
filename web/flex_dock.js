@@ -14,7 +14,7 @@ import {
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
-import { canBodyDrag, onScrollbar } from "./hold_move.js";
+import { canBodyDrag, onScrollbar, clearResizeCursor } from "./hold_move.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
@@ -542,10 +542,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function endDrag() {
     overlay.hidden = true; compass.hidden = true; ghost.hidden = true; marker.hidden = true;
     document.body.classList.remove("dock-dragging");
+    if (!resizing) clearResizeCursor(document); // v1.2.10: a panel move never leaves a stale divider cursor behind
     root.querySelectorAll(".dock-pane.drag-src").forEach((p) => p.classList.remove("drag-src"));
     drag = null;
   }
   function startVisual(id, x, y) {
+    if (!resizing) clearResizeCursor(document); // v1.2.10: a stolen divider press must not keep its resize cursor
     document.body.classList.add("dock-dragging");
     ghost.innerHTML = `<b></b><span class="dg-a"></span>`; ghost.querySelector("b").textContent = titleFor(id); ghost.hidden = false;
     Object.assign(ghost.style, { left: `${x + 12}px`, top: `${y + 10}px` });
@@ -604,7 +606,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const et = e.target.closest(".dock-edge-tab");
     if (et) { const sp = edgeSplitters.get(et); if (sp && !locked()) edgePress = { et, sp, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId }; return; }
     const sp = e.target.closest(".dock-splitter");
-    if (sp && root.contains(sp)) { if (!locked() && !sp.dataset.fixed) startResize(e, sp); return; }
+    if (sp && root.contains(sp)) { e.stopPropagation(); if (!locked() && !sp.dataset.fixed) startResize(e, sp); return; } // v1.2.10: never a pane drag
     const tab = e.target.closest(".dock-tab, [data-drag-panel]");
     if (tab) { if (!e.target.closest("[data-close]")) beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab); return; }
     const pane = bodyDragPane(e); // v1.2.7 immediate click-and-drag on the slim label line / empty panel space
@@ -749,7 +751,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       if (finished) return; finished = true;
       sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", lost); sp.removeEventListener("lostpointercapture", lost);
       window.removeEventListener("keydown", key, true);
-      sp.classList.remove("drag"); root.classList.remove("dock-resizing"); document.body.classList.remove("dock-resize-x", "dock-resize-y", "dock-resizing");
+      window.removeEventListener("pointerup", up, true); window.removeEventListener("mouseup", up, true);
+      window.removeEventListener("pointercancel", lost, true); window.removeEventListener("blur", lost, true);
+      sp.classList.remove("drag"); root.classList.remove("dock-resizing"); clearResizeCursor(document);
+      document.body.style.cursor = ""; document.body.style.userSelect = "";
       if (raf) cancelAnimationFrame(raf);
       resizing = null;
       if (cancel || !last) {
@@ -768,6 +773,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     resizing = { cancel: () => done(null, true) };
     sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", lost); sp.addEventListener("lostpointercapture", lost);
     window.addEventListener("keydown", key, true);
+    // v1.2.10: the release / cancel may land outside the captured line (capture refused, focus lost): the window
+    // always ends it too — done() is idempotent, so the line's own pointerup + these never double-commit
+    window.addEventListener("pointerup", up, true); window.addEventListener("mouseup", up, true);
+    window.addEventListener("pointercancel", lost, true); window.addEventListener("blur", lost, true);
   }
   /** Turn a finished drag plan into one layout write: whole-pixel sizes (as shares), docked panes, rail steps. */
   function commitPlan(box, info, plan, saved) {

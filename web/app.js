@@ -11,7 +11,7 @@ import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
-import { createHoldMove } from "./hold_move.js";
+import { createHoldMove, beginResize } from "./hold_move.js";
 import { applyAppearance, withDefaults } from "./customizer.js";
 import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
@@ -26,6 +26,7 @@ import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromK
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
+import { createTurnScrubber } from "./turn_scrubber.js";
 
 // ------------------------------------------------------------------ v1.2.9 boot environment (declared FIRST)
 // Everything that top-level code reads while this module is still evaluating lives here, above every IIFE / eager
@@ -777,6 +778,12 @@ const chatScroll = $("#chatScroll");
 let stickBottom = true;
 chatScroll.addEventListener("scroll", () => { stickBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 60; });
 function scrollChat(force = false) { if (force || stickBottom) requestAnimationFrame(() => { chatScroll.scrollTop = chatScroll.scrollHeight; }); }
+// v1.2.10 Chat Turn Scrubber: history rail in the chat column's left margin (hover = preview, click = jump to the turn)
+const turnScrubber = createTurnScrubber({
+  host: $("#view-chat"), scroller: chatScroll, list: $("#chatList"),
+  getMessages: () => (S.threadId ? (S.st?.messages?.[S.threadId] || []) : []),
+  textOf: (m) => msgText(m), threadKey: () => S.threadId || "",
+});
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
 const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[]"));
 
@@ -908,6 +915,7 @@ function renderChat(force = false) {
   chatRendered = { threadId: S.threadId, sigs: list.children.length === sigs.length ? sigs : [] };
   hydrateViz(list);
   scrollChat(force);
+  turnScrubber.update();
   renderChatPanes();
   restoreEditFocus();
 }
@@ -1332,21 +1340,18 @@ function autosizeComposer() {
 }
 {
   const grip = $("#composerResize");
+  // v1.2.10: shared divider lifecycle (stopPropagation + idempotent endResize on release / cancel / blur / Escape)
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    e.preventDefault();
     const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
     const maxH = () => Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
-    try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
-    grip.classList.add("drag"); document.body.classList.add("dock-resize-y");
-    const move = (ev) => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH(), h0 + (y0 - ev.clientY)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; autosizeComposer(); };
-    const up = () => {
-      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up);
-      grip.classList.remove("drag"); document.body.classList.remove("dock-resize-y");
-      try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ }
-    };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+    beginResize(e, grip, {
+      axis: "y",
+      onMove: (ev) => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH(), h0 + (y0 - ev.clientY)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; autosizeComposer(); },
+      onEnd: () => { try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } },
+    });
   });
+  grip.addEventListener("mousedown", (e) => e.stopPropagation());
   grip.addEventListener("dblclick", () => { composerManual = null; try { localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } autosizeComposer(); });
   requestAnimationFrame(autosizeComposer);
 }
@@ -2506,7 +2511,7 @@ $("#updatePill").addEventListener("click", async () => {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }) });
+window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i) });
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }

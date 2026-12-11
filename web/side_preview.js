@@ -4,6 +4,8 @@
 //  - thread mode ("Split into side pane"): a read-only transcript of another thread next to the current chat.
 // The chat column shrinks while it is open (#view-chat.sp-open + --sp-w), so nothing is covered.
 
+import { beginResize } from "./hold_move.js";
+
 const SP_MIN = 260; const SP_MAX_FRAC = 0.7; const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
 
 export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, storage = globalThis.localStorage } = {}) {
@@ -88,22 +90,22 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   body.addEventListener("contextmenu", (e) => { if (mode === "image" && e.target.closest(".sp-img") && onImageMenu) { e.preventDefault(); e.stopPropagation(); onImageMenu(target, e); } });
 
   // drag the left edge to resize (width remembered)
+  // v1.2.10: the press never reaches the dock's pane-drag / hold listeners, and the shared idempotent endResize()
+  // restores the cursor on release, pointercancel, lost capture, window blur or Escape
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    e.preventDefault();
     const x0 = e.clientX; const w0 = root.getBoundingClientRect().width;
-    try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
-    grip.classList.add("drag"); document.body.classList.add("dock-resize-x");
     let w = w0;
-    const move = (ev) => { w = setWidth(w0 + (x0 - ev.clientX)); };
-    const up = () => {
-      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up);
-      grip.classList.remove("drag"); document.body.classList.remove("dock-resize-x");
-      try { storage?.setItem?.("hmd_sp_w", String(w)); } catch { /* storage blocked */ }
-      if (mode === "image") applyZoom();
-    };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+    beginResize(e, grip, {
+      axis: "x",
+      onMove: (ev) => { w = setWidth(w0 + (x0 - ev.clientX)); },
+      onEnd: () => {
+        try { storage?.setItem?.("hmd_sp_w", String(w)); } catch { /* storage blocked */ }
+        if (mode === "image") applyZoom();
+      },
+    });
   });
+  grip.addEventListener("mousedown", (e) => e.stopPropagation()); // legacy mousedown listeners never see a divider press
   grip.addEventListener("dblclick", () => { setWidth(420); try { storage?.removeItem?.("hmd_sp_w"); } catch { /* storage blocked */ } });
 
   return {

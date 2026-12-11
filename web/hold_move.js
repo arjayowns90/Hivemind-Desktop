@@ -5,7 +5,7 @@
 import { HOLD_MOVE_MS, HOLD_SLOP_PX } from "./flex_tree.js";
 
 export const HOLD_LIMITS = Object.freeze({ min: 300, max: 3000 });
-export const HOLD_EXCLUDE = "input, textarea, select, button, a[href], pre, code, canvas, iframe, video, [contenteditable], [contenteditable=''], [contenteditable='true'], .composer-wrap, .dock-head, .dock-strip, .dock-popped, .term-out, [data-no-hold]";
+export const HOLD_EXCLUDE = "input, textarea, select, button, a[href], pre, code, canvas, iframe, video, [contenteditable], [contenteditable=''], [contenteditable='true'], .composer-wrap, .dock-head, .dock-strip, .dock-popped, .term-out, [data-no-hold], .sp-grip, .composer-resize, .dock-splitter, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag]";
 export const clampHoldMs = (ms) => Math.max(HOLD_LIMITS.min, Math.min(HOLD_LIMITS.max, Math.round(Number(ms) || HOLD_MOVE_MS)));
 
 // v1.2.7 immediate pane drag: a left-press on the slim label line or on EMPTY panel background that moves past 6 px
@@ -18,9 +18,23 @@ export const BODY_DRAG_EXCLUDE = [
   ".provider-card", ".mcard", ".thread-item", ".project-item", ".sb-list", ".chat-list", "#chatList", ".chat-scroll", ".msg", ".viz", ".viz-frame",
   ".composer-wrap", ".term-out", ".dock-splitter", ".dock-edge-tab", ".dock-strip", ".dock-popped", ".dock-tab", "[data-drag-panel]", "[data-close]",
   ".resize-handle", "[data-resize]", "[data-no-drag]", "[data-no-hold]",
+  ".sp-grip", ".composer-resize", // v1.2.10: every divider / resizer is excluded explicitly (they have no text -> "empty")
+  ".turn-scrubber", // v1.2.10 Chat Turn Scrubber: clicking / scrubbing the history rail never moves the pane
   ".diff-view", ".stream", ".insp-out", ".sp-body", ".sched-main", // v1.2.7: text selection from their padding never drags
 ].join(", ");
-export const ALT_DRAG_EXCLUDE = "input, textarea, select, iframe, [contenteditable], .dock-splitter, .dock-edge-tab, .dock-strip";
+export const ALT_DRAG_EXCLUDE = "input, textarea, select, iframe, [contenteditable], .dock-splitter, .dock-edge-tab, .dock-strip, .sp-grip, .composer-resize, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag]";
+
+// v1.2.10 defense in depth: anything that SHOWS a resize cursor (inline or computed: col-resize, row-resize, ns-resize,
+// ew-resize, nwse-resize, ...) is a divider and must never start a pane move or a press-and-hold pick-up.
+const RESIZE_CURSOR = /resize/i;
+/** True when `el`'s inline or computed cursor is a resize cursor (safe without a DOM / getComputedStyle). */
+export function hasResizeCursor(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (RESIZE_CURSOR.test(el.style?.cursor || "")) return true;
+  const gcs = el.ownerDocument?.defaultView?.getComputedStyle || (typeof getComputedStyle === "function" ? getComputedStyle : null);
+  if (!gcs) return false;
+  try { return RESIZE_CURSOR.test(gcs(el)?.cursor || ""); } catch { return false; }
+}
 /** Pure: true when `el` holds no visible text of its own (padding / gap / container background, not a text run). */
 export function isEmptySpace(el) {
   if (!el) return false;
@@ -33,9 +47,57 @@ export function isEmptySpace(el) {
  */
 export function canBodyDrag(target, { inHead = false, alt = false } = {}) {
   if (!target?.closest) return false;
+  if (hasResizeCursor(target)) return false; // v1.2.10: no divider (present or future) can ever start a pane drag
   if (alt) return !target.closest(ALT_DRAG_EXCLUDE);
   if (target.closest(BODY_DRAG_EXCLUDE)) return false;
   return inHead || isEmptySpace(target);
+}
+
+// v1.2.10 divider drags (.sp-grip, .composer-resize): one shared, idempotent lifecycle so the page-wide resize cursor
+// can never get stuck. The press is stopped from reaching any ancestor pane-drag / hold listener, and endResize() runs
+// on whichever comes first: pointerup / pointercancel / mouseup / lost pointer capture / window blur / Escape.
+export const RESIZE_BODY_CLASSES = Object.freeze(["dock-resize-x", "dock-resize-y", "dock-resizing"]);
+/** Remove every page-wide resize cursor / class (used when a panel drag starts or ends, and by endResize). */
+export function clearResizeCursor(doc = globalThis.document) {
+  const b = doc?.body; if (!b) return;
+  b.classList.remove(...RESIZE_BODY_CLASSES);
+  if (RESIZE_CURSOR.test(b.style.cursor || "")) b.style.cursor = "";
+  if (b.style.userSelect === "none") b.style.userSelect = "";
+}
+/**
+ * beginResize(pointerdown, handle, { axis: "x" | "y", onMove(ev), onEnd(ev, { cancelled }) }) -> endResize
+ * Starts a divider drag from `handle`; returns the idempotent endResize(ev?, cancelled?).
+ */
+export function beginResize(e, handle, { axis = "x", onMove, onEnd } = {}) {
+  e.preventDefault?.(); e.stopPropagation?.();
+  const doc = handle.ownerDocument || globalThis.document; const win = doc.defaultView || globalThis.window; const body = doc.body;
+  try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+  handle.classList.add("drag"); body.classList.add(axis === "x" ? "dock-resize-x" : "dock-resize-y");
+  body.style.cursor = axis === "x" ? "col-resize" : "row-resize"; body.style.userSelect = "none";
+  let ended = false;
+  const move = (ev) => { if (!ended) onMove?.(ev); };
+  const up = (ev) => endResize(ev, false);
+  const lost = (ev) => endResize(ev, true);
+  const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); endResize(ev, true); } };
+  function endResize(ev = null, cancelled = false) {
+    if (ended) return; ended = true;
+    win.removeEventListener("pointermove", move, true);
+    for (const t of ["pointerup", "mouseup"]) win.removeEventListener(t, up, true);
+    for (const t of ["pointercancel", "blur"]) win.removeEventListener(t, lost, true);
+    handle.removeEventListener("lostpointercapture", lost);
+    win.removeEventListener("keydown", key, true);
+    try { handle.releasePointerCapture?.(e.pointerId); } catch { /* not captured */ }
+    handle.classList.remove("drag");
+    clearResizeCursor(doc);
+    body.style.cursor = ""; body.style.userSelect = "";
+    try { onEnd?.(ev, { cancelled }); } catch (err) { console.warn("[resize] end", err); }
+  }
+  win.addEventListener("pointermove", move, true);
+  for (const t of ["pointerup", "mouseup"]) win.addEventListener(t, up, true);
+  for (const t of ["pointercancel", "blur"]) win.addEventListener(t, lost, true);
+  handle.addEventListener("lostpointercapture", lost);
+  win.addEventListener("keydown", key, true);
+  return endResize;
 }
 
 /** Pure: true when a press at (x, y) inside `el`'s box lands on its own scrollbar gutter. */
@@ -67,7 +129,7 @@ export function createHoldMove(root, { ms = HOLD_MOVE_MS, slop = HOLD_SLOP_PX, r
   function eligible(e) {
     if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.pointerType === "touch" || !enabled()) return null;
     const body = e.target.closest?.(".dock-body"); if (!body || !root.contains(body)) return null;
-    if (e.target.closest(HOLD_EXCLUDE)) return null;
+    if (e.target.closest(HOLD_EXCLUDE) || hasResizeCursor(e.target)) return null;
     for (let el = e.target; el && el !== body.parentElement; el = el.parentElement) if (onScrollbar(el, e.clientX, e.clientY)) return null;
     const pane = body.closest(".dock-pane");
     return pane?.dataset.active ? pane : null;

@@ -1838,3 +1838,38 @@ body[data-style="claude"][data-palette="light"] a.fc-name:hover { color: #b4532f
 .imp-sync > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 0 6px; }
 .imp-sync[open] > summary { color: var(--text, inherit); }
 @media (max-width: 560px) { .ls-row { grid-template-columns: auto auto minmax(0, 1fr); } .ls-acts { grid-column: 1 / -1; justify-content: flex-end; } }
+
+/* ---- v1.2.10 Chat Turn Scrubber: slim history rail in the left air-gap of the chat column (web/turn_scrubber.js).
+   Absolutely positioned over #view-chat, so the chat text never shifts; hidden when the pane is too narrow. */
+.turn-scrubber { position: absolute; z-index: 5; width: 20px; display: flex; flex-direction: column; align-items: center; padding: 0; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+.turn-scrubber[hidden] { display: none; }
+.turn-scrubber:focus-visible { box-shadow: 0 0 0 1.5px var(--accent-border); border-radius: 6px; }
+.ts-track { display: flex; flex-direction: column; align-items: center; width: 100%; }
+.ts-cap, .ts-mark { appearance: none; display: block; width: 20px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; position: relative; }
+.ts-cap { height: 14px; color: var(--muted); font: 600 10px/14px var(--font); opacity: .65; text-align: center; transition: opacity .12s, color .12s; }
+.ts-cap:hover { opacity: 1; color: var(--text); }
+.ts-mark.ts-dot { height: 9px; }
+.ts-mark.ts-tick { height: 12px; }
+.ts-mark::before { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--ts-mark, #666); transition: background .14s, box-shadow .14s, width .12s, height .12s; }
+.ts-mark.ts-dot::before { width: 5px; height: 5px; border-radius: 50%; }
+.ts-mark.ts-tick::before { width: 2px; height: 9px; border-radius: 1px; }
+.ts-mark.ts-last::before { background: var(--ts-mark-last, #9a9a9a); }
+.ts-mark.ts-hover::before { background: var(--ts-mark-hover, #cfcfcf); }
+.ts-mark.ts-dot.ts-hover::before { width: 6px; height: 6px; }
+.ts-mark.ts-on::before { background: var(--ts-mark-on, #fff); box-shadow: 0 0 6px var(--ts-glow, rgba(255,255,255,.55)); }
+.ts-mark.ts-dot.ts-on::before { width: 6px; height: 6px; }
+.ts-card { position: absolute; left: calc(100% + 12px); top: 0; width: var(--ts-card-max, 280px); padding: 9px 12px 8px; border: 1px solid var(--ts-card-line, var(--line)); border-radius: 10px; background: var(--ts-card-bg, var(--surface-2)); color: var(--text); box-shadow: 0 10px 28px rgba(0,0,0,.42); pointer-events: none; z-index: 1; text-align: left; font-family: var(--font); }
+.ts-card[hidden] { display: none; }
+.ts-title { font-size: 13px; font-weight: 700; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.ts-snip { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.ts-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 7px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat .msg.ts-pulse > .msg-body, .chat .msg.ts-pulse .msg-bubble, .chat .msg.ts-pulse .wcard, .chat .ts-pulse.msg-omitted { animation: ts-pulse 500ms ease-out; }
+@keyframes ts-pulse { 0% { box-shadow: 0 0 0 0 var(--accent-border); background-color: var(--accent-soft); } 100% { box-shadow: 0 0 0 6px transparent; } }
+/* the 4 styles */
+body[data-style="command"] .ts-card { border-radius: 6px; border-color: var(--accent-border); background: var(--surface); }
+body[data-style="command"] .ts-foot { font-family: var(--mono); font-size: 10px; }
+body[data-style="codex"] .ts-card { border-radius: 8px; }
+body[data-style="claude"] .ts-card { border-radius: 12px; padding: 10px 13px 9px; }
+/* Light palette: dark marks, white card, high-contrast active dot */
+body[data-palette="light"] .turn-scrubber { --ts-mark: #b4bac4; --ts-mark-last: #7a8494; --ts-mark-hover: #4b5565; --ts-mark-on: #1c2330; --ts-glow: rgba(28,35,48,.25); --ts-card-bg: #fff; --ts-card-line: var(--line); }
+body[data-palette="light"] .ts-card { box-shadow: 0 10px 26px rgba(28,35,48,.16); }

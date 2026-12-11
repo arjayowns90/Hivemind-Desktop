@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.2.9 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.9");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.9");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.9"$/m);
+  test("version 1.2.10 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.10");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.10");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.10"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });

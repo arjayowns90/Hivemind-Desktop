@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.9 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.10 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.9");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.9");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.9"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.9"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.9/);
+    assert.equal(pkg.version, "1.2.10");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.10");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.10"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.10"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.10/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
