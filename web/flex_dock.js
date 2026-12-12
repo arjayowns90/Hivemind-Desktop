@@ -714,7 +714,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const splitters = [...box.children].filter((c) => c.classList.contains("dock-splitter"));
     sp.classList.add("drag"); root.classList.add("dock-resizing"); document.body.classList.add(dir === "row" ? "dock-resize-x" : "dock-resize-y", "dock-resizing");
     try { sp.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
-    let raf = 0; let last = null; let moved = 0;
+    // v1.2.13: every rect above is read ONCE on press; a pointermove only stores the latest pointer (gaming mice fire
+    // 500-1000 Hz) and the plan + its single layout write run at most once per animation frame (flushed on release).
+    let raf = 0; let last = null; let moved = 0; let pend = null;
     const paint = (plan) => {
       cells.forEach((c, j) => {
         const pane = c.firstElementChild;
@@ -738,13 +740,17 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       cells.forEach((c, j) => { c.style.flex = saved[j]; c.classList.remove("closing"); const pane = c.firstElementChild; const k = kids[j]; if (pane?.classList?.contains("dock-pane")) { if (k.rail) pane.dataset.rail = k.rail; else delete pane.dataset.rail; } });
       splitters.forEach((s) => { s.style.visibility = ""; s.style.flexBasis = ""; });
     };
+    const plan = () => {
+      if (!pend) return; const { raw, alt } = pend; pend = null;
+      let at = line0 + raw;
+      if (!alt) { at = snapLine(at, groupPx, opts.snapPct); at = catchLine(at, lines); }
+      last = planDividerDrag(kids, i - 1, Math.round(at - line0), { row: dir === "row" });
+    };
     const move = (ev) => {
       const raw = (dir === "row" ? ev.clientX : ev.clientY) - start;
       moved = Math.max(moved, Math.abs(raw));
-      let at = line0 + raw;
-      if (!ev.altKey) { at = snapLine(at, groupPx, opts.snapPct); at = catchLine(at, lines); }
-      last = planDividerDrag(kids, i - 1, Math.round(at - line0), { row: dir === "row" });
-      if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (last) paint(last); else restore(); });
+      pend = { raw, alt: ev.altKey };
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; plan(); if (last) paint(last); else restore(); });
     };
     let finished = false;
     const done = (ev, cancel) => {
@@ -756,6 +762,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       sp.classList.remove("drag"); root.classList.remove("dock-resizing"); clearResizeCursor(document);
       document.body.style.cursor = ""; document.body.style.userSelect = "";
       if (raf) cancelAnimationFrame(raf);
+      raf = 0; if (!cancel) plan(); // the last pointer position always counts, even when its frame never ran
       resizing = null;
       if (cancel || !last) {
         restore();

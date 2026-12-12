@@ -78,7 +78,9 @@ export function createMetricsWidget(root) {
   return {
     setVisible(on) { visible = on; root.hidden = !on; if (on) render(); },
     setHistory(h) { history = Array.isArray(h) ? h.slice(-60) : []; render(); },
-    push(sample) { if (!sample) return; history.push(sample); if (history.length > 60) history.shift(); if (visible) render(); },
+    push(sample, { draw = true } = {}) { if (!sample) return; history.push(sample); if (history.length > 60) history.shift(); if (visible && draw) render(); },
+    /** v1.2.13: redraw now (after samples were recorded with { draw: false } during a divider drag). */
+    redraw() { if (visible) render(); },
     get latest() { return latest(); },
     label: () => esc(key().label),
   };

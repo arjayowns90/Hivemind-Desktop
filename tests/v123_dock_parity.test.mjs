@@ -224,7 +224,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.12");
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.13");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });

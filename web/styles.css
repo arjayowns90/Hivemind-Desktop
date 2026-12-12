@@ -270,7 +270,17 @@ body.popout .dock-head { display: none; }
 .wcard-b { padding: 0 12px 10px; font-size: 12px; color: var(--text-2); }
 .wcard.collapsed .wcard-b { display: none; }
 .wcard-b pre { margin: 8px 0 0; }
-.typing { color: var(--muted); font-size: 12px; padding-left: 31px; }
+.typing { color: var(--muted); font-size: 12px; padding-left: 31px; display: flex; align-items: center; gap: 7px; min-height: 22px; white-space: nowrap; overflow: hidden; }
+/* v1.2.13 live thinking indicator: pulsing honey dots, elapsed timer, live activity line */
+.typing-dots { display: inline-flex; gap: 4px; flex: none; }
+.typing-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .75; animation: typing-pulse 1.2s ease-in-out infinite; }
+.typing-dots i:nth-child(2) { animation-delay: .16s; }
+.typing-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes typing-pulse { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1.05); } }
+.typing-label { color: var(--text-2); font-weight: 500; flex: none; }
+.typing-time { font-variant-numeric: tabular-nums; flex: none; }
+.typing-time:not(:empty)::before, .typing-act:not(:empty)::before { content: "· "; }
+.typing-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .empty { margin: auto; text-align: center; color: var(--muted); padding: 40px; }
 
 .composer-wrap { position: relative; padding: 6px 12px 10px; border-top: 1px solid var(--line); }
@@ -1873,3 +1883,16 @@ body[data-style="claude"] .ts-card { border-radius: 12px; padding: 10px 13px 9px
 /* Light palette: dark marks, white card, high-contrast active dot */
 body[data-palette="light"] .turn-scrubber { --ts-mark: #b4bac4; --ts-mark-last: #7a8494; --ts-mark-hover: #4b5565; --ts-mark-on: #1c2330; --ts-glow: rgba(28,35,48,.25); --ts-card-bg: #fff; --ts-card-line: var(--line); }
 body[data-palette="light"] .ts-card { box-shadow: 0 10px 26px rgba(28,35,48,.16); }
+
+/* ---- v1.2.13 performance: snappy divider drags on heavy workspaces (zero visual change) ----
+   - chat messages (main chat, Side Preview transcript, chat-thread panes) skip layout + paint while off-screen, so a
+     divider drag or a scroll only lays out the handful of messages on screen instead of all 500; `auto` remembers each
+     message's real height once it has been seen. The 8 px clip margin keeps the Turn Scrubber pulse / search-hit rings.
+   - every divider (.dock-splitter, .sp-grip, .composer-resize) turns off hit-testing on iframes / canvases / visualizations
+     while it is dragged, so a sandboxed chart never steals the pointer or forces cross-frame hit-tests.
+   - the full-window background and the seasonal snow canvas are isolated layers: a pane resize never repaints them. */
+.msg, .sp-msg { content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
+body.dock-resize-x iframe, body.dock-resize-y iframe, body.dock-resize-x .viz-frame, body.dock-resize-y .viz-frame,
+body.dock-resize-x canvas, body.dock-resize-y canvas { pointer-events: none; }
+.app-bg { contain: strict; }
+.seasons { contain: strict; will-change: transform; }

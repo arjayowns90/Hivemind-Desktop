@@ -117,7 +117,9 @@ export const scrubberFits = ({ paneW, gap, turns }) => turns >= 2 && paneW >= MI
  * host = the positioned chat pane (#view-chat), scroller = #chatScroll, list = #chatList. Nothing runs synchronously
  * except building the (hidden) rail element; all reads happen in requestAnimationFrame.
  */
-export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "" } = {}) {
+// v1.2.13: isBusy() = a divider drag is under way (the rail only follows the pane then; the per-turn re-measure waits),
+// onIdle(fn) = subscribe to "the drag ended" (the deferred re-measure runs once, right then).
+export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "", isBusy = () => false, onIdle = null } = {}) {
   const doc = host.ownerDocument; const win = doc.defaultView;
   const raf = (fn) => (win.requestAnimationFrame ? win.requestAnimationFrame(fn) : win.setTimeout(fn, 16));
   const rail = doc.createElement("nav");
@@ -129,6 +131,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
 
   let turns = []; let sig = ""; let tops = []; let active = -1; let layout = { marks: [], capTop: false };
   let hover = -1; let pointerIn = false; let jumpTarget = -1; let lastY = null; let scrubbing = null; let queued = false; let measureQueued = false; let destroyed = false;
+  let trackHtml = null; let staleTops = false; let settle = null;
 
   const turnEl = (t) => (t ? list.querySelector(`[data-mi="${t.firstMi}"]`) : null);
   function measure() {
@@ -176,7 +179,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
       html.push(`<button type="button" tabindex="-1" class="${cls.join(" ")}" data-ts="${i}" data-turn="${m.turn}" aria-label="Turn ${m.turn + 1} of ${turns.length}"></button>`);
     });
     const out = html.join("");
-    if (track.innerHTML !== out) track.innerHTML = out;
+    if (trackHtml !== out || track.childElementCount !== html.length) { track.innerHTML = out; trackHtml = out; } // v1.2.13: no innerHTML serialization per frame
     rail.hidden = false;
     if (landed && pointerIn && lastY != null) { hover = -1; const i = nearestMark(lastY); if (i >= 0) showCard(i); else hideCard(); } // re-pick under the pointer
     else if (hover >= 0) showCard(hover);
@@ -207,10 +210,61 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     return best;
   }
 
+  /** v1.2.13: messages within this many viewport heights above and below a jump target are laid out for real. */
+  const GLIDE_SPAN = 2.5;
+  const targetTop = (t, el) => (t.idx === 0 ? 0 : Math.max(0, el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 12)); // turn 1 = the very top
+  function cancelSettle() { if (!settle) return; win.clearTimeout(settle.t); for (const n of settle.shown || []) n.style.contentVisibility = ""; for (const k of ["wheel", "pointerdown", "keydown", "touchstart"]) scroller.removeEventListener(k, cancelSettle); settle = null; }
   function jumpTo(turn, { smooth = true } = {}) {
     const t = turns[Math.max(0, Math.min(turns.length - 1, turn))]; const el = turnEl(t); if (!el) return false;
-    const y = t.idx === 0 ? 0 : el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 12; // turn 1 = the very top
-    scroller.scrollTo({ top: Math.max(0, y), behavior: smooth ? "smooth" : "auto" });
+    cancelSettle();
+    // v1.2.13: chat messages use content-visibility: auto, so off-screen messages only have an ESTIMATED height. A long
+    // smooth scroll through them kept moving the target (every re-aim restarted the glide: a far jump crawled for
+    // seconds and could stop thousands of px short). So: (1) the target and every message within GLIDE_SPAN viewports
+    // of it are laid out for real before aiming; (2) a far jump first moves instantly to one viewport before the target
+    // and only glides that last stretch, which now runs over real heights. While the glide runs the target is still
+    // re-measured every 100 ms (safety net), and once it has come to rest and two frames have painted a final check
+    // re-aims (up to 3 times) so the turn lands exactly. Any wheel / press / key from the user cancels the correction.
+    const shown = []; const view = Math.max(200, scroller.clientHeight);
+    const show = (n) => { if (!shown.includes(n)) { n.style.contentVisibility = "visible"; shown.push(n); } return n.getBoundingClientRect().height; };
+    show(el);
+    for (const side of ["previousElementSibling", "nextElementSibling"]) { let h = 0; let c = 0; for (let n = el[side]; n && h < view * GLIDE_SPAN && c++ < 80; n = n[side]) h += show(n); }
+    let aim = 0; let passes = 0; let lastTop = -1; let mine = null; // `mine` = this jump (a newer jump replaces it)
+    const afterPaint = (fn) => raf(() => raf(fn));
+    const wantTop = () => { const cur = turnEl(t); return cur?.isConnected ? Math.min(targetTop(t, cur), scroller.scrollHeight - scroller.clientHeight) : null; };
+    const fix = () => {
+      if (!settle || settle !== mine || destroyed) return;
+      const want = wantTop(); if (want == null) { cancelSettle(); return; } // the chat was re-rendered / switched
+      if (Math.abs(scroller.scrollTop - want) > 2 && passes++ < 3) { scroller.scrollTo({ top: want, behavior: "auto" }); afterPaint(fix); return; }
+      cancelSettle(); schedule();
+    };
+    const poll = () => {
+      if (!settle || settle !== mine || destroyed) return;
+      const top = scroller.scrollTop;
+      if (top !== lastTop) { // still moving: follow the target if it moved
+        lastTop = top;
+        if (smooth) { const want = wantTop(); if (want != null && Math.abs(want - aim) > 2) { aim = want; scroller.scrollTo({ top: want, behavior: "smooth" }); } }
+        settle.t = win.setTimeout(poll, 100); return;
+      }
+      afterPaint(fix);
+    };
+    settle = mine = { t: 0, shown };
+    // start one frame later: the frame absorbs the scroll-anchoring adjustment of the messages laid out above (it would
+    // otherwise cancel a smooth scroll that had already started)
+    const go = () => {
+      if (settle !== mine || destroyed) return;
+      const want = wantTop(); if (want == null) { cancelSettle(); return; }
+      const glide = () => {
+        if (settle !== mine || destroyed) return;
+        const w = wantTop(); if (w == null) { cancelSettle(); return; }
+        aim = w; scroller.scrollTo({ top: w, behavior: smooth ? "smooth" : "auto" });
+        settle.t = win.setTimeout(poll, smooth ? 100 : 0);
+      };
+      const dist = want - scroller.scrollTop;
+      if (smooth && Math.abs(dist) > view) { scroller.scrollTo({ top: Math.max(0, want - Math.sign(dist) * view), behavior: "auto" }); afterPaint(glide); } // far jump: only the last viewport glides
+      else glide();
+    };
+    if (smooth) raf(go); else go();
+    for (const k of ["wheel", "pointerdown", "keydown", "touchstart"]) scroller.addEventListener(k, cancelSettle, { passive: true });
     jumpTarget = t.idx; schedule();
     for (const mi of t.mis) { const n = list.querySelector(`[data-mi="${mi}"]`); if (!n) continue; n.classList.remove("ts-pulse"); void n.offsetWidth; n.classList.add("ts-pulse"); win.setTimeout(() => n.classList.remove("ts-pulse"), PULSE_MS); }
     return true;
@@ -257,7 +311,11 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
 
   const onScroll = () => schedule();
   scroller.addEventListener("scroll", onScroll, { passive: true });
-  const ro = typeof win.ResizeObserver === "function" ? new win.ResizeObserver(() => scheduleMeasure()) : null;
+  // v1.2.13: mid divider-drag only the rail's position follows the pane (one cheap frame); the per-turn re-measure
+  // (one rect per turn) runs once when the drag ends.
+  const onResize = () => { if (isBusy()) { staleTops = true; schedule(); } else scheduleMeasure(); };
+  const ro = typeof win.ResizeObserver === "function" ? new win.ResizeObserver(onResize) : null;
+  const offIdle = typeof onIdle === "function" ? onIdle(() => { if (staleTops) { staleTops = false; scheduleMeasure(); } }) : null;
   ro?.observe(host); ro?.observe(scroller); ro?.observe(list);
   win.addEventListener("resize", scheduleMeasure);
 
@@ -277,6 +335,6 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   return {
     update, jumpTo, el: rail,
     state: () => ({ visible: !rail.hidden, turns: turns.length, active, marks: layout.marks.map((m) => ({ ...m })), capTop: layout.capTop, hover }),
-    destroy() { destroyed = true; ro?.disconnect(); scroller.removeEventListener("scroll", onScroll); win.removeEventListener("resize", scheduleMeasure); rail.remove(); },
+    destroy() { destroyed = true; cancelSettle(); if (typeof offIdle === "function") offIdle(); ro?.disconnect(); scroller.removeEventListener("scroll", onScroll); win.removeEventListener("resize", scheduleMeasure); rail.remove(); },
   };
 }

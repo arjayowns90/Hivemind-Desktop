@@ -285,6 +285,22 @@ export async function startServer({
     });
   };
 
+  // v1.2.13: GET /api/state only needs provider availability for the slash table + model catalog. It used to await
+  // getRouterState(), i.e. a forced quota read (`agy usage --json`, ~3 s) whenever telemetry was older than
+  // telemetryMaxAgeMs - and every Claude run marks it stale - so each new reply reached the screen seconds late.
+  // Now the cached discovery + last telemetry snapshot answer at once and a stale one is refreshed in the background.
+  // Routing decisions still call getRouterState() and always see fresh numbers.
+  const routerStateNow = async () => {
+    const t = telemetry.peek();
+    if (!disc || !t) return getRouterState(); // first load: nothing cached yet
+    if (telemetry.isStale(telemetryMaxAgeMs) || Date.now() - discAt >= discoveryTtlMs) getRouterState().catch(() => { /* next request retries */ });
+    return buildRouterState({
+      providers: disc.providers, telemetry: t.providers, priorities: store.state.priorities,
+      enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
+      safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
+    });
+  };
+
   // ---- automatic quota-reset wake-up ----
   let resetTimer = null;
   const scheduleResetWake = async () => {
@@ -664,7 +680,7 @@ export async function startServer({
       }
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
-        try { slashProviders = (await getRouterState()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
+        try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
         return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       if (m === "POST" && p === "/api/setup/dismiss") {

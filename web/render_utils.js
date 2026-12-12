@@ -627,3 +627,69 @@ export function fileChangesHtml(list) {
 /** v1.2.7: signature of one rendered chat node - its markup minus the live-measured viz iframe heights, so a height
  *  report never counts as a change (renderChat keeps unchanged nodes and their loaded iframes). */
 export const chatPartSig = (part) => String(part ?? "").replace(/(<iframe class="viz-frame"[^>]*?) style="height:\d+px"/g, "$1");
+
+/**
+ * v1.2.13: scroll `el` to its bottom and keep it pinned there for a few animation frames while message heights settle
+ * (chat messages use content-visibility: auto, so messages never seen yet start at an estimated height and grow to
+ * their real one when the bottom comes into view). Stops early once the height is stable, when the user scrolls away,
+ * or on any wheel / press / key / touch in `el`. Returns cancel().
+ */
+export function pinToBottom(el, { frames = 8, raf = globalThis.requestAnimationFrame?.bind(globalThis) } = {}) {
+  if (!el) return () => {};
+  const STOP = ["wheel", "pointerdown", "keydown", "touchstart"];
+  let n = 0; let lastH = -1; let stopped = false;
+  const cancel = () => { if (stopped) return; stopped = true; for (const k of STOP) el.removeEventListener?.(k, cancel); };
+  const pin = () => {
+    if (stopped || el.isConnected === false) { cancel(); return; }
+    if (n && el.scrollHeight === lastH && el.scrollHeight - el.scrollTop - el.clientHeight >= 60) { cancel(); return; } // scrolled away
+    lastH = el.scrollHeight; el.scrollTop = lastH;
+    if (++n >= frames || !raf) { cancel(); return; }
+    raf(() => { if (el.scrollHeight !== lastH || el.scrollHeight - el.scrollTop - el.clientHeight > 1) pin(); else cancel(); });
+  };
+  for (const k of STOP) el.addEventListener?.(k, cancel, { passive: true });
+  pin();
+  return cancel;
+}
+
+// ---------------------------------------------------------------- v1.2.13 live "thinking" indicator helpers
+
+/** Elapsed time for the thinking indicator: "7s", "1m 05s", "1h 02m". */
+export function formatElapsed(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+}
+
+/**
+ * One short plain-text line for what a Queen / Direct run is doing right now, from a worker_event event
+ * ({ type: "tool", name, detail } or { type: "text" }). "" when the event says nothing useful.
+ */
+export function activityLabel(ev) {
+  if (!ev || typeof ev !== "object") return "";
+  if (ev.type === "text") return "Writing the reply";
+  if (ev.type !== "tool") return "";
+  const name = String(ev.name || "").trim();
+  const detail = String(ev.detail || "").replace(/\s+/g, " ").trim();
+  // a file path shows its last two segments only ("…/middleware/rate_limit.ts"): short, and the file name stays visible
+  const tail = (s, n = 56) => { const parts = s.split(/[\\/]+/).filter(Boolean); const p = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : s; return p.length > n ? `…${p.slice(-n)}` : p; };
+  const head = (s, n = 56) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  if (/^(read|view|cat)/i.test(name)) return `Reading ${tail(detail) || "a file"}`;
+  if (/^(grep|glob|search|find|ls|websearch|webfetch)/i.test(name)) return `Searching ${head(detail) || "the project"}`;
+  if (/^(bash|shell|powershell|command|exec)/i.test(name)) return `Running ${head(detail) || "a command"}`;
+  if (/^(edit|write|multiedit|notebookedit|apply_patch|file_change)/i.test(name)) return `Editing ${tail(detail) || "a file"}`;
+  if (/^(task|agent)/i.test(name)) return "Running a sub-agent";
+  return head(`${name} ${detail}`.trim(), 70);
+}
+
+/**
+ * Insert one message (the payload of the SSE "message" event) into a state.messages map right away, so the chat can
+ * draw it without waiting for the next full state download. Deduped by id; returns true when it was added.
+ */
+export function insertLiveMessage(messages, m) {
+  if (!messages || typeof messages !== "object" || !m || typeof m.id !== "string" || typeof m.threadId !== "string") return false;
+  const list = Array.isArray(messages[m.threadId]) ? messages[m.threadId] : (messages[m.threadId] = []);
+  if (list.some((x) => x && x.id === m.id)) return false;
+  list.push(m);
+  return true;
+}

@@ -400,12 +400,17 @@ export function usageFromEvent(ev) {
   }
   return null;
 }
-/** Tokens the model actually had in its context window for that turn (fresh input + cache reads + cache writes). */
-export function usageContextTokens(u) { return u ? num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens) : 0; }
+/**
+ * Tokens the model actually had in its context window at the end of that turn. v1.2.13: a turn with tool use is
+ * several model calls and the CLI's result usage is the SUM over all of them (9 calls x 40K cached = "360K"), so the
+ * last call's own window (usage.contextTokens, when the stream carried it) wins over the turn totals.
+ */
+export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens)) : 0; }
 
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = []; let usage = null;
+  let lastCallWindow = 0; // v1.2.13: context window of the newest top-level model call (Claude assistant message usage)
   const push = (line) => {
     const s = String(line).trim();
     if (!s) return [];
@@ -414,8 +419,11 @@ export function createStreamParser(kind) {
     const out = [];
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
     if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }
+    // v1.2.13: every Claude assistant message carries the usage of ITS model call (sub-agent calls are skipped)
+    const mu = ev.type === "assistant" && !ev.parent_tool_use_id ? ev.message?.usage : null;
+    if (mu && typeof mu === "object") { const w = num(mu.input_tokens) + num(mu.cache_read_input_tokens) + num(mu.cache_creation_input_tokens) + num(mu.output_tokens); if (w) lastCallWindow = w; }
     const u = usageFromEvent(ev);
-    if (u) { usage = u; out.push({ type: "usage", usage: u }); }
+    if (u) { if (lastCallWindow && ev.type === "result") u.contextTokens = lastCallWindow; usage = u; out.push({ type: "usage", usage: u }); }
     if (ev.type === "rate_limit_event" && ev.rate_limit_info) { rateLimits.push(ev.rate_limit_info); out.push({ type: "rate_limit", info: ev.rate_limit_info }); }
     // Claude-style assistant message blocks
     const content = ev.message?.content;

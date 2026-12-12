@@ -57,12 +57,43 @@ export function canBodyDrag(target, { inHead = false, alt = false } = {}) {
 // can never get stuck. The press is stopped from reaching any ancestor pane-drag / hold listener, and endResize() runs
 // on whichever comes first: pointerup / pointercancel / mouseup / lost pointer capture / window blur / Escape.
 export const RESIZE_BODY_CLASSES = Object.freeze(["dock-resize-x", "dock-resize-y", "dock-resizing"]);
+// v1.2.13: background work (SSE state / metrics redraws, scrubber re-measure) waits while any divider is dragged and
+// runs once right after the drag ends (onResizeEnd listeners fire whenever the resize classes are cleared).
+const resizeEndFns = new Set();
+/** True while any divider drag is under way (one of RESIZE_BODY_CLASSES is on <body>). */
+export function isResizing(doc = globalThis.document) {
+  const cl = doc?.body?.classList; if (!cl) return false;
+  return RESIZE_BODY_CLASSES.some((c) => cl.contains(c));
+}
+/** Run `fn` every time a divider drag ends; returns an unsubscribe function. */
+export function onResizeEnd(fn) { resizeEndFns.add(fn); return () => resizeEndFns.delete(fn); }
 /** Remove every page-wide resize cursor / class (used when a panel drag starts or ends, and by endResize). */
 export function clearResizeCursor(doc = globalThis.document) {
   const b = doc?.body; if (!b) return;
+  const was = isResizing(doc);
   b.classList.remove(...RESIZE_BODY_CLASSES);
   if (RESIZE_CURSOR.test(b.style.cursor || "")) b.style.cursor = "";
   if (b.style.userSelect === "none") b.style.userSelect = "";
+  // listeners run after the drag's own end handler (commit / storage) has finished, never in the middle of it
+  if (was && resizeEndFns.size) {
+    const run = () => { if (isResizing(doc)) return; for (const fn of [...resizeEndFns]) { try { fn(); } catch (err) { console.warn("[resize] end listener", err); } } };
+    if (typeof queueMicrotask === "function") queueMicrotask(run); else Promise.resolve().then(run);
+  }
+}
+/**
+ * v1.2.13 frame coalescing for divider drags: gaming mice fire 500-1000 pointermoves a second, but the screen only
+ * shows one frame per vsync. schedule() queues `apply` for the next animation frame (at most once per frame); flush()
+ * runs a pending apply right now (pointerup / cancel / blur / Escape), cancel() drops it.
+ */
+export function frameCoalescer(apply, { raf = globalThis.requestAnimationFrame?.bind(globalThis), caf = globalThis.cancelAnimationFrame?.bind(globalThis) } = {}) {
+  let id = 0; let pending = false;
+  const run = () => { id = 0; if (!pending) return; pending = false; apply(); };
+  return {
+    schedule() { pending = true; if (!id) id = raf ? raf(run) : setTimeout(run, 16); },
+    flush() { if (id) { if (raf && caf) caf(id); else clearTimeout(id); id = 0; } run(); },
+    cancel() { pending = false; if (id) { if (raf && caf) caf(id); else clearTimeout(id); id = 0; } },
+    get pending() { return pending; },
+  };
 }
 /**
  * beginResize(pointerdown, handle, { axis: "x" | "y", onMove(ev), onEnd(ev, { cancelled }) }) -> endResize

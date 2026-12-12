@@ -607,7 +607,7 @@ export class Orchestrator {
       try {
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
-          onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, event: scrubDeep(ev, this.scrub) }),
+          onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: scrubDeep(ev, this.scrub) }),
         });
       } catch (e) {
         this.safeUpsertWorker({ id: workerId, status: "failed", error: String(e?.message || e), endedAt: Date.now() });

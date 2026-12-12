@@ -67,7 +67,9 @@ export function realUsage(messages) {
   });
   if (!turns) return null;
   const lu = last >= 0 ? msgs[last].usage : null;
-  const lastTurnTokens = lu ? tok(lu.inputTokens) + tok(lu.cacheReadTokens) + tok(lu.cacheWriteTokens) + tok(lu.outputTokens) : 0;
+  // v1.2.13: usage totals of a turn with tool use are summed over all its model calls (several times the real
+  // window), so the last call's own window (usage.contextTokens) is used whenever the CLI stream carried it.
+  const lastTurnTokens = lu ? (tok(lu.contextTokens) || tok(lu.inputTokens) + tok(lu.cacheReadTokens) + tok(lu.cacheWriteTokens) + tok(lu.outputTokens)) : 0;
   const after = last >= 0 ? msgs.slice(last + 1).reduce((s, m) => s + estimateTokens(m?.text) + MESSAGE_OVERHEAD_TOKENS, 0) : 0;
   return { turns, lastTurnTokens, windowTokens: lastTurnTokens + after, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
 }

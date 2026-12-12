@@ -5,17 +5,19 @@
 // The chat column shrinks while it is open (#view-chat.sp-open + --sp-w), so nothing is covered.
 
 import { beginResize } from "./hold_move.js";
+import { frameCoalescer } from "./hold_move.js"; // v1.2.13: one --sp-w write per animation frame
+import { pinToBottom } from "./render_utils.js"; // v1.2.13: transcript bottom settles with content-visibility
 
 const SP_MIN = 260; const SP_MAX_FRAC = 0.7; const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
 
 export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, storage = globalThis.localStorage } = {}) {
   const $ = (s) => root.querySelector(s);
   const title = $("#spTitle"); const meta = $("#spMeta"); const tools = $("#spTools"); const body = $("#spBody"); const grip = $("#spGrip");
-  let mode = null; let target = null; let threadId = null; let zoom = "fit";
+  let mode = null; let target = null; let threadId = null; let zoom = "fit"; let unpin = null;
 
   const savedW = Number(storage?.getItem?.("hmd_sp_w")) || 0;
-  const setWidth = (w) => {
-    const max = Math.max(SP_MIN, Math.round((host.getBoundingClientRect().width || 900) * SP_MAX_FRAC));
+  const maxWidth = () => Math.max(SP_MIN, Math.round((host.getBoundingClientRect().width || 900) * SP_MAX_FRAC));
+  const setWidth = (w, max = maxWidth()) => {
     const px = Math.round(Math.max(SP_MIN, Math.min(max, w)));
     host.style.setProperty("--sp-w", `${px}px`);
     return px;
@@ -70,7 +72,8 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     title.textContent = name || "Thread"; title.dataset.tip = name || ""; meta.textContent = "side pane · read-only";
     tools.innerHTML = `<button type="button" data-sp="openthread" data-tip="Open this thread in the main chat">→<span class="lbl"> Open</span></button>`;
     body.innerHTML = `<div class="sp-thread chat">${html || '<div class="empty">No messages yet.</div>'}</div>`;
-    body.scrollTop = same && !atBottom ? prevTop : body.scrollHeight; // live refresh keeps the reading position
+    unpin?.(); unpin = null;
+    if (same && !atBottom) body.scrollTop = prevTop; else unpin = pinToBottom(body); // live refresh keeps the reading position
     show();
   }
 
@@ -92,14 +95,19 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   // drag the left edge to resize (width remembered)
   // v1.2.10: the press never reaches the dock's pane-drag / hold listeners, and the shared idempotent endResize()
   // restores the cursor on release, pointercancel, lost capture, window blur or Escape
+  // v1.2.13: the start width and the max width (the chat pane does not change size while its drawer is dragged) are
+  // read ONCE on press; pointermoves only store the latest x, and one --sp-w write lands per animation frame (no
+  // forced reflow per raw event). The pending write is flushed on every way the drag can end.
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    const x0 = e.clientX; const w0 = root.getBoundingClientRect().width;
-    let w = w0;
+    const x0 = e.clientX; const w0 = root.getBoundingClientRect().width; const max = maxWidth();
+    let w = Math.round(w0); let x = x0;
+    const frame = frameCoalescer(() => { w = setWidth(w0 + (x0 - x), max); });
     beginResize(e, grip, {
       axis: "x",
-      onMove: (ev) => { w = setWidth(w0 + (x0 - ev.clientX)); },
+      onMove: (ev) => { x = ev.clientX; frame.schedule(); },
       onEnd: () => {
+        frame.flush();
         try { storage?.setItem?.("hmd_sp_w", String(w)); } catch { /* storage blocked */ }
         if (mode === "image") applyZoom();
       },

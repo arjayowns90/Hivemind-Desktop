@@ -2,6 +2,43 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.13
+
+**Snappy divider dragging again, even in huge chats**
+- Dragging any divider line (between panes, the Side Preview edge, or the line above the chat box) is smooth again,
+  even with a 500-message chat, an open Side Preview and live System Metrics. In a heavy workspace the Side Preview edge
+  went from about 0.1 to about 70 frames per second, the pane dividers from about 11 to about 70, and the slowest frame
+  of a drag fell from up to 9 seconds to under 40 ms.
+- Each divider now reads its sizes once when you press it, and updates at most once per screen refresh. Fast gaming
+  mice that report hundreds of moves per second no longer cause extra work. Releasing the mouse always applies the
+  exact final position.
+- Chat messages that are scrolled out of view are skipped when the layout is worked out, so resizing or scrolling only
+  works on the few messages you can see. Clicking a Turn Scrubber mark still lands exactly on that turn, and opening a
+  chat still scrolls all the way to the newest message.
+- While you drag, background updates (new messages, usage, metrics, Bees) wait and then show up all at once when you let
+  go. Panels whose content didn't change are no longer rebuilt on every update. Charts and visualizations inside the
+  chat can no longer grab the mouse halfway through a drag.
+- Clicking a Turn Scrubber mark far away in a long chat now lands on that turn quickly and exactly. A long jump goes
+  straight to just before the turn and glides the last stretch, instead of crawling for several seconds and sometimes
+  stopping thousands of pixels short.
+
+**Replies appear right away, and you can see Queen Bee working**
+- A reply now shows up the moment it's ready. Before, "thinking…" disappeared first and the reply only appeared after
+  the app had re-downloaded the whole workspace. That download also waited for a fresh usage check from the
+  Antigravity CLI, which takes about 3 seconds, so there was a gap with nothing on screen after almost every reply.
+  The usage check now runs in the background and never holds up the chat.
+- "Queen Bee is thinking" is now a live indicator: three pulsing dots, a timer that counts up, and a line showing what
+  she's doing right now, for example "Reading …/web/app.js" or "Searching refreshSoon". It stays on screen until the
+  reply is actually visible. Direct model chats get the same indicator.
+- Long chats redraw faster: a message's formatting is worked out once and reused, instead of on every update.
+
+**Fix: the context meter no longer jumps to ~90% after a turn where Queen Bee used tools**
+- When Queen Bee reads or searches files, one reply is made of several model calls, and the CLI reports the tokens of
+  all of them added together. The context meter treated that total as the size of the conversation, so a chat at about
+  45K tokens could suddenly read as 380K (95%), which could also start auto-compact far too early. The meter now uses
+  the size of the last call, which is the real conversation size. The usage pill under a reply still shows the turn's
+  full totals. A reply stored by an older version keeps its old number until the next Queen Bee reply in that chat.
+
 ## v1.2.12
 
 **Whisper-quiet startup sound**

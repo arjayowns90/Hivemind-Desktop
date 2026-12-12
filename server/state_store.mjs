@@ -468,6 +468,8 @@ export function normalizeUsage(u) {
   const out = { inputTokens: tokenCount(u.inputTokens), outputTokens: tokenCount(u.outputTokens), cacheReadTokens: tokenCount(u.cacheReadTokens), cacheWriteTokens: tokenCount(u.cacheWriteTokens) };
   const cost = Number(u.costUsd);
   if (u.costUsd != null && Number.isFinite(cost) && cost >= 0) out.costUsd = Math.round(cost * 1e6) / 1e6;
+  const ctx = tokenCount(u.contextTokens); // v1.2.13: the last model call's own context window (see runners.usageContextTokens)
+  if (ctx) out.contextTokens = ctx;
   return out.inputTokens || out.outputTokens || out.cacheReadTokens || out.cacheWriteTokens || out.costUsd ? out : null;
 }
 

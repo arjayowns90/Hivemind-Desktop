@@ -317,13 +317,13 @@ describe("v1.2.9 jigsaw shell wiring (src-tauri, web/reveal.*)", () => {
 });
 
 describe("v1.2.9 version, changelog, wiring, privacy", () => {
-  test("version 1.2.12 everywhere; CHANGELOG v1.2.9 hotfix entry; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.13 everywhere; CHANGELOG v1.2.9 hotfix entry; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.12");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.12");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.12"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.12"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.12/);
+    assert.equal(pkg.version, "1.2.13");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.13");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.13"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.13"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.13/);
     const log = read("CHANGELOG.md");
     assert.ok(log.indexOf("## v1.2.9") > 0 && log.indexOf("## v1.2.9") < log.indexOf("## v1.2.8"), "v1.2.9 is the newest entry");
     const v = log.slice(log.indexOf("## v1.2.9"), log.indexOf("## v1.2.8"));

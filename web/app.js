@@ -12,8 +12,9 @@ import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove, beginResize } from "./hold_move.js";
+import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -27,6 +28,18 @@ import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
 import { createTurnScrubber } from "./turn_scrubber.js";
+
+// v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
+// markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
+const htmlMemo = new WeakMap();
+function setHtml(el, html) {
+  if (!el) return false;
+  const m = htmlMemo.get(el);
+  if (m && m.html === html && el.firstChild === m.first && el.childNodes.length === m.n) return false;
+  el.innerHTML = html;
+  htmlMemo.set(el, { html, first: el.firstChild, n: el.childNodes.length });
+  return true;
+}
 
 // ------------------------------------------------------------------ v1.2.9 boot environment (declared FIRST)
 // Everything that top-level code reads while this module is still evaluating lives here, above every IIFE / eager
@@ -70,7 +83,7 @@ setTimeout(() => signalMainPainted("fallback"), MAIN_PAINTED_FALLBACK_MS);
 // ------------------------------------------------------------------ app state
 const S = {
   st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
-  live: new Map(), thinking: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
+  live: new Map(), thinking: new Map(), thinkingSince: new Map(), activity: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
   busy: new Set(), queue: new Map(), editing: null, newChatReady: false,
 };
@@ -539,7 +552,7 @@ const currentThread = () => S.st?.threads?.find(t => t.id === S.threadId);
 function renderSidebar() {
   const st = S.st; if (!st) return;
   const projects = [...st.projects].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  $("#projList").innerHTML = projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}${p.pinned ? " pinned" : ""}" data-tip="${esc(p.name)}${p.pinned ? " · pinned" : ""} · right-click for more">${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span></li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`;
+  setHtml($("#projList"), projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}${p.pinned ? " pinned" : ""}" data-tip="${esc(p.name)}${p.pinned ? " · pinned" : ""} · right-click for more">${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span></li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`);
   const threads = threadsForProject();
   const archived = threadsForProject({ archived: true });
   // v1.2.5: a project picked with no threads yet stays on an empty chat (ready for a new one) instead of borrowing one.
@@ -558,7 +571,7 @@ function renderSidebar() {
     rows.push(`<li class="thread-archived-toggle"><button type="button" data-archived-toggle aria-expanded="${showArchived}" data-tip="${showArchived ? "Hide" : "Show"} archived threads">${showArchived ? "▾" : "▸"} Archived (${archived.length})</button></li>`);
     if (showArchived) rows.push(...archived.map(threadRow));
   }
-  $("#threadList").innerHTML = rows.join("");
+  setHtml($("#threadList"), rows.join(""));
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
@@ -640,7 +653,7 @@ function renderChatPane(id, force = false) {
   const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
   list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
     : (msgs.map(transcriptHtml).join("") || '<div class="empty">No messages yet.</div>') + (S.thinking.get(tid) ? '<div class="typing">Queen Bee is thinking…</div>' : "");
-  if (force || atBottom) list.scrollTop = list.scrollHeight;
+  if (force || atBottom) { cp.unpin?.(); cp.unpin = pinToBottom(list); } // v1.2.13: settles with content-visibility
   cp.el.querySelector(".cp-form").hidden = !th;
 }
 function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
@@ -736,10 +749,18 @@ function addProjectModal() {
 }
 
 // ------------------------------------------------------------------ markdown (v1.2.3: full 1:1 rendering in render_utils.js)
+// v1.2.13: md() is a pure function of its text, and every chat redraw used to convert every message again (about
+// 80 ms per redraw in a 500-message chat). Results are remembered per text; the map is simply emptied when it gets big.
+const mdCache = new Map();
 export function md(text) {
+  const key = String(text ?? "");
+  const hit = mdCache.get(key); if (hit !== undefined) return hit;
   const html = renderMarkdown(text);
   const imgs = [...new Set(inlineImageUrls(String(text || ""), window.location.origin))]; // same-origin only (never other local ports)
-  return imgs.length ? html + `<div class="thumbs">${imgs.map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>` : html;
+  const out = imgs.length ? html + `<div class="thumbs">${imgs.map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>` : html;
+  if (mdCache.size >= 4000) mdCache.clear();
+  mdCache.set(key, out);
+  return out;
 }
 /** Imported user turns go through the wrapper safety net; native messages render as typed. */
 // Wrapper-stripping applies to imported USER turns only (assistant replies may legitimately contain "## My request:").
@@ -777,13 +798,18 @@ const msgFootHtml = (mi, m, badge) => `<div class="msg-foot"><button type="butto
 const chatScroll = $("#chatScroll");
 let stickBottom = true;
 chatScroll.addEventListener("scroll", () => { stickBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 60; });
-function scrollChat(force = false) { if (force || stickBottom) requestAnimationFrame(() => { chatScroll.scrollTop = chatScroll.scrollHeight; }); }
+// v1.2.13: stick-to-bottom re-pins for a few frames while content-visibility estimates settle (pinToBottom); an
+// explicit jump (Ctrl+K hit, Turn Scrubber) or any user wheel / press / key cancels it.
+let unpinChat = null;
+function scrollChat(force = false) { if (force || stickBottom) requestAnimationFrame(() => { unpinChat?.(); unpinChat = pinToBottom(chatScroll); }); }
 // v1.2.10 Chat Turn Scrubber: history rail in the chat column's left margin (hover = preview, click = jump to the turn)
 const turnScrubber = createTurnScrubber({
   host: $("#view-chat"), scroller: chatScroll, list: $("#chatList"),
   getMessages: () => (S.threadId ? (S.st?.messages?.[S.threadId] || []) : []),
   textOf: (m) => msgText(m), threadKey: () => S.threadId || "",
+  isBusy: () => isResizing(), onIdle: (fn) => onResizeEnd(fn), // v1.2.13: no per-turn re-measure mid divider-drag
 });
+for (const k of ["pointerdown", "keydown"]) turnScrubber.el.addEventListener(k, () => unpinChat?.()); // a rail jump wins over stick-to-bottom
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
 const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[]"));
 
@@ -897,7 +923,8 @@ function renderChat(force = false) {
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   const th = S.thinking.get(S.threadId);
-  if (th) html.push(`<div class="typing">${th === "direct" ? `${esc(currentThread()?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`}…</div>`);
+  // v1.2.13: animated indicator; the elapsed timer + live activity line are filled by tickTyping() (own text nodes only)
+  if (th) html.push(`<div class="typing" data-typing role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${th === "direct" ? `${esc(currentThread()?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`}</span><span class="typing-time" data-typing-time></span><span class="typing-act" data-typing-act></span></div>`);
   if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New chat</b> to start chatting."}</div>`);
   // v1.2.7: background state refreshes must not flash / reload inline charts. Each html part is one top-level node;
   // nodes whose markup (viz iframe heights ignored) is unchanged are kept as-is, so their iframes never reload.
@@ -914,11 +941,24 @@ function renderChat(force = false) {
   }
   chatRendered = { threadId: S.threadId, sigs: list.children.length === sigs.length ? sigs : [] };
   hydrateViz(list);
+  tickTyping();
   scrollChat(force);
   turnScrubber.update();
   renderChatPanes();
   restoreEditFocus();
 }
+// v1.2.13 live thinking indicator: once a second (and on every Queen / Direct tool event) only the timer and the
+// activity text nodes are updated - the chat itself is never re-rendered for it.
+function tickTyping() {
+  const el = $("#chatList")?.querySelector("[data-typing]"); if (!el) return;
+  const since = S.thinkingSince.get(S.threadId);
+  const time = since ? formatElapsed(Date.now() - since) : ""; const act = S.activity.get(S.threadId) || "";
+  const t = el.querySelector("[data-typing-time]"); const a = el.querySelector("[data-typing-act]");
+  if (t && t.textContent !== time) t.textContent = time;
+  if (a && a.textContent !== act) a.textContent = act;
+}
+setInterval(tickTyping, 1000);
+function clearThinking(threadId) { S.thinking.delete(threadId); S.thinkingSince.delete(threadId); S.activity.delete(threadId); }
 
 // ---- v1.2.5 Edit & Resend (hover ✎ or right-click a user message)
 function startEdit(index) {
@@ -1331,7 +1371,10 @@ const COMPOSER_MIN_PX = 40; const COMPOSER_MAX_PX = 240;
 let composerManual = (() => { const v = Number(localStorage.getItem("hmd_composer_h")); return v >= COMPOSER_MIN_PX ? v : null; })();
 function autosizeComposer() {
   composer.style.height = "auto";
-  const content = composer.scrollHeight;
+  applyComposerHeight(composer.scrollHeight);
+}
+/** v1.2.13: size the composer for a known text height `content` (no measuring: the divider drag reuses one reading). */
+function applyComposerHeight(content) {
   const auto = Math.max(COMPOSER_MIN_PX, Math.min(COMPOSER_MAX_PX, content));
   const h = composerManual ? Math.max(composerManual, auto) : auto;
   composer.style.height = `${h}px`;
@@ -1343,12 +1386,17 @@ function autosizeComposer() {
   // v1.2.10: shared divider lifecycle (stopPropagation + idempotent endResize on release / cancel / blur / Escape)
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    // v1.2.13: start height, max height and the text's own height are read ONCE on press (none of them change while
+    // the line is dragged); pointermoves only store the latest y and one height write lands per animation frame.
     const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
-    const maxH = () => Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
+    const maxH = Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
+    const prevH = composer.style.height; composer.style.height = "auto"; const content = composer.scrollHeight; composer.style.height = prevH;
+    let y = y0;
+    const frame = frameCoalescer(() => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH, h0 + (y0 - y)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; applyComposerHeight(content); });
     beginResize(e, grip, {
       axis: "y",
-      onMove: (ev) => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH(), h0 + (y0 - ev.clientY)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; autosizeComposer(); },
-      onEnd: () => { try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } },
+      onMove: (ev) => { y = ev.clientY; frame.schedule(); },
+      onEnd: () => { frame.flush(); try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } },
     });
   });
   grip.addEventListener("mousedown", (e) => e.stopPropagation());
@@ -1887,7 +1935,7 @@ function renderModels() {
   const all = S.prov?.providers || [];
   const shown = all.filter((p) => p.available || usageOf(p).weeklyPct != null);
   const hidden = all.length - shown.length;
-  $("#models").innerHTML = shown.map((p) => {
+  setHtml($("#models"), shown.map((p) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
     return `<div class="mcard${p.enabled === false ? " off" : ""}" draggable="true" data-id="${esc(p.id)}" data-tip="${esc(p.label || longName(p.id))} · ${esc(p.tier)} · drag to reorder priority">
@@ -1895,7 +1943,7 @@ function renderModels() {
       <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${p.tier === "local" ? "free" : fmtPct(u.weeklyPct)}</span></div>
       <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${p.tier === "local" ? "—" : fmtPct(u.fiveHPct)}</span></div>
       <div class="mc-foot"><span class="mc-tier">${esc(p.tier)}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div></div>`;
-  }).join("") + (hidden > 0 ? `<div class="muted" style="font-size:11px;align-self:center">+${hidden} not installed</div>` : "");
+  }).join("") + (hidden > 0 ? `<div class="muted" style="font-size:11px;align-self:center">+${hidden} not installed</div>` : ""));
 }
 {
   const box = $("#models"); let dragId = null;
@@ -1957,7 +2005,7 @@ function renderWave() {
 let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") !== "0"; // expanded by default
 function renderBees() {
   dock.setTitle("bees", "Bees");
-  $("#bees").innerHTML = beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen });
+  setHtml($("#bees"), beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen }));
 }
 $("#bees").addEventListener("click", (e) => {
   const wt = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (wt) { e.stopPropagation(); worktreeAction(wt); return; }
@@ -1987,7 +2035,7 @@ function renderKpis() {
     ["WAVE", c ? `${c.done}/${c.total}` : "—", c ? c.title.replace(/^Wave\s*/i, "W") : ""],
     S.st?.metricsEnabled && m ? ["SYSTEM", `${Math.round(m.cpuPct ?? 0)}%`, `CPU · RAM ${Math.round(m.ramPct ?? 0)}%`] : ["GIT", S.git ? String(S.git.count) : "—", S.git ? `${S.git.branch} changes` : "no repo"],
   ];
-  $("#kpis").innerHTML = k.map(([a, b, c2]) => `<div class="kpi"><span class="k">${esc(a)}</span><span class="v">${esc(b)}<small>${esc(c2)}</small></span></div>`).join("");
+  setHtml($("#kpis"), k.map(([a, b, c2]) => `<div class="kpi"><span class="k">${esc(a)}</span><span class="v">${esc(b)}<small>${esc(c2)}</small></span></div>`).join(""));
 }
 
 // ------------------------------------------------------------------ metrics
@@ -2026,8 +2074,15 @@ function syncMetricsBtn() {
 }
 
 // ------------------------------------------------------------------ data loading
+// v1.2.13: while a divider is being dragged, background redraws (SSE state / providers / metrics / live worker text)
+// wait and run ONCE right after the drag ends, so a busy session never competes with the resize for frames.
+const idleWork = new Map();
+function whenIdle(key, fn) { if (isResizing()) { idleWork.set(key, fn); return; } fn(); }
+onResizeEnd(() => { const fns = [...idleWork.values()]; idleWork.clear(); for (const fn of fns) { try { fn(); } catch (e) { console.warn("[resize] deferred", e); } } });
 async function refreshState() {
-  try { S.st = await api("/api/state"); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
+  let st; try { st = await api("/api/state"); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
+  if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
+  S.st = st;
   applyStyle(S.st.settings?.style, S.st.settings?.palette);
   if (!S.layout) { // first load: the stored layout + appearance + season become the client's working copy
     S.layout = migrateLayout(S.st.settings?.layout);
@@ -2055,21 +2110,26 @@ async function refreshState() {
   if (S.notesProject !== S.st.activeProjectId) { S.notesProject = S.st.activeProjectId; loadNotes(); }
 }
 async function refreshProviders(force = false) {
-  try { S.prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
+  let prov; try { prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
+  if (isResizing()) { idleWork.set("providers", () => refreshProviders()); return; } // v1.2.13: render after the divider drag
+  S.prov = prov;
   renderCharts(); renderModels(); renderKpis(); renderSetupBar(); if (dock.isVisible("terminal")) renderTermBar();
 }
 async function refreshAll() { await refreshState(); await refreshProviders(); }
 let stateTimer = 0;
-const refreshSoon = () => { clearTimeout(stateTimer); stateTimer = setTimeout(refreshState, 120); };
+const refreshSoon = () => { clearTimeout(stateTimer); stateTimer = setTimeout(() => whenIdle("state", refreshState), 120); };
 let provTimer = 0;
-const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(() => refreshProviders(), 300); };
+const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(() => whenIdle("providers", () => refreshProviders()), 300); };
 
 let schedT = 0;
 function connect() {
   const es = new EventSource(withToken("/api/events"));
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
   on("hello", () => refreshAll());
-  ["approval", "message", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
+  ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
+  // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
+  // full state download that used to gate it now only follows in the background.
+  on("message", (m) => { if (insertLiveMessage(S.st?.messages, m) && m.threadId === S.threadId) whenIdle("live", () => renderChat()); refreshSoon(); });
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
@@ -2082,7 +2142,8 @@ function connect() {
   on("orchestrator", (d) => {
     if (d?.phase === "guard_wait") toast(`Held back: ${d.reason}`, { ms: 4000 });
     if (!d?.threadId) return;
-    if (d.phase === "done") S.thinking.delete(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen");
+    if (d.phase === "done") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen"); }
+    if (S.thinking.has(d.threadId) && !S.thinkingSince.has(d.threadId)) S.thinkingSince.set(d.threadId, Date.now());
     if (d.threadId === S.threadId) renderChat();
     if (d.phase === "done") { if (S.st?.activeProjectId) loadGit(); loadPlanned(); }
   });
@@ -2091,7 +2152,9 @@ function connect() {
     if (ev.type === "text" || ev.type === "tool") {
       const add = ev.type === "text" ? ev.text : `\n▸ ${ev.name} ${ev.detail || ""}\n`;
       S.live.set(d.workerId, ((S.live.get(d.workerId) || "") + add).slice(-4000));
-      if (d.threadId === S.threadId) { clearTimeout(S.liveT); S.liveT = setTimeout(() => renderChat(), 200); }
+      // v1.2.13: Queen / Direct activity feeds the thinking indicator's live line; Queen events never re-render the chat
+      if (d.role === "queen" || d.role === "direct") { const act = activityLabel(ev); if (act && d.threadId) { S.activity.set(d.threadId, act); if (d.threadId === S.threadId) tickTyping(); } }
+      if (d.role !== "queen" && d.threadId === S.threadId) { clearTimeout(S.liveT); S.liveT = setTimeout(() => whenIdle("live", () => renderChat()), 200); }
     }
   });
   on("planned", () => loadPlanned());
@@ -2114,7 +2177,7 @@ function connect() {
       if (S.st) S.st.metricsEnabled = d.enabled;
       if (d.enabled) { try { applyMetrics(await api("/api/metrics")); } catch { applyMetrics({ enabled: true }); } } else applyMetrics({ enabled: false });
     }
-    if (d.sample && S.st?.metricsEnabled) { metricsWidget.push(d.sample); renderKpis(); }
+    if (d.sample && S.st?.metricsEnabled) { metricsWidget.push(d.sample, { draw: false }); whenIdle("metrics", () => { metricsWidget.redraw(); renderKpis(); }); }
   });
   on("terminal", (d) => {
     if (!d) return;
@@ -2123,7 +2186,7 @@ function connect() {
     else if (d.stream === "exit") { if (S.term.session?.id === d.id) { S.term.session = { ...S.term.session, running: false, exitCode: d.code }; termAppend(`\n[session ended${d.code != null ? ` · exit ${d.code}` : ""}]\n`, "sys"); renderTermBar(); } }
   });
   on("sync_end_now", (d) => toast(`Antigravity END NOW — stopped ${d?.killed?.length || 0} Desktop worker(s)`, { error: true, ms: 5000 }));
-  on("error", (d) => { if (d?.error) toast(d.error, { error: true }); if (d?.threadId) { S.thinking.delete(d.threadId); renderChat(); } });
+  on("error", (d) => { if (d?.error) toast(d.error, { error: true }); if (d?.threadId) { clearThinking(d.threadId); renderChat(); } });
 }
 
 // ================================================================== v1.2.3 Wave 2
@@ -2417,8 +2480,9 @@ async function jumpToMessage(r) {
   const mi = byId >= 0 ? byId : r.messageIndex;
   requestAnimationFrame(() => {
     const el = $(`#chatList [data-mi="${Number(mi)}"]`); if (!el) return;
-    stickBottom = false;
+    stickBottom = false; unpinChat?.();
     el.scrollIntoView({ block: "center" });
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (el.isConnected) el.scrollIntoView({ block: "center" }); })); // v1.2.13: re-aim once neighbours got their real height
     el.classList.add("search-hit"); setTimeout(() => el.classList.remove("search-hit"), 1800);
   });
 }
