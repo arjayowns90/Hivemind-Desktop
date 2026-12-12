@@ -596,7 +596,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false }) {
     if (role === "worker") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
     try {
@@ -607,6 +607,7 @@ export class Orchestrator {
       try {
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
           onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: scrubDeep(ev, this.scrub) }),
         });
       } catch (e) {
@@ -641,7 +642,7 @@ export class Orchestrator {
    * the CLI cannot open is retried once as a fresh session with the compact 20-message handoff, and the new session id
    * replaces the stale one.
    */
-  async runQueen({ threadId, prompt, buildPrompt = null, project, effort = "high", manualProvider = null }) {
+  async runQueen({ threadId, prompt, buildPrompt = null, project, effort = "high", manualProvider = null, web = false }) {
     const st = await this.routerState();
     const pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
     if (!pick.ok) return { ok: false, error: pick.reason };
@@ -654,7 +655,7 @@ export class Orchestrator {
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -728,7 +729,7 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
 
   /** Relaunch a bee with a steering note (interrupt / follow-up). */
@@ -747,7 +748,7 @@ export class Orchestrator {
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true });
   }
 
   /**
@@ -987,7 +988,10 @@ export class Orchestrator {
       try { skill = (await this.resolveSkill(slash.skillCandidate, { project })) || null; } catch { skill = null; }
       if (skill) slash.text = slash.skillText || "";
     }
-    if (options.webSearch === true) slash.text += "\n\nUse web-capable providers for web_research. Verify claims against sources and cite them.";
+    // v1.2.14: 🌐 Web search / 🔬 Deep research give this message's read-only Claude runs (the Queen, read-only bees,
+    // read-only Direct chats) the WebSearch + WebFetch tools. Before, the toggles only added a sentence to the prompt.
+    const web = options.webSearch === true || options.deepResearch === true;
+    if (options.webSearch === true) slash.text += "\n\nWeb access is ON for this message. If you have the WebSearch and WebFetch tools, use them yourself for quick lookups; use web-capable providers (taskType web_research) for larger research. Verify claims against sources and cite them.";
     if (options.deepResearch === true) slash.text += "\n\nConduct a thorough read-only research synthesis from multiple angles. Compare sources, uncertainties and conclusions.";
     let extSummary = [];
     try { extSummary = (await this.getExtensions?.({ project }))?.summary || []; } catch { extSummary = []; }
@@ -997,7 +1001,7 @@ export class Orchestrator {
       skill?.body ? `## Skill /${skill.slug} (follow these instructions)\n${skill.body}` : "",
       extSummary.length ? `## Skills & rules\n${extSummary.join("\n")}` : "",
     ].filter(Boolean).join("\n\n");
-    const withBrief = (items) => (workerBrief ? items.map((it) => ({ ...it, brief: workerBrief })) : items);
+    const withBrief = (items) => (workerBrief || web ? items.map((it) => ({ ...it, ...(workerBrief ? { brief: workerBrief } : {}), ...(web ? { web: true } : {}) })) : items);
     this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash, skill: skill ? skill.slug : null });
 
     // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
@@ -1008,7 +1012,7 @@ export class Orchestrator {
     // path, so the SAVE lock, Queen review and the "Allow SAVE override" tick stay in force.
     const pinned = this.store.getThread(threadId)?.directModel;
     if (pinned?.providerId && !slash.provider && options.scheduled !== true && options.forceQueen !== true) {
-      return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief, readOnly: options.deepResearch === true });
+      return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief, readOnly: options.deepResearch === true, web });
     }
     const telemetry = await this.getTelemetry();
     const ctxFor = async ({ resuming = false } = {}) => {
@@ -1028,7 +1032,7 @@ export class Orchestrator {
     let results = [];
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, project, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (!q.ok && !q.text) {
         const msg = this.store.addMessage(threadId, { role: "system", text: unavailable(q) });
         this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "end_now" });
@@ -1046,7 +1050,7 @@ export class Orchestrator {
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
       results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true });
     } else {
-      const q = await this.runQueen({ threadId, project, effort: slash.effort || "high", buildPrompt: queenPrompt(`## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       const context = lastContext || await ctxFor();
       if (!q.ok && !q.text) {
         const msg = this.store.addMessage(threadId, { role: "system", text: unavailable(q) });
@@ -1142,7 +1146,7 @@ export class Orchestrator {
    * runs get the strict empty MCP config), per-turn checkpoints, real usage + duration and native --resume continuity.
    * The run is a visible `role: "direct"` bee (Bees panel: Buzzing Now, Stop ■).
    */
-  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", readOnly: forceReadOnly = false } = {}) {
+  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", readOnly: forceReadOnly = false, web = false } = {}) {
     const dm = this.store.getThread(threadId)?.directModel || null;
     const label = dm?.label || dm?.model || dm?.providerId || "Direct model";
     this.emit("orchestrator", { threadId, phase: "start", direct: true, providerId: dm?.providerId || null, model: dm?.model ?? null });
@@ -1209,7 +1213,7 @@ export class Orchestrator {
       const once = (resume) => {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label });
-        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record });
+        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web });
       };
       const t1 = Date.now();
       let res = await once(stored);

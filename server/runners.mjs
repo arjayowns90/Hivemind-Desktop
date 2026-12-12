@@ -306,14 +306,20 @@ export function emptyMcpConfigPath(dir = os.tmpdir()) {
   return file;
 }
 
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath }) {
+// v1.2.14: built-in tools of a read-only Claude run (the Queen, Read-Only / Deep research runs). The two web tools are
+// added ONLY for a message the user sent with 🌐 Web search or 🔬 Deep research switched on: a read-only run can read
+// project files, so web access stays an explicit per-message choice instead of an always-on default.
+export const CLAUDE_READONLY_TOOLS = "Read,Grep,Glob";
+export const CLAUDE_WEB_TOOLS = "WebSearch,WebFetch";
+
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false }) {
   const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", model || "claude-opus-5-5", ...(effort === NO_EFFORT ? [] : ["--effort", normEffort(effort, "medium")])];
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
     let ok = false; try { ok = Boolean(f) && JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8"))) === JSON.stringify(EMPTY_MCP_CONFIG); } catch { ok = false; }
     a.push("--strict-mcp-config", "--mcp-config", ok ? f : JSON.stringify(EMPTY_MCP_CONFIG));
-    a.push("--tools", "Read,Grep,Glob", "--permission-mode", "bypassPermissions");
+    a.push("--tools", web === true ? `${CLAUDE_READONLY_TOOLS},${CLAUDE_WEB_TOOLS}` : CLAUDE_READONLY_TOOLS, "--permission-mode", "bypassPermissions");
   } else {
     // Writable runs keep the user's own servers: only an existing HMD config file is added, never with strict mode.
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
@@ -508,7 +514,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * Start a run for a provider. Returns { runId, pid, promise } where promise resolves to
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model }.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -544,7 +550,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   let args; let stdinText = fullPrompt; let parserKind = "text";
   switch (provider.runner) {
-    case "claude": args = buildClaudeArgs({ model: m, effort: eff, readOnly: ro, resume, addDirs }); parserKind = "claude"; break;
+    case "claude": args = buildClaudeArgs({ model: m, effort: eff, readOnly: ro, resume, addDirs, web: web === true }); parserKind = "claude"; break; // v1.2.14: web = WebSearch + WebFetch for a read-only run
     case "agy": args = buildAgyArgs({ prompt: fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs }); stdinText = null; parserKind = "agy"; break;
     case "codex": args = buildCodexArgs({ model: m, effort: eff, readOnly: ro, resume, cwd }); parserKind = "codex"; break;
     case "qwen": args = buildQwenArgs({ model: m, readOnly: ro }); break;

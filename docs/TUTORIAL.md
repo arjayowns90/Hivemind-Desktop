@@ -136,7 +136,8 @@ Example:
 
 - **`+` menu:** add files or photos, add folder context, @-mention a project file, insert slash commands & skills,
   reach Plugins & MCP, sketch on the built-in sketchpad, or toggle 🌐 web search / 🔬 deep research for the next
-  message.
+  message. With either one on, Queen Bee (and read-only Claude bees) can search the web and open pages for that
+  message; without it she only reads your project files.
 - **Model / Effort pill:** shows who will answer (Queen Bee or a pinned worker) and at what effort; click it to change
   either for this conversation.
 - **🛡 Permissions pill (e.g. `🛡 Turbo ▾`):** sets this conversation's mode: **Turbo** runs dispatches automatically,

@@ -2,6 +2,18 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.14
+
+**🌐 Web search and 🔬 Deep research now really reach the web**
+- Queen Bee can search the web and open web pages herself when you send a message with **🌐 Web search** or
+  **🔬 Deep research** switched on in the `+` menu. Before, those two switches only added a sentence to the prompt:
+  Queen Bee had no web tools at all, so she could never look anything up, whatever you asked.
+- The same goes for read-only bees she sends out for that message, and for a Direct model chat with a Claude model in
+  Read-Only or Request Review mode. Bees that are allowed to edit files could already use the web and are unchanged.
+- Web access is per message, on purpose. Queen Bee can read your project files, so she only gets the web when you
+  switch it on for that message. A message sent without either switch works exactly as before.
+- This applies to Claude Code models (Queen Bee is one). Codex and Antigravity bees are unchanged.
+
 ## v1.2.13
 
 **Snappy divider dragging again, even in huge chats**

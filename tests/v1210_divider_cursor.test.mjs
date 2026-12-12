@@ -658,13 +658,13 @@ describe("v1.2.10 Chat Turn Scrubber real headless Chrome", { skip: BROWSER ? fa
 });
 
 describe("v1.2.10 version, changelog, wiring, privacy", () => {
-  test("version 1.2.13 everywhere; CHANGELOG v1.2.10 entry; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.14 everywhere; CHANGELOG v1.2.10 entry; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.13");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.13");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.13"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.13"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.13/);
+    assert.equal(pkg.version, "1.2.14");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.14");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.14"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.14"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.14/);
     const log = read("CHANGELOG.md");
     assert.ok(log.indexOf("## v1.2.10") > 0 && log.indexOf("## v1.2.10") < log.indexOf("## v1.2.9"), "v1.2.10 is the newest entry");
     const v = log.slice(log.indexOf("## v1.2.10"), log.indexOf("## v1.2.9"));
