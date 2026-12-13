@@ -779,7 +779,10 @@ describe("account safety guards", () => {
     // v1.2.5: plus the opt-in (default OFF) GitHub Releases update check: one GET to the public API, release page opened in the browser.
     const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime"], "updater.mjs": ["https://api.github.com", "https://github.com"],
       // v1.2.5 Wave 3: Open PR without gh opens the GitHub compare page in the browser (explicit click only, nothing is sent).
-      "git_ops.mjs": ["https://github.com"] };
+      "git_ops.mjs": ["https://github.com"],
+      // v1.2.18 Wave 4 Smart Capability Routing: the read-only YouTube title / caption lookup for a routed YouTube message
+      // (YouTube hosts only), and the user's own OpenAI / Gemini API key for the optional API image-generation options.
+      "capabilities.mjs": ["https://www.youtube.com", "https://api.openai.com/v1/images/generations", "https://generativelanguage.googleapis.com/v1beta/models/"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its

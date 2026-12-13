@@ -64,7 +64,7 @@ export async function openCdpPage(url, { width = 1440, height = 900, browserPath
 }
 
 /** Give Chat the full width of the stage: dock every other stage panel to an edge tab (the left sidebar stays). */
-export const WIDE_CHAT_JS = `(() => { for (const id of window.__hmd.dock.visiblePanels()) if (!["chat", "projects", "threads"].includes(id)) window.__hmd.dock.dockPanel(id); return window.__hmd.dock.visiblePanels(); })()`;
+export const WIDE_CHAT_JS = `(() => { for (const id of window.__hmd.dock.visiblePanels()) if (!["chat", "threads"].includes(id)) window.__hmd.dock.dockPanel(id); return window.__hmd.dock.visiblePanels(); })()`;
 
 /** Center of the i-th scrubber mark (or of the ^ cap with i = "cap"). */
 export const markCenterJs = (i) => `(() => { const el = ${i === "cap" ? `document.querySelector(".turn-scrubber [data-ts-cap]")` : `document.querySelector('.turn-scrubber [data-ts="${Number(i)}"]')`}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`;

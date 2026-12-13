@@ -53,7 +53,7 @@ describe("1. NSIS: seamless in-place upgrade + uninstall safety", () => {
     assert.match(nsi, /Tauri 2\.13 CLI/);
   });
 
-  test("upgrades skip the 'Uninstall before installing' page: HmdPageReinstall aborts on VersionCompareResult = 1", () => {
+  test("existing installs skip the 'Already Installed' page: HmdPageReinstall marks an in-place update + Abort (v1.2.18: any version)", () => {
     const c = code(nsi);
     assert.match(c, /^Page custom HmdPageReinstall PageLeaveReinstall$/m);
     assert.doesNotMatch(c, /^Page custom PageReinstall /m, "Tauri's page is only reached through the wrapper");
@@ -65,8 +65,10 @@ describe("1. NSIS: seamless in-place upgrade + uninstall safety", () => {
     // exact decision: no WiX install + an existing NSIS install with a version + we are newer -> mark + Abort (skip page)
     assert.match(fn, /Call FindWixInstall\s+\$\{If\} \$WixSearchResult == ""/);
     assert.match(fn, /ReadRegStr \$ExistingVersion SHCTX "\$\{UNINSTKEY\}" "DisplayVersion"/);
-    assert.match(fn, /nsis_tauri_utils::SemverCompare "\$\{VERSION\}" \$ExistingVersion\s+Pop \$VersionCompareResult\s+\$\{If\} \$VersionCompareResult = 1\s+StrCpy \$HmdInPlaceUpgrade 1\s+Abort/);
-    assert.match(fn, /Call PageReinstall\s*$/, "same version / downgrade / WiX: Tauri's original page");
+    assert.match(fn, /nsis_tauri_utils::SemverCompare "\$\{VERSION\}" \$ExistingVersion\s+Pop \$VersionCompareResult/);
+    assert.match(fn, /StrCpy \$HmdInPlaceUpgrade 1\s+Abort/);
+    assert.doesNotMatch(fn, /\$\{If\} \$VersionCompareResult = 1/, "v1.2.18: older, same AND newer versions all skip the page");
+    assert.match(fn, /Call PageReinstall\s*$/, "WiX migration (or downgrade with downgrades disabled): Tauri's original page");
     // the skip path never uninstalls anything: no ExecWait / uninstall command in the wrapper
     assert.doesNotMatch(fn, /ExecWait|UninstallString"\s*\n\s*Exec|uninstall\.exe/i);
   });
@@ -269,7 +271,7 @@ describe("2. smart-link endpoints (token-protected, argv-only launches)", () => 
     assert.equal(effectiveExtension("evil.EXE. . "), ".exe");
     assert.ok(isBlockedExtension("a/b/c.Ps1") && !isBlockedExtension("notes.txt") && !isBlockedExtension("Makefile"));
     for (const x of [".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".scr", ".pif", ".hta", ".reg", ".lnk"]) assert.ok(BLOCKED_EXTENSIONS.includes(x), x);
-    assert.deepEqual(Object.keys(IMAGE_TYPES).sort(), [".gif", ".jpeg", ".jpg", ".png", ".webp"]);
+    assert.deepEqual(Object.keys(IMAGE_TYPES).sort(), [".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"]); // v1.2.18: + .bmp / .svg
     const base = tmp("resolve");
     assert.equal(resolveLocalPath("a/b.txt", { baseDir: base }), path.join(base, "a", "b.txt"));
     assert.equal(resolveLocalPath("/api/attachments/img_1.png", { attachmentsDir: base }), path.join(base, "img_1.png"));
@@ -429,7 +431,7 @@ describe("4. clickable link detection + escaping (render_utils.js)", () => {
     assert.equal(baseName(winPath("C", "a", "b.png")), "b.png"); assert.equal(baseName("a/b/"), "b");
   });
 
-  test("app.js renders every chat line through renderInline and makes thumbnails open the side panel", () => {
+  test("app.js renders every chat line through renderInline; image links open the full-window viewer (v1.2.18)", () => {
     const app = read("web", "app.js"); const ru = read("web", "render_utils.js");
     // v1.2.3: md() delegates to render_utils.renderMarkdown; every paragraph line / list item still goes through renderInline
     assert.match(app, /const html = renderMarkdown\(text\);/);
@@ -438,8 +440,8 @@ describe("4. clickable link detection + escaping (render_utils.js)", () => {
     assert.doesNotMatch(app, /inline\(esc\(/, "old escape-then-regex path removed");
     assert.match(app, /<img class="att-img" src="\$\{esc\(withToken\(u\)\)\}" data-src="\$\{esc\(u\)\}"/);
     assert.match(ru, /<img class="att-img" src="\$\{esc\(imageSrc \? imageSrc\(a\.url\) : a\.url\)\}" data-src="\$\{esc\(a\.url\)\}"/);
-    assert.match(app, /const link = e\.target\.closest\("\[data-link-kind\]"\);\s+if \(link\) \{ e\.preventDefault\(\); openLink\(link\.dataset\.linkKind, link\.dataset\.href\); return; \}/);
-    assert.match(app, /if \(kind === "web"\) openExternal\(target\);\s+else if \(kind === "image"\) sidePreview\.showImage\(target\);\s+else if \(kind === "file"\) openExplorer\(target\);/);
+    assert.match(app, /const link = e\.target\.closest\("\[data-link-kind\]"\);\s+if \(link\) \{ e\.preventDefault\(\); openLink\(link\.dataset\.linkKind, link\.dataset\.href, link\); return; \}/);
+    assert.match(app, /if \(kind === "web"\) openExternal\(target\);\s+else if \(kind === "image"\) openLightbox\(target, from\);\s+else if \(kind === "file"\) openExplorer\(target\);/);
   });
 
   test("Side Preview Panel markup + module (zoom / fit, filename + dimensions, Explorer / Default app / Close)", () => {
@@ -523,8 +525,9 @@ describe("5. context menus: engine + every surface wired", () => {
     for (const x of ["a.exe", "b.BAT", "c.ps1", "d.cmd", "e.exe."]) assert.ok(blockedForOpen(x), x);
 
     const im = imageMenu("shots/a.png", ctx);
-    assert.deepEqual(labels(im), ["Open in Side Panel", "Open in File Explorer", "Open in Default app", "Attach as context", "-", "Copy path", "Save as…"]);
+    assert.deepEqual(labels(im), ["Open in Side Panel", "Annotate / Sketch in side panel", "Open in File Explorer", "Open in Default app", "Attach as context", "-", "Copy path", "Save as…"]);
     find(im, "Open in Side Panel").action(); assert.deepEqual(calls.pop(), ["openSidePanel", "shots/a.png"]);
+    find(im, "Annotate / Sketch in side panel").action(); assert.deepEqual(calls.pop(), ["annotateSidePanel", "shots/a.png"]); // v1.2.18 Wave 3
     find(im, "Save as…").action(); assert.deepEqual(calls.pop(), ["saveImage", "shots/a.png"]);
 
     const w = webLinkMenu("https://e.com/", ctx);
@@ -557,7 +560,7 @@ describe("5. context menus: engine + every surface wired", () => {
 
   test("app.js registers a provider for every surface (specific selectors first) with real actions behind them", () => {
     const app = read("web", "app.js");
-    const order = ['.register("[data-link-kind]"', '.register("img.att-img"', '.register("#chatList .msg[data-mi]"', '.register("#threadList li[data-id]"', '.register("#projList li[data-id]"', '.register("#bees .bz-card[data-id]"', 'ctxMenu.register(".dock-head"'];
+    const order = ['.register("[data-link-kind]"', '.register("img.att-img"', '.register("#chatList .msg[data-mi]"', '.register("#threadList li[data-id]"', '.register("#threadList li.proj-group[data-proj-id]"', '.register("#bees .bz-card[data-id]"', 'ctxMenu.register(".dock-head"'];
     const idx = order.map((s) => app.indexOf(s));
     assert.ok(idx.every((i) => i > 0), JSON.stringify(idx));
     assert.deepEqual([...idx].sort((a, b) => a - b), idx, "links / images before messages before lists");
@@ -567,8 +570,8 @@ describe("5. context menus: engine + every surface wired", () => {
     assert.match(app, /closePanel: \(id\) => dock\.close\(id\)/);
     assert.match(read("web", "flex_dock.js"), /close\(id\) \{ return PANEL_IDS\.includes\(id\) && !fixedTree \? apply\(\{ kind: "remove", panel: id \}\) : false; \}/);
     // sidebar: pinned first, unread dot, archived hidden behind "Archived (N)"
-    assert.match(app, /Number\(Boolean\(b\.pinned\)\) - Number\(Boolean\(a\.pinned\)\)/);
-    assert.match(app, /Boolean\(t\.archived\) === archived/);
+    assert.match(read("web", "sidebar_tree.js"), /Number\(Boolean\(b\.pinned\)\) - Number\(Boolean\(a\.pinned\)\)/); // v1.2.18 merged sidebar model
+    assert.match(read("web", "sidebar_tree.js"), /const archived = list\.filter\(\(t\) => t && t\.archived\)/); // v1.2.18 merged sidebar model
     assert.match(app, /Archived \(\$\{archived\.length\}\)/);
     assert.match(app, /<span class="unread-dot" aria-label="Unread"><\/span>/);
   });
@@ -577,6 +580,6 @@ describe("5. context menus: engine + every surface wired", () => {
     const pkg = JSON.parse(read("package.json"));
     assert.match(pkg.scripts.test, /tests\/v122_menus_links\.test\.mjs/);
     assert.ok(!pkg.dependencies && !pkg.devDependencies);
-    assert.equal(pkg.version, "1.2.17");
+    assert.equal(pkg.version, "1.2.18");
   });
 });

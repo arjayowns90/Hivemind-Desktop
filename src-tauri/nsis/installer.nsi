@@ -1,7 +1,8 @@
 ; Hivemind Desktop NSIS installer template (wired via bundle.windows.nsis.template in tauri.conf.json).
-; Based on the installer.nsi template shipped with the Tauri 2.13 CLI (tauri-bundler, MIT / Apache-2.0). Only two changes:
-;   1. HmdPageReinstall wraps Tauri's PageReinstall: upgrades install in place without the uninstall prompt.
+; Based on the installer.nsi template shipped with the Tauri 2.13 CLI (tauri-bundler, MIT / Apache-2.0). Only three changes:
+;   1. HmdPageReinstall wraps Tauri's PageReinstall: any existing install is updated in place, no "Already Installed" page.
 ;   2. No recursive RMDir anywhere: only explicit Delete + non-recursive RMDir of empty folders.
+;   3. InstFiles auto-advances when the progress bar completes (no MUI_FINISHPAGE_NOAUTOCLOSE).
 ; Keep in sync with the Tauri CLI version when upgrading Tauri (see tests/v122_menus_links.test.mjs).
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -241,13 +242,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
 !include "pages\reinstall.nsh"
-; Hivemind Desktop: seamless in-place upgrade.
-; Installing a NEWER version over an existing NSIS install skips the "Already Installed - Uninstall before
-; installing / Do not uninstall" page entirely. The old version is never uninstalled: Section Install closes a
-; running app (CheckIfAppIsRunning), overwrites the files in $INSTDIR in place and rewrites the registry entries
-; (DisplayVersion etc.). %APPDATA%\HivemindDesktop is never touched. Same-version reinstalls, downgrades and WiX
-; migrations keep Tauri's original page unchanged. $HmdInPlaceUpgrade = 1 keeps the CLI selector page
-; (pre-filled) but HmdWritePreset writes "upgrade":true, so the app keeps the user's priorities/order (hooks.nsh).
+; Hivemind Desktop: seamless in-place upgrade / reinstall (v1.2.18: no "Already Installed" page at all).
+; Whenever an existing NSIS install of Hivemind Desktop is detected - older, same, newer or unknown version - the
+; "Already Installed - Choose the maintenance option to perform" page is skipped and the installer goes straight to
+; the in-place update path. The old version is never uninstalled: Abort in this show function skips the page AND
+; its leave function (PageLeaveReinstall), so Tauri's uninstall branch never runs. Section Install closes a running
+; app (CheckIfAppIsRunning), overwrites the files in $INSTDIR in place and rewrites the registry entries
+; (DisplayVersion etc.). %APPDATA%\HivemindDesktop is never touched. Users can still uninstall any time from
+; Windows Settings > Apps or uninstall.exe. Only a WiX (MSI) migration keeps Tauri's original page (it removes
+; the MSI copy). $HmdInPlaceUpgrade = 1 keeps the CLI selector page (pre-filled) but HmdWritePreset writes
+; "upgrade":true, so the app keeps the user's priorities/order (hooks.nsh).
 !define HMD_INPLACE_UPGRADE
 Var HmdInPlaceUpgrade
 Function HmdPageReinstall
@@ -256,17 +260,21 @@ Function HmdPageReinstall
   ${If} $WixSearchResult == ""
     ReadRegStr $ExistingUninstallKeyValue SHCTX "${UNINSTKEY}" ""
     ReadRegStr $ExistingUninstallString SHCTX "${UNINSTKEY}" "UninstallString"
-    ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${If} "$ExistingUninstallKeyValue$ExistingUninstallString" != ""
-    ${AndIf} $ExistingVersion != ""
+      ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
       nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
       Pop $VersionCompareResult
-      ${If} $VersionCompareResult = 1
-        StrCpy $HmdInPlaceUpgrade 1
-        Abort ; skip the page: no uninstall, Section Install updates $INSTDIR in place
-      ${EndIf}
+      !if "${ALLOWDOWNGRADES}" == "false"
+        ; downgrades disabled: keep Tauri's page, which only offers "uninstall first" for a downgrade
+        ${IfThen} $VersionCompareResult = -1 ${|} Goto hmd_tauri_page ${|}
+      !endif
+      StrCpy $HmdInPlaceUpgrade 1
+      Abort ; skip the page for any existing version: no uninstall, Section Install updates $INSTDIR in place
     ${EndIf}
   ${EndIf}
+  !if "${ALLOWDOWNGRADES}" == "false"
+    hmd_tauri_page:
+  !endif
   Call PageReinstall
 FunctionEnd
 Page custom HmdPageReinstall PageLeaveReinstall
@@ -289,9 +297,12 @@ Page custom HmdPageReinstall PageLeaveReinstall
 
 ; 8. Finish page
 ;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
+; Hivemind Desktop (v1.2.18): auto-advance once the progress bar completes - no extra "Next >" click on the
+; InstFiles page. MUI_FINISHPAGE_NOAUTOCLOSE is NOT defined (and undefined defensively) and Section Install ends
+; with SetAutoClose true, so InstFiles moves on by itself (through the CLI / Chat Import pages) to the Finish page.
+!ifdef MUI_FINISHPAGE_NOAUTOCLOSE
+  !undef MUI_FINISHPAGE_NOAUTOCLOSE
+!endif
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
@@ -526,10 +537,8 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Auto close this page for passive mode
-  ${If} $PassiveMode = 1
-    SetAutoClose true
-  ${EndIf}
+  ; Hivemind Desktop: auto close the InstFiles page in every mode (interactive too), straight on to the next page
+  SetAutoClose true
 SectionEnd
 
 ; Arguments passed with the `/ARGS` flag,

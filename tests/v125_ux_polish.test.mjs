@@ -115,10 +115,10 @@ describe("v1.2.5 System Metrics OFF removes the panel, ON restores it", () => {
   });
 
   test("stacked tab spot + fallback re-open; layout ops are lock-safe and only change the active profile", () => {
-    const stacked = splitNode("row", [tabsNode(["projects", "metrics"]), tabsNode(["chat"])], [30, 70]);
-    assert.deepEqual(panelSpot(stacked, "metrics"), { near: "projects", zone: "center" });
+    const stacked = splitNode("row", [tabsNode(["threads", "metrics"]), tabsNode(["chat"])], [30, 70]);
+    assert.deepEqual(panelSpot(stacked, "metrics"), { near: "threads", zone: "center" });
     const h = hidePanel(stacked, "metrics");
-    assert.deepEqual(findTabs(restorePanel(h.tree, "metrics", h.spot), "metrics").node.panels, ["projects", "metrics"]);
+    assert.deepEqual(findTabs(restorePanel(h.tree, "metrics", h.spot), "metrics").node.panels, ["threads", "metrics"]);
     assert.ok(hasPanel(restorePanel(h.tree, "metrics", { near: "gone", zone: "left" }), "metrics"), "stale spot falls back");
     assert.ok(LOCK_SAFE_OPS.includes("hidePanel") && LOCK_SAFE_OPS.includes("showPanel"));
     const l = { ...defaultLayout(), locked: true };
@@ -217,7 +217,8 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
 
   test("user turn: no avatar / name header; tiles above the bubble; replies: steps on top, footer below", () => {
     // v1.2.5 Wave 2: the bubble is followed by the hover tools row (edited mark + Edit & Resend)
-    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">'));
+    // v1.2.18 Wave 4: a routed message carries its "⚡ Routed to ..." pill above the tiles
+    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">'));
     assert.ok(!app.includes('<div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div>'), "no Y-You avatar");
     assert.ok(app.includes('<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>'));
     assert.match(app, /const msgFootHtml = \(mi, m, badge\) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg=/);
@@ -250,11 +251,11 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
 });
 
 describe("v1.2.5 release", () => {
-  test("version 1.2.17 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
+  test("version 1.2.18 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.equal(pkg.version, "1.2.18");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
     assert.ok(pkg.scripts.test.includes("tests/v125_ux_polish.test.mjs"));
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.5$/m);

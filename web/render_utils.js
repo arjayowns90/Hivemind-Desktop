@@ -95,7 +95,7 @@ export function inlineImageUrls(text, origin) {
 // can never navigate the app window); app.js routes clicks to the default browser, the Side Preview Panel or Explorer.
 // Targets are classified from the RAW text and every label / target is HTML-escaped exactly once (zero XSS).
 
-export const IMAGE_LINK_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+export const IMAGE_LINK_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg)$/i; // v1.2.18: + .bmp / .svg (full-window viewer)
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const DRIVE_RE = /^[a-z]:[\\/]/i;
 const TRAIL_PUNCT = /[.,;:!?'"*_~]+$/; // sentence punctuation + closing markdown emphasis (**url**)

@@ -3,17 +3,33 @@
 //    natural dimensions, and quick "Open in Explorer" / "Open in Default app" / "Close" buttons.
 //  - thread mode ("Split into side pane"): a read-only transcript of another thread next to the current chat.
 // The chat column shrinks while it is open (#view-chat.sp-open + --sp-w), so nothing is covered.
+// v1.2.18 Wave 3: annotation mode (annotateImage / the header "Annotate" button) adds a slim tool bar (Pen, Arrow, Box,
+// Comment, 4 ink colors, Undo, Clear), a pixel-aligned drawing canvas over the image (web/image_annotator.js), numbered
+// comment pins and a compact comment list. Every change is reported through onAnnotate(target, state, img).
 
 import { beginResize } from "./hold_move.js";
 import { frameCoalescer } from "./hold_move.js"; // v1.2.13: one --sp-w write per animation frame
 import { pinToBottom } from "./render_utils.js"; // v1.2.13: transcript bottom settles with content-visibility
+import { createImageAnnotator, ANNO_COLORS, ANNO_COLOR_NAMES } from "./image_annotator.js"; // v1.2.18 Wave 3
 
-const SP_MIN = 260; const SP_MAX_FRAC = 0.7; const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+const ANNO_ICONS = {
+  pen: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  arrow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13L12.5 3.5M7 3.5h5.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  box: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  comment: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5s-4.5-4-4.5-7.5a4.5 4.5 0 019 0c0 3.5-4.5 7.5-4.5 7.5z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="7" r="1.5" fill="currentColor"/></svg>',
+};
+const ANNO_LABELS = { pen: "Pen", arrow: "Arrow", box: "Box", comment: "Comment" };
+const ANNO_TIPS = { pen: "Pen: freehand sketch", arrow: "Arrow: drag from tail to tip", box: "Box: drag a highlight rectangle", comment: "Comment: click the image to drop a numbered pin" };
+export const ANNOTATE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2.5 14.5h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity=".6"/></svg>';
 
-export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, storage = globalThis.localStorage } = {}) {
+export const SP_MIN = 260; export const SP_MAX_FRAC = 0.72; const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+
+export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, onAnnotate, annotationFor, onAnnotateMode, onUserResize, storage = globalThis.localStorage } = {}) {
   const $ = (s) => root.querySelector(s);
   const title = $("#spTitle"); const meta = $("#spMeta"); const tools = $("#spTools"); const body = $("#spBody"); const grip = $("#spGrip");
   let mode = null; let target = null; let threadId = null; let zoom = "fit"; let unpin = null;
+  let annotator = null; let annoTool = "pen"; let annoColor = ANNO_COLORS[0]; // v1.2.18 Wave 3 (tool / ink kept across images)
+  root.tabIndex = -1; // focusable (Ctrl+Z undo while annotating) but never a Tab stop / pane-drag exclusion
 
   const savedW = Number(storage?.getItem?.("hmd_sp_w")) || 0;
   const maxWidth = () => Math.max(SP_MIN, Math.round((host.getBoundingClientRect().width || 900) * SP_MAX_FRAC));
@@ -24,54 +40,113 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   };
   setWidth(savedW || 420);
 
+  // v1.2.18: onAnnotateMode(true) once annotation starts, onAnnotateMode(false) once it ends (Done, another view, close)
+  // - re-annotating another image while already annotating reports nothing, so the caller's layout snapshot is kept.
+  let annoMode = false;
+  function setAnnoMode(on) {
+    if (annoMode === Boolean(on)) return;
+    annoMode = Boolean(on);
+    try { onAnnotateMode?.(annoMode); } catch (e) { console.warn("[side preview] onAnnotateMode", e); }
+  }
   function show() { root.hidden = false; host.classList.add("sp-open"); }
   function close() {
     root.hidden = true; host.classList.remove("sp-open");
+    endAnnotation(); setAnnoMode(false);
     mode = null; target = null; threadId = null; body.innerHTML = ""; tools.innerHTML = "";
+  }
+  function endAnnotation() {
+    annotator?.destroy(); annotator = null;
+    body.classList.remove("anno"); root.classList.remove("annotating");
+    for (const el of root.querySelectorAll(".sp-comment-pop")) el.remove();
   }
 
   function applyZoom() {
     const img = body.querySelector("img"); if (!img) return;
     const stage = body.querySelector(".sp-stage");
     stage.classList.toggle("fit", zoom === "fit");
-    if (zoom === "fit") { img.style.width = ""; img.style.height = ""; }
+    if (annotator && img.naturalWidth) { // annotation: explicit px sizes so the drawing canvas tracks the image exactly
+      const k = zoom === "fit" ? Math.max(0.02, Math.min((stage.clientWidth - 24) / img.naturalWidth, (stage.clientHeight - 24) / img.naturalHeight)) : zoom;
+      img.style.width = `${Math.max(1, Math.round(img.naturalWidth * k))}px`; img.style.height = `${Math.max(1, Math.round(img.naturalHeight * k))}px`;
+      annotator.syncSize();
+    } else if (zoom === "fit") { img.style.width = ""; img.style.height = ""; }
     else if (img.naturalWidth) { img.style.width = `${Math.round(img.naturalWidth * zoom)}px`; img.style.height = "auto"; }
     const z = tools.querySelector("[data-sp-z]"); if (z) z.textContent = zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`;
   }
   function stepZoom(dir) {
     const img = body.querySelector("img"); if (!img?.naturalWidth) return;
     let cur = zoom;
-    if (cur === "fit") cur = Math.min(1, img.clientWidth / img.naturalWidth || 1);
+    if (cur === "fit") cur = annotator ? (img.clientWidth / img.naturalWidth || 1) : Math.min(1, img.clientWidth / img.naturalWidth || 1);
     const next = dir > 0 ? ZOOMS.find((z) => z > cur + 1e-3) : [...ZOOMS].reverse().find((z) => z < cur - 1e-3);
     zoom = next ?? cur; applyZoom();
   }
 
   /** Show an image link target (local path, file:/// path or /api/attachments/...). */
-  function showImage(t) {
+  function showImage(t, { annotate = false, initialState = null } = {}) {
+    endAnnotation();
     mode = "image"; target = t; threadId = null; zoom = "fit";
-    const name = nameOf(t);
-    title.textContent = name; title.dataset.tip = t; meta.textContent = "loading…";
+    const name = nameOf(t); const local = !/^(?:data|blob):/i.test(String(t));
+    title.textContent = name; title.dataset.tip = local ? t : name; meta.textContent = "loading…";
     tools.innerHTML = `<button type="button" data-sp="zout" aria-label="Zoom out" data-tip="Zoom out (Ctrl + wheel)">−</button>`
       + `<button type="button" data-sp="fit" data-sp-z data-tip="Toggle Fit / 100 % (double-click the image)">Fit</button>`
       + `<button type="button" data-sp="zin" aria-label="Zoom in" data-tip="Zoom in (Ctrl + wheel)">+</button>`
-      + `<span class="sp-sep"></span><button type="button" data-sp="explorer" data-tip="Open in File Explorer">📂<span class="lbl"> Explorer</span></button>`
-      + `<button type="button" data-sp="default" data-tip="Open in the default app">↗<span class="lbl"> Default app</span></button>`;
-    body.innerHTML = `<div class="sp-stage fit"><img class="sp-img" alt="${esc(name)}" draggable="false"></div>`;
+      + `<span class="sp-sep"></span><button type="button" data-sp="annotate" class="sp-annotate-btn${annotate ? " on" : ""}" aria-pressed="${annotate}" data-tip="${annotate ? "Done annotating (the sketch stays queued for your next message)" : "Annotate: sketch and pin comments, queued to your next message"}">${ANNOTATE_ICON}<span class="lbl"> ${annotate ? "Done" : "Annotate"}</span></button>`
+      + (local ? `<span class="sp-sep"></span><button type="button" data-sp="explorer" data-tip="Open in File Explorer">📂<span class="lbl"> Explorer</span></button>`
+      + `<button type="button" data-sp="default" data-tip="Open in the default app">↗<span class="lbl"> Default app</span></button>` : "");
+    body.innerHTML = annotate
+      ? `${annoBarHtml()}<div class="sp-stage fit anno"><div class="sp-img-wrap"><img class="sp-img" alt="${esc(name)}" draggable="false"></div></div><div class="sp-anno-list" hidden></div>`
+      : `<div class="sp-stage fit"><img class="sp-img" alt="${esc(name)}" draggable="false"></div>`;
     const img = body.querySelector("img");
+    if (annotate) {
+      body.classList.add("anno"); root.classList.add("annotating");
+      annotator = createImageAnnotator({ wrap: body.querySelector(".sp-img-wrap"), img, esc, initialState,
+        onChange: (state) => { renderAnnoList(); onAnnotate?.(t, state, img); } });
+      annotator.setTool(annoTool); annotator.setColor(annoColor); syncAnnoBar(); renderAnnoList();
+    }
     img.onload = () => { meta.textContent = `${img.naturalWidth} × ${img.naturalHeight}`; applyZoom(); };
-    img.onerror = () => { meta.textContent = ""; body.innerHTML = `<div class="sp-err">Could not load this image.<br><span class="muted">${esc(t)}</span></div>`; };
+    img.onerror = () => { endAnnotation(); setAnnoMode(false); meta.textContent = ""; body.innerHTML = `<div class="sp-err">Could not load this image.<br><span class="muted">${esc(t)}</span></div>`; };
     img.src = imageUrl(t);
     show();
+    setAnnoMode(annotate);
+  }
+  /** v1.2.18 Wave 3: open `t` in annotation mode, restoring { strokes, comments } when given. */
+  function annotateImage(t, initialState = null) { showImage(t, { annotate: true, initialState: initialState || annotationFor?.(t) || null }); root.focus({ preventScroll: true }); }
+
+  function annoBarHtml() {
+    return `<div class="sp-anno-bar" role="toolbar" aria-label="Annotation tools">`
+      + Object.keys(ANNO_LABELS).map((k) => `<button type="button" class="sp-anno-tool" data-anno-tool="${k}" aria-label="${ANNO_LABELS[k]}" aria-pressed="false" data-tip="${ANNO_TIPS[k]}">${ANNO_ICONS[k]}<span class="albl">${ANNO_LABELS[k]}</span></button>`).join("")
+      + `<span class="sp-sep"></span>`
+      + ANNO_COLORS.map((c) => `<button type="button" class="sp-swatch" data-anno-color="${c}" style="--sw:${c}" aria-label="${ANNO_COLOR_NAMES[c]} ink" aria-pressed="false" data-tip="${ANNO_COLOR_NAMES[c]}"></button>`).join("")
+      + `<span class="sp-sep"></span>`
+      + `<button type="button" class="sp-anno-act" data-anno="undo" aria-label="Undo" data-tip="Undo the last stroke or comment (Ctrl+Z)">↶<span class="albl"> Undo</span></button>`
+      + `<button type="button" class="sp-anno-act" data-anno="clear" aria-label="Clear" data-tip="Clear every stroke and comment">✕<span class="albl"> Clear</span></button>`
+      + `</div>`;
+  }
+  function syncAnnoBar() {
+    for (const b of body.querySelectorAll("[data-anno-tool]")) { const on = b.dataset.annoTool === annoTool; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+    for (const b of body.querySelectorAll("[data-anno-color]")) { const on = b.dataset.annoColor === annoColor; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+  }
+  function renderAnnoList() {
+    const list = body.querySelector(".sp-anno-list"); if (!list || !annotator) return;
+    const { comments } = annotator.getState();
+    list.hidden = !comments.length;
+    list.innerHTML = comments.map((c, i) => `<div class="sp-anno-row" data-anno-edit="${esc(c.id)}" role="button" tabindex="0" data-tip="Edit comment ${i + 1}"><span class="sp-anno-n" style="--pin:${esc(c.color)}">#${i + 1}</span><span class="sp-anno-txt">${esc(c.text)}</span><button type="button" class="sp-anno-del" data-anno-del="${esc(c.id)}" aria-label="Delete comment ${i + 1}">×</button></div>`).join("");
+  }
+  /** v1.2.18 Wave 3: replace the annotation on `t` (if it is the one being edited) without reporting a change. */
+  function resetAnnotation(t, state = null) {
+    if (!annotator || target !== t) return false;
+    annotator.setState(state || { strokes: [], comments: [] }); renderAnnoList(); return true;
   }
 
   /** Show a read-only transcript of another thread ({ id, title, html }). */
   function showThread({ id, title: name, html }) {
     const same = mode === "thread" && threadId === id && !root.hidden;
     const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40; const prevTop = body.scrollTop;
+    endAnnotation();
     mode = "thread"; threadId = id; target = null;
     title.textContent = name || "Thread"; title.dataset.tip = name || ""; meta.textContent = "side pane · read-only";
     tools.innerHTML = `<button type="button" data-sp="openthread" data-tip="Open this thread in the main chat">→<span class="lbl"> Open</span></button>`;
     body.innerHTML = `<div class="sp-thread chat">${html || '<div class="empty">No messages yet.</div>'}</div>`;
+    setAnnoMode(false);
     unpin?.(); unpin = null;
     if (same && !atBottom) body.scrollTop = prevTop; else unpin = pinToBottom(body); // live refresh keeps the reading position
     show();
@@ -81,6 +156,7 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     const b = e.target.closest("[data-sp]"); if (!b) return;
     const k = b.dataset.sp;
     if (k === "close") close();
+    else if (k === "annotate" && mode === "image" && target) { if (annotator) showImage(target); else annotateImage(target, null); }
     else if (k === "fit") { zoom = zoom === "fit" ? 1 : "fit"; applyZoom(); }
     else if (k === "zin") stepZoom(1);
     else if (k === "zout") stepZoom(-1);
@@ -88,6 +164,28 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     else if (k === "default" && target) onDefault?.(target);
     else if (k === "openthread" && threadId) onOpenThread?.(threadId);
   });
+  // v1.2.18 Wave 3: annotation tool bar, comment list and Ctrl+Z (undo) while the panel has focus
+  body.addEventListener("click", (e) => {
+    if (!annotator) return;
+    const tb = e.target.closest("[data-anno-tool]");
+    if (tb) { annoTool = tb.dataset.annoTool; annotator.setTool(annoTool); syncAnnoBar(); return; }
+    const cb = e.target.closest("[data-anno-color]");
+    if (cb) { annoColor = cb.dataset.annoColor; annotator.setColor(annoColor); syncAnnoBar(); return; }
+    const ab = e.target.closest("[data-anno]");
+    if (ab) { if (ab.dataset.anno === "undo") annotator.undo(); else if (ab.dataset.anno === "clear") annotator.clear(); renderAnnoList(); return; }
+    const del = e.target.closest("[data-anno-del]");
+    if (del) { e.stopPropagation(); annotator.deleteComment(del.dataset.annoDel); return; }
+    const row = e.target.closest("[data-anno-edit]");
+    if (row) annotator.openComment(row.dataset.annoEdit);
+  });
+  root.addEventListener("keydown", (e) => {
+    if (!annotator || e.isComposing) return;
+    if (e.target.closest?.("textarea, input, [contenteditable]")) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") { e.preventDefault(); e.stopPropagation(); annotator.undo(); renderAnnoList(); }
+    else if ((e.key === "Enter" || e.key === " ") && e.target.closest?.("[data-anno-edit]")) { e.preventDefault(); annotator.openComment(e.target.closest("[data-anno-edit]").dataset.annoEdit); }
+  });
+  if (typeof globalThis.ResizeObserver === "function") new globalThis.ResizeObserver(() => { if (annotator && zoom === "fit") applyZoom(); }).observe(body);
+  body.addEventListener("scroll", () => annotator?.syncSize(), true); // keep an open comment box next to its pin
   body.addEventListener("dblclick", (e) => { if (mode === "image" && e.target.closest(".sp-img")) { zoom = zoom === "fit" ? 1 : "fit"; applyZoom(); } });
   body.addEventListener("wheel", (e) => { if (mode === "image" && e.ctrlKey) { e.preventDefault(); stepZoom(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
   body.addEventListener("contextmenu", (e) => { if (mode === "image" && e.target.closest(".sp-img") && onImageMenu) { e.preventDefault(); e.stopPropagation(); onImageMenu(target, e); } });
@@ -109,15 +207,26 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
       onEnd: () => {
         frame.flush();
         try { storage?.setItem?.("hmd_sp_w", String(w)); } catch { /* storage blocked */ }
+        try { onUserResize?.(w); } catch { /* caller bug never breaks the drag */ }
         if (mode === "image") applyZoom();
       },
     });
   });
   grip.addEventListener("mousedown", (e) => e.stopPropagation()); // legacy mousedown listeners never see a divider press
-  grip.addEventListener("dblclick", () => { setWidth(420); try { storage?.removeItem?.("hmd_sp_w"); } catch { /* storage blocked */ } });
+  grip.addEventListener("dblclick", () => { setWidth(420); try { onUserResize?.(420); } catch { /* ignore */ } try { storage?.removeItem?.("hmd_sp_w"); } catch { /* storage blocked */ } });
 
   return {
-    showImage, showThread, close,
+    showImage, showThread, close, annotateImage, resetAnnotation,
+    /** v1.2.18: the raw --sp-w value ("420px") so a temporary width can be put back exactly. */
+    get width() { return host.style.getPropertyValue("--sp-w").trim(); },
+    /** v1.2.18: a temporary width (not remembered in storage), clamped to SP_MIN .. SP_MAX_FRAC of the chat pane. */
+    setTemporaryWidth: (w) => setWidth(w),
+    /** v1.2.18: put back a width read from `width` (raw CSS value; not remembered in storage). */
+    restoreWidth(raw) { if (raw) host.style.setProperty("--sp-w", raw); },
+    /** v1.2.18: re-fit the image and re-sync the drawing canvas after the panel / chat pane changed size. */
+    refit() { if (mode === "image") applyZoom(); else annotator?.syncSize(); },
+    get annotating() { return Boolean(annotator); },
+    get annotator() { return annotator; },
     get isOpen() { return !root.hidden; },
     get mode() { return mode; },
     get threadId() { return threadId; },

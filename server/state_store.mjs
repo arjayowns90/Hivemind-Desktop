@@ -5,6 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS } from "./router.mjs";
 import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE } from "./discovery.mjs";
+import { normalizeCapabilityDefaults } from "./capabilities.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
@@ -826,6 +827,9 @@ function freshState() {
       // v1.2.3 Wave 3: the Welcome Quick Tour opens once on first launch; extra chat-import folders per CLI.
       tourCompleted: false,
       chatImportDirs: { ...DEFAULT_CHAT_IMPORT_DIRS },
+      // v1.2.18 Wave 4: Smart Capability Routing (on by default) + the "Remember my choice" defaults per capability.
+      smartRouting: true,
+      capabilityDefaults: {},
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -997,6 +1001,8 @@ export class StateStore {
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
     this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
+    if (typeof this.state.settings.smartRouting !== "boolean") this.state.settings.smartRouting = true;
+    try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
     if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
     this.state.settings.chatImportDirs = migrateChatImportDirs(this.state.settings.chatImportDirs);
@@ -1190,6 +1196,9 @@ export class StateStore {
     const safety = "safety" in patch ? normalizeSafety(patch.safety, this.state.settings.safety) : null;
     const localModel = "localModel" in patch ? normalizeLocalModel(patch.localModel) : null;
     const ui = normalizeUiSettings(patch, this.state.settings);
+    // v1.2.18 Wave 4: smartRouting (boolean) + capabilityDefaults (full replace; { capability: null } entries reset)
+    if ("smartRouting" in patch) { if (typeof patch.smartRouting !== "boolean") throw new Error("smartRouting must be true or false"); ui.smartRouting = patch.smartRouting; }
+    if ("capabilityDefaults" in patch) ui.capabilityDefaults = normalizeCapabilityDefaults(patch.capabilityDefaults);
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
@@ -1349,6 +1358,56 @@ export class StateStore {
     }
     this.emit("thread", t);
     return { ...t, messageCount: list.length };
+  }
+
+  /**
+   * v1.2.18 1-click folder-to-project: put a thread into the project for `folderPath` (reusing a project whose folder
+   * matches case-insensitively, otherwise creating one named after the folder). A native Hivemind thread is MOVED
+   * (projectId set, never duplicated); an imported CLI thread is COPIED into a new native thread of that project
+   * (title + full history, no import links) and the original stays untouched for Live Folder Sync.
+   * Returns { project, thread, copied, createdProject } and makes the project active.
+   */
+  assignThreadToProject(id, { path: folderPath } = {}) {
+    const src = this.getThread(id);
+    if (!src) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (typeof folderPath !== "string" || !folderPath.trim()) throw Object.assign(new Error("path must be a folder path"), { status: 400 });
+    const dir = folderPath.trim();
+    let isDir = false;
+    try { isDir = fs.statSync(dir).isDirectory(); } catch { isDir = false; }
+    if (!isDir) throw Object.assign(new Error("path must be an existing folder"), { status: 400 });
+    const abs = path.resolve(dir);
+    const before = { projects: [...this.state.projects], active: this.state.activeProjectId };
+    let project = this.state.projects.find((x) => String(x.path).toLowerCase() === abs.toLowerCase()) || null;
+    const createdProject = !project;
+    if (!project) project = this.addProject({ name: path.basename(abs) || abs, path: abs }, { save: false });
+    let thread; let copied = false;
+    if (!src.importedFrom) {
+      const prevProject = src.projectId;
+      src.projectId = project.id; src.updatedAt = Date.now();
+      this.state.activeProjectId = project.id;
+      try { this.save(); } catch (e) { src.projectId = prevProject; this.state.projects = before.projects; this.state.activeProjectId = before.active; throw e; }
+      thread = src;
+    } else {
+      const now = Date.now();
+      thread = {
+        id: newId("thr"), permissionMode: src.permissionMode ?? null, directModel: src.directModel || null, projectId: project.id,
+        title: String(src.title || "Chat").slice(0, 200), createdAt: now, updatedAt: now, copiedFrom: src.id,
+      };
+      const list = this.getMessages(id).map((m) => ({ ...m, id: newId("msg"), threadId: thread.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
+      this.state.threads.push(thread);
+      this.state.messages[thread.id] = list;
+      this.state.activeProjectId = project.id;
+      try { this.save(); } catch (e) {
+        this.state.threads = this.state.threads.filter((x) => x.id !== thread.id);
+        delete this.state.messages[thread.id];
+        this.state.projects = before.projects; this.state.activeProjectId = before.active;
+        throw e;
+      }
+      copied = true;
+    }
+    this.emit("thread", thread);
+    this.emit("project", { activeProjectId: project.id });
+    return { project, thread, copied, createdProject };
   }
 
   /** Delete a thread and its messages. */
@@ -1691,7 +1750,8 @@ export class StateStore {
     if (orig?.role !== "user") throw new Error("only a user message can be edited and resent");
     if (typeof text !== "string" || !text.trim()) throw new Error("text required");
     const now = Date.now();
-    const { imported: _imp, ...meta } = orig.meta && typeof orig.meta === "object" ? orig.meta : {};
+    // routed: a resend is re-routed (or not) from scratch, so a stale "⚡ Routed to …" pill never sticks.
+    const { imported: _imp, routed: _r, ...meta } = orig.meta && typeof orig.meta === "object" ? orig.meta : {};
     const edited = { ...orig, text: text.slice(0, 200_000), at: now, meta: { ...meta, edited: true, editedAt: now } };
     delete edited.usage;
     const prev = { list: all, cli: t.cliSessions, resume: t.resumeSessionId, updatedAt: t.updatedAt, frozen: this.freezeSync(t, now) };

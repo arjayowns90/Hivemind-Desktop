@@ -117,5 +117,5 @@ test("composer entry points, sketch controls and grouped thread rendering", () =
   const native = { id: "native" }, imported = { importedFrom: "codex" }, future = { importedFrom: "future" };
   const groups = groupThreadsByOrigin([imported,native,future,imported]);
   assert.deepEqual(groups.native, [native]); assert.deepEqual([...groups.groups], [["codex",[imported,imported]], ["future",[future]]]);
-  assert.match(app, /hmd_fold_/); assert.match(app, /groupThreadsByOrigin\(threads\)/);
+  assert.match(app, /hmd_fold_/); assert.match(app, /buildSidebarModel\(\{ projects: st\.projects, threads: st\.threads \}\)/); // v1.2.18 merged sidebar model
 });

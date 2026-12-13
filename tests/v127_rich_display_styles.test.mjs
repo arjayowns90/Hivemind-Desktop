@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.17 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.18 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.17"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.17/);
+    assert.equal(pkg.version, "1.2.18");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.18"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.18/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -529,7 +529,7 @@ describe("8. final UI refinements (pinned + New chat, slim borderless labels, em
     const panel = html.slice(html.indexOf('data-panel="threads"'), html.indexOf('data-panel="metrics"'));
     const top = panel.indexOf('id="threadTop"'); const list = panel.indexOf('id="threadList"');
     assert.ok(top > 0 && list > top, "pinned row comes before the thread list");
-    assert.match(panel, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*><span class="pl" aria-hidden="true">\+<\/span><span class="lbl">New chat<\/span><\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓<\/button><\/div>/);
+    assert.match(panel, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*><span class="pl" aria-hidden="true">\+<\/span><span class="lbl">New chat<\/span><\/button><button type="button" class="sb-import sb-addproj" id="addProject" data-tip="New project" aria-label="New project"><svg[^>]*>.*?<\/svg><\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓<\/button><\/div>/);
     assert.equal((html.match(/id="addThread"/g) || []).length, 1, "exactly one + New chat button");
     assert.doesNotMatch(panel.slice(list), /addThread|importThreads|sb-actions/, "nothing buried below the list");
     const css = read("web", "styles.css");
@@ -829,16 +829,19 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
     assert.match(html, /\.flashbloom \{[^}]*opacity: calc\(var\(--flash\)/);
     assert.match(js, /const PULSE_PERIOD = 3\.8;/); assert.match(html, /animation: hivePulse 3\.8s/);
   });
-  test("internal electric flashes shine out through the drilled holes (gold-white #fff8d8 flare, cyan-white core crackle, micro-sparks, arcs)", () => {
-    assert.match(html, /<canvas id="fx-canvas"><\/canvas>/); assert.match(html, /#fx-canvas \{ mix-blend-mode: screen; \}/);
-    for (const re of [/function fireBurst\(/, /function updateBursts\(/, /const sparks = \[\]/, /function jagged\(/, /rgba\(255,248,216,/, /rgba\(214,248,255,/, /rgba\(224,250,255,/, /b\.arcs\.push\(jagged\(/, /stage\.style\.setProperty\("--flash"/]) assert.match(js, re);
-    assert.match(js, /nextBurst = REDUCED \? rand\(1\.6, 3\.2\) : rand\(0\.35, 1\.35\)/, "bursts keep firing every ~0.35-1.35 s");
+  test("internal electric flashes shine out through the drilled holes (v1.2.18: royal-blue Tesla flares, arcs + sparks on the normal-blended #elec-canvas)", () => {
+    assert.match(html, /<canvas id="fx-canvas"><\/canvas>/); assert.match(html, /#fx-canvas \{ mix-blend-mode: screen; \}/); assert.match(html, /<canvas id="elec-canvas"><\/canvas>/);
+    for (const re of [/function fireBurst\(/, /function updateBursts\(/, /const sparks = \[\]/, /function jagged\(/, /rgba\(255,248,216,/, /core: "255,255,255"/, /const el = elecCanvas\.getContext\("2d"\)/, /b\.arcs\.push\(makeBolt\(/, /stage\.style\.setProperty\("--flash"/]) assert.match(js, re);
+    // v1.2.18: rapid-fire flurries (2-3 strikes 0.1-0.22 s apart, then a 0.5-1.1 s breath); reduced motion stays calm
+    assert.match(js, /if \(REDUCED\) nextBurst = rand\(1\.6, 3\.2\);/, "reduced motion: a calm burst every 1.6-3.2 s");
+    assert.match(js, /const FLURRY_GAP = \[0\.1, 0\.22\];/); assert.match(js, /const BREATH = \[0\.5, 1\.1\];/);
+    assert.match(js, /nextBurst = flurryLeft > 0 \? rand\(\.\.\.FLURRY_GAP\) : [^;]*rand\(\.\.\.BREATH\);/, "bursts keep firing in snappy flurries");
   });
   test("animated dripping honey: drops form, swell, stretch strands, fall onto pools with ripple rings, and drip beneath the floor hole", () => {
     for (const re of [/const HONEY_G = \d+;/, /function drawDrop\(/, /phase === "form"/, /phase === "fall"/, /d\.thread/, /ripples\.push\(/, /ctx\.ellipse\(px, py, rr, rr \* 0\.36/, /rgba\(255,255,255,\.92\)/, /\.\.\.FLOOR_DRIPS\.map\(\(d\) => makeDrip\(d, true\)\)/]) assert.match(js, re);
   });
   test("live specular golden floor-tile reflection clipped to the irregular tile floor, breathing with the pulse and flaring with every burst", () => {
-    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /0\.26 \+ 0\.16 \* pulse \+ 0\.42 \* flash/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
+    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /\(0\.26 \+ 0\.16 \* pulse\) \* \(1 - 0\.75 \* flash\)/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
   });
   test("fast pixel bees on / off every edge with subtle trails + close camera flybys", () => {
     assert.match(js, /this\.dur = clamp\(len \/ \(rand\(180, 360\) \* travelScale\(\)\)/); /* v1.2.17: scaled to the full-monitor splash */ assert.match(js, /class Zoomer/); assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/);

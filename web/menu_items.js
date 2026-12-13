@@ -54,7 +54,7 @@ export function threadMenu(t, ctx) {
   ];
 }
 
-// 2. Projects (#projList items)
+// 2. Projects (#threadList li.proj-group rows, v1.2.18 merged sidebar)
 export function projectMenu(p, ctx) {
   return [
     { label: p.pinned ? "Unpin project" : "Pin project", icon: p.pinned ? "✧" : "✦", action: call(ctx.updateProject, p, { pinned: !p.pinned }) },
@@ -90,6 +90,7 @@ export function fileLinkMenu(target, ctx) {
 export function imageMenu(target, ctx) {
   return [
     { label: "Open in Side Panel", icon: "◫", action: call(ctx.openSidePanel, target) },
+    { label: "Annotate / Sketch in side panel", icon: "✎", action: call(ctx.annotateSidePanel, target) }, // v1.2.18 Wave 3
     { label: "Open in File Explorer", icon: "📂", action: call(ctx.openExplorer, target) },
     { label: "Open in Default app", icon: "↗", action: call(ctx.openDefault, target) },
     { label: "Attach as context", icon: "+", action: call(ctx.attachContext, target) },

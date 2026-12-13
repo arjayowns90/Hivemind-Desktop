@@ -591,7 +591,8 @@ describe("1:1 chat rendering", () => {
 describe("UI wiring", () => {
   const app = read("web", "app.js"); const css = read("web", "styles.css"); const modal = read("web", "chat_import_modal.js");
   test("sidebar: imported threads ALWAYS listed in their CLI group, whatever project is active; groups collapsible + labelled", () => {
-    assert.match(app, /\(!pid \|\| t\.projectId === pid \|\| !t\.projectId \|\| Boolean\(t\.importedFrom\)\)/);
+    // v1.2.18: the merged sidebar model lists EVERY imported chat in its CLI group (never inside a project folder)
+    assert.match(read("web", "sidebar_tree.js"), /if \(t\.importedFrom\) \{ if \(!groups\.has\(t\.importedFrom\)\)/);
     const g = groupThreadsByOrigin([{ id: 1 }, { id: 2, importedFrom: "codex" }, { id: 3, importedFrom: "antigravity", projectId: "p_other" }]);
     assert.deepEqual([g.native.length, [...g.groups.keys()]], [1, ["codex", "antigravity"]]);
     assert.ok(app.includes('[["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]') && app.includes('data-origin="${esc(origin)}" aria-expanded='));
@@ -624,11 +625,11 @@ describe("UI wiring", () => {
     assert.match(css, /\.md-table table \{ width: 100%; table-layout: fixed;/);
     assert.match(css, /\.ms-text \{[^}]*overflow-wrap: anywhere/);
   });
-  test("version stays 1.2.17 everywhere; zero new dependencies", () => {
+  test("version stays 1.2.18 everywhere; zero new dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.equal(pkg.version, "1.2.18");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v123_chat_import_1to1.test.mjs"));
   });

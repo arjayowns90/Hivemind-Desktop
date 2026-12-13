@@ -8,7 +8,7 @@ import { PANEL_TITLES } from "./flex_tree.js";
 
 export const KEYBIND_GROUPS = Object.freeze([["layout", "Layout & Docking"], ["nav", "Navigation & Panels"], ["hive", "Hive & App"]]);
 /** Panels toggled by "Toggle panel 1-6" (Ctrl+Alt+1..6). */
-export const PANEL_SLOTS = Object.freeze(["projects", "threads", "bees", "charts", "models", "metrics"]);
+export const PANEL_SLOTS = Object.freeze(["threads", "bees", "charts", "models", "metrics", "protocol"]); // v1.2.18: "projects" merged into "threads"
 
 /**
  * kind: "key" = keyboard only | "divider" = divider mouse gesture only | "pane" = pane mouse gesture or keyboard

@@ -284,6 +284,35 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!fixedTree) { if (opts.topBarH) document.body.style.setProperty("--topbar-h", `${opts.topBarH}px`); else document.body.style.removeProperty("--topbar-h"); }
   }
 
+  // ------------------------------------------------------------------ v1.2.18 temporary root sizes (Annotate focus)
+  // Live-DOM-only widths for the root row's columns: { profile, widths: [px | null per root child] } (null = takes the
+  // room left). Never committed, so the saved layout on disk stays intact; dropped on a profile switch or once the user
+  // drags a root-level line (their drag then commits normally from what they see).
+  let temp = null;
+  const rootBox = () => { const b = root.firstElementChild; return b?.classList?.contains("dock-split") && b.dataset.path === "[]" ? b : null; };
+  const rootCells = (box) => (box ? [...box.children].filter((c) => c.classList.contains("dock-cell")) : []);
+  function applyTemp() {
+    if (!temp) return false;
+    if (fixedTree || (getLayout()?.active ?? null) !== temp.profile || tree?.type !== "row") { temp = null; return false; }
+    const cells = rootCells(rootBox());
+    for (const cell of cells) {
+      const idx = JSON.parse(cell.dataset.idx || "[]");
+      const w = idx.length === 1 ? temp.widths[idx[0]] : null;
+      if (!cell.dataset.temp) { cell.dataset.flex0 = cell.style.flex; cell.dataset.temp = "1"; }
+      cell.style.flex = Number.isFinite(w) && w > 0 ? `0 0 ${Math.round(w)}px` : "1 1 0px";
+    }
+    return cells.length > 0;
+  }
+  function forgetTemp({ restore = true } = {}) {
+    const had = Boolean(temp); temp = null;
+    for (const cell of rootCells(rootBox())) {
+      if (!cell.dataset.temp) continue;
+      if (restore) cell.style.flex = cell.dataset.flex0 || "";
+      delete cell.dataset.temp; delete cell.dataset.flex0;
+    }
+    return had;
+  }
+
   function render() {
     // v1.2.3: a re-render mid divider-drag (SSE layout push, profile switch...) ends the drag cleanly first, so no
     // stale pointer listeners, body resize classes or Escape handler outlive the splitter they belonged to.
@@ -298,6 +327,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const restore = [];
     attached = false;
     root.appendChild(build(tree, [], restore));
+    applyTemp(); // v1.2.18: an Annotate focus layout survives re-renders (never written into the layout itself)
     root.appendChild(edgeLayer);
     placeInline();
     if (shapeObserver) { // responsive icon-only collapse + horizontal edge-dock mode for every pane
@@ -385,6 +415,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (r.reason === "last panel" && (op.kind === "dock" || op.kind === "resize" || op.kind === "remove")) { notify?.("At least one pane always stays open"); return false; }
     if (r.reason === "limit") { notify?.("That drop would nest the layout too deeply (max 8 levels / 12 panes per split)"); return false; }
     if (!r.changed) return false;
+    // v1.2.18: a manual drag of a root-level line ends the temporary Annotate sizes (the drag commits what is on screen)
+    if (temp && (op.kind === "resize" || op.kind === "sizes") && Array.isArray(op.path) && !op.path.length) forgetTemp({ restore: false });
     // active profile only; v1.2.5: feature-driven hide / show (System Metrics OFF / ON) is not a layout edit to undo
     if (op.kind !== "activate" && op.kind !== "hidePanel" && op.kind !== "showPanel") undoStack = pushUndo(undoStack, profileSnapshot(before));
     commit(r.layout, { render: rerender });
@@ -991,5 +1023,19 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     },
     isPopped: (id) => popped.has(id),
     popped: () => [...popped],
+    /** v1.2.18: panels of each root-row child (null = docked closed), or null when the root is not a row. */
+    rootPanels() { return !fixedTree && tree?.type === "row" ? tree.children.map((c) => (isOpenNode(c) ? listPanels(c) : null)) : null; },
+    /** v1.2.18: the root row's saved sizes (tree shares) — what restoreTemporarySizes() returns to. */
+    rootSizes() { return tree?.type === "row" ? [...tree.sizes] : null; },
+    /** v1.2.18: temporary live widths for the root row's columns ([px | null] per root child, null = takes the rest).
+     *  Not committed (the saved layout is untouched); survives re-renders of the same profile. */
+    setTemporaryRootSizes(widths) {
+      if (fixedTree || tree?.type !== "row" || !Array.isArray(widths)) return false;
+      temp = { profile: getLayout()?.active ?? null, widths: tree.children.map((_, i) => (Number.isFinite(widths[i]) ? widths[i] : null)) };
+      const ok = applyTemp(); redrawEdges(); return ok;
+    },
+    /** v1.2.18: put the root row back to its saved sizes (false when nothing temporary was active). */
+    restoreTemporarySizes() { const had = forgetTemp(); if (had) redrawEdges(); return had; },
+    get hasTemporarySizes() { return Boolean(temp); },
   };
 }

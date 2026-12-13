@@ -91,12 +91,17 @@ can't find are listed as *not installed*. If a CLI lives somewhere unusual, set 
 
 **Add a project:**
 
-1. In the **Projects** panel (top-left), click **+ Add**.
+1. In the **Projects & Threads** panel (top-left), click the **New project** folder button in the top row, next to
+   **+ New chat** and **↓ Import**.
 2. Give it a name and paste the folder path of your code project.
 3. Click the project to make it active. The top bar shows it, and the git indicator shows its branch and number of
    changed files.
 
-Each project has its own **Threads** (conversations). Click **+ New chat** (pinned at the top of **Threads**) to start one.
+Projects appear as expandable folders inside the **Hivemind** group, each holding its own threads (conversations).
+Click **+ New chat** (pinned at the top of the panel) to start one, or the **+** on a project folder to start one inside
+that project. To file an existing thread, click the folder icon on its row: native threads move into the project you
+pick, and imported CLI threads are copied into it. Chats imported from other CLIs are listed below a slim
+**IMPORTED CHATS** divider.
 
 ---
 
@@ -210,7 +215,7 @@ The **Wave** box shows progress through your project's plan (`planned.md`), for 
 
 ## 5. FlexLayout Docking, Horizontal Edges & Multi-Monitor Pop-Outs
 
-Every panel (Chat, Live Usage, Model Controls, Bees, Projects, Threads, System Metrics, Commands, and more) can be
+Every panel (Chat, Live Usage, Model Controls, Bees, Projects & Threads, System Metrics, Commands, and more) can be
 moved.
 
 - **Drag & drop with 5 zones.** Drag a panel's tab onto another panel. Drop it on the **left, right, top or bottom**
@@ -225,7 +230,7 @@ moved.
 - **Narrow icon-only collapse.** When a column gets narrow (under about 360 px), button labels fold away to icons, so
   nothing is clipped. Hover an icon to see its name.
 - **Wide-edge horizontal mode.** Dock a panel wide and short along the top or bottom edge, and it automatically
-  switches to a horizontal strip layout. Projects become chips, System Metrics becomes four gauges, and Protocol &
+  switches to a horizontal strip layout. Projects & Threads becomes a row of chips, System Metrics becomes four gauges, and Protocol &
   Wave becomes a single row.
 - **Lock Layout.** Click the 🔒 padlock in the top bar to hide drag handles and freeze splitters.
 - **Pop-outs.** Click **↗** on any panel to open it in its own window, for example to put Live Usage on a second
@@ -300,16 +305,16 @@ Open **Settings → Extensions** (or the puzzle-piece icon in the top bar).
 
 ## 8. 1-Click CLI Chat Import & Voice Mode
 
-**Import past chats.** In the **Threads** panel, click **↓ Import**. Hivemind lists your recent sessions from
+**Import past chats.** In the **Projects & Threads** panel, click **↓ Import**. Hivemind lists your recent sessions from
 **Claude Code**, **Codex** and **Antigravity**, read straight from those tools' local history files. Nothing is ever
 written back to them. Search or filter by tool, then click **Import** on any chat to turn it into a Hivemind thread
 and keep working on it with Queen Bee. Chats you've already imported show **Imported ✓** and open the existing thread.
 
 ![Import chats](screenshots/05-chat-import-modal.png)
 
-**CLI-grouped threads.** Imported chats are grouped in the **Threads** panel under a collapsible header per tool
-(**GPT / Codex**, **Claude Code**, **Antigravity**) with a count. Click a header to fold or unfold that group; your own
-Hivemind threads stay at the top.
+**CLI-grouped threads.** Imported chats are grouped in the **Projects & Threads** panel, below the **IMPORTED CHATS**
+divider, under a collapsible header per tool (**GPT / Codex**, **Claude Code**, **Antigravity**) with a count. Click a
+header to fold or unfold that group; your own Hivemind threads and project folders stay at the top.
 
 **Custom chat folders.** If you picked a different folder on the installer's **Import Chats from Other CLIs** page,
 **↓ Import** scans that folder as well as the tool's usual one.

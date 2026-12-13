@@ -25,24 +25,26 @@ function fnBody(name) {
   assert.ok(end > start, `fn ${name} has a body`);
   return LIB.slice(start, end + 2);
 }
-const RENDER = APP.slice(APP.indexOf("function renderSidebar()"), APP.indexOf("// v1.2.5: left-clicking ANY project"));
+const RENDER = APP.slice(APP.indexOf("function renderSidebar()"), APP.indexOf("/** v1.2.18: make a project active WITHOUT switching"));
 
 describe("collapsible Hivemind (N) thread group", () => {
   test("native threads render under a Hivemind pill header with the hexagon badge, before the imported groups", () => {
     assert.ok(RENDER.length > 200, "renderSidebar found");
-    assert.match(RENDER, /if \(native\.length\) \{/, "only shown when there is at least one native thread");
-    assert.match(RENDER, /<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="\$\{!folded\}">\$\{folded \? "▸" : "▾"\} <span class="cli-badge" data-cli="hivemind"/);
-    assert.match(RENDER, /\$\{cliIconSvg\("hivemind", \{ size: 14 \}\)\}<\/span>Hivemind \(\$\{native\.length\}\)<\/button><\/li>/);
-    assert.match(RENDER, /if \(!folded\) rows\.push\(\.\.\.native\.map\(threadRow\)\);/);
-    assert.ok(RENDER.indexOf('data-origin="hivemind"') < RENDER.indexOf("for (const [origin, items] of groups)"), "Hivemind group is first");
+    assert.match(RENDER, /if \(model\.folders\.length \|\| model\.loose\.length\) \{/, "v1.2.18: shown when there is any project or native thread");
+    // v1.2.18: chevron + label wrapped (.tg-chev / .tg-lbl) so narrow sidebars ellipsize inside the pill; full-name tooltip
+    assert.match(RENDER, /<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="\$\{!folded\}" data-tip="Hivemind \(\$\{model\.nativeCount\}\)"><span class="tg-chev" aria-hidden="true">\$\{folded \? "▸" : "▾"\}<\/span><span class="cli-badge" data-cli="hivemind"/);
+    // v1.2.18: a fixed gradient id keeps an unchanged sidebar byte-identical, so setHtml does not rebuild it
+    assert.match(RENDER, /\$\{cliIconSvg\("hivemind", \{ size: 14, id: "hmdcli-side-hivemind" \}\)\}<\/span><span class="tg-lbl">Hivemind \(\$\{model\.nativeCount\}\)<\/span><\/button><\/li>/);
+    assert.match(RENDER, /rows\.push\(\.\.\.model\.loose\.map\(\(t\) => threadRow\(t\)\)\);/, "v1.2.18: loose native threads inside the (unfolded) Hivemind group");
+    assert.ok(RENDER.indexOf('data-origin="hivemind"') < RENDER.indexOf("for (const [origin, items] of model.groups)"), "Hivemind group is first");
     assert.doesNotMatch(RENDER, /const rows = native\.map\(threadRow\);/, "native threads are no longer ungrouped");
     assert.match(APP, /^import \{ cliBadgeHtml, cliIconKey, cliIconSvg \} from "\.\/cli_icons\.js";$/m);
   });
 
   test("expanded by default; the click toggles + persists the fold state like the other groups", () => {
-    assert.match(RENDER, /const folded = localStorage\.getItem\("hmd_fold_hivemind"\) === "1";/, "unset storage = expanded");
+    assert.match(RENDER, /const folded = lsGet\("hmd_fold_hivemind"\) === "1";/, "unset storage = expanded");
     // the shared [data-origin] click handler flips aria-expanded into hmd_fold_<origin> and re-renders
-    assert.match(APP, /localStorage\.setItem\("hmd_fold_" \+ group\.dataset\.origin, group\.getAttribute\("aria-expanded"\) === "true" \? "1" : "0"\);\n\s+renderSidebar\(\); return;/);
+    assert.match(APP, /lsSet\("hmd_fold_" \+ group\.dataset\.origin, group\.getAttribute\("aria-expanded"\) === "true" \? "1" : "0"\);\n\s+renderSidebar\(\); return;/);
     // a simulated toggle round-trip with the same rule
     const store = new Map();
     const isFolded = () => store.get("hmd_fold_hivemind") === "1";
@@ -58,6 +60,9 @@ describe("collapsible Hivemind (N) thread group", () => {
 
   test("honey-gold hexagon badge: self-contained SVG, not a user-customizable CLI key", () => {
     const svg = cliIconSvg("hivemind", { size: 14 });
+    // fresh unique gradient ids by default; a passed id makes repeated renders byte-identical (sidebar memo)
+    assert.notEqual(cliIconSvg("hivemind", { size: 14 }), cliIconSvg("hivemind", { size: 14 }));
+    assert.equal(cliIconSvg("hivemind", { size: 14, id: "x1" }), cliIconSvg("hivemind", { size: 14, id: "x1" }));
     assert.match(svg, /^<svg [^>]*data-cli="hivemind"[^>]*viewBox="0 0 24 24"/);
     assert.match(svg, /<polygon points="12,\.8 21\.7,6\.4 21\.7,17\.6 12,23\.2 2\.3,17\.6 2\.3,6\.4"/, "hexagon outline");
     for (const c of ["#fcd34d", "#d97706"]) assert.ok(svg.includes(c), `honey gold ${c}`);
@@ -125,14 +130,14 @@ describe("full-monitor click-through splash", () => {
 });
 
 describe("v1.2.17 release hygiene", () => {
-  test("version 1.2.17 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.18 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
+    assert.equal(pkg.version, "1.2.18");
     assert.match(pkg.scripts.test, /tests\/v1217_group_fullsplash\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.17"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.17/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.18"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.18/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.17") > 0 && cl.indexOf("## v1.2.17") < cl.indexOf("## v1.2.16"));
     const entry = cl.slice(cl.indexOf("## v1.2.17"), cl.indexOf("## v1.2.16"));

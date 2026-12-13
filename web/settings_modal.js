@@ -8,13 +8,14 @@ import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
+import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
@@ -305,6 +306,27 @@ ${customizer ? customizerHtml() : ""}`;
         const id = i.getAttribute(`data-${list}`);
         draft.council[list] = i.checked ? [...new Set([...draft.council[list], id])] : draft.council[list].filter((x) => x !== id);
       }));
+    } else if (section === "routing") {
+      // v1.2.18 Wave 4: Smart Capability Routing toggle + the "Remember my choice" defaults (each change saves at once)
+      const s = getState().settings || {};
+      const rows = capabilityDefaultsRows(s.capabilityDefaults);
+      const list = rows.length
+        ? `<div class="cap-rows">${rows.map((r) => `<div class="cap-row" data-cap-default="${esc(r.capability)}"><span class="cap-row-t"><b>${esc(r.label)}</b> → ${esc(r.optionLabel)}</span><button type="button" class="btn sm" data-cap-reset="${esc(r.capability)}">Reset</button></div>`).join("")}</div>${rows.length >= 2 ? `<div class="key-row" style="margin-top:8px"><button type="button" class="btn sm ghost" data-cap-clear>Clear all</button></div>` : ""}`
+        : `<p class="desc" data-cap-none>No remembered choices yet — tick “Remember my choice” on a model picker card to add one.</p>`;
+      c.innerHTML = `<div class="set-sec" data-routing-sec><h3>Smart Capability Routing</h3><p class="desc">Messages that need a tool only some models have (YouTube / video / PDF reading, image generation, interactive charts, code review, live web research) go straight to a model that has it. Slash commands and pinned models always win, and a model on SAVE is never used without asking.</p>
+        ${tog("data-smartrouting", s.smartRouting !== false, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
+        <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>`;
+      const persist = async (patch) => {
+        try {
+          const saved = await api("/api/settings", patch);
+          const st = getState(); if (st && saved && typeof saved === "object") st.settings = saved;
+          rerender("routing");
+          onSaved?.();
+        } catch (e) { toast(e.message, { error: true }); rerender("routing"); }
+      };
+      c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
+      c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => { const next = { ...(s.capabilityDefaults || {}) }; delete next[b.dataset.capReset]; persist({ capabilityDefaults: next }); }));
+      const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
       c.innerHTML = `<div class="set-sec"><h3>Voice Agent</h3><p class="desc">Hold ${esc(draft.voice.pushToTalkKey || "Space")} in the chat to talk to Queen Bee, or click the mic for hands-free (auto-mutes after silence).</p>

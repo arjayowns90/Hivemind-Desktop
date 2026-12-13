@@ -117,14 +117,14 @@ describe("v1.2.13 static wiring", () => {
     assert.match(fn, /raf = 0; if \(!cancel\) plan\(\);/);
     assert.doesNotMatch(fn, /render\(\)/, "a splitter drag never rebuilds the dock tree");
   });
-  test("background work waits for the drag: whenIdle on SSE state / providers / metrics / live text; guards on 5 panels", () => {
+  test("background work waits for the drag: whenIdle on SSE state / providers / metrics / live text; guards on 4 panels (v1.2.18: Projects merged into Threads)", () => {
     assert.match(app, /stateTimer = setTimeout\(\(\) => whenIdle\("state", refreshState\), 120\)/);
     assert.match(app, /provTimer = setTimeout\(\(\) => whenIdle\("providers", \(\) => refreshProviders\(\)\), 300\)/);
     assert.match(app, /metricsWidget\.push\(d\.sample, \{ draw: false \}\); whenIdle\("metrics", \(\) => \{ metricsWidget\.redraw\(\); renderKpis\(\); \}\);/);
     assert.match(app, /whenIdle\("live", \(\) => renderChat\(\)\)/);
     assert.match(app, /if \(S\.layout && isResizing\(\)\) \{ idleWork\.set\("state", refreshState\); return; \}/);
     assert.match(app, /onResizeEnd\(\(\) => \{ const fns = \[\.\.\.idleWork\.values\(\)\]; idleWork\.clear\(\);/);
-    for (const id of ["projList", "threadList", "models", "bees", "kpis"]) assert.match(app, new RegExp(`setHtml\\(\\$\\("#${id}"\\), `), id);
+    for (const id of ["threadList", "models", "bees", "kpis"]) assert.match(app, new RegExp(`setHtml\\(\\$\\("#${id}"\\), `), id);
     assert.doesNotMatch(app, /\$\("#(projList|threadList|models|bees|kpis)"\)\.innerHTML =/);
   });
   test("Turn Scrubber: per-turn re-measure deferred mid-drag, no innerHTML serialization per frame, jump settles", () => {
@@ -309,12 +309,12 @@ describe("v1.2.13 real headless Chrome: rAF-coalesced dividers, deferred backgro
 });
 
 describe("v1.2.13 release hygiene", () => {
-  test("version 1.2.17 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.18 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
+    assert.equal(pkg.version, "1.2.18");
     assert.match(pkg.scripts.test, /tests\/v1213_perf_optimization\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.13/m);
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0, "still zero npm dependencies");
   });

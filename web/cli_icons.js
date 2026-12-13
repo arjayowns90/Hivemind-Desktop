@@ -64,10 +64,14 @@ const GLYPHS = {
     + `<circle cx="12" cy="7.5" r="2" fill="#fff"/><circle cx="8" cy="15" r="2" fill="#fff"/><circle cx="16" cy="15" r="2" fill="#fff"/>`,
 };
 
-/** Built-in badge as an inline SVG string (key from cliIconKey; unknown keys get the neutral badge). */
-export function cliIconSvg(key, { size = 22, title = "" } = {}) {
+/**
+ * Built-in badge as an inline SVG string (key from cliIconKey; unknown keys get the neutral badge).
+ * `id`: optional stable gradient id for markup that is re-rendered and memoized (e.g. the sidebar group headers), so
+ * identical renders stay byte-identical; it must be unique in the document. Default: a fresh unique id per call.
+ */
+export function cliIconSvg(key, { size = 22, title = "", id: stableId = "" } = {}) {
   const k = Object.hasOwn(GLYPHS, key) ? key : "neutral";
-  const id = `hmdcli-${k}-${++seq}`; // unique per render: several inline SVGs never collide on gradient ids
+  const id = stableId || `hmdcli-${k}-${++seq}`; // unique per render: several inline SVGs never collide on gradient ids
   const t = title ? `<title>${escAttr(title)}</title>` : "";
   return `<svg class="cli-svg" data-cli="${k}" viewBox="0 0 24 24" width="${Number(size) || 22}" height="${Number(size) || 22}" role="img" aria-hidden="${title ? "false" : "true"}" focusable="false">${t}${GLYPHS[k](id)}</svg>`;
 }
@@ -130,8 +134,8 @@ export function startsWithSvgRoot(text) {
  * The badge HTML for a CLI key: the user's custom icon (as an <img> with an escaped data: src) when one is set,
  * else the built-in SVG badge. `custom` is settings.appearance.cliIcons.
  */
-export function cliBadgeHtml(key, custom = null, { size = 22, title = "" } = {}) {
+export function cliBadgeHtml(key, custom = null, { size = 22, title = "", id = "" } = {}) {
   const url = custom && Object.hasOwn(custom, key) ? custom[key] : null;
   if (CLI_ICON_KEYS.includes(key) && isCliIconDataUrl(url)) return `<img class="cli-img" src="${escAttr(url)}" width="${Number(size) || 22}" height="${Number(size) || 22}" alt="${escAttr(title)}" draggable="false">`;
-  return cliIconSvg(key, { size, title });
+  return cliIconSvg(key, { size, title, id });
 }

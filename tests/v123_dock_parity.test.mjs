@@ -27,7 +27,7 @@ describe("v1.2.3 layout model v2", () => {
     assert.equal(F.normalizeLayout({}).version, 2);
   });
   test("strict validation of the new node flags", () => {
-    const ok = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["projects"], closed: true, back: 20, rail: "icon64" }, { type: "tabs", panels: ["chat"], collapsed: false, px: 300 }] };
+    const ok = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["threads"], closed: true, back: 20, rail: "icon64" }, { type: "tabs", panels: ["chat"], collapsed: false, px: 300 }] };
     const v = F.validateTree(ok);
     assert.equal(v.children[0].closed, true); assert.equal(v.children[0].back, 20); assert.equal(v.children[0].rail, "icon64"); assert.equal(v.children[1].px, 300); assert.equal("collapsed" in v.children[1], false);
     for (const [patch, re] of [[{ closed: "yes" }, /closed/], [{ back: 500 }, /back/], [{ rail: "wide" }, /rail/], [{ px: 3.5 }, /px/], [{ px: 9000 }, /px/], [{ collapsed: 1 }, /collapsed/]]) {
@@ -49,30 +49,30 @@ describe("v1.2.3 layout model v2", () => {
     assert.equal(F.migrateLayout({ profileOpts: { Ghost: { gap: 2 }, Monitoring: { gap: 2, snapPct: 7 } } }).profileOpts.Monitoring.gap, 2);
   });
   test("dock closed keeps the place + size (back); open restores it exactly; nothing else moves", () => {
-    const d = F.dockPanel(minimal, "projects");
+    const d = F.dockPanel(minimal, "threads");
     const left = d.children[0];
-    assert.equal(left.children[0].closed, true); assert.equal(left.children[0].back, 30);
+    assert.equal(left.children[0].closed, true); assert.equal(left.children[0].back, 72); // v1.2.18: merged Projects & Threads pane
     assert.deepEqual(left.sizes, minimal.children[0].sizes, "siblings keep their stored sizes");
-    assert.ok(!F.visiblePanels(d).includes("projects")); assert.deepEqual(F.closedPanels(d), ["projects"]); assert.ok(F.hasPanel(d, "projects"));
-    assert.deepEqual(F.openPanel(d, "projects"), minimal);
-    assert.deepEqual(F.activatePanel(d, "projects"), minimal, "activating a docked panel re-opens it");
+    assert.ok(!F.visiblePanels(d).includes("threads")); assert.deepEqual(F.closedPanels(d), ["threads"]); assert.ok(F.hasPanel(d, "threads"));
+    assert.deepEqual(F.openPanel(d, "threads"), minimal);
+    assert.deepEqual(F.activatePanel(d, "threads"), minimal, "activating a docked panel re-opens it");
     // a whole column docks as one; the last open pane never docks (rule 14)
     let t = F.dockAt(minimal, [0]); assert.equal(t.children[0].closed, true);
     const one = F.validateTree({ type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["chat"] }, { type: "tabs", panels: ["bees"], closed: true }] });
     assert.equal(F.dockPanel(one, "chat"), one);
     assert.equal(F.applyLayoutOp({ ...F.defaultLayout(), profiles: { "Minimalist Gen 1": one } }, { kind: "dock", panel: "chat" }).reason, "last panel");
-    t = F.closedNodes(F.dockPanel(F.dockPanel(minimal, "projects"), "bees"));
-    assert.deepEqual(t.map((c) => c.panels), [["projects"], ["bees"]]);
+    t = F.closedNodes(F.dockPanel(F.dockPanel(minimal, "threads"), "bees"));
+    assert.deepEqual(t.map((c) => c.panels), [["threads"], ["bees"]]);
   });
   test("collapse / rail / swap / reorder / mirror", () => {
     const c = F.setCollapsed(minimal, "metrics", true);
     assert.equal(F.findTabs(c, "metrics").node.collapsed, true); assert.ok(!F.visiblePanels(c).includes("metrics"));
     assert.deepEqual(F.activatePanel(c, "metrics"), minimal, "activating expands it");
-    assert.equal(F.findTabs(F.setRail(minimal, "projects", "icon64"), "projects").node.rail, "icon64");
+    assert.equal(F.findTabs(F.setRail(minimal, "threads", "icon64"), "threads").node.rail, "icon64");
     assert.equal(F.setRail(minimal, "chat", "icon64"), minimal, "only list panes have rails");
     assert.deepEqual([F.nextRailStep(null), F.nextRailStep("icon64"), F.nextRailStep("slim40")], ["icon64", "slim40", "close"]);
-    const s = F.swapPanels(minimal, "projects", "bees");
-    assert.deepEqual(F.findTabs(s, "projects").path, F.findTabs(minimal, "bees").path); assert.deepEqual(F.findTabs(s, "bees").path, F.findTabs(minimal, "projects").path);
+    const s = F.swapPanels(minimal, "threads", "bees");
+    assert.deepEqual(F.findTabs(s, "threads").path, F.findTabs(minimal, "bees").path); assert.deepEqual(F.findTabs(s, "bees").path, F.findTabs(minimal, "threads").path);
     const s2 = F.swapPanels(minimal, "diffs", "bees"); // a tab out of a bigger stack trades with the target's active panel
     assert.ok(F.findTabs(s2, "bees").node.panels.includes("chat")); assert.equal(F.findTabs(s2, "diffs").node.active, "diffs"); assert.deepEqual(F.findTabs(s2, "diffs").node.panels, ["diffs"]);
     const r = F.reorderTab(minimal, "arcade", "chat", 0);
@@ -86,7 +86,7 @@ describe("v1.2.3 layout model v2", () => {
   test("lock guard: rearranging is refused, open + activate still work", () => {
     const docked = F.applyLayoutOp(F.defaultLayout(), { kind: "dock", panel: "bees" }).layout;
     const L = { ...docked, locked: true };
-    for (const op of [{ kind: "swap", panel: "projects", target: "bees" }, { kind: "dock", panel: "projects" }, { kind: "collapse", panel: "metrics" }, { kind: "rail", panel: "projects", rail: "icon64" }, { kind: "reorder", panel: "arcade", target: "chat", slot: 0 }, { kind: "mirror" }, { kind: "setOpts", opts: { gap: 2 } }]) assert.equal(F.applyLayoutOp(L, op).reason, "locked", op.kind);
+    for (const op of [{ kind: "swap", panel: "threads", target: "bees" }, { kind: "dock", panel: "threads" }, { kind: "collapse", panel: "metrics" }, { kind: "rail", panel: "threads", rail: "icon64" }, { kind: "reorder", panel: "arcade", target: "chat", slot: 0 }, { kind: "mirror" }, { kind: "setOpts", opts: { gap: 2 } }]) assert.equal(F.applyLayoutOp(L, op).reason, "locked", op.kind);
     const o = F.applyLayoutOp(L, { kind: "open", panel: "bees" });
     assert.equal(o.changed, true); assert.ok(F.visiblePanels(o.tree).includes("bees"));
   });
@@ -157,7 +157,7 @@ describe("v1.2.3 divider drag engine (dock rules)", () => {
     assert.equal(F.snapLine(333, 1000, 5), 350); assert.equal(F.snapLine(333, 1000, 0), 333);
     assert.equal(F.catchLine(203, [100, 205, 400]), 205); assert.equal(F.catchLine(190, [100, 205]), 190);
     assert.deepEqual(F.scaleMins([150, 150], 200), [100, 100]); assert.deepEqual(F.scaleMins([150, 150], 400), [150, 150]);
-    assert.equal(F.minAlong(minimal, "w"), 150 + 150 + 150, "the left column takes its widest member (Metrics)"); assert.equal(F.minAlong(F.setCollapsed(minimal, "metrics", true).children[0], "h"), 60 + 60 + 26);
+    assert.equal(F.minAlong(minimal, "w"), 52 + 150 + 150, "v1.2.18: the left sidebar column (Threads + Metrics) drags down to its 52 px icon rail"); assert.equal(F.minAlong(F.setCollapsed(minimal, "metrics", true).children[0], "h"), 60 + 26);
     assert.equal(F.outerSide(100, 1000), "a"); assert.equal(F.outerSide(900, 1000), "b");
     assert.deepEqual(F.doubleClickStep({ outer: "a", a: { canRail: true, rail: null }, b: {} }), { side: "a", action: "icon64" });
     assert.deepEqual(F.doubleClickStep({ outer: "a", a: { canRail: true, rail: "slim40" }, b: {} }), { side: "a", action: "close" });
@@ -169,8 +169,8 @@ describe("v1.2.3 divider drag engine (dock rules)", () => {
   test("resize op: sizes + docked + rails in one write; back remembers the pre-drag size", () => {
     const r = F.applyResize(minimal, [], { sizes: [10, 50, 40], close: [0] });
     assert.equal(r.children[0].closed, true); assert.equal(r.children[0].back, 10);
-    const rr = F.applyResize(minimal, [0], { rail: { 1: "icon64" } });
-    assert.equal(rr.children[0].children[1].rail, "icon64");
+    const rr = F.applyResize(minimal, [0], { rail: { 0: "icon64" } });
+    assert.equal(rr.children[0].children[0].rail, "icon64");
     assert.equal(F.applyResize(minimal, [], { close: [0, 1, 2] }), minimal, "never docks everything");
   });
   test("hysteresis: no flip-flop near a ratio boundary", () => {
@@ -204,11 +204,11 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     const calls = [];
     const ctx = { isLocked: () => false, paneState: () => ({ canRail: true, rail: "icon64", collapsed: true }), dockedPanels: () => [{ path: [0, 0], label: "Projects" }], canUndoLayout: () => true,
       dockPanel: (...a) => calls.push(["dock", ...a]), stepRail: (...a) => calls.push(["rail", ...a]), openDocked: (...a) => calls.push(["open", ...a]), collapsePanel: (...a) => calls.push(["collapse", ...a]), undoLayout: () => calls.push(["undo"]) };
-    const items = panelMenu("projects", ctx);
+    const items = panelMenu("threads", ctx);
     assert.deepEqual(labels(items), ["Pop out window ↗", "Lock Layout", "Close panel", "-", "Dock closed (edge tab)", "Expand strip", "Slim rail (40 px)", "Show docked panels", "Undo layout", "-", "Reset Layout"]);
     const find = (l) => normalizeItems(items).find((i) => i.label === l);
     find("Dock closed (edge tab)").action(); find("Slim rail (40 px)").action(); find("Show docked panels").submenu[0].action(); find("Expand strip").action(); find("Undo layout").action();
-    assert.deepEqual(calls, [["dock", "projects"], ["rail", "projects"], ["open", [0, 0]], ["collapse", "projects", false], ["undo"]]);
+    assert.deepEqual(calls, [["dock", "threads"], ["rail", "threads"], ["open", [0, 0]], ["collapse", "threads", false], ["undo"]]);
     assert.ok(!labels(panelMenu("chat:t1", ctx)).includes("Pop out window ↗"), "chat-thread panes do not pop out");
     const p = { id: "p1", name: "A", path: "x" };
     // v1.2.5: the confusing pane toggle is gone from the project menu (clicking a project never docks a pane)
@@ -224,7 +224,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.17");
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.18");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });
@@ -269,12 +269,12 @@ describe("v1.2.3 Queen review fixes: undo per profile, last pane, drop limits, A
     const r = F.applyLayoutOp(l, { kind: "remove", panel: "chat" });
     assert.equal(r.changed, false); assert.equal(r.reason, "last panel");
     // the only OPEN stack goes, a docked (closed) one is left: still refused
-    const t = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["projects"], active: "projects", closed: true, back: 30 }, { type: "tabs", panels: ["chat"], active: "chat" }] };
+    const t = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["threads"], active: "threads", closed: true, back: 30 }, { type: "tabs", panels: ["chat"], active: "chat" }] };
     assert.equal(F.removePanel(F.validateTree(t), "chat"), null);
     assert.equal(F.applyLayoutOp({ ...F.defaultLayout(), profiles: { T: F.validateTree(t) }, active: "T" }, { kind: "remove", panel: "chat" }).changed, false);
     // a normal close still works
-    const two = F.splitNode("row", [F.tabsNode(["projects"]), F.tabsNode(["chat"])]);
-    assert.deepEqual(F.listPanels(F.removePanel(two, "projects")), ["chat"]);
+    const two = F.splitNode("row", [F.tabsNode(["threads"]), F.tabsNode(["chat"])]);
+    assert.deepEqual(F.listPanels(F.removePanel(two, "threads")), ["chat"]);
   });
 
   test("drops that would exceed MAX_PER_SPLIT (12) or MAX_DEPTH (8) are refused cleanly (tree stays valid)", () => {

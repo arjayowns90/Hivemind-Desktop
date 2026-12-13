@@ -52,7 +52,7 @@ describe("v1.2: Antigravity graphite default theme", () => {
 
 describe("v1.2: Commands strip (13th dockable panel)", () => {
   test("commands is a real panel docked right above Chat in every built-in profile", () => {
-    assert.equal(F.PANEL_IDS.length, 14); assert.equal(F.PANEL_TITLES.commands, "Commands");
+    assert.equal(F.PANEL_IDS.length, 13); assert.equal(F.PANEL_TITLES.commands, "Commands"); // v1.2.18: Projects merged into Threads
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
       const cmd = F.findTabs(t, "commands"); const chat = F.findTabs(t, "chat");
@@ -67,7 +67,7 @@ describe("v1.2: Commands strip (13th dockable panel)", () => {
   test("v1.1 layouts migrate cleanly; re-opening Commands docks it above Chat", () => {
     const v11 = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["chat", "diffs"] }] };
     const m = F.migrateLayout({ active: "Mine", profiles: { Mine: v11 } });
-    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["projects", "chat", "diffs"]);
+    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "diffs"], "v1.2.18: the old Projects pane becomes the merged Projects & Threads pane");
     const r = F.applyLayoutOp(m, { kind: "add", panel: "commands" });
     assert.ok(r.changed);
     const f = F.findTabs(r.tree, "commands"); const parent = F.nodeAt(r.tree, f.path.slice(0, -1));
@@ -157,7 +157,7 @@ describe("v1.2: responsive collapse + horizontal edge-dock", () => {
     const dock = read("web", "flex_dock.js"); const css = read("web", "styles.css");
     assert.ok(dock.includes("new ResizeObserver")); assert.ok(dock.includes("shapeObserver.observe(p)"));
     for (const s of [".dock-pane[data-narrow] .seg { display: contents; }", ".topbar[data-narrow]", ".dock-pane[data-narrow] .pill-btn .lbl", ".dock-pane[data-narrow] .arcade-pick"]) assert.ok(css.includes(s), s);
-    for (const p of ["projects", "threads"]) assert.ok(css.includes(`.dock-pane[data-orient="horizontal"] .dpanel[data-panel="${p}"]`), p);
+    for (const p of ["threads"]) assert.ok(css.includes(`.dock-pane[data-orient="horizontal"] .dpanel[data-panel="${p}"]`), p);
     for (const s of ['[data-orient="horizontal"] .m-strip', '[data-orient="horizontal"] .models', '[data-orient="horizontal"] .proto', '[data-orient="horizontal"] .bees', '[data-orient="horizontal"] .u-exp', '[data-orient="horizontal"] .cmds']) assert.ok(css.includes(s), s);
   });
   test("v1.2.3: zero horizontal scrollbars anywhere in styles.css + dynamic protocol button scaling + multi-row model grid", () => {

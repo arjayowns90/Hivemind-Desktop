@@ -2,6 +2,112 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.18
+
+**Drag model cards to reorder them**
+- Model cards in **Model Controls** now move with a pointer drag. The card lifts into a floating copy that follows the
+  pointer, and a bright drop-position bar shows exactly where it will land, across rows and in the gaps between cards.
+- Dragging is smooth and synced to the screen's frame rate. Live redraws pause while you drag, so the cards never jump
+  under the pointer. Hover tooltips are hidden while a card is lifted.
+- `Esc`, a right-click, or leaving the window cancels the drag and puts the card back. A right-click cancel no longer
+  opens a context menu on top of the card.
+
+**One merged Projects & Threads panel**
+- The separate **Projects** panel and the **Threads** list are now one **Projects & Threads** panel. Saved layouts
+  that still contain the old Projects pane are migrated automatically.
+- Projects are expandable folders inside the **Hivemind** group. Each native thread shows up exactly once: inside its
+  project's folder, or loose under the folders if it has no project.
+- A slim **IMPORTED CHATS** divider separates your Hivemind chats from the chats imported from other CLIs.
+- Every thread row has a folder icon. One click moves a native thread into a project, or copies an imported CLI
+  thread into one.
+- The **New project** button sits in the panel's top row, next to **+ New chat** and **↓ Import**.
+- The `Ctrl+Alt+1` to `Ctrl+Alt+6` panel shortcuts shifted by one slot, because the Projects slot is gone:
+  `1` Projects & Threads, `2` Bees, `3` Live Usage, `4` Model Controls, `5` System Metrics, `6` Protocol & Wave.
+
+**Sketch and comment on images in the Side Panel**
+- The full-window image viewer has a small **Annotate** pill next to `×`. Right-clicking a chat image also offers
+  **Annotate / Sketch in side panel**.
+- Draw on the image with Pen, Arrow and Box tools in 4 ink colors, and drop numbered comment pins with a note on each.
+  Undo and Clear are one click away.
+- Each annotated image becomes a single queued chip in the chat box. On **Send**, Hivemind flattens the sketch into one
+  PNG and adds the numbered comments as text, so the model sees both.
+
+**Smart Capability Routing**
+- Some messages need a tool only certain models have. Hivemind now notices these and routes them to a model that has
+  the tool, across all 11 seats (Fable, Claude Code, Google Claude and Gemini via Antigravity, Codex, GitHub Copilot,
+  Qwen Code, Aider, OpenCode, Ollama and LM Studio) plus your custom local servers.
+- Features only one CLI has route automatically, with no question asked. Local video and audio files and YouTube links
+  go to Gemini through Antigravity (`agy`).
+- When 2 or more installed models fit the job, an inline picker card above the chat box asks which one to use. This
+  covers Image Generation, Web / Deep Research, PDF Analysis, Interactive Charts and Code Review. Tick **Remember my
+  choice** to skip the question next time, pick **Just use normal chat**, or press `Esc` to cancel and keep your text.
+- A model set to **SAVE** is never used without asking you first.
+- Slash commands and a pinned model always win over routing. Routed messages show a small `⚡ Routed to …` pill.
+- A new **Settings → Smart Capability Routing** section has the on/off switch and lists your remembered choices,
+  each with a reset button.
+- Network use: routing a YouTube link makes Hivemind fetch the video's public title, channel and captions from
+  `www.youtube.com` (and nothing else). The optional OpenAI and Gemini Image API options contact `api.openai.com` or
+  `generativelanguage.googleapis.com` only if you configure an API key for them.
+
+**High-voltage Tesla lightning inside the splash hive**
+- The electric flashes are now unmistakably electric blue: a deep royal-blue and indigo-violet ionized corona, vivid
+  electric-blue plasma and a blinding white-hot core, replacing the old pale cyan. They used
+  to look white because they were screen-blended over the golden hive, and blue screened over gold adds up to pure
+  white. Arcs, hole flares, sparks and seam crackles now draw on their own layer with normal blending. The burst wash,
+  the aura behind the hive and the floor streaks switched to the same royal-blue palette.
+- Each burst sparks 3 to 5 random holes. Bold jagged lightning arcs with 2 to 4 side-branches jump from each sparking
+  hole to neighboring holes, chaining and branching, snapping hole to hole in fast 10 to 32 ms hops. About a third of
+  the bursts that reach a lower hole also snap a branching arc down onto the cable bundle under the hive.
+- Sparks are crisp white-hot pinpoints with royal-blue tails that curve slightly downward as they fly.
+- It now feels like real crackling lightning, not a blue lamp fading on and off. Every strike is a hard strobe: it snaps
+  to full brightness on the very first frame, holds 25 to 45 ms, dips hard to 5 to 18 %, then a restrike slams back to
+  85 to 100 %, sometimes a third quick snap, and finally drops to dark in 45 to 80 ms. A whole strike is over in under
+  300 ms. The bolts reshape every 16 to 22 ms with sharper kinks and micro-branches, sparks spit out faster and die in
+  110 to 220 ms, and the blue core wash and aura snap on and off in the same frame with no fade.
+- Strikes come in rapid-fire flurries of 2 or 3 within about half a second, then a short 0.5 to 1.1 s honey-gold
+  breath before the next flurry, so there is never a steady metronome beat.
+- Every burst flashes the whole inner hive: all 9 seams between the layers crackle along their real stepped `\___/` hex
+  grooves (outer corners high, front face low, measured on the hive artwork). Instead of one smooth glowing bar, each
+  seam breaks into uneven plasma pockets and tiny arcs that jump to new spots every frame. Seams right beside the
+  sparking holes flash at full power and the others cascade from 80 % to 40 %. A soft blue aura pulses
+  behind the hive, and crisp blue streaks flash on the glossy floor tiles.
+- Whiter, hotter electricity: the bolts now carry a fat 2.4 px white-hot plasma core (1.4 px on branches) framed tightly
+  by crisp electric blue, the sparking holes burn white at the center, and the sparks are brighter white pinpoints.
+- On every strike the electric blue-white briefly overpowers the honey-gold across the WHOLE hive: the golden glow
+  behind and over the hive ducks to 12 %, and all 9 seams (outer-left, front and outer-right faces) plus all 26 holes
+  flood with bright blue-white light, with white-hot crackle still jittering along the seams. The aura around the
+  tower and the glossy floor below light up blue-white too. The instant the strike ends, it all snaps back to gold.
+- Between bursts the breathing glow, dripping honey and floor reflection stay warm honey-gold.
+
+**Full-window image viewer**
+- Clicking any image in chat now opens it in a full-window image viewer that fills the Hivemind window over a dimmed,
+  softly blurred backdrop: image links like `[shot.png](file:///...)`, uploaded and pasted thumbnails, and imported
+  image previews. Image links used to open in the Side Preview, squeezing the chat.
+- The image scales to fill the window. Close it with the small semi-translucent `×` in the top-right corner, `Esc`, or a
+  click on the dimmed backdrop.
+- Right-click on a chat image still offers Open in File Explorer, Open in Default app, Copy path and Open in Side Panel.
+  Other local file links keep opening as before.
+- `.bmp` and `.svg` image links now open in the viewer too. SVGs are shown with scripts blocked.
+
+**Streamlined installer**
+- Installing over an existing Hivemind Desktop (older, same or newer version) no longer shows the redundant "Already
+  Installed" maintenance page. It goes straight to an in-place update that keeps your routing priorities and never
+  touches your data folder. You can still uninstall any time from Windows Settings > Apps.
+- The installer moves on by itself once the progress bar completes, so there is no extra `Next >` click before the
+  CLI selector, Chat Import and Finish pages.
+
+**Fixes**
+- The thread sidebar no longer redraws itself on every background update. Since v1.2.17 the group header badges got a
+  new internal id on every render, so an unchanged thread list never looked unchanged.
+- **Edit & Resend** clears the `⚡ Routed to …` pill, so a resent message answered by Queen Bee or the thread's own
+  model no longer shows a stale route.
+- Pressing `Enter` twice while a message is still being checked or a YouTube link is being looked up no longer sends
+  it twice.
+- Files attached while the model picker card is open stay in the chat box instead of being silently dropped.
+  Switching to another thread or project closes an open picker card.
+- YouTube lookups now read at most 64 KB of video details, 2 MB of the watch page and 512 KB of captions. Triple
+  backticks inside a transcript are broken up, so caption text can't escape its quoted block in the prompt.
+
 ## v1.2.17
 
 **Collapsible Hivemind thread group**

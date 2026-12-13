@@ -32,6 +32,7 @@ import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoIm
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
+import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES } from "./capabilities.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -139,6 +140,9 @@ export async function startServer({
   updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
   ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
   liveSyncOptions = {}, // v1.2.8: Live Folder Sync overrides ({ pollMs, startDelayMs, watch, debounceMs }); false = off (tests)
+  capabilityEnv = process.env, // v1.2.18 Wave 4: where OPENAI_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY are read (tests inject {})
+  youtubeFetch = undefined, // v1.2.18 Wave 4: injectable fetch for the read-only YouTube context lookup (tests)
+  imageFetch = undefined, // v1.2.18 Wave 4: injectable fetch for API-key image generation (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -355,8 +359,28 @@ export async function startServer({
   // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
   const worktrees = createWorktreeManager({ dataDir });
   const checkpoints = createCheckpointService();
+  // v1.2.18 Wave 4 Smart Capability Routing: which API-key image options exist right now, and the image call itself.
+  const envKey = (...names) => { for (const n of names) { const v = capabilityEnv?.[n]; if (typeof v === "string" && v.trim()) return v.trim(); } return null; };
+  const capabilityKeys = () => {
+    let openai = Boolean(envKey("OPENAI_API_KEY"));
+    try { openai = openai || keystore.status().hasOpenAiKey === true; } catch { /* key store unreadable: env only */ }
+    return { openai, gemini: Boolean(envKey("GEMINI_API_KEY", "GOOGLE_API_KEY")) };
+  };
+  const generateImage = async ({ optionId, prompt }) => {
+    let key = null;
+    if (optionId === "openai_image") { try { key = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { key = null; } key = key || envKey("OPENAI_API_KEY"); }
+    else if (optionId === "gemini_image") key = envKey("GEMINI_API_KEY", "GOOGLE_API_KEY");
+    const r = await generateImageViaApi({ optionId, prompt, key, ...(imageFetch ? { fetchImpl: imageFetch } : {}) });
+    if (!r.ok) return r;
+    const ext = IMAGE_TYPES[r.mime] || ".png";
+    const file = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}${ext}`;
+    fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(String(r.base64), "base64"));
+    return { ok: true, name: file, url: `/api/attachments/${file}`, text: r.text || "" };
+  };
+
   const orchestrator = new Orchestrator({
-    worktrees, checkpoints,
+    worktrees, checkpoints, generateImage,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, heavyActive }),
@@ -760,7 +784,7 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 200, store.setPriority(body));
       }
-      if (m === "POST" && p === "/api/settings") {
+      if ((m === "POST" || m === "PATCH") && p === "/api/settings") {
         const body = await readBody(req);
         const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
         const before = discoveryKey();
@@ -909,7 +933,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/file/preview") {
         const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
         const type = imageTypeFor(abs);
-        if (!type) return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp and .gif images can be previewed" });
+        if (!type) return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp, .gif, .bmp and .svg images can be previewed" });
         const st = statTarget(abs);
         if (!st.isFile) return send(res, 404, { error: "image not found" });
         if (st.size > PREVIEW_MAX_BYTES) return send(res, 413, { error: "image is larger than 20 MB" });
@@ -917,7 +941,9 @@ export async function startServer({
         const fd = fs.openSync(abs, "r");
         try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
         if (!sniffImage(head, effectiveExtension(abs))) return send(res, 415, { error: "file content is not a valid image" });
-        res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline" });
+        // v1.2.18: an SVG never runs script or loads anything, even when its preview URL is opened directly
+        const svgCsp = type === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
+        res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp });
         return fs.createReadStream(abs).pipe(res);
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
@@ -968,6 +994,11 @@ export async function startServer({
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fork$/))) {
         const body = await readBody(req);
         return send(res, 201, store.forkThread(mm[1], { upToMessageIndex: body.upToMessageIndex }));
+      }
+      // v1.2.18: 1-click folder-to-project (native thread -> moved; imported CLI thread -> copied as a native thread)
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/assign-project$/))) {
+        const body = await readBody(req, 16 * 1024);
+        return send(res, 200, store.assignThreadToProject(mm[1], { path: body?.path }));
       }
       if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) return send(res, 200, store.deleteThread(mm[1]));
       if (m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
@@ -1039,6 +1070,24 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (store.getThread(mm[1]).pendingApproval) return send(res, 409, { error: "Resolve the pending plan first" });
         if (!body.text || typeof body.text !== "string") return send(res, 400, { error: "text required" });
+        // v1.2.18 Wave 4 Smart Capability Routing: decide BEFORE anything is saved, so a "pick a model" answer adds no
+        // message and writes no attachment (the client re-sends the same message with capabilityChoice).
+        let capRoute = null;
+        const choice = body.capabilityChoice && typeof body.capabilityChoice === "object" && !Array.isArray(body.capabilityChoice) ? body.capabilityChoice : null;
+        if (body.capabilityChoice != null && !choice) return send(res, 400, { error: "capabilityChoice must be an object" });
+        if (body.draftToNotes !== true && body.handoffNotes !== true && choice?.bypass !== true) {
+          let provs = {};
+          try { provs = (await routerStateNow()).providers || {}; } catch { provs = {}; }
+          const ctx = { text: body.text, attachments: (Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({ name: String(a?.name || "") })), providers: provs, keys: capabilityKeys() };
+          if (choice) {
+            capRoute = resolveCapabilityChoice(choice, ctx); // 400 on an unknown / unavailable option
+            if (choice.remember === true && !capRoute.saveOverride) store.updateSettings({ capabilityDefaults: { ...(store.state.settings.capabilityDefaults || {}), [capRoute.capability]: capRoute.optionId } });
+          } else {
+            const r = resolveCapabilityRoute({ ...ctx, settings: store.state.settings, directModel: store.getThread(mm[1]).directModel || null, webToggle: body.webSearch === true || body.deepResearch === true });
+            if (r.action === "pick") return send(res, 200, { ok: true, needsChoice: true, choice: r });
+            if (r.action === "auto") capRoute = r;
+          }
+        }
         // v1.2.2 Draft-to-notes.md relay: validated up front (a worker model + a project), never reaches the Queen.
         const draftToNotes = body.draftToNotes === true;
         if (draftToNotes) orchestrator.draftTarget(mm[1], body.text);
@@ -1064,6 +1113,16 @@ export async function startServer({
           attachments.push({ name: String(a.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) });
         }
         const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
+        let capabilityRoute = null;
+        if (capRoute) {
+          let youtubeContext = null;
+          if (capRoute.capability === "youtube" && capRoute.youtubeUrls?.[0]) {
+            youtubeContext = await fetchYoutubeContext(capRoute.youtubeUrls[0].replace(/^http:/i, "https:"), youtubeFetch ? { fetchImpl: youtubeFetch } : {});
+          }
+          const promptPrefix = buildCapabilityPromptPrefix(capRoute.capability, { youtubeContext, optionId: capRoute.optionId, youtubeUrls: capRoute.youtubeUrls || [], mediaPaths: capRoute.mediaPaths || [], pdfPaths: capRoute.pdfPaths || [] });
+          meta.routed = { capability: capRoute.capability, label: capRoute.label, providerId: capRoute.providerId || capRoute.optionId, providerLabel: capRoute.providerLabel, reason: capRoute.reason, ...(capRoute.saveOverride ? { saveOverride: true } : {}) };
+          capabilityRoute = { capability: capRoute.capability, label: capRoute.label, kind: capRoute.kind, optionId: capRoute.optionId, providerId: capRoute.providerId, providerLabel: capRoute.providerLabel, reason: capRoute.reason, saveOverride: capRoute.saveOverride === true, web: CAPABILITIES[capRoute.capability]?.web === true, promptPrefix };
+        }
         if (draftToNotes) meta.draftToNotes = true;
         if (handoff) meta.notesHandoff = { name: "notes.md", path: path.join(handoff.project.path, "notes.md") };
         let prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
@@ -1076,9 +1135,10 @@ export async function startServer({
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
-        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}) } };
+        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
         const sub = body.now === true ? await orchestrator.submitNow(mm[1], payload) : orchestrator.submitMessage(mm[1], payload);
-        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}) });
+        const routedOut = meta.routed ? { routed: meta.routed } : {};
+        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}), ...routedOut });
       }
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue$/))) {

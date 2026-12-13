@@ -58,8 +58,21 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   tokens, then **👑 Hand off notes.md to Queen** in one click.
 - **🐝 Steer a bee.** Add instructions to a queued bee, queue a follow-up for a running one, or **interrupt & steer**
   it right from the chat box.
-- **🖱 Right-click menus, smart links & side preview.** Context menus on threads, projects, messages, bees and panels;
-  clickable web / file links; images open in a resizable side panel.
+- **🖱 Right-click menus, smart links & image viewer.** Context menus on threads, projects, messages, bees and panels;
+  clickable web / file links; chat images open in a full-window viewer, and any image or thread can open in a
+  resizable side panel.
+- **✎ Sketch & comment on images.** Hit **Annotate** in the image viewer (or right-click an image) to draw with pen,
+  arrow and box tools and drop numbered comment pins. The sketch is queued as one chip and sent as a flattened PNG
+  plus your numbered notes.
+- **⚡ Smart Capability Routing.** Messages that need a tool only some models have (YouTube links, local video /
+  audio, PDFs, image generation, interactive charts, code review, live web research) go to a model that has it.
+  Features only one CLI has route automatically; when several installed models fit, an inline picker asks once, with
+  **Remember my choice**. Models on **SAVE** are never used without asking.
+- **🗂 Projects & Threads in one panel.** Projects are expandable folders inside the Hivemind group, with every thread
+  listed once, imported CLI chats below a slim divider, and a 1-click folder icon on each row to file a thread into a
+  project.
+- **↕ Drag to reorder models.** Lift a model card and drop it anywhere in **Model Controls**, with a live
+  drop-position bar.
 - **📦 Guided installer.** Two optional setup pages: **Select Installed AI CLIs** and **Import Chats from Other
   CLIs**. Each auto-detects what's installed on this computer, read-only, and has a **Browse...** button for folders it can't find.
   The picked chats are imported once on first launch, never twice, and then stay live-synced.
@@ -169,7 +182,9 @@ Example: `/a /high Add a sliding-window rate limit to /v1/login [context: src/mi
   encrypted locally by DPAPI).
 - **Private by design.** It listens on `127.0.0.1` only, refuses non-loopback `Host` headers (DNS-rebinding guard),
   requires a per-launch 32-byte access token (stripped from every worker / terminal environment), stores secrets
-  encrypted with DPAPI, masks MCP secrets as `••••`, and sends **zero telemetry**.
+  encrypted with DPAPI, masks MCP secrets as `••••`, and sends **zero telemetry**. It only goes online for optional features you use:
+  a YouTube link you route (public captions from `www.youtube.com`), voice or image API keys you add (OpenAI / Gemini)
+  and the opt-in update check (GitHub Releases).
 
 Read the full story, including the consumer-plan ban reports around third-party wrappers, in the
 **[FAQ → Account Safety](docs/FAQ.md#account-safety--the-consumer-plan-ban-reports)**.
@@ -181,7 +196,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.17 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.18 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

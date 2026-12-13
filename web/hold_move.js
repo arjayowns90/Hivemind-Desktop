@@ -5,7 +5,7 @@
 import { HOLD_MOVE_MS, HOLD_SLOP_PX } from "./flex_tree.js";
 
 export const HOLD_LIMITS = Object.freeze({ min: 300, max: 3000 });
-export const HOLD_EXCLUDE = "input, textarea, select, button, a[href], pre, code, canvas, iframe, video, [contenteditable], [contenteditable=''], [contenteditable='true'], .composer-wrap, .dock-head, .dock-strip, .dock-popped, .term-out, [data-no-hold], .sp-grip, .composer-resize, .dock-splitter, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag]";
+export const HOLD_EXCLUDE = "input, textarea, select, button, a[href], pre, code, canvas, iframe, video, [contenteditable], [contenteditable=''], [contenteditable='true'], .composer-wrap, .dock-head, .dock-strip, .dock-popped, .term-out, [data-no-hold], .sp-grip, .composer-resize, .dock-splitter, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag], .mcard, .sp-draw, .sp-pin, .sp-comment-pop, .sp-anno-bar, .sp-anno-list";
 export const clampHoldMs = (ms) => Math.max(HOLD_LIMITS.min, Math.min(HOLD_LIMITS.max, Math.round(Number(ms) || HOLD_MOVE_MS)));
 
 // v1.2.7 immediate pane drag: a left-press on the slim label line or on EMPTY panel background that moves past 6 px
@@ -21,8 +21,9 @@ export const BODY_DRAG_EXCLUDE = [
   ".sp-grip", ".composer-resize", // v1.2.10: every divider / resizer is excluded explicitly (they have no text -> "empty")
   ".turn-scrubber", // v1.2.10 Chat Turn Scrubber: clicking / scrubbing the history rail never moves the pane
   ".diff-view", ".stream", ".insp-out", ".sp-body", ".sched-main", // v1.2.7: text selection from their padding never drags
+  ".sp-draw", ".sp-pin", ".sp-comment-pop", ".sp-anno-bar", ".sp-anno-list", // v1.2.18 Wave 3: sketching / typing a comment never moves the pane
 ].join(", ");
-export const ALT_DRAG_EXCLUDE = "input, textarea, select, iframe, [contenteditable], .dock-splitter, .dock-edge-tab, .dock-strip, .sp-grip, .composer-resize, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag]";
+export const ALT_DRAG_EXCLUDE = "input, textarea, select, iframe, [contenteditable], .dock-splitter, .dock-edge-tab, .dock-strip, .sp-grip, .composer-resize, .resize-handle, [data-resize], .turn-scrubber, [data-no-drag], .mcard";
 
 // v1.2.10 defense in depth: anything that SHOWS a resize cursor (inline or computed: col-resize, row-resize, ns-resize,
 // ew-resize, nwse-resize, ...) is a divider and must never start a pane move or a press-and-hold pick-up.

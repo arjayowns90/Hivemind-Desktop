@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.2.17 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.17");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+  test("version 1.2.18 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.18");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -270,8 +270,8 @@ const findCol = (tree, id) => tree.children.findIndex((c) => F.listPanels(c).inc
 describe("TASK 4: FlexLayout tree model", () => {
   const minimal = F.builtinTree("Minimalist Gen 1");
 
-  test("14 dockable panels (v1.2 adds Commands, v1.2.1 Scheduled); every built-in profile is valid and contains all 14", () => {
-    assert.deepEqual([...F.PANEL_IDS], ["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
+  test("13 dockable panels (v1.2 adds Commands, v1.2.1 Scheduled, v1.2.18 merges Projects into Threads); every built-in profile is valid and contains all 13", () => {
+    assert.deepEqual([...F.PANEL_IDS], ["threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
     assert.deepEqual([...F.BUILTIN_PROFILE_NAMES], ["Minimalist Gen 1", "Command Center Gen 2", "Coding Focus", "Monitoring", "Compact Dock"]);
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
@@ -282,16 +282,16 @@ describe("TASK 4: FlexLayout tree model", () => {
 
   test("default Minimalist Gen 1 = the Mock 1 v2 3-column layout (+ v1.2 Commands strip above Chat)", () => {
     assert.equal(minimal.type, "row"); assert.deepEqual(minimal.sizes, [14, 46, 40]);
-    assert.deepEqual(F.listPanels(minimal.children[0]), ["projects", "threads", "metrics"]);
+    assert.deepEqual(F.listPanels(minimal.children[0]), ["threads", "metrics"]);
     assert.deepEqual(minimal.children[1], { type: "col", sizes: [7, 93], children: [{ type: "tabs", active: "commands", panels: ["commands"] }, { type: "tabs", active: "chat", panels: ["chat", "diffs", "terminal", "board", "arcade", "scheduled"] }] });
     assert.deepEqual(F.listPanels(minimal.children[2]), ["charts", "models", "protocol", "bees"]);
-    assert.deepEqual(F.visiblePanels(minimal), ["projects", "threads", "metrics", "commands", "chat", "charts", "models", "protocol", "bees"]);
+    assert.deepEqual(F.visiblePanels(minimal), ["threads", "metrics", "commands", "chat", "charts", "models", "protocol", "bees"]);
   });
 
   test("movePanel: drag System Metrics out of the left column onto the right rail (Top Split of Active Bees)", () => {
     const t = F.movePanel(minimal, "metrics", "bees", "top");
     assert.equal(findCol(t, "metrics"), 2, "metrics now in the right column");
-    assert.deepEqual(F.listPanels(t.children[0]), ["projects", "threads"]);
+    assert.deepEqual(F.listPanels(t.children[0]), ["threads"]);
     assert.deepEqual(F.listPanels(t.children[2]), ["charts", "models", "protocol", "metrics", "bees"], "flattened into the right column, directly above bees");
     assert.equal(Math.round(t.children[2].sizes.reduce((a, b) => a + b, 0)), 100);
     const bi = t.children[2].sizes; assert.equal(bi[3], bi[4], "metrics takes half of the old bees slot");
@@ -315,8 +315,8 @@ describe("TASK 4: FlexLayout tree model", () => {
     assert.equal(fl.type, "col"); assert.equal(fl.children.length, 4, "col flattening"); assert.deepEqual(fl.children[2], { type: "tabs", active: "terminal", panels: ["terminal"] }); assert.equal(fl.sizes[1], fl.sizes[2]);
     const b = F.splitDrop(minimal, "diffs", "chat", "bottom");
     assert.equal(b.children[1].type, "col"); assert.deepEqual(F.listPanels(b.children[1]), ["commands", "chat", "terminal", "board", "arcade", "scheduled", "diffs"]);
-    const lft = F.splitDrop(minimal, "bees", "projects", "left");
-    assert.equal(lft.children[0].type, "col"); assert.equal(lft.children[0].children[0].type, "row", "projects wrapped in a row inside the left column"); assert.deepEqual(F.listPanels(lft.children[0].children[0]), ["bees", "projects"]);
+    const lft = F.splitDrop(minimal, "bees", "threads", "left");
+    assert.equal(lft.children[0].type, "col"); assert.equal(lft.children[0].children[0].type, "row", "threads wrapped in a row inside the left column"); assert.deepEqual(F.listPanels(lft.children[0].children[0]), ["bees", "threads"]);
     const edge = F.splitDrop(minimal, "terminal", F.ROOT_TARGET, "bottom");
     assert.equal(edge.type, "col"); assert.deepEqual(edge.children[1], { type: "tabs", active: "terminal", panels: ["terminal"] }); assert.deepEqual(edge.sizes, [72, 28]);
     assert.deepEqual(F.splitDrop(minimal, "bees", "bees", "left"), minimal, "splitting a single-panel pane by itself changes nothing");
@@ -325,7 +325,7 @@ describe("TASK 4: FlexLayout tree model", () => {
   });
 
   test("removePanel collapses empty stacks / single-child splits; addPanel re-opens into the stage stack", () => {
-    let t = F.removePanel(minimal, "projects"); t = F.removePanel(t, "threads"); t = F.removePanel(t, "metrics");
+    let t = F.removePanel(minimal, "threads"); t = F.removePanel(t, "metrics");
     assert.equal(t.children.length, 2, "left column gone"); assert.equal(Math.round(t.sizes.reduce((a, b) => a + b, 0)), 100);
     const one = F.PANEL_IDS.filter((p) => p !== "commands").reduce((acc, p) => F.removePanel(acc, p), minimal);
     assert.deepEqual(one, { type: "tabs", active: "commands", panels: ["commands"] });

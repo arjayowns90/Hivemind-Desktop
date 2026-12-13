@@ -79,7 +79,10 @@ describe("1. project click: select + switch chat, never dock / close / hide a pa
   const app = read("web", "app.js");
 
   test("left-click on ANY project (active included) only calls selectProject; the pane toggle is gone", () => {
-    assert.ok(app.includes('$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (!li) return; selectProject(li.dataset.id); });'));
+    // v1.2.18: project rows live in the merged #threadList; an inactive project is selected (selectProject), the active one folds
+    assert.ok(app.includes('const pg = e.target.closest("li.proj-group[data-proj-id]");'));
+    assert.ok(app.includes("if (pid === S.st?.activeProjectId) { toggleProjFold(pid); renderSidebar(); }"));
+    assert.ok(app.includes("else { toggleProjFold(pid, true); selectProject(pid); }"));
     assert.ok(!app.includes("toggleProjectPanes"), "no project pane toggle left in app.js");
     assert.ok(!app.includes("PROJECT_PANES"), "no auto-dock pane group");
     assert.ok(!/toggleGroup\(/.test(app), "app.js never calls dock.toggleGroup");
@@ -111,7 +114,7 @@ describe("1. project click: select + switch chat, never dock / close / hide a pa
   });
 
   test("renderSidebar keeps an empty-project chat empty instead of borrowing another thread", () => {
-    assert.ok(app.includes("if (S.threadId ? !threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = threads[0]?.id || null;"));
+    assert.ok(app.includes("if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;"));
     assert.match(app, /S\.threadId = t\.id; S\.newChatReady = false;/, "creating the first chat leaves the empty state");
   });
 });
@@ -595,11 +598,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.17 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.18 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.17");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.equal(pkg.version, "1.2.18");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.18");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.18"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

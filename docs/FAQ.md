@@ -109,8 +109,14 @@ version the app is tested on. The desktop shell checks for Node 22+ at launch an
   under your user account. They're never written to settings files, never logged, and never sent back to the UI.
 - **Masked MCP secrets.** MCP server environment values, headers, bearer tokens and secret-looking arguments are
   masked as `••••` before they leave the server. Cross-CLI Bridges never copy secrets.
-- **Zero telemetry.** Nothing is sent anywhere. There are no analytics, crash reporters or update pings. The
-  telemetry setting is hard-wired off.
+- **Zero telemetry.** Hivemind sends no telemetry: there are no analytics or crash reporters, and the telemetry
+  setting is hard-wired off. The app itself only talks to `127.0.0.1` and to the AI CLIs you installed (which talk to
+  their own vendors as usual). The only exceptions are optional features you use on purpose:
+  - **Smart Capability Routing** on a YouTube link fetches that video's public title, channel and captions from
+    `www.youtube.com`.
+  - **Voice mode** and the **OpenAI / Gemini Image API** options talk to OpenAI (`api.openai.com`) or Gemini
+    (`generativelanguage.googleapis.com`), and only if you add an API key for them.
+  - **Update Check** asks the public GitHub Releases API (`api.github.com`) whether a newer version exists.
 - **Prompts via stdin.** Prompts reach CLIs through standard input wherever the CLI supports it, not through a shell
   command line.
 - **Clean compiled binaries.** Release builds of the Rust shell are compiled with Rust's `--remap-path-prefix`, so the

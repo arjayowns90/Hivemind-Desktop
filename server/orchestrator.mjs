@@ -394,7 +394,9 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null }) {
+    // v1.2.18 Wave 4: generateImage({ optionId, prompt }) -> { ok, name, url, text?, error? } (API-key image options)
+    this.generateImage = generateImage;
     this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
     this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit; this.reviewTotalChars = reviewTotalChars;
     // v1.2.15: getRules({ project }) -> { text, hash, files } (the user's global + project rule files, capped) | null
@@ -1576,6 +1578,14 @@ export class Orchestrator {
     // one-shot /x slash typed on this message still wins for this message only (thread.directModel is untouched).
     // Scheduled (unattended) runs and forceQueen hand-offs never take the direct path: they always follow the Hive
     // path, so the SAVE lock, Queen review and the "Allow SAVE override" tick stay in force.
+    // v1.2.18 Wave 4 Smart Capability Routing: this one message runs straight on the seat (or image API) the server
+    // routed it to - the same Direct execution path as a pinned model, for this turn only (thread.directModel untouched).
+    const routed = options.capabilityRoute;
+    if (routed && !slash.provider && options.scheduled !== true && options.forceQueen !== true && options.draftToNotes !== true) {
+      if (routed.kind === "api") return this.runImageApi(threadId, { route: routed, text: slash.text, turn });
+      const body = routed.promptPrefix ? `${routed.promptPrefix}\n\n## The user's message\n${slash.text}` : slash.text;
+      return this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed });
+    }
     const pinned = this.store.getThread(threadId)?.directModel;
     if (pinned?.providerId && !slash.provider && options.scheduled !== true && options.forceQueen !== true) {
       return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn });
@@ -1742,14 +1752,42 @@ export class Orchestrator {
   }
 
   /**
+   * v1.2.18 Wave 4: a routed image-generation turn on an API key (OpenAI GPT Image / Gemini API). The image is saved
+   * by the server's generateImage() hook and shown inline under the reply. Honors END NOW and the chat-box Stop.
+   */
+  async runImageApi(threadId, { route, text = "", turn = null } = {}) {
+    const label = route?.providerLabel || "Image API";
+    const meta = { direct: true, providerId: route?.optionId || null, modelLabel: label, routedReply: { capability: route?.capability || "image_gen", label: route?.label || null } };
+    this.emit("orchestrator", { threadId, phase: "start", direct: true, providerId: route?.optionId || null });
+    const fail = (msg, reason) => {
+      const m = this.store.addMessage(threadId, { role: "system", text: msg, meta });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason });
+      return { ok: false, direct: true, error: msg, reason, messageId: m.id };
+    };
+    if (this.store.getProtocol() === "end_now") return fail(`END NOW is active - ${label} was not started.`, "end_now");
+    if (typeof this.generateImage !== "function") return fail(`${label} is not configured on this PC.`, "missing");
+    const t0 = Date.now();
+    let r;
+    try { r = await this.generateImage({ optionId: route.optionId, prompt: text, threadId }); } catch (e) { r = { ok: false, error: String(e?.message || e) }; }
+    if (turn?.stopped) { this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" }); return { ok: false, direct: true, stopped: true }; }
+    if (!r?.ok) return fail(`${label} could not generate the image: ${r?.error || "request failed"}`, "failed");
+    const body = [`Here is your image (${label}).`, r.text ? `\n${String(r.text).slice(0, 600)}` : ""].join("");
+    const msg = this.store.addMessage(threadId, { role: "worker", text: body, meta: { ...meta, ok: true, attachments: [{ name: r.name, url: r.url }], durationMs: Date.now() - t0 } });
+    this.emit("orchestrator", { threadId, phase: "done", ok: true, direct: true });
+    return { ok: true, direct: true, providerId: route.optionId, messageId: msg.id };
+  }
+
+  /**
    * One Direct model turn: the thread's pinned { providerId, model, effort } answers straight from its CLI / local
    * server. Zero Queen Bee calls; SAVE is overridden (the user picked this model). Still honors END NOW, the worker
    * slot pool + hardware guards, the thread's permission mode (anything but Turbo runs read-only, so read-only Claude
    * runs get the strict empty MCP config), per-turn checkpoints, real usage + duration and native --resume continuity.
    * The run is a visible `role: "direct"` bee (Bees panel: Buzzing Now, Stop ■).
    */
-  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", rules = "", readOnly: forceReadOnly = false, web = false, turn = null } = {}) {
-    const dm = this.store.getThread(threadId)?.directModel || null;
+  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", rules = "", readOnly: forceReadOnly = false, web = false, turn = null, route = null } = {}) {
+    // v1.2.18 Wave 4: `route` = a Smart Capability Routing turn ({ providerId, providerLabel, capability, saveOverride })
+    // on that seat's default model; it never resumes or saves a native session (the next turn is the thread's own).
+    const dm = route ? { providerId: route.providerId, model: "", label: route.providerLabel || route.providerId, effort: null } : (this.store.getThread(threadId)?.directModel || null);
     const label = dm?.label || dm?.model || dm?.providerId || "Direct model";
     this.emit("orchestrator", { threadId, phase: "start", direct: true, providerId: dm?.providerId || null, model: dm?.model ?? null });
     const stop = (msgText, reason) => {
@@ -1761,19 +1799,24 @@ export class Orchestrator {
     if (this.store.getProtocol() === "end_now") return stop(`END NOW is active - ${label} was not started.`, "end_now");
     const st = await this.routerState();
     const provider = st.providers?.[dm.providerId];
-    const entry = findCatalogModel(buildModelCatalog(st.providers), dm);
+    const entry = route && provider
+      ? (findCatalogModel(buildModelCatalog(st.providers), { providerId: provider.id, model: provider.model || "" }) || { efforts: provider.effort ? [provider.effort] : [], defaultEffort: provider.effort || null, cli: provider.cli || provider.runner, label: provider.label })
+      : findCatalogModel(buildModelCatalog(st.providers), dm);
     if (!provider || !entry) return stop(`${label} is not available on this PC any more - pick another model or 👑 Queen Bee in the model menu.`, "missing");
     if (provider.available === false || provider.enabled === false) return stop(`${label} (${provider.label || provider.id}) is not installed, not reachable or switched off - pick another model or 👑 Queen Bee.`, "unavailable");
+    // SAVE is only overridden when the user clicked that seat on the inline choice card (never by auto-routing)
+    if (route && provider.prio === "save" && route.saveOverride !== true) return stop(`${label} is on SAVE - this message was not routed to it. Pick it on the choice card to use it once.`, "save");
     const eff = entry.efforts.length ? [effort, dm.effort, entry.defaultEffort].find((e) => entry.efforts.includes(e)) || null : null;
     const runEffort = eff || "none"; // "none": no effort flag at all for models without an effort control
     const workerId = `direct_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const task = `Direct chat · ${label}`;
-    const record = { direct: true, modelLabel: label, cli: entry.cli };
+    const task = route ? `Routed · ${route.label || route.capability} · ${label}` : `Direct chat · ${label}`;
+    const record = { direct: true, modelLabel: label, cli: entry.cli, ...(route ? { routed: route.capability } : {}) };
     const model = dm.model || provider.model || "";
     const modeNow = () => this.mode(threadId);
     this.queuedIds.add(workerId);
     this.trackQueen(threadId, workerId, true); // v1.2.15: Send now / Stop see a Direct chat from the moment it queues
-    this.safeUpsertWorker({ id: workerId, threadId, role: "direct", providerId: provider.id, model, task, effort: eff, readOnly: forceReadOnly || modeNow() !== "turbo", status: "queued", queuedAt: Date.now(), ...record });
+    const seatReadOnly = Boolean(route) && provider.readOnly === true; // e.g. Fable: a read-only Queen seat
+    this.safeUpsertWorker({ id: workerId, threadId, role: "direct", providerId: provider.id, model, task, effort: eff, readOnly: forceReadOnly || seatReadOnly || modeNow() !== "turbo", status: "queued", queuedAt: Date.now(), ...record });
     const t0 = Date.now();
     let release = null;
     const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
@@ -1807,7 +1850,7 @@ export class Orchestrator {
     this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
     try {
       const mode = modeNow();
-      const readOnly = forceReadOnly || mode !== "turbo";
+      const readOnly = forceReadOnly || seatReadOnly || mode !== "turbo";
       // Aider / OpenCode (generic runner) have no read-only switch: never launch them for a read-only turn.
       if (readOnly && provider.runner === "generic") {
         this.safeUpsertWorker({ id: workerId, status: "blocked", error: "read-only not supported", endedAt: Date.now() });
@@ -1816,7 +1859,7 @@ export class Orchestrator {
       let begun = null;
       if (!readOnly && this.checkpoints && project?.path) { try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; } }
       const runner = provider.runner;
-      const key = directSessionKey(runner);
+      const key = route ? null : directSessionKey(runner);
       const once = (resume) => {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules });
@@ -1864,6 +1907,7 @@ export class Orchestrator {
       const meta = {
         direct: true, directSession: key, workerId, providerId: provider.id, model, modelLabel: label, effort: eff,
         ok: Boolean(res.ok), stopped: Boolean(res.stopped), readOnly,
+        ...(route ? { routedReply: { capability: route.capability, label: route.label || null } } : {}),
         ...(session ? { cliSession: session } : {}), ...queenActivityMeta({ durationMs, steps: res.steps }),
         ...(cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {}),
       };

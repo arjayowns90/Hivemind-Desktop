@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const IMAGE_TYPES = Object.freeze({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" });
+// v1.2.18: .bmp and .svg too (chat image links open in the full-window viewer; SVG is served with a sandbox CSP)
+export const IMAGE_TYPES = Object.freeze({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp", ".svg": "image/svg+xml" });
 export const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 export const CONTENT_MAX_BYTES = 256 * 1024;
 /** Extensions "Open in default app" refuses (403). Windows trailing dots / spaces are stripped before the check. */
@@ -98,6 +99,8 @@ export function sniffImage(buf, ext) {
   if (e === ".jpg" || e === ".jpeg") return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   if (e === ".gif") return b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString("latin1"));
   if (e === ".webp") return b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP";
+  if (e === ".bmp") return b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d; // "BM"
+  if (e === ".svg") return /^(?:\ufeff|\xef\xbb\xbf)?\s*<(?:\?xml|svg|!--|!DOCTYPE svg)/i.test(b.toString("latin1"));
   return false;
 }
 

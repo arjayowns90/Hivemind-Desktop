@@ -137,7 +137,7 @@ export async function bootProbe({ baseUrl, token = null, shell = false, threadId
       return {
         panesCount: document.querySelectorAll('#dock .dock-pane').length,
         visiblePanes: [...document.querySelectorAll('#dock .dock-pane')].filter(vis).length,
-        projects: document.querySelectorAll('#projList > *').length,
+        projects: document.querySelectorAll('#threadList li.proj-group').length,
         threads: document.querySelectorAll('#threadList .thread, #threadList [data-thread], #threadList [data-id]').length,
         chatMessages: document.querySelectorAll('#chatList .msg').length,
         workspace: { dockW: Math.round(dr.width), dockH: Math.round(dr.height), centreTag: centre ? (centre.id || centre.tagName) : null, centreIsCover: centre?.id === 'hexRevealCanvas', textLen: (dock?.innerText || '').trim().length },

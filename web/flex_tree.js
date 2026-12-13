@@ -9,13 +9,15 @@
 //   closed: true      docked fully closed (keeps its place; an edge tab brings it back)   back: saved size (%) while closed
 //   collapsed: true   tabs only: a 26 px title strip                                       rail: "icon64" | "slim40" (tabs, rows)
 //   px: 20..4000      whole-pixel fixed size along the parent split
-// Dynamic chat-thread panes use ids "chat:<threadId>" (multi-chat panes) next to the 14 fixed PANEL_IDS.
+// Dynamic chat-thread panes use ids "chat:<threadId>" (multi-chat panes) next to the 13 fixed PANEL_IDS.
+// v1.2.18: the old separate "projects" panel merged into "threads" (Projects & Threads); saved trees naming "projects"
+// are migrated by migrateLegacyPanels() (renamed to "threads", or dropped when "threads" is already in the tree).
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["projects", "threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
+export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "diffs", "terminal", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
-  projects: "Projects", threads: "Threads", metrics: "System Metrics", chat: "Chat", diffs: "Diffs", terminal: "CLI Terminal",
+  threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", diffs: "Diffs", terminal: "CLI Terminal",
   board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
@@ -66,7 +68,7 @@ const CHAT_PANE_RE = /^chat:[A-Za-z0-9_.-]{1,64}$/;
 export const isChatPane = (id) => typeof id === "string" && CHAT_PANE_RE.test(id);
 export const chatPaneId = (threadId) => `${CHAT_PANE_PREFIX}${threadId}`;
 export const threadOfPane = (id) => (isChatPane(id) ? id.slice(CHAT_PANE_PREFIX.length) : null);
-/** Any id that may live in a tree: one of the 14 panels or a chat-thread pane. */
+/** Any id that may live in a tree: one of the 13 panels or a chat-thread pane. */
 export const isPanelId = (id) => PANEL_IDS.includes(id) || isChatPane(id);
 export const panelTitle = (id, threadTitle) => PANEL_TITLES[id] || (isChatPane(id) ? `Chat · ${threadTitle || threadOfPane(id)}` : String(id));
 const known = isPanelId;
@@ -105,8 +107,50 @@ function scale100(sizes) {
   return vals.map((s) => round((s / tot) * 100));
 }
 
+/** v1.2.18: retired panel ids and the panel that replaced them. */
+export const LEGACY_PANEL_ALIASES = Object.freeze({ projects: "threads" });
+const legacyTarget = (p) => (typeof p === "string" && Object.prototype.hasOwnProperty.call(LEGACY_PANEL_ALIASES, p) ? LEGACY_PANEL_ALIASES[p] : null);
+/**
+ * v1.2.18: rewrite retired panel ids in a (raw, possibly unvalidated) tree. A retired id becomes its replacement when
+ * the tree does not already hold it, otherwise it is dropped; tab stacks / splits left empty are removed with their
+ * sizes, so a saved layout never ends up with an empty or broken pane. Trees without retired ids are returned as-is.
+ */
+export function migrateLegacyPanels(tree) {
+  if (!isObj(tree)) return tree;
+  const raw = listPanelsRaw(tree);
+  if (!raw.some(legacyTarget)) return tree;
+  const taken = new Set(raw.filter((p) => !legacyTarget(p)));
+  const walk = (n) => {
+    if (!isObj(n)) return n;
+    if (n.type === "tabs") {
+      if (!Array.isArray(n.panels)) return n;
+      const panels = [];
+      for (const p of n.panels) {
+        const to = legacyTarget(p);
+        if (!to) { panels.push(p); continue; }
+        if (taken.has(to)) continue;
+        taken.add(to); panels.push(to);
+      }
+      if (!panels.length) return null;
+      const out = { ...n, panels };
+      const act = legacyTarget(n.active);
+      if (act) out.active = panels.includes(act) ? act : panels[0];
+      return out;
+    }
+    if (!Array.isArray(n.children)) return n;
+    const children = []; const sizes = [];
+    n.children.forEach((c, i) => { const m = walk(c); if (m) { children.push(m); sizes.push(Array.isArray(n.sizes) ? n.sizes[i] : undefined); } });
+    if (!children.length) return null;
+    return { ...n, children, ...(Array.isArray(n.sizes) ? { sizes } : {}) };
+  };
+  return walk(clone(tree));
+}
+
 /** Normalize any (possibly sloppy) tree. Unknown / duplicate panels are dropped. Returns null when nothing is left. */
-export function normalizeTree(node, seen = new Set()) {
+export function normalizeTree(node, seen) {
+  return seen ? normTree(node, seen) : normTree(migrateLegacyPanels(node), new Set());
+}
+function normTree(node, seen) {
   if (!isObj(node)) return null;
   if (node.type === "tabs") {
     const panels = [];
@@ -119,7 +163,7 @@ export function normalizeTree(node, seen = new Set()) {
   const src = Array.isArray(node.children) ? node.children : [];
   const raw = scale100(src.map((_, i) => Number(node.sizes?.[i])));
   src.forEach((c, i) => {
-    const n = normalizeTree(c, seen);
+    const n = normTree(c, seen);
     if (!n) return;
     if (n.type === node.type && !hasFlags(n)) { // flatten same-direction nesting (not a closed / fixed-px group)
       n.children.forEach((cc, j) => { kids.push(cc); sizes.push((raw[i] * n.sizes[j]) / 100); });
@@ -135,7 +179,8 @@ export function normalizeTree(node, seen = new Set()) {
 }
 
 /** Strict validation (server side / imports): throws a readable Error, returns the normalized tree. */
-export function validateTree(tree) {
+export function validateTree(input) {
+  const tree = migrateLegacyPanels(input); // v1.2.18: "projects" -> "threads"
   const seen = new Set();
   const flags = (n) => {
     for (const k of ["closed", "collapsed"]) if (k in n && typeof n[k] !== "boolean") throw new Error(`layout node '${k}' must be true or false`);
@@ -386,28 +431,28 @@ const stage = (panels, cmdPct = 7) => col([T(["commands"]), T(panels)], [cmdPct,
 const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
-    col([T(["projects"]), T(["threads"]), T(["metrics"])], [30, 42, 28]),
+    col([T(["threads"]), T(["metrics"])], [72, 28]),
     stage(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
     col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [32, 20, 16, 32]), // v1.2.1: taller 4-section Bees panel
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
     stage(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
-    col([row([T(["charts"]), T(["metrics", "projects", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
+    col([row([T(["charts"]), T(["metrics", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
-    col([T(["projects"]), T(["threads"])], [40, 60]),
+    T(["threads"]),
     stage(["diffs", "chat", "board", "scheduled"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "arcade", "scheduled", "projects", "threads"])], [18, 8, 74]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "arcade", "scheduled", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
     T(["commands"]),
     T(["chat", "diffs", "terminal", "board", "arcade", "scheduled"]),
-    T(["bees", "protocol", "charts", "models", "metrics", "projects", "threads"]),
+    T(["bees", "protocol", "charts", "models", "metrics", "threads"]),
   ], [7, 57, 36]),
 };
 export const BUILTIN_PROFILE_NAMES = Object.freeze(Object.keys(BUILTINS));
@@ -613,7 +658,9 @@ export function normalizeProfileOpts(input) {
     else if (k === "minSizes") {
       if (!isObj(v)) throw new Error("minSizes must map panel ids to { w, h }");
       const m = {};
-      for (const [id, sz] of Object.entries(v)) {
+      for (const [legacyId, sz] of Object.entries(v)) {
+        const id = legacyTarget(legacyId) || legacyId; // v1.2.18: "projects" -> "threads"
+        if (id !== legacyId && Object.prototype.hasOwnProperty.call(v, id)) continue;
         if (!PANEL_IDS.includes(id)) throw new Error(`minSizes: unknown panel '${String(id).slice(0, 40)}'`);
         if (!isObj(sz)) throw new Error(`minSizes.${id} must be { w, h }`);
         const e = {};
@@ -720,7 +767,7 @@ export function mirrorTree(tree) {
 // ------------------------------------------------------------------ v1.2.3 dock closed / open / collapse / rail / swap / reorder
 
 /** Panels that have an icons-only rail form (list / sidebar panes). */
-export const RAIL_PANELS = Object.freeze(["projects", "threads", "bees", "models", "protocol"]);
+export const RAIL_PANELS = Object.freeze(["threads", "bees", "models", "protocol"]);
 export const canRail = (node) => isObj(node) && node.type === "tabs" && node.panels.every((p) => RAIL_PANELS.includes(p));
 export const RIGID_PANELS = Object.freeze([COMMANDS_PANEL]);
 /** A Commands-only stack keeps its height and moves with the lines beside it (a "box"). */
@@ -846,9 +893,14 @@ export const HOLD_MOVE_MS = 500;
 export const HOLD_SLOP_PX = 5;
 export const railPx = (kind) => (kind === "slim40" ? SLIM_PX : kind === "icon64" ? COMPACT_PX : 0);
 
+/** v1.2.18: narrowest drag width of the left sidebar panels (the ultra-thin icon rail). */
+export const SIDEBAR_MIN_PX = 52;
+export const SIDEBAR_RAIL_PANELS = Object.freeze(["threads", "metrics"]);
 /** Smallest pane sizes (w, h in px): roughly one title bar high; list panes may be narrower. */
 export const DEFAULT_MIN_SIZES = Object.freeze(Object.fromEntries(PANEL_IDS.map((p) => [p, Object.freeze({
-  w: RAIL_PANELS.includes(p) ? 120 : p === COMMANDS_PANEL ? 120 : 150,
+  // v1.2.18: the Projects & Threads sidebar (and the System Metrics card stacked under it) can be dragged down to a
+  // 52 px icon rail (its <= 84 px container query shows centered icons only).
+  w: SIDEBAR_RAIL_PANELS.includes(p) ? SIDEBAR_MIN_PX : RAIL_PANELS.includes(p) ? 120 : p === COMMANDS_PANEL ? 120 : 150,
   h: p === COMMANDS_PANEL ? 40 : 60,
 })])));
 /** Smallest size of a node along `axis` ("w" | "h"): stacks take their largest panel minimum; a split adds them up

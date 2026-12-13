@@ -180,13 +180,34 @@ body.popout .tabs, body.popout #projPill, body.popout #btnSeason, body.popout #b
 body.popout .dock-head { display: none; }
 
 /* ---- sidebar ---- */
-.dpanel[data-panel="projects"], .dpanel[data-panel="threads"] { gap: 2px !important; }
+.dpanel[data-panel="threads"] { gap: 2px !important; }
 .sb-list { list-style: none; margin: 0; padding: 0; }
 .sb-list li { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 6px; color: var(--text-2); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
 .sb-list li:hover { background: var(--surface-2); color: var(--text); }
 .sb-list li.on { background: var(--surface-2); color: var(--text); }
-#projList li.on { background: var(--accent-soft); color: var(--accent); }
-#projList li.on::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: none; }
+/* v1.2.18 merged Projects & Threads: project folder rows inside the Hivemind group, their chats indented below */
+#threadList li.proj-group { gap: 5px; padding: 4px 6px 4px 8px; font-weight: 600; color: var(--text-2); }
+#threadList li.proj-group.on { background: var(--accent-soft); color: var(--accent); }
+#threadList li.proj-group .pg-chev { flex: none; width: 16px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 10px; line-height: 1; cursor: pointer; }
+#threadList li.proj-group .pg-chev:hover { color: var(--text); background: var(--surface-2); }
+#threadList .fold-ico { flex: none; display: block; width: 13px; height: 13px; }
+#threadList li.proj-group > .fold-ico { color: #f5b301; opacity: .9; }
+#threadList li.proj-group .pg-count { flex: none; margin-left: auto; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--surface-2); color: var(--muted); font-size: 10px; font-weight: 500; line-height: 15px; text-align: center; }
+#threadList li.proj-group .pg-add { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .12s; }
+#threadList li.proj-group .pg-count + .pg-add { margin-left: 2px; }
+#threadList li.proj-group .li-t + .pg-add { margin-left: auto; }
+#threadList li.proj-group:hover .pg-add, #threadList li.proj-group .pg-add:focus-visible { opacity: 1; }
+#threadList li.proj-group .pg-add:hover { color: var(--accent); background: var(--surface-2); }
+#threadList li.proj-thread { padding-left: 30px; }
+#threadList li[data-id] .thr-folder-btn { flex: none; display: inline-grid; place-items: center; width: 20px; height: 18px; margin-left: auto; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); opacity: .28; cursor: pointer; transition: opacity .12s, color .12s; }
+#threadList li[data-id]:hover .thr-folder-btn, #threadList li[data-id] .thr-folder-btn:focus-visible { opacity: 1; }
+#threadList li[data-id] .thr-folder-btn:hover { color: var(--accent); background: var(--surface-2); }
+#threadList li.sidebar-divider { display: flex; align-items: center; gap: 8px; padding: 9px 6px 3px; cursor: default; color: var(--muted); font-size: 9.5px; font-weight: 600; letter-spacing: .9px; text-transform: uppercase; opacity: .8; }
+#threadList li.sidebar-divider:hover { background: none; color: var(--muted); }
+#threadList li.sidebar-divider::before, #threadList li.sidebar-divider::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--line); }
+#threadList li.sidebar-divider::before { flex: 0 0 10px; }
+[data-orient="horizontal"] #threadList li.sidebar-divider { flex: none; padding: 3px 4px; }
+.sb-addproj svg { width: 15px; height: 15px; }
 .sb-add { border: 0; background: none; color: var(--muted); padding: 5px 9px; font-size: 12px; border-radius: 6px; }
 .sb-add:hover { color: var(--text); background: var(--surface-2); }
 .sb-grow { flex: 1; min-height: 10px; }
@@ -443,8 +464,21 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; table-lay
 .models { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
 .mcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; cursor: grab; user-select: none; transition: border-color .15s, opacity .15s, transform .15s; }
 .mcard:hover { border-color: #353a46; }
-.mcard.dragging { opacity: .4; }
-.mcard.over { border-color: var(--accent); transform: translateY(-2px); }
+/* v1.2.18 pointer-based card reorder (web/model_drag.js): lifted ghost, dashed placeholder slot, glowing drop bar */
+.mcard { touch-action: none; }
+.mcard.mcard-placeholder { opacity: .28; border: 1px dashed var(--accent-border, var(--accent)); background: transparent; transition: none; }
+.mcard.mcard-ghost { position: fixed; left: 0; top: 0; margin: 0; box-sizing: border-box; pointer-events: none; z-index: 9500; will-change: transform; transition: none;
+  border-color: var(--accent); background: var(--panel); cursor: grabbing;
+  box-shadow: 0 0 0 1px var(--accent-soft), 0 14px 32px rgba(0, 0, 0, .45), 0 4px 10px rgba(0, 0, 0, .3); }
+body[data-palette="light"] .mcard.mcard-ghost { box-shadow: 0 0 0 1px var(--accent-soft), 0 14px 30px rgba(28, 35, 48, .22), 0 3px 8px rgba(28, 35, 48, .14); }
+.mcard-drop-bar { position: fixed; left: 0; top: 0; width: 3px; height: 0; border-radius: 2px; pointer-events: none; z-index: 9499; will-change: transform;
+  background: var(--accent); box-shadow: 0 0 8px var(--accent), 0 0 2px var(--accent); opacity: 0; transition: opacity .08s; }
+.mcard-drop-bar::before, .mcard-drop-bar::after { content: ""; position: absolute; left: -2px; width: 7px; height: 3px; border-radius: 2px; background: var(--accent); }
+.mcard-drop-bar::before { top: -1px; } .mcard-drop-bar::after { bottom: -1px; }
+.mcard-drop-bar.on { opacity: 1; }
+body.mcard-dragging-body, body.mcard-dragging-body * { user-select: none !important; cursor: grabbing !important; }
+/* v1.2.18: no hover tooltip lingers frozen behind the lifted card while dragging */
+body.mcard-dragging-body #tip, body.mcard-dragging-body #tooltip, body.mcard-dragging-body .tooltip, body.mcard-dragging-body .u-tip { display: none !important; }
 .mcard.off { opacity: .55; }
 .mc-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mc-title .n { margin-right: 3px; }
@@ -522,8 +556,18 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; table-lay
 
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #0a0b0e; border: 1px solid var(--line); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 12.5px; z-index: 90; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
 .toast.err { border-color: rgba(239,68,68,.5); color: #fecaca; }
-.lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.82); z-index: 80; display: grid; place-items: center; cursor: zoom-out; }
-.lightbox img { max-width: 96vw; max-height: 94vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,.5); }
+/* v1.2.18 full-window image viewer: every chat image (links, uploads, imported previews) fills the whole Hivemind
+   window over a dimmed, slightly blurred backdrop; closes on the × button, Escape or a click on the backdrop. */
+.lightbox { position: fixed; inset: 0; background: rgba(8, 10, 14, 0.88); backdrop-filter: blur(6px); z-index: 80; display: grid; place-items: center; cursor: zoom-out; }
+.lightbox img { max-width: 96vw; max-height: 94vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,.5); cursor: default; }
+.lightbox-close { position: absolute; top: 14px; right: 16px; z-index: 1; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.12); border-radius: 50%; background: rgba(20, 22, 26, 0.55); color: rgba(255,255,255,.82); font: 400 22px/1 system-ui, sans-serif; cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
+.lightbox-close:hover { background: rgba(58, 62, 70, 0.85); color: #fff; border-color: rgba(255,255,255,.28); }
+.lightbox-close:focus-visible { outline: 2px solid var(--accent, #f5b942); outline-offset: 2px; }
+/* v1.2.18 Wave 3: subtle "Annotate" pill right next to the × (same translucent chrome) */
+.lightbox-annotate { position: absolute; top: 14px; right: 58px; z-index: 1; height: 34px; padding: 0 13px 0 11px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(255,255,255,.12); border-radius: 17px; background: rgba(20, 22, 26, 0.55); color: rgba(255,255,255,.82); font: 500 12.5px/1 system-ui, sans-serif; cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
+.lightbox-annotate svg { width: 14px; height: 14px; }
+.lightbox-annotate:hover { background: rgba(58, 62, 70, 0.85); color: #fff; border-color: rgba(255,255,255,.28); }
+.lightbox-annotate:focus-visible { outline: 2px solid var(--accent, #f5b942); outline-offset: 2px; }
 .lightbox:focus { outline: none; }
 .lightbox:focus-visible img { outline: 2px solid var(--accent, #f5b942); outline-offset: 4px; }
 /* v1.2.15: chat images / composer thumbnails open the full-window lightbox */
@@ -745,7 +789,7 @@ body[data-palette="light"] .msg-body { color: var(--text); }
 
 /* ================================================================ v1.2 auto horizontal edge-dock mode (zero horizontal scrollbars) */
 /* projects / threads: horizontal wrapping pill strip with inline + Add / + New and the git indicator */
-.dock-pane[data-orient="horizontal"] .dpanel[data-panel="projects"], .dock-pane[data-orient="horizontal"] .dpanel[data-panel="threads"] { flex-direction: row !important; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 6px !important; min-height: 0 !important; }
+.dock-pane[data-orient="horizontal"] .dpanel[data-panel="threads"] { flex-direction: row !important; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 6px !important; min-height: 0 !important; }
 .dock-pane[data-orient="horizontal"] .sb-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; max-width: 100%; }
 .dock-pane[data-orient="horizontal"] .sb-list li { padding: 3px 11px; border: 1px solid var(--line); border-radius: 14px; max-width: min(100%, 220px); background: var(--surface); }
 .dock-pane[data-orient="horizontal"] .sb-add { padding: 3px 11px; border: 1px dashed var(--line); border-radius: 14px; flex: none; }
@@ -1190,6 +1234,63 @@ body[data-palette="light"] .lnk-file, body[data-palette="light"] .lnk-image, bod
 .sp-msg.queen { border-left-color: rgba(244,63,94,.5); }
 .sp-msg .msg-head { font-size: 11px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
 .sp-msg .msg-body { font-size: 12.5px; }
+/* v1.2.18 Wave 3: Side Panel sketch & comment annotations */
+.side-preview:focus { outline: none; }
+.sp-tools .sp-annotate-btn svg { width: 13px; height: 13px; vertical-align: -2px; }
+.sp-tools .sp-annotate-btn.on { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.sp-body.anno { display: flex; flex-direction: column; overflow: hidden; }
+.sp-body.anno .sp-stage { flex: 1 1 auto; min-height: 0; height: auto; overflow: auto; }
+.sp-body.anno .sp-stage.fit { align-items: safe center; justify-content: safe center; }
+.sp-img-wrap { position: relative; display: inline-block; flex: none; line-height: 0; }
+.sp-stage .sp-img-wrap .sp-img { max-width: none; max-height: none; cursor: default; }
+.sp-draw { position: absolute; left: 0; top: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; border-radius: 4px; }
+.sp-draw[data-tool="comment"] { cursor: copy; }
+.sp-pins { position: absolute; inset: 0; pointer-events: none; }
+.sp-pin { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 2px solid #fff; background: var(--pin, #ef4444); color: var(--pin-ink, #fff); font: 700 11.5px/1 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.45); cursor: pointer; transition: transform .1s; }
+.sp-pin:hover, .sp-pin.on { transform: translate(-50%, -50%) scale(1.15); }
+.sp-pin.on { box-shadow: 0 0 0 3px var(--accent-border), 0 2px 8px rgba(0,0,0,.45); }
+.sp-anno-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line-soft); background: var(--panel); }
+.sp-anno-bar button { height: 24px; min-width: 24px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.sp-anno-bar button svg { width: 14px; height: 14px; }
+.sp-anno-bar button:hover { color: var(--text); background: var(--surface-2); border-color: var(--line); }
+.sp-anno-bar .sp-anno-tool.on { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.sp-anno-bar .albl { display: none; }
+@container (min-width: 430px) { .sp-anno-bar .albl { display: inline; } }
+.sp-anno-bar .sp-swatch { width: 18px; min-width: 18px; height: 18px; padding: 0; margin: 0 2px; border-radius: 50%; background: var(--sw); border: 2px solid var(--line); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+.sp-anno-bar .sp-swatch:hover { background: var(--sw); border-color: var(--muted); }
+.sp-anno-bar .sp-swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent-border); }
+.sp-anno-list { flex: none; max-height: 30%; overflow-y: auto; padding: 4px 6px 6px; border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 2px; }
+.sp-anno-list[hidden] { display: none; }
+.sp-anno-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.sp-anno-row:hover, .sp-anno-row:focus-visible { background: var(--surface-2); color: var(--text); outline: none; }
+.sp-anno-n { flex: none; min-width: 22px; font: 700 11px/18px var(--mono); color: var(--pin, var(--accent)); }
+.sp-anno-txt { flex: 1; min-width: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-anno-del { flex: none; border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 18px; padding: 0 4px; border-radius: 4px; }
+.sp-anno-del:hover { color: #f87171; background: rgba(239,68,68,.12); }
+.sp-comment-pop { position: absolute; z-index: 5; width: 240px; padding: 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: rgba(17, 19, 24, 0.96); color: #e5e7eb; box-shadow: 0 12px 32px rgba(0,0,0,.5); backdrop-filter: blur(6px); }
+.sp-comment-pop .scp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: #cbd2dc; }
+.sp-comment-pop .scp-n { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--pin, #ef4444); color: var(--pin-ink, #fff); font: 700 10.5px/1 system-ui, sans-serif; }
+.sp-comment-pop textarea { width: 100%; box-sizing: border-box; min-height: 56px; resize: vertical; padding: 6px 8px; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; background: rgba(0,0,0,.35); color: #f3f4f6; font: 12.5px/1.4 system-ui, sans-serif; }
+.sp-comment-pop textarea:focus { outline: none; border-color: var(--accent-border); }
+.sp-comment-pop .scp-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.sp-comment-pop .scp-hint { flex: 1; min-width: 0; font-size: 10px; color: #8b93a1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-comment-pop button { height: 24px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; border: 1px solid rgba(255,255,255,.14); background: none; color: #cbd2dc; }
+.sp-comment-pop button:hover { background: rgba(255,255,255,.08); color: #fff; }
+.sp-comment-pop .scp-save { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #111); font-weight: 600; }
+.sp-comment-pop .scp-save:hover { background: var(--accent); filter: brightness(1.08); color: var(--accent-ink, #111); }
+body[data-palette="light"] .sp-comment-pop { background: rgba(255,255,255,.98); color: var(--text); border-color: var(--line); box-shadow: 0 12px 32px rgba(20,30,50,.18); }
+body[data-palette="light"] .sp-comment-pop .scp-head { color: var(--text-2); }
+body[data-palette="light"] .sp-comment-pop textarea { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+body[data-palette="light"] .sp-comment-pop button { color: var(--text-2); border-color: var(--line); }
+body[data-palette="light"] .sp-comment-pop button:hover { background: var(--surface-2); color: var(--text); }
+body[data-palette="light"] .sp-comment-pop .scp-save { color: var(--accent-ink, #fff); }
+body[data-palette="light"] .sp-comment-pop .scp-hint { color: var(--muted); }
+/* composer: a queued annotation (thumbnail + pencil badge with "2 comments · sketch") */
+.attach-row .chip.anno-chip { border-color: var(--accent-border); background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), var(--surface); }
+.attach-row .chip .anno-thumb { cursor: pointer; }
+.attach-row .chip .anno-badge { display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; }
+.attach-row .chip .anno-badge svg { width: 12px; height: 12px; }
+.attach-row .chip .anno-badge:hover { text-decoration: underline; }
 
 /* thread / project rows: pinned + unread + archived */
 .sb-list li .li-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1933,3 +2034,116 @@ body.dock-resize-x canvas, body.dock-resize-y canvas { pointer-events: none; }
 .rules-sec .rules-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .rules-sec .rules-msg { font-size: 11.5px; color: var(--muted); }
 .rules-sec .rules-src { margin-top: 6px; overflow-wrap: anywhere; }
+/* ---- v1.2.18 Wave 4 Smart Capability Routing: inline "which model?" card above the composer + routed pill */
+.cap-pick-row { margin-bottom: 8px; min-width: 0; }
+.cap-card { max-width: 640px; padding: 10px 12px; border: 1px solid var(--accent-border); border-radius: 10px; background: linear-gradient(180deg, var(--accent-soft), transparent 140%), var(--surface); box-shadow: 0 1px 0 rgba(0,0,0,.2); animation: capIn .14s ease-out; }
+.cap-card.cap-card-save { border-color: rgba(245,185,66,.55); }
+@keyframes capIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .cap-card { animation: none; } }
+.cap-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cap-ico { font-size: 14px; line-height: 1; }
+.cap-title { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.cap-sub { margin: 4px 0 8px; font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.cap-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.cap-opt { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: border-color .12s, background .12s; }
+.cap-opt:hover, .cap-opt:focus-visible { border-color: var(--cc, var(--accent)); background: var(--accent-soft); outline: none; }
+.cap-opt:disabled { opacity: .55; cursor: default; }
+.cap-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--cc, var(--accent)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cc, var(--accent)) 25%, transparent); }
+.cap-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cap-badge { flex: none; font-size: 10.5px; color: var(--muted); padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 999px; }
+.cap-save { flex: none; font-size: 9.5px; letter-spacing: .05em; color: #f5b942; }
+.cap-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.cap-remember { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-2); cursor: pointer; }
+.cap-remember input { margin: 0; }
+.cap-spacer { flex: 1; }
+.routed-pill { align-self: flex-end; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 9px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--text-2); font-size: 11px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.cap-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 8px; font-size: 12.5px; min-width: 0; }
+.cap-row .cap-row-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ================================================================ v1.2.18 Projects & Threads: zero-clip narrow view + ultra-thin icon rail
+   The threads panel is a size container ("sb"): every pill / row clips its own text inside its own border at any width
+   (260 px down to 44 px). <= 150 px: icon-only "+ New chat", tighter pills. <= 84 px: a centered icon rail (group badges,
+   gold project folders, thread dots, a thin divider bar, archive + git icons) with the full names in the tooltips. */
+.dpanel[data-panel="threads"] { container-type: inline-size; container-name: sb; min-width: 0; }
+.dpanel[data-panel="threads"] .thread-group, .dpanel[data-panel="threads"] .thread-group button, #threadList li.proj-group, .dpanel[data-panel="threads"] .sb-list li, #threadList li.sidebar-divider, .thread-archived-toggle button {
+  min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
+}
+.thread-group button, .thread-archived-toggle button { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; }
+.thread-group button .tg-lbl, .thread-archived-toggle button .tg-lbl { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.thread-group button .tg-chev, .thread-archived-toggle button .tg-chev { flex: none; font-size: 10px; line-height: 1; }
+.thread-group button .cli-badge { flex: none; margin-right: 0; }
+.thread-archived-toggle .arch-ico { display: none; flex: none; }
+.thread-archived-toggle .arch-ico svg { display: block; }
+#threadList li.sidebar-divider .sd-lbl { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#threadList li[data-id] .thr-ico { display: none; flex: none; }
+
+@container sb (max-width: 150px) {
+  .dock-pane:not([data-orient="horizontal"]) #threadTop { gap: 3px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-new .lbl { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop #addThread { padding: 0; width: 28px; flex: 1 1 0; gap: 0; justify-content: center; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-import { flex: 1 1 0; width: auto; min-width: 0; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button { gap: 4px; padding: 4px 5px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li { padding-left: 6px; padding-right: 5px; gap: 5px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group { padding: 4px 4px 4px 3px; gap: 3px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-add { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .thr-folder-btn { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider { gap: 5px; padding-left: 3px; padding-right: 3px; letter-spacing: .4px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider::before { flex-basis: 4px; }
+}
+
+@container sb (max-width: 84px) {
+  .dock-pane:not([data-orient="horizontal"]) #threadTop { flex-direction: column; align-items: center; gap: 5px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop > button,
+  .dock-pane:not([data-orient="horizontal"]) #threadTop #addThread,
+  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-import { width: 32px; height: 28px; padding: 0; flex: none; justify-content: center; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-new .lbl { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li { justify-content: center; }
+  /* platform group headers: just the badge, centered in a 34 x 30 pill */
+  .dock-pane:not([data-orient="horizontal"]) .thread-group { padding: 1px 0; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button { width: 34px; height: 30px; margin: 0 auto; padding: 0; justify-content: center; border-radius: 8px; gap: 0; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button .tg-chev,
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button .tg-lbl { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button .cli-badge { width: 16px; height: 16px; margin: 0; vertical-align: 0; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button[aria-expanded="false"] { opacity: .7; }
+  /* project rows: the gold folder icon centered in a 34 x 30 pill (accent ring when active) */
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group { width: 34px; height: 30px; margin: 0 auto; padding: 0; justify-content: center; gap: 0; border-radius: 8px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group.on { box-shadow: inset 0 0 0 1px var(--accent-border, var(--accent)); }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-chev,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .li-t,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pin-ico,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-count,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-add { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group > .fold-ico { width: 15px; height: 15px; margin: 0; }
+  /* thread rows: a small centered dot pill (accent when open, blue when unread) */
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] { width: 30px; height: 24px; margin: 0 auto; padding: 0; justify-content: center; gap: 0; border-radius: 7px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .li-t,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .thr-folder-btn,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .pin-ico,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .unread-dot { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .thr-ico { display: inline-flex; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .75; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id].on .thr-ico { background: var(--accent); opacity: 1; box-shadow: 0 0 0 2px var(--accent-soft); }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id].unread .thr-ico { background: #60a5fa; opacity: 1; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id].pinned .thr-ico { border-radius: 2px; transform: rotate(45deg); }
+  /* IMPORTED CHATS divider -> a thin centered bar */
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider { width: 24px; height: 1px; margin: 6px auto; padding: 0; gap: 0; background: var(--line); opacity: 1; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider .sd-lbl,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider::before,
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider::after { display: none; }
+  /* archived toggle -> a compact archive icon pill */
+  .dock-pane:not([data-orient="horizontal"]) .thread-archived-toggle button { width: 34px; height: 26px; margin: 0 auto; padding: 0; justify-content: center; gap: 0; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-archived-toggle button .tg-chev,
+  .dock-pane:not([data-orient="horizontal"]) .thread-archived-toggle button .tg-lbl { display: none; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-archived-toggle .arch-ico { display: inline-flex; }
+  /* git footer: just the branch icon */
+  .dock-pane:not([data-orient="horizontal"]) #gitInd { justify-content: center; padding: 5px 0; gap: 0; margin-left: 0; margin-right: 0; }
+  .dock-pane:not([data-orient="horizontal"]) #gitText { display: none; }
+}
+/* the pane holding Projects & Threads is a size container too, so at icon-rail widths its body padding (and the git
+   footer's matching negative margin) tightens to 4 px and the 34 px pills fit with room to spare */
+.dock-pane:not([data-orient="horizontal"]):has(> .dock-body > .dpanel[data-panel="threads"]) { container-type: inline-size; container-name: sbpane; }
+@container sbpane (max-width: 96px) {
+  .dock-body.scroll:has(> .dpanel[data-panel="threads"]) { --body-pad: 4px; padding-left: 4px; padding-right: 4px; }
+}
+/* metrics squeezed beside the icon rail: never spill sideways */
+.dpanel[data-panel="metrics"] { min-width: 0; overflow-x: hidden; }

@@ -1,7 +1,9 @@
-import { createComposerMenu, groupThreadsByOrigin, steerRequest } from "./composer_menu.js";
+import { createComposerMenu, steerRequest } from "./composer_menu.js";
+import { buildSidebarModel, byPinThenRecent, projFoldKey, folderButtonTip, FOLDER_SVG } from "./sidebar_tree.js"; // v1.2.18 merged sidebar
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
+import { capabilityPickerHtml, routedPillHtml } from "./capability_picker.js";
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
@@ -18,6 +20,7 @@ import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, pro
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
+import { flattenAnnotatedImage, formatAnnotationNotes, summarizeAnnotation, annotationFileName, hasAnnotation } from "./image_annotator.js"; // v1.2.18 Wave 3
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
@@ -27,6 +30,7 @@ import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromK
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
+import { attachModelDrag, applyProviderOrder } from "./model_drag.js"; // v1.2.18 pointer-based card reorder
 import { createTurnScrubber } from "./turn_scrubber.js";
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
@@ -539,69 +543,143 @@ $("#btnExtensions").onclick = () => settings.open("extensions");
 }
 
 // ------------------------------------------------------------------ projects / threads
+// v1.2.18: ONE merged "Projects & Threads" list (web/sidebar_tree.js builds the model): project folders with their own
+// native chats inside the Hivemind group, loose native chats under them, a slim IMPORTED CHATS divider, then the CLI groups.
 const activeProject = () => S.st?.projects?.find((p) => p.id === S.st.activeProjectId) || null;
-function threadsForProject({ archived = false } = {}) {
-  const pid = S.st?.activeProjectId || null;
-  // v1.2.2: pinned threads first (within their group), then most recently updated; archived ones are listed separately.
-  // v1.2.3: imported CLI chats are ALWAYS listed in their CLI group (Antigravity / Claude Code / GPT / Codex),
-  // whichever project is active, so an import never "disappears" behind project filtering.
-  return (S.st?.threads || []).filter((t) => (!pid || t.projectId === pid || !t.projectId || Boolean(t.importedFrom)) && Boolean(t.archived) === archived)
-    .sort((a, b) => (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))) || (b.updatedAt - a.updatedAt));
-}
 let showArchived = localStorage.getItem("hmd_show_archived") === "1";
 const currentThread = () => S.st?.threads?.find(t => t.id === S.threadId);
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
 function renderSidebar() {
   const st = S.st; if (!st) return;
-  const projects = [...st.projects].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  setHtml($("#projList"), projects.map((p) => `<li data-id="${esc(p.id)}" class="${p.id === st.activeProjectId ? "on" : ""}${p.pinned ? " pinned" : ""}" data-tip="${esc(p.name)}${p.pinned ? " · pinned" : ""} · right-click for more">${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span></li>`).join("") || `<li class="muted" style="cursor:default">No projects yet</li>`);
-  const threads = threadsForProject();
-  const archived = threadsForProject({ archived: true });
+  const model = buildSidebarModel({ projects: st.projects, threads: st.threads });
+  const live = (st.threads || []).filter((t) => !t.archived);
   // v1.2.5: a project picked with no threads yet stays on an empty chat (ready for a new one) instead of borrowing one.
-  if (S.threadId ? !threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = threads[0]?.id || null;
-  const { native, groups } = groupThreadsByOrigin(threads);
-  const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more">${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span></li>`;
+  if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;
+  const threadRow = (t, nested = false) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}${nested ? " proj-thread" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more"><span class="thr-ico" aria-hidden="true"></span>${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span><button type="button" class="thr-folder-btn" data-assign-folder="${esc(t.id)}" data-tip="${esc(folderButtonTip(t))}" aria-label="Assign to project folder">${FOLDER_SVG}</button></li>`;
   const rows = [];
+  // v1.2.18: the group-header badges use a fixed gradient id, so an unchanged list renders byte-identical and setHtml
+  // keeps the DOM (a fresh per-call id made every state push rebuild the whole sidebar).
   // v1.2.17: native Hivemind chats get the same collapsible pill group as the imported CLI chats (expanded by default,
-  // folded state persisted under hmd_fold_hivemind), shown only when the current view has at least one native thread.
-  if (native.length) {
-    const folded = localStorage.getItem("hmd_fold_hivemind") === "1";
-    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14 })}</span>Hivemind (${native.length})</button></li>`);
-    if (!folded) rows.push(...native.map(threadRow));
+  // folded state persisted under hmd_fold_hivemind). v1.2.18: shown whenever there is any project or native chat.
+  if (model.folders.length || model.loose.length) {
+    const folded = lsGet("hmd_fold_hivemind") === "1";
+    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}" data-tip="Hivemind (${model.nativeCount})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14, id: "hmdcli-side-hivemind" })}</span><span class="tg-lbl">Hivemind (${model.nativeCount})</span></button></li>`);
+    if (!folded) {
+      for (const { project: p, threads } of model.folders) {
+        const open = lsGet(projFoldKey(p.id)) !== "1";
+        rows.push(`<li class="proj-group${p.id === st.activeProjectId ? " on" : ""}${p.pinned ? " pinned" : ""}" data-proj-id="${esc(p.id)}" aria-expanded="${open}" data-tip="${esc(p.name)} (${threads.length} chat${threads.length === 1 ? "" : "s"})${p.pinned ? " · pinned" : ""} · right-click for more"><button type="button" class="pg-chev" data-proj-toggle="${esc(p.id)}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${open ? "▾" : "▸"}</button>${FOLDER_SVG}${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span>${threads.length ? `<span class="pg-count">${threads.length}</span>` : ""}<button type="button" class="pg-add" data-new-proj-thread="${esc(p.id)}" data-tip="New chat in ${esc(p.name)}" aria-label="New chat in ${esc(p.name)}">+</button></li>`);
+        if (open) rows.push(...threads.map((t) => threadRow(t, true)));
+      }
+      rows.push(...model.loose.map((t) => threadRow(t)));
+    }
   }
-  for (const [origin, items] of groups) {
-    const folded = localStorage.getItem("hmd_fold_" + origin) === "1";
+  if (model.groups.size) rows.push('<li class="sidebar-divider" role="separator" aria-label="Imported chats" data-tip="Imported chats"><span class="sd-lbl">Imported chats</span></li>');
+  for (const [origin, items] of model.groups) {
+    const folded = lsGet("hmd_fold_" + origin) === "1";
     const label = new Map([["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]).get(origin) || origin.charAt(0).toUpperCase() + origin.slice(1);
-    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <span class="cli-badge" data-cli="${esc(cliIconKey(origin))}" style="--cc:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}">${cliBadgeHtml(cliIconKey(origin), appearance.cliIcons, { size: 14 })}</span>${esc(label)} (${items.length})</button></li>`);
-    if (!folded) rows.push(...items.map(threadRow));
+    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}" data-tip="${esc(label)} (${items.length})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="${esc(cliIconKey(origin))}" style="--cc:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}">${cliBadgeHtml(cliIconKey(origin), appearance.cliIcons, { size: 14, id: `hmdcli-side-${esc(origin)}` })}</span><span class="tg-lbl">${esc(label)} (${items.length})</span></button></li>`);
+    if (!folded) rows.push(...items.map((t) => threadRow(t)));
   }
   if (!rows.length) rows.push('<li class="muted">No threads</li>');
+  const archived = model.archived;
   if (archived.length) {
-    rows.push(`<li class="thread-archived-toggle"><button type="button" data-archived-toggle aria-expanded="${showArchived}" data-tip="${showArchived ? "Hide" : "Show"} archived threads">${showArchived ? "▾" : "▸"} Archived (${archived.length})</button></li>`);
-    if (showArchived) rows.push(...archived.map(threadRow));
+    rows.push(`<li class="thread-archived-toggle"><button type="button" data-archived-toggle aria-expanded="${showArchived}" data-tip="${showArchived ? "Hide" : "Show"} archived threads (${archived.length})"><span class="tg-chev" aria-hidden="true">${showArchived ? "▾" : "▸"}</span><span class="arch-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" focusable="false"><path d="M2 3.5h12v3H2zM3 6.5v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-6M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg></span><span class="tg-lbl">Archived (${archived.length})</span></button></li>`);
+    if (showArchived) rows.push(...archived.map((t) => threadRow(t)));
   }
   setHtml($("#threadList"), rows.join(""));
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
 }
-// v1.2.5: left-clicking ANY project (the active one included) selects it and switches the main chat to that project's
-// most recent thread. It never docks, closes or hides a pane (the old "toggle project panes" click is gone).
-$("#projList").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (!li) return; selectProject(li.dataset.id); });
+/** v1.2.18: make a project active WITHOUT switching the open chat (used when a chat inside another project is opened). */
+async function setActiveProjectQuiet(id) {
+  if (!id || id === S.st?.activeProjectId || !S.st?.projects?.some((p) => p.id === id)) return;
+  await api("/api/projects/active", { projectId: id });
+  S.st.activeProjectId = id;
+  loadGit(); loadPlanned();
+}
+/** v1.2.18: open a chat from the list; a chat inside a project makes that project active as well. */
+async function openThreadRow(id) {
+  const th = S.st?.threads?.find((x) => x.id === id);
+  try { if (th?.projectId) await setActiveProjectQuiet(th.projectId); } catch (e) { toast(e.message, { error: true }); }
+  openThread(id);
+}
+function toggleProjFold(id, open) {
+  const now = lsGet(projFoldKey(id)) !== "1";
+  lsSet(projFoldKey(id), (open ?? !now) ? "0" : "1");
+}
+/** v1.2.18: the "+" on a project row: select that project and start a new chat inside it. */
+async function newChatInProject(pid) {
+  try {
+    await setActiveProjectQuiet(pid);
+    lsSet("hmd_fold_hivemind", "0"); toggleProjFold(pid, true);
+    const t = await api("/api/threads", { projectId: pid, title: "New chat" });
+    S.threadId = t.id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", t.id);
+    await refreshState(); setTab("chat"); $("#composer").focus();
+  } catch (e) { toast(e.message, { error: true }); }
+}
+/** v1.2.18: folder path box for the plain browser (the desktop app uses the native folder picker). */
+function folderPathModal(title) {
+  return new Promise((resolve) => {
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">Folder path<span class="path-row"><input name="v" required placeholder="Full path to the project folder" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>A project named after the folder is created (or reused when it already exists).</small></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Use folder</button></div></form>`);
+    form.v.focus();
+    const done = (v) => { close(); resolve(v); };
+    back.querySelector("[data-x]").onclick = () => done(null);
+    const browse = back.querySelector("[data-browse]");
+    if (browse) browse.onclick = async () => { try { const d = await pickSyncFolder(title); if (typeof d === "string" && d) form.v.value = d; } catch { /* keep typing */ } };
+    form.onsubmit = (ev) => { ev.preventDefault(); const v = form.v.value.trim(); if (v) done(v); };
+  });
+}
+/** v1.2.18 1-click folder-to-project: native chat -> moved into the folder's project; imported chat -> copied into it. */
+async function assignThreadToFolder(id) {
+  const t = S.st?.threads?.find((x) => x.id === id); if (!t) return;
+  const title = "Choose project folder";
+  let dir = null;
+  if (IN_SHELL) {
+    try { dir = await pickSyncFolder(title); } catch { dir = await folderPathModal(title); } // picker unavailable: type it
+  } else dir = await folderPathModal(title);
+  if (typeof dir !== "string" || !dir.trim()) return; // cancelled
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(id)}/assign-project`, { path: dir.trim() });
+    lsSet("hmd_fold_hivemind", "0"); toggleProjFold(r.project.id, true);
+    await refreshState();
+    if (S.st) S.st.activeProjectId = r.project.id;
+    openThread(r.thread.id); setTab("chat"); loadGit(); loadPlanned();
+    toast(`${r.copied ? "Copied" : "Moved"} into ${r.createdProject ? "new " : ""}project ${r.project.name}`, { ms: 2200 });
+  } catch (e) { toast(e.message, { error: true }); }
+}
 $("#threadList").addEventListener("click", (e) => {
+  const fb = e.target.closest("[data-assign-folder]");
+  if (fb) { e.stopPropagation(); e.preventDefault(); assignThreadToFolder(fb.dataset.assignFolder); return; }
+  const np = e.target.closest("[data-new-proj-thread]");
+  if (np) { e.stopPropagation(); e.preventDefault(); newChatInProject(np.dataset.newProjThread); return; }
+  const chev = e.target.closest("[data-proj-toggle]");
+  if (chev) { e.stopPropagation(); toggleProjFold(chev.dataset.projToggle); renderSidebar(); return; }
+  const pg = e.target.closest("li.proj-group[data-proj-id]");
+  if (pg) {
+    // v1.2.5 / v1.2.18: clicking a project selects it (and opens its latest chat) and makes sure it is expanded;
+    // clicking the already-active project just folds / unfolds it.
+    const pid = pg.dataset.projId;
+    if (pid === S.st?.activeProjectId) { toggleProjFold(pid); renderSidebar(); }
+    else { toggleProjFold(pid, true); selectProject(pid); }
+    return;
+  }
   if (e.target.closest("[data-archived-toggle]")) {
-    showArchived = !showArchived; try { localStorage.setItem("hmd_show_archived", showArchived ? "1" : "0"); } catch { /* storage blocked */ }
+    showArchived = !showArchived; lsSet("hmd_show_archived", showArchived ? "1" : "0");
     renderSidebar(); return;
   }
   const group = e.target.closest("[data-origin]");
   if (group) {
-    localStorage.setItem("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
+    lsSet("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
     renderSidebar(); return;
   }
-  const li = e.target.closest("li[data-id]"); if (li && !dock.justDragged()) openThread(li.dataset.id); });
+  const li = e.target.closest("li[data-id]"); if (li && !dock.justDragged()) openThreadRow(li.dataset.id); });
 // v1.2.3: drag a thread sideways out of the Threads list onto the workspace -> it opens in its own docked chat pane.
+// v1.2.18: a press on a row's button (folder / + / chevron) never starts that drag.
 let thrPress = null;
 $("#threadList").addEventListener("pointerdown", (e) => {
   const li = e.target.closest("li[data-id]");
-  thrPress = li && e.button === 0 && !POPOUT ? { id: li.dataset.id, x: e.clientX, y: e.clientY, box: $("#threadList").getBoundingClientRect() } : null;
+  thrPress = li && !e.target.closest("button") && e.button === 0 && !POPOUT ? { id: li.dataset.id, x: e.clientX, y: e.clientY, box: $("#threadList").getBoundingClientRect() } : null;
 });
 window.addEventListener("pointermove", (e) => {
   if (!thrPress) return;
@@ -632,7 +710,7 @@ function createChatPane(id) {
     if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
     if (openImageFrom(e.target)) { e.preventDefault(); return; } // v1.2.15: images / image tiles -> full-window lightbox
     const link = e.target.closest("[data-link-kind]");
-    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
+    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href, link); return; }
   });
   el.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.closest?.(".cp-list") && openImageFrom(e.target)) e.preventDefault(); });
   const form = el.querySelector(".cp-form"); const ta = form.querySelector("textarea");
@@ -678,6 +756,7 @@ function syncOpenedThread(id) {
 const pickSyncFolder = (title) => shellInvoke("win_pick_folder", { title });
 /** Show a thread in the main chat (marks it read). */
 function openThread(id) {
+  if (S.capPick && S.capPick.threadId !== id) closeCapPicker(); // a picker card belongs to the thread it was asked in
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   syncOpenedThread(id);
@@ -694,6 +773,7 @@ async function selectProject(id) {
     S.st.activeProjectId = id;
     const t = latestThreadOf(id);
     S.editing = null;
+    if (S.capPick && S.capPick.threadId !== t?.id) closeCapPicker();
     if (t) { openThread(t.id); } else { S.threadId = null; S.newChatReady = true; renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); }
     loadGit(); loadPlanned();
   } catch (e) { toast(e.message, { error: true }); }
@@ -719,7 +799,7 @@ async function openImportedThread(t) {
 }
 $("#importThreads").onclick = () => openChatImport({ back: $("#modalBack"), api, apiPatch, toast, onImported: (t) => openImportedThread(t), pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null });
 $("#addThread").onclick = async () => {
-  try { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
+  try { if (S.st?.activeProjectId) { lsSet("hmd_fold_hivemind", "0"); toggleProjFold(S.st.activeProjectId, true); } const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
 function addProjectModal() {
   const back = $("#modalBack");
@@ -894,7 +974,7 @@ function renderChat(force = false) {
         return;
       }
       const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
-      html.push(`<div class="msg user" data-mi="${mi}">${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">${edited}<button type="button" class="mf-btn msg-edit-btn" data-edit-msg="${mi}" aria-label="Edit &amp; Resend" data-tip="Edit &amp; Resend">✎</button></div></div>`);
+      html.push(`<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">${edited}<button type="button" class="mf-btn msg-edit-btn" data-edit-msg="${mi}" aria-label="Edit &amp; Resend" data-tip="Edit &amp; Resend">✎</button></div></div>`);
     } else if (m.role === "queen") {
       // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
@@ -920,7 +1000,7 @@ function renderChat(force = false) {
       const key = cliIconKey(m.meta.providerId || "");
       const eff = { low: "Low", medium: "Med", high: "High", xhigh: "Extra" }[m.meta.effort] || "";
       const badge = `<span class="mf-who direct" style="--wc:${esc(providerColor(m.meta.providerId || ""))}"><span class="cli-badge" data-cli="${esc(key)}">${cliBadgeHtml(key, appearance.cliIcons, { size: 14 })}</span>${esc([m.meta.modelLabel || m.meta.model || longName(m.meta.providerId || ""), eff].filter(Boolean).join(" · "))}<span class="direct-tag">Direct</span>${m.meta.stopped ? " · stopped" : ""}</span>`;
-      html.push(`<div class="msg queen direct" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>`);
+      html.push(`<div class="msg queen direct" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge)}</div>`);
       const pills = cpPillsHtml(m);
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
     } else if (m.role === "worker") {
@@ -1063,13 +1143,17 @@ $("#chatList").addEventListener("click", (e) => {
   // v1.2.15: chat images and image attachment tiles / chips open full-window (Preview in side panel: right-click menu)
   if (openImageFrom(e.target)) { e.preventDefault(); return; }
   const link = e.target.closest("[data-link-kind]");
-  if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
+  if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href, link); return; }
   const h = e.target.closest(".wcard-h");
   if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? collapsed.add(k) : collapsed.delete(k); localStorage.setItem("hmd_collapsed", JSON.stringify([...collapsed].slice(-200))); }
 });
 // ---- v1.2.15 full-window image lightbox (#lightbox): any chat image, attachment tile or composer thumbnail opens it,
-// fitted to the window. Click, Escape, Enter or Space closes it and focus returns to the image that opened it.
+// fitted to the window. Escape, Enter or Space closes it and focus returns to the image that opened it.
+// v1.2.18: every image LINK in chat ([shot.png](file:///...), local .png / .jpg / .gif / .webp / .bmp / .svg paths)
+// opens here too (never the Side Preview). It closes on the semi-translucent × button, Escape, or a click on the
+// dimmed backdrop; a click on the image itself keeps it open. Right-click menus on chat images are unchanged.
 let lightboxReturn = null;
+let lightboxTarget = null; // v1.2.18 Wave 3: what the viewer shows (the "Annotate" button opens it in the Side Panel)
 /** The chat image / image attachment tile / image chip under el, opened full-window. true when one was opened. */
 function openImageFrom(el) {
   const tile = el?.closest?.(".att-tile-link[data-href], .att-chip.lnk-image[data-href]");
@@ -1082,7 +1166,8 @@ function lightboxSrc(t) { const v = String(t || ""); return /^(?:data:image\/|bl
 function openLightbox(target, from = null) {
   if (!target) return;
   const lb = $("#lightbox"); const img = $("#lightboxImg");
-  lightboxReturn = from || document.activeElement;
+  lightboxReturn = from || document.activeElement; lightboxTarget = target;
+  img.style.width = ""; img.style.height = "";
   img.src = lightboxSrc(target);
   img.alt = from?.getAttribute?.("alt") || from?.querySelector?.("img")?.getAttribute("alt") || (String(target).startsWith("data:") ? "Attached image" : baseName(target)) || "Image";
   lb.hidden = false;
@@ -1090,18 +1175,36 @@ function openLightbox(target, from = null) {
 }
 function closeLightbox() {
   const lb = $("#lightbox"); if (lb.hidden) return;
-  lb.hidden = true; $("#lightboxImg").removeAttribute("src");
-  const back = lightboxReturn; lightboxReturn = null;
+  lb.hidden = true; $("#lightboxImg").removeAttribute("src"); $("#lightboxImg").style.width = ""; $("#lightboxImg").style.height = "";
+  const back = lightboxReturn; lightboxReturn = null; lightboxTarget = null;
   if (back?.isConnected) back.focus?.({ preventScroll: true });
 }
-$("#lightbox").onclick = () => closeLightbox();
+/** v1.2.18: scale the image (up or down) to fill 96 % x 94 % of the window, aspect kept; the box is the visible image. */
+function fitLightbox() {
+  const img = $("#lightboxImg"); if ($("#lightbox").hidden || !img.naturalWidth || !img.naturalHeight) return;
+  const k = Math.min((window.innerWidth * 0.96) / img.naturalWidth, (window.innerHeight * 0.94) / img.naturalHeight);
+  img.style.width = `${Math.floor(img.naturalWidth * k)}px`; img.style.height = `${Math.floor(img.naturalHeight * k)}px`;
+}
+$("#lightboxImg").addEventListener("load", fitLightbox);
+window.addEventListener("resize", fitLightbox);
+$("#lightbox").onclick = (e) => { if (e.target !== $("#lightboxImg")) closeLightbox(); }; // backdrop or × closes
 $("#lightbox").addEventListener("keydown", (e) => {
   if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); closeLightbox(); }
-  else if (e.key === "Tab") e.preventDefault(); // focus stays on the dialog while it is open
+  else if (e.key === "Tab") { // focus stays inside the dialog: viewer -> Annotate -> × (Shift+Tab reverses)
+    e.preventDefault();
+    const ring = [$("#lightbox"), $("#lightboxAnnotate"), $("#lightboxClose")];
+    const i = Math.max(0, ring.indexOf(document.activeElement));
+    ring[(i + (e.shiftKey ? ring.length - 1 : 1)) % ring.length].focus();
+  }
 });
+// v1.2.18 Wave 3: the subtle "Annotate" button next to × closes the viewer and opens the image in the Side Panel with
+// the sketch / comment tools active (Enter / Space on it does the same; it never falls through to the backdrop close).
+$("#lightboxAnnotate").addEventListener("click", (e) => { e.stopPropagation(); const t = lightboxTarget; closeLightbox(); if (t) annotateInSidePanel(t); });
+$("#lightboxAnnotate").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); $("#lightboxAnnotate").click(); } });
 
 // ------------------------------------------------------------------ v1.2.2 smart links, side preview & context menus
-// Links: web -> default OS browser · image -> Side Preview Panel · local file / folder -> Windows File Explorer.
+// Links: web -> default OS browser · image -> full-window image viewer (v1.2.18; Side Panel stays in the right-click
+// menu) · local file / folder -> Windows File Explorer.
 // Every action goes through a token-protected endpoint (server/local_open.mjs rules: http(s) only, argv-only launches,
 // executables / scripts never opened, UNC paths refused).
 const linkProjectId = () => S.st?.activeProjectId || undefined;
@@ -1111,10 +1214,10 @@ const failToast = (e) => toast(e.message, { error: true });
 async function openExternal(url) { try { await api("/api/open/external", { url }); toast("Opened in your browser", { ms: 1200 }); } catch (e) { failToast(e); } }
 async function openExplorer(p, projectId = linkProjectId()) { try { await api("/api/open/explorer", { path: p, projectId }); } catch (e) { failToast(e); } }
 async function openDefault(p) { try { await api("/api/open/default", { path: p, projectId: linkProjectId() }); } catch (e) { failToast(e); } }
-function openLink(kind, target) {
+function openLink(kind, target, from = null) {
   if (!target) return;
   if (kind === "web") openExternal(target);
-  else if (kind === "image") sidePreview.showImage(target);
+  else if (kind === "image") openLightbox(target, from);
   else if (kind === "file") openExplorer(target);
 }
 async function copyText(text, what = "text") {
@@ -1151,13 +1254,85 @@ async function saveImage(t) {
 
 // ---- Side Preview Panel (#sidePreview) inside the Chat pane
 const sidePreview = createSidePreview($("#sidePreview"), {
-  host: $("#view-chat"), esc, imageUrl: previewUrl, nameOf: baseName,
+  host: $("#view-chat"), esc, imageUrl: lightboxSrc, nameOf: (t) => (/^(?:data|blob):/i.test(String(t)) ? "Attached image" : baseName(t)),
   onExplorer: (t) => openExplorer(t), onDefault: (t) => openDefault(t), onOpenThread: (id) => goToThread(id),
   onImageMenu: (t, e) => ctxMenu.open(imageMenu(t, menuCtx), e.clientX, e.clientY),
+  onAnnotate: (t, state, img) => syncAnnotationAttachment(t, state, img),
+  annotationFor: (t) => annotationEntry(t)?.annotationState || null,
+  onAnnotateMode: (on) => (on ? enterAnnotateLayout() : exitAnnotateLayout()), // v1.2.18 focused Annotation Layout
+  onUserResize: () => { if (annoLayout) annoLayout.spWidth = null; }, // a manual drawer drag while annotating sticks
 });
+
+// ---- v1.2.18: focused Annotation Layout. While an image is annotated in the Side Panel the left sidebar shrinks to its
+// ultra-thin icon rail, the right dashboard to a slim strip, the Chat column takes the rest and the Side Panel grows to
+// ~62 % of it. Live DOM sizes only (dock.setTemporaryRootSizes - never committed), so the saved layout on disk stays
+// intact even if the app closes mid-annotation; Done / × puts the exact previous sizes and --sp-w back.
+const ANNO_LEFT_PX = 56; const ANNO_RIGHT_PX = 136; const ANNO_SP_FRAC = 0.62;
+let annoLayout = null; // { rootSizes, spWidth } snapshot taken ONCE when the focus layout starts
+const isChatPanel = (p) => p === "chat" || isChatPane(p);
+/** Pure-ish: temporary root widths [px | null] for `panels` (dock.rootPanels()) in a dock `width` px wide, or null. */
+function annotateRootWidths(panels, width) {
+  if (!Array.isArray(panels) || !panels.some((p) => p?.some(isChatPanel))) return null;
+  const W = width > 0 ? width : 1440;
+  const left = Math.max(52, ANNO_LEFT_PX);
+  const right = Math.round(Math.min(W * 0.11, Math.max(W * 0.09, ANNO_RIGHT_PX)));
+  return panels.map((p) => (!p || p.some(isChatPanel) ? null : p.includes("threads") ? left : right));
+}
+function enterAnnotateLayout() {
+  if (POPOUT) return;
+  if (!annoLayout) annoLayout = { rootSizes: dock.rootSizes(), spWidth: sidePreview.width };
+  const widths = annotateRootWidths(dock.rootPanels(), $("#dock").getBoundingClientRect().width);
+  if (widths) dock.setTemporaryRootSizes(widths);
+  const chatW = $("#view-chat").getBoundingClientRect().width;
+  if (chatW > 0) sidePreview.setTemporaryWidth(Math.round(chatW * ANNO_SP_FRAC));
+  requestAnimationFrame(() => sidePreview.refit());
+}
+function exitAnnotateLayout() {
+  const snap = annoLayout; annoLayout = null;
+  if (!snap) return;
+  dock.restoreTemporarySizes(); // a no-op after a profile switch or a manual root drag (those dropped the sizes already)
+  if (snap.spWidth) sidePreview.restoreWidth(snap.spWidth);
+  requestAnimationFrame(() => sidePreview.refit());
+}
+
+// ---- v1.2.18 Wave 3: Side Panel sketch & comment annotations, auto-queued to the next chat message.
+// ONE pending composer attachment per annotated image (keyed by annotationTarget): every stroke / saved comment
+// re-flattens it, an empty sketch removes it, its chip re-opens the editable drawing, and Send adds the flattened PNG
+// plus the numbered "[Image annotations on ...]" block to the outgoing message.
+const annotationEntry = (t) => S.attachments.find((a) => a.annotationTarget != null && a.annotationTarget === t) || null;
+function annotateInSidePanel(t) {
+  if (!t) return;
+  setTab("chat");
+  sidePreview.annotateImage(t, annotationEntry(t)?.annotationState || null);
+}
+function syncAnnotationAttachment(t, state, img) {
+  const strokes = state?.strokes || []; const comments = state?.comments || [];
+  const i = S.attachments.findIndex((a) => a.annotationTarget != null && a.annotationTarget === t);
+  if (!hasAnnotation(strokes, comments)) { // cleared / undone to nothing -> the chip goes away
+    if (i >= 0) { S.attachments.splice(i, 1); renderAttachments(); }
+    return;
+  }
+  const label = /^(?:data|blob):/i.test(String(t)) ? "image" : baseName(t);
+  let flat = { dataUrl: "" };
+  try { flat = flattenAnnotatedImage(img, strokes, comments); } catch { /* never break drawing over an export failure */ }
+  const prev = i >= 0 ? S.attachments[i] : null;
+  const entry = {
+    annotationTarget: t, name: annotationFileName(t),
+    dataUrl: flat.dataUrl || prev?.dataUrl || "",
+    annotationNotes: formatAnnotationNotes(label, comments),
+    annotationSummary: summarizeAnnotation(strokes, comments),
+    annotationState: { strokes, comments },
+  };
+  if (i >= 0) S.attachments[i] = entry;
+  else if (S.attachments.length >= 6) { toast("Attach up to six files per message — remove one to queue this sketch", { error: true }); return; }
+  else S.attachments.push(entry);
+  renderAttachments();
+}
+/** Forget the draft for `t` (chip removed or message sent); an open Side Panel on it starts fresh. */
+function dropAnnotationDraft(t) { if (t != null) sidePreview.resetAnnotation(t); }
 $("#sidePreview").addEventListener("click", (e) => {
   if (e.target.closest(".sp-thread") && openImageFrom(e.target)) { e.preventDefault(); return; } // v1.2.15: full-window
-  const link = e.target.closest("[data-link-kind]"); if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
+  const link = e.target.closest("[data-link-kind]"); if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href, link); }
 });
 // keyboard: Enter / Space on a focused chat image or image tile opens it full-window; other links open as before
 for (const box of [$("#chatList"), $("#sidePreview")]) {
@@ -1165,7 +1340,7 @@ for (const box of [$("#chatList"), $("#sidePreview")]) {
     if (e.key !== "Enter" && e.key !== " ") return;
     if ((box.id === "chatList" || e.target.closest?.(".sp-thread")) && openImageFrom(e.target)) { e.preventDefault(); return; }
     const link = e.target.closest?.("[data-link-kind]");
-    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
+    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href, link); }
   });
 }
 function transcriptHtml(m) {
@@ -1282,7 +1457,7 @@ const menuCtx = {
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
   updateProject: updateProjectMeta, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
-  openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), saveImage, openExternal,
+  openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal,
   quote(text) {
     const q = String(text).split("\n").map((l) => `> ${l}`).join("\n");
     const v = composer.value.replace(/\s+$/, "");
@@ -1371,7 +1546,7 @@ ctxMenu
     return messageMenu({ text: m.text, index: Number(el.dataset.mi), code: pre ? pre.textContent : null, role: m.role }, menuCtx);
   })
   .register("#threadList li[data-id]", (el) => { const t = S.st?.threads?.find((x) => x.id === el.dataset.id); return t ? threadMenu(t, menuCtx) : null; })
-  .register("#projList li[data-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.id); return p ? projectMenu(p, menuCtx) : null; })
+  .register("#threadList li.proj-group[data-proj-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.projId); return p ? projectMenu(p, menuCtx) : null; })
   .register("#bees .bz-card[data-id]", (el) => { const w = (S.st?.workers || []).find((x) => x.id === el.dataset.id); return w ? beeMenu(w, menuCtx) : null; });
 if (!POPOUT) ctxMenu.register(".dock-head", (el, e) => {
   const id = e.target.closest(".dock-tab")?.dataset.panel || el.closest(".dock-pane")?.dataset.active;
@@ -1628,19 +1803,39 @@ $("#queueRow").addEventListener("click", async (e) => {
 function renderAttachments() {
   const row = $("#attachRow");
   row.hidden = !S.attachments.length;
-  row.innerHTML = S.attachments.map((a, i) => `<span class="chip">${a.dataUrl ? `<button type="button" class="chip-thumb" data-view="${i}" aria-label="View ${esc(a.name)} full size" data-tip="View full size"><img src="${esc(a.dataUrl)}" alt="${esc(a.name)}"></button>` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
+  row.innerHTML = S.attachments.map((a, i) => (a.annotationTarget != null ? annotationChipHtml(a, i) : `<span class="chip">${a.dataUrl ? `<button type="button" class="chip-thumb" data-view="${i}" aria-label="View ${esc(a.name)} full size" data-tip="View full size"><img src="${esc(a.dataUrl)}" alt="${esc(a.name)}"></button>` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`)).join("");
+}
+/** v1.2.18 Wave 3: a queued annotation - thumbnail + pencil badge ("2 comments · sketch"); a click re-opens the editor. */
+function annotationChipHtml(a, i) {
+  const tip = `${a.name} · click to keep editing in the Side Panel`;
+  return `<span class="chip anno-chip" data-anno-chip="${i}"><button type="button" class="chip-thumb anno-thumb" data-anno-open="${i}" aria-label="Edit annotations on ${esc(a.name)}" data-tip="${esc(tip)}">${a.dataUrl ? `<img src="${esc(a.dataUrl)}" alt="${esc(a.name)}">` : ""}</button>`
+    + `<button type="button" class="anno-badge" data-anno-open="${i}" data-tip="${esc(tip)}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="anno-sum">${esc(a.annotationSummary || "sketch")}</span></button>`
+    + `<button data-i="${i}" aria-label="Remove annotation">×</button></span>`;
 }
 $("#attachRow").addEventListener("click", (e) => {
+  const ao = e.target.closest("button[data-anno-open]"); // v1.2.18 Wave 3: queued annotation -> back into the Side Panel
+  if (ao) { const a = S.attachments[Number(ao.dataset.annoOpen)]; if (a?.annotationTarget != null) annotateInSidePanel(a.annotationTarget); return; }
   const v = e.target.closest("button[data-view]"); // v1.2.15: composer thumbnail -> full-window lightbox
   if (v) { const a = S.attachments[Number(v.dataset.view)]; if (a?.dataUrl) openLightbox(a.dataUrl, v); return; }
-  const b = e.target.closest("button[data-i]"); if (b) { S.attachments.splice(Number(b.dataset.i), 1); renderAttachments(); }
+  const b = e.target.closest("button[data-i]"); if (b) { const [gone] = S.attachments.splice(Number(b.dataset.i), 1); renderAttachments(); dropAnnotationDraft(gone?.annotationTarget); }
 });
 /** v1.2.15: toast after an Alt+Enter / Send now that interrupted a busy thread. */
 function sentNowToast(r) {
   return r?.mode === "queen" ? `Stopped the current reply — sending your message now${r.stopped ? "" : " (it waits for the reply to stop)"}` : "Sending now — the bees keep working";
 }
-async function send({ now = false } = {}) {
-  const text = [composer.value.trim(), ...S.attachments.map(a => a.text)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
+/** v1.2.18 Wave 3: the wire shape of composer attachments (annotation drafts send only their flattened PNG). */
+const outgoingAttachments = (list) => list.filter((a) => a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
+/** v1.2.18 Wave 3: after a successful send, queued annotation drafts are done; an open Side Panel on them starts fresh. */
+function clearSentAnnotations(sent) { for (const a of sent) if (a.annotationTarget != null) dropAnnotationDraft(a.annotationTarget); }
+// v1.2.18: in-flight guard - a second Enter while the server checks capabilities / fetches YouTube context is ignored.
+S.sending = false;
+async function send(opts = {}) {
+  if (S.sending) return;
+  S.sending = true;
+  try { await sendInner(opts); } finally { S.sending = false; }
+}
+async function sendInner({ now = false } = {}) {
+  const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) return;
   // v1.2.2 Direct Bee Steering: the message goes to the selected queued / buzzing bee, not to a thread.
   const steer = composerMenu.relay.steer;
@@ -1648,7 +1843,7 @@ async function send({ now = false } = {}) {
     try {
       const { path: steerPath, body } = steerRequest(steer, text);
       const r = await api(steerPath, body);
-      composer.value = ""; S.attachments = []; renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
+      const sentAtt = S.attachments; composer.value = ""; S.attachments = []; renderAttachments(); clearSentAnnotations(sentAtt); composer.dispatchEvent(new Event("input")); autosizeComposer();
       toast(r.mode === "append" ? `Added to ${steer.name}'s brief` : r.mode === "interrupt" ? `Interrupting ${steer.name} — relaunching with your note` : `Follow-up queued for ${steer.name}`, { ms: 2200 });
       await refreshState();
     } catch (e) { toast(e.message, { error: true }); }
@@ -1656,14 +1851,72 @@ async function send({ now = false } = {}) {
   }
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
-    const sent = await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
-    if (sent?.now && sent.mode !== "idle") { toast(sentNowToast(sent), { ms: 2000 }); loadQueue(S.threadId); }
-    // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
-    if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
-    composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
-    await refreshState(); scrollChat(true);
+    const sentAtt = [...S.attachments]; // snapshot: files added while the request / picker is open stay queued
+    const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt) };
+    const sent = await api(`/api/threads/${S.threadId}/message`, payload);
+    // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
+    if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: composer.value, attachments: sentAtt }); return; }
+    await afterSent(sent, sentAtt);
   } catch (e) { toast(e.message, { error: true }); }
 }
+/** After a message was accepted: toasts, clear the composer + its attachments, refresh and scroll. */
+async function afterSent(sent, sentAtt, { keepComposer = false } = {}) {
+  if (sent?.now && sent.mode !== "idle") { toast(sentNowToast(sent), { ms: 2000 }); loadQueue(S.threadId); }
+  // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
+  if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
+  if (!keepComposer) { composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
+  S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); $("#slashPop").hidden = true; autosizeComposer();
+  await refreshState(); scrollChat(true);
+}
+
+// ---- v1.2.18 Wave 4 Smart Capability Routing: inline "which model?" card above the composer
+// The server answered { needsChoice, choice } and saved nothing. A click re-sends the exact same message (text + flags +
+// attachments) with capabilityChoice; "Just use normal chat" re-sends with { bypass: true }; Cancel / Esc closes the
+// card and leaves (or puts back) the typed text in the composer.
+S.capPick = null;
+function openCapPicker(p) {
+  S.capPick = { ...p, busy: false };
+  const row = $("#capPick");
+  row.innerHTML = capabilityPickerHtml(p.choice);
+  row.hidden = false;
+  requestAnimationFrame(() => row.querySelector(".cap-opt")?.focus({ preventScroll: true }));
+}
+function closeCapPicker({ restore = false } = {}) {
+  const p = S.capPick; S.capPick = null;
+  const row = $("#capPick"); row.hidden = true; row.innerHTML = "";
+  if (restore && p) {
+    if (!composer.value.trim()) { composer.value = p.composerText || ""; composer.dispatchEvent(new Event("input")); autosizeComposer(); }
+    composer.focus();
+  }
+}
+async function resolveCapPicker(capabilityChoice) {
+  const p = S.capPick; if (!p || p.busy) return;
+  p.busy = true; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    const sent = await api(`/api/threads/${p.threadId}/message`, { ...p.payload, capabilityChoice });
+    closeCapPicker();
+    const sameText = composer.value.trim() === String(p.composerText || "").trim();
+    await afterSent(sent, p.attachments, { keepComposer: !sameText });
+  } catch (e) {
+    p.busy = false; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    toast(e.message, { error: true });
+  }
+}
+$("#capPick").addEventListener("click", (e) => {
+  const p = S.capPick; if (!p) return;
+  const opt = e.target.closest("[data-cap-opt]");
+  if (opt) {
+    const remember = !p.choice.saveOverridePrompt && Boolean($("#capPick").querySelector("[data-cap-remember]")?.checked);
+    resolveCapPicker({ capability: p.choice.capability, optionId: opt.dataset.capOpt, remember });
+  } else if (e.target.closest("[data-cap-bypass]")) resolveCapPicker({ bypass: true });
+  else if (e.target.closest("[data-cap-cancel]")) closeCapPicker({ restore: true });
+});
+// Esc anywhere (composer included) cancels an open card first - before other Escape handlers run
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !S.capPick || e.defaultPrevented) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  closeCapPicker({ restore: true });
+}, true);
 
 // ---- v1.2.2 Draft-to-notes.md relay: "Hand off notes.md to Queen" pill above the composer
 const HANDOFF_TEXT = "Review notes.md and propose the next wave for planned.md";
@@ -1712,6 +1965,7 @@ async function loadGit() {
 function renderGit() {
   const g = S.git;
   $("#gitText").textContent = g && !g.noGit ? `${g.branch || "detached"} · ${g.count}` : "no git";
+  $("#gitInd").dataset.tip = g && !g.noGit ? `Git: ${g.branch || "detached"} · ${g.count} change${g.count === 1 ? "" : "s"} — open Diffs` : "Open Diffs (no git)"; // v1.2.18: icon-rail tooltip
   $("#diffBadge").hidden = !g?.count; $("#diffBadge").textContent = g?.count > 99 ? "99+" : String(g?.count || 0);
   $("#gitActBranch").textContent = g && !g.noGit && g.branch ? g.branch : "";
   for (const id of ["gitActCommit", "gitActPush", "gitActOpenPr"]) $(`#${id}`).disabled = !g || Boolean(g.noGit);
@@ -2038,14 +2292,20 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
 });
 $("#cmdStrip").addEventListener("click", () => autosizeComposer());
 const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
+// v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
+const isShownProvider = (p) => p.available || usageOf(p).weeklyPct != null;
+let modelDrag = null; let pendingModelsRender = false;
 function renderModels() {
+  // v1.2.18: background SSE / telemetry redraws wait while a card is being dragged (the drag owns #models' DOM)
+  if (modelDrag?.isDragging()) { pendingModelsRender = true; return; }
+  pendingModelsRender = false;
   const all = S.prov?.providers || [];
-  const shown = all.filter((p) => p.available || usageOf(p).weeklyPct != null);
+  const shown = all.filter(isShownProvider);
   const hidden = all.length - shown.length;
   setHtml($("#models"), shown.map((p) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
-    return `<div class="mcard${p.enabled === false ? " off" : ""}" draggable="true" data-id="${esc(p.id)}" data-tip="${esc(p.label || longName(p.id))} · ${esc(p.tier)} · drag to reorder priority">
+    return `<div class="mcard${p.enabled === false ? " off" : ""}" data-id="${esc(p.id)}" data-tip="${esc(p.label || longName(p.id))} · ${esc(p.tier)} · drag to reorder priority">
       <div class="mc-title"><span class="n" style="color:${col}">#${n}</span>· ${esc(longName(p.id))}</div>
       <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${p.tier === "local" ? "free" : fmtPct(u.weeklyPct)}</span></div>
       <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${p.tier === "local" ? "—" : fmtPct(u.fiveHPct)}</span></div>
@@ -2053,16 +2313,20 @@ function renderModels() {
   }).join("") + (hidden > 0 ? `<div class="muted" style="font-size:11px;align-self:center">+${hidden} not installed</div>` : ""));
 }
 {
-  const box = $("#models"); let dragId = null;
-  box.addEventListener("dragstart", (e) => { const c = e.target.closest(".mcard"); if (!c) return; dragId = c.dataset.id; c.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId); });
-  box.addEventListener("dragend", () => { dragId = null; $$(".mcard", box).forEach((c) => c.classList.remove("dragging", "over")); });
-  box.addEventListener("dragover", (e) => { const c = e.target.closest(".mcard"); if (!c || !dragId) return; e.preventDefault(); $$(".mcard", box).forEach((x) => x.classList.toggle("over", x === c && x.dataset.id !== dragId)); });
-  box.addEventListener("drop", async (e) => {
-    const c = e.target.closest(".mcard"); if (!c || !dragId || c.dataset.id === dragId) return;
-    e.preventDefault();
-    const order = (S.prov?.providers || []).map((p) => p.id).filter((id) => id !== dragId);
-    order.splice(order.indexOf(c.dataset.id) + (e.offsetX > c.clientWidth / 2 ? 1 : 0), 0, dragId);
-    try { await api("/api/priority", { order }); await refreshProviders(); } catch (err) { toast(err.message, { error: true }); }
+  // v1.2.18: Pointer Events reorder (web/model_drag.js) — native HTML5 drag is unreliable in WebView2.
+  const box = $("#models");
+  modelDrag = attachModelDrag(box, {
+    onDrop: async ({ dragId, insertBeforeId }) => {
+      const all = S.prov?.providers || [];
+      const order = applyProviderOrder(all.map((p) => p.id), all.filter(isShownProvider).map((p) => p.id), dragId, insertBeforeId);
+      // optimistic: show the new order at once (no snap-back flash), then persist and re-read the server's truth
+      const byId = new Map(all.map((p) => [p.id, p]));
+      S.prov = { ...S.prov, order, providers: order.map((id) => byId.get(id)).filter(Boolean) };
+      renderModels(); renderCharts();
+      try { await api("/api/priority", { order }); } catch (err) { toast(err.message, { error: true }); }
+      await refreshProviders();
+    },
+    onEnd: () => { if (pendingModelsRender) renderModels(); },
   });
   box.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-prio]"); if (!b) return;
@@ -2721,7 +2985,7 @@ $("#updatePill").addEventListener("click", async () => {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i) });
+window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), renderModels: () => { renderModels(); return true; } });
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }

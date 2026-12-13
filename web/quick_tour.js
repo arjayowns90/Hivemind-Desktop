@@ -18,8 +18,8 @@ export const WELCOME = Object.freeze({
 export const TOUR_STEPS = Object.freeze([
   {
     id: "threads", title: "Projects & Threads",
-    targets: ['[data-panel="projects"]', '[data-panel="threads"]'],
-    body: "Switch projects and threads on the left. Use <b>↓ Import</b> to bring in chats from Claude Code, Codex and Antigravity, and drag a thread out into its own pane.",
+    targets: ['[data-panel="threads"]'],
+    body: "Projects and threads share one list on the left: open a project folder to see its chats, and use the folder icon on any chat to put it into a project. Use <b>↓ Import</b> to bring in chats from Claude Code, Codex and Antigravity, and drag a thread out into its own pane.",
   },
   {
     id: "chat", title: "Chat & Commands Strip",

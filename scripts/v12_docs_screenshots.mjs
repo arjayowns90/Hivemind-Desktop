@@ -328,7 +328,7 @@ try {
       groups: [...document.querySelectorAll('#threadList .thread-group [data-origin]')].map((b) => b.dataset.origin).sort().join(','),
       pills: ['#btnComposerAdd', '#btnModel', '#btnPermissions'].every((q) => document.querySelector(q)?.getBoundingClientRect().height > 0) && /Turbo/.test(document.querySelector('#btnPermissions').textContent),
       schedTab: !!document.querySelector('#tabs .tab[data-tab=scheduled]'),
-      cards: document.querySelectorAll('#models .mcard').length, proj: document.querySelector('#projList li.on')?.textContent };
+      cards: document.querySelectorAll('#models .mcard').length, proj: document.querySelector('#threadList li.proj-group.on')?.textContent };
   })()`);
   check(main.usage === "expanded" && main.paces >= 5, `Live Usage Expanded with ${main.paces} pace ticks`);
   check(main.cmds >= 13 && main.cmdInline && main.cmdAbove && main.cmdH <= 30, `Commands strip (${main.cmds} pills) attached inline right above the chat box (${main.cmdH}px tall, no own title bar)`);
