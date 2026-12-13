@@ -677,7 +677,7 @@ describe("5. real headless Chrome: inline picker card, routed pill, Settings", {
     // the client's state refresh after the send has landed (Settings reads the saved default from it)
     await page.waitFor(`[...document.querySelectorAll('#chatList .msg.user .routed-pill')].some((p) => /Qwen Code/.test(p.textContent))`);
     await page.evaluate(`document.querySelector('#btnSettings').click(), true`);
-    await page.waitFor(`!!document.querySelector('[data-routing-sec]')`);
+    await page.waitFor(`!!document.querySelector('[data-routing-sec] [data-cap-default]')`);
     const sec = await page.evaluate(`(() => { const s = document.querySelector('[data-routing-sec]'); return { on: s.querySelector('[data-smartrouting]').checked, rows: [...s.querySelectorAll('[data-cap-default] .cap-row-t')].map((r) => r.textContent.replace(/\\s+/g, ' ').trim()), resets: s.querySelectorAll('[data-cap-default] [data-cap-reset]').length, label: s.querySelector('.toggle span').textContent }; })()`);
     assert.equal(sec.on, true); assert.match(sec.label, /Smart capability routing \(auto-route CLI-only tools & prompt when multiple models fit\)/);
     assert.deepEqual(sec.rows, ["Interactive chart / visualization → Qwen Code"]); assert.equal(sec.resets, 1);

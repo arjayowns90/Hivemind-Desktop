@@ -67,6 +67,14 @@ function makeFakeRunners(handler) {
   };
 }
 
+function makeStore(dir) {
+  return new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "swarm_state.json") });
+}
+
+test("0. StateStore refuses non-object constructor argument so tests can never write to live %APPDATA%", () => {
+  assert.throws(() => new StateStore("C:\\fake\\path"), /options object/i);
+});
+
 test("1. runners.mjs enables reapTree: true on spawnTracked while terminal.mjs keeps reapTree: false", () => {
   const runnersSrc = read("server/runners.mjs");
   const termSrc = read("server/terminal.mjs");
@@ -87,7 +95,7 @@ test("2. src-tauri/src/lib.rs warns on hide-to-tray with active bees and exposes
 test("3. END NOW stops all active turns, holds queues, clears quotaPaused before killing runners", async () => {
   const dir = tmpDir();
   try {
-    const store = new StateStore(dir);
+    const store = makeStore(dir);
     const th = store.addThread({ title: "Stop test" });
     const orch = new Orchestrator({
       store,
@@ -116,7 +124,7 @@ test("4. FULL TILT auto-rework loop dispatches Queen follow-up DISPATCH_PLAN whi
   const dir = tmpDir();
   const projDir = tmpWorkspaceDir();
   try {
-    const store = new StateStore(dir);
+    const store = makeStore(dir);
     const proj = store.addProject({ name: "Demo", path: projDir });
     const th = store.addThread({ projectId: proj.id, title: "Auto rework" });
     store.updateThread(th.id, { permissionMode: "turbo" });
@@ -176,7 +184,7 @@ test("5. Quota-reset auto-resume retries quota-blocked threads under full_tilt/n
   const dir = tmpDir();
   const projDir = tmpWorkspaceDir();
   try {
-    const store = new StateStore(dir);
+    const store = makeStore(dir);
     const proj = store.addProject({ name: "Demo", path: projDir });
     const th = store.addThread({ projectId: proj.id, title: "Quota test" });
     store.updateThread(th.id, { permissionMode: "turbo" });
@@ -235,7 +243,7 @@ test("6. Pending permission cards pause drainQueue and composer shows Waiting fo
   const dir = tmpDir();
   const extraDir = tmpWorkspaceDir();
   try {
-    const store = new StateStore(dir);
+    const store = makeStore(dir);
     const th = store.addThread({ title: "Perm queue" });
     let submitted = 0;
     const orch = new Orchestrator({
@@ -297,7 +305,7 @@ test("8. Multi-folder projects (extraFolders): store, planned.md discovery, API,
   try {
     fs.writeFileSync(path.join(notesDir, "planned.md"), "## Wave 1 — Setup\n- [ ] Wire extra folder\n");
 
-    const srv = await startServer({ dataDir: dir, port: 0, accessToken: "test-tok", liveSyncOptions: false, startScheduler: false });
+    const srv = await startServer({ dataDir: dir, swarmStatePath: path.join(dir, "swarm_state.json"), port: 0, accessToken: "test-tok", liveSyncOptions: false, startScheduler: false });
     try {
       const proj = srv.store.addProject({ name: "MultiProj", path: mainDir });
       assert.equal(proj.plannedPath, null);

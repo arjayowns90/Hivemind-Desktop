@@ -200,7 +200,7 @@ fn notify_minimized_with_active_bees(app: &AppHandle) {
     if shell.tray_hide_notified.swap(true, Ordering::SeqCst) {
         return;
     }
-    win_notify(
+    let _ = win_notify(
         app.clone(),
         "Hivemind Desktop minimized to tray".to_string(),
         "Bees are still running. Right-click the tray icon and choose Stop All & Exit to halt everything.".to_string(),

@@ -987,7 +987,11 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
 }
 
 export class StateStore {
-  constructor({ dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS } = {}) {
+  constructor(opts = {}) {
+    if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
+      throw new TypeError("StateStore requires an options object: { dataDir, swarmStatePath, ... }");
+    }
+    const { dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS } = opts || {};
     this.dataDir = dataDir;
     // v1.2.8 Antigravity Catch-Up Handoff: thread ids whose <dataDir>/handoff/<id>.md is due for a deferred refresh
     this.handoffDelayMs = handoffDelayMs;

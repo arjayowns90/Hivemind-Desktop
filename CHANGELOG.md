@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.25
+
+**`StateStore` constructor isolation guard & test hygiene**
+- `StateStore` now validates that its constructor argument is an options object (`{ dataDir, swarmStatePath, ... }`)
+  and throws a `TypeError` on non-object arguments so developer tests can never accidentally fall back to writing into
+  the user's live `%APPDATA%\HivemindDesktop\state.json`.
+- Fixed `tests/v1224_parity_audit.test.mjs` to pass explicit isolated temp `dataDir` and `swarmStatePath` options on
+  every test case and added a regression test asserting that passing a raw string path throws immediately.
+- Cleared the `unused_must_use` Rust compiler warning on the busy-minimize tray notification call (`src-tauri/src/lib.rs`).
+
 ## v1.2.24
 
 **Queen Bee clickable choice cards (`USER_QUESTIONS`)**
