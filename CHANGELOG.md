@@ -2,6 +2,19 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.20
+
+**Slimline model controls in two groups**
+- LIVE READS now splits the model cards into **Quota models** (Google Claude, Claude Opus, Codex Astra, Google Gemini,
+  Queen Fable and anything that reports 7d / 5h usage) and **Budget, BYOK & Local** (Copilot, Qwen Code, Aider,
+  OpenCode, Ollama, LM Studio and custom local servers), each under a thin divider.
+- Quota cards are about half as tall: the name and the BURN / NORMAL / SAVE pill share the top row, with slim 7d and
+  5h bars below. Budget, BYOK & Local cards are a single slim row with no empty 7d / 5h lines. The tier moved into the
+  card tooltip, and long names end in an ellipsis instead of wrapping.
+- The `#n` badge is still each model's real priority rank. Dragging a card reorders it within its own group only, so
+  a card never jumps between groups. Everything else about the v1.2.18 pointer drag is unchanged.
+- "+N not installed" is now a one-line muted note under the cards.
+
 ## v1.2.19
 
 **Only the open chat is highlighted in the sidebar**

@@ -1,4 +1,4 @@
-// v1.2.18 smooth pointer-based model card reorder (LIVE READS #models grid).
+// v1.2.18 smooth pointer-based model card reorder (LIVE READS #models grid; v1.2.20: two sections, drag stays in its section).
 // Native HTML5 drag (draggable="true") is unreliable inside Tauri 2's WebView2 (its own drag-drop handler eats or
 // stutters the drag), shows no lifted card and no drop position, and dropping on the 8 px grid gap was lost. This module
 // replaces it with Pointer Events:
@@ -20,6 +20,27 @@ export const PLACEHOLDER_CLASS = "mcard-placeholder";
 export const GHOST_CLASS = "mcard-ghost";
 export const BAR_CLASS = "mcard-drop-bar";
 export const GHOST_LIFT = "scale(1.035) rotate(-0.8deg)";
+
+/**
+ * v1.2.20 pure: does this provider run on a metered quota (weekly / 5-hour windows)? Flagship CLIs and anything that
+ * reports a 7d or 5h usage percentage are "Quota models"; the rest (Copilot, Qwen Code, Aider, OpenCode, Ollama,
+ * LM Studio, custom local:* servers) are "Budget, BYOK & Local".
+ */
+export function isQuotaProvider(p) {
+  return !!p && (p.tier === "flagship" || p.usage?.weeklyPct != null || p.usage?.fiveHPct != null);
+}
+
+/**
+ * v1.2.20 pure: split the providers rendered in LIVE READS into the two #models sections, each keeping its relative
+ * priority order. Shown = installed, or reporting weekly usage; the rest are counted as `hidden` ("+N not installed").
+ */
+export function splitModelGroups(providers) {
+  const list = Array.isArray(providers) ? providers : [];
+  const shown = list.filter((p) => p && (p.available || p.usage?.weeklyPct != null));
+  const quota = []; const unmetered = [];
+  for (const p of shown) (isQuotaProvider(p) ? quota : unmetered).push(p);
+  return { quota, unmetered, hidden: list.length - shown.length };
+}
 
 /**
  * Pure: move `dragId` so it sits right before `insertBeforeId` (null / unknown = the end). Unknown dragId = unchanged copy.
@@ -103,10 +124,12 @@ export function measureCards(box, selector = ".mcard") {
 
 /**
  * attachModelDrag(box, { onDrop({ dragId, insertBeforeId, insertIndex }), onEnd({ dropped, cancelled }) }) -> controller
+ * v1.2.20: a grabbed card is measured and dropped only among the cards of its own `group` container (`.models-grid`),
+ * so the drop slot never snaps across the Quota / Budget, BYOK & Local sections. onDrop also receives `groupIds`.
  * controller: { isDragging(), cancel(), destroy() }. onDrop runs only for drops that change the order; onEnd always
  * runs after a real drag (dropped or cancelled), after every ghost / bar / class has been removed.
  */
-export function attachModelDrag(box, { selector = ".mcard", ignore = DRAG_IGNORE, slop = DRAG_SLOP, gap = 8, onDrop, onEnd, raf, caf } = {}) {
+export function attachModelDrag(box, { selector = ".mcard", group = ".models-grid", ignore = DRAG_IGNORE, slop = DRAG_SLOP, gap = 8, onDrop, onEnd, raf, caf } = {}) {
   const doc = box.ownerDocument || globalThis.document; const win = doc.defaultView || globalThis.window;
   let press = null; // { pointerId, id, x0, y0 } between pointerdown and activation
   let drag = null; // active drag state
@@ -149,7 +172,9 @@ export function attachModelDrag(box, { selector = ".mcard", ignore = DRAG_IGNORE
     ghost.setAttribute("aria-hidden", "true");
     Object.assign(ghost.style, { width: `${r.width}px`, height: `${r.height}px`, transformOrigin: `${grabX}px ${grabY}px` });
     const bar = doc.createElement("div"); bar.className = BAR_CLASS; bar.setAttribute("aria-hidden", "true");
-    drag = { pointerId: press.pointerId, id: press.id, card, ghost, bar, grabX, grabY, rects: measureCards(box, selector), dirty: false, slot: null, barH: -1 };
+    // v1.2.20: hit-test only the cards of the grabbed card's own section (Quota models vs Budget, BYOK & Local)
+    const scope = (group && card.closest(group)) || box;
+    drag = { pointerId: press.pointerId, id: press.id, card, scope, ghost, bar, grabX, grabY, rects: measureCards(scope, selector), dirty: false, slot: null, barH: -1 };
     press = null;
     try { card.setPointerCapture?.(drag.pointerId); } catch { /* synthetic pointer */ }
     card.addEventListener("lostpointercapture", lost);
@@ -160,7 +185,7 @@ export function attachModelDrag(box, { selector = ".mcard", ignore = DRAG_IGNORE
   }
   function paint() {
     if (!drag) return;
-    if (drag.dirty) { drag.rects = measureCards(box, selector); drag.dirty = false; }
+    if (drag.dirty) { drag.rects = measureCards(drag.scope, selector); drag.dirty = false; }
     drag.ghost.style.transform = `translate3d(${x - drag.grabX}px, ${y - drag.grabY}px, 0) ${GHOST_LIFT}`;
     const slot = computeDropSlot(drag.rects, x, y, drag.id, { gap });
     drag.slot = slot;
@@ -177,7 +202,7 @@ export function attachModelDrag(box, { selector = ".mcard", ignore = DRAG_IGNORE
     if (drag && e.pointerId === drag.pointerId) {
       e.stopPropagation(); e.preventDefault();
       x = e.clientX; y = e.clientY;
-      if (drag.dirty) drag.rects = measureCards(box, selector);
+      if (drag.dirty) drag.rects = measureCards(drag.scope, selector);
       return end(false, computeDropSlot(drag.rects, x, y, drag.id, { gap }));
     }
     if (press && e.pointerId === press.pointerId) end(true);
@@ -219,7 +244,7 @@ export function attachModelDrag(box, { selector = ".mcard", ignore = DRAG_IGNORE
     doc.body.classList.remove(DRAG_BODY_CLASS);
     if (!cancelled) swallowClick();
     const dropped = !cancelled && !!slot?.changed;
-    if (dropped) { try { onDrop?.({ dragId: d.id, insertBeforeId: slot.insertBeforeId, insertIndex: slot.insertIndex }); } catch (err) { console.warn("[model drag] drop", err); } }
+    if (dropped) { try { onDrop?.({ dragId: d.id, insertBeforeId: slot.insertBeforeId, insertIndex: slot.insertIndex, groupIds: d.rects.map((r) => r.id) }); } catch (err) { console.warn("[model drag] drop", err); } }
     try { onEnd?.({ dropped, cancelled }); } catch (err) { console.warn("[model drag] end", err); }
   }
 

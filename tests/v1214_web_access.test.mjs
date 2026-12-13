@@ -130,12 +130,12 @@ describe("v1.2.14 static wiring", () => {
 });
 
 describe("v1.2.14 release hygiene", () => {
-  test("version 1.2.19 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.20 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.19");
+    assert.equal(pkg.version, "1.2.20");
     assert.match(pkg.scripts.test, /tests\/v1214_web_access\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.19");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.19"$/m);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.20");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.20"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.14/m);
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0, "still zero npm dependencies");
   });

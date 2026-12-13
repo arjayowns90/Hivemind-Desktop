@@ -165,7 +165,7 @@ describe("v1.2: responsive collapse + horizontal edge-dock", () => {
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/, "no horizontal scrollbars anywhere");
     assert.match(css, /\.dock-body\.scroll\s*\{[^}]*overflow-y:\s*auto;\s*overflow-x:\s*hidden;/);
     assert.match(css, /\.dpanel\[data-panel="protocol"\]\s*\{[^}]*container-type:\s*inline-size;/);
-    assert.match(css, /\.models,\s*\.dock-pane\[data-orient="horizontal"\]\s*\.models\s*\{[^}]*display:\s*grid;[^}]*repeat\(auto-fill/);
+    assert.match(css, /\.models-grid,\s*\.dock-pane\[data-orient="horizontal"\]\s*\.models-grid\s*\{[^}]*display:\s*grid;[^}]*repeat\(auto-fill/); // v1.2.20: each #models section is the grid
     assert.match(css, /\.dock-pane\[data-orient="horizontal"\]\s*\.bees\s*\{[^}]*repeat\(auto-fit/);
     // Wonky + button fix: centered SVG crosshair inside flex-centered #btnComposerAdd
     const html = read("web", "index.html");

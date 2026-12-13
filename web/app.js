@@ -30,7 +30,7 @@ import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromK
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
-import { attachModelDrag, applyProviderOrder } from "./model_drag.js"; // v1.2.18 pointer-based card reorder
+import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
 import { createTurnScrubber } from "./turn_scrubber.js";
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
@@ -2352,25 +2352,37 @@ function renderModels() {
   if (modelDrag?.isDragging()) { pendingModelsRender = true; return; }
   pendingModelsRender = false;
   const all = S.prov?.providers || [];
-  const shown = all.filter(isShownProvider);
-  const hidden = all.length - shown.length;
-  setHtml($("#models"), shown.map((p) => {
+  // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
+  // stays each provider's true global priority rank; a drag reorders only within its own section.
+  const { quota, unmetered, hidden } = splitModelGroups(all);
+  const head = (p, n, col) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
+  const card = (p, quotaCard) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
+    const tier = p.tier === "local" ? "local · free" : p.tier;
+    const cls = `mcard ${quotaCard ? "mcard-quota" : "mcard-compact"}${p.enabled === false ? " off" : ""}`;
+    const tip = `${esc(p.label || longName(p.id))} · ${esc(tier)} · drag to reorder priority`;
+    if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}</div>`;
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
-    return `<div class="mcard${p.enabled === false ? " off" : ""}" data-id="${esc(p.id)}" data-tip="${esc(p.label || longName(p.id))} · ${esc(p.tier)} · drag to reorder priority">
-      <div class="mc-title"><span class="n" style="color:${col}">#${n}</span>· ${esc(longName(p.id))}</div>
-      <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${p.tier === "local" ? "free" : fmtPct(u.weeklyPct)}</span></div>
-      <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${p.tier === "local" ? "—" : fmtPct(u.fiveHPct)}</span></div>
-      <div class="mc-foot"><span class="mc-tier">${esc(p.tier)}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div></div>`;
-  }).join("") + (hidden > 0 ? `<div class="muted" style="font-size:11px;align-self:center">+${hidden} not installed</div>` : ""));
+    return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}<div class="mc-bars">
+      <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${fmtPct(u.weeklyPct)}</span></div>
+      <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${fmtPct(u.fiveHPct)}</span></div></div></div>`;
+  };
+  const both = quota.length > 0 && unmetered.length > 0;
+  let html = "";
+  if (quota.length) html += (both ? `<div class="models-sec-head"><span>Quota models</span></div>` : "") + `<div class="models-grid models-quota" data-mgroup="quota">${quota.map((p) => card(p, true)).join("")}</div>`;
+  if (unmetered.length) html += `<div class="models-sec-head"><span>Budget, BYOK &amp; Local</span></div><div class="models-grid models-compact" data-mgroup="unmetered">${unmetered.map((p) => card(p, false)).join("")}</div>`;
+  if (hidden > 0) html += `<div class="models-hidden muted">+${hidden} not installed</div>`;
+  setHtml($("#models"), html);
 }
 {
   // v1.2.18: Pointer Events reorder (web/model_drag.js) — native HTML5 drag is unreliable in WebView2.
   const box = $("#models");
   modelDrag = attachModelDrag(box, {
-    onDrop: async ({ dragId, insertBeforeId }) => {
+    gap: 6,
+    onDrop: async ({ dragId, insertBeforeId, groupIds }) => {
       const all = S.prov?.providers || [];
-      const order = applyProviderOrder(all.map((p) => p.id), all.filter(isShownProvider).map((p) => p.id), dragId, insertBeforeId);
+      // v1.2.20: section-scoped - only the dragged card's section moves; every other provider keeps its slot
+      const order = applyProviderOrder(all.map((p) => p.id), groupIds?.length ? groupIds : all.filter(isShownProvider).map((p) => p.id), dragId, insertBeforeId);
       // optimistic: show the new order at once (no snap-back flash), then persist and re-read the server's truth
       const byId = new Map(all.map((p) => [p.id, p]));
       S.prov = { ...S.prov, order, providers: order.map((id) => byId.get(id)).filter(Boolean) };

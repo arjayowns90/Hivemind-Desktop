@@ -138,7 +138,7 @@ describe("v1.2.18 static wiring", () => {
   test("no native HTML5 drag on model cards", () => {
     assert.doesNotMatch(app, /class="mcard[^>]*draggable/);
     assert.doesNotMatch(app, /box\.addEventListener\("(dragstart|dragover|drop|dragend)"/);
-    assert.match(app, /import \{ attachModelDrag, applyProviderOrder \} from "\.\/model_drag\.js";/);
+    assert.match(app, /import \{ attachModelDrag, applyProviderOrder(, splitModelGroups)? \} from "\.\/model_drag\.js";/);
   });
   test(".mcard is excluded from both the immediate pane drag and the press-and-hold pane move", () => {
     assert.ok(BODY_DRAG_EXCLUDE.split(", ").includes(".mcard"));
@@ -175,7 +175,9 @@ describe("v1.2.18 static wiring", () => {
 const BROWSER = findBrowser();
 const LEFTOVER_JS = `(() => ({ ghost: document.querySelectorAll(".mcard-ghost").length, bar: document.querySelectorAll(".mcard-drop-bar").length, body: document.body.classList.contains("mcard-dragging-body"), placeholder: document.querySelectorAll(".mcard-placeholder").length, dragging: window.__hmd.modelDrag().dragging }))()`;
 const CLEAN = { ghost: 0, bar: 0, body: false, placeholder: 0, dragging: false };
-const CARDS_JS = `[...document.querySelectorAll("#models .mcard")].map((el) => { const r = el.getBoundingClientRect(); return { id: el.dataset.id, left: r.left, top: r.top, width: r.width, height: r.height }; })`;
+// v1.2.20: drags stay inside their own section (.models-grid); this suite drives the Quota models section
+const QCARDS = `#models .models-quota .mcard`;
+const CARDS_JS = `[...document.querySelectorAll("${QCARDS}")].map((el) => { const r = el.getBoundingClientRect(); return { id: el.dataset.id, left: r.left, top: r.top, width: r.width, height: r.height }; })`;
 const ORDER_JS = `fetch("/api/providers?token=" + encodeURIComponent(sessionStorage.getItem("hmd_access_token") || "")).then((r) => r.json()).then((j) => j.providers.map((p) => p.id))`;
 const SPY_JS = `(() => { window.__prioCalls = []; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes("/api/priority")) window.__prioCalls.push(JSON.parse(o?.body || "{}")); return f(u, o); }; return true; })()`;
 const FRAMES_JS = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`;
@@ -186,10 +188,10 @@ describe("v1.2.18 real headless Chrome: pointer-based model card reorder", { ski
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true } });
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1600, height: 1000 });
     await page.evaluate(`window.__hmd.dock.openPanel("models"); true`);
-    await page.waitFor(`document.querySelectorAll("#models .mcard").length >= 3 && document.querySelector("#models .mcard").getBoundingClientRect().width > 40`);
+    await page.waitFor(`document.querySelectorAll("${QCARDS}").length >= 3 && document.querySelector("#models .mcard").getBoundingClientRect().width > 40`);
     await sleep(300);
     // every card is really on screen and hit-testable (no tab, header or overlay covering it)
-    await page.waitFor(`[...document.querySelectorAll("#models .mcard")].every((c) => { const r = c.getBoundingClientRect(); return document.elementFromPoint(r.left + 20, r.top + 10)?.closest(".mcard") === c; })`);
+    await page.waitFor(`[...document.querySelectorAll("${QCARDS}")].every((c) => { const r = c.getBoundingClientRect(); return document.elementFromPoint(r.left + 20, r.top + 10)?.closest(".mcard") === c; })`);
     await page.evaluate(SPY_JS);
   });
   after(async () => { const removed = await page?.close(); assert.notEqual(removed, false, "temp Chrome profile removed"); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
@@ -230,14 +232,14 @@ describe("v1.2.18 real headless Chrome: pointer-based model card reorder", { ski
     await release(tx, ty);
     assert.deepEqual(await page.evaluate(LEFTOVER_JS), CLEAN, "nothing left behind after the drop");
     const expectShown = reorderIds(ids, src.id, slot.insertBeforeId);
-    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#models .mcard")].map((c) => c.dataset.id)`), expectShown, "optimistic order shown at once");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("${QCARDS}")].map((c) => c.dataset.id)`), expectShown, "optimistic order shown at once");
     const expectAll = applyProviderOrder(all0, ids, src.id, slot.insertBeforeId);
     await page.waitFor(`window.__prioCalls.length === 1`);
     assert.deepEqual(await page.evaluate(`window.__prioCalls[0]`), { order: expectAll });
     const t0 = Date.now(); let all1; while (Date.now() - t0 < 5000) { all1 = await page.evaluate(ORDER_JS); if (JSON.stringify(all1) === JSON.stringify(expectAll)) break; await sleep(80); }
     assert.deepEqual(all1, expectAll, "server order"); assert.deepEqual(demo.app.store.state.order.filter((id) => all1.includes(id)), expectAll);
     await sleep(300);
-    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#models .mcard")].map((c) => c.dataset.id)`), expectShown, "stays put after refreshProviders");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("${QCARDS}")].map((c) => c.dataset.id)`), expectShown, "stays put after refreshProviders");
     assert.equal((await page.evaluate("window.__hmd.modelDrag()")).pending, false);
   });
 
@@ -249,7 +251,7 @@ describe("v1.2.18 real headless Chrome: pointer-based model card reorder", { ski
   };
   const unchanged = async (cards) => {
     await sleep(200);
-    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#models .mcard")].map((c) => c.dataset.id)`), cards.map((c) => c.id));
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("${QCARDS}")].map((c) => c.dataset.id)`), cards.map((c) => c.id));
   };
 
   test("Escape cancels: everything removed at once, no request, order unchanged", async () => {
