@@ -6,11 +6,11 @@
 
 export const WELCOME = Object.freeze({
   title: "Welcome to Hivemind Desktop",
-  lead: "Your local hive for every AI CLI on this PC.",
+  lead: "Your local hive for every AI CLI and local model on this PC.",
   bullets: Object.freeze([
-    "Talk to Queen Bee: she splits work into waves and sends worker bees to Claude Code, Codex, Antigravity, local models and more.",
-    "Live 7-day and 5-hour quotas steer every request to the right seat, so you never burn a limit by surprise.",
-    "Every pane docks, tabs and pops out, and every shortcut is yours to change.",
+    "Per-task smart routing: Queen Bee plans & reviews, light jobs use Local or Budget models first, heavy coding follows your priority order, and special tasks (video, PDFs, images, charts, reviews) auto-route or offer a model picker.",
+    "Live 7-day and 5-hour quotas with BURN / NORMAL / SAVE pace rules steer every request so you never blow through a limit by surprise.",
+    "One unified Projects & Threads sidebar, click-to-annotate images, Tab-to-accept next prompt suggestions, and full drag-and-drop docking.",
   ]),
 });
 
@@ -19,32 +19,32 @@ export const TOUR_STEPS = Object.freeze([
   {
     id: "threads", title: "Projects & Threads",
     targets: ['[data-panel="threads"]'],
-    body: "Projects and threads share one list on the left: open a project folder to see its chats, and use the folder icon on any chat to put it into a project. Use <b>↓ Import</b> to bring in chats from Claude Code, Codex and Antigravity, and drag a thread out into its own pane.",
+    body: "Projects and threads share one list on the left: open a project folder to see its chats, and click the folder icon on any chat to move it (or copy an imported chat) into a project. Use <b>↓ Import</b> for live-synced Claude Code, Codex and Antigravity chats, drag a thread out into its own pane, or shrink the sidebar down to a slim icon rail.",
   },
   {
     id: "chat", title: "Chat & Commands Strip",
     targets: ["#composerWrap", '[data-panel="commands"]'],
-    body: "Talk to Queen Bee here. The quick <b>/g /o /a /f /n</b> pills pick a seat, <b>+</b> adds context and attachments, and the pills show model, permissions and the context meter. The mic starts inline voice.",
+    body: "Talk to Queen Bee or pick any direct model. Quick <b>/g /o /a /f /n</b> pills force a seat, special tasks (YouTube, video, PDFs, image gen, charts, reviews) auto-route or pop a picker, and faint <b>Tab</b> ghost text suggests your next prompt with zero extra calls. Click any chat image full-window and hit <b>Annotate</b> to sketch or drop numbered comment pins, and use the left-edge scrubber on long chats.",
   },
   {
     id: "usage", title: "Live Usage & Model Controls",
     targets: ['[data-panel="charts"]', '[data-panel="models"]'],
-    body: "Live 7-day and 5-hour quotas for every seat. Drag model cards left to right to set priority, and toggle each one between <b>BURN</b>, <b>NORMAL</b> and <b>SAVE</b>.",
+    body: "Live 7-day and 5-hour quotas sit above two compact groups: <b>Quota models</b> and <b>Budget, BYOK &amp; Local</b> (BYOK tools like Aider &amp; OpenCode stay hidden until you add an API key). Drag cards to set priority and toggle <b>BURN</b> (ignore pace), <b>NORMAL</b> (follow pace line) or <b>SAVE</b> (locked off). Light tasks prefer Local/Budget first; coding follows your drag order.",
   },
   {
     id: "protocol", title: "Protocol & Wave + Bees",
     targets: ['[data-panel="protocol"]', '[data-panel="bees"]'],
-    body: "Control the pace: <b>Full Tilt</b>, <b>Normal</b>, <b>Wind Down</b> or <b>End Now</b>. Watch Queen Bee and the Queued, Buzzing and Finished bees as each wave runs.",
+    body: "Control the pace: <b>Full Tilt</b> (parallel workers), <b>Normal</b> (one at a time), <b>Wind Down</b> (finish active work) or <b>End Now</b> (stop everything). Watch Queen Bee (read-only planner &amp; reviewer with 15% Claude 5h reserve) and your Queued, Buzzing and Finished bees live.",
   },
   {
     id: "docking", title: "Docking & Layout Editor",
     targets: ["#btnLayout", "#btnLock"],
-    body: "Drag any divider to an edge to dock a pane fully closed into an edge tab. <b>Alt+L</b> opens the Visual Layout Editor, press and hold on a pane to drag it, and <b>Ctrl+Z</b> undoes a layout change.",
+    body: "Drag empty panel space or a slim header to move any pane, drag dividers to resize smoothly (or to an edge to dock closed), and click <b>Annotate</b> to auto-focus your workspace. <b>Alt+L</b> opens the Visual Layout Editor and <b>Ctrl+Z</b> undoes any layout change.",
   },
   {
     id: "search", title: "Quick Search, Keybinds & System Tray",
     targets: ["#btnSettings", "#winctl"],
-    body: "<b>Ctrl+K</b> jumps anywhere. Customize every shortcut in <b>Settings › Keybinds</b>, and <b>×</b> tucks Hivemind into the Windows system tray so your bees keep working.",
+    body: "<b>Ctrl+K</b> jumps anywhere. Tune themes, Global Rules, Smart Routing defaults, Tab suggestions, and every shortcut in <b>Settings › Keybinds</b>. Clicking <b>×</b> tucks Hivemind into the Windows system tray so your bees keep working.",
   },
 ].map((s) => Object.freeze({ ...s, targets: Object.freeze([...s.targets]) })));
 

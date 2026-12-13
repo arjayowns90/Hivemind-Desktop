@@ -53,12 +53,12 @@ export const PROVIDER_CATALOG = {
   },
   aider: {
     label: "Aider", short: "Aider", cli: "aider", runner: "generic",
-    model: "", effort: "medium", tier: "mid", quotaGroup: "aider",
+    model: "", effort: "medium", tier: "mid", quotaGroup: "aider", requiresApiKey: true,
     capabilities: [...CODE_CAPS, "boilerplate"], defaultPrio: "normal",
   },
   opencode: {
     label: "OpenCode", short: "OpenCode", cli: "opencode", runner: "generic",
-    model: "", effort: "medium", tier: "mid", quotaGroup: "opencode",
+    model: "", effort: "medium", tier: "mid", quotaGroup: "opencode", requiresApiKey: true,
     capabilities: [...CODE_CAPS, "summarize", "boilerplate"], defaultPrio: "normal",
   },
   ollama: {
@@ -436,29 +436,68 @@ export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetch
   return Object.fromEntries(res.map((r) => [r.id, r]));
 }
 
-/**
- * Full discovery: CLIs + local servers -> provider list (catalog merged with availability).
- * Custom local endpoints become extra `local:<id>` providers.
- */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false } = {}) {
-  const clis = discoverClis({ overrides, env, platform, home, skipPath });
-  if (verify) {
-    const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
-    for (const v of verified) clis[v.cli] = v;
+// ---------------------------------------------------------------- v1.2.21 BYOK (bring-your-own-key) harnesses
+
+/** Standard LLM API key env vars a BYOK harness (Aider, OpenCode) can pick up on its own. Presence only - never read. */
+export const BYOK_ENV_VARS = Object.freeze([
+  "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY", "XAI_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "AZURE_API_KEY",
+]);
+
+/** The CLI's own config / auth files whose mere existence means the user already set it up. Paths only. */
+export function byokConfigPaths(cli, { env = process.env, home = os.homedir(), platform = process.platform } = {}) {
+  const h = String(home || "");
+  const out = [];
+  if (cli === "aider") {
+    if (h) out.push(path.join(h, ".aider.conf.yml"), path.join(h, ".aider.env"));
+  } else if (cli === "opencode") {
+    if (h) out.push(path.join(h, ".local", "share", "opencode", "auth.json"), path.join(h, ".config", "opencode", "opencode.json"), path.join(h, ".config", "opencode", "config.json"));
+    if (platform === "win32") for (const v of ["APPDATA", "LOCALAPPDATA"]) if (env?.[v]) out.push(path.join(env[v], "opencode", "auth.json"));
   }
-  const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl });
+  return out;
+}
+
+/**
+ * v1.2.21: is a BYOK harness ready to run? Strictly boolean presence checks - it NEVER reads, parses, logs or returns a
+ * secret value (env vars are only tested for non-emptiness, config files only for existence).
+ * true when: Hivemind's own key store holds a key, OR any standard LLM API key env var is non-empty, OR the CLI's own
+ * config / auth file exists.
+ */
+export function hasByokConfig(cli, { env = process.env, home = os.homedir(), platform = process.platform, hasStoredKey = false, exists = isFile } = {}) {
+  if (hasStoredKey === true) return true;
+  const e = env && typeof env === "object" ? env : {};
+  if (BYOK_ENV_VARS.some((k) => typeof e[k] === "string" && e[k].trim() !== "")) return true;
+  for (const f of byokConfigPaths(cli, { env: e, home, platform })) {
+    try { if (exists(f)) return true; } catch { /* unreadable: treat as absent */ }
+  }
+  return false;
+}
+
+/**
+ * Pure: CLI + local probe results -> provider map (catalog merged with availability).
+ * v1.2.21: a `requiresApiKey` harness that IS installed but has no key anywhere stays `installed: true` (binPath kept)
+ * with `configured: false, needsApiKey: true, available: false`, so it is never shown as a card nor routed to.
+ */
+export function buildProviders({ clis = {}, local = {}, localModel = "", env = process.env, platform = process.platform, home = os.homedir(), hasStoredKey = false, exists = isFile } = {}) {
   const providers = {};
   const choose = (l) => pickLocalModel(l?.models || [], { preferred: localModel, sizes: l?.modelSizes || {} });
   for (const [id, cat] of Object.entries(PROVIDER_CATALOG)) {
     if (cat.cli) {
       const c = clis[cat.cli];
-      const available = Boolean(c?.found) && c?.available !== false;
-      providers[id] = { id, ...cat, available, binPath: c?.path || null, discovery: c?.status || c?.source || "not_found" };
+      const installed = Boolean(c?.found);
+      let available = installed && c?.available !== false;
+      let configured = true; let needsApiKey = false;
+      if (cat.requiresApiKey && installed) {
+        configured = hasByokConfig(cat.cli, { env, home, platform, hasStoredKey, exists });
+        needsApiKey = !configured;
+        if (needsApiKey) available = false;
+      }
+      providers[id] = { id, ...cat, available, installed, configured, needsApiKey, binPath: c?.path || null, discovery: needsApiKey ? "needs_api_key" : (c?.status || c?.source || "not_found") };
     } else if (cat.local) {
       const l = local[id];
       const available = Boolean(l?.reachable);
       const pick = choose(l);
-      providers[id] = { id, ...cat, available, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: available ? "reachable" : (l?.error || "offline") };
+      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: available ? "reachable" : (l?.error || "offline") };
     }
   }
   for (const [lid, l] of Object.entries(local)) {
@@ -468,9 +507,25 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
     providers[id] = {
       id, label: `${lid} (local)`, short: lid, local: l.kind, runner: "local", tier: "local", quotaGroup: "local",
       capabilities: [...PROVIDER_CATALOG.ollama.capabilities], defaultPrio: "burn", effort: "medium",
-      available: l.reachable, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: l.reachable ? "reachable" : (l.error || "offline"),
+      available: l.reachable, configured: true, needsApiKey: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: l.reachable ? "reachable" : (l.error || "offline"),
     };
   }
+  return providers;
+}
+
+/**
+ * Full discovery: CLIs + local servers -> provider list (catalog merged with availability).
+ * Custom local endpoints become extra `local:<id>` providers.
+ * hasStoredKey: boolean only (Hivemind's key store has an OpenAI / Anthropic key) - never the key itself.
+ */
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile } = {}) {
+  const clis = discoverClis({ overrides, env, platform, home, skipPath });
+  if (verify) {
+    const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
+    for (const v of verified) clis[v.cli] = v;
+  }
+  const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl });
+  const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists });
   return { at: Date.now(), clis, local, providers };
 }
 

@@ -59,8 +59,9 @@ describe("v1.2.20 unit: splitModelGroups", () => {
     const g = splitModelGroups(PROVIDERS);
     assert.ok(g.quota.every((p) => PROVIDERS.includes(p)));
     assert.equal(g.quota.length + g.unmetered.length + g.hidden, PROVIDERS.length);
-    assert.deepEqual(splitModelGroups([]), { quota: [], unmetered: [], hidden: 0 });
-    assert.deepEqual(splitModelGroups(undefined), { quota: [], unmetered: [], hidden: 0 });
+    const empty = { quota: [], unmetered: [], hidden: 0, needsApiKey: [], notInstalled: [] }; // v1.2.21: + needsApiKey / notInstalled
+    assert.deepEqual(splitModelGroups([]), empty);
+    assert.deepEqual(splitModelGroups(undefined), empty);
   });
 });
 
@@ -100,11 +101,12 @@ describe("v1.2.20 static wiring", () => {
   const rm = app.slice(app.indexOf("function renderModels()"), app.indexOf("// v1.2.18: Pointer Events reorder"));
   test("renderModels builds two .models-grid sections from splitModelGroups", () => {
     assert.match(app, /import \{ attachModelDrag, applyProviderOrder, splitModelGroups \} from "\.\/model_drag\.js";/);
-    assert.match(rm, /const \{ quota, unmetered, hidden \} = splitModelGroups\(all\);/);
+    assert.match(rm, /const \{ quota, unmetered, hidden(, needsApiKey, notInstalled)? \} = splitModelGroups\(all\);/);
     assert.match(rm, /<div class="models-grid models-quota" data-mgroup="quota">/);
     assert.match(rm, /<div class="models-sec-head"><span>Quota models<\/span><\/div>/);
     assert.match(rm, /<div class="models-sec-head"><span>Budget, BYOK &amp; Local<\/span><\/div><div class="models-grid models-compact" data-mgroup="unmetered">/);
-    assert.match(rm, /<div class="models-hidden muted">\+\$\{hidden\} not installed<\/div>/);
+    assert.match(rm, /<div class="models-hidden muted"( data-tip="\$\{esc\(tip\)\}")?>/); // v1.2.21: "+N not installed · N need API key"
+    assert.match(rm, /`\+\$\{notInstalled\.length\} not installed`/);
     assert.match(rm, /const n = all\.indexOf\(p\) \+ 1;/, "#n stays the true global priority rank");
   });
   test("slim cards: name + pill in .mc-head, no .mc-foot, tier lives in the tooltip", () => {
@@ -131,13 +133,13 @@ describe("v1.2.20 static wiring", () => {
     assert.match(css, /\.models-sec-head::before, \.models-sec-head::after \{ content: ""; flex: 1 1 auto; height: 1px; background: var\(--line\); \}/);
     assert.doesNotMatch(css, /\.mc-foot/);
   });
-  test("version 1.2.20 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.21 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.20");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.20");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.20"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.20"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.20/);
+    assert.equal(pkg.version, "1.2.21");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.21");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.21"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.21"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.21/);
     assert.match(pkg.scripts.test, /tests\/v1220_slim_model_cards\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.20") > 0 && cl.indexOf("## v1.2.20") < cl.indexOf("## v1.2.19"));

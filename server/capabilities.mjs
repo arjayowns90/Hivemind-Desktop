@@ -156,7 +156,8 @@ export function detectCapabilities(text, { attachments = [] } = {}) {
 
 // ---------------------------------------------------------------- options + routing
 
-const usable = (p) => Boolean(p) && p.available !== false && p.enabled !== false;
+// v1.2.21: never offer a BYOK harness that is installed but still waiting for an API key.
+const usable = (p) => Boolean(p) && p.available !== false && p.enabled !== false && p.needsApiKey !== true;
 /** Does the message start with a slash command (/o, /n, /council, /skill ...)? */
 export const startsWithSlash = (text) => /^\s*\/[A-Za-z]/.test(String(text || ""));
 

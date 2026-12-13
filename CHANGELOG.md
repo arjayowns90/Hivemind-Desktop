@@ -2,6 +2,26 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.21
+
+**Aider and OpenCode stay hidden until they have an API key**
+- Aider and OpenCode are bring-your-own-key tools. When one is installed but has no key, it no longer shows up as a
+  model card in **Budget, BYOK & Local**, and Smart Capability Routing, Code Review pickers and auto-routing skip it.
+- A key counts as set up when Hivemind's own key store has an OpenAI or Anthropic key, when a standard LLM key
+  environment variable is set (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` and others), or when the
+  tool's own config or auth file exists (`~/.aider.conf.yml`, `~/.local/share/opencode/auth.json` and similar). These
+  checks only test whether something is present. Hivemind never reads, logs or returns a key's value.
+- Once a key is found, the card appears on its own. Saving or clearing a key in Settings refreshes the cards right away.
+- The note under the cards now separates the two cases, for example "+2 not installed · 2 need API key", and its
+  tooltip lists the names.
+
+**Refreshed Welcome & Quick Tour**
+- Updated the Welcome card and all 6 interactive spotlight steps (`web/quick_tour.js`) to cover per-task routing
+  (Queen Bee planning/reviews, Local/Budget for light tasks, drag order + BURN/NORMAL/SAVE pace rules for coding,
+  Smart Capability Routing & model pickers), two-group Model Controls with hidden unconfigured BYOK tools, the slim
+  icon rail sidebar, full-window image click + `Annotate` sketch/comment pins, `Tab`-to-accept ghost prompt
+  suggestions, and the chat turn scrubber.
+
 ## v1.2.20
 
 **Slimline model controls in two groups**

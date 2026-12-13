@@ -226,7 +226,10 @@ export async function startServer({
 
   // ---- discovery (cached) ----
   let disc = null; let discAt = 0; let discInflight = null;
-  const runDiscover = discover || ((settings, { verify }) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify }));
+  // v1.2.21: BYOK harnesses (Aider / OpenCode) also count a key saved in Hivemind's own key store - boolean status only,
+  // the plaintext never reaches discovery or any provider object. (keystore is created below; discovery runs lazily.)
+  const storedKeyPresent = () => { try { const st = keystore.status(); return st.hasOpenAiKey === true || st.hasAnthropicKey === true; } catch { return false; } };
+  const runDiscover = discover || ((settings, { verify }) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent() }));
   const getDiscovery = async ({ force = false } = {}) => {
     if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
     if (discInflight) return discInflight;
@@ -494,7 +497,10 @@ export async function startServer({
     store, keystore, orchestrator, endNow, emit: broadcast,
     getUsage: async () => (await providersPayload()).providers.map((p) => ({ id: p.id, weeklyPct: p.usage?.weeklyPct ?? null, fiveHPct: p.usage?.fiveHPct ?? null })),
     getHardware: () => hardwareSnapshot(),
-    onSecretsChanged: async (name) => { if (name === "anthropicApiKey") { await refreshSecrets(); broadcast("safety", store.getSafety()); } },
+    onSecretsChanged: async (name) => {
+      if (name === "anthropicApiKey") { await refreshSecrets(); broadcast("safety", store.getSafety()); }
+      disc = null; broadcast("discovery", { reason: "keys" }); // v1.2.21: a saved / cleared key can show or hide BYOK harnesses
+    },
     ...(voiceFetch ? { fetchImpl: voiceFetch } : {}),
   });
 

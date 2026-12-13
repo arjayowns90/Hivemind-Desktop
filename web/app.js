@@ -2345,7 +2345,7 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
 $("#cmdStrip").addEventListener("click", () => autosizeComposer());
 const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
 // v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
-const isShownProvider = (p) => p.available || usageOf(p).weeklyPct != null;
+const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey; // v1.2.21: BYOK w/o key stays hidden
 let modelDrag = null; let pendingModelsRender = false;
 function renderModels() {
   // v1.2.18: background SSE / telemetry redraws wait while a card is being dragged (the drag owns #models' DOM)
@@ -2354,7 +2354,7 @@ function renderModels() {
   const all = S.prov?.providers || [];
   // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
   // stays each provider's true global priority rank; a drag reorders only within its own section.
-  const { quota, unmetered, hidden } = splitModelGroups(all);
+  const { quota, unmetered, hidden, needsApiKey, notInstalled } = splitModelGroups(all);
   const head = (p, n, col) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
   const card = (p, quotaCard) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
@@ -2371,7 +2371,14 @@ function renderModels() {
   let html = "";
   if (quota.length) html += (both ? `<div class="models-sec-head"><span>Quota models</span></div>` : "") + `<div class="models-grid models-quota" data-mgroup="quota">${quota.map((p) => card(p, true)).join("")}</div>`;
   if (unmetered.length) html += `<div class="models-sec-head"><span>Budget, BYOK &amp; Local</span></div><div class="models-grid models-compact" data-mgroup="unmetered">${unmetered.map((p) => card(p, false)).join("")}</div>`;
-  if (hidden > 0) html += `<div class="models-hidden muted">+${hidden} not installed</div>`;
+  if (hidden > 0) {
+    // v1.2.21: "+2 not installed · 2 need API key" - BYOK harnesses (Aider / OpenCode) stay hidden until a key exists
+    const keyTxt = `${needsApiKey.length} ${needsApiKey.length === 1 ? "needs" : "need"} API key`;
+    const txt = notInstalled.length && needsApiKey.length ? `+${notInstalled.length} not installed · ${keyTxt}` : needsApiKey.length ? `+${keyTxt}` : `+${notInstalled.length} not installed`;
+    const names = (l) => l.filter(Boolean).map((p) => longName(p.id)).join(", ");
+    const tip = [needsApiKey.length ? `Needs API key: ${names(needsApiKey)}` : "", notInstalled.length ? `Not installed: ${names(notInstalled)}` : ""].filter(Boolean).join(" · ");
+    html += `<div class="models-hidden muted" data-tip="${esc(tip)}">${esc(txt)}</div>`;
+  }
   setHtml($("#models"), html);
 }
 {
