@@ -190,7 +190,9 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   assert.ok(after2[0].meta.compactedCount >= 8);
   assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens < 200_000, "compacted below the limit");
   const queenPrompt = calls.find((c) => c.provider.id === "fable").prompt;
-  assert.equal(queenPrompt.split("b".repeat(180_000)).length - 1, 3, "only the 3 newest big turns reach the Queen verbatim");
+  // v1.2.15: the 3 newest big bee turns survive compaction, but a fresh session's history clips each [worker] line
+  assert.equal(queenPrompt.split("b".repeat(1000)).length - 1, 0, "raw bee output never reaches the Queen verbatim");
+  assert.equal((queenPrompt.match(/^\[worker\] big \d b+ …\[clipped/gm) || []).length, 3, "only the 3 newest big turns remain (clipped)");
   assert.ok(queenPrompt.includes("What next?"));
 });
 
@@ -362,7 +364,7 @@ test("composer steer / draft helpers + Bees 'Steer / Follow-up' menu item", () =
   ];
   const short = (p) => ({ codex: "Astra", qwen: "Qwen" })[p] || p;
   assert.deepEqual(steerableBees(workers).map((b) => [b.w.id, b.kind]), [["w_bbbb2222", "queued"], ["w_aaaa1111", "buzzing"]]);
-  assert.equal(beeDisplayName(workers[0], short), "Astra 1111"); assert.equal(beeDisplayName({ id: "x", name: "Docs bee" }), "Docs bee");
+  assert.equal(beeDisplayName(workers[0], short), "Worker bee"); assert.equal(beeDisplayName({ id: "x", name: "Docs bee" }), "Docs bee"); // v1.2.15: readable bee name, never an id fragment
   assert.deepEqual(modelPillLabel({ steer: { kind: "queued", name: "Qwen 2222" } }), ["⏳", "Qwen 2222"]);
   assert.deepEqual(modelPillLabel({ steer: { kind: "buzzing", name: "Astra 1111" } }), ["🐝", "Astra 1111"]);
   assert.deepEqual(modelPillLabel({}), ["👑", "Queen"]);
@@ -440,7 +442,7 @@ test("scheduler: missed tasks fire staggered (oldest first), never all in the sa
   const c = f.s.create({ title: "C", prompt: "c", schedule: every5 });
   f.advance(60 * 60_000); // "HMD was closed" for an hour
   await f.s.tick();
-  assert.deepEqual(slept, [10_000, 20_000], "production gap 10 s");
+  assert.deepEqual(slept, [10_000, 10_000], "production gap 10 s, each start chained after the previous one");
   assert.deepEqual(f.sent.map((x) => x.text), ["a", "b", "c"]);
   assert.ok([a, b, c].every((t) => f.s.list().find((x) => x.id === t.id).lastStatus === "done"));
 

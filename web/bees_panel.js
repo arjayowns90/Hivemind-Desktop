@@ -16,12 +16,31 @@ export const FINISHED_LIMIT = 24;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isQueen = (w) => w?.role === "queen";
+/** v1.2.15: task type -> short label for generated bee names ("Fix bee 2"); mirrors server/state_store.mjs. */
+export const BEE_TASK_LABELS = Object.freeze({
+  code: "Code", fix: "Fix", build: "Build", test: "Test", read_heavy: "Reader", web_research: "Research",
+  summarize: "Summary", boilerplate: "Draft", queen: "Queen", plan: "Plan", review: "Review",
+});
+const ID_LIKE = /^(?:w|queen|direct|run|q)_[\w-]*$|^[a-z0-9]{8,}(?:_[a-z0-9]+)+$/i;
+/**
+ * v1.2.15: readable name for any worker record, never its raw id (the id stays in data-id / tooltips). Order: the
+ * stored name, a Direct chat's model label, else "<Task> bee <n>" (n from the dispatch index inside an old id).
+ */
+export function beeName(w) {
+  if (!w) return "Worker bee";
+  const own = typeof w.name === "string" ? w.name.trim() : "";
+  if (own && !ID_LIKE.test(own)) return own;
+  if (w.role === "direct") return String(w.modelLabel || "").trim() || "Direct chat";
+  const base = `${BEE_TASK_LABELS[w.taskType] || "Worker"} bee`;
+  const idx = /^w_[a-z0-9]+_(\d+)_/i.exec(String(w.id || ""));
+  return idx ? `${base} ${Number(idx[1]) + 1}` : base;
+}
 /** v1.2.5: visible bee name. The Queen is always "Queen Bee" (never a raw id like queen_mxiv3iyf_uvyu); data-id keeps the real id. */
 export function beeDisplayName(w) {
   if (!w) return "Queen Bee";
   if (isQueen(w) || /^queen[_-]/i.test(String(w.id || ""))) return "Queen Bee";
-  if (w.role === "direct") return w.name || "Direct chat"; // v1.2.6
-  return w.name || w.id;
+  if (w.role === "direct") return (typeof w.name === "string" && w.name.trim() && !ID_LIKE.test(w.name.trim()) ? w.name.trim() : "") || "Direct chat"; // v1.2.6
+  return beeName(w);
 }
 
 // ---------------------------------------------------------------- pixel-art bee sprite (16 x 10 grid, crisp edges)
@@ -150,7 +169,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
 
   // 2. Queued
   const queuedHtml = queued.length
-    ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
+    ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 26 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
         <div class="bz-role bz-wait">${esc(firstLine(w.waitReason || w.error || "Waiting for a free worker slot"))}</div></div>
@@ -159,11 +178,11 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
 
   // 3. Buzzing now
   const buzzHtml = buzzing.length
-    ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))}">
+    ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working${w.stopping ? " stopping" : ""}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
         <div class="bz-role">${esc(firstLine(w.task))}</div>${worktreeHtml(w)}</div>
-        <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span><button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop worker" data-tip="Stop this worker">■</button></div></div>`).join("")}</div>`
+        <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 
   // 4. Finished (collapsible grid)
@@ -172,7 +191,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     : finishedOpen ? `<div class="bz-grid">${shown.map((w) => {
       const [cls, mark, label] = STATUS_BADGE[w.status] || STATUS_BADGE.stopped;
       const d = w.startedAt && w.endedAt ? fmtDur(w.endedAt - w.startedAt) : "—";
-      return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector">
+      return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector · ${esc(w.id)}">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
         <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${worktreeHtml(w, { actions: true })}</div></div>`;

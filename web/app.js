@@ -14,14 +14,14 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
-import { beesHtml, beeSections } from "./bees_panel.js";
+import { beesHtml, beeSections, beeDisplayName } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
@@ -86,6 +86,7 @@ const S = {
   live: new Map(), thinking: new Map(), thinkingSince: new Map(), activity: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
   busy: new Set(), queue: new Map(), editing: null, newChatReady: false,
+  held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -613,26 +614,29 @@ function chatPaneTitle(id) { const t = S.st?.threads?.find((x) => x.id === threa
 function createChatPane(id) {
   const tid = threadOfPane(id); if (!tid) return null;
   const el = document.createElement("div");
-  el.className = "dpanel fill chatpane"; el.dataset.tone = "main";
+  el.className = "dpanel fill chatpane"; el.dataset.tone = "main"; el.dataset.chatThread = tid;
   el.innerHTML = `<div class="cp-bar"><span class="cp-t"></span><button type="button" class="btn ghost sm" data-cp="main" data-tip="Open this thread in the main chat"><span aria-hidden="true">→</span><span class="lbl"> Main chat</span></button></div>`
     + `<div class="chat-scroll cp-list chat"></div>`
-    + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread">Send</button></form>`;
+    + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-cp=main]")) { goToThread(tid); return; }
     if (copyReplyFromClick(e.target, S.st?.messages?.[tid], copyText, msgText)) return; // this pane's own thread
     const copyBtn = e.target.closest("[data-copy-code]"); // v1.2.3: code Copy, smart links + attachment chips work here too
     if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
+    if (openImageFrom(e.target)) { e.preventDefault(); return; } // v1.2.15: images / image tiles -> full-window lightbox
     const link = e.target.closest("[data-link-kind]");
     if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
-    const img = e.target.closest("img.att-img"); if (img) sidePreview.showImage(img.dataset.src || img.getAttribute("src"));
   });
+  el.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.closest?.(".cp-list") && openImageFrom(e.target)) e.preventDefault(); });
   const form = el.querySelector(".cp-form"); const ta = form.querySelector("textarea");
-  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  let sendNow = false; // v1.2.15 Alt+Enter: send right away (Send-now semantics) instead of queueing while busy
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendNow = e.altKey && !e.ctrlKey; form.requestSubmit(); } });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const now = sendNow; sendNow = false;
     const text = ta.value.trim(); if (!text) return;
     ta.disabled = true;
-    try { await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text }); ta.value = ""; await refreshState(); }
+    try { const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text, ...(now ? { now: true } : {}) }); ta.value = ""; if (r?.now && r.mode !== "idle") toast(sentNowToast(r), { ms: 2000 }); await refreshState(); }
     catch (err) { toast(err.message, { error: true }); }
     finally { ta.disabled = false; ta.focus(); }
   });
@@ -652,9 +656,10 @@ function renderChatPane(id, force = false) {
   const list = cp.el.querySelector(".cp-list");
   const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
   list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
-    : (msgs.map(transcriptHtml).join("") || '<div class="empty">No messages yet.</div>') + (S.thinking.get(tid) ? '<div class="typing">Queen Bee is thinking…</div>' : "");
+    : (msgs.map(transcriptHtml).join("") || '<div class="empty">No messages yet.</div>') + typingHtml(tid); // v1.2.15: the same live indicator as the main chat
   if (force || atBottom) { cp.unpin?.(); cp.unpin = pinToBottom(list); } // v1.2.13: settles with content-visibility
   cp.el.querySelector(".cp-form").hidden = !th;
+  tickTyping();
 }
 function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
 /** v1.2.8 Live Folder Sync: opening an imported chat checks its CLI log instantly (one stat(); parsed only if it grew). */
@@ -757,7 +762,7 @@ export function md(text) {
   const hit = mdCache.get(key); if (hit !== undefined) return hit;
   const html = renderMarkdown(text);
   const imgs = [...new Set(inlineImageUrls(String(text || ""), window.location.origin))]; // same-origin only (never other local ports)
-  const out = imgs.length ? html + `<div class="thumbs">${imgs.map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" data-tip="Preview in the side panel · right-click for more">`).join("")}</div>` : html;
+  const out = imgs.length ? html + `<div class="thumbs">${imgs.map((u) => `<img class="att-img" src="${esc(withToken(u))}" data-src="${esc(u)}" alt="screenshot" loading="lazy" tabindex="0" role="button" data-tip="Click to view full size · right-click for more">`).join("")}</div>` : html;
   if (mdCache.size >= 4000) mdCache.clear();
   mdCache.set(key, out);
   return out;
@@ -816,12 +821,13 @@ const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[
 function workerCard(w, text, { live = false, usage = null } = {}) {
   const pid = w?.providerId || "";
   // v1.2.6: a Direct model bee shows its friendly model label, never the raw direct_... worker id
-  const name = w?.modelLabel || w?.name || (w?.role === "direct" ? (w?.model || "Direct model") : w?.id) || "worker";
+  // v1.2.15: a hive bee shows its short name ("Fix bee 2"), never the raw w_... id (kept in data-card / the tooltip)
+  const name = w?.modelLabel || (w?.role === "direct" ? (w?.name || w?.model || "Direct model") : beeDisplayName(w));
   const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "";
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
   return `<div class="wcard${collapsed.has(key) ? " collapsed" : ""}" style="--wc:${providerColor(pid)}" data-card="${esc(key)}">
-    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name">${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
+    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name"${w?.id ? ` data-tip="${esc(w.id)}"` : ""}>${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
 }
 
@@ -898,6 +904,8 @@ function renderChat(force = false) {
       // v1.2.7: inline sandboxed visualizations + the "Created / Edited N files" card under the reply
       const rp = importedReplyParts(m);
       html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${vizFramesHtml(rp.visualizations.filter((v) => v.lead), { heightOf: (p) => vizHeights.get(p) })}${md(rp.text)}${vizFramesHtml(rp.visualizations.filter((v) => !v.lead), { heightOf: (p) => vizHeights.get(p) })}${attHtml(m)}${fileChangesHtml(m.meta?.fileChanges)}</div>${msgFootHtml(mi, m, badge)}</div>`);
+    } else if (m.role === "system" && m.meta?.permission) {
+      html.push(permissionCardHtml(m, mi)); // v1.2.15 inline approval card (Allow once / Always / Deny)
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -909,7 +917,7 @@ function renderChat(force = false) {
       const pills = cpPillsHtml(m);
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
     } else if (m.role === "worker") {
-      const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : "failed" };
+      const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, name: m.meta?.worker, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : m.meta?.stopped ? "stopped" : "failed" };
       html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text, { usage: m.usage })}</div>`);
     } else {
       html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}</div>${cpPillsHtml(m)}</div>`);
@@ -922,9 +930,9 @@ function renderChat(force = false) {
   }
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
-  const th = S.thinking.get(S.threadId);
   // v1.2.13: animated indicator; the elapsed timer + live activity line are filled by tickTyping() (own text nodes only)
-  if (th) html.push(`<div class="typing" data-typing role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${th === "direct" ? `${esc(currentThread()?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`}</span><span class="typing-time" data-typing-time></span><span class="typing-act" data-typing-act></span></div>`);
+  const typing = typingHtml(S.threadId);
+  if (typing) html.push(typing);
   if (!html.length) html.push(`<div class="empty">${S.threadId ? "Ask Queen Bee anything — or type <b>/</b> for worker shortcuts." : "Create a thread with <b>+ New chat</b> to start chatting."}</div>`);
   // v1.2.7: background state refreshes must not flash / reload inline charts. Each html part is one top-level node;
   // nodes whose markup (viz iframe heights ignored) is unchanged are kept as-is, so their iframes never reload.
@@ -946,16 +954,27 @@ function renderChat(force = false) {
   turnScrubber.update();
   renderChatPanes();
   restoreEditFocus();
+  renderStopButton();
+}
+/** v1.2.13 / v1.2.15: the live "thinking" indicator for a thread ("" when idle). Main chat and split-out panes share it. */
+function typingHtml(tid) {
+  const th = tid ? S.thinking.get(tid) : null; if (!th) return "";
+  const t = S.st?.threads?.find((x) => x.id === tid);
+  const label = th === "direct" ? `${esc(t?.directModel?.label || "Direct model")} is replying` : `Queen Bee is ${th === "review" ? "reviewing worker results" : "thinking"}`;
+  return `<div class="typing" data-typing role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${label}</span><span class="typing-time" data-typing-time></span><span class="typing-act" data-typing-act></span></div>`;
 }
 // v1.2.13 live thinking indicator: once a second (and on every Queen / Direct tool event) only the timer and the
-// activity text nodes are updated - the chat itself is never re-rendered for it.
+// activity text nodes are updated - the chat itself is never re-rendered for it. v1.2.15: every indicator on screen
+// (main chat + split-out chat panes), each for its own thread.
 function tickTyping() {
-  const el = $("#chatList")?.querySelector("[data-typing]"); if (!el) return;
-  const since = S.thinkingSince.get(S.threadId);
-  const time = since ? formatElapsed(Date.now() - since) : ""; const act = S.activity.get(S.threadId) || "";
-  const t = el.querySelector("[data-typing-time]"); const a = el.querySelector("[data-typing-act]");
-  if (t && t.textContent !== time) t.textContent = time;
-  if (a && a.textContent !== act) a.textContent = act;
+  for (const el of document.querySelectorAll("[data-typing]")) {
+    const tid = el.closest("[data-chat-thread]")?.dataset.chatThread || S.threadId; // a split-out pane names its thread
+    const since = S.thinkingSince.get(tid);
+    const time = since ? formatElapsed(Date.now() - since) : ""; const act = S.activity.get(tid) || "";
+    const t = el.querySelector("[data-typing-time]"); const a = el.querySelector("[data-typing-act]");
+    if (t && t.textContent !== time) t.textContent = time;
+    if (a && a.textContent !== act) a.textContent = act;
+  }
 }
 setInterval(tickTyping, 1000);
 function clearThinking(threadId) { S.thinking.delete(threadId); S.thinkingSince.delete(threadId); S.activity.delete(threadId); }
@@ -1011,6 +1030,15 @@ $("#chatList").addEventListener("click", (e) => {
   const editBtn = e.target.closest("[data-edit-msg]");
   if (editBtn) { startEdit(Number(editBtn.dataset.editMsg)); return; }
   if (e.target.closest("[data-edit-cancel]")) { S.editing = null; renderChat(); return; }
+  const permBtn = e.target.closest("[data-perm-decision]"); // v1.2.15 inline permission card
+  if (permBtn) {
+    const card = permBtn.closest(".perm-card");
+    for (const b of card?.querySelectorAll("button") || []) b.disabled = true;
+    api("/api/permissions/respond", { threadId: S.threadId, messageId: permBtn.dataset.permMsg, decision: permBtn.dataset.permDecision })
+      .then((r) => { if (r?.status === "allowed") toast(r.retried ? "Allowed - retrying your request" : "Allowed", { ms: 2200 }); refreshSoon(); })
+      .catch((err) => { toast(err.message, { error: true }); for (const b of card?.querySelectorAll("button") || []) b.disabled = false; refreshSoon(); });
+    return;
+  }
   const decision = e.target.closest("[data-decision]");
   if (decision) {
     decision.disabled = true;
@@ -1025,14 +1053,45 @@ $("#chatList").addEventListener("click", (e) => {
   if (vizOpen) { const p = vizOpen.closest("figure.viz")?.dataset.vizPath; if (p) (vizOpen.dataset.vizOpen === "explorer" ? openExplorer(p) : openDefault(p)); return; }
   const fcToggle = e.target.closest("[data-fc-toggle]"); // v1.2.7 file-changes card: View changes = every file
   if (fcToggle) { fcToggle.closest(".fc-card")?.classList.toggle("fc-open"); return; }
+  // v1.2.15: chat images and image attachment tiles / chips open full-window (Preview in side panel: right-click menu)
+  if (openImageFrom(e.target)) { e.preventDefault(); return; }
   const link = e.target.closest("[data-link-kind]");
   if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
-  const img = e.target.closest("img.att-img, .att-large img.att-tile");
-  if (img) { sidePreview.showImage(img.dataset.src || img.closest("[data-href]")?.dataset.href || img.getAttribute("src")); return; }
   const h = e.target.closest(".wcard-h");
   if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? collapsed.add(k) : collapsed.delete(k); localStorage.setItem("hmd_collapsed", JSON.stringify([...collapsed].slice(-200))); }
 });
-$("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
+// ---- v1.2.15 full-window image lightbox (#lightbox): any chat image, attachment tile or composer thumbnail opens it,
+// fitted to the window. Click, Escape, Enter or Space closes it and focus returns to the image that opened it.
+let lightboxReturn = null;
+/** The chat image / image attachment tile / image chip under el, opened full-window. true when one was opened. */
+function openImageFrom(el) {
+  const tile = el?.closest?.(".att-tile-link[data-href], .att-chip.lnk-image[data-href]");
+  if (tile) { openLightbox(tile.dataset.href, tile); return true; }
+  const img = el?.closest?.("img.att-img, img.att-tile");
+  if (img) { openLightbox(img.dataset.src || img.closest("[data-href]")?.dataset.href || img.getAttribute("src"), img); return true; }
+  return false;
+}
+function lightboxSrc(t) { const v = String(t || ""); return /^(?:data:image\/|blob:)/i.test(v) ? v : previewUrl(v); }
+function openLightbox(target, from = null) {
+  if (!target) return;
+  const lb = $("#lightbox"); const img = $("#lightboxImg");
+  lightboxReturn = from || document.activeElement;
+  img.src = lightboxSrc(target);
+  img.alt = from?.getAttribute?.("alt") || from?.querySelector?.("img")?.getAttribute("alt") || (String(target).startsWith("data:") ? "Attached image" : baseName(target)) || "Image";
+  lb.hidden = false;
+  lb.focus({ preventScroll: true });
+}
+function closeLightbox() {
+  const lb = $("#lightbox"); if (lb.hidden) return;
+  lb.hidden = true; $("#lightboxImg").removeAttribute("src");
+  const back = lightboxReturn; lightboxReturn = null;
+  if (back?.isConnected) back.focus?.({ preventScroll: true });
+}
+$("#lightbox").onclick = () => closeLightbox();
+$("#lightbox").addEventListener("keydown", (e) => {
+  if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); closeLightbox(); }
+  else if (e.key === "Tab") e.preventDefault(); // focus stays on the dialog while it is open
+});
 
 // ------------------------------------------------------------------ v1.2.2 smart links, side preview & context menus
 // Links: web -> default OS browser · image -> Side Preview Panel · local file / folder -> Windows File Explorer.
@@ -1090,17 +1149,20 @@ const sidePreview = createSidePreview($("#sidePreview"), {
   onImageMenu: (t, e) => ctxMenu.open(imageMenu(t, menuCtx), e.clientX, e.clientY),
 });
 $("#sidePreview").addEventListener("click", (e) => {
-  const link = e.target.closest("[data-link-kind]"); if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); return; }
-  const img = e.target.closest(".sp-thread img.att-img"); if (img) sidePreview.showImage(img.dataset.src || img.getAttribute("src"));
+  if (e.target.closest(".sp-thread") && openImageFrom(e.target)) { e.preventDefault(); return; } // v1.2.15: full-window
+  const link = e.target.closest("[data-link-kind]"); if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
 });
+// keyboard: Enter / Space on a focused chat image or image tile opens it full-window; other links open as before
 for (const box of [$("#chatList"), $("#sidePreview")]) {
   box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if ((box.id === "chatList" || e.target.closest?.(".sp-thread")) && openImageFrom(e.target)) { e.preventDefault(); return; }
     const link = e.target.closest?.("[data-link-kind]");
-    if (link && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
+    if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href); }
   });
 }
 function transcriptHtml(m) {
-  const who = m.role === "user" ? (S.st?.settings?.displayName || "You") : m.role === "queen" ? "Queen Bee" : m.role === "worker" ? (workerById(m.meta?.workerId)?.name || "Worker bee") : m.role === "assistant" ? "Assistant" : "System";
+  const who = m.role === "user" ? (S.st?.settings?.displayName || "You") : m.role === "queen" ? "Queen Bee" : m.role === "worker" ? (m.meta?.direct ? (m.meta.modelLabel || "Direct model") : beeDisplayName(workerById(m.meta?.workerId) || { id: m.meta?.workerId, name: m.meta?.worker })) : m.role === "assistant" ? "Assistant" : "System";
   return `<div class="sp-msg ${esc(m.role)}"><div class="msg-head">${esc(who)}${msgTimeHtml(m.at)}</div><div class="msg-body">${m.role === "assistant" ? stepsHtml(m.meta) : ""}${md(msgText(m))}${attHtml(m)}</div></div>`;
 }
 function splitThread(t, { focus = true } = {}) {
@@ -1408,11 +1470,38 @@ composer.addEventListener("keydown", (e) => {
   if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { slashSel = (slashSel + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length; renderSlash(); e.preventDefault(); return; }
   if (open && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { acceptSlash(); e.preventDefault(); return; }
   if (open && e.key === "Escape") { $("#slashPop").hidden = true; return; }
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  // v1.2.15: Enter sends (queues while the thread is busy); Alt+Enter sends right away (stops a running Queen / Direct
+  // reply, or starts her turn now while only bees work). AltGr typing never reaches here as Alt+Enter.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send({ now: e.altKey && !e.ctrlKey }); }
 });
 $("#slashPop").addEventListener("mousedown", (e) => { const it = e.target.closest(".slash-item"); if (it) { e.preventDefault(); acceptSlash(Number(it.dataset.i)); } });
 composer.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== composer) $("#slashPop").hidden = true; }, 120));
-$("#btnSend").onclick = () => send();
+$("#btnSend").onclick = (e) => send({ now: e.altKey });
+// ---- v1.2.15 chat-box Stop: shown next to Send while the open thread is busy (Queen thinking, Direct reply running,
+// or its bees queued / buzzing). One click stops them all, skips the review and holds this thread's queued messages.
+function threadIsBusy(tid) {
+  if (!tid) return false;
+  if (S.busy.has(tid) || S.thinking.has(tid)) return true;
+  return (S.st?.workers || []).some((w) => w.threadId === tid && ["queued", "starting", "working"].includes(w.status));
+}
+function renderStopButton() {
+  const b = $("#btnStop"); if (!b) return;
+  const on = threadIsBusy(S.threadId);
+  if (b.hidden === on) b.hidden = !on;
+  $("#btnSend").dataset.tip = on ? "Queue this message (Enter) · Alt+Enter sends it right away" : "Send (Enter)";
+}
+async function stopThread(tid = S.threadId) {
+  const b = $("#btnStop"); if (!tid || b.disabled) return;
+  b.disabled = true; b.classList.add("stopping");
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(tid)}/stop`, {});
+    clearThinking(tid); S.busy.delete(tid);
+    if (r?.held) S.held.add(tid);
+    toast(r?.held ? "Stopped — your queued messages wait until you click Send now or send a new message" : "Stopped", { ms: 2400 });
+  } catch (e) { toast(e.message || "Stop failed", { error: true }); }
+  finally { b.disabled = false; b.classList.remove("stopping"); await refreshState(); loadQueue(tid); }
+}
+$("#btnStop").onclick = () => stopThread();
 function attach(file) {
   if (S.attachments.length >= 6) { toast("Attach up to six files or folders per message", { error: true }); return; }
   S.attachments.push(file); renderAttachments();
@@ -1504,7 +1593,8 @@ function renderQueue() {
   const row = $("#queueRow"); if (!row) return;
   const items = S.threadId ? S.queue.get(S.threadId) || [] : [];
   row.hidden = !items.length;
-  row.innerHTML = queueChipsHtml(items);
+  row.innerHTML = queueChipsHtml(items) + (items.length && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
+  renderStopButton();
 }
 async function loadQueue(threadId = S.threadId) {
   if (!threadId) { renderQueue(); return; }
@@ -1512,6 +1602,7 @@ async function loadQueue(threadId = S.threadId) {
     const r = await api(`/api/threads/${encodeURIComponent(threadId)}/queue`);
     S.queue.set(threadId, r.items || []);
     if (r.busy) S.busy.add(threadId); else S.busy.delete(threadId);
+    if (r.held) S.held.add(threadId); else S.held.delete(threadId);
   } catch { /* thread gone */ }
   if (threadId === S.threadId) renderQueue();
 }
@@ -1522,7 +1613,7 @@ $("#queueRow").addEventListener("click", async (e) => {
   (send || x).disabled = true;
   try {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/${send ? "send-now" : "cancel"}`, {});
-    if (send) toast(r.stopped ? "Steering Queen Bee with your message…" : "Sending your queued message next", { ms: 1800 });
+    if (send) toast(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : "Sending your queued message as soon as the plan is resolved") : sentNowToast(r), { ms: 1800 });
   } catch (err) { toast(err.message, { error: true }); }
   loadQueue(tid);
 });
@@ -1530,10 +1621,18 @@ $("#queueRow").addEventListener("click", async (e) => {
 function renderAttachments() {
   const row = $("#attachRow");
   row.hidden = !S.attachments.length;
-  row.innerHTML = S.attachments.map((a, i) => `<span class="chip">${a.dataUrl ? `<img src="${esc(a.dataUrl)}" alt="">` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
+  row.innerHTML = S.attachments.map((a, i) => `<span class="chip">${a.dataUrl ? `<button type="button" class="chip-thumb" data-view="${i}" aria-label="View ${esc(a.name)} full size" data-tip="View full size"><img src="${esc(a.dataUrl)}" alt="${esc(a.name)}"></button>` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
 }
-$("#attachRow").addEventListener("click", (e) => { const b = e.target.closest("button[data-i]"); if (b) { S.attachments.splice(Number(b.dataset.i), 1); renderAttachments(); } });
-async function send() {
+$("#attachRow").addEventListener("click", (e) => {
+  const v = e.target.closest("button[data-view]"); // v1.2.15: composer thumbnail -> full-window lightbox
+  if (v) { const a = S.attachments[Number(v.dataset.view)]; if (a?.dataUrl) openLightbox(a.dataUrl, v); return; }
+  const b = e.target.closest("button[data-i]"); if (b) { S.attachments.splice(Number(b.dataset.i), 1); renderAttachments(); }
+});
+/** v1.2.15: toast after an Alt+Enter / Send now that interrupted a busy thread. */
+function sentNowToast(r) {
+  return r?.mode === "queen" ? `Stopped the current reply — sending your message now${r.stopped ? "" : " (it waits for the reply to stop)"}` : "Sending now — the bees keep working";
+}
+async function send({ now = false } = {}) {
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) return;
   // v1.2.2 Direct Bee Steering: the message goes to the selected queued / buzzing bee, not to a thread.
@@ -1550,7 +1649,8 @@ async function send() {
   }
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
-    const sent = await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
+    const sent = await api(`/api/threads/${S.threadId}/message`, { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: S.attachments.filter(a => a.dataUrl) });
+    if (sent?.now && sent.mode !== "idle") { toast(sentNowToast(sent), { ms: 2000 }); loadQueue(S.threadId); }
     // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
     if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
     composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); S.attachments = []; renderAttachments(); $("#slashPop").hidden = true; autosizeComposer();
@@ -1963,14 +2063,29 @@ function renderModels() {
     try { await api("/api/priority", { id: p.id, prio: PRIO_NEXT[p.prio] || "normal" }); await refreshProviders(); } catch (err) { toast(err.message, { error: true }); }
   });
 }
+/** v1.2.15: is any work running right now (a busy thread, a thinking Queen / Direct reply, queued or buzzing bees)? */
+function workRunning() {
+  if (S.busy.size || [...S.thinking.values()].some(Boolean)) return true;
+  return (S.st?.workers || []).some((w) => ["queued", "starting", "working"].includes(w.status));
+}
+/**
+ * Start / Pause label. v1.2.15: "Start" while the protocol is paused OR nothing is running; "Pause" only while work runs
+ * (it used to read Pause with "No active wave" and nothing running, and a click then set Wind Down).
+ */
+function startPauseState() {
+  const p = S.st?.protocol || "normal";
+  const paused = p === "wind_down" || p === "end_now";
+  const running = workRunning();
+  return { paused, running, start: paused || !running };
+}
 function renderProtocol() {
   const p = S.st?.protocol || "normal";
   $$("#protoSeg button").forEach((b) => b.classList.toggle("on", b.dataset.p === p));
-  const paused = p === "wind_down" || p === "end_now";
+  const { paused, start } = startPauseState();
   const sp = $("#btnStartPause");
-  sp.querySelector("use").setAttribute("href", paused ? "#i-play" : "#i-pause"); sp.querySelector(".lbl").textContent = paused ? "Start" : "Pause";
-  sp.className = `btn ${paused ? "go" : "pause"}`;
-  sp.dataset.tip = paused ? "Resume work (protocol Normal)" : "Pause: finish active work, start nothing new (Wind Down)";
+  sp.querySelector("use").setAttribute("href", start ? "#i-play" : "#i-pause"); sp.querySelector(".lbl").textContent = start ? "Start" : "Pause";
+  sp.className = `btn ${start ? "go" : "pause"}`;
+  sp.dataset.tip = paused ? "Resume work (protocol Normal)" : start ? "Nothing is running — message Queen Bee to start work" : "Pause: finish active work, start nothing new (Wind Down)";
 }
 async function setProtocol(protocol) {
   try {
@@ -1988,7 +2103,14 @@ $("#protoSeg").addEventListener("click", (e) => {
   }
   setProtocol(b.dataset.p);
 });
-$("#btnStartPause").onclick = () => setProtocol(["wind_down", "end_now"].includes(S.st?.protocol) ? "normal" : "wind_down");
+$("#btnStartPause").onclick = () => {
+  const { paused, running } = startPauseState();
+  if (paused) return setProtocol("normal"); // Start while paused: resume
+  if (running) return setProtocol("wind_down"); // Pause: only while work runs
+  // Start while idle never sets Wind Down. There is no "run the next planned wave" action, so point at the Queen.
+  toast("Nothing is running. Message Queen Bee to start work, e.g. “Start the next wave in planned.md”.", { ms: 3400 });
+  setTab("chat"); composer.focus();
+};
 async function loadPlanned() {
   try { S.planned = await api(`/api/planned?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`); } catch { S.planned = null; }
   renderWave();
@@ -2014,7 +2136,22 @@ $("#bees").addEventListener("click", (e) => {
   if (e.target.closest("[data-toggle-finished]")) { beesFinishedOpen = !beesFinishedOpen; try { localStorage.setItem("hmd_bees_finished", beesFinishedOpen ? "1" : "0"); } catch { /* storage blocked */ } renderBees(); return; }
   const b = e.target.closest(".bz-card[data-id]"); if (b) { setTab("board"); board.inspect(b.dataset.id); }
 });
-async function stopWorker(id, msg = "Worker stopped") { try { await api(`/api/workers/${encodeURIComponent(id)}/stop`, {}); toast(msg); } catch { /* already finished */ } await refreshState(); }
+/**
+ * v1.2.15 one-click Stop: the bee shows "Stopping…" at once; the server kills its process tree, confirms it is gone and
+ * never relaunches it. A real failure is an error toast (no more silent swallow).
+ */
+async function stopWorker(id, msg = "Worker stopped") {
+  const w = workerById(id);
+  if (w?.status === "working" && !w.stopping) { w.stopping = true; renderBees(); board.setWorkers(S.st.workers); }
+  try {
+    const r = await api(`/api/workers/${encodeURIComponent(id)}/stop`, {});
+    if (!r?.alreadyFinished) toast(r?.cancelled ? "Queued bee cancelled" : msg, { ms: 1600 });
+  } catch (e) {
+    if (w) w.stopping = false;
+    toast(e.message || "Stop failed", { error: true });
+  }
+  await refreshState();
+}
 setInterval(() => { // tick elapsed timers (text only)
   for (const el of $$("[data-elapsed]")) { const t = Number(el.dataset.elapsed); if (t) el.textContent = fmtElapsed(Date.now() - t); }
 }, 1000);
@@ -2130,6 +2267,7 @@ function connect() {
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
   on("message", (m) => { if (insertLiveMessage(S.st?.messages, m) && m.threadId === S.threadId) whenIdle("live", () => renderChat()); refreshSoon(); });
+  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d) && d.threadId === S.threadId) whenIdle("live", () => renderChat()); }); // v1.2.15 permission card resolved
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
@@ -2145,6 +2283,7 @@ function connect() {
     if (d.phase === "done") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen"); }
     if (S.thinking.has(d.threadId) && !S.thinkingSince.has(d.threadId)) S.thinkingSince.set(d.threadId, Date.now());
     if (d.threadId === S.threadId) renderChat();
+    renderProtocol(); renderStopButton();
     if (d.phase === "done") { if (S.st?.activeProjectId) loadGit(); loadPlanned(); }
   });
   on("worker_event", (d) => {
@@ -2153,7 +2292,7 @@ function connect() {
       const add = ev.type === "text" ? ev.text : `\n▸ ${ev.name} ${ev.detail || ""}\n`;
       S.live.set(d.workerId, ((S.live.get(d.workerId) || "") + add).slice(-4000));
       // v1.2.13: Queen / Direct activity feeds the thinking indicator's live line; Queen events never re-render the chat
-      if (d.role === "queen" || d.role === "direct") { const act = activityLabel(ev); if (act && d.threadId) { S.activity.set(d.threadId, act); if (d.threadId === S.threadId) tickTyping(); } }
+      if (d.role === "queen" || d.role === "direct") { const act = activityLabel(ev); if (act && d.threadId) { S.activity.set(d.threadId, act); tickTyping(); } }
       if (d.role !== "queen" && d.threadId === S.threadId) { clearTimeout(S.liveT); S.liveT = setTimeout(() => whenIdle("live", () => renderChat()), 200); }
     }
   });
@@ -2166,8 +2305,8 @@ function connect() {
   on("sync", (d) => { refreshSoon(); try { window.dispatchEvent(new CustomEvent("hmd-sync", { detail: d })); } catch { /* old webview */ } });
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
-  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); });
-  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); });
+  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
+  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {
@@ -2249,7 +2388,7 @@ function desktopNotify(title, body) {
 function notifyWorker(w) {
   if (!w?.id || w.role === "queen" || !["done", "failed"].includes(w.status)) return;
   const key = `${w.id}:${w.status}`; if (notified.has(key)) return; notified.add(key);
-  const who = w.providerId ? longName(w.providerId) : "Worker bee";
+  const who = `${beeDisplayName(w)}${w.providerId ? ` (${longName(w.providerId)})` : ""}`;
   desktopNotify(w.status === "done" ? `${who} finished` : `${who} failed`, String(w.task || w.error || "Open Hivemind Desktop for details").replace(/\s+/g, " ").slice(0, 200));
 }
 function notifyApproval(d) {
@@ -2578,6 +2717,6 @@ $("#updatePill").addEventListener("click", async () => {
 window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i) });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) $("#lightbox").hidden = true; else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
   // Ctrl+, (settings), Ctrl+Z (layout undo) and every other shortcut: Settings › Keybinds (dispatcher above)
 });

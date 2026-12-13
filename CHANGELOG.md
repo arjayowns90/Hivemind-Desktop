@@ -2,6 +2,66 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.15
+
+**Live Folder Sync no longer copies Queen Bee's own sessions into your chats**
+- Queen Bee, her bees and Direct chats run Claude Code / Codex, which save their own session logs in the same folders
+  Live Folder Sync watches. Those logs were imported back as "Claude Code" chats, so every Queen reply showed up twice:
+  once normally and once as a huge raw prompt (the 15 to 99 KB "Queen Bee context") plus a raw `REPLY_TO_USER:` /
+  `DISPATCH_PLAN:` block.
+- Hivemind's own sessions are now recognised and skipped: by their first prompt, by their raw protocol replies, and by
+  the session ids Hivemind keeps on its threads and bees. They are hidden in the Import list too.
+- When Queen Bee continues an imported Claude Code or Codex chat, only the real turns are synced back, never her raw
+  prompt or raw reply.
+- A one-time cleanup removes the copies that already leaked in. `state.json` is backed up first
+  (`state.json.queen-clean-v4.bak`). Only imported messages are ever removed: your own messages, chats that merely
+  quote `REPLY_TO_USER:`, Queen Bee's real replies, projects and settings are never touched. A leaked prompt is removed
+  together with its partial or stopped reply, so Live Folder Sync never gets stuck on that chat.
+
+**Context no longer jumps from 40 % to 90 % in one turn**
+- When Queen Bee continues her session, she now gets a short update (protocol, live usage, active bees) instead of the
+  full ~15 KB briefing again. Your rules and skills are only re-sent when they changed.
+- Bee results sent to her for review are trimmed to a short digest per bee (the start and the end of its output, about
+  12 KB for the whole batch at most, headings included) instead of 70 to 99 KB of raw logs. The full output stays on
+  each bee. A fresh Queen session never pastes raw bee output either: bee lines in its recent history are clipped.
+- After the bees finish, Queen Bee writes exactly one short sign-off. A follow-up plan in that sign-off is never started
+  on its own, so she can't loop.
+- Her replies are now asked to be short, direct and easy to scan.
+
+**Your own rules, for Queen Bee and every bee**
+- New **Settings > User Rules**: edit Hivemind's own global rules file (`rules.md` in Hivemind's data folder), or click
+  **Import from Antigravity / Claude / Codex** to copy in your global `GEMINI.md`, `CLAUDE.md` and `AGENTS.md` (read only,
+  repeated paragraphs are skipped).
+- Queen Bee now gets the actual text of your enabled rules (Hivemind rules first, then Antigravity, Claude Code, Codex
+  and the project's `AGENTS.md` / `CLAUDE.md`, up to about 10 KB). Bees and Direct chats get a shorter copy. Before, she
+  only saw the file names. Repeated `---` dividers and code fences inside a rules file are kept.
+
+**Permission cards instead of silent failures**
+- When something you asked for is blocked by one of Hivemind's own switches, a card now appears in the chat with
+  **Allow once**, **Always allow** (or **Enable & continue**) and **Deny**:
+  - web search is off but your request needs the web,
+  - END NOW or WIND DOWN kept the planned bees from starting,
+  - you named a folder outside the project,
+  - the chat is Read-Only but Queen Bee planned work.
+- Allowing opens only that switch (web search, protocol back to Normal, read-only access to that one folder, or Request
+  Review mode, where you still approve every plan) and retries your request. Nothing else is ever unlocked.
+- A folder card can never open a drive root, a network share, your home folder, Windows / Program Files / ProgramData,
+  AppData, `.ssh` / `.aws` / `.gnupg` / `.kube`, or Hivemind's own data folder.
+
+**Chat controls**
+- Stop on a bee and the Stop button in the chat box stop it with one click, and a stopped bee never starts again.
+- **Send now** and **Alt+Enter** send right away (also in split-out chat panes; AltGr typing never does); queued
+  messages still go out in order.
+- Bees have short names like "Login fix" or "Fix bee 2" instead of long ids.
+- Pasted images open full-window. New bees default to medium effort. Start / Pause shows the right word. Split-out chat
+  panes show the live thinking indicator.
+
+**Fixes**
+- Claude usage now reads every window Claude reports (weekly and 5-hour) instead of only one.
+- Hivemind always shows in the Windows 10 taskbar and Alt+Tab after the start-up animation, from the tray, and when you
+  launch it a second time.
+- Scheduled tasks that were missed while the app was closed now always start the full gap apart, even on a busy PC.
+
 ## v1.2.14
 
 **🌐 Web search and 🔬 Deep research now really reach the web**

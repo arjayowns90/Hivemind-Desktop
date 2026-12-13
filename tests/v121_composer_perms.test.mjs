@@ -66,7 +66,9 @@ test("project files, conversation settings and approval lifecycle", async t => {
     const result = await app.orchestrator.handleMessage(thread.id, "/a edit");
     assert.equal(result.dispatched, 0);
     assert.deepEqual(calls.map(c => [c.provider.id,c.readOnly]), [["fable",true]]);
-    assert.match(app.store.getMessages(thread.id).at(-1).text, /Read-Only mode active/);
+    assert.match(app.store.getMessages(thread.id).filter((m) => m.role === "queen").at(-1).text, /Read-Only mode active/);
+    // v1.2.15: the plan Read-Only blocked shows a one-click "Request Review" permission card
+    assert.equal(app.store.getMessages(thread.id).at(-1).meta.permission?.kind, "shell_run");
     assert.match(fs.readFileSync(plannedPath, "utf8"), /\[ \]/);
   });
   await t.test("review persists exact tasks, rejects cleanly and only runs approved work once", async () => {

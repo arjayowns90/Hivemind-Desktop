@@ -844,8 +844,10 @@ describe("Queen Bee review fixes", () => {
     assert.equal(calls[0].readOnly, true);
     assert.match(calls[0].prompt, /END NOW is active/);
     assert.deepEqual({ ok: r.ok, dispatched: r.dispatched, readOnly: r.readOnly, ignoredDispatch: r.ignoredDispatch }, { ok: true, dispatched: 0, readOnly: true, ignoredDispatch: 1 });
-    assert.deepEqual(store.getMessages(th.id).map((m) => m.role), ["queen"]);
+    // v1.2.15: the plan END NOW blocked becomes a one-click "switch back to Normal" permission card (never silent)
+    assert.deepEqual(store.getMessages(th.id).map((m) => m.role), ["queen", "system"]);
     assert.match(store.getMessages(th.id)[0].text, /parser bug/);
+    assert.deepEqual([store.getMessages(th.id)[1].meta.permission.kind, store.getMessages(th.id)[1].meta.permission.status], ["switch_protocol", "pending"]);
     assert.equal(fs.readFileSync(path.join(projDir, "planned.md"), "utf8"), plan, "planned.md untouched under end_now");
     // A manual worker shortcut is still blocked.
     calls.length = 0;

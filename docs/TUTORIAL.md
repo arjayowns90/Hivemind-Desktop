@@ -104,7 +104,8 @@ Each project has its own **Threads** (conversations). Click **+ New chat** (pinn
 
 **Normal chat goes to Queen Bee.** Type a message without a leading slash, and **Queen Bee** reads it. Queen Bee is a
 planner and reviewer that **never edits your files itself** (it's read-only). It answers questions, breaks work into
-tasks, and dispatches **worker bees** (the CLIs) to do the actual coding. When a worker finishes, Queen Bee reviews the
+tasks, and dispatches **worker bees** (the CLIs) to do the actual coding. She uses the lowest effort that does the job
+(medium unless she gives a reason for more). When a worker finishes, Queen Bee reviews the
 result before anything is marked done.
 
 **Slash shortcuts send a task straight to one worker.** The **Commands** strip docked above the chat has a clickable
@@ -145,7 +146,24 @@ Example:
   Choose **Use settings default** to inherit the global default from Settings → Safety.
 
 The worker's live output appears in the chat as it runs. Follow it in the **Bees** panel (Queen Bee · Queued · Buzzing Now · Finished), and stop it anytime with the
-■ button.
+■ button. One click is enough: the bee shows *Stopping…*, its whole process tree is ended and checked, and a stopped bee
+is never started again (no follow-up, no rework). If something really can't be stopped you get an error message. Each
+bee has a short name, either one Queen Bee picks (e.g. *Login fix*) or one made from its task (e.g. *Fix bee 2*).
+If you stop every bee of a turn, Queen Bee skips her review and the chat says so.
+
+**Stop, Send now and Alt+Enter.** While a chat is busy (Queen Bee thinking, a Direct reply running, or its bees queued
+or buzzing), a red **Stop** button sits next to Send. It stops that chat's Queen Bee / Direct reply and all of its bees,
+and skips the review. Other chats keep running. Messages you sent while it was busy stay **held** as chips above the
+chat box until you click **Send now** on one or send a new message; then they go out one at a time, in order.
+
+- **Enter** sends. While the chat is busy, the message waits in the queue.
+- **Alt+Enter** sends right away. If Queen Bee (or the Direct model) is writing a reply, that reply is stopped and your
+  message goes now. If only bees are working, they keep working and Queen Bee starts on your message at once; their
+  review follows when she is free (only one Queen Bee run per chat at a time). **Send now** on a queued chip does the same.
+- **Shift+Enter** adds a new line.
+
+**Images.** Click any image in the chat, an image attachment, or a thumbnail in the chat box to see it full-window. Click
+it or press **Esc** to close. **Right-click → Open in Side Panel** still opens it beside the chat.
 
 ---
 
@@ -181,6 +199,10 @@ straight from each official CLI.
 | **Normal** | One worker at a time. |
 | **Wind Down** | Active work finishes; nothing new starts. |
 | **End Now** | Cancels the queue and immediately stops every running worker, including its whole process tree. |
+
+The **Start / Pause** button reads **Pause** only while work is running (it switches to Wind Down). It reads **Start**
+when work is paused (click to resume) or when nothing is running. With nothing running, it doesn't change anything; it
+reminds you to message Queen Bee to start work.
 
 The **Wave** box shows progress through your project's plan (`planned.md`), for example *"Wave 4 — Auth & Sync · 4/6 done"*.
 
@@ -266,6 +288,13 @@ Open **Settings → Extensions** (or the puzzle-piece icon in the top bar).
   definitions with your other CLIs. Click **Preview** first to see a dry run of exactly what would be created,
   updated or skipped. **Apply Bridge** never overwrites existing files, never copies secrets, and writes a `.bak`
   backup of every config file before editing it.
+- **User Rules.** **Settings > User Rules** edits Hivemind's own global rules file (`rules.md` in Hivemind's data
+  folder). **Import from Antigravity / Claude / Codex** copies your global `GEMINI.md`, `CLAUDE.md` and `AGENTS.md` into
+  it once (those files are only read; repeated paragraphs are skipped). Queen Bee gets the text of every enabled rule
+  file at the start of a session and again only when it changes; bees and Direct chats get a shorter copy.
+- **Permission cards.** If one of Hivemind's own switches blocks what you asked for (web search off, END NOW or WIND
+  DOWN, a folder outside the project, a Read-Only chat), a card appears in the chat. **Allow once** or **Always allow**
+  opens only that switch and retries your request; **Deny** leaves everything as it was.
 
 ---
 
@@ -340,8 +369,9 @@ was closed start one by one, 10 seconds apart, instead of all at once.
   fork from here), bees (inspect, steer, stop / cancel, copy) and panel headers (pop out, lock, close, reset layout).
 - **Clickable links.** Web links open in your browser. File and folder paths in chat open in Explorer or their
   default app. Executables and scripts are never launched from chat.
-- **Side image preview.** Click an image path or attachment to open it in a resizable panel on the right of the chat
-  (zoom, fit, Explorer, default app). **Split into side pane** shows a second thread there too.
+- **Side image preview.** Click an image path to open it in a resizable panel on the right of the chat (zoom, fit,
+  Explorer, default app). Images and image attachments open full-window on click; right-click one and pick **Open in
+  Side Panel** to see it here. **Split into side pane** shows a second thread there too.
 
 ## 11. Context Meter & Auto-Compact
 

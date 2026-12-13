@@ -41,14 +41,43 @@ export function killProcessTree(pid, { timeoutMs = 5000 } = {}) {
   });
 }
 
-/** Stop one tracked run (process tree or local fetch). */
-export async function stopRun(runId) {
+/** v1.2.15: is this run still tracked (its process tree not yet closed)? */
+export function isRunActive(runId) { return activeRuns.has(runId); }
+
+const sleepMs = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
+/** Wait until a run leaves the tracked set (its process closed). true = gone within ms. */
+async function waitRunGone(runId, ms) {
+  const until = Date.now() + Math.max(0, ms);
+  while (activeRuns.has(runId)) {
+    if (Date.now() >= until) return false;
+    await sleepMs(40);
+  }
+  return true;
+}
+
+/**
+ * Stop one tracked run (process tree or local fetch).
+ * v1.2.15 { confirm: true } (the Stop buttons): after the kill, wait until the process really closed; if it is still
+ * there after confirmMs, kill once more (tree kill + direct child kill) and wait again. ok = the process is gone.
+ * END NOW (killAll) keeps the fire-and-forget kill.
+ */
+export async function stopRun(runId, { confirm = false, confirmMs = 4000 } = {}) {
   const r = activeRuns.get(runId);
   if (!r) return { runId, ok: false, error: "not running" };
   r.stopped = true;
-  if (r.abort) { r.abort.abort(); activeRuns.delete(runId); changed(); return { runId, ok: true, kind: "local" }; }
+  if (r.abort) {
+    r.abort.abort();
+    // claude-queued: the record is replaced by the spawned child under the same runId, so only drop the queued one
+    if (activeRuns.get(runId) === r) { activeRuns.delete(runId); changed(); }
+    return { runId, ok: true, kind: "local", confirmed: true };
+  }
   const res = await killProcessTree(r.pid);
-  return { runId, ...res };
+  if (!confirm) return { runId, ...res };
+  if (await waitRunGone(runId, confirmMs)) return { runId, pid: r.pid, ok: true, confirmed: true, retried: false };
+  const again = await killProcessTree(r.pid);
+  try { r.child?.kill?.("SIGKILL"); } catch { /* already gone */ }
+  const gone = await waitRunGone(runId, confirmMs);
+  return { runId, pid: r.pid, ok: gone, confirmed: gone, retried: true, error: gone ? null : (again.error || res.error || "the process is still running after two stop attempts") };
 }
 
 /** END NOW: kill every tracked run. */

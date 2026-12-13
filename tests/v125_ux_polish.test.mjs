@@ -95,7 +95,7 @@ describe("v1.2.5 BEES panel: Queen Bee name, never the raw id", () => {
     }
     assert.equal(beeDisplayName({ id: "queen_abc", role: "worker" }), "Queen Bee");
     assert.equal(beeDisplayName({ id: "w1", name: "Codex #2" }), "Codex #2");
-    assert.match(read("web", "board_graph.js"), /w\.role === "queen" \? "Queen Bee"/);
+    assert.match(read("web", "board_graph.js"), /<h3 title="\$\{esc\(w\.id\)\}">\$\{esc\(beeDisplayName\(w\)\)\}<\/h3>/); // v1.2.15
   });
 });
 
@@ -250,11 +250,11 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
 });
 
 describe("v1.2.5 release", () => {
-  test("version 1.2.14 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
+  test("version 1.2.15 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.14");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.14");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.14"$/m);
+    assert.equal(pkg.version, "1.2.15");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.15");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.15"$/m);
     assert.ok(pkg.scripts.test.includes("tests/v125_ux_polish.test.mjs"));
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.5$/m);

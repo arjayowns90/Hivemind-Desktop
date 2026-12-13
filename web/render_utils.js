@@ -429,13 +429,13 @@ export function attachmentsHtml(list, { imageSrc = null } = {}) {
   const items = Array.isArray(list) ? list : [];
   if (!items.length) return "";
   const chips = items.map((a) => {
-    if (a?.url) return `<img class="att-img" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(a.name || "image")}" data-tip="${esc(a.name || "image")} · click to preview">`;
+    if (a?.url) return `<img class="att-img" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(a.name || "image")}" tabindex="0" role="button" data-tip="${esc(a.name || "image")} · click to view full size">`;
     const name = String(a?.name || baseName(a?.path) || "attachment");
     const link = a?.path ? classifyLink(a.path) : null;
     const isImg = a?.kind === "image" || link?.kind === "image";
     if (!link) return `<span class="att-chip off"><span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>${esc(name)}</span>`;
     const thumb = isImg && imageSrc ? `<img class="att-thumb" src="${esc(imageSrc(link.target))}" alt="" loading="lazy">` : `<span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>`;
-    return `<a class="att-chip lnk-${link.kind}" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(`${link.kind === "image" ? "Preview image" : "Show in Explorer"} · ${link.target}`)}">${thumb}<span class="att-name">${esc(name)}</span></a>`;
+    return `<a class="att-chip lnk-${link.kind}" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(`${link.kind === "image" ? "View full size" : "Show in Explorer"} · ${link.target}`)}">${thumb}<span class="att-name">${esc(name)}</span></a>`;
   });
   return `<div class="thumbs att-row">${chips.join("")}</div>`;
 }
@@ -474,13 +474,13 @@ export function userAttachmentsHtml(list, { imageSrc = null, large = false } = {
   for (const a of items) {
     if (a?.url) {
       const name = String(a.name || "image");
-      tiles.push(`<img class="att-img att-tile" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(name)}" loading="lazy" data-tip="${esc(name)} · click to preview · right-click for more">`);
+      tiles.push(`<img class="att-img att-tile" src="${esc(imageSrc ? imageSrc(a.url) : a.url)}" data-src="${esc(a.url)}" alt="${esc(name)}" loading="lazy" tabindex="0" role="button" data-tip="${esc(name)} · click to view full size · right-click for more">`);
       continue;
     }
     const link = a?.path ? classifyLink(a.path) : null;
     if (link?.kind === "image" && imageSrc) {
       const name = String(a.name || baseName(a.path) || "image");
-      tiles.push(`<a class="att-tile-link" role="link" tabindex="0" data-link-kind="image" data-href="${esc(link.target)}" data-tip="${esc(`${name} · click to preview · right-click for more`)}"><img class="att-tile" src="${esc(imageSrc(link.target))}" alt="${esc(name)}" loading="lazy"></a>`);
+      tiles.push(`<a class="att-tile-link" role="link" tabindex="0" data-link-kind="image" data-href="${esc(link.target)}" data-tip="${esc(`${name} · click to view full size · right-click for more`)}"><img class="att-tile" src="${esc(imageSrc(link.target))}" alt="${esc(name)}" loading="lazy"></a>`);
       continue;
     }
     rest.push(a);
@@ -530,7 +530,7 @@ export function queueChipsHtml(items) {
   return `<span class="qchip-h">Queued for Queen Bee</span>` + list.map((q) => {
     const t = String(q.text || "").replace(/\s+/g, " ").trim();
     const short = t.length > 90 ? `${t.slice(0, 89)}…` : t;
-    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now — stop Queen Bee's current reply and steer her with this message">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
+    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now (Alt+Enter in the chat box) — stops a running Queen Bee / Direct reply; bees keep working">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
   }).join("");
 }
 
@@ -691,5 +691,48 @@ export function insertLiveMessage(messages, m) {
   const list = Array.isArray(messages[m.threadId]) ? messages[m.threadId] : (messages[m.threadId] = []);
   if (list.some((x) => x && x.id === m.id)) return false;
   list.push(m);
+  return true;
+}
+
+// ---------------------------------------------------------------- v1.2.15 inline permission cards
+
+/** Icon + plain-English kind name + the label of the "allow for good" button of one permission kind. */
+export const PERMISSION_UI = Object.freeze({
+  web_search: { icon: "🌐", kind: "Web search", always: "Always allow in this chat" },
+  folder_access: { icon: "📁", kind: "Folder access (read-only)", always: "Always allow this folder" },
+  switch_protocol: { icon: "⏯", kind: "Protocol", always: "Switch to Normal & continue" },
+  shell_run: { icon: "🛠", kind: "Edits & commands", always: "Enable Request Review & continue" },
+});
+
+/**
+ * Inline approval card for a role "system" message carrying meta.permission ({ id, kind, label, detail, path?, status }).
+ * Pending: Allow once / Always allow (or Enable & continue) / Deny buttons (data-perm-msg + data-perm-decision);
+ * resolved: a compact one-line status. "" for anything that is not a permission message.
+ */
+export function permissionCardHtml(m, mi = 0) {
+  const p = m?.meta?.permission;
+  if (!p || !PERMISSION_UI[p.kind]) return "";
+  const ui = PERMISSION_UI[p.kind];
+  const e = esc;
+  const head = `<div class="perm-head"><span class="perm-ico" aria-hidden="true">${ui.icon}</span><span class="perm-kind">${e(ui.kind)}</span><span class="perm-label">${e(p.label)}</span></div>`;
+  const detail = p.detail ? `<p class="perm-detail">${e(p.detail)}</p>` : "";
+  const pathRow = p.path ? `<code class="perm-path">${e(p.path)}</code>` : "";
+  if (p.status !== "pending") {
+    const done = p.status === "allowed" ? (p.scope === "always" ? "Allowed for good" : "Allowed once") : "Denied";
+    return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card perm-${p.status === "allowed" ? "allowed" : "denied"}" role="group" aria-label="${e(ui.kind)} request">${head}<div class="perm-done">${done}</div></section></div>`;
+  }
+  const id = e(m.id);
+  const once = p.kind === "switch_protocol" || p.kind === "shell_run" ? "" : `<button type="button" class="btn sm primary" data-perm-msg="${id}" data-perm-decision="once">Allow once</button>`;
+  const always = `<button type="button" class="btn sm${once ? "" : " primary"}" data-perm-msg="${id}" data-perm-decision="always">${e(ui.always)}</button>`;
+  const deny = `<button type="button" class="btn sm ghost" data-perm-msg="${id}" data-perm-decision="deny">Deny</button>`;
+  return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card" role="group" aria-label="${e(ui.kind)} request">${head}${detail}${pathRow}<div class="perm-actions">${once}${always}${deny}</div></section></div>`;
+}
+
+/** Apply a "message_meta" SSE event ({ id, threadId, meta }) to the client's message lists. true = something changed. */
+export function applyMessageMeta(messages, d) {
+  const list = messages && d?.threadId ? messages[d.threadId] : null;
+  const m = Array.isArray(list) ? list.find((x) => x && x.id === d.id) : null;
+  if (!m || !d.meta || typeof d.meta !== "object") return false;
+  m.meta = d.meta;
   return true;
 }

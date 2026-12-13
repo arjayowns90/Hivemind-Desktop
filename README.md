@@ -41,6 +41,9 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   Summer, Autumn).
 - **🔌 Extensions.** Skills (`/<skill-name>`), rules, a masked MCP server manager, UI theme plugins, and
   backup-first **Cross-CLI Bridges**.
+- **📜 User Rules + permission cards.** One global `rules.md` (import yours from Antigravity, Claude Code or Codex in
+  one click) that Queen Bee and every bee follow, and inline **Allow once / Always / Deny** cards whenever a Hivemind
+  switch (web search, END NOW / WIND DOWN, an outside folder, Read-Only) blocks what you asked for.
 - **↓ 1-click chat import** from Claude Code, Codex and Antigravity (grouped by CLI in collapsible Threads
   sections), **⤓ Export as Markdown** for any thread, and **🎙 voice mode** (GPT Realtime Voice with a free
   local-voice fallback).
@@ -178,7 +181,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.14 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.15 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

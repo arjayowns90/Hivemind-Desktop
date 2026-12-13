@@ -1,6 +1,6 @@
 import { splitLead, joinLead, PROVIDER_PILLS, EFFORT_CMDS } from "./commands_strip.js";
 import { openSketchpad } from "./sketchpad.js";
-import { beeSections } from "./bees_panel.js";
+import { beeSections, beeName } from "./bees_panel.js";
 import { cliBadgeHtml } from "./cli_icons.js";
 
 const modes = {
@@ -38,12 +38,10 @@ export function directModelPick(m, current = null) {
 export const STEER_LABELS = Object.freeze({ append: "Append to brief", followup: "Queue follow-up", interrupt: "Interrupt & steer" });
 export const DRAFT_LABEL = "📝 Draft to notes.md";
 
-/** Short display name for a bee in the steer dropdown / pill. */
-export function beeDisplayName(w, shortName = (p) => p) {
+/** Short display name for a bee in the steer dropdown / pill (v1.2.15: the same readable name as the Bees panel). */
+export function beeDisplayName(w, _shortName = (p) => p) {
   if (!w) return "";
-  if (w.name) return String(w.name);
-  const base = (w.providerId && shortName(w.providerId)) || "Bee";
-  return `${base} ${String(w.id || "").slice(-4)}`.trim();
+  return beeName(w);
 }
 
 /** Steerable bees: [{ w, kind: "queued" | "buzzing" }] (queued first, in queue order). */

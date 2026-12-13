@@ -51,6 +51,15 @@ export async function apiPatch(path, body) {
   return data;
 }
 
+/** v1.2.15: PUT /api/... with a JSON body and the access token (e.g. PUT /api/rules/global { text }). */
+export async function apiPut(path, body) {
+  const res = await fetch(path, { method: "PUT", headers: { ...(accessToken ? { "x-hivemind-token": accessToken } : {}), "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data });
+  return data;
+}
+
 /** DELETE /api/... with the access token (v1.2 plugin uninstall). */
 export async function apiDelete(path) {
   const res = await fetch(path, { method: "DELETE", headers: accessToken ? { "x-hivemind-token": accessToken } : {} });

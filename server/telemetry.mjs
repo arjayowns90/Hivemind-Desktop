@@ -276,51 +276,120 @@ export function buildTelemetry({ providers = {}, readings = {}, nowMs = Date.now
 
 // ---------------------------------------------------------------- Desktop's own Claude CLI rate-limit events
 
+const RL_PCT_KEYS = ["used_percentage", "usedPercentage", "usedPercent", "used_percent", "percent_used", "percentUsed"];
+
+/** Map a Claude window name to "fiveH" / "weekly" (null when unknown). */
+function claudeWindowOf(name) {
+  const kind = String(name ?? "").toLowerCase();
+  if (/five|5h|5_hour|hour/.test(kind)) return "fiveH";
+  if (/seven|7d|week/.test(kind)) return "weekly";
+  return null;
+}
+
+/** Percent (0..100, 1 decimal) from one window object: utilization 0..1 or 0..100, else used_percentage variants. */
+function claudePctOf(o) {
+  if (!o || typeof o !== "object") return null;
+  let pct = null;
+  const util = o.utilization ?? o.utilisation;
+  if (util != null && util !== "" && Number.isFinite(Number(util))) { const u = Number(util); pct = u <= 1 ? u * 100 : u; }
+  for (const k of RL_PCT_KEYS) {
+    if (pct == null && o[k] != null && o[k] !== "" && Number.isFinite(Number(o[k]))) pct = Number(o[k]);
+  }
+  return validPct(pct == null ? null : round1(pct));
+}
+
+/** Reset time in ms from resetsAt / resets_at / reset_at / resetAt (unix seconds or ms). */
+function claudeResetOf(o) {
+  if (!o || typeof o !== "object") return null;
+  const r = Number(o.resetsAt ?? o.resets_at ?? o.reset_at ?? o.resetAt);
+  return Number.isFinite(r) && r > 0 ? (r < 1e12 ? r * 1000 : r) : null;
+}
+
+const isRejected = (status) => /rejected|exceeded/i.test(String(status || ""));
+
+/**
+ * v1.2.15: normalise one `rate_limit_event.rate_limit_info` into EVERY window it carries:
+ * [{ window: "weekly" | "fiveH", pct, resetsAt (ms), status }] (weekly first; empty array when nothing usable).
+ *  - Claude CLI 2.1.x: { status, rateLimitType, resetsAt, unifiedWindows: { seven_day: { utilization }, five_hour: {...} } }
+ *    (also unified_windows, or an array of { rateLimitType/type/window, ... }); per-window utilization / used_percentage
+ *    variants and resetsAt / resets_at / reset_at. Several weekly variants (seven_day, seven_day_opus, ...) -> highest.
+ *  - Older shapes: top-level utilization / used_percentage for the window named by rateLimitType / rate_limit_type / type / window.
+ *  - status "rejected" / "exceeded" -> 100 % for the named window (and for any window whose own status says so).
+ */
+export function parseClaudeRateLimitWindows(info) {
+  if (!info || typeof info !== "object") return [];
+  const named = claudeWindowOf(info.rateLimitType ?? info.rate_limit_type ?? info.type ?? info.window);
+  const found = { weekly: null, fiveH: null };
+  const add = (window, pct, resetsAt, status) => {
+    if (!window || (pct == null && resetsAt == null)) return;
+    const cur = found[window];
+    if (!cur) { found[window] = { window, pct, resetsAt, status: status || null }; return; }
+    // several readings for one window (weekly variants, or top-level + unified): keep the highest percentage
+    if (pct != null && (cur.pct == null || pct > cur.pct)) { cur.pct = pct; if (resetsAt != null) cur.resetsAt = resetsAt; }
+    if (cur.resetsAt == null && resetsAt != null) cur.resetsAt = resetsAt;
+    if (!cur.status && status) cur.status = status;
+  };
+  // new shape: per-window objects
+  const uw = info.unifiedWindows ?? info.unified_windows;
+  const entries = Array.isArray(uw)
+    ? uw.map((w) => [w?.rateLimitType ?? w?.rate_limit_type ?? w?.type ?? w?.window ?? w?.name, w])
+    : (uw && typeof uw === "object" ? Object.entries(uw) : []);
+  for (const [name, w] of entries) {
+    if (!w || typeof w !== "object") continue;
+    const window = claudeWindowOf(name);
+    if (!window) continue;
+    let pct = claudePctOf(w);
+    if (isRejected(w.status)) pct = 100;
+    // the top-level resetsAt belongs to the named window; use it only as that window's fallback
+    const resetsAt = claudeResetOf(w) ?? (window === named ? claudeResetOf(info) : null);
+    add(window, pct, resetsAt, w.status || (window === named ? info.status : null));
+  }
+  // old shape: top-level reading of the named window
+  if (named) {
+    let pct = claudePctOf(info);
+    if (isRejected(info.status)) pct = 100;
+    add(named, pct, claudeResetOf(info), info.status);
+    if (isRejected(info.status) && found[named]) found[named].pct = 100;
+  }
+  return [found.weekly, found.fiveH].filter(Boolean);
+}
+
 /**
  * Normalise one `rate_limit_event.rate_limit_info` object from `claude -p --output-format stream-json` into
- * { window: "weekly" | "fiveH", pct, resetsAt (ms) } or null. Tolerant of field-name variants:
+ * { window: "weekly" | "fiveH", pct, resetsAt (ms), status } or null: the window named by rateLimitType (or, when no
+ * window is named, the first one carried in unifiedWindows). See parseClaudeRateLimitWindows() for every window.
  *  - window: rateLimitType / rate_limit_type / type / window ("five_hour", "5h", "seven_day", "seven_day_opus", "weekly")
  *  - percent: utilization (0..1 or 0..100) / used_percentage / usedPercent / percent_used; status "rejected" -> 100
  *  - reset: resetsAt / resets_at / reset_at (unix seconds or ms)
  */
 export function parseClaudeRateLimitInfo(info) {
-  if (!info || typeof info !== "object") return null;
-  const kind = String(info.rateLimitType ?? info.rate_limit_type ?? info.type ?? info.window ?? "").toLowerCase();
-  let window = null;
-  if (/five|5h|5_hour|hour/.test(kind)) window = "fiveH";
-  else if (/seven|7d|week/.test(kind)) window = "weekly";
-  if (!window) return null;
-  let pct = null;
-  const util = info.utilization ?? info.utilisation;
-  if (util != null && Number.isFinite(Number(util))) { const u = Number(util); pct = u <= 1 ? u * 100 : u; }
-  for (const k of ["used_percentage", "usedPercentage", "usedPercent", "used_percent", "percent_used"]) {
-    if (pct == null && info[k] != null && Number.isFinite(Number(info[k]))) pct = Number(info[k]);
-  }
-  if (pct == null && /rejected|exceeded/i.test(String(info.status || ""))) pct = 100;
-  pct = validPct(pct == null ? null : round1(pct));
-  const r = Number(info.resetsAt ?? info.resets_at ?? info.reset_at ?? info.resetAt);
-  const resetsAt = Number.isFinite(r) && r > 0 ? (r < 1e12 ? r * 1000 : r) : null;
-  if (pct == null && resetsAt == null) return null;
-  return { window, pct, resetsAt, status: info.status || null };
+  const all = parseClaudeRateLimitWindows(info);
+  if (!all.length) return null;
+  const named = claudeWindowOf(info.rateLimitType ?? info.rate_limit_type ?? info.type ?? info.window);
+  const r = (named && all.find((w) => w.window === named)) || all[0];
+  return { window: r.window, pct: r.pct, resetsAt: r.resetsAt, status: r.status || null };
 }
 
 /**
  * Merge one rate-limit event into Desktop's own rate-limit file (same shape as the shared Claude CLI files, so
- * readClaudeRateLimits() reads it). Keeps the other window untouched. Returns the written object or null.
+ * readClaudeRateLimits() reads it). v1.2.15: records EVERY window the event carries; windows it does not carry stay
+ * untouched and a known percentage is never replaced by null. Returns the written object or null.
  */
 export function recordClaudeRateLimit(filePath, info, { model = "", nowMs = Date.now() } = {}) {
-  const parsed = parseClaudeRateLimitInfo(info);
-  if (!parsed || !filePath) return null;
+  const windows = parseClaudeRateLimitWindows(info);
+  if (!windows.length || !filePath) return null;
   const cur = readJson(filePath) || {};
   const rl = { ...(cur.rate_limits || {}) };
-  const key = parsed.window === "weekly" ? "seven_day" : "five_hour";
-  const prev = rl[key] || {};
-  rl[key] = {
-    used_percentage: parsed.pct ?? prev.used_percentage ?? null,
-    resets_at: parsed.resetsAt ? Math.round(parsed.resetsAt / 1000) : (prev.resets_at ?? null),
-    at: Math.round(nowMs / 1000),
-    ...(parsed.status ? { status: parsed.status } : {}),
-  };
+  for (const parsed of windows) {
+    const key = parsed.window === "weekly" ? "seven_day" : "five_hour";
+    const prev = rl[key] || {};
+    rl[key] = {
+      used_percentage: parsed.pct ?? prev.used_percentage ?? null,
+      resets_at: parsed.resetsAt ? Math.round(parsed.resetsAt / 1000) : (prev.resets_at ?? null),
+      at: parsed.pct != null ? Math.round(nowMs / 1000) : (prev.at ?? Math.round(nowMs / 1000)),
+      ...(parsed.status ? { status: parsed.status } : {}),
+    };
+  }
   const out = { at: Math.round(nowMs / 1000), model: model || cur.model || "", source: "hivemind-desktop", rate_limits: rl };
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });

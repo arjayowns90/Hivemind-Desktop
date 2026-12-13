@@ -228,21 +228,134 @@ export function discoverSkills({ homeDir = os.homedir(), dataDir = null, project
   return out;
 }
 
-/** Discover rule / memory files: <home>/.claude/CLAUDE.md, <project>/AGENTS.md, <project>/CLAUDE.md. */
-export function discoverRules({ homeDir = os.homedir(), projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+/** v1.2.15: Hivemind Desktop's own global rules file (<dataDir>/rules.md), highest priority. */
+export const HMD_RULES_FILE = "rules.md";
+/** v1.2.15: cap of the rule text injected into the Queen's context (all files together, deduplicated). */
+export const RULES_TEXT_CAP = 10_000;
+/** v1.2.15: biggest rule file ever read (bigger files are skipped, never half-parsed into a prompt). */
+export const RULE_FILE_MAX = 256 * 1024;
+
+/** The global rule files other CLIs keep (read-only sources for the one-click import). */
+export function globalRuleSources(homeDir = os.homedir()) {
+  return [
+    { id: "user:GEMINI.md", source: "antigravity", label: "Antigravity Global Rules", file: path.join(homeDir, ".gemini", "GEMINI.md") },
+    { id: "user:CLAUDE.md", source: "claude-code", label: "Claude Code Global Rules", file: path.join(homeDir, ".claude", "CLAUDE.md") },
+    { id: "user:AGENTS.md", source: "codex", label: "Codex Global Rules", file: path.join(homeDir, ".codex", "AGENTS.md") },
+  ];
+}
+
+/**
+ * Discover rule / memory files, highest priority first: <dataDir>/rules.md (Hivemind Desktop Global Rules),
+ * <home>/.gemini/GEMINI.md, <home>/.claude/CLAUDE.md, <home>/.codex/AGENTS.md, then <project>/AGENTS.md and
+ * <project>/CLAUDE.md. Disabled ids come from settings.extensions.disabledRules.
+ */
+export function discoverRules({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   const disabled = new Set(normalizeExtensions(extensions).disabledRules);
-  const cands = [{ id: "user:CLAUDE.md", source: "claude-code", scope: "user", file: path.join(homeDir, ".claude", "CLAUDE.md") }];
+  const cands = [];
+  if (dataDir) cands.push({ id: "hmd:rules.md", source: "hivemind", scope: "global", label: "Hivemind Desktop Global Rules", file: path.join(dataDir, HMD_RULES_FILE) });
+  for (const g of globalRuleSources(homeDir)) cands.push({ ...g, scope: "user" });
   if (projectPath) {
-    cands.push({ id: "project:AGENTS.md", source: "project", scope: "project", file: path.join(projectPath, "AGENTS.md") });
-    cands.push({ id: "project:CLAUDE.md", source: "project", scope: "project", file: path.join(projectPath, "CLAUDE.md") });
+    cands.push({ id: "project:AGENTS.md", source: "project", scope: "project", label: "Project AGENTS.md", file: path.join(projectPath, "AGENTS.md") });
+    cands.push({ id: "project:CLAUDE.md", source: "project", scope: "project", label: "Project CLAUDE.md", file: path.join(projectPath, "CLAUDE.md") });
   }
   const out = [];
   for (const c of cands) {
     let st; try { st = fs.statSync(c.file); } catch { continue; }
     if (!st.isFile()) continue;
-    out.push({ id: c.id, name: path.basename(c.file), source: c.source, scope: c.scope, path: c.file, bytes: st.size, enabled: !disabled.has(c.id) });
+    out.push({ id: c.id, name: path.basename(c.file), label: c.label, source: c.source, scope: c.scope, path: c.file, bytes: st.size, enabled: !disabled.has(c.id) });
   }
   return out;
+}
+
+const normPara = (p) => p.replace(/\s+/g, " ").trim().toLowerCase();
+/** v1.2.15: short structural paragraphs (---, *** , ``` fences, a bare heading mark) are never deduplicated. */
+const isStructuralPara = (k) => k.length < 8 || /^(?:[-*_=]{3,}|[`~]{3,}[\w+-]*|#+)$/.test(k);
+/**
+ * v1.2.15: keep the paragraphs of one file that no EARLIER file / text already has (cross-file dedupe only: repeats
+ * inside the same file and structural lines are kept). Adds this file's paragraphs to `seen` afterwards.
+ */
+function freshParagraphs(raw, seen) {
+  const keep = []; const mine = [];
+  for (const para of raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
+    const k = normPara(para);
+    if (!k) continue;
+    if (!isStructuralPara(k)) { if (seen.has(k)) continue; mine.push(k); }
+    keep.push(para.trimEnd());
+  }
+  for (const k of mine) seen.add(k);
+  return keep.some((p) => !isStructuralPara(normPara(p))) ? keep : [];
+}
+
+/**
+ * v1.2.15: the TEXT of every enabled rule file (priority order), deduplicated (identical files and identical
+ * paragraphs from different files are kept once - e.g. a rules.md imported from CLAUDE.md does not repeat it; repeats
+ * inside one file and structural lines like --- or ``` fences are kept) and capped at `cap` chars.
+ * Returns { text, hash (sha256 hex, 16 chars), files: [{ id, label, path, chars }], truncated } - text "" when none.
+ */
+export function loadRulesText(rules, { cap = RULES_TEXT_CAP } = {}) {
+  const seen = new Set(); const files = []; const parts = []; let used = 0; let truncated = false;
+  for (const r of (rules || []).filter((x) => x && x.enabled !== false)) {
+    if (Number(r.bytes) > RULE_FILE_MAX) continue;
+    const raw = readText(r.path);
+    if (raw == null) continue;
+    const keep = freshParagraphs(raw, seen);
+    if (!keep.length) continue;
+    const head = `### ${r.label || r.name} (${r.path})`;
+    let body = keep.join("\n\n").trim();
+    const room = cap - used - head.length - 2;
+    if (room < 200) { truncated = true; break; }
+    if (body.length > room) { body = `${body.slice(0, room - 24).trimEnd()}\n…[truncated]`; truncated = true; }
+    parts.push(`${head}\n${body}`); used += head.length + body.length + 2;
+    files.push({ id: r.id, label: r.label || r.name, path: r.path, chars: body.length });
+    if (truncated) break;
+  }
+  const text = parts.join("\n\n");
+  return { text, hash: text ? crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16) : null, files, truncated };
+}
+
+/** v1.2.15: read <dataDir>/rules.md ("" when missing). */
+export function readGlobalRules(dataDir) {
+  if (!dataDir) return "";
+  return readText(path.join(dataDir, HMD_RULES_FILE)) ?? "";
+}
+
+/** v1.2.15: biggest rules.md the API accepts. */
+export const GLOBAL_RULES_MAX = 64 * 1024;
+
+/** v1.2.15: atomically write <dataDir>/rules.md (string, at most GLOBAL_RULES_MAX bytes, LF line endings). */
+export function writeGlobalRules(dataDir, text) {
+  if (!dataDir) throw Object.assign(new Error("no data folder"), { status: 500 });
+  if (typeof text !== "string") throw Object.assign(new Error("text must be a string"), { status: 400 });
+  const clean = text.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
+  if (Buffer.byteLength(clean, "utf8") > GLOBAL_RULES_MAX) throw Object.assign(new Error(`rules.md is limited to ${GLOBAL_RULES_MAX / 1024} KB`), { status: 413 });
+  fs.mkdirSync(dataDir, { recursive: true });
+  writeAtomic(path.join(dataDir, HMD_RULES_FILE), clean.endsWith("\n") || !clean ? clean : `${clean}\n`);
+  return { path: path.join(dataDir, HMD_RULES_FILE), bytes: Buffer.byteLength(clean, "utf8") };
+}
+
+/**
+ * v1.2.15 one-click import (read-only on the other CLIs' files): merge the chosen global rule files
+ * (antigravity / claude-code / codex) into ONE rules.md text. Paragraphs already in `current` or in an earlier source
+ * are skipped, so importing twice adds nothing. Returns { text, imported: [{ source, label, path, chars }], added }.
+ */
+export function buildRulesImport({ homeDir = os.homedir(), current = "", sources = ["antigravity", "claude-code", "codex"] } = {}) {
+  const seen = new Set(String(current || "").replace(/\r\n?/g, "\n").split(/\n{2,}/).map(normPara).filter(Boolean));
+  const blocks = []; const imported = []; let added = 0;
+  for (const g of globalRuleSources(homeDir)) {
+    if (!sources.includes(g.source)) continue;
+    let st; try { st = fs.statSync(g.file); } catch { continue; }
+    if (!st.isFile() || st.size > RULE_FILE_MAX) continue;
+    const raw = readText(g.file);
+    if (raw == null) continue;
+    const keep = freshParagraphs(raw, seen);
+    imported.push({ source: g.source, label: g.label, path: g.file, chars: keep.join("\n\n").length });
+    if (!keep.length) continue;
+    added += keep.length;
+    blocks.push(`## Imported from ${g.label}\n\n${keep.join("\n\n")}`);
+  }
+  const base = String(current || "").replace(/\r\n?/g, "\n").trimEnd();
+  const text = [base, ...blocks].filter(Boolean).join("\n\n");
+  return { text: text ? `${text}\n` : "", imported, added };
 }
 
 /** Load a skill's SKILL.md body (frontmatter stripped), capped to `cap` bytes. */
@@ -831,7 +944,7 @@ export function applyBridge(opts = {}) {
 
 export function extensionsSnapshot({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   const skills = discoverSkills({ homeDir, dataDir, projectPath, extensions });
-  const rules = discoverRules({ homeDir, projectPath, extensions });
+  const rules = discoverRules({ homeDir, dataDir, projectPath, extensions });
   const mcpServers = discoverMcpServers({ homeDir, dataDir, extensions });
   const plugins = listPlugins({ dataDir, extensions });
   const bridges = BRIDGE_TARGETS.map((t) => {

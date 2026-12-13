@@ -518,7 +518,7 @@ describe("5. bonus fixes", () => {
         calls.push(opts);
         if (opts.provider.id === "codex") return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: `did ${opts.prompt.includes("Task A") ? "A" : "B"}`, steps: [] }) };
         if (!opts.prompt.includes("## Worker results")) return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: 'REPLY_TO_USER:\nGo.\nDISPATCH_PLAN:\n[{"task":"Task A","provider":"codex"},{"task":"Task B","provider":"codex"}]', steps: [] }) };
-        const wa = /### (w_\S+) · codex · ok\nTask: Task A/.exec(opts.prompt)[1];
+        const wa = /### [^\n]+ · codex · ok\nWorker id: (w_\S+)\nTask: Task A/.exec(opts.prompt)[1]; // v1.2.15: the heading is the bee name, the id has its own line
         return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: `REPLY_TO_USER:\nReviewed.\nDISPATCH_PLAN:\n[]\nREVIEW_SCORES:\n\`\`\`json\n[{"workerId":"${wa}","score":9,"verdict":"approve","notes":"clean diff"}]\n\`\`\``, steps: [] }) };
       },
     });
@@ -595,11 +595,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.14 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.15 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.14");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.14");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.14"$/m);
+    assert.equal(pkg.version, "1.2.15");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.15");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.15"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

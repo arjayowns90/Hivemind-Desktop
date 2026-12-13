@@ -1,7 +1,7 @@
 // Settings modal (2-column snap layout): UI style switch + palettes, Account Safety Guards, Hardware & Anti-Lockup
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
-import { api, apiDelete, apiPatch, esc, longName, providerColor, toast } from "./api.js";
+import { api, apiDelete, apiPatch, apiPut, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
 import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
 import { createKeybindsEditor } from "./keybinds.js";
@@ -14,7 +14,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
@@ -265,6 +265,34 @@ ${customizer ? customizerHtml() : ""}`;
         <div class="grid2">${CLIS.map((k) => `<label class="field">${k}<input type="text" data-cli="${k}" placeholder="${esc(clis[k]?.found ? "auto-discovered" : "not found — set a path")}" value="${esc(draft.cliOverrides[k] || "")}"><small>${clis[k]?.found ? `found · ${esc(clis[k].status || clis[k].source || "")}${clis[k].version ? ` · v${esc(clis[k].version)}` : ""}` : "not installed"}</small></label>`).join("")}</div></div>
         <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
+    } else if (section === "rules") {
+      // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
+      c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
+        <textarea class="rules-ta" data-rules-ta rows="12" spellcheck="false" aria-label="Hivemind Desktop global rules" placeholder="# My rules&#10;- Prefer short bullet points.&#10;- Explain risks before refactoring."></textarea>
+        <div class="rules-row"><button type="button" class="btn sm primary" data-rules-save>Save rules</button><button type="button" class="btn sm" data-rules-import>Import from Antigravity / Claude / Codex</button><span class="rules-msg" data-rules-msg>Loading…</span></div>
+        <p class="desc rules-src" data-rules-src></p></div>`;
+      const ta = c.querySelector("[data-rules-ta]"); const msg = c.querySelector("[data-rules-msg]");
+      const show = (r) => {
+        if (typeof r.text === "string") ta.value = r.text;
+        if (r.path) c.querySelector("[data-rules-path]").textContent = r.path;
+        const src = (r.sources || []).map((x) => `${esc(x.label)}: ${x.exists ? "found" : "not found"}`).join(" · ");
+        const act = r.active ? ` · Active now: ${r.active.files.length} rule file(s), ${r.active.chars} chars${r.active.truncated ? " (capped)" : ""}` : "";
+        c.querySelector("[data-rules-src]").innerHTML = src ? `Import sources (read-only): ${src}${esc(act)}` : esc(act);
+      };
+      api("/api/rules/global").then((r) => { show(r); msg.textContent = ""; }).catch((e) => { msg.textContent = e.message; });
+      c.querySelector("[data-rules-save]").onclick = async () => {
+        msg.textContent = "Saving…";
+        try { const r = await apiPut("/api/rules/global", { text: ta.value }); show(r); msg.textContent = "Saved"; toast("User rules saved"); } catch (e) { msg.textContent = e.message; toast(e.message, { error: true }); }
+      };
+      c.querySelector("[data-rules-import]").onclick = async () => {
+        msg.textContent = "Importing…";
+        try {
+          if (ta.value.trim()) await apiPut("/api/rules/global", { text: ta.value }); // keep unsaved edits before merging
+          const r = await api("/api/rules/import", { sources: ["antigravity", "claude-code", "codex"] });
+          show(r); msg.textContent = r.added ? `Imported ${r.added} new section(s)` : "Nothing new to import";
+          api("/api/rules/global").then(show).catch(() => {});
+        } catch (e) { msg.textContent = e.message; toast(e.message, { error: true }); }
+      };
     } else if (section === "extensions") {
       // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges: changes apply immediately (no "Save" needed).
       renderExtensions(c, { api, apiDelete, toast, onChanged: onExtensions });

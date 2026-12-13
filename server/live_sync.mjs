@@ -228,6 +228,7 @@ export class LiveSync {
     const rootLists = this.roots(cfg);
     let budget = this.newPerPass;
     let storeDirty = false;
+    this.sessionIdCache = null; // v1.2.15: re-read the Hivemind-owned session ids once per pass
     this.deferred.clear();
     for (const [source, roots] of Object.entries(rootLists)) {
       if (this.closed) break;
@@ -282,6 +283,25 @@ export class LiveSync {
     return res;
   }
 
+  /**
+   * v1.2.15: every CLI session id Hivemind itself created or resumed (Queen / Direct sessions per thread, worker bee
+   * sessions, and the session ids recorded on Queen replies). A log with one of these ids is Hivemind's own run, never
+   * a new chat to import. Cached for one pass.
+   */
+  hivemindSessionIds() {
+    if (this.sessionIdCache) return this.sessionIdCache;
+    const ids = new Set();
+    const st = this.store.state || {};
+    for (const t of st.threads || []) for (const v of Object.values(t?.cliSessions || {})) if (typeof v === "string" && v) ids.add(v.toLowerCase());
+    for (const w of st.workers || []) if (typeof w?.sessionId === "string" && w.sessionId) ids.add(w.sessionId.toLowerCase());
+    for (const list of Object.values(st.messages || {})) {
+      if (!Array.isArray(list)) continue;
+      for (const m of list) { const sid = m?.meta?.cliSession?.sessionId; if (typeof sid === "string" && sid) ids.add(sid.toLowerCase()); }
+    }
+    this.sessionIdCache = ids;
+    return ids;
+  }
+
   /** Thread linked to one log: by importedKey, else by the fingerprint's remembered thread id. */
   threadFor(c, prev) {
     const t = this.store.findThreadByImportedKey(importedKey(c.source, idOf(c)));
@@ -301,12 +321,16 @@ export class LiveSync {
         if (prev?.threadId || prev?.dismissed) { this.record(c.file, { ...base, threadId: null, dismissed: true }); return {}; }
         // First look at a folder: remember what is already there (no flood of old chats); only NEW activity imports.
         if (firstPass && !prev) { this.record(c.file, { ...base, threadId: null, baseline: true }); return {}; }
+        // v1.2.15: Hivemind's own Queen / worker / Direct session (its id is tracked on a thread or bee): never imported
+        if (this.hivemindSessionIds().has(String(idOf(c)).toLowerCase())) { this.record(c.file, { ...base, threadId: null, kind: "hivemind" }); return {}; }
         let kind = "chat";
         try { kind = (await classifyChat({ ...c, mtime: st.mtimeMs, size: st.size }, { zstd: this.zstd })).kind; } catch { kind = "unreadable"; }
         if (kind !== "chat") { this.record(c.file, { ...base, threadId: null, kind }); return {}; }
         if (!allowNew) return {}; // budget used up: picked up on the next pass (fingerprint not recorded)
         const chat = await loadChatFile(c, { zstd: this.zstd, attachmentsDir: this.attachmentsDir });
         if (!chat) { this.record(c.file, { ...base, threadId: null, kind: "empty" }); return {}; }
+        // v1.2.15: nothing but Hivemind-internal turns once those were dropped -> Hivemind's own run
+        if (chat.hivemindInternal > 0 && !chat.messages.some((m) => m.role === "user")) { this.record(c.file, { ...base, threadId: null, kind: "hivemind" }); return {}; }
         const { thread: t, created } = importChatIntoStore(this.store, chat, { save });
         this.record(c.file, { ...base, threadId: t.id });
         return created ? { imported: true, threadId: t.id } : {};
@@ -367,6 +391,7 @@ export class LiveSync {
     if (!st?.isFile()) return { synced: false, reason: "missing" };
     const prev = this.index.files[fileKey(c.file)];
     if (!fingerprintChanged(prev, st)) return { synced: true, updated: false };
+    this.sessionIdCache = null;
     let r;
     try { r = await this.syncFile(c, st, prev, { save: true }); } catch {
       this.saveIndex(); // keeps the error fingerprint: not re-parsed until the log changes

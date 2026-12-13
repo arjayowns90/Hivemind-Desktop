@@ -95,7 +95,7 @@ describe("v1.2.13 server: GET /api/state never waits for a quota read", () => {
     app = await startServer({
       port: 0, dataDir, swarmStatePath: path.join(dataDir, "shared-swarm.json"), homeDir: path.join(dataDir, "home"), runners,
       discover: async () => { discCalls++; return { at: Date.now(), clis: { agy: { cli: "agy", found: true, path: "fake-agy" } }, local: {}, providers: { claude: { id: "claude", label: "Claude", tier: "flagship", runner: "claude", binPath: "fake", capabilities: ["code"], quotaGroup: "claude", defaultPrio: "burn", available: true, model: "claude-opus-5-5" } } }; },
-      agyRunner: async () => { agyCalls++; await sleep(1200); return { ok: true, buckets: {}, providers: {} }; }, // a slow `agy usage --json`
+      agyRunner: async () => { agyCalls++; await sleep(3000); return { ok: true, buckets: {}, providers: {} }; }, // a slow `agy usage --json` (v1.2.15: 3 s, so a loaded CI box can never blur "waited" vs "answered at once")
       telemetryPaths: { claudeRl: path.join(dataDir, "n1.json"), fableRl: path.join(dataDir, "n2.json"), codexRl: path.join(dataDir, "n3.json"), codexSessions: path.join(dataDir, "none") },
       telemetryMaxAgeMs: 1, // telemetry is always stale: the old code re-read the quota on every state request
       startScheduler: false, liveSyncOptions: false, requireAuth: false,
@@ -111,7 +111,7 @@ describe("v1.2.13 server: GET /api/state never waits for a quota read", () => {
     const before = agyCalls; const t0 = performance.now();
     const res = await fetch(`${app.url}/api/state`); const body = await res.json(); const ms = performance.now() - t0;
     assert.equal(res.status, 200);
-    assert.ok(ms < 600, `answered in ${Math.round(ms)} ms (a quota read takes 1200 ms here)`);
+    assert.ok(ms < 1500, `answered in ${Math.round(ms)} ms (a quota read takes 3000 ms here)`);
     assert.ok(Array.isArray(body.slashCommands) && Array.isArray(body.modelCatalog), "slash table + model catalog still served");
     await sleep(100);
     assert.equal(agyCalls, before + 1, "the stale quota is refreshed in the background (one coalesced read)");
@@ -158,7 +158,9 @@ describe("v1.2.13 real headless Chrome: live thinking indicator + instant reply"
     assert.equal(t.label, "Queen Bee is thinking"); assert.equal(t.dots, 3); assert.equal(t.anim, "typing-pulse"); assert.match(t.time, /^\d+s$/);
     demo.app.broadcast("worker_event", { workerId: "w_q", threadId: ids.many, providerId: "fable", role: "queen", event: { type: "tool", name: "Read", detail: "/srv/acme-web-app/src/middleware/rate_limit.ts" } });
     await page.waitFor(`document.querySelector("#chatList [data-typing-act]").textContent.includes("rate_limit.ts")`, 4000);
-    await sleep(1300); t = await typing();
+    // v1.2.15 de-flake: wait for the 1 s ticker (a loaded machine can delay a setInterval tick past a fixed sleep)
+    await page.waitFor(`/^[1-9]\\d*s$/.test(document.querySelector("#chatList [data-typing-time]").textContent)`, 6000);
+    t = await typing();
     assert.equal(t.act, "Reading …/middleware/rate_limit.ts"); assert.match(t.time, /^[1-9]\d*s$/, "the timer counts up");
     assert.equal(await page.evaluate(`document.querySelector("#chatList [data-typing]") === window.__typingEl && document.querySelector("#chatList").lastElementChild.previousElementSibling === window.__lastMsg`), true, "timer / activity updates never re-render the chat");
   });
@@ -171,7 +173,7 @@ describe("v1.2.13 real headless Chrome: live thinking indicator + instant reply"
 
   test("the reply is on screen right after its event, with the indicator still up; `done` then removes the indicator", async () => {
     const marker = `LIVE_REPLY_${Date.now()}`;
-    await page.evaluate(`window.__stateHits = 0; window.__po = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name.includes("/api/state")) window.__stateHits++; }); window.__po.observe({ type: "resource", buffered: false }); window.__shownAtHits = null; window.__mo = new MutationObserver(() => { if (window.__shownAtHits == null && document.getElementById("chatList").textContent.includes("${marker}")) window.__shownAtHits = window.__stateHits; }); window.__mo.observe(document.getElementById("chatList"), { childList: true, subtree: true }); true`);
+    await page.evaluate(`window.__stateHits = 0; window.__t0 = performance.now(); window.__po = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name.includes("/api/state") && e.startTime >= window.__t0) window.__stateHits++; }); window.__po.observe({ type: "resource", buffered: false }); window.__shownAtHits = null; window.__mo = new MutationObserver(() => { if (window.__shownAtHits == null && document.getElementById("chatList").textContent.includes("${marker}")) window.__shownAtHits = window.__stateHits; }); window.__mo.observe(document.getElementById("chatList"), { childList: true, subtree: true }); true`);
     demo.app.store.addMessage(ids.many, { role: "queen", text: `Here is the ${marker}.`, meta: { providerId: "fable" } });
     await page.waitFor(`document.getElementById("chatList").textContent.includes("${marker}")`, 3000);
     assert.equal(await page.evaluate("window.__shownAtHits"), 0, "drawn before any /api/state download finished");

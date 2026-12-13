@@ -214,7 +214,7 @@ describe("Claude Code import", () => {
     const home = tmp("claude"); makeClaude(home);
     const scan = await CI.scanImportableChats({ homeDir: home, sources: ["claude"] });
     assert.deepEqual(scan.chats.map((c) => c.id).sort(), [CL_REAL, CL_FORK].sort());
-    assert.deepEqual(scan.hidden, { headless: 1, subagent: 1, scheduled: 1, released: 1 });
+    assert.deepEqual(scan.hidden, { headless: 1, subagent: 1, scheduled: 1, released: 1, hivemind: 0 });
     const byId = Object.fromEntries(scan.chats.map((c) => [c.id, c]));
     assert.equal(byId[CL_REAL].title, "Sample thread Bravo", "LAST custom-title line wins");
     assert.equal(byId[CL_FORK].title, "Sample thread Bravo (fork)", "fork: file stem is the id, <stem>/custom-title.json is its title");
@@ -507,7 +507,7 @@ describe("HTTP: startup re-import + GET /api/import/chats + POST /api/import/res
       assert.equal(ag.title, "Sample \"Alpha\" — thread");
       const list = await (await fetch(app.url + "/api/import/chats")).json();
       assert.equal(list.chats.length, 5); assert.ok(list.chats.every((c) => c.alreadyImported && !c.hidden));
-      assert.deepEqual(list.hidden, { headless: 2, subagent: 3, scheduled: 1, released: 1 });
+      assert.deepEqual(list.hidden, { headless: 2, subagent: 3, scheduled: 1, released: 1, hivemind: 0 });
       const all = await (await fetch(app.url + "/api/import/chats?all=1")).json();
       assert.equal(all.chats.filter((c) => c.hidden).length, 6, "released sessions' logs still exist here, so all 6 hidden runs are listable");
       // the CLI keeps writing: rescan picks up the new turn (thread id kept)
@@ -624,11 +624,11 @@ describe("UI wiring", () => {
     assert.match(css, /\.md-table table \{ width: 100%; table-layout: fixed;/);
     assert.match(css, /\.ms-text \{[^}]*overflow-wrap: anywhere/);
   });
-  test("version stays 1.2.14 everywhere; zero new dependencies", () => {
+  test("version stays 1.2.15 everywhere; zero new dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.14");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.14");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.14"$/m);
+    assert.equal(pkg.version, "1.2.15");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.15");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.15"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v123_chat_import_1to1.test.mjs"));
   });

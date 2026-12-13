@@ -33,7 +33,7 @@ export const ZSTD_NOTE = "Requires Node 22.15+ to read compressed Codex logs";
 export const MAX_MESSAGES = 500;
 export const OMITTED_NOTICE = (n) => `Earlier turns omitted (showing newest ${n})`;
 /** Hidden-run kinds (never auto-imported; listed only with ?all=1). */
-export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released"]);
+export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released", "hivemind"]);
 const MSG_MAX = 200_000;
 const STEP_MAX = 40;
 const STEP_TEXT = 240;
@@ -176,6 +176,43 @@ export function contentText(c) {
 export const tsOf = (v) => { const n = typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v || ""); return Number.isFinite(n) && n > 0 ? n : null; };
 /** User turns that are tool / harness noise, never something the person typed. */
 export const SYSTEMISH = /^\s*<(?:environment_context|user_instructions|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder|user-prompt-submit-hook|turn_aborted|external_browser_tabs|external_codex_apps_[\w-]*|task-notification|scheduled-task|permissions instructions)[\s>]|^\s*# AGENTS\.md (?:instructions|in\b)|^Caveat: The messages below were generated|^\[Request interrupted by user/;
+// ---------------------------------------------------------------- v1.2.15 Hivemind's own CLI runs (never imported)
+// Queen Bee, worker bees and Direct chats run claude.exe / codex, which write their own session logs into the very
+// folders Live Folder Sync watches. Those runs are Hivemind-internal: their prompts (the Queen context frame, worker
+// briefs, Direct handoffs) and the Queen's raw structured protocol replies must never become visible chat turns.
+export const HMD_QUEEN_CONTEXT_HEAD = "# Hivemind Desktop — Queen Bee context";
+const HMD_TASK_TYPES = "code|fix|build|test|read_heavy|web_research|summarize|boilerplate";
+const HMD_INTERNAL_PROMPT_RES = [
+  /^#\s*Hivemind Desktop\s*[—-]+\s*Queen Bee context/, // Queen context frame (fresh, resumed and review turns)
+  new RegExp(`^(?:Project: [^\\n]{1,1200}\\n)?(?:Isolated git worktree: [^\\n]{1,1200}\\n)?Task type: (?:${HMD_TASK_TYPES})\\s*$`, "m"), // worker bee brief
+  /^You are [^\n]{1,120}, chatting directly with the user in Hivemind Desktop \(Direct model chat/, // Direct chat handoff
+];
+const protoMarker = (name) => new RegExp(`^\\s*(?:#+\\s*)?\\**${name}\\**\\s*:`, "m");
+const PROTO_PLAN = protoMarker("DISPATCH_PLAN");
+const PROTO_OPS = protoMarker("PLANNED_OPS");
+/** A user turn that is really a Hivemind-internal prompt (Queen context frame, worker brief, Direct handoff). */
+export function isHivemindInternalPrompt(text) {
+  const t = String(text ?? "").replace(/^\uFEFF/, "").trimStart();
+  if (!t) return false;
+  if (HMD_INTERNAL_PROMPT_RES[0].test(t) || HMD_INTERNAL_PROMPT_RES[2].test(t)) return true;
+  const head = t.slice(0, 2600);
+  const m = HMD_INTERNAL_PROMPT_RES[1].exec(head);
+  return Boolean(m) && m.index === 0;
+}
+/** v1.2.15: the message itself STARTS with REPLY_TO_USER: (a raw Queen Bee reply, possibly partial / stopped). */
+const PROTO_REPLY_START = /^\s*(?:#+\s*)?\**REPLY_TO_USER\**\s*:/;
+export function startsWithProtocolReply(text) {
+  return PROTO_REPLY_START.test(String(text ?? "").replace(/^\uFEFF/, ""));
+}
+/**
+ * A raw Queen Bee structured reply: the message starts with REPLY_TO_USER: and also has a DISPATCH_PLAN: and / or
+ * PLANNED_OPS: section. A real chat that merely quotes those markers mid-explanation is never matched.
+ */
+export function isHivemindProtocolReply(text) {
+  const t = String(text ?? "").replace(/^\uFEFF/, "");
+  return PROTO_REPLY_START.test(t) && (PROTO_PLAN.test(t) || PROTO_OPS.test(t));
+}
+
 const clip = (s, n = STEP_TEXT) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const capText = (t) => (t.length > MSG_MAX ? `${t.slice(0, MSG_MAX)}\n…[truncated]` : t);
 
@@ -391,12 +428,14 @@ class Turns {
     this.turnHasAssistant = false; this.firstUser = null;
     this.narrate = Boolean(narrate); this.attachmentsDir = attachmentsDir || null;
     this.textBuf = []; this.turnNotes = []; this.noteSrc = new Map(); this.turnFiles = []; this.fileById = new Map();
+    // v1.2.15: inside a Hivemind-internal turn (its prompt and everything the CLI answered to it are dropped)
+    this.skipTurn = false; this.internal = 0; this.realUsers = 0;
   }
   get keepImages() { return Boolean(this.attachmentsDir); }
   touch(at) { if (at && (!this.lastAt || at > this.lastAt)) this.lastAt = at; }
   trim() { if (this.msgs.length > this.max * 2) { const cut = this.msgs.length - this.max; this.msgs.splice(0, cut); this.dropped += cut; } }
   addStep(step, id = null) {
-    if (!step) return null;
+    if (!step || this.skipTurn) return null;
     // v1.2.7: text written before this work step was progress narration -> note steps, ahead of the step itself
     if (this.narrate && this.textBuf.length && step.kind !== "thinking" && step.kind !== "note" && !BOOKKEEPING_TOOL.test(step.name || "")) this.narrationToNotes();
     if (this.pending.length < STEP_MAX) this.pending.push(step); else this.pendingMore = (this.pendingMore || 0) + 1;
@@ -427,7 +466,7 @@ class Turns {
   }
   /** v1.2.7: a file created / edited / deleted in this turn (id = tool call id, refined or dropped by its result). */
   fileChange(fc, id = null, origin = "call") {
-    if (!fc) return;
+    if (!fc || this.skipTurn) return;
     const c = { ...fc, origin };
     this.turnFiles.push(c);
     if (id) this.fileById.set(id, c);
@@ -468,6 +507,13 @@ class Turns {
     if (text && SYSTEMISH.test(text)) return false;
     this.closeTurn();
     this.flushPending();
+    // v1.2.15: a Hivemind-internal prompt starts a skipped turn (no user message, no reply, no steps)
+    if (isHivemindInternalPrompt(text) || isHivemindInternalPrompt(raw)) {
+      this.skipTurn = true; this.internal++; this.turnHasAssistant = false; this.textBuf = []; this.pending = []; this.pendingMore = 0;
+      this.byId.clear(); this.queue = [];
+      return false;
+    }
+    this.skipTurn = false; this.realUsers++;
     this.touch(at);
     const m = { role: "user", text: capText(text), at: at || null };
     if (atts.length) m.attachments = atts.slice(0, 20);
@@ -479,7 +525,7 @@ class Turns {
   }
   assistant(raw, at) {
     const t = String(raw ?? "").trim();
-    if (!t) return false;
+    if (!t || this.skipTurn) return false;
     if (this.narrate) { this.touch(at); this.textBuf.push({ t, at }); return true; } // decided at the next step / turn end
     return this.emit(t, at);
   }
@@ -487,6 +533,8 @@ class Turns {
     // v1.2.7: Codex visualization markers -> structured msg.visualizations (raw marker text never reaches the chat)
     const { text: t, visualizations: viz } = extractVisualizations(String(raw ?? "").trim());
     if (!t && !viz.length) return false;
+    // v1.2.15: a raw Queen Bee protocol reply is never a visible turn (Hivemind already shows the parsed reply)
+    if (this.skipTurn || isHivemindProtocolReply(t)) { if (!this.skipTurn) this.internal++; this.pending = []; this.pendingMore = 0; return false; }
     this.touch(at);
     const last = this.msgs[this.msgs.length - 1];
     let cur;
@@ -524,7 +572,8 @@ class Turns {
     if (msgs.length > this.max) { dropped += msgs.length - this.max; msgs = msgs.slice(-this.max); }
     msgs = msgs.map(({ durationFixed, ...m }) => this.finishMessage(m));
     if (dropped > 0) msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
-    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser };
+    // v1.2.15 hivemindInternal: how many Hivemind-internal turns were dropped; hivemindOnly: nothing else was left
+    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, hivemindInternal: this.internal, hivemindOnly: this.internal > 0 && this.realUsers === 0 };
   }
   /** v1.2.7: kept turns only - pasted images saved (deduped) or left as placeholders; visualization titles from the file. */
   finishMessage(m) {
@@ -814,6 +863,46 @@ export function idOf(c) {
 
 // ---------------------------------------------------------------- classification (head only)
 
+/** v1.2.15: raw head text whose first prompt is the Queen context frame (the line may be cut off by the head size). */
+const RAW_QUEEN_HEAD_RE = /"(?:content|text|message)":"\s*#\s*Hivemind Desktop\s*(?:—|\\u2014|-+)\s*Queen Bee context/;
+/** v1.2.15: first real user prompt in a log head (complete lines only), or null. */
+function firstUserPromptInHead(source, head) {
+  let n = 0;
+  for (const line of completeLines(head)) {
+    if (++n > 400) break;
+    if (!line.includes('"user"')) continue;
+    const j = parseJsonLine(line);
+    if (!j) continue;
+    let text = null;
+    if (source === "claude") {
+      if (j.type !== "user" || j.isMeta || j.isSidechain || j.isCompactSummary) continue;
+      const c = j.message?.content;
+      if (Array.isArray(c) && c.length && c.every((b) => b?.type === "tool_result")) continue;
+      text = contentText(c);
+    } else {
+      const p = j.payload && typeof j.payload === "object" ? j.payload : j;
+      if (j.type === "event_msg" && p.type === "user_message") text = String(p.message ?? "");
+      else if ((j.type === "response_item" || !j.type) && p.role === "user") text = contentText(p.content);
+      else continue;
+    }
+    const t = String(text || "").trim();
+    if (!t || SYSTEMISH.test(t)) continue;
+    return t;
+  }
+  return null;
+}
+/** v1.2.15: is this log one of Hivemind's own CLI runs (Queen / worker bee / Direct chat), judged from its head? */
+export function isHivemindInternalHead(source, head) {
+  const h = String(head || "");
+  if (RAW_QUEEN_HEAD_RE.test(h.slice(0, 256 * 1024))) {
+    // only when that frame is the FIRST prompt (a real chat later resumed by Queen Bee stays a chat)
+    const first = firstUserPromptInHead(source, h);
+    if (first == null || isHivemindInternalPrompt(first)) return true;
+  }
+  const first = firstUserPromptInHead(source, h);
+  return first != null && isHivemindInternalPrompt(first);
+}
+
 /**
  * Classify a candidate from the head of its log only. Returns { kind, cwd } where kind is "chat" | "headless" |
  * "subagent" | "scheduled" | "released" | "empty" | "unreadable".
@@ -837,6 +926,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED } = {}) {
     if (/^sdk/i.test(entry)) return { kind: "headless", cwd };
     if (/"isSidechain":(true|false)/.exec(head)?.[1] === "true") return { kind: "subagent", cwd };
     if (firstField(head, "turnOrigin") === "scheduled") return { kind: "scheduled", cwd };
+    if (isHivemindInternalHead("claude", head)) return { kind: "hivemind", cwd }; // v1.2.15: Hivemind's own run
     return { kind: "chat", cwd };
   }
   // codex
@@ -851,6 +941,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED } = {}) {
   const cwd = firstField(first, "cwd");
   if (originator === "codex_exec" || srcStr === "exec") return { kind: "headless", cwd };
   if (srcObj || threadSource === "subagent" || /"parent_thread_id":"/.test(first)) return { kind: "subagent", cwd };
+  if (isHivemindInternalHead("codex", head)) return { kind: "hivemind", cwd }; // v1.2.15: Hivemind's own run
   return { kind: "chat", cwd };
 }
 
@@ -990,7 +1081,7 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
   const rootLists = roots || importRootLists(homeDir, extraDirs);
   const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
   const cands = discover(rootLists, sources);
-  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0 };
+  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, hivemind: 0 };
   const kept = [];
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i];
@@ -1042,7 +1133,7 @@ export async function loadChatFile(c, { zstd = ZSTD_SUPPORTED, max = MAX_MESSAGE
   if (!parsed.messages.some((m) => m.role !== "system")) return null;
   const title = await resolveTitle(cand, parsed);
   const id = idOf(cand);
-  return { ...summaryOf(cand, { title, parsed }), id, key: importedKey(c.source, id), messages: parsed.messages, truncated: parsed.truncated, total: parsed.total ?? null };
+  return { ...summaryOf(cand, { title, parsed }), id, key: importedKey(c.source, id), messages: parsed.messages, truncated: parsed.truncated, total: parsed.total ?? null, hivemindInternal: parsed.hivemindInternal || 0 };
 }
 
 /** Back-compat: just the visible chats, newest first (async since v1.2.3 - logs are streamed). */

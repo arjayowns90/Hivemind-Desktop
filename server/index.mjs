@@ -27,7 +27,7 @@ import { createUpdateChecker } from "./updater.mjs";
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
-import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE } from "./extensions.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
@@ -364,6 +364,8 @@ export async function startServer({
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
     getExtensions: async ({ project } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null)) }),
+    // v1.2.15: the TEXT of the user's enabled global + project rule files (capped, deduplicated) for Queen Bee + bees
+    getRules: async ({ project } = {}) => loadRulesText(skillsFor(project?.path || null).rules),
     // v1.2.2 Context meter: enabled skills / rules / MCP servers for the thread's project.
     getContextInputs: async ({ project } = {}) => { const c = skillsFor(project?.path || null); return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers }; },
     resolveSkill: async (name, { project } = {}) => {
@@ -662,7 +664,7 @@ export async function startServer({
       const url = new URL(req.url, `http://${req.headers.host}`);
       const p = url.pathname;
       const m = req.method;
-      if ((m === "POST" || m === "PATCH") && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
+      if ((m === "POST" || m === "PATCH" || m === "PUT") && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
         return send(res, 415, { error: "content-type must be application/json" });
       }
 
@@ -1072,13 +1074,23 @@ export async function startServer({
           broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
-        const sub = orchestrator.submitMessage(mm[1], { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}) } });
-        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position } : { accepted: true, messageId: sub.messageId });
+        // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
+        // bees keep working). Plain Enter keeps queueing while the thread is busy.
+        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}) } };
+        const sub = body.now === true ? await orchestrator.submitNow(mm[1], payload) : orchestrator.submitMessage(mm[1], payload);
+        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}) });
       }
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
-        return send(res, 200, { threadId: mm[1], busy: orchestrator.isThreadBusy(mm[1]), items: orchestrator.listQueue(mm[1]) });
+        return send(res, 200, { threadId: mm[1], busy: orchestrator.isThreadBusy(mm[1]), held: orchestrator.isQueueHeld(mm[1]), items: orchestrator.listQueue(mm[1]) });
+      }
+      // ---- v1.2.15 chat-box Stop: stop this thread's Queen / Direct run and bees, skip the review, hold its queue
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/stop$/))) {
+        await readBody(req);
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        const r = await orchestrator.stopThread(mm[1]);
+        return send(res, r.ok ? 200 : 500, r.ok ? r : { ...r, error: `Some runs could not be stopped: ${(r.errors || []).join("; ")}` });
       }
       if ((m === "POST" || m === "DELETE") && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue\/([\w-]+)(?:\/(send-now|cancel))?$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
@@ -1100,16 +1112,14 @@ export async function startServer({
         return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
-        const w = store.getWorker(mm[1]);
-        // Already finished: never relabel a done / failed worker as "stopped".
-        if (w && ["done", "failed", "stopped", "blocked"].includes(w.status)) return send(res, 200, { ok: true, alreadyFinished: true, status: w.status, workerId: w.id });
-        orchestrator.dropSteer(mm[1]); // a stopped bee never runs its queued follow-ups
-        // v1.2.2: a queued bee (still waiting for a slot / guard) is cancelled before it ever starts.
-        if (w && orchestrator.cancelWorker(w.id)) { store.upsertWorker({ id: w.id, status: "blocked", error: "cancelled by user", endedAt: Date.now() }); return send(res, 200, { ok: true, cancelled: true, workerId: w.id }); }
-        const runId = w?.runId || mm[1];
-        const r = await runners.stopRun(runId);
-        if (w) store.upsertWorker({ id: w.id, status: "stopped", endedAt: Date.now() });
-        return send(res, r.ok ? 200 : 404, r);
+        // v1.2.15 one-click Stop: sticky user-stopped flag (never relaunched), queued / launching bees cancelled, the live
+        // process tree killed and confirmed gone (one retry). Already finished: never relabelled "stopped".
+        const r = await orchestrator.stopWorker(mm[1]);
+        if (r.notFound) { // not a worker id: a raw tracked run id (e.g. a run listed in activeRuns)
+          const rr = await runners.stopRun(mm[1], { confirm: true });
+          return send(res, rr.ok ? 200 : 404, rr);
+        }
+        return send(res, r.ok ? 200 : 500, r);
       }
       // ---- v1.2.5 Wave 3: worktrees, per-turn checkpoints, diff view modes, Commit / Push / Open PR
       // Every mutating call needs an explicit { confirm: true } (DELETE: ?confirm=1) from the user's click.
@@ -1141,6 +1151,35 @@ export async function startServer({
         if (r.noGit) return send(res, 200, { diff: "", noGit: true });
         if (!r.ok) return send(res, 500, { error: r.error });
         return send(res, 200, { diff: r.stdout });
+      }
+      // ---- v1.2.15 Global User Rules (<dataDir>/rules.md) + one-click import from Antigravity / Claude Code / Codex
+      if (m === "GET" && p === "/api/rules/global") {
+        const sources = globalRuleSources(homeDir).map((g) => { let bytes = null; try { const st = fs.statSync(g.file); bytes = st.isFile() ? st.size : null; } catch { bytes = null; } return { source: g.source, label: g.label, path: g.file, exists: bytes != null, bytes }; });
+        const active = loadRulesText(skillsFor(activeProjectPath()).rules);
+        return send(res, 200, { path: path.join(dataDir, HMD_RULES_FILE), text: readGlobalRules(dataDir), maxBytes: GLOBAL_RULES_MAX, sources, active: { files: active.files, chars: active.text.length, truncated: active.truncated, hash: active.hash } });
+      }
+      if (m === "PUT" && p === "/api/rules/global") {
+        const body = await readBody(req, GLOBAL_RULES_MAX * 2);
+        const r = writeGlobalRules(dataDir, body.text);
+        extChanged();
+        return send(res, 200, { ok: true, ...r, text: readGlobalRules(dataDir) });
+      }
+      if (m === "POST" && p === "/api/rules/import") {
+        const body = await readBody(req);
+        const allowed = ["antigravity", "claude-code", "codex"];
+        const sources = Array.isArray(body.sources) ? body.sources.filter((x) => allowed.includes(x)) : allowed;
+        if (!sources.length) return send(res, 400, { error: `sources must be some of ${allowed.join(", ")}` });
+        const r = buildRulesImport({ homeDir, current: readGlobalRules(dataDir), sources });
+        if (Buffer.byteLength(r.text, "utf8") > GLOBAL_RULES_MAX) return send(res, 413, { error: `the merged rules would exceed ${GLOBAL_RULES_MAX / 1024} KB - trim rules.md first` });
+        if (body.dryRun !== true && r.added > 0) { writeGlobalRules(dataDir, r.text); extChanged(); }
+        return send(res, 200, { ok: true, dryRun: body.dryRun === true, added: r.added, imported: r.imported, text: body.dryRun === true ? r.text : readGlobalRules(dataDir) });
+      }
+      // ---- v1.2.15 inline permission cards: allow once / always / deny (only Hivemind's own gates)
+      if (m === "POST" && p === "/api/permissions/respond") {
+        const body = await readBody(req);
+        if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
+        try { return send(res, 200, await orchestrator.respondPermission(body.threadId, body.messageId, body.decision)); }
+        catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
       }
       // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)
       if (m === "GET" && p === "/api/extensions") {

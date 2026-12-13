@@ -190,10 +190,15 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id))
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
     // v1.2.2: several tasks due at once (missed while HMD was closed) fire `gap` ms apart, oldest first.
+    // v1.2.15: each start waits `gap` after the PREVIOUS start (chained), so a busy event loop can never squeeze two
+    // launches closer together than the gap (absolute i * gap offsets could).
     for (const t of due) staggeredIds.add(t.id);
+    let turnChain = Promise.resolve();
     const runs = due.map(async (t, i) => {
+      const myTurn = i && gap ? turnChain.then(() => wait(gap)) : turnChain;
+      turnChain = myTurn;
       try {
-        if (i && gap) await wait(i * gap);
+        await myTurn;
         if (!tasks.some(x => x.id === t.id && x.enabled)) return null; // deleted / paused while waiting
         return await run(t.id);
       } catch (e) { emit("error", { error: String(e?.message || e) }); return null; } finally { staggeredIds.delete(t.id); }

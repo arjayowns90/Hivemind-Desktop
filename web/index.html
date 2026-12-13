@@ -152,7 +152,9 @@
           <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>
           <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
           <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
-          <button class="ico sm" id="btnSend" data-tip="Send (Enter)"><svg><use href="#i-send"/></svg></button>
+          <!-- v1.2.15: Stop this thread (Queen / Direct reply + its bees); shown only while the open thread is busy -->
+          <button class="ico sm composer-stop" id="btnStop" type="button" aria-label="Stop this chat" data-tip="Stop — Queen Bee, the Direct reply and this chat's bees (queued messages wait)" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>
+          <button class="ico sm" id="btnSend" aria-label="Send" data-tip="Send (Enter) · Alt+Enter sends right away while busy"><svg><use href="#i-send"/></svg></button>
         </div>
         <!-- Discord-style inline voice bar: replaces the chat box in the same slot while voice is active -->
         <div class="voice-bar" id="voiceBar" data-state="ready" role="status" aria-live="polite" hidden>
@@ -263,7 +265,7 @@
 
 <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
 <div class="toast" id="toast" hidden></div>
-<div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt=""></div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image (click or press Escape to close)" tabindex="-1" hidden><img id="lightboxImg" alt=""></div>
 <div class="modal-back" id="modalBack" hidden></div>
 <input type="file" id="layoutImport" accept="application/json,.json" hidden>
 <canvas id="seasons" class="seasons" hidden></canvas>

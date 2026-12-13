@@ -579,10 +579,43 @@ fn close_to_tray_active(app: &AppHandle) -> bool {
 
 // ------------------------------------------------------------------------------------------------ tray
 
+/// v1.2.15 taskbar / Alt+Tab presence: Windows 10 Explorer sometimes drops a window that was shown while DWM-cloaked
+/// from the taskbar and the Alt+Tab switcher. Re-assert it on every uncloak / tray restore / single-instance restore:
+/// WS_EX_APPWINDOW set, WS_EX_TOOLWINDOW cleared, then SWP_FRAMECHANGED so Explorer re-reads the style.
+#[cfg(windows)]
+fn ensure_app_window_style(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    // SAFETY: plain style read / write + frame refresh on a top-level window HWND. Usually one of this process's own
+    // windows, but on single-instance restore the HWND belongs to ANOTHER (already running) Hivemind Desktop instance
+    // (found by title + verified exe path); Get/SetWindowLongPtrW and SetWindowPos are safe on a foreign HWND and fail
+    // harmlessly if that window was destroyed in the meantime.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = (ex | WS_EX_APPWINDOW.0 as isize) & !(WS_EX_TOOLWINDOW.0 as isize);
+        if want != ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    }
+}
+
+/// `main` must always be listed in the taskbar and Alt+Tab (never a skip-taskbar / tool window).
+fn ensure_taskbar_presence(main: &WebviewWindow) {
+    let _ = main.set_skip_taskbar(false);
+    #[cfg(windows)]
+    if let Ok(hwnd) = main.hwnd() {
+        ensure_app_window_style(hwnd);
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
         let _ = main.unminimize();
+        ensure_taskbar_presence(&main);
         let _ = main.set_focus();
     }
 }
@@ -1051,6 +1084,7 @@ fn finish_reveal(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
         let uncloaked = set_cloak(&main, false);
+        ensure_taskbar_presence(&main);
         reveal_trace(&format!("main uncloaked={uncloaked} DWMWA_CLOAKED={}", cloaked_state(&main)));
     }
     if app.get_webview_window("reveal").is_some() {
@@ -1221,6 +1255,23 @@ fn boot(app: AppHandle) {
 #[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX: &str = r"Local\HivemindDesktopSingleInstance";
 
+/// The mutex name for this process: exactly SINGLE_INSTANCE_MUTEX normally; with a HIVEMIND_DESKTOP_DATA_DIR override
+/// it gets a short FNV-1a hash of that (lowercased) path appended, so a test instance on its own data dir can run next
+/// to the normal one while two launches on the same data dir still stay single-instance.
+#[cfg(windows)]
+fn single_instance_mutex_name() -> String {
+    match std::env::var("HIVEMIND_DESKTOP_DATA_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in dir.trim().to_lowercase().bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("{SINGLE_INSTANCE_MUTEX}-{:08x}", hash as u32)
+        }
+        _ => SINGLE_INSTANCE_MUTEX.to_string(),
+    }
+}
+
 /// True when another Hivemind Desktop is already running in this session. The first instance keeps the named mutex
 /// handle open for its whole lifetime (Windows releases it when the process exits), so a second launch never starts a
 /// second backend or overwrites the running instance's state.
@@ -1229,7 +1280,7 @@ fn another_instance_running() -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = SINGLE_INSTANCE_MUTEX.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = single_instance_mutex_name().encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `name` is a NUL-terminated UTF-16 buffer that outlives the call; GetLastError is read immediately after.
     match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
         Ok(handle) => {
@@ -1282,6 +1333,7 @@ fn surface_running_instance() {
                 return;
             }
             if owned_by_us(hwnd) {
+                ensure_app_window_style(hwnd);
                 // SW_RESTORE only for a minimized window: a maximized one must stay maximized (SW_SHOW keeps its state).
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 if IsIconic(hwnd).as_bool() {

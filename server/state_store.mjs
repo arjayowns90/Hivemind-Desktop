@@ -11,7 +11,7 @@ import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
-import { IMPORT_SOURCES, cleanImportDir } from "./chat_import.mjs";
+import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 
@@ -226,6 +226,84 @@ export function migrateImportCleanupV3(state, { now = Date.now() } = {}) {
   return { refreshThreads: ids.length };
 }
 
+// ------------------------------------------------ v1.2.15 importQueenCleanV4 (leaked Queen Bee internals)
+
+const QUEEN_CONTEXT_TEXT_RE = /^\s*#\s*Hivemind Desktop\s*[—-]+\s*Queen Bee context/;
+const isImported = (m) => m?.imported === true || m?.meta?.imported === true;
+/**
+ * A message Live Folder Sync copied out of Hivemind's own Queen Bee / worker CLI log: an IMPORTED raw "# Hivemind
+ * Desktop — Queen Bee context" prompt, an imported Hivemind worker / Direct prompt, or an imported raw reply that starts
+ * with REPLY_TO_USER: and has DISPATCH_PLAN / PLANNED_OPS. Only imported messages ever match: native user messages,
+ * native Queen Bee replies (role "queen"), worker results, system lines and chats that merely quote the markers never do.
+ */
+export function isLeakedQueenMessage(m) {
+  if (!m || typeof m !== "object" || !isImported(m)) return false;
+  const text = String(m.text ?? "");
+  if (m.role === "user") return QUEEN_CONTEXT_TEXT_RE.test(text) || isHivemindInternalPrompt(text);
+  if (m.role === "assistant") return isHivemindProtocolReply(text);
+  return false;
+}
+
+/**
+ * v1.2.15 turn-aware leak scan of one thread's messages -> Set of indexes to remove. Every isLeakedQueenMessage, plus,
+ * after a removed imported Queen Bee context prompt, every imported assistant reply of that same turn (including a
+ * partial / stopped REPLY_TO_USER-only one) up to the next real user message or non-imported Queen Bee message.
+ */
+export function leakedQueenIndexes(list) {
+  const out = new Set();
+  if (!Array.isArray(list)) return out;
+  let inLeakedTurn = false;
+  list.forEach((m, i) => {
+    if (!m || typeof m !== "object") return;
+    if (isLeakedQueenMessage(m)) {
+      out.add(i);
+      if (m.role === "user") inLeakedTurn = QUEEN_CONTEXT_TEXT_RE.test(String(m.text ?? ""));
+      return;
+    }
+    if (!inLeakedTurn) return;
+    if (m.role === "user" || (m.role === "queen" && !isImported(m))) { inLeakedTurn = false; return; }
+    if (m.role === "assistant" && isImported(m)) out.add(i);
+  });
+  return out;
+}
+
+/** How many leaked Queen internals the state holds (0 = the migration has nothing to do and needs no backup). */
+export function countQueenLeaks(state) {
+  let n = 0;
+  for (const list of Object.values(state?.messages && typeof state.messages === "object" ? state.messages : {})) n += leakedQueenIndexes(list).size;
+  return n;
+}
+
+/**
+ * v1.2.15 one-time importQueenCleanV4 (pure; mutates `state`; the caller backs state.json up first). Removes every
+ * leaked Queen internal message (leakedQueenIndexes: imported messages only, turn-aware). An imported thread that held
+ * NOTHING but leaked internals (a native Hivemind chat mislabeled as an imported "Claude Code" chat) is removed with
+ * its now-empty message list unless it is pinned. Projects, settings, native threads, native user messages and real
+ * Queen replies are never touched. Returns { removedMessages, removedThreads, threadIds }; state.queenCleanV4 records it.
+ */
+export function migrateQueenCleanV4(state, { now = Date.now() } = {}) {
+  const threads = Array.isArray(state.threads) ? state.threads : [];
+  const msgs = state.messages && typeof state.messages === "object" ? state.messages : (state.messages = {});
+  let removedMessages = 0; const dropThreads = new Set(); const touched = [];
+  for (const t of threads) {
+    if (!t?.id || !Array.isArray(msgs[t.id])) continue;
+    const list = msgs[t.id];
+    const drop = leakedQueenIndexes(list);
+    if (!drop.size) continue;
+    const keep = list.filter((_, i) => !drop.has(i));
+    removedMessages += drop.size;
+    touched.push(t.id);
+    if (t.importedKey && !t.pinned && !keep.some((m) => m && m.role !== "system")) dropThreads.add(t.id);
+    else msgs[t.id] = keep;
+  }
+  if (dropThreads.size) {
+    state.threads = threads.filter((t) => !dropThreads.has(t?.id));
+    for (const id of dropThreads) delete msgs[id];
+  }
+  state.queenCleanV4 = { at: now, removedMessages, removedThreads: dropThreads.size };
+  return { removedMessages, removedThreads: dropThreads.size, threadIds: touched };
+}
+
 /** Strict validation of settings.chatImportDirs (partial patches merge onto cur). Throws on bad values. */
 export function normalizeChatImportDirs(v, cur = DEFAULT_CHAT_IMPORT_DIRS) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("chatImportDirs must be an object");
@@ -369,6 +447,51 @@ export function loadJsonWithRecovery(p, { now = Date.now } = {}) {
 }
 
 export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starting"]);
+
+// ---------------------------------------------------------------- v1.2.15 short bee names
+// Worker ids (w_mxkojsg3_0_zxrg) are for code only. Every bee gets a short readable name: the Queen's own "name"
+// (2-3 plain words, max 24 chars) or one generated from its task type plus a number ("Fix bee 2").
+export const BEE_NAME_MAX = 24;
+export const BEE_TASK_LABELS = Object.freeze({
+  code: "Code", fix: "Fix", build: "Build", test: "Test", read_heavy: "Reader", web_research: "Research",
+  summarize: "Summary", boilerplate: "Draft", queen: "Queen", plan: "Plan", review: "Review",
+});
+const ID_LIKE_RE = /^(?:w|queen|direct|run|q)_[\w-]*$|^[a-z0-9]{8,}(?:_[a-z0-9]+)+$/i;
+/** Sanitise a bee name: plain letters / digits / spaces / - ' &, at most 3 words and 24 chars. null when unusable. */
+export function cleanBeeName(v) {
+  if (typeof v !== "string") return null;
+  if (ID_LIKE_RE.test(v.trim())) return null; // never a raw worker id
+  const words = v.normalize("NFKC").replace(/[^\p{L}\p{N} '&-]+/gu, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean).slice(0, 3);
+  let out = "";
+  for (const w of words) { const next = out ? `${out} ${w}` : w; if (next.length > BEE_NAME_MAX) break; out = next; }
+  if (!out && words[0]) out = words[0].slice(0, BEE_NAME_MAX);
+  return /\p{L}/u.test(out) ? out : null;
+}
+/** "<Task> bee" for a task type ("Fix bee", "Research bee"); unknown types read "Worker bee". */
+export function beeNameBase(taskType) { return `${BEE_TASK_LABELS[taskType] || "Worker"} bee`; }
+/** Next generated name for a thread: "<Task> bee <n>" numbered per thread and task type. */
+export function nextBeeName(workers, threadId, taskType) {
+  const base = beeNameBase(taskType);
+  const re = new RegExp(`^${base} (\\d+)$`);
+  let n = 0;
+  for (const w of Array.isArray(workers) ? workers : []) {
+    if (!w || w.threadId !== threadId) continue;
+    const m = re.exec(String(w.name || ""));
+    if (m) n = Math.max(n, Number(m[1]));
+  }
+  return `${base} ${n + 1}`;
+}
+/**
+ * Readable name for an old worker record without one (never its id): Direct chats use their model label, bees get
+ * "<Task> bee <n>" where n is the dispatch index stored in the id (w_<time>_<index>_<rand>) plus one.
+ */
+export function legacyBeeName(w) {
+  if (!w || typeof w !== "object") return "Worker bee";
+  if (w.role === "queen") return "Queen Bee";
+  if (w.role === "direct") return String(w.modelLabel || "").replace(/\s+/g, " ").trim().slice(0, 40) || "Direct chat";
+  const idx = /^w_[a-z0-9]+_(\d+)_/i.exec(String(w.id || ""));
+  return idx ? `${beeNameBase(w.taskType)} ${Number(idx[1]) + 1}` : beeNameBase(w.taskType);
+}
 
 /** Transient Windows sharing violations (antivirus / indexer / another reader holding the target open). */
 export const RENAME_RETRY_CODES = Object.freeze(["EPERM", "EBUSY", "EACCES"]);
@@ -883,6 +1006,8 @@ export class StateStore {
     this.protocolOverride = null;
     // Any worker still marked "working" belongs to a process that died with the previous app session.
     const stale = this.resetStaleWorkers();
+    // v1.2.15: old worker records get a readable name (the raw id is never shown as a name)
+    for (const w of this.state.workers) if (w && typeof w === "object" && w.role !== "queen" && w.role !== "direct" && !cleanBeeName(w.name)) w.name = legacyBeeName(w);
     // v1.2.3 importCleanupV2: one-time cleanup of the old chat import (state.json backed up first; fresh installs skip it).
     this.importMigration = null;
     let migrated = false;
@@ -908,6 +1033,17 @@ export class StateStore {
         }
         if (backedUp) { this.importMigrationV3 = migrateImportCleanupV3(this.state); migrated = true; }
       }
+    }
+    // v1.2.15 importQueenCleanV4: strip Queen Bee internals Live Folder Sync leaked into threads (backup first, once).
+    this.queenCleanV4 = null;
+    if (saved && !this.state.queenCleanV4) {
+      const leaks = countQueenLeaks(this.state);
+      let backedUp = leaks === 0;
+      if (leaks > 0) {
+        this.queenCleanV4BackupPath = `${this.statePath}.queen-clean-v4.bak`;
+        try { if (!fs.existsSync(this.queenCleanV4BackupPath)) fs.copyFileSync(this.statePath, this.queenCleanV4BackupPath); backedUp = true; } catch { backedUp = false; }
+      }
+      if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
     }
     if (stale || migrated || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
@@ -1470,6 +1606,17 @@ export class StateStore {
     this.emit("message", msg);
     // v1.2.8: a Hivemind turn on an Antigravity-imported thread refreshes its catch-up handoff file (deferred, error-safe)
     try { if (shouldAutoHandoff(t, msg)) this.queueHandoff(t.id); } catch { /* never breaks message saving */ }
+    return msg;
+  }
+
+  /** v1.2.15: merge a patch into one message's meta (inline permission cards). Emits "message_meta". */
+  updateMessageMeta(threadId, messageId, patch = {}) {
+    const msg = (this.state.messages[threadId] || []).find((m) => m?.id === messageId);
+    if (!msg) throw Object.assign(new Error("unknown message"), { status: 404 });
+    const prev = msg.meta;
+    msg.meta = { ...(msg.meta || {}), ...patch };
+    try { this.save(); } catch (e) { msg.meta = prev; throw e; }
+    this.emit("message_meta", { id: msg.id, threadId, meta: msg.meta });
     return msg;
   }
 

@@ -1,6 +1,7 @@
 // Board & Graph tab: honeycomb canvas graph (Queen hub + worker hexes + animated pulses), live task stream table,
 // and the Worker Inspector drawer with clickable Review Council scorecards and iteration history.
 import { esc, providerColor, longName, fmtElapsed } from "./api.js";
+import { beeDisplayName } from "./bees_panel.js"; // v1.2.15: readable bee names, never the raw id
 
 const TWO_PI = Math.PI * 2;
 
@@ -89,7 +90,7 @@ export function createBoard(root, { onStop } = {}) {
       ctx.strokeStyle = col; ctx.lineWidth = n.w.id === selected ? 2.4 : 1.4; ctx.stroke();
       ctx.fillStyle = providerColor(n.w.providerId); ctx.beginPath(); ctx.arc(n.x, n.y - n.r * 0.42, 3, 0, TWO_PI); ctx.fill();
       ctx.fillStyle = "#e5e7eb"; ctx.font = "600 10px Segoe UI, system-ui";
-      const name = String(n.w.name || n.w.id).replace(/^worker-/, ""); ctx.fillText(name.length > 12 ? name.slice(0, 11) + "…" : name, n.x, n.y + 2);
+      const name = String(beeDisplayName(n.w)).replace(/^worker-/, ""); ctx.fillText(name.length > 12 ? name.slice(0, 11) + "…" : name, n.x, n.y + 2);
       ctx.fillStyle = "#9ca3af"; ctx.font = "9.5px Segoe UI, system-ui"; ctx.fillText(longName(n.w.providerId || "").split(" ").pop(), n.x, n.y + 14);
     }
     if (!nodes.length) { ctx.fillStyle = "#6b7280"; ctx.font = "12px Segoe UI, system-ui"; ctx.fillText("No workers yet — dispatch work from Chat", w / 2, Q.y + Q.r + 24); }
@@ -102,7 +103,7 @@ export function createBoard(root, { onStop } = {}) {
   function renderTable() {
     const rows = [...workers].filter((w) => w.role !== "queen").reverse().slice(0, 100);
     tbody.innerHTML = rows.length ? rows.map((w) => `<tr data-id="${esc(w.id)}">
-      <td><span style="color:${providerColor(w.providerId)}">●</span> ${esc(w.role === "queen" ? "Queen Bee" : (w.name || w.id))}</td><td>${esc(longName(w.providerId || "—"))}</td>
+      <td title="${esc(w.id)}"><span style="color:${providerColor(w.providerId)}">●</span> ${esc(beeDisplayName(w))}</td><td>${esc(longName(w.providerId || "—"))}</td>
       <td><span class="st-pill st-${esc(w.status)}">${esc(w.status)}</span></td><td title="${esc(w.task)}">${esc(w.task || "")}</td>
       <td>${w.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "—"}</td></tr>`).join("")
       : `<tr><td colspan="5" class="muted" style="padding:16px 10px">The task stream is empty.</td></tr>`;
@@ -117,7 +118,7 @@ export function createBoard(root, { onStop } = {}) {
     const seats = reviews.length ? reviews : (council.seats || []).map((s) => ({ seat: s, score: null, verdict: "pending", notes: "No council review recorded for this worker yet." }));
     const iters = Array.isArray(w.iterations) && w.iterations.length ? w.iterations : [{ title: `Started on ${longName(w.providerId || "")}`, at: w.startedAt }, ...(w.endedAt ? [{ title: `Finished: ${w.status}`, at: w.endedAt }] : [])];
     insp.innerHTML = `<button class="close" aria-label="Close">×</button>
-      <h3>${esc(w.role === "queen" ? "Queen Bee" : (w.name || w.id))}</h3>
+      <h3 title="${esc(w.id)}">${esc(beeDisplayName(w))}</h3>
       <div class="muted" style="font-size:12px">${esc(longName(w.providerId || ""))} · <span class="st-pill st-${esc(w.status)}">${esc(w.status)}</span>${w.readOnly === false ? " · edit mode" : w.readOnly ? " · read-only" : ""}</div>
       <div class="insp-sec"><h4>TASK</h4><div style="font-size:12.5px">${esc(w.task || "—")}</div></div>
       <div class="insp-sec"><h4>REVIEW COUNCIL SCORECARDS</h4><div class="scorecards">${seats.map((s) => {
@@ -126,7 +127,7 @@ export function createBoard(root, { onStop } = {}) {
       }).join("")}</div></div>
       <div class="insp-sec"><h4>ITERATION HISTORY</h4><ul class="iters">${iters.map((it) => `<li><b style="color:var(--text)">${esc(it.title)}</b>${it.at ? ` <span class="muted">· ${new Date(it.at).toLocaleTimeString()}</span>` : ""}${it.detail ? `<div>${esc(it.detail)}</div>` : ""}</li>`).join("")}</ul></div>
       ${w.output || w.error ? `<div class="insp-sec"><h4>OUTPUT</h4><div class="insp-out">${esc(String(w.output || w.error).slice(-6000))}</div></div>` : ""}
-      ${w.status === "working" ? `<div class="insp-sec"><button class="btn danger sm" data-stop>■ Stop worker</button></div>` : ""}`;
+      ${w.status === "working" ? `<div class="insp-sec">${w.stopping ? `<button class="btn danger sm" disabled>Stopping…</button>` : `<button class="btn danger sm" data-stop>■ Stop worker</button>`}</div>` : ""}`;
     insp.classList.add("open");
     insp.querySelector(".close").onclick = () => { insp.classList.remove("open"); selected = null; };
     insp.querySelectorAll(".scard").forEach((c) => c.addEventListener("click", () => c.classList.toggle("open")));
