@@ -2287,10 +2287,11 @@ $("#termInput").addEventListener("keydown", (e) => {
 // Lists the CLIs ticked on the installer's "Select Installed AI CLIs" page: green Ready, or an amber pill that opens
 // the CLI Terminal pre-ready for that CLI's sign-in (or Settings → CLI Paths when the CLI was not found).
 const SETUP_CLI = {
-  agy: ["Antigravity", "agy login"], claude: ["Claude Code", "claude"], codex: ["Codex", "codex login"], qwen: ["Qwen Code", "qwen"],
-  copilot: ["Copilot", "copilot"], aider: ["Aider", "aider"], opencode: ["OpenCode", "opencode auth login"],
+  agy: ["Antigravity", "agy login"], claude: ["Claude Code", "claude auth login"], codex: ["Codex", "codex login"], qwen: ["Qwen Code", "qwen"],
+  copilot: ["Copilot", "copilot login"], aider: ["Aider", "aider"], opencode: ["OpenCode", "opencode auth login"],
 };
-const NATIVE_LOGIN_KINDS = ["claude", "qwen"]; // signing in = just starting the CLI's own terminal session
+const EXTERNAL_SIGNIN_CLIS = ["agy", "claude", "codex", "qwen", "copilot", "opencode"]; // v1.2.23: real TTY sign-in window
+const NATIVE_LOGIN_KINDS = ["claude", "qwen"]; // fallback when running inside the piped CLI Terminal tab
 function setupItem(cli) {
   if (cli === "local") {
     if (!S.prov) return { state: "wait" };
@@ -2340,7 +2341,7 @@ function renderSetupBar() {
     bar.hidden = false; bar.dataset.mode = "signin";
     const chips = waiting.map((cli) => {
       const name = signInName(cli); const login = SETUP_CLI[cli][1];
-      return `<span class="sb-item sb-signin" data-signin-cli="${esc(cli)}"><span class="sb-name">${esc(name)}</span><button type="button" class="sb-act" data-setup-cli="${esc(cli)}" data-tip="Open the CLI Terminal ready to run: ${esc(login)}">Sign in · <code>${esc(login)}</code></button><button type="button" class="sb-mute" data-mute-signin="${esc(cli)}" aria-label="${esc(`Hide reminder for ${name}`)}" data-tip="${esc(`Hide reminder for ${name}`)}">×</button></span>`;
+      return `<span class="sb-item sb-signin" data-signin-cli="${esc(cli)}"><span class="sb-name">${esc(name)}</span><button type="button" class="sb-act" data-setup-cli="${esc(cli)}" data-tip="Open an interactive sign-in window for ${esc(name)}: ${esc(login)}">Sign in · <code>${esc(login)}</code></button><button type="button" class="sb-mute" data-mute-signin="${esc(cli)}" aria-label="${esc(`Hide reminder for ${name}`)}" data-tip="${esc(`Hide reminder for ${name}`)}">×</button></span>`;
     }).join("");
     bar.innerHTML = `<span class="sb-title sb-title-signin">Sign in needed</span><div class="sb-items">${chips}</div><button type="button" class="sb-recheck" data-recheck-signin data-tip="Re-check sign-in status now">Recheck</button>`;
     return;
@@ -2355,7 +2356,7 @@ function renderSetupBar() {
     let badge;
     if (it.state === "ready") badge = `<span class="sb-ok">✓ Ready</span>`;
     else if (it.state === "wait") badge = `<span class="sb-wait">checking…</span>`;
-    else if (it.state === "signin") badge = `<button type="button" class="sb-act" data-setup-cli="${cli}" data-tip="Open the CLI Terminal ready to run: ${esc(it.login)}">Sign in · <code>${esc(it.login)}</code></button>`;
+    else if (it.state === "signin") badge = `<button type="button" class="sb-act" data-setup-cli="${cli}" data-tip="Open an interactive sign-in window for ${esc(name)}: ${esc(it.login)}">Sign in · <code>${esc(it.login)}</code></button>`;
     else badge = `<button type="button" class="sb-act" data-setup-cli="${cli}" data-setup-missing="1" data-tip="Open Settings → CLI Paths & Local Models">${esc(it.text)}</button>`;
     return `<span class="sb-item" data-tip="${esc(tip)}"><span class="sb-name">${esc(name)}</span>${badge}</span>`;
   }).join("");
@@ -2363,6 +2364,24 @@ function renderSetupBar() {
 }
 async function setupSignIn(cli, missing) {
   if (missing || !SETUP_CLI[cli]) { settings.open("clis"); return; }
+  // v1.2.23: launch a real native interactive terminal window (real TTY) so TUI sign-ins like Qwen Code / OpenCode
+  // and browser-OAuth commands like `claude auth login` / `copilot login` work cleanly and auto-recheck on exit.
+  if (EXTERNAL_SIGNIN_CLIS.includes(cli)) {
+    try {
+      const r = await api("/api/setup/signin", { cli });
+      if (r?.ok && r.mode === "external") {
+        toast(`Opened ${SETUP_CLI[cli][0]} sign-in window — complete login there and close it to unlock automatically.`);
+        return;
+      }
+      if (r && r.fallback !== "terminal") {
+        toast(`Could not start ${SETUP_CLI[cli][0]} sign-in`, { error: true });
+        return;
+      }
+    } catch (err) {
+      toast(`Sign-in failed: ${err.message}`, { error: true });
+      return;
+    }
+  }
   const c = S.prov?.clis?.[cli];
   setTab("terminal");
   if (NATIVE_LOGIN_KINDS.includes(cli)) { await startTerminal(cli); return; }
@@ -2427,7 +2446,7 @@ function renderModels() {
   if (unmetered.length) html += `<div class="models-sec-head"><span>Budget, BYOK &amp; Local</span></div><div class="models-grid models-compact" data-mgroup="unmetered">${unmetered.map((p) => card(p, false)).join("")}</div>`;
   // v1.2.22: installed login CLIs waiting on sign-in (deduped by CLI) get a clickable amber "Sign in: ..." button
   const signClis = [...new Set(needsSignIn.map((p) => p?.cli).filter(Boolean))];
-  const signBtn = signClis.length ? `<button type="button" class="models-signin-btn" data-open-signin="${esc(signClis[0])}" data-tip="${esc(`Waiting on sign-in: ${signClis.map(signInName).join(", ")} · click to open the CLI Terminal and sign in`)}">Sign in: ${esc(signClis.map(signInName).join(", "))}</button>` : "";
+  const signBtn = signClis.length ? `<button type="button" class="models-signin-btn" data-open-signin="${esc(signClis[0])}" data-tip="${esc(`Waiting on sign-in: ${signClis.map(signInName).join(", ")} · click to open an interactive sign-in window`)}">Sign in: ${esc(signClis.map(signInName).join(", "))}</button>` : "";
   if (signBtn && needsApiKey.length + notInstalled.length === 0) html += `<div class="models-hidden muted">${signBtn}</div>`;
   else if (hidden > 0) {
     // v1.2.21: "+2 not installed · 2 need API key" - BYOK harnesses (Aider / OpenCode) stay hidden until a key exists

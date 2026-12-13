@@ -45,7 +45,7 @@ REVIEW_SCORES:
 export const QUEEN_FORMAT = `Answer in EXACTLY this format (markers on their own lines):
 
 REPLY_TO_USER:
-<markdown reply for the user: short, direct and scannable - lead with the answer, a few short lines or bullets, no walls of text, never repeat an earlier reply or the plan JSON>
+<markdown reply for the user: short, direct and scannable — hard brevity target of 3-6 short bullets (~40-120 words total), one crisp line per bullet, lead with the answer, no multi-heading status essays or walls of text unless the user explicitly asks for full detail, never repeat an earlier reply or the plan JSON>
 
 DISPATCH_PLAN:
 \`\`\`json
@@ -84,7 +84,7 @@ const DELEGATION_RULES = [
   "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
   "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
-  "REPLY_TO_USER is for a busy human: short, direct, scannable (lead with the answer; bullets over paragraphs; detail only when asked). Never restate the plan JSON, never repeat an earlier reply. The user rules section (when present) overrides these defaults: follow it strictly.",
+  "REPLY_TO_USER is for a busy human: aim for 3-6 short bullets (~40-120 words total), one line per bullet, leading with the outcome and next step. No multi-heading essays or walls of text unless the user explicitly asks for detail; never restate the plan JSON or repeat an earlier reply. The user rules section (when present) overrides these defaults: follow it strictly.",
   "Give every worker a short \"name\" of 2-3 plain words (max 24 characters, e.g. \"Login fix\", \"Docs scan\") so the user can tell the bees apart.",
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
@@ -198,7 +198,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
-    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: the earlier turns, delegation rules and user rules are already in your history. Keep the same structured format; keep REPLY_TO_USER short.");
+    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: the earlier turns, delegation rules and user rules are already in your history. Keep the same structured format; keep REPLY_TO_USER crisp (3-6 short bullets, ~40-120 words, no multi-heading essays unless asked).");
     return lines.join("\n");
   }
   lines.push("# Hivemind Desktop — Queen Bee context");

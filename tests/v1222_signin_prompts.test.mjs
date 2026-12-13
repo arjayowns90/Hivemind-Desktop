@@ -358,13 +358,13 @@ describe("v1.2.22 static wiring", () => {
     assert.match(app, /on\("providers", \(\) => providersSoon\(\)\);/);
     assert.match(css, /\.setup-bar \.sb-title-signin \{/); assert.match(css, /\.models-hidden \.models-signin-btn \{/);
   });
-  test("version 1.2.22 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.23 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.22");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.22");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.22"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.22"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.22/);
+    assert.equal(pkg.version, "1.2.23");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.23");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.23"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.23"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.23/);
     assert.match(pkg.scripts.test, /tests\/v1222_signin_prompts\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.22") > 0 && cl.indexOf("## v1.2.22") < cl.indexOf("## v1.2.21"));
@@ -382,13 +382,16 @@ const BROWSER = findBrowser();
 const BAR = "#setupBar";
 
 describe("v1.2.22 real headless Chrome: Sign-In prompt bar + Model Controls footer", { skip: BROWSER ? false : "no Chrome / Edge on this machine" }, () => {
-  let demo; let page; let sim;
+  let demo; let page; let sim; const signInCalls = [];
   const barState = () => page.evaluate(`(() => { const b = document.querySelector("${BAR}"); return { hidden: b.hidden, mode: b.dataset.mode || null, title: b.querySelector(".sb-title")?.textContent || null,
     chips: [...b.querySelectorAll("[data-signin-cli]")].map((c) => c.dataset.signinCli), act: b.querySelector('[data-setup-cli="qwen"]')?.textContent || null,
     mute: b.querySelector('[data-mute-signin="qwen"]')?.dataset.tip || null, recheck: b.querySelector("[data-recheck-signin]")?.textContent || null }; })()`);
   before(async () => {
     sim = signInDemo();
-    demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true, discover: sim.discover, terminalOptions: FAST_TERM } });
+    demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: {
+      requireAuth: true, discover: sim.discover, terminalOptions: FAST_TERM,
+      launchSignIn: (cli, binPath, { onExit }) => { signInCalls.push({ cli, binPath, onExit }); return { ok: true, mode: "external", cli, label: "Qwen Code", command: "qwen", pid: 4242 }; },
+    } });
     // the first-launch installer bar was dismissed long ago: the live sign-in bar must still appear
     demo.app.store.state.setupPreset = { selectedClis: ["claude", "qwen"], localModels: false, appliedAt: Date.now(), dismissed: true };
     demo.app.store.save();
@@ -419,13 +422,14 @@ describe("v1.2.22 real headless Chrome: Sign-In prompt bar + Model Controls foot
     assert.deepEqual(demo.app.store.state.settings.mutedSignInClis, ["qwen"]);
     assert.equal(await page.evaluate(`!!document.querySelector("#models .models-signin-btn")`), true, "the footer button stays as the way back");
   });
-  test("'Sign in: Qwen Code' opens the Terminal tab ready to sign in and un-mutes the reminder", async () => {
+  test("'Sign in: Qwen Code' launches an interactive sign-in window and un-mutes the reminder", async () => {
+    const beforeCount = signInCalls.length;
     await page.evaluate(`document.querySelector("#models .models-signin-btn").click(); true`);
-    await page.waitFor(`window.__hmd.dock.isVisible("terminal")`, 5000);
-    const t0 = Date.now(); while (Date.now() - t0 < 4000 && demo.app.store.state.settings.mutedSignInClis.length) await sleep(30);
+    const t0 = Date.now(); while (Date.now() - t0 < 5000 && signInCalls.length === beforeCount) await sleep(30);
+    assert.equal(signInCalls.at(-1)?.cli, "qwen", "POST /api/setup/signin launched qwen in a real interactive terminal");
+    const t1 = Date.now(); while (Date.now() - t1 < 4000 && demo.app.store.state.settings.mutedSignInClis.length) await sleep(30);
     assert.deepEqual(demo.app.store.state.settings.mutedSignInClis, []);
     await page.waitFor(`!document.querySelector("${BAR}").hidden && document.querySelector('${BAR} [data-signin-cli="qwen"]')`, 5000);
-    await page.waitFor(`/^fake · /.test(document.querySelector("#termStatus")?.textContent || "")`, 6000); // the qwen session really started
   });
   test("once qwen reports signed in, #setupBar hides and Qwen Code appears under 'Budget, BYOK & Local'", async () => {
     sim.qwenSigned = true;

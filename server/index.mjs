@@ -17,7 +17,7 @@ import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from
 import * as realRunners from "./runners.mjs";
 import { Orchestrator } from "./orchestrator.mjs";
 import { MetricsService } from "./metrics.mjs";
-import { TerminalManager, TERMINAL_KINDS, shellCommand } from "./terminal.mjs";
+import { TerminalManager, TERMINAL_KINDS, SIGNIN_LAUNCH_CMDS, launchSignInTerminal, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { createVoiceService } from "./voice.mjs";
@@ -145,6 +145,7 @@ export async function startServer({
   youtubeFetch = undefined, // v1.2.18 Wave 4: injectable fetch for the read-only YouTube context lookup (tests)
   imageFetch = undefined, // v1.2.18 Wave 4: injectable fetch for API-key image generation (tests)
   browserOptions = {}, // v1.2.22 built-in browser: { browserPath, findBrowser, loadTimeoutMs, autoBrowse } (tests)
+  launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -793,6 +794,25 @@ export async function startServer({
         const snap = await providersPayload(); // disc was dropped: re-detects now with the fresh usage snapshot
         broadcast("providers", { reason: "recheck", ...snap });
         return send(res, 200, { ok: true, ...snap });
+      }
+      if (m === "POST" && p === "/api/setup/signin") {
+        // v1.2.23: launch a real native interactive terminal window (real TTY) for a whitelisted CLI sign-in so TUI
+        // login flows (Qwen Code, OpenCode) and browser OAuth commands (Claude, Copilot, Codex, agy) never fail in
+        // piped non-TTY mode, and auto-recheck sign-in status the moment the sign-in window closes.
+        const body = await readBody(req);
+        const cli = typeof body.cli === "string" ? body.cli.trim() : "";
+        if (!SIGNIN_LAUNCH_CMDS[cli]) return send(res, 400, { error: `unsupported sign-in CLI (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})` });
+        const c = (await getDiscovery()).clis?.[cli];
+        if (!c?.found || !c.path) return send(res, 404, { error: `${SIGNIN_LAUNCH_CMDS[cli].label} is not installed (or not discovered yet)` });
+        const activeProj = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null;
+        const cwd = activeProj?.path && fs.existsSync(activeProj.path) ? activeProj.path : process.cwd();
+        const onExit = () => {
+          authFailedClis.delete(cli);
+          refreshSignIn("signin_exit", cli);
+        };
+        const run = typeof launchSignIn === "function" ? launchSignIn : launchSignInTerminal;
+        const out = await run(cli, c.path, { cwd, onExit });
+        return send(res, 200, out);
       }
       if (m === "GET" && p === "/api/metrics") {
         return send(res, 200, metrics.snapshot());

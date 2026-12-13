@@ -6,8 +6,9 @@
 // line / print mode; PowerShell and line-oriented CLIs work fully interactively.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { whichOnPath } from "./discovery.mjs";
 import { killProcessTree, stripAccessToken } from "./runners.mjs";
-import { resolveDirectCommand, withZeroFlashEnv, wrapWithExecHelper } from "./subprocess.mjs";
+import { psHiddenArgs, resolveDirectCommand, spawnHidden, withZeroFlashEnv, wrapWithExecHelper } from "./subprocess.mjs";
 
 export const TERMINAL_KINDS = Object.freeze({
   powershell: { label: "PowerShell", cli: null },
@@ -16,6 +17,131 @@ export const TERMINAL_KINDS = Object.freeze({
   agy: { label: "Antigravity CLI", cli: "agy" },
   qwen: { label: "Qwen CLI", cli: "qwen" },
 });
+
+/**
+ * v1.2.23 interactive CLI sign-in commands. Only these whitelisted CLIs can be launched by POST /api/setup/signin,
+ * always using the server-discovered binary path and a real native TTY terminal window (required by TUI-based
+ * sign-in flows such as Qwen Code / OpenCode and cleaner for browser-OAuth flows like Claude / Copilot / Codex / agy).
+ */
+export const SIGNIN_LAUNCH_CMDS = Object.freeze({
+  claude: Object.freeze({ label: "Claude Code", args: Object.freeze(["auth", "login"]), display: "claude auth login", hint: "Complete Claude Code sign-in in your browser, then close this window." }),
+  codex: Object.freeze({ label: "Codex", args: Object.freeze(["login"]), display: "codex login", hint: "Complete Codex sign-in in your browser, then close this window." }),
+  agy: Object.freeze({ label: "Antigravity", args: Object.freeze(["login"]), display: "agy login", hint: "Complete Antigravity sign-in in your browser, then close this window." }),
+  copilot: Object.freeze({ label: "GitHub Copilot", args: Object.freeze(["login"]), display: "copilot login", hint: "Complete GitHub Copilot sign-in in your browser, then close this window." }),
+  qwen: Object.freeze({ label: "Qwen Code", args: Object.freeze([]), display: "qwen", hint: "Pick your sign-in option (or type /auth), finish login, then type /exit or close this window." }),
+  opencode: Object.freeze({ label: "OpenCode", args: Object.freeze(["auth", "login"]), display: "opencode auth login", hint: "Pick a provider to sign in, then close this window." }),
+});
+
+// Static Windows PowerShell inner script for the interactive sign-in console. Zero user data is interpolated: the
+// discovered executable path, JSON argv array, title and hint arrive solely through inherited environment variables.
+const WIN_SIGNIN_INNER = [
+  "try { $Host.UI.RawUI.WindowTitle = $env:HMD_SIGNIN_TITLE } catch {}",
+  "if ($env:HMD_SIGNIN_HINT) { Write-Host $env:HMD_SIGNIN_HINT -ForegroundColor Yellow; Write-Host '' }",
+  "$a = @()",
+  "if ($env:HMD_SIGNIN_ARGS) { $p = ConvertFrom-Json $env:HMD_SIGNIN_ARGS; if ($null -ne $p) { $a = @($p) } }",
+  "& $env:HMD_SIGNIN_EXE @a",
+  "$code = $LASTEXITCODE",
+  "if ($code -and $code -ne 0) { Write-Host ''; Read-Host \"Sign-in exited with code $code - press Enter to close\" }",
+].join("; ");
+const WIN_SIGNIN_INNER_B64 = Buffer.from(WIN_SIGNIN_INNER, "utf16le").toString("base64");
+const WIN_SIGNIN_LAUNCHER = `Start-Process -FilePath 'powershell.exe' -WindowStyle Normal -ArgumentList '-NoLogo','-NoProfile','-EncodedCommand','${WIN_SIGNIN_INNER_B64}' -Wait`;
+
+const MAC_SIGNIN_APPLESCRIPT = [
+  "on run argv",
+  '  set cmd to ""',
+  "  repeat with a in argv",
+  '    set cmd to cmd & quoted form of a & " "',
+  "  end repeat",
+  '  tell application "Terminal"',
+  "    do script cmd",
+  "    activate",
+  "  end tell",
+  "end run",
+].join("\n");
+
+const LINUX_TERMINALS = Object.freeze([
+  ["x-terminal-emulator", "-e"],
+  ["gnome-terminal", "--"],
+  ["konsole", "-e"],
+  ["xfce4-terminal", "-e"],
+  ["xterm", "-e"],
+]);
+
+/**
+ * Pure helper: build the native interactive-terminal launch spec for one whitelisted CLI sign-in, or null when no
+ * external terminal emulator is available on Linux (the caller falls back to the built-in CLI Terminal tab).
+ */
+export function buildSignInLaunch(cli, binPath, { platform = process.platform, env = process.env, resolveOptions, which = whichOnPath } = {}) {
+  const spec = SIGNIN_LAUNCH_CMDS[cli];
+  if (!spec) throw Object.assign(new Error(`unsupported sign-in CLI '${cli}' (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})`), { status: 400 });
+  const bin = typeof binPath === "string" ? binPath.trim() : "";
+  if (!bin || /[\0\r\n]/.test(bin)) throw Object.assign(new Error("invalid CLI binary path"), { status: 400 });
+  const resolved = resolveDirectCommand(bin, spec.args, { platform, ...(resolveOptions || {}) });
+  // Direct Node shims (`qwen.cmd` -> `node cli-entry.js`) bypass PowerShell `.ps1` execution policy; non-Node `.cmd`
+  // files still execute natively inside the new interactive PowerShell console via `& $env:HMD_SIGNIN_EXE @a`.
+  const targetExe = resolved.viaCmd ? bin : resolved.file;
+  const targetArgs = resolved.viaCmd ? [...spec.args] : [...resolved.args];
+  const cleanEnv = withZeroFlashEnv(stripAccessToken(env || process.env));
+  delete cleanEnv.HIVEMIND_EXEC_HELPER;
+  delete cleanEnv.NO_COLOR;
+  delete cleanEnv.FORCE_COLOR;
+  delete cleanEnv.TERM;
+  if (platform === "win32") {
+    return {
+      mode: "external", cli, label: spec.label, display: spec.display, targetExe, targetArgs,
+      file: "powershell.exe",
+      args: psHiddenArgs(["-Command", WIN_SIGNIN_LAUNCHER]),
+      env: {
+        ...cleanEnv,
+        HMD_SIGNIN_EXE: targetExe,
+        HMD_SIGNIN_ARGS: JSON.stringify(targetArgs),
+        HMD_SIGNIN_TITLE: `Hivemind — Sign in to ${spec.label}`,
+        HMD_SIGNIN_HINT: spec.hint,
+      },
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      mode: "external", cli, label: spec.label, display: spec.display, targetExe, targetArgs,
+      file: "osascript",
+      args: ["-e", MAC_SIGNIN_APPLESCRIPT, "--", targetExe, ...targetArgs],
+      env: cleanEnv,
+    };
+  }
+  for (const [term, flag] of LINUX_TERMINALS) {
+    const found = which(term, { env: cleanEnv, platform });
+    if (found) {
+      return {
+        mode: "external", cli, label: spec.label, display: spec.display, targetExe, targetArgs,
+        file: found,
+        args: [flag, targetExe, ...targetArgs],
+        env: cleanEnv,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Launch a real native interactive terminal window for a whitelisted CLI sign-in, invoking onExit({ cli, exitCode })
+ * once the sign-in window closes so Hivemind can re-check sign-in status automatically.
+ */
+export function launchSignInTerminal(cli, binPath, { platform = process.platform, env = process.env, cwd = process.cwd(), spawnImpl, onExit = null, resolveOptions, which = whichOnPath } = {}) {
+  const spec = SIGNIN_LAUNCH_CMDS[cli];
+  const launch = buildSignInLaunch(cli, binPath, { platform, env, resolveOptions, which });
+  if (!launch) return { ok: false, fallback: "terminal", cli, label: spec.label, command: spec.display };
+  const child = spawnHidden(launch.file, launch.args, { cwd, env: launch.env, stdio: "ignore", spawnImpl, reapTree: false });
+  let done = false;
+  const fin = (code) => {
+    if (done) return;
+    done = true;
+    if (typeof onExit === "function") { try { onExit({ cli, exitCode: code ?? null }); } catch { /* never derail exit */ } }
+  };
+  child?.once?.("error", () => fin(null));
+  child?.once?.("close", (code) => fin(code));
+  child?.unref?.();
+  return { ok: true, mode: "external", cli, label: launch.label, command: launch.display, pid: child?.pid ?? null };
+}
 
 const MAX_BACKLOG = 256 * 1024;
 const MAX_INPUT = 64 * 1024;

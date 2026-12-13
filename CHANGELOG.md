@@ -2,6 +2,25 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.23
+
+**Interactive native terminal for CLI sign-in (`POST /api/setup/signin`)**
+- Clicking **Sign in** in the `Sign in needed` bar, Installer setup bar, or Model Controls footer now opens a real
+  native interactive terminal window (real TTY) instead of the piped built-in CLI Terminal tab, fixing TUI-only
+  sign-in flows such as **Qwen Code** (which refuses non-TTY piped mode) and **OpenCode**.
+- Fixed the sign-in commands for **Claude Code** (`claude auth login`) and **GitHub Copilot** (`copilot login`),
+  alongside **Codex** (`codex login`), **Antigravity** (`agy login`), **Qwen Code** (`qwen`), and **OpenCode**
+  (`opencode auth login`).
+- On Windows, npm `.cmd` shims resolve directly to `node <script>` and run via a static environment-variable wrapper
+  (zero shell interpolation, bypasses PowerShell `.ps1` script-execution blocks), and closing the sign-in window
+  automatically re-checks sign-in status so the model card unlocks with zero extra clicks.
+
+**Crisp, concise Queen Bee replies by default**
+- Added a concrete default brevity budget to Queen Bee's fresh and resumed turn contracts (`server/orchestrator.mjs`):
+  3–6 short bullets (~40–120 words total), one crisp line per bullet, leading with the outcome and next step, with no
+  multi-heading status essays unless the user explicitly asks for full detail.
+- User rules (`rules.md`) and explicit requests for deeper detail continue to override the default whenever needed.
+
 ## v1.2.22
 
 **Sign-in prompts for installed CLIs that are not signed in**
