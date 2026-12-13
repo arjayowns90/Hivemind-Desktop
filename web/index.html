@@ -16,6 +16,7 @@
     <symbol id="i-diff" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-11 8"/></g></symbol>
     <symbol id="i-term" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></g></symbol>
     <symbol id="i-graph" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.3 7l7.4.8M7 8.3l2.2 7.4M16.4 10l-4.8 6"/></g></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5s1.2-6.1 3.6-8.5z"/></g></symbol>
     <symbol id="i-calcheck" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="m9 14.5 2 2 4-4"/></g></symbol>
     <symbol id="i-game" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M8 10.5v3M6.5 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="13" r=".6" fill="currentColor"/></g></symbol>
     <symbol id="i-snow" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6l2.5-1.5M9.5 19.5 12 18l2.5 1.5"/></g></symbol>
@@ -63,6 +64,7 @@
     <button class="tab" data-tab="chat" data-tip="Chat — talk to Queen Bee directly"><svg><use href="#i-chat"/></svg><span class="lbl">Chat</span></button>
     <button class="tab" data-tab="diffs" data-tip="Diffs — live git changes for this project"><svg><use href="#i-diff"/></svg><span class="lbl">Diffs</span><span class="badge" id="diffBadge" hidden>0</span></button>
     <button class="tab" data-tab="terminal" data-tip="CLI Terminal — raw interactive CLI sessions"><svg><use href="#i-term"/></svg><span class="lbl">CLI Terminal</span></button>
+    <button class="tab" data-tab="browser" data-tip="Browser — built-in interactive web browser for you &amp; all AI models"><svg><use href="#i-globe"/></svg><span class="lbl">Browser</span></button>
     <button class="tab" data-tab="board" data-tip="Board &amp; Graph — task stream, honeycomb graph, Review Council"><svg><use href="#i-graph"/></svg><span class="lbl">Board &amp; Graph</span></button>
     <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
     <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
@@ -206,6 +208,8 @@
     </div>
   </section>
   <!-- BOARD & GRAPH -->
+  <!-- v1.2.22 BUILT-IN BROWSER (web/browser_panel.js) -->
+  <section class="dpanel fill view" data-panel="browser" id="view-browser"></section>
   <section class="dpanel fill view" data-panel="board" id="view-board"></section>
   <!-- ARCADE -->
   <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>

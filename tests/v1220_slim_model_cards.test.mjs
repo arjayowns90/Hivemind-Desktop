@@ -59,7 +59,7 @@ describe("v1.2.20 unit: splitModelGroups", () => {
     const g = splitModelGroups(PROVIDERS);
     assert.ok(g.quota.every((p) => PROVIDERS.includes(p)));
     assert.equal(g.quota.length + g.unmetered.length + g.hidden, PROVIDERS.length);
-    const empty = { quota: [], unmetered: [], hidden: 0, needsApiKey: [], notInstalled: [] }; // v1.2.21: + needsApiKey / notInstalled
+    const empty = { quota: [], unmetered: [], hidden: 0, needsSignIn: [], needsApiKey: [], notInstalled: [] }; // v1.2.21: + needsApiKey / notInstalled; v1.2.22: + needsSignIn
     assert.deepEqual(splitModelGroups([]), empty);
     assert.deepEqual(splitModelGroups(undefined), empty);
   });
@@ -101,7 +101,7 @@ describe("v1.2.20 static wiring", () => {
   const rm = app.slice(app.indexOf("function renderModels()"), app.indexOf("// v1.2.18: Pointer Events reorder"));
   test("renderModels builds two .models-grid sections from splitModelGroups", () => {
     assert.match(app, /import \{ attachModelDrag, applyProviderOrder, splitModelGroups \} from "\.\/model_drag\.js";/);
-    assert.match(rm, /const \{ quota, unmetered, hidden(, needsApiKey, notInstalled)? \} = splitModelGroups\(all\);/);
+    assert.match(rm, /const \{ quota, unmetered, hidden(, needsSignIn)?(, needsApiKey, notInstalled)? \} = splitModelGroups\(all\);/);
     assert.match(rm, /<div class="models-grid models-quota" data-mgroup="quota">/);
     assert.match(rm, /<div class="models-sec-head"><span>Quota models<\/span><\/div>/);
     assert.match(rm, /<div class="models-sec-head"><span>Budget, BYOK &amp; Local<\/span><\/div><div class="models-grid models-compact" data-mgroup="unmetered">/);
@@ -133,13 +133,13 @@ describe("v1.2.20 static wiring", () => {
     assert.match(css, /\.models-sec-head::before, \.models-sec-head::after \{ content: ""; flex: 1 1 auto; height: 1px; background: var\(--line\); \}/);
     assert.doesNotMatch(css, /\.mc-foot/);
   });
-  test("version 1.2.21 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.22 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.21");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.21");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.21"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.21"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.21/);
+    assert.equal(pkg.version, "1.2.22");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.22");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.22"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.22"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.22/);
     assert.match(pkg.scripts.test, /tests\/v1220_slim_model_cards\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.20") > 0 && cl.indexOf("## v1.2.20") < cl.indexOf("## v1.2.19"));

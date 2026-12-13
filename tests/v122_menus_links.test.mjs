@@ -531,7 +531,7 @@ describe("5. context menus: engine + every surface wired", () => {
     find(im, "Save as…").action(); assert.deepEqual(calls.pop(), ["saveImage", "shots/a.png"]);
 
     const w = webLinkMenu("https://e.com/", ctx);
-    assert.deepEqual(labels(w), ["Open in Browser", "Copy link"]);
+    assert.deepEqual(labels(w), ["Open in Browser", "Open in Built-in Browser", "Copy link"]); // v1.2.22
     find(w, "Open in Browser").action(); assert.deepEqual(calls.pop(), ["openExternal", "https://e.com/"]);
 
     assert.deepEqual(labels(messageMenu({ text: "hi", index: 2 }, ctx)), ["Copy message", "Quote into composer", "-", "Fork thread from here"]);
@@ -580,6 +580,6 @@ describe("5. context menus: engine + every surface wired", () => {
     const pkg = JSON.parse(read("package.json"));
     assert.match(pkg.scripts.test, /tests\/v122_menus_links\.test\.mjs/);
     assert.ok(!pkg.dependencies && !pkg.devDependencies);
-    assert.equal(pkg.version, "1.2.21");
+    assert.equal(pkg.version, "1.2.22");
   });
 });

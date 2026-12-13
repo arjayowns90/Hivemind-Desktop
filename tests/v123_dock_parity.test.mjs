@@ -19,12 +19,12 @@ const K = (px, min, o = {}) => ({ px, min, ...o });
 const labels = (items) => normalizeItems(items).map((i) => (i === SEPARATOR ? "-" : i.label));
 
 describe("v1.2.3 layout model v2", () => {
-  test("v1 trees and layouts stay byte-identical; defaults carry version 2 + profileOpts", () => {
+  test("v1 trees and layouts stay byte-identical; defaults carry version 3 (v1.2.22) + profileOpts", () => {
     for (const n of F.BUILTIN_PROFILE_NAMES) { const t = F.builtinTree(n); assert.deepEqual(F.validateTree(t), t); assert.equal(JSON.stringify(t).includes("closed"), false); }
-    const d = F.defaultLayout(); assert.equal(d.version, 2); assert.deepEqual(d.profileOpts, {});
+    const d = F.defaultLayout(); assert.equal(d.version, 3); assert.deepEqual(d.profileOpts, {});
     const m = F.migrateLayout({ locked: true, profiles: { Mine: minimal } }); // a v1 layout (no version)
-    assert.equal(m.version, 2); assert.deepEqual(m.profiles.Mine, minimal);
-    assert.equal(F.normalizeLayout({}).version, 2);
+    assert.equal(m.version, 3); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser": nothing added
+    assert.equal(F.normalizeLayout({}).version, 3);
   });
   test("strict validation of the new node flags", () => {
     const ok = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["threads"], closed: true, back: 20, rail: "icon64" }, { type: "tabs", panels: ["chat"], collapsed: false, px: 300 }] };
@@ -76,8 +76,8 @@ describe("v1.2.3 layout model v2", () => {
     const s2 = F.swapPanels(minimal, "diffs", "bees"); // a tab out of a bigger stack trades with the target's active panel
     assert.ok(F.findTabs(s2, "bees").node.panels.includes("chat")); assert.equal(F.findTabs(s2, "diffs").node.active, "diffs"); assert.deepEqual(F.findTabs(s2, "diffs").node.panels, ["diffs"]);
     const r = F.reorderTab(minimal, "arcade", "chat", 0);
-    assert.deepEqual(F.findTabs(r, "chat").node.panels, ["arcade", "chat", "diffs", "terminal", "board", "scheduled"]);
-    assert.deepEqual(F.findTabs(F.reorderTab(minimal, "chat", "chat", 3), "chat").node.panels, ["diffs", "terminal", "chat", "board", "arcade", "scheduled"]);
+    assert.deepEqual(F.findTabs(r, "chat").node.panels, ["arcade", "chat", "diffs", "terminal", "browser", "board", "scheduled"]);
+    assert.deepEqual(F.findTabs(F.reorderTab(minimal, "chat", "chat", 3), "chat").node.panels, ["diffs", "terminal", "chat", "browser", "board", "arcade", "scheduled"]);
     const m = F.mirrorTree(minimal);
     assert.deepEqual(m.sizes, [40, 46, 14]); assert.deepEqual(F.mirrorTree(m), minimal, "mirror round trip");
     const op = F.applyLayoutOp(F.defaultLayout(), { kind: "mirror" });
@@ -224,7 +224,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.21");
+    assert.equal(JSON.parse(read("package.json")).version, "1.2.22");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });

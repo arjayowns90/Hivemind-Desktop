@@ -26,6 +26,7 @@ import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections, beeDisplayName } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
+import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
@@ -103,6 +104,13 @@ const scheduled = createScheduledPanel($("#view-scheduled"), {
   getProjects: () => S.st?.projects || [], getActiveProjectId: () => S.st?.activeProjectId || null,
   openThread: (id) => openImportedThread({ id }),
 });
+// v1.2.22 Built-In Interactive Browser stage panel (live CDP screencast; its stream runs only while the panel shows).
+const browserPanel = createBrowserPanel($("#view-browser"), {
+  api, withToken, esc, toast: (t, o) => toast(t, o),
+  attach: (f) => { attach(f); }, annotate: (t) => annotateInSidePanel(t), openExternal: (u) => openExternal(u),
+});
+/** Open a web link in the built-in Browser tab (chat link menu, agent browsing). */
+function openInBuiltinBrowser(url) { setTab("browser"); browserPanel.open(url); }
 // ------------------------------------------------------------------ v1.1: pop-out window mode
 // ?popout=<panelId> (opened by the shell's win_open_popout or window.open): this window shows ONLY that panel.
 const POPOUT = (() => { try { const p = new URLSearchParams(location.search).get("popout"); return PANEL_IDS.includes(p) ? p : null; } catch { return null; } })();
@@ -139,6 +147,7 @@ function panelShown(id, on) {
   if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); } else board.hide(); }
   if (on && id === "diffs") loadDiffs();
   if (on && id === "scheduled") scheduled.refresh();
+  if (id === "browser") browserPanel.setActive(on);
   if (on && id === "terminal") loadTerminal();
   if (on && id === "chat") scrollChat(true);
   if (on && isChatPane(id)) renderChatPane(id, true);
@@ -1502,7 +1511,7 @@ const menuCtx = {
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
   updateProject: updateProjectMeta, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
-  openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal,
+  openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal, openInBrowser: (u) => openInBuiltinBrowser(u),
   quote(text) {
     const q = String(text).split("\n").map((l) => `> ${l}`).join("\n");
     const v = composer.value.replace(/\s+$/, "");
@@ -2295,8 +2304,48 @@ function setupItem(cli) {
   if (cli === "agy" && S.prov.telemetry?.agy && !S.prov.telemetry.agy.ok) return { state: "signin", login };
   return { state: "ready", login };
 }
+// v1.2.22: installed login CLIs reporting needsSignIn, deduplicated by CLI (claude covers Claude + Fable), in priority
+// order. muted = also list the ones whose reminder the user hid (settings.mutedSignInClis).
+function signInWaiting({ muted = false } = {}) {
+  const hide = new Set(muted ? [] : (S.st?.settings?.mutedSignInClis || []));
+  const out = [];
+  for (const p of S.prov?.providers || []) {
+    const cli = p?.cli;
+    if (p?.needsSignIn !== true || !cli || !SETUP_CLI[cli] || out.includes(cli) || hide.has(cli)) continue;
+    out.push(cli);
+  }
+  return out;
+}
+const signInName = (cli) => SETUP_CLI[cli]?.[0] || cli;
+async function saveMutedSignIn(list) {
+  const prev = S.st?.settings?.mutedSignInClis || [];
+  if (S.st?.settings) S.st.settings = { ...S.st.settings, mutedSignInClis: list }; // optimistic
+  renderSetupBar();
+  try { const s = await api("/api/settings", { mutedSignInClis: list }); if (S.st) S.st.settings = s; }
+  catch (err) { if (S.st?.settings) S.st.settings = { ...S.st.settings, mutedSignInClis: prev }; toast(`Not saved: ${err.message}`, { error: true }); }
+  renderSetupBar();
+}
+async function recheckSignIn(btn = null) {
+  if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+  try { const r = await api("/api/setup/recheck", {}); if (r?.providers) { S.prov = r; renderCharts(); renderModels(); renderKpis(); } }
+  catch (err) { toast(`Re-check failed: ${err.message}`, { error: true }); }
+  renderSetupBar();
+}
 function renderSetupBar() {
   const bar = $("#setupBar"); const sp = S.st?.setupPreset;
+  // v1.2.22 priority mode 1: live "Sign in needed" for every installed login CLI waiting on sign-in (works even after
+  // the first-launch installer bar was dismissed). Mode 2 (below): the installer preset bar, unchanged.
+  const waiting = POPOUT ? [] : signInWaiting();
+  if (waiting.length) {
+    bar.hidden = false; bar.dataset.mode = "signin";
+    const chips = waiting.map((cli) => {
+      const name = signInName(cli); const login = SETUP_CLI[cli][1];
+      return `<span class="sb-item sb-signin" data-signin-cli="${esc(cli)}"><span class="sb-name">${esc(name)}</span><button type="button" class="sb-act" data-setup-cli="${esc(cli)}" data-tip="Open the CLI Terminal ready to run: ${esc(login)}">Sign in · <code>${esc(login)}</code></button><button type="button" class="sb-mute" data-mute-signin="${esc(cli)}" aria-label="${esc(`Hide reminder for ${name}`)}" data-tip="${esc(`Hide reminder for ${name}`)}">×</button></span>`;
+    }).join("");
+    bar.innerHTML = `<span class="sb-title sb-title-signin">Sign in needed</span><div class="sb-items">${chips}</div><button type="button" class="sb-recheck" data-recheck-signin data-tip="Re-check sign-in status now">Recheck</button>`;
+    return;
+  }
+  delete bar.dataset.mode;
   const items = sp && !sp.dismissed && !POPOUT ? [...(sp.selectedClis || []).filter((k) => SETUP_CLI[k]), ...(sp.localModels ? ["local"] : [])] : [];
   bar.hidden = !items.length;
   if (bar.hidden) { bar.innerHTML = ""; return; }
@@ -2324,6 +2373,11 @@ async function setupSignIn(cli, missing) {
   termAppend(`[press Enter to run the ${SETUP_CLI[cli][0]} sign-in]\n`, "sys");
 }
 $("#setupBar").addEventListener("click", async (e) => {
+  // v1.2.22: mute one CLI's sign-in reminder / re-check sign-in status now
+  const mute = e.target.closest("[data-mute-signin]");
+  if (mute) { const cli = mute.dataset.muteSignin; const cur = S.st?.settings?.mutedSignInClis || []; if (!cur.includes(cli)) await saveMutedSignIn([...cur, cli]); return; }
+  const re = e.target.closest("[data-recheck-signin]");
+  if (re) { await recheckSignIn(re); return; }
   if (e.target.closest("[data-setup-dismiss]")) {
     $("#setupBar").hidden = true;
     try { const r = await api("/api/setup/dismiss", {}); if (S.st) S.st.setupPreset = r.setupPreset; } catch (err) { toast(`Not saved: ${err.message}`, { error: true }); }
@@ -2345,7 +2399,7 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
 $("#cmdStrip").addEventListener("click", () => autosizeComposer());
 const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
 // v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
-const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey; // v1.2.21: BYOK w/o key stays hidden
+const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey && !p.needsSignIn; // v1.2.21: BYOK w/o key stays hidden; v1.2.22: + waiting on sign-in
 let modelDrag = null; let pendingModelsRender = false;
 function renderModels() {
   // v1.2.18: background SSE / telemetry redraws wait while a card is being dragged (the drag owns #models' DOM)
@@ -2354,7 +2408,7 @@ function renderModels() {
   const all = S.prov?.providers || [];
   // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
   // stays each provider's true global priority rank; a drag reorders only within its own section.
-  const { quota, unmetered, hidden, needsApiKey, notInstalled } = splitModelGroups(all);
+  const { quota, unmetered, hidden, needsSignIn, needsApiKey, notInstalled } = splitModelGroups(all);
   const head = (p, n, col) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
   const card = (p, quotaCard) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
@@ -2371,13 +2425,18 @@ function renderModels() {
   let html = "";
   if (quota.length) html += (both ? `<div class="models-sec-head"><span>Quota models</span></div>` : "") + `<div class="models-grid models-quota" data-mgroup="quota">${quota.map((p) => card(p, true)).join("")}</div>`;
   if (unmetered.length) html += `<div class="models-sec-head"><span>Budget, BYOK &amp; Local</span></div><div class="models-grid models-compact" data-mgroup="unmetered">${unmetered.map((p) => card(p, false)).join("")}</div>`;
-  if (hidden > 0) {
+  // v1.2.22: installed login CLIs waiting on sign-in (deduped by CLI) get a clickable amber "Sign in: ..." button
+  const signClis = [...new Set(needsSignIn.map((p) => p?.cli).filter(Boolean))];
+  const signBtn = signClis.length ? `<button type="button" class="models-signin-btn" data-open-signin="${esc(signClis[0])}" data-tip="${esc(`Waiting on sign-in: ${signClis.map(signInName).join(", ")} · click to open the CLI Terminal and sign in`)}">Sign in: ${esc(signClis.map(signInName).join(", "))}</button>` : "";
+  if (signBtn && needsApiKey.length + notInstalled.length === 0) html += `<div class="models-hidden muted">${signBtn}</div>`;
+  else if (hidden > 0) {
     // v1.2.21: "+2 not installed · 2 need API key" - BYOK harnesses (Aider / OpenCode) stay hidden until a key exists
     const keyTxt = `${needsApiKey.length} ${needsApiKey.length === 1 ? "needs" : "need"} API key`;
     const txt = notInstalled.length && needsApiKey.length ? `+${notInstalled.length} not installed · ${keyTxt}` : needsApiKey.length ? `+${keyTxt}` : `+${notInstalled.length} not installed`;
     const names = (l) => l.filter(Boolean).map((p) => longName(p.id)).join(", ");
     const tip = [needsApiKey.length ? `Needs API key: ${names(needsApiKey)}` : "", notInstalled.length ? `Not installed: ${names(notInstalled)}` : ""].filter(Boolean).join(" · ");
-    html += `<div class="models-hidden muted" data-tip="${esc(tip)}">${esc(txt)}</div>`;
+    if (!signBtn) html += `<div class="models-hidden muted" data-tip="${esc(tip)}">${esc(txt)}</div>`;
+    else html += `<div class="models-hidden muted">${signBtn}<span class="models-hidden-txt" data-tip="${esc(tip)}">${esc(txt)}</span></div>`;
   }
   setHtml($("#models"), html);
 }
@@ -2400,6 +2459,13 @@ function renderModels() {
     onEnd: () => { if (pendingModelsRender) renderModels(); },
   });
   box.addEventListener("click", async (e) => {
+    // v1.2.22: "Sign in: <CLI>" opens the CLI Terminal ready to sign in (and un-mutes that CLI's reminder)
+    const si = e.target.closest("[data-open-signin]");
+    if (si) {
+      const cli = si.dataset.openSignin; const cur = S.st?.settings?.mutedSignInClis || [];
+      if (cur.includes(cli)) saveMutedSignIn(cur.filter((x) => x !== cli));
+      setupSignIn(cli, false); return;
+    }
     const b = e.target.closest("[data-prio]"); if (!b) return;
     const p = S.prov.providers.find((x) => x.id === b.dataset.prio);
     try { await api("/api/priority", { id: p.id, prio: PRIO_NEXT[p.prio] || "normal" }); await refreshProviders(); } catch (err) { toast(err.message, { error: true }); }
@@ -2610,9 +2676,12 @@ function connect() {
   // full state download that used to gate it now only follows in the background.
   on("message", (m) => { if (insertLiveMessage(S.st?.messages, m) && m.threadId === S.threadId) whenIdle("live", () => renderChat()); refreshSoon(); });
   on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d) && d.threadId === S.threadId) whenIdle("live", () => renderChat()); }); // v1.2.15 permission card resolved
+  // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
+  on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.title || d?.url || "a page"} in the built-in Browser`, { ms: 2400 }); });
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
+  on("providers", () => providersSoon()); // v1.2.22: live sign-in changes (auth error at runtime, Recheck, terminal exit)
   on("extensions", () => loadExtensions());
   on("scheduled_update", () => { clearTimeout(schedT); schedT = setTimeout(() => scheduled.refresh(), 150); });
   on("voice", () => voice.refresh());

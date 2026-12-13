@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS } from "./router.mjs";
-import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE } from "./discovery.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE, SIGNIN_CLIS } from "./discovery.mjs";
 import { normalizeCapabilityDefaults } from "./capabilities.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
@@ -833,6 +833,8 @@ function freshState() {
       capabilityDefaults: {},
       // v1.2.19: Tab-to-accept next-prompt suggestions piggybacked on Queen / Direct replies (zero extra AI calls).
       promptSuggestions: true,
+      // v1.2.22: login CLIs whose "Sign in needed" reminder the user muted (re-opened from Model Controls / Recheck).
+      mutedSignInClis: [],
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -844,6 +846,20 @@ function freshState() {
     workers: [],
     activeProjectId: null,
   };
+}
+
+/**
+ * v1.2.22: settings.mutedSignInClis - a deduplicated list of SIGNIN_CLIS names. strict: a non-array or an unknown name
+ * throws (PATCH /api/settings -> 400); lenient (loading a saved state): anything invalid is dropped.
+ */
+export function normalizeMutedSignInClis(v, { strict = false } = {}) {
+  if (!Array.isArray(v)) { if (strict) throw new Error("mutedSignInClis must be an array of CLI names"); return []; }
+  const out = [];
+  for (const x of v) {
+    if (typeof x !== "string" || !SIGNIN_CLIS.includes(x)) { if (strict) throw new Error(`mutedSignInClis: unknown CLI (use ${SIGNIN_CLIS.join(", ")})`); continue; }
+    if (!out.includes(x)) out.push(x);
+  }
+  return out;
 }
 
 // ------------------------------------------------ v1.2.4 removed provider seats
@@ -1006,6 +1022,7 @@ export class StateStore {
     this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
     if (typeof this.state.settings.smartRouting !== "boolean") this.state.settings.smartRouting = true;
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
+    this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1207,6 +1224,8 @@ export class StateStore {
     if ("capabilityDefaults" in patch) ui.capabilityDefaults = normalizeCapabilityDefaults(patch.capabilityDefaults);
     // v1.2.19: Tab-to-accept next-prompt suggestions on / off
     if ("promptSuggestions" in patch) { if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false"); ui.promptSuggestions = patch.promptSuggestions; }
+    // v1.2.22: muted "Sign in needed" reminders (full replace; [] unmutes all)
+    if ("mutedSignInClis" in patch) ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");

@@ -42,7 +42,9 @@ export class TerminalManager {
    * emit(type, data): SSE broadcast. resolveCommand(kind) -> { file, args, label } | null (async allowed).
    * spawnImpl / killImpl are injectable for tests.
    */
-  constructor({ emit = () => {}, resolveCommand, spawnImpl = spawn, killImpl = killProcessTree, flushMs = TERMINAL_FLUSH_MS, maxFlushChars = TERMINAL_MAX_FLUSH_CHARS } = {}) {
+  constructor({ emit = () => {}, resolveCommand, spawnImpl = spawn, killImpl = killProcessTree, flushMs = TERMINAL_FLUSH_MS, maxFlushChars = TERMINAL_MAX_FLUSH_CHARS, onExit = null } = {}) {
+    // v1.2.22: onExit({ kind, id, exitCode }) - a session ended (e.g. after a CLI sign-in): the server re-checks sign-in
+    this.onExit = typeof onExit === "function" ? onExit : null;
     this.emit = emit; this.resolveCommand = resolveCommand || (async (kind) => (kind === "powershell" ? { ...shellCommand(), label: "PowerShell" } : null));
     this.spawnImpl = spawnImpl; this.killImpl = killImpl;
     this.flushMs = flushMs; this.maxFlushChars = maxFlushChars;
@@ -130,6 +132,7 @@ export class TerminalManager {
         if (error) this.push(s, "stderr", `\n[failed to start: ${error}]\n`);
         this.flush(s); // all buffered output first, then the exit marker
         this.emit("terminal", { id: s.id, stream: "exit", code: s.exitCode });
+        if (this.onExit) { try { this.onExit({ kind: s.kind, id: s.id, exitCode: s.exitCode }); } catch { /* never derail the exit */ } }
         resolve(s.exitCode);
       };
       child.on("error", (e) => fin(null, e.message));

@@ -34,15 +34,17 @@ export function isQuotaProvider(p) {
  * v1.2.20 pure: split the providers rendered in LIVE READS into the two #models sections, each keeping its relative
  * priority order. Shown = installed, or reporting weekly usage; the rest are counted as `hidden` ("+N not installed").
  * v1.2.21: a BYOK harness waiting for an API key (needsApiKey) is never shown; `hidden` = needsApiKey + notInstalled.
+ * v1.2.22: likewise an installed login CLI waiting on sign-in (needsSignIn);
+ * `hidden` = needsSignIn + needsApiKey + notInstalled.
  */
 export function splitModelGroups(providers) {
   const list = Array.isArray(providers) ? providers : [];
-  const shown = list.filter((p) => p && (p.available || p.usage?.weeklyPct != null) && !p.needsApiKey);
-  const quota = []; const unmetered = []; const needsApiKey = []; const notInstalled = [];
+  const shown = list.filter((p) => p && (p.available || p.usage?.weeklyPct != null) && !p.needsApiKey && !p.needsSignIn);
+  const quota = []; const unmetered = []; const needsSignIn = []; const needsApiKey = []; const notInstalled = [];
   for (const p of shown) (isQuotaProvider(p) ? quota : unmetered).push(p);
-  // v1.2.21: the hidden rest split into BYOK harnesses waiting for a key vs. providers that are simply not installed
-  for (const p of list) if (!shown.includes(p)) (p?.needsApiKey === true ? needsApiKey : notInstalled).push(p);
-  return { quota, unmetered, hidden: needsApiKey.length + notInstalled.length, needsApiKey, notInstalled };
+  // the hidden rest: login CLIs waiting on sign-in, BYOK harnesses waiting for a key, providers simply not installed
+  for (const p of list) if (!shown.includes(p)) (p?.needsSignIn === true ? needsSignIn : p?.needsApiKey === true ? needsApiKey : notInstalled).push(p);
+  return { quota, unmetered, hidden: needsSignIn.length + needsApiKey.length + notInstalled.length, needsSignIn, needsApiKey, notInstalled };
 }
 
 /**

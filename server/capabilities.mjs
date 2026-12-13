@@ -154,10 +154,37 @@ export function detectCapabilities(text, { attachments = [] } = {}) {
   return { ids: CAPABILITY_ORDER.filter((id) => hit[id]), youtubeUrls, mediaPaths, pdfPaths };
 }
 
+// ---------------------------------------------------------------- v1.2.22 built-in browser intent
+
+// A live web URL or a bare local dev server (localhost:5173, 127.0.0.1:8080).
+const BROWSE_URL = String.raw`(?:https?:\/\/[^\s<>"'\x60)\]]+|(?<![\w./@-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{2,5})?(?:\/[^\s<>"'\x60)\]]*)?)`;
+// An explicit "open / browse / preview / inspect / visit ... <url>" (a few filler words allowed between) ...
+const BROWSE_VERB_RE = new RegExp(String.raw`\b(?:open(?:\s+up)?|browse(?:\s+to)?|preview|inspect|visit|load|navigate\s+to|go\s+to|screenshot|take\s+a\s+screenshot\s+of|pull\s+up|show\s+me)\s+(?:(?:the|my|this|our|page|site|website|web\s+page|url|app|dev\s+server|at|on)\s+){0,3}(${BROWSE_URL})`, "gi");
+// ... or any URL plus "in the (built-in) browser" / "visually" anywhere in the message.
+const BROWSE_HINT_RE = /\b(?:in\s+(?:the\s+|your\s+|hivemind'?s?\s+)?(?:built[-\s]?in\s+|hivemind\s+|internal\s+)?browser|visually|with\s+the\s+browser)\b/i;
+const BROWSE_ANY_URL_RE = new RegExp(BROWSE_URL, "gi");
+const NOT_A_PAGE_RE = /\.(?:pdf|mp4|mov|webm|mkv|avi|mp3|wav|m4a|ogg|flac|zip|exe|msi|dmg|7z|tar|gz)(?:[?#]|$)/i;
+const isYoutubeUrl = (u) => /^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com|youtu\.be)(?:[/:?#]|$)/i.test(u);
+
+/**
+ * v1.2.22: does this message explicitly ask to open a live web page / localhost dev server in a browser? Returns
+ * { url } (raw, not yet validated) or null. YouTube links stay with the `youtube` capability, media / PDF / archive
+ * links are not pages, and code blocks never trigger it.
+ */
+export function detectBrowseIntent(text) {
+  const prose = stripCode(text);
+  if (!prose.trim()) return null;
+  const tidy = (u) => String(u || "").replace(/[.,;:!?]+$/, "");
+  const ok = (u) => u && !isYoutubeUrl(u) && !NOT_A_PAGE_RE.test(u);
+  for (const m of prose.matchAll(BROWSE_VERB_RE)) { const u = tidy(m[1]); if (ok(u)) return { url: u }; }
+  if (BROWSE_HINT_RE.test(prose)) for (const m of prose.matchAll(BROWSE_ANY_URL_RE)) { const u = tidy(m[0]); if (ok(u)) return { url: u }; }
+  return null;
+}
+
 // ---------------------------------------------------------------- options + routing
 
 // v1.2.21: never offer a BYOK harness that is installed but still waiting for an API key.
-const usable = (p) => Boolean(p) && p.available !== false && p.enabled !== false && p.needsApiKey !== true;
+const usable = (p) => Boolean(p) && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true; // v1.2.22: + login CLIs waiting on sign-in
 /** Does the message start with a slash command (/o, /n, /council, /skill ...)? */
 export const startsWithSlash = (text) => /^\s*\/[A-Za-z]/.test(String(text || ""));
 

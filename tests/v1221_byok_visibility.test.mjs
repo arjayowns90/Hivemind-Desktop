@@ -25,6 +25,9 @@ const HOME = path.join(os.tmpdir(), "hmd-byok-fake-home"); // never touched on d
 const NONE = () => false;
 const only = (...files) => (f) => files.map((x) => path.normalize(x)).includes(path.normalize(f));
 const BYOK_IDS = ["aider", "opencode"];
+// v1.2.22: login CLIs now also need a sign-in; these env tokens sign in claude / codex / qwen / copilot without counting
+// as a BYOK key (none of them is in BYOK_ENV_VARS), so every BYOK assertion below keeps its meaning.
+const SIGNED = Object.freeze({ CLAUDE_CODE_OAUTH_TOKEN: "x", CODEX_API_KEY: "x", DASHSCOPE_API_KEY: "x", GH_TOKEN: "x" });
 
 describe("v1.2.21 unit: hasByokConfig", () => {
   for (const cli of BYOK_IDS) {
@@ -105,7 +108,7 @@ describe("v1.2.21 unit: buildProviders / discoverAll", () => {
   });
   test("non-BYOK providers are unchanged: configured:true, needsApiKey:false regardless of keys", () => {
     const local = { ollama: { reachable: true, kind: "ollama", models: ["m:7b"] }, "my-box": { reachable: true, kind: "openai", baseUrl: "http://127.0.0.1:9", models: [] } };
-    const p = buildProviders({ clis: CLIS(FOUND), local, env: {}, home: HOME, exists: NONE });
+    const p = buildProviders({ clis: CLIS(FOUND), local, env: { ...SIGNED }, home: HOME, exists: NONE });
     for (const id of ["claude", "fable", "gclaude", "gemini", "codex", "copilot", "qwen", "ollama", "lmstudio", "local:my-box"]) {
       assert.equal(p[id].configured, true, id); assert.equal(p[id].needsApiKey, false, id);
     }
@@ -118,7 +121,7 @@ describe("v1.2.21 unit: buildProviders / discoverAll", () => {
     const d = await discoverAll(opts);
     for (const id of BYOK_IDS) assert.equal(d.providers[id].needsApiKey, false);
     assert.equal(d.providers.aider.requiresApiKey, true);
-    assert.match(read("server", "discovery.mjs"), /const providers = buildProviders\(\{ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists \}\);/);
+    assert.match(read("server", "discovery.mjs"), /const providers = buildProviders\(\{ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists(, telemetry, authFailedClis)? \}\);/);
   });
 });
 
@@ -150,7 +153,7 @@ describe("v1.2.21 unit: splitModelGroups", () => {
 // ------------------------------------------------------------------ routing
 // Only the BYOK CLIs (+ optionally claude) are installed, so an unconfigured aider / opencode would be the only pick.
 const routerState = (byokReady, extra = []) => buildRouterState({
-  providers: buildProviders({ clis: CLIS(["aider", "opencode", ...extra]), env: byokReady ? { OPENAI_API_KEY: "x" } : {}, home: HOME, exists: NONE }),
+  providers: buildProviders({ clis: CLIS(["aider", "opencode", ...extra]), env: byokReady ? { ...SIGNED, OPENAI_API_KEY: "x" } : { ...SIGNED }, home: HOME, exists: NONE }),
 });
 
 describe("v1.2.21 unit: capability pickers + pickForTask never offer an unconfigured BYOK harness", () => {
@@ -192,25 +195,25 @@ describe("v1.2.21 static wiring", () => {
   const rm = app.slice(app.indexOf("function renderModels()"), app.indexOf("// v1.2.18: Pointer Events reorder"));
   test("server passes a keystore boolean (never the key) and refreshes discovery when a key changes", () => {
     assert.match(idx, /const storedKeyPresent = \(\) => \{ try \{ const st = keystore\.status\(\); return st\.hasOpenAiKey === true \|\| st\.hasAnthropicKey === true; \} catch \{ return false; \} \};/);
-    assert.match(idx, /discoverAll\(\{[^)]*hasStoredKey: storedKeyPresent\(\) \}\)/);
+    assert.match(idx, /discoverAll\(\{[^)]*hasStoredKey: storedKeyPresent\(\)(, telemetry: tel, authFailedClis: failed)? \}\)/);
     assert.doesNotMatch(idx.slice(idx.indexOf("const storedKeyPresent"), idx.indexOf("const getDiscovery")), /getKey/);
     assert.match(idx, /disc = null; broadcast\("discovery", \{ reason: "keys" \}\);/);
   });
   test("renderModels: footer text variants + tooltip with names; isShownProvider hides needsApiKey", () => {
-    assert.match(rm, /const \{ quota, unmetered, hidden, needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
+    assert.match(rm, /const \{ quota, unmetered, hidden,( needsSignIn,)? needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
     assert.match(rm, /needsApiKey\.length === 1 \? "needs" : "need"/);
     assert.match(rm, /`\+\$\{notInstalled\.length\} not installed · \$\{keyTxt\}`/);
     assert.match(rm, /`Needs API key: \$\{names\(needsApiKey\)\}`/); assert.match(rm, /`Not installed: \$\{names\(notInstalled\)\}`/);
     assert.match(rm, /<div class="models-hidden muted" data-tip="\$\{esc\(tip\)\}">\$\{esc\(txt\)\}<\/div>/);
-    assert.match(app, /const isShownProvider = \(p\) => \(p\.available \|\| usageOf\(p\)\.weeklyPct != null\) && !p\.needsApiKey;/);
+    assert.match(app, /const isShownProvider = \(p\) => \(p\.available \|\| usageOf\(p\)\.weeklyPct != null\) && !p\.needsApiKey( && !p\.needsSignIn)?;/);
   });
-  test("version 1.2.21 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.22 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.21");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.21");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.21"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.21"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.21/);
+    assert.equal(pkg.version, "1.2.22");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.22");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.22"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.22"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.22/);
     assert.match(pkg.scripts.test, /tests\/v1221_byok_visibility\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.21") > 0 && cl.indexOf("## v1.2.21") < cl.indexOf("## v1.2.20"));
@@ -232,7 +235,7 @@ describe("v1.2.21 real headless Chrome: BYOK cards hidden until a key exists", {
   const discover = async () => {
     const clis = CLIS(["claude", "codex", "agy", "qwen", "aider", "opencode"]);
     const local = { ollama: { reachable: true, kind: "ollama", models: ["qwen-demo:7b"] } };
-    return { at: Date.now(), clis, local, providers: buildProviders({ clis, local, env: {}, home: HOME, platform: "linux", exists: NONE, hasStoredKey: keyed }) };
+    return { at: Date.now(), clis, local, providers: buildProviders({ clis, local, env: { ...SIGNED }, home: HOME, platform: "linux", exists: NONE, hasStoredKey: keyed }) };
   };
   before(async () => {
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true, discover } });

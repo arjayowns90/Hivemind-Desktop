@@ -64,6 +64,11 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 - **✎ Sketch & comment on images.** Hit **Annotate** in the image viewer (or right-click an image) to draw with pen,
   arrow and box tools and drop numbered comment pins. The sketch is queued as one chip and sent as a flattened PNG
   plus your numbered notes.
+- **🌐 Built-in interactive Browser.** A **Browser** tab streams a real Chrome / Edge page you can click, scroll and
+  type into, with Back / Forward / Reload, an address bar, **📷 To Chat** (screenshot into the composer) and
+  **✏ Annotate** (sketch on any live page). Ask any model to "open localhost:3000" or "browse https://…" and it gets
+  the page's text, links, console errors and a screenshot. It runs hidden with its own isolated profile (your
+  personal logins stay untouched), only starts when you open a page, and can never reach Hivemind's own API port.
 - **⚡ Smart Capability Routing.** Messages that need a tool only some models have (YouTube links, local video /
   audio, PDFs, image generation, interactive charts, code review, live web research) go to a model that has it.
   Features only one CLI has route automatically; when several installed models fit, an inline picker asks once, with
@@ -183,8 +188,8 @@ Example: `/a /high Add a sliding-window rate limit to /v1/login [context: src/mi
 - **Private by design.** It listens on `127.0.0.1` only, refuses non-loopback `Host` headers (DNS-rebinding guard),
   requires a per-launch 32-byte access token (stripped from every worker / terminal environment), stores secrets
   encrypted with DPAPI, masks MCP secrets as `••••`, and sends **zero telemetry**. It only goes online for optional features you use:
-  a YouTube link you route (public captions from `www.youtube.com`), voice or image API keys you add (OpenAI / Gemini)
-  and the opt-in update check (GitHub Releases).
+  a YouTube link you route (public captions from `www.youtube.com`), voice or image API keys you add (OpenAI / Gemini),
+  the opt-in update check (GitHub Releases) and pages you (or a model you ask) open in the built-in Browser.
 
 Read the full story, including the consumer-plan ban reports around third-party wrappers, in the
 **[FAQ → Account Safety](docs/FAQ.md#account-safety--the-consumer-plan-ban-reports)**.
@@ -196,7 +201,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.21 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.22 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

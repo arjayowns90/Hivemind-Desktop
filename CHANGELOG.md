@@ -2,6 +2,41 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.22
+
+**Sign-in prompts for installed CLIs that are not signed in**
+- An installed CLI that is not signed in (Claude Code, Codex, Antigravity, Qwen Code, GitHub Copilot) no longer shows
+  up as a model card. Routing, Smart Capability Routing and the Code Review pickers skip it until you sign in.
+- A **Sign in needed** bar appears above the chat with one chip per waiting CLI. **Sign in · `<cmd>`** opens the CLI
+  Terminal ready to sign in, **×** hides the reminder for that CLI, and **Recheck** checks every CLI again right away.
+  The bar shows up even if you dismissed the first-launch installer bar. When no CLI is waiting, the installer bar
+  works as before.
+- The Model Controls footer gets a clickable amber **Sign in: <CLI>** button. It opens the sign-in terminal and turns
+  that CLI's reminder back on if you hid it.
+- When a run fails with a sign-in error (for example "not logged in" or "401 Unauthorized"), Hivemind marks that CLI as
+  waiting on sign-in and the bar appears straight away. Closing a CLI Terminal session checks again, so signing in from
+  the built-in terminal brings the model card back with no extra clicks. **Recheck** (`POST /api/setup/recheck`) does
+  the same on demand.
+- These checks only test whether something is present: a non-empty sign-in environment variable, a CLI's own login
+  file, or a live usage reading. Hivemind never reads, parses, logs or returns credential or token contents.
+- Hidden reminders are saved in `settings.mutedSignInClis`.
+
+**Built-in interactive Browser (Browser tab)**
+- A new dockable **Browser** stage tab (saved layouts get it once, next to the Terminal) streams a real hidden
+  Chrome / Edge / Brave page over the DevTools protocol: click, drag, scroll, type and paste straight into the page,
+  with Back / Forward / Reload, an address bar, quick-launch chips, **📷 To Chat** (PNG screenshot into the composer),
+  **✏ Annotate** (screenshot opened in the Side Panel sketch & comment studio), **↗** open in your own browser and
+  **■** stop. Right-click a web link in chat → **Open in Built-in Browser**.
+- Every model can browse: a message like "open http://localhost:3000 in the browser", "browse https://example.com" or
+  "preview localhost:5173" opens the page first, then Queen Bee or the Direct model gets its title, visible text,
+  links, console errors and a screenshot (YouTube links still route to the `youtube` capability).
+- Safe by default: zero new dependencies, Chrome starts only on the first navigate (0 CPU / RAM before that), runs
+  headless and hidden with its own profile in `<data>/browser-profile`, streams frames only while the Browser tab is
+  visible, and is killed when Hivemind closes. Only `http:` / `https:` URLs open, and Hivemind's own API port is
+  blocked on every loopback address — before navigation and inside the browser (redirects, `fetch()`, popups).
+- New token-protected endpoints: `GET /api/browser/status`, `GET /api/browser/stream` (SSE), and
+  `POST /api/browser/{navigate,nav,viewport,input,screenshot,snapshot,close}`.
+
 ## v1.2.21
 
 **Aider and OpenCode stay hidden until they have an API key**

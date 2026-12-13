@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
 import { applyPlannedOps, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
-import { buildModelCatalog, findCatalogModel } from "./discovery.mjs";
+import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages } from "./context_meter.mjs";
@@ -395,9 +395,11 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null }) {
     // v1.2.18 Wave 4: generateImage({ optionId, prompt }) -> { ok, name, url, text?, error? } (API-key image options)
     this.generateImage = generateImage;
+    // v1.2.22: onAuthError({ cli, providerId }) - a worker / Direct / Queen run failed with a "not signed in" error
+    this.onAuthError = typeof onAuthError === "function" ? onAuthError : null;
     this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
     this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit; this.reviewTotalChars = reviewTotalChars;
     // v1.2.15: getRules({ project }) -> { text, hash, files } (the user's global + project rule files, capped) | null
@@ -933,6 +935,20 @@ export class Orchestrator {
   }
 
   /**
+   * v1.2.22: a failed (not user-stopped) CLI run whose error output reads like "not logged in" reports that CLI to the
+   * server (onAuthError), which marks it as waiting on sign-in so the Sign-In prompt bar appears at once. Never throws.
+   */
+  noteAuthFailure(provider, res) {
+    try {
+      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped) return false;
+      const text = `${res.error || ""}\n${res.stderr || ""}`;
+      if (!looksLikeAuthError(text)) return false;
+      this.onAuthError({ cli: provider.cli, providerId: provider.id });
+      return true;
+    } catch { return false; }
+  }
+
+  /**
    * Run one provider to completion, streaming events. Returns the runner result.
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
@@ -983,6 +999,7 @@ export class Orchestrator {
       for (const k of ["text", "error", "stderr"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
+      this.noteAuthFailure(provider, res);
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
         output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
@@ -1078,7 +1095,7 @@ export class Orchestrator {
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
       if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
       const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops !== false && isConsumerClaude(p, st);
-      if (p && p.available !== false && p.enabled !== false && p.prio !== "save" && !p.queenOnly && !steerToSafePool) {
+      if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !p.queenOnly && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
         // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
         if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
       }

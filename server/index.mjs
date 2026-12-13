@@ -11,7 +11,7 @@ import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, image
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
-import { discoverAll, buildModelCatalog, canonicalDirectModel } from "./discovery.mjs";
+import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
 import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
 import * as realRunners from "./runners.mjs";
@@ -32,7 +32,8 @@ import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoIm
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
-import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES } from "./capabilities.mjs";
+import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
+import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -143,6 +144,7 @@ export async function startServer({
   capabilityEnv = process.env, // v1.2.18 Wave 4: where OPENAI_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY are read (tests inject {})
   youtubeFetch = undefined, // v1.2.18 Wave 4: injectable fetch for the read-only YouTube context lookup (tests)
   imageFetch = undefined, // v1.2.18 Wave 4: injectable fetch for API-key image generation (tests)
+  browserOptions = {}, // v1.2.22 built-in browser: { browserPath, findBrowser, loadTimeoutMs, autoBrowse } (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -229,13 +231,20 @@ export async function startServer({
   // v1.2.21: BYOK harnesses (Aider / OpenCode) also count a key saved in Hivemind's own key store - boolean status only,
   // the plaintext never reaches discovery or any provider object. (keystore is created below; discovery runs lazily.)
   const storedKeyPresent = () => { try { const st = keystore.status(); return st.hasOpenAiKey === true || st.hasAnthropicKey === true; } catch { return false; } };
-  const runDiscover = discover || ((settings, { verify }) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent() }));
+  // v1.2.22: login CLIs that failed with a "not signed in" error at runtime (cleared by Recheck / a terminal exit), and
+  // the last usage snapshot (a live quota reading proves a Claude / Codex sign-in). Telemetry is created below and only
+  // read lazily here; before its first reading this is null.
+  const authFailedClis = new Set();
+  const telemetrySignal = () => {
+    try { const t = telemetry.peek(); return t ? { ...(t.providers || {}), agy: t.agy || null } : null; } catch { return null; }
+  };
+  const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed }));
   const getDiscovery = async ({ force = false } = {}) => {
     if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
     if (discInflight) return discInflight;
     discInflight = (async () => {
       try {
-        disc = await runDiscover(store.state.settings, { verify: true });
+        disc = await runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) });
         discAt = Date.now();
         return disc;
       } finally { discInflight = null; }
@@ -275,6 +284,13 @@ export async function startServer({
       const cli = TERMINAL_KINDS[kind]?.cli;
       const c = cli ? (await getDiscovery()).clis?.[cli] : null;
       return c?.found && c.path ? { file: c.path, args: [], label: TERMINAL_KINDS[kind].label } : null;
+    },
+    // v1.2.22: a CLI Terminal session ended (typically right after a sign-in): forget that CLI's runtime auth failure
+    // (any, for a PowerShell session) and re-detect at once, so the model card unlocks with zero extra clicks.
+    onExit: ({ kind } = {}) => {
+      const cli = TERMINAL_KINDS[kind]?.cli || null;
+      if (cli) authFailedClis.delete(cli); else authFailedClis.clear();
+      refreshSignIn("terminal_exit", cli);
     },
     ...terminalOptions,
   });
@@ -385,6 +401,7 @@ export async function startServer({
   const orchestrator = new Orchestrator({
     worktrees, checkpoints, generateImage,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
+    onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, heavyActive }),
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
@@ -471,6 +488,19 @@ export async function startServer({
   };
   updateSyncWatcher();
   const unsubRuns = runners.onRunsChanged ? runners.onRunsChanged((runs) => broadcast("runs", runs)) : () => {};
+
+  // v1.2.22: drop the discovery cache and push a live "providers" snapshot (Sign-In prompt bar + model cards update now).
+  const refreshSignIn = (reason, cli = null) => {
+    disc = null;
+    broadcast("discovery", { reason, cli });
+    providersPayload().then((p) => broadcast("providers", { reason, cli, ...p }), () => { /* discovery not ready: next request retries */ });
+  };
+  /** A worker / Direct / Queen run failed with a "not signed in" error: hide that CLI's seats until it is signed in. */
+  const markAuthFailed = ({ cli } = {}) => {
+    if (!SIGNIN_CLIS.includes(cli) || authFailedClis.has(cli)) return;
+    authFailedClis.add(cli);
+    refreshSignIn("auth_error", cli);
+  };
 
   const providersPayload = async ({ force = false } = {}) => {
     const d = await getDiscovery({ force });
@@ -685,6 +715,39 @@ export async function startServer({
   }
 
   let boundPort = port;
+  // ---- v1.2.22 Built-In Interactive Browser (lazy: no Chrome process until the first navigate)
+  const { autoBrowse = true, ...browserEngineOpts } = browserOptions || {};
+  const browserEngine = createBrowserEngine({ dataDir, blockedPort: () => boundPort, ...browserEngineOpts });
+  const browserStreams = new Set();
+  const saveBrowserShot = (shot) => {
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(shot?.dataUrl || ""));
+    if (!m) throw httpErr("screenshot failed", 502);
+    const file = `brw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.png`;
+    fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(m[1], "base64"));
+    return { file, url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) };
+  };
+  /** Agent browsing: open the page for the active model, then hand it a text snapshot + a PNG screenshot. */
+  const browseForAgent = async (rawUrl, threadId) => {
+    let url = String(rawUrl || "");
+    try {
+      url = validateBrowserUrl(url, { blockedPort: boundPort });
+      const st = await browserEngine.navigate(url, { waitMs: 10_000 });
+      if (st.error) return { url, block: buildBrowserPromptBlock({ url, error: st.error }), attachment: null };
+      await new Promise((r) => setTimeout(r, 400)); // let late scripts paint / log
+      const snap = await browserEngine.snapshot();
+      let attachment = null;
+      try {
+        const shot = await browserEngine.screenshot();
+        const saved = saveBrowserShot(shot);
+        attachment = { name: shot.name, url: saved.url, path: saved.path };
+      } catch { /* the text snapshot alone still helps */ }
+      broadcast("browser_opened", { url: snap.url || url, title: snap.title, threadId, screenshot: attachment?.url || null });
+      return { url: snap.url || url, title: snap.title, block: buildBrowserPromptBlock({ ...snap, screenshotPath: attachment?.path || null }), attachment };
+    } catch (e) {
+      return { url, block: buildBrowserPromptBlock({ url, error: String(e?.message || e) }), attachment: null };
+    }
+  };
   const allowedHosts = () => new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]);
 
   const server = http.createServer(async (req, res) => {
@@ -718,6 +781,18 @@ export async function startServer({
       if (m === "POST" && p === "/api/setup/dismiss") {
         await readBody(req);
         return send(res, 200, { ok: true, setupPreset: store.dismissSetupPreset() });
+      }
+      if (m === "POST" && p === "/api/setup/recheck") {
+        // v1.2.22 "Recheck" / "Check sign-in": forget runtime auth failures, re-read usage, then re-detect every CLI with
+        // the fresh usage snapshot (a quota reading proves a sign-in). Returns the updated providers snapshot.
+        await readBody(req);
+        authFailedClis.clear();
+        disc = null;
+        try { const t = await telemetry.get({ force: true }); broadcast("telemetry", t); } catch { /* usage unavailable: file / env checks still apply */ }
+        disc = null;
+        const snap = await providersPayload(); // disc was dropped: re-detects now with the fresh usage snapshot
+        broadcast("providers", { reason: "recheck", ...snap });
+        return send(res, 200, { ok: true, ...snap });
       }
       if (m === "GET" && p === "/api/metrics") {
         return send(res, 200, metrics.snapshot());
@@ -1118,7 +1193,19 @@ export async function startServer({
           fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(dm[2], "base64"));
           attachments.push({ name: String(a.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) });
         }
+        // v1.2.22 agent browsing for EVERY model: "open / browse / preview / inspect <url>" -> Hivemind's built-in browser
+        // opens the page and the active model (Queen Bee or a Direct model) gets its text snapshot + a PNG screenshot.
+        // YouTube links stay with the youtube capability; notes relays never browse.
+        let browsed = null;
+        if (autoBrowse && !draftToNotes && !handoff && capRoute?.capability !== "youtube") {
+          const intent = detectBrowseIntent(body.text);
+          if (intent) {
+            browsed = await browseForAgent(intent.url, mm[1]);
+            if (browsed.attachment) attachments.push(browsed.attachment);
+          }
+        }
         const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
+        if (browsed) meta.browser = { url: browsed.url, title: browsed.title || "", screenshot: browsed.attachment?.url || null };
         let capabilityRoute = null;
         if (capRoute) {
           let youtubeContext = null;
@@ -1138,6 +1225,7 @@ export async function startServer({
           try { ticked = markHandedOff(handoff.project.path); } catch { /* notes stay pending */ }
           broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
+        if (browsed) prompt += `\n\n${browsed.block}`;
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
@@ -1384,6 +1472,39 @@ export async function startServer({
         }
         return send(res, 200, { imported, skipped });
       }
+      // ---- v1.2.22 Built-In Interactive Browser
+      if (p.startsWith("/api/browser/")) {
+        const r = p.slice("/api/browser/".length);
+        if (m === "GET" && r === "status") return send(res, 200, browserEngine.status());
+        if (m === "GET" && r === "stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-content-type-options": "nosniff" });
+          let congested = false;
+          const write = (type, data) => {
+            if (type === "frame" && congested) return; // a slow viewer skips frames instead of buffering them
+            try { if (!res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)) { congested = true; res.once("drain", () => { congested = false; }); } } catch { /* gone */ }
+          };
+          browserStreams.add(res);
+          const unsub = browserEngine.subscribe((ev) => write(ev.type, ev.data));
+          const done = () => { unsub(); browserStreams.delete(res); };
+          req.on("close", done); res.on("close", done);
+          return;
+        }
+        if (m !== "POST") return send(res, 404, { error: "not found" });
+        const body = await readBody(req, 16 * 1024);
+        if (r === "navigate") return send(res, 200, await browserEngine.navigate(body.url));
+        if (r === "nav") return send(res, 200, await browserEngine.nav(body.action));
+        if (r === "viewport") return send(res, 200, await browserEngine.setViewport(body.width, body.height));
+        if (r === "input") return send(res, 200, await browserEngine.dispatchInput(body));
+        if (r === "snapshot") return send(res, 200, await browserEngine.snapshot());
+        if (r === "screenshot") {
+          const shot = await browserEngine.screenshot();
+          const out = { dataUrl: shot.dataUrl, name: shot.name, url: shot.url, title: shot.title, width: shot.width, height: shot.height };
+          if (body.save === true) { const saved = saveBrowserShot(shot); out.attachmentUrl = saved.url; }
+          return send(res, 200, out);
+        }
+        if (r === "close") return send(res, 200, await browserEngine.close());
+        return send(res, 404, { error: "not found" });
+      }
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
@@ -1418,7 +1539,7 @@ export async function startServer({
     }
   });
 
-  const heartbeat = setInterval(() => { for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
+  const heartbeat = setInterval(() => { for (const c of [...clients, ...browserStreams]) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
   heartbeat.unref();
 
   await new Promise((resolve, reject) => {
@@ -1441,13 +1562,14 @@ export async function startServer({
     try { store.flushHandoffs(); } catch { /* best effort */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
-    for (const c of clients) { try { c.end(); } catch { /* gone */ } }
-    clients.clear();
+    try { await browserEngine.close(); } catch { /* best effort: v1.2.22 never leak a headless Chrome */ }
+    for (const c of [...clients, ...browserStreams]) { try { c.end(); } catch { /* gone */ } }
+    clients.clear(); browserStreams.clear();
     await new Promise((r) => server.close(() => r()));
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, browserEngine, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -1476,5 +1598,8 @@ if (isMain) {
     watch.unref();
   }
   // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).
-  process.on("exit", () => { try { app.metrics.close(); } catch { /* ignore */ } });
+  process.on("exit", () => {
+    try { app.metrics.close(); } catch { /* ignore */ }
+    try { const pid = app.browserEngine.pid; if (pid) process.kill(pid); } catch { /* already gone */ } // v1.2.22: no zombie Chrome
+  });
 }

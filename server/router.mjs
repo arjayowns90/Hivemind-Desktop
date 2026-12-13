@@ -62,7 +62,7 @@ export const SLASH_COMMANDS = Object.freeze([
 
 /** Is a slash target usable right now? "local" = any reachable, enabled local-tier model server. */
 export function slashTargetAvailable(provider, providers = {}) {
-  const ok = (p) => Boolean(p) && p.available !== false && p.enabled !== false && p.needsApiKey !== true;
+  const ok = (p) => Boolean(p) && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true;
   if (provider === "local") return Object.values(providers).some((p) => p && p.tier === "local" && ok(p));
   return ok(providers[provider]);
 }
@@ -205,8 +205,9 @@ export function rankCandidates(state, candidates, role, { loop = false, isLoop =
 }
 
 // v1.2.21: a BYOK harness still waiting for an API key (needsApiKey) is never eligible, even as a manual target.
+// v1.2.22: likewise a login CLI still waiting on sign-in (needsSignIn).
 function eligible(p) {
-  return p && p.available !== false && p.enabled !== false && p.needsApiKey !== true;
+  return p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true;
 }
 
 function pickFrom(state, list, role, why, opts = {}) {

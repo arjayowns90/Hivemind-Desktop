@@ -10,7 +10,7 @@ export const WELCOME = Object.freeze({
   bullets: Object.freeze([
     "Per-task smart routing: Queen Bee plans & reviews, light jobs use Local or Budget models first, heavy coding follows your priority order, and special tasks (video, PDFs, images, charts, reviews) auto-route or offer a model picker.",
     "Live 7-day and 5-hour quotas with BURN / NORMAL / SAVE pace rules steer every request so you never blow through a limit by surprise.",
-    "One unified Projects & Threads sidebar, click-to-annotate images, Tab-to-accept next prompt suggestions, and full drag-and-drop docking.",
+    "One unified Projects & Threads sidebar, a built-in interactive Browser every model can see, click-to-annotate images, Tab-to-accept next prompt suggestions, and full drag-and-drop docking.",
   ]),
 });
 
@@ -24,7 +24,7 @@ export const TOUR_STEPS = Object.freeze([
   {
     id: "chat", title: "Chat & Commands Strip",
     targets: ["#composerWrap", '[data-panel="commands"]'],
-    body: "Talk to Queen Bee or pick any direct model. Quick <b>/g /o /a /f /n</b> pills force a seat, special tasks (YouTube, video, PDFs, image gen, charts, reviews) auto-route or pop a picker, and faint <b>Tab</b> ghost text suggests your next prompt with zero extra calls. Click any chat image full-window and hit <b>Annotate</b> to sketch or drop numbered comment pins, and use the left-edge scrubber on long chats.",
+    body: "Talk to Queen Bee or pick any direct model. Quick <b>/g /o /a /f /n</b> pills force a seat, special tasks (YouTube, video, PDFs, image gen, charts, reviews) auto-route or pop a picker, and faint <b>Tab</b> ghost text suggests your next prompt with zero extra calls. Click any chat image full-window and hit <b>Annotate</b> to sketch or drop numbered comment pins, and use the left-edge scrubber on long chats. Ask any model to <b>open localhost:3000</b> (or any URL) and the built-in <b>Browser</b> tab loads it and hands the model a live snapshot + screenshot.",
   },
   {
     id: "usage", title: "Live Usage & Model Controls",

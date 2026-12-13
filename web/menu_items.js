@@ -104,6 +104,8 @@ export function imageMenu(target, ctx) {
 export function webLinkMenu(url, ctx) {
   return [
     { label: "Open in Browser", icon: "↗", action: call(ctx.openExternal, url) },
+    // v1.2.22: http(s) links can open in Hivemind's own interactive Browser tab
+    ...(/^https?:\/\//i.test(String(url)) && ctx.openInBrowser ? [{ label: "Open in Built-in Browser", icon: "🌐", action: call(ctx.openInBrowser, url) }] : []),
     { label: "Copy link", icon: "⧉", action: call(ctx.copy, url, "link") },
   ];
 }

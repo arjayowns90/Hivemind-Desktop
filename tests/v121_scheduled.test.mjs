@@ -257,11 +257,11 @@ test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async 
   assert.equal((await call("DELETE", `/api/scheduled/${task.id}`)).status, 404);
 });
 
-test("dock: Scheduled is a fixed panel (13 since v1.2.18 merged Projects into Threads) and a center-stage tab", () => {
-  assert.equal(F.PANEL_IDS.length, 13);
+test("dock: Scheduled is a fixed panel (14 since v1.2.22 added Browser) and a center-stage tab", () => {
+  assert.equal(F.PANEL_IDS.length, 14);
   assert.ok(F.PANEL_IDS.includes("scheduled"));
   assert.equal(F.PANEL_TITLES.scheduled, "Scheduled");
-  assert.deepEqual(F.STAGE_PANELS, ["chat", "diffs", "terminal", "board", "arcade", "scheduled"]);
+  assert.deepEqual(F.STAGE_PANELS, ["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
   for (const name of F.BUILTIN_PROFILE_NAMES) {
     const tree = F.builtinTree(name);
     assert.ok(F.hasPanel(tree, "scheduled"), name);

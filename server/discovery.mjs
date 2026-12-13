@@ -473,13 +473,73 @@ export function hasByokConfig(cli, { env = process.env, home = os.homedir(), pla
   return false;
 }
 
+// ---------------------------------------------------------------- v1.2.22 sign-in detection for login CLIs
+
+/** CLIs that need an account sign-in before they can run (an installed one may still be waiting on login). */
+export const SIGNIN_CLIS = Object.freeze(["agy", "claude", "codex", "qwen", "copilot"]);
+
+/**
+ * v1.2.22: has this installed login CLI been signed in? STRICT PRIVACY: boolean presence checks only - it NEVER reads,
+ * parses, logs or returns a credential / token file or env value (env vars are tested for non-emptiness, files only
+ * for existence via the injected `exists`, telemetry only for a non-null usage reading / an explicit failed status).
+ */
+export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), platform = process.platform, telemetry = null, exists = isFile } = {}) {
+  const e = env && typeof env === "object" ? env : {};
+  const h = String(home || "");
+  const anyEnv = (...keys) => keys.some((k) => typeof e[k] === "string" && e[k].trim() !== "");
+  const anyFile = (...files) => files.some((f) => { try { return Boolean(f) && exists(f) === true; } catch { return false; } });
+  const inHome = (...parts) => (h ? path.join(h, ...parts) : "");
+  const inEnvDir = (v, ...parts) => (typeof e[v] === "string" && e[v] ? path.join(e[v], ...parts) : "");
+  switch (cli) {
+    case "qwen":
+      return anyEnv("DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY")
+        || anyFile(inHome(".qwen", "oauth_creds.json"), inHome(".qwen", "credentials.json"), inHome(".qwen", "settings.json"));
+    case "copilot":
+      return anyEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+        || anyFile(inHome(".copilot", "config.json"), inHome(".config", "github-copilot", "hosts.json"), inHome(".config", "github-copilot", "apps.json"), inHome(".config", "gh", "hosts.yml"))
+        || (platform === "win32" && anyFile(inEnvDir("APPDATA", "GitHub CLI", "hosts.yml"), inEnvDir("APPDATA", "GitHub Copilot", "hosts.json"), inEnvDir("LOCALAPPDATA", "github-copilot", "hosts.json")));
+    case "claude":
+      if (anyEnv("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) return true;
+      if (telemetry?.claude?.fiveHPct != null || telemetry?.claude?.weeklyPct != null) return true;
+      if (platform === "darwin") return true; // macOS keeps the Claude Code login in the Keychain: assume signed in
+      return anyFile(inEnvDir("CLAUDE_CONFIG_DIR", ".credentials.json"), inEnvDir("CLAUDE_CONFIG_DIR", "credentials.json"), inHome(".claude", ".credentials.json"), inHome(".claude", "credentials.json"));
+    case "codex":
+      return anyEnv("OPENAI_API_KEY", "CODEX_API_KEY")
+        || telemetry?.codex?.weeklyPct != null || telemetry?.codex?.fiveHPct != null
+        || anyFile(inEnvDir("CODEX_HOME", "auth.json"), inHome(".codex", "auth.json"));
+    case "agy": {
+      if (!telemetry?.agy || telemetry.agy.ok !== false) return true;
+      const err = String(telemetry.agy.error || "");
+      // Only treat explicit auth / no-usage-groups failures as signed out; transient timeouts / offline errors stay signed in.
+      return Boolean(err) && !/no usage|not logged|not signed|sign ?in|log ?in|auth|unauthori|credential/i.test(err);
+    }
+    default:
+      return true;
+  }
+}
+
+/** v1.2.22 pure: does a CLI error / stderr look like "you are not signed in"? */
+const AUTH_ERROR_RE = /not logged in|not authenticated|please (?:log ?in|sign ?in)(?:\s+(?:to|with|first|again)|[!.:\r\n]|$)|\brun\s+[`"']?(?:agy|claude|codex|copilot|qwen|gh)\s+(?:auth\s+)?login\b|authentication required|(?:^|[\s:(])(?:http\s+)?401:?\s*unauthori[sz]ed\b|(?:(?:your|oauth|access|refresh|session|auth)\s+token\s+(?:has\s+)?expired|\btoken\s+has\s+expired\b)|oauth[^\n]{0,60}?required|log ?in required|re-?authenticate/i;
+export function looksLikeAuthError(text) {
+  if (text == null) return false;
+  return AUTH_ERROR_RE.test(String(text).slice(-8000));
+}
+
 /**
  * Pure: CLI + local probe results -> provider map (catalog merged with availability).
  * v1.2.21: a `requiresApiKey` harness that IS installed but has no key anywhere stays `installed: true` (binPath kept)
  * with `configured: false, needsApiKey: true, available: false`, so it is never shown as a card nor routed to.
+ * v1.2.22: an installed login CLI (SIGNIN_CLIS) that is not signed in - or hit an auth error at runtime
+ * (`authFailedClis`) - gets `signedIn: false, needsSignIn: true, available: false` (installed + binPath kept).
  */
-export function buildProviders({ clis = {}, local = {}, localModel = "", env = process.env, platform = process.platform, home = os.homedir(), hasStoredKey = false, exists = isFile } = {}) {
+export function buildProviders({ clis = {}, local = {}, localModel = "", env = process.env, platform = process.platform, home = os.homedir(), hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null } = {}) {
   const providers = {};
+  const failedSet = authFailedClis instanceof Set ? authFailedClis : new Set(Array.isArray(authFailedClis) ? authFailedClis : []);
+  const signInMemo = new Map();
+  const signedInFor = (cli) => {
+    if (!signInMemo.has(cli)) signInMemo.set(cli, !failedSet.has(cli) && hasCliSignIn(cli, { env, home, platform, telemetry, exists }));
+    return signInMemo.get(cli);
+  };
   const choose = (l) => pickLocalModel(l?.models || [], { preferred: localModel, sizes: l?.modelSizes || {} });
   for (const [id, cat] of Object.entries(PROVIDER_CATALOG)) {
     if (cat.cli) {
@@ -492,12 +552,18 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
         needsApiKey = !configured;
         if (needsApiKey) available = false;
       }
-      providers[id] = { id, ...cat, available, installed, configured, needsApiKey, binPath: c?.path || null, discovery: needsApiKey ? "needs_api_key" : (c?.status || c?.source || "not_found") };
+      let signedIn = true; let needsSignIn = false;
+      if (SIGNIN_CLIS.includes(cat.cli) && c?.found === true) {
+        signedIn = signedInFor(cat.cli);
+        needsSignIn = !signedIn;
+        if (needsSignIn) available = false;
+      }
+      providers[id] = { id, ...cat, available, installed, configured, needsApiKey, signedIn, needsSignIn, binPath: c?.path || null, discovery: needsApiKey ? "needs_api_key" : needsSignIn ? "needs_sign_in" : (c?.status || c?.source || "not_found") };
     } else if (cat.local) {
       const l = local[id];
       const available = Boolean(l?.reachable);
       const pick = choose(l);
-      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: available ? "reachable" : (l?.error || "offline") };
+      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: available ? "reachable" : (l?.error || "offline") };
     }
   }
   for (const [lid, l] of Object.entries(local)) {
@@ -507,7 +573,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
     providers[id] = {
       id, label: `${lid} (local)`, short: lid, local: l.kind, runner: "local", tier: "local", quotaGroup: "local",
       capabilities: [...PROVIDER_CATALOG.ollama.capabilities], defaultPrio: "burn", effort: "medium",
-      available: l.reachable, configured: true, needsApiKey: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: l.reachable ? "reachable" : (l.error || "offline"),
+      available: l.reachable, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: l.reachable ? "reachable" : (l.error || "offline"),
     };
   }
   return providers;
@@ -517,15 +583,16 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * Full discovery: CLIs + local servers -> provider list (catalog merged with availability).
  * Custom local endpoints become extra `local:<id>` providers.
  * hasStoredKey: boolean only (Hivemind's key store has an OpenAI / Anthropic key) - never the key itself.
+ * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
     for (const v of verified) clis[v.cli] = v;
   }
   const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl });
-  const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists });
+  const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists, telemetry, authFailedClis });
   return { at: Date.now(), clis, local, providers };
 }
 
