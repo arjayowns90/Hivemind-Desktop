@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.15 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.16 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.15");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.15");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.15"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.15"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.15/);
+    assert.equal(pkg.version, "1.2.16");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.16");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.16"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.16"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.16/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -867,7 +867,7 @@ describe("v1.2.7 splash linger -> v1.2.9 transparent honeycomb jigsaw window ass
     assert.match(lib, /const SPLASH_FADE: Duration = Duration::from_millis\(480\);/);
     assert.match(lib, /\.initialization_script\(REVEAL_INIT_JS\)/); assert.match(lib, /const REVEAL_INIT_JS: &str = "window\.__HMD_REVEAL__ = 1;";/);
     assert.doesNotMatch(lib, /REVEAL_GO_JS|hivemindReveal/, "the v1.2.7 in-page reveal trigger is gone");
-    const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));
+    const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    // v1.2.16", "ensure_taskbar_presence(&main);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));
     assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `handoff order ${order}`);
     assert.doesNotMatch(bootFn.slice(bootFn.indexOf("main.show()")), /Command::new/, "no console-spawning process in the handoff (zero ConsoleWindowClass flash)");
     assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).app.windows.find((w) => w.label === "splash").alwaysOnTop, true);

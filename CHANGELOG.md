@@ -2,6 +2,22 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.16
+
+**Splash glow without hard edges**
+- The transparent splash window is now 1240 x 860 (it was 960 x 620), so the golden glow has ~135 px of clear space
+  above the hive and ~350 px at the sides. The top of the halo is no longer sliced off by the window edge.
+- Removed the faint horizontal line just above the top of the hive. Two glow layers were cut off by their own boxes.
+  Every splash glow now fades to fully transparent well inside its own box, and the glow is wider and softer.
+- On a monitor too small for the larger splash, the window shrinks to fit the work area and the glow tightens with it.
+
+**Hivemind Desktop always shows in the Windows 10 taskbar and Alt+Tab**
+- The main window is shown hidden at first so it can be revealed smoothly, and Windows 10 sometimes missed it.
+  The taskbar icon then wasn't lit up and Alt+Tab didn't list it. After the reveal, the main window now re-announces
+  itself (still covered, so nothing flickers) and registers with the taskbar directly.
+- The same registration also runs after the splash closes, when restoring from the tray, and when a second launch
+  brings back the window that is already running.
+
 ## v1.2.15
 
 **Live Folder Sync no longer copies Queen Bee's own sessions into your chats**

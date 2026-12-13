@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hivemind Desktop",
   "mainBinaryName": "hivemind-desktop",
-  "version": "1.2.15",
+  "version": "1.2.16",
   "identifier": "dev.hivemind.desktop",
   "build": {
     "frontendDist": "../web"
@@ -14,8 +14,8 @@
         "label": "splash",
         "title": "Hivemind Desktop",
         "url": "splash.html",
-        "width": 960,
-        "height": 620,
+        "width": 1240,
+        "height": 860,
         "center": true,
         "decorations": false,
         "transparent": true,

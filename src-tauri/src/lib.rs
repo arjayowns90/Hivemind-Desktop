@@ -585,8 +585,8 @@ fn close_to_tray_active(app: &AppHandle) -> bool {
 #[cfg(windows)]
 fn ensure_app_window_style(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_SYSMENU,
     };
     // SAFETY: plain style read / write + frame refresh on a top-level window HWND. Usually one of this process's own
     // windows, but on single-instance restore the HWND belongs to ANOTHER (already running) Hivemind Desktop instance
@@ -598,7 +598,58 @@ fn ensure_app_window_style(hwnd: windows::Win32::Foundation::HWND) {
         if want != ex {
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
         }
+        // v1.2.16: Alt+Tab lists a frameless window reliably only with a system menu (invisible without a caption).
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if style & WS_SYSMENU.0 as isize == 0 {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_SYSMENU.0 as isize);
+        }
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    }
+}
+
+/// v1.2.16: explicitly (re-)register a window with the Windows taskbar + Alt+Tab through the shell's ITaskbarList.
+/// Windows 10 Explorer skips a window whose HSHELL_WINDOWCREATED arrived while it was DWM-cloaked, and a later
+/// uncloak + style refresh alone never adds it back; DeleteTab + AddTab forces a fresh, lit-up taskbar button and
+/// ActivateTab / SetActiveAlt mark it as the active one. Works on any thread (STA, MTA or none) and on a foreign HWND.
+#[cfg(windows)]
+fn register_taskbar_tab(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    // SAFETY: COM init is balanced (CoUninitialize only when this call's CoInitializeEx succeeded: S_OK / S_FALSE);
+    // on RPC_E_CHANGED_MODE the thread already is an MTA, COM is usable and that apartment is not ours to tear down.
+    // The ITaskbarList smart pointer is dropped before CoUninitialize. ITaskbarList calls on a destroyed HWND just fail.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let owns_init = init.is_ok();
+        if owns_init || init == RPC_E_CHANGED_MODE {
+            if let Ok(taskbar) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+                if taskbar.HrInit().is_ok() {
+                    let _ = taskbar.DeleteTab(hwnd);
+                    let _ = taskbar.AddTab(hwnd);
+                    let _ = taskbar.ActivateTab(hwnd);
+                    let _ = taskbar.SetActiveAlt(hwnd);
+                }
+            }
+        }
+        if owns_init {
+            CoUninitialize();
+        }
+    }
+}
+
+/// v1.2.16: make Explorer see `main` appear UNCLOAKED. Called right after the uncloak while the 1:1 opaque reveal
+/// window still covers `main` (or, without a jigsaw, under the topmost splash): app-window style first, then a
+/// back-to-back SW_HIDE -> SW_SHOWNA, which sends Explorer a genuine uncloaked HSHELL_WINDOWCREATED (taskbar AND
+/// Alt+Tab). SW_SHOWNA keeps the maximized / normal state and never steals the focus.
+#[cfg(windows)]
+fn reannounce_uncloaked(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNA};
+    ensure_app_window_style(hwnd);
+    // SAFETY: plain show-state changes of this process's own top-level window.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
     }
 }
 
@@ -608,6 +659,7 @@ fn ensure_taskbar_presence(main: &WebviewWindow) {
     #[cfg(windows)]
     if let Ok(hwnd) = main.hwnd() {
         ensure_app_window_style(hwnd);
+        register_taskbar_tab(hwnd);
     }
 }
 
@@ -1072,6 +1124,22 @@ fn raise_without_activation(win: &WebviewWindow) {
 #[cfg(not(windows))]
 fn raise_without_activation(_win: &WebviewWindow) {}
 
+/// v1.2.16: the transparent splash is 1240 x 860 (room for the full glow). On a monitor whose work area is smaller,
+/// shrink it to fit and re-center it there; the page keeps the hive centered and tightens its glow itself.
+fn fit_splash_to_work_area(splash: &WebviewWindow) {
+    let (Ok(Some(monitor)), Ok(size)) = (splash.current_monitor(), splash.outer_size()) else { return };
+    let area = monitor.work_area();
+    let width = size.width.min(area.size.width);
+    let height = size.height.min(area.size.height);
+    if width == size.width && height == size.height {
+        return;
+    }
+    let _ = splash.set_size(PhysicalSize::new(width, height));
+    let x = area.position.x + ((area.size.width - width) / 2) as i32;
+    let y = area.position.y + ((area.size.height - height) / 2) as i32;
+    let _ = splash.set_position(PhysicalPosition::new(x, y));
+}
+
 /// Uncloak `main` (exactly once), let DWM present it, then destroy the reveal window. Safe from any thread / path.
 fn finish_reveal(app: &AppHandle) {
     let shell = app.state::<Shell>();
@@ -1084,6 +1152,11 @@ fn finish_reveal(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
         let uncloaked = set_cloak(&main, false);
+        // v1.2.16: re-announce `main` to Explorer uncloaked (still hidden under the reveal window / splash).
+        #[cfg(windows)]
+        if let Ok(hwnd) = main.hwnd() {
+            reannounce_uncloaked(hwnd);
+        }
         ensure_taskbar_presence(&main);
         reveal_trace(&format!("main uncloaked={uncloaked} DWMWA_CLOAKED={}", cloaked_state(&main)));
     }
@@ -1248,6 +1321,8 @@ fn boot(app: AppHandle) {
         std::thread::sleep(Duration::from_millis(15));
     }
     finish_reveal(&app);
+    // v1.2.16: the splash (until now the app's taskbar button) is gone: (re-)register `main` before focusing it.
+    ensure_taskbar_presence(&main);
     let _ = main.set_focus();
 }
 
@@ -1339,6 +1414,7 @@ fn surface_running_instance() {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
+                register_taskbar_tab(hwnd);
                 let _ = SetForegroundWindow(hwnd);
                 return;
             }
@@ -1540,6 +1616,9 @@ pub fn run() {
             let tray_ok = !no_tray && build_tray(&handle).is_ok();
             shell.tray_ok.store(tray_ok, Ordering::SeqCst);
             shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
+            if let Some(splash) = app.get_webview_window("splash") {
+                fit_splash_to_work_area(&splash);
+            }
             std::thread::spawn(move || boot(handle));
             spawn_audio_session_branding();
             Ok(())

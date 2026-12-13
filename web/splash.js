@@ -77,6 +77,11 @@ function layout() {
   sizeFloorLayer();
 }
 const toScreen = (x, y) => [hive.x + x * hive.w, hive.y + y * hive.h];
+// v1.2.16: no #fx-canvas radial glow may come within EDGE_PAD px of the canvas edge, or the window border would slice it
+// into a hard line. At the normal 1240 x 860 splash this never triggers (the hive sits >= 135 px inside); it only
+// shrinks a glow when lib.rs had to clamp the window to a small monitor's work area.
+const EDGE_PAD = 40;
+const edgeSafe = (x, y, r) => Math.max(0, Math.min(r, x - EDGE_PAD, y - EDGE_PAD, W - EDGE_PAD - x, H - EDGE_PAD - y));
 window.addEventListener("resize", layout);
 
 // ---------------------------------------------------------------- helpers
@@ -255,7 +260,7 @@ function drawLight(sec, pulse, dt) {
   fx.globalCompositeOperation = "lighter";
   // hive core glow (screen-blended over the tower by the #fx-canvas)
   const [cx, cy] = toScreen(TOWER_CENTER[0], TOWER_CENTER[1]);
-  const cr = 0.34 * hive.w;
+  const cr = edgeSafe(cx, cy, 0.34 * hive.w);
   const core = fx.createRadialGradient(cx, cy, 0, cx, cy, cr);
   const ca = 0.1 + 0.12 * pulse + 0.28 * flashLevel;
   core.addColorStop(0, `rgba(255,224,102,${ca.toFixed(3)})`); core.addColorStop(0.5, `rgba(255,168,34,${(ca * 0.55).toFixed(3)})`); core.addColorStop(1, "rgba(255,115,0,0)");
@@ -272,7 +277,7 @@ function drawLight(sec, pulse, dt) {
   // steady ember glow in every hole
   for (const [x, y, face] of HOLES) {
     const [hx, hy] = toScreen(x, y);
-    const r = (face === 0 ? 16 : 11) * hive.s;
+    const r = edgeSafe(hx, hy, (face === 0 ? 16 : 11) * hive.s);
     const g = fx.createRadialGradient(hx, hy, 0, hx, hy, r);
     g.addColorStop(0, `rgba(255,224,102,${(0.16 + 0.14 * pulse).toFixed(3)})`); g.addColorStop(1, "rgba(255,168,34,0)");
     fx.fillStyle = g; fx.beginPath(); fx.arc(hx, hy, r, 0, Math.PI * 2); fx.fill();
@@ -289,11 +294,11 @@ function drawLight(sec, pulse, dt) {
     for (const i of b.holes) {
       const [hx, hy] = toScreen(HOLES[i][0], HOLES[i][1]);
       // wide warm bloom spilling over the stepped faces + a hot white-gold flare in the hole itself
-      const R = (78 + 40 * L) * hive.s;
+      const R = edgeSafe(hx, hy, (78 + 40 * L) * hive.s);
       const halo = fx.createRadialGradient(hx, hy, 0, hx, hy, R);
       halo.addColorStop(0, `rgba(255,236,170,${(0.55 * L).toFixed(3)})`); halo.addColorStop(0.4, `rgba(255,168,34,${(0.22 * L).toFixed(3)})`); halo.addColorStop(1, "rgba(255,115,0,0)");
       fx.fillStyle = halo; fx.beginPath(); fx.arc(hx, hy, R, 0, Math.PI * 2); fx.fill();
-      const r = (36 + 26 * L) * hive.s;
+      const r = edgeSafe(hx, hy, (36 + 26 * L) * hive.s);
       const g = fx.createRadialGradient(hx, hy, 0, hx, hy, r);
       g.addColorStop(0, `rgba(255,255,255,${L.toFixed(3)})`);
       g.addColorStop(0.12, `rgba(224,250,255,${(0.95 * L).toFixed(3)})`);

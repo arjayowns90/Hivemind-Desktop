@@ -499,7 +499,7 @@ describe("Tauri 2 frameless Windows shell", () => {
     assert.equal(conf.productName, "Hivemind Desktop"); assert.equal(conf.identifier, "dev.hivemind.desktop");
     const splash = conf.app.windows.find((w) => w.label === "splash"); const main = conf.app.windows.find((w) => w.label === "main");
     assert.deepEqual({ w: splash.width, h: splash.height, c: splash.center, d: splash.decorations, t: splash.transparent, top: splash.alwaysOnTop, r: splash.resizable, s: splash.shadow, v: splash.visible, url: splash.url },
-      { w: 960, h: 620, c: true, d: false, t: true, top: true, r: false, s: false, v: true, url: "splash.html" });
+      { w: 1240, h: 860, c: true, d: false, t: true, top: true, r: false, s: false, v: true, url: "splash.html" });
     assert.deepEqual({ title: main.title, w: main.width, h: main.height, mw: main.minWidth, mh: main.minHeight, c: main.center, d: main.decorations, v: main.visible },
       { title: "Hivemind Desktop", w: 1440, h: 900, mw: 1080, mh: 680, c: true, d: false, v: false });
   });
