@@ -26,7 +26,7 @@ import { createScheduledPanel } from "./scheduled_panel.js";
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
-import { cliBadgeHtml, cliIconKey } from "./cli_icons.js";
+import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { createTurnScrubber } from "./turn_scrubber.js";
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
@@ -560,7 +560,14 @@ function renderSidebar() {
   if (S.threadId ? !threads.some((t) => t.id === S.threadId) && !archived.some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = threads[0]?.id || null;
   const { native, groups } = groupThreadsByOrigin(threads);
   const threadRow = (t) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more">${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span></li>`;
-  const rows = native.map(threadRow);
+  const rows = [];
+  // v1.2.17: native Hivemind chats get the same collapsible pill group as the imported CLI chats (expanded by default,
+  // folded state persisted under hmd_fold_hivemind), shown only when the current view has at least one native thread.
+  if (native.length) {
+    const folded = localStorage.getItem("hmd_fold_hivemind") === "1";
+    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}">${folded ? "▸" : "▾"} <span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14 })}</span>Hivemind (${native.length})</button></li>`);
+    if (!folded) rows.push(...native.map(threadRow));
+  }
   for (const [origin, items] of groups) {
     const folded = localStorage.getItem("hmd_fold_" + origin) === "1";
     const label = new Map([["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]).get(origin) || origin.charAt(0).toUpperCase() + origin.slice(1);

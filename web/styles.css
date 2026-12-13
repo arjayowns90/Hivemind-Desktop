@@ -1035,6 +1035,9 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .thread-group i { display: inline-block; border-radius: 50%; width: 7px; height: 7px; margin-right: 5px; }
 [data-orient="horizontal"] .thread-group { flex: none; }
 [data-orient="horizontal"] .thread-group button { border-radius: 99px; white-space: nowrap; }
+/* v1.2.17: the native Hivemind group pill - an unclipped honey-gold hexagon badge (not a circle like the CLI badges). */
+.cli-badge[data-cli="hivemind"] { border-radius: 0; overflow: visible; filter: drop-shadow(0 0 2px #f5b30166); }
+.cli-badge[data-cli="hivemind"] svg { border-radius: 0; }
 .sketchpad { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 14px; width: min(680px, 90vw); padding: 16px; }
 .sketchpad::backdrop { background: #0009; }
 .sketch-tools { flex-wrap: wrap; margin-block: 10px; }

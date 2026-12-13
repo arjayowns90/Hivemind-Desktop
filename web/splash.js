@@ -78,8 +78,8 @@ function layout() {
 }
 const toScreen = (x, y) => [hive.x + x * hive.w, hive.y + y * hive.h];
 // v1.2.16: no #fx-canvas radial glow may come within EDGE_PAD px of the canvas edge, or the window border would slice it
-// into a hard line. At the normal 1240 x 860 splash this never triggers (the hive sits >= 135 px inside); it only
-// shrinks a glow when lib.rs had to clamp the window to a small monitor's work area.
+// into a hard line. v1.2.17: the splash covers the whole monitor, so this never triggers on a normal screen (the hive
+// sits far inside); it only shrinks a glow on a very short monitor.
 const EDGE_PAD = 40;
 const edgeSafe = (x, y, r) => Math.max(0, Math.min(r, x - EDGE_PAD, y - EDGE_PAD, W - EDGE_PAD - x, H - EDGE_PAD - y));
 window.addEventListener("resize", layout);
@@ -480,6 +480,12 @@ const SPRITES = { up: [makeSprite(BEE_UP, false), makeSprite(BEE_UP, true)], dow
 
 // ---------------------------------------------------------------- fast bees (edges <-> holes) + close camera flybys
 const BEE_COUNT = 18;
+// v1.2.17: the splash covers the whole monitor, so bees travel much farther on wide / ultrawide screens (2560 x 1440,
+// 5120 x 1440). Their speed scales with the viewport diagonal (1.0 at the old 1240 x 860 window, capped at 3.2x) and
+// every trip is clamped to a lively duration, so they never crawl across a huge screen.
+const BASE_DIAG = Math.hypot(1240, 860);
+const travelScale = () => clamp(Math.hypot(W, H) / BASE_DIAG, 1, 3.2);
+const BEE_MIN_DUR = 0.9, BEE_MAX_DUR = 4.2, ZOOM_MAX_DUR = 2.6;
 
 function edgePoint() {
   const side = pick(["left", "right", "top", "bottom"]);
@@ -517,7 +523,7 @@ class Bee {
     const mid = [(edge[0] + near[0]) / 2 + rand(-160, 160), (edge[1] + near[1]) / 2 + rand(-120, 120)];
     this.path = inbound ? [edge, mid, near, [hx, hy]] : [[hx, hy], near, mid, edge];
     const len = Math.hypot(edge[0] - hx, edge[1] - hy) * 1.25;
-    this.dur = len / rand(180, 360); // fast, varied speeds (px per second)
+    this.dur = clamp(len / (rand(180, 360) * travelScale()), BEE_MIN_DUR, BEE_MAX_DUR); // fast, varied speeds (px/s), scaled to the screen
     this.t = 0; this.inbound = inbound; this.depth = rand(0.85, 1.25);
   }
   update(dt) {
@@ -556,7 +562,7 @@ class Zoomer {
       const ltr = Math.random() < 0.5, y0 = rand(H * 0.1, H * 0.9), y1 = rand(H * 0.1, H * 0.9);
       const a = [ltr ? -40 : W + 40, y0], b = [ltr ? W + 40 : -40, y1];
       this.path = [a, [W * (ltr ? 0.35 : 0.65), rand(0, H)], [W * (ltr ? 0.65 : 0.35), rand(0, H)], b];
-      this.dur = (W + 80) / rand(520, 780); this.t = 0; this.state = "fly"; this.trail = [];
+      this.dur = Math.min(ZOOM_MAX_DUR, (W + 80) / (rand(520, 780) * travelScale())); this.t = 0; this.state = "fly"; this.trail = [];
       this.scale = Math.random() < 0.5 ? 3 : 2; this.face = ltr ? 0 : 1; this.zMin = rand(40, 90);
     }
     this.t = Math.min(1, this.t + dt / this.dur);

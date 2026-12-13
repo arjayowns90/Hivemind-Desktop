@@ -28,7 +28,10 @@
   /* v1.2.16: the transparent splash window is 1240 x 860, so the 494 px hero sits ~135 px below the top edge and
      ~350 px from the sides. Every glow below is a closest-side radial gradient that reaches alpha 0 by <= 85 % of its
      own box (never a hard edge inside the box), and every box + blur stays well inside the window (never a hard edge
-     at the window border). */
+     at the window border).
+     v1.2.17: lib.rs now sizes the click-through transparent splash to the WHOLE primary monitor (its physical
+     position + size). Only the invisible canvas grows: the .hero keeps its crisp native 494 px height (never stretched),
+     centered on screen with the .loader below it, so the glow sits even farther from every edge. */
   .hero { position: absolute; left: 50%; top: calc(50% - 295px); height: 494px; aspect-ratio: 998 / 919; transform: translateX(-50%); }
   .hero img { position: relative; display: block; height: 100%; width: 100%; filter: drop-shadow(0 18px 28px rgba(0,0,0,.45)); -webkit-user-drag: none; }
   /* Layered HDR golden-amber glow: a wide ember halo + a hot honey core, both breathing with the hive pulse. */
@@ -44,7 +47,7 @@
   .flashbloom { position: absolute; left: 13%; top: -2%; width: 74%; height: 64%; pointer-events: none; mix-blend-mode: screen;
     background: radial-gradient(closest-side, rgba(255,248,216,.55), rgba(255,224,102,.22) 42%, rgba(255,168,34,.05) 68%, rgba(255,168,34,0) 84%);
     opacity: calc(var(--flash) * .9); }
-  /* A monitor too small for 1240 x 860 (lib.rs clamps the window to the work area): keep the halo + glow tighter. */
+  /* A short monitor (<= 800 px tall; the splash covers the whole monitor): keep the halo + glow tighter. */
   @media (max-height: 800px) {
     .halo { top: -4%; height: 84%; filter: blur(16px); }
     .glow { top: 0; height: 66%; filter: blur(12px); }

@@ -2,6 +2,22 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.17
+
+**Collapsible Hivemind thread group**
+- Your own Hivemind chats now sit in a collapsible `Hivemind (N)` group at the top of the Threads list, with a
+  honey-gold hexagon badge, just like the Antigravity, Claude Code and GPT / Codex import groups.
+- The group is expanded by default and remembers whether you collapsed it. It only appears when the current view has
+  at least one Hivemind chat. Pins, selection, right-click menus and the docked strip work as before.
+
+**Full-monitor, click-through splash**
+- The transparent splash now covers the whole primary monitor at its real resolution, so bees fly in from the true
+  screen edges and the golden glow never touches a window border. The hive itself stays at its crisp native size,
+  centered, with the loading bar below it.
+- Bees speed up on wide and ultrawide screens (2560 x 1440, 5120 x 1440) so every trip stays lively.
+- Clicks pass straight through the splash to the desktop while Hivemind Desktop starts. If startup fails, the splash
+  becomes clickable again so the Quit button works.
+
 ## v1.2.16
 
 **Splash glow without hard edges**

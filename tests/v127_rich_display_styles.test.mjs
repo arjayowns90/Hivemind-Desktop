@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.16 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.17 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.16");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.16");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.16"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.16"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.16/);
+    assert.equal(pkg.version, "1.2.17");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.17"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.17/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -841,7 +841,7 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
     for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /0\.26 \+ 0\.16 \* pulse \+ 0\.42 \* flash/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
   });
   test("fast pixel bees on / off every edge with subtle trails + close camera flybys", () => {
-    assert.match(js, /this\.dur = len \/ rand\(180, 360\)/); assert.match(js, /class Zoomer/); assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/);
+    assert.match(js, /this\.dur = clamp\(len \/ \(rand\(180, 360\) \* travelScale\(\)\)/); /* v1.2.17: scaled to the full-monitor splash */ assert.match(js, /class Zoomer/); assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/);
     for (const side of ["left", "right", "top", "bottom"]) assert.ok(js.includes(`"${side}"`), side);
   });
   test("layered multi-bee Web Audio: detuned colony hum + close / mid / far flybys with stereo panning, true Doppler, distance low-pass + gain", () => {

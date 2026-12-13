@@ -1124,20 +1124,22 @@ fn raise_without_activation(win: &WebviewWindow) {
 #[cfg(not(windows))]
 fn raise_without_activation(_win: &WebviewWindow) {}
 
-/// v1.2.16: the transparent splash is 1240 x 860 (room for the full glow). On a monitor whose work area is smaller,
-/// shrink it to fit and re-center it there; the page keeps the hive centered and tightens its glow itself.
-fn fit_splash_to_work_area(splash: &WebviewWindow) {
-    let (Ok(Some(monitor)), Ok(size)) = (splash.current_monitor(), splash.outer_size()) else { return };
-    let area = monitor.work_area();
-    let width = size.width.min(area.size.width);
-    let height = size.height.min(area.size.height);
-    if width == size.width && height == size.height {
-        return;
+/// v1.2.17: size the transparent splash to the WHOLE primary monitor (falling back to the monitor it opened on), at
+/// the monitor's physical position + size, so bees fly in from the real outer screen edges and the glow never meets a
+/// window border. The page keeps the 494 px hive at its native size, centered (only the invisible canvas grows).
+/// The splash is click-through: mouse clicks pass straight to the desktop (fail() turns this off for the Quit button).
+fn fit_splash_to_monitor(splash: &WebviewWindow) {
+    let monitor = match splash.primary_monitor() {
+        Ok(Some(mon)) => Some(mon),
+        _ => splash.current_monitor().ok().flatten(),
+    };
+    if let Some(mon) = monitor {
+        let pos = mon.position();
+        let size = mon.size();
+        let _ = splash.set_position(PhysicalPosition::new(pos.x, pos.y));
+        let _ = splash.set_size(PhysicalSize::new(size.width, size.height));
     }
-    let _ = splash.set_size(PhysicalSize::new(width, height));
-    let x = area.position.x + ((area.size.width - width) / 2) as i32;
-    let y = area.position.y + ((area.size.height - height) / 2) as i32;
-    let _ = splash.set_position(PhysicalPosition::new(x, y));
+    let _ = splash.set_ignore_cursor_events(true);
 }
 
 /// Uncloak `main` (exactly once), let DWM present it, then destroy the reveal window. Safe from any thread / path.
@@ -1192,6 +1194,8 @@ fn fail(app: &AppHandle, msg: String) {
         });
     }
     if let Some(splash) = app.get_webview_window("splash") {
+        // v1.2.17: the full-monitor splash is click-through while booting; make it clickable again for the Quit button.
+        let _ = splash.set_ignore_cursor_events(false);
         let _ = splash.show();
     }
 }
@@ -1617,7 +1621,7 @@ pub fn run() {
             shell.tray_ok.store(tray_ok, Ordering::SeqCst);
             shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
             if let Some(splash) = app.get_webview_window("splash") {
-                fit_splash_to_work_area(&splash);
+                fit_splash_to_monitor(&splash);
             }
             std::thread::spawn(move || boot(handle));
             spawn_audio_session_branding();

@@ -188,23 +188,23 @@ describe("BUG 2: main is registered with the Windows 10 taskbar and Alt+Tab", ()
     assertOrder(fnBody("surface_running_instance"), ["ensure_app_window_style(hwnd)", "ShowWindow(hwnd, SW_SHOW)", "register_taskbar_tab(hwnd)", "SetForegroundWindow(hwnd)"], "single-instance restore");
   });
 
-  test("the splash window is clamped to a smaller monitor's work area at startup", () => {
-    const body = fnBody("fit_splash_to_work_area");
-    assert.match(body, /monitor\.work_area\(\)/);
-    assert.match(body, /size\.width\.min\(area\.size\.width\)/); assert.match(body, /size\.height\.min\(area\.size\.height\)/);
-    assert.match(LIB, /if let Some\(splash\) = app\.get_webview_window\("splash"\) \{\n\s+fit_splash_to_work_area\(&splash\);\n\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/);
+  test("v1.2.17: the splash window is fitted to the whole monitor at startup (supersedes the v1.2.16 work-area clamp)", () => {
+    const body = fnBody("fit_splash_to_monitor");
+    assert.match(body, /splash\.primary_monitor\(\)/);
+    assert.match(body, /splash\.set_size\(PhysicalSize::new\(size\.width, size\.height\)\)/);
+    assert.match(LIB, /if let Some\(splash\) = app\.get_webview_window\("splash"\) \{\n\s+fit_splash_to_monitor\(&splash\);\n\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/);
   });
 });
 
 describe("v1.2.16 release hygiene", () => {
-  test("version 1.2.16 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.17 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.16");
+    assert.equal(pkg.version, "1.2.17");
     assert.match(pkg.scripts.test, /tests\/v1216_splash_taskbar\.test\.mjs/);
-    assert.equal(CONF.version, "1.2.16");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.16"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.16"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.16/);
+    assert.equal(CONF.version, "1.2.17");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.17"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.17/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.16") > 0 && cl.indexOf("## v1.2.16") < cl.indexOf("## v1.2.15"));
     const entry = cl.slice(cl.indexOf("## v1.2.16"), cl.indexOf("## v1.2.15"));

@@ -583,17 +583,17 @@ const textFiles = () => {
 };
 
 describe("v1.2.15 release hygiene", () => {
-  test("version 1.2.16 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.17 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.16");
+    assert.equal(pkg.version, "1.2.17");
     assert.match(pkg.scripts.test, /tests\/v1215_rules_sync_gates\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.16");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.16"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.2\.16"/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.17");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.17"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.2\.17"/);
     const cl = read("CHANGELOG.md");
     assert.match(cl, /^## v1\.2\.15/m); assert.ok(cl.indexOf("## v1.2.15") < cl.indexOf("## v1.2.14"));
     for (const s of ["Live Folder Sync", "queen-clean-v4.bak", "User Rules", "Permission cards", "taskbar"]) assert.ok(cl.slice(0, cl.indexOf("## v1.2.14")).includes(s), s);
-    assert.match(read("README.md"), /through v1\.2\.16/);
+    assert.match(read("README.md"), /through v1\.2\.17/);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
   });
 
