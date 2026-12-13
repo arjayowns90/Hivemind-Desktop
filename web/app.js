@@ -16,7 +16,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -27,6 +27,7 @@ import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections, beeDisplayName } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
+import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
@@ -109,6 +110,12 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   api, withToken, esc, toast: (t, o) => toast(t, o),
   attach: (f) => { attach(f); }, annotate: (t) => annotateInSidePanel(t), openExternal: (u) => openExternal(u),
 });
+// v1.2.24 Dockable planned.md Checklist & Editor stage panel.
+const planPanel = createPlanPanel($("#view-plan"), {
+  api, getProjectId: () => S.st?.activeProjectId || "",
+  onData: (next) => { S.planned = next; renderWave(); renderKpis(); renderProtocol(); },
+  toast: (t, o) => toast(t, o), esc,
+});
 /** Open a web link in the built-in Browser tab (chat link menu, agent browsing). */
 function openInBuiltinBrowser(url) { setTab("browser"); browserPanel.open(url); }
 // ------------------------------------------------------------------ v1.1: pop-out window mode
@@ -145,6 +152,7 @@ const dock = createDock($("#dock"), {
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
   if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); } else board.hide(); }
+  if (on && id === "plan") loadPlanned();
   if (on && id === "diffs") loadDiffs();
   if (on && id === "scheduled") scheduled.refresh();
   if (id === "browser") browserPanel.setActive(on);
@@ -1047,6 +1055,8 @@ function renderChat(force = false) {
       html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${vizFramesHtml(rp.visualizations.filter((v) => v.lead), { heightOf: (p) => vizHeights.get(p) })}${md(rp.text)}${vizFramesHtml(rp.visualizations.filter((v) => !v.lead), { heightOf: (p) => vizHeights.get(p) })}${attHtml(m)}${fileChangesHtml(m.meta?.fileChanges)}</div>${msgFootHtml(mi, m, badge)}</div>`);
     } else if (m.role === "system" && m.meta?.permission) {
       html.push(permissionCardHtml(m, mi)); // v1.2.15 inline approval card (Allow once / Always / Deny)
+    } else if (m.role === "system" && m.meta?.questions) {
+      html.push(choiceCardHtml(m, mi)); // v1.2.24 inline Queen Bee clickable choice card
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -1154,10 +1164,39 @@ $("#chatList").addEventListener("input", (e) => {
 $("#chatList").addEventListener("focusin", (e) => { if (S.editing && e.target.closest?.(".msg-edit-ta")) S.editing.focus = true; });
 $("#chatList").addEventListener("focusout", (e) => { const ta = e.target.closest?.(".msg-edit-ta"); if (S.editing && ta) { S.editing.sel = [ta.selectionStart, ta.selectionEnd]; S.editing.focus = false; } });
 $("#chatList").addEventListener("keydown", (e) => {
+  const otherInp = e.target.closest?.(".choice-other"); // v1.2.24 Enter submits choice card's Other box
+  if (otherInp && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    const card = otherInp.closest(".choice-card");
+    if (card) submitChoiceCard(card);
+    return;
+  }
   if (!e.target.closest?.(".msg-edit-ta")) return;
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); S.editing = null; renderChat(); }
   else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitEdit(); }
 });
+function collectChoiceAnswers(card) {
+  const groups = [...card.querySelectorAll(".choice-group")];
+  return groups.map((g) => {
+    const selected = [...g.querySelectorAll(".choice-opt.selected")].map((b) => b.dataset.choiceOpt).filter(Boolean);
+    const other = String(g.querySelector(".choice-other")?.value || "").trim();
+    return { selected, ...(other ? { other } : {}) };
+  });
+}
+function setChoiceCardDisabled(card, on) {
+  for (const el of card.querySelectorAll("button, input")) el.disabled = on;
+}
+function submitChoiceCard(card, overrideAnswers = null) {
+  const msgId = card.dataset.choiceCard;
+  if (!msgId) return;
+  const answers = overrideAnswers || collectChoiceAnswers(card);
+  const hasAny = answers.some((a) => (a.selected && a.selected.length) || a.other);
+  if (!hasAny) { toast("Pick an option or type an answer first", { error: true }); return; }
+  setChoiceCardDisabled(card, true);
+  api("/api/questions/respond", { threadId: S.threadId, messageId: msgId, answers })
+    .then(() => { refreshSoon(); scrollChat(true); })
+    .catch((err) => { toast(err.message, { error: true }); setChoiceCardDisabled(card, false); refreshSoon(); });
+}
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 $("#chatList").addEventListener("click", (e) => {
   // v1.2.5 Wave 3 checkpoint pills
@@ -1178,6 +1217,38 @@ $("#chatList").addEventListener("click", (e) => {
     api("/api/permissions/respond", { threadId: S.threadId, messageId: permBtn.dataset.permMsg, decision: permBtn.dataset.permDecision })
       .then((r) => { if (r?.status === "allowed") toast(r.retried ? "Allowed - retrying your request" : "Allowed", { ms: 2200 }); refreshSoon(); })
       .catch((err) => { toast(err.message, { error: true }); for (const b of card?.querySelectorAll("button") || []) b.disabled = false; refreshSoon(); });
+    return;
+  }
+  const choiceOpt = e.target.closest("[data-choice-opt]"); // v1.2.24 inline Queen Bee clickable choice card
+  if (choiceOpt) {
+    const card = choiceOpt.closest(".choice-card");
+    const group = choiceOpt.closest(".choice-group");
+    if (!card || !group) return;
+    if (choiceOpt.dataset.choiceInstant === "1") {
+      choiceOpt.classList.add("selected");
+      submitChoiceCard(card, [{ selected: [choiceOpt.dataset.choiceOpt] }]);
+      return;
+    }
+    if (choiceOpt.dataset.choiceMulti === "1") {
+      choiceOpt.classList.toggle("selected");
+    } else {
+      for (const b of group.querySelectorAll(".choice-opt")) b.classList.toggle("selected", b === choiceOpt);
+    }
+    return;
+  }
+  const choiceSubmit = e.target.closest("[data-choice-submit]");
+  if (choiceSubmit) {
+    const card = choiceSubmit.closest(".choice-card");
+    if (card) submitChoiceCard(card);
+    return;
+  }
+  const choiceDismiss = e.target.closest("[data-choice-dismiss]");
+  if (choiceDismiss) {
+    const card = choiceDismiss.closest(".choice-card");
+    if (card) setChoiceCardDisabled(card, true);
+    api("/api/questions/respond", { threadId: S.threadId, messageId: choiceDismiss.dataset.choiceDismiss, dismiss: true })
+      .then(() => refreshSoon())
+      .catch((err) => { toast(err.message, { error: true }); if (card) setChoiceCardDisabled(card, false); refreshSoon(); });
     return;
   }
   const decision = e.target.closest("[data-decision]");
@@ -1482,18 +1553,64 @@ async function removeProject(p) {
   } catch (e) { failToast(e); }
 }
 function projectSettings(p) {
-  const { back, form, close } = modal(`<form class="modal small"><h3>Project settings</h3><label class="field">Name<input name="name" required maxlength="120" value="${esc(p.name)}"></label><label class="field" style="margin-top:10px">Folder<input name="path" readonly value="${esc(p.path)}"><small>${p.plannedPath ? `planned.md: ${esc(baseName(p.plannedPath))} is tracked` : "No planned.md in this folder"}</small></label><label class="chk" style="margin-top:10px"><input type="checkbox" name="pinned" ${p.pinned ? "checked" : ""}> Pin to the top of the project list</label><div class="set-actions"><button type="button" class="btn" data-open>Open in File Explorer</button><button type="button" class="btn" data-copy>Copy path</button><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`);
+  let extras = Array.isArray(p.extraFolders) ? [...p.extraFolders] : [];
+  const { back, form, close } = modal(`<form class="modal small"><h3>Project settings</h3>
+    <label class="field">Name<input name="name" required maxlength="120" value="${esc(p.name)}"></label>
+    <label class="field" style="margin-top:10px">Folder<input name="path" readonly value="${esc(p.path)}"><small>${p.plannedPath ? `planned.md: ${esc(baseName(p.plannedPath))} is tracked` : "No planned.md in this folder"}</small></label>
+    <div class="field" style="margin-top:10px">
+      <span>Extra folders (always allowed for bees)</span>
+      <div data-extras style="display:flex;flex-direction:column;gap:4px;margin:4px 0"></div>
+      <span class="path-row">
+        <input type="text" data-extra-in placeholder="${IN_SHELL ? "Browse or paste a companion folder path" : "Full path to an extra folder"}" autocomplete="off" spellcheck="false">
+        ${IN_SHELL ? `<button type="button" class="btn path-browse" data-extra-browse>Browse…</button>` : ""}
+        <button type="button" class="btn" data-extra-add>Add</button>
+      </span>
+      <small>Companion folders (for example notes, docs, or a second repo) are always open to Queen Bee and workers without permission cards.</small>
+    </div>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" name="pinned" ${p.pinned ? "checked" : ""}> Pin to the top of the project list</label>
+    <div class="set-actions"><button type="button" class="btn" data-open>Open in File Explorer</button><button type="button" class="btn" data-copy>Copy path</button><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div>
+  </form>`);
   form.name.focus();
+  const extrasBox = back.querySelector("[data-extras]");
+  const extraIn = back.querySelector("[data-extra-in]");
+  const renderExtras = () => {
+    extrasBox.innerHTML = extras.length
+      ? extras.map((f, i) => `<div style="display:flex;align-items:center;gap:6px;padding:3px 7px;border:1px solid var(--line);border-radius:6px;font-size:11px"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f)}">${esc(f)}</span><button type="button" class="btn" data-extra-rm="${i}" style="padding:1px 6px;min-height:0" title="Remove extra folder">×</button></div>`).join("")
+      : `<small style="opacity:.7">No extra folders linked yet.</small>`;
+    extrasBox.querySelectorAll("[data-extra-rm]").forEach((b) => (b.onclick = () => { extras.splice(Number(b.dataset.extraRm), 1); renderExtras(); }));
+  };
+  const pushExtra = (raw) => {
+    const v = String(raw || "").trim();
+    if (!v) return;
+    if (v.toLowerCase() === String(p.path || "").toLowerCase()) { back.querySelector("[data-msg]").textContent = "Already the main project folder"; return; }
+    if (!extras.some((x) => x.toLowerCase() === v.toLowerCase())) extras.push(v);
+    extraIn.value = "";
+    back.querySelector("[data-msg]").textContent = "";
+    renderExtras();
+  };
+  renderExtras();
+  back.querySelector("[data-extra-add]").onclick = () => pushExtra(extraIn.value);
+  extraIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pushExtra(extraIn.value); } });
+  const extraBrowse = back.querySelector("[data-extra-browse]");
+  if (extraBrowse) extraBrowse.onclick = async () => {
+    try {
+      const dir = await shellInvoke("win_pick_folder", { title: "Select extra project folder" });
+      if (typeof dir === "string" && dir) pushExtra(dir);
+    } catch (err) { back.querySelector("[data-msg]").textContent = `Folder picker: ${err?.message || err}`; }
+  };
   back.querySelector("[data-x]").onclick = close;
   back.querySelector("[data-open]").onclick = () => openExplorer(p.path, p.id);
   back.querySelector("[data-copy]").onclick = () => copyText(p.path, "project path");
   form.onsubmit = async (ev) => {
     ev.preventDefault();
+    if (extraIn.value.trim()) pushExtra(extraIn.value);
     const patch = {};
     if (form.name.value.trim() && form.name.value.trim() !== p.name) patch.name = form.name.value.trim();
     if (form.pinned.checked !== Boolean(p.pinned)) patch.pinned = form.pinned.checked;
+    const prevExtras = Array.isArray(p.extraFolders) ? p.extraFolders : [];
+    if (extras.length !== prevExtras.length || extras.some((x, i) => x !== prevExtras[i])) patch.extraFolders = extras;
     if (!Object.keys(patch).length) { close(); return; }
-    try { await api(`/api/projects/${encodeURIComponent(p.id)}/update`, patch); close(); await refreshState(); toast("Project saved", { ms: 1400 }); }
+    try { await api(`/api/projects/${encodeURIComponent(p.id)}/update`, patch); close(); await refreshState(); loadPlanned(); toast("Project saved", { ms: 1400 }); }
     catch (err) { back.querySelector("[data-msg]").textContent = err.message; }
   };
 }
@@ -1729,7 +1846,9 @@ function renderStopButton() {
   const b = $("#btnStop"); if (!b) return;
   const on = threadIsBusy(S.threadId);
   if (b.hidden === on) b.hidden = !on;
-  $("#btnSend").dataset.tip = on ? "Queue this message (Enter) · Alt+Enter sends it right away" : "Send (Enter)";
+  const tip = on ? "Queue this message (Enter) · Alt+Enter sends it right away" : "Send (Enter)";
+  $("#btnSend").dataset.tip = (S.queue.get(S.threadId) || []).length ? `${tip} · Alt+Enter on an empty box sends the oldest queued message now` : tip;
+  syncTrayBusy();
 }
 async function stopThread(tid = S.threadId) {
   const b = $("#btnStop"); if (!tid || b.disabled) return;
@@ -1833,8 +1952,16 @@ $("#fileInput").onchange = async (e) => {
 function renderQueue() {
   const row = $("#queueRow"); if (!row) return;
   const items = S.threadId ? S.queue.get(S.threadId) || [] : [];
-  row.hidden = !items.length;
-  row.innerHTML = queueChipsHtml(items) + (items.length && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
+  const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
+  const pendingQ = msgs.find((m) => m?.meta?.questions?.status === "pending") || null;
+  const pendingP = !pendingQ ? (msgs.find((m) => m?.meta?.permission?.status === "pending") || null) : null;
+  row.hidden = !items.length && !pendingQ && !pendingP;
+  const waitHtml = pendingQ
+    ? `<span class="choice-wait" role="note">👑 Waiting for your choice${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-choice="${esc(pendingQ.id)}">Jump to question</button></span>`
+    : pendingP
+      ? `<span class="choice-wait" role="note">🔒 Waiting for your approval${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-perm="${esc(pendingP.id)}">Jump to card</button></span>`
+      : "";
+  row.innerHTML = waitHtml + queueChipsHtml(items) + (items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
   renderStopButton();
 }
 async function loadQueue(threadId = S.threadId) {
@@ -1847,15 +1974,34 @@ async function loadQueue(threadId = S.threadId) {
   } catch { /* thread gone */ }
   if (threadId === S.threadId) renderQueue();
 }
+/** The chip's Send now (and Alt+Enter on an empty chat box): send one queued message of a thread right away. */
+async function sendQueuedNow(tid, qid) {
+  try {
+    const r = await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/send-now`, {});
+    toast(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : "Sending your queued message as soon as the plan is resolved") : sentNowToast(r), { ms: 1800 });
+  } catch (err) { toast(err.message, { error: true }); }
+  loadQueue(tid);
+}
 $("#queueRow").addEventListener("click", async (e) => {
+  const jump = e.target.closest("[data-jump-choice]");
+  if (jump) {
+    const card = $(`#chatList [data-choice-card="${CSS.escape(jump.dataset.jumpChoice)}"]`);
+    if (card) { card.scrollIntoView({ behavior: "smooth", block: "center" }); card.classList.add("choice-pulse"); setTimeout(() => card.classList.remove("choice-pulse"), 1100); }
+    return;
+  }
+  const jumpPerm = e.target.closest("[data-jump-perm]");
+  if (jumpPerm) {
+    const btn = $(`#chatList [data-perm-msg="${CSS.escape(jumpPerm.dataset.jumpPerm)}"]`);
+    const card = btn?.closest?.(".perm-card");
+    if (card) { card.scrollIntoView({ behavior: "smooth", block: "center" }); card.classList.add("choice-pulse"); setTimeout(() => card.classList.remove("choice-pulse"), 1100); }
+    return;
+  }
   const send = e.target.closest("[data-qsend]"); const x = e.target.closest("[data-qcancel]");
   if (!send && !x || !S.threadId) return;
   const tid = S.threadId; const qid = (send || x).dataset[send ? "qsend" : "qcancel"];
   (send || x).disabled = true;
-  try {
-    const r = await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/${send ? "send-now" : "cancel"}`, {});
-    if (send) toast(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : "Sending your queued message as soon as the plan is resolved") : sentNowToast(r), { ms: 1800 });
-  } catch (err) { toast(err.message, { error: true }); }
+  if (send) { await sendQueuedNow(tid, qid); return; }
+  try { await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/cancel`, {}); } catch (err) { toast(err.message, { error: true }); }
   loadQueue(tid);
 });
 
@@ -1895,7 +2041,12 @@ async function send(opts = {}) {
 }
 async function sendInner({ now = false } = {}) {
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
-  if (!text) return;
+  if (!text) {
+    // v1.2.24: Alt+Enter on an empty chat box sends the open thread's OLDEST queued message now (the chip's Send now)
+    const oldest = now && S.threadId ? (S.queue.get(S.threadId) || [])[0] : null;
+    if (oldest) await sendQueuedNow(S.threadId, oldest.id);
+    return;
+  }
   // v1.2.19: the open thread's old next-prompt suggestion is spent once the user sends anything (the server clears it too)
   { const t = currentThread(); if (t?.nextSuggestion) { S.ghostDismissed = `${t.id}\u0000${String(t.nextSuggestion).trim()}`; t.nextSuggestion = null; } }
   // v1.2.2 Direct Bee Steering: the message goes to the selected queued / buzzing bee, not to a thread.
@@ -1957,7 +2108,7 @@ async function resolveCapPicker(capabilityChoice) {
     const sent = await api(`/api/threads/${p.threadId}/message`, { ...p.payload, capabilityChoice });
     closeCapPicker();
     const sameText = composer.value.trim() === String(p.composerText || "").trim();
-    await afterSent(sent, p.attachments, { keepComposer: !sameText });
+    await afterSent(sent, p.attachments, { keepComposer: p.keepComposer || !sameText });
   } catch (e) {
     p.busy = false; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = false; });
     toast(e.message, { error: true });
@@ -2509,10 +2660,35 @@ function renderProtocol() {
   const p = S.st?.protocol || "normal";
   $$("#protoSeg button").forEach((b) => b.classList.toggle("on", b.dataset.p === p));
   const { paused, start } = startPauseState();
+  const wave = openPlannedWave();
   const sp = $("#btnStartPause");
   sp.querySelector("use").setAttribute("href", start ? "#i-play" : "#i-pause"); sp.querySelector(".lbl").textContent = start ? "Start" : "Pause";
   sp.className = `btn ${start ? "go" : "pause"}`;
-  sp.dataset.tip = paused ? "Resume work (protocol Normal)" : start ? "Nothing is running — message Queen Bee to start work" : "Pause: finish active work, start nothing new (Wind Down)";
+  sp.dataset.tip = paused ? "Resume work (protocol Normal)" : start ? (wave ? `Start the next open wave: ${wave.title}` : "Nothing is running — message Queen Bee to start work") : "Pause: finish active work, start nothing new (Wind Down)";
+}
+/** The active project's current planned.md wave when it still has open items, else null. */
+function openPlannedWave() {
+  const c = S.planned?.current;
+  return c && (c.total || 0) > (c.done || 0) ? c : null;
+}
+/**
+ * Start while idle with an open planned wave: post a start message to the open thread through the composer's route
+ * (thread creation, needsChoice picker, queued toast, S.sending guard). The composer draft, attachments, flags and
+ * Direct Bee Steering are left alone.
+ */
+async function startNextWave(wave) {
+  if (S.sending) return;
+  S.sending = true;
+  try {
+    const text = `Start the next open wave in planned.md: ${wave.title}`;
+    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.slice(0, 60) }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
+    setTab("chat");
+    const payload = { text, attachments: [] };
+    const sent = await api(`/api/threads/${S.threadId}/message`, payload);
+    if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: "", attachments: [], keepComposer: true }); return; }
+    await afterSent(sent, [], { keepComposer: true });
+  } catch (e) { toast(e.message, { error: true }); }
+  finally { S.sending = false; }
 }
 async function setProtocol(protocol) {
   try {
@@ -2534,13 +2710,16 @@ $("#btnStartPause").onclick = () => {
   const { paused, running } = startPauseState();
   if (paused) return setProtocol("normal"); // Start while paused: resume
   if (running) return setProtocol("wind_down"); // Pause: only while work runs
-  // Start while idle never sets Wind Down. There is no "run the next planned wave" action, so point at the Queen.
+  // Start while idle never sets Wind Down. An open planned wave -> ask Queen Bee to start it; no plan -> point at the Queen.
+  const wave = openPlannedWave();
+  if (wave) return startNextWave(wave);
   toast("Nothing is running. Message Queen Bee to start work, e.g. “Start the next wave in planned.md”.", { ms: 3400 });
   setTab("chat"); composer.focus();
 };
 async function loadPlanned() {
   try { S.planned = await api(`/api/planned?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`); } catch { S.planned = null; }
-  renderWave();
+  renderWave(); renderProtocol();
+  planPanel.render(S.planned);
 }
 function activeBees() { return (S.st?.workers || []).filter((w) => w.status === "working" && w.role !== "queen"); }
 function renderWave() {
@@ -2549,12 +2728,16 @@ function renderWave() {
   $("#waveTitle").textContent = c ? c.title : "No active wave";
   $("#waveMeta").textContent = c ? `${c.done}/${c.total} done · ${act} active` : `${act} active`;
   $("#waveFill").style.width = c ? `${(c.done / Math.max(1, c.total)) * 100}%` : "0%";
+  const open = (S.planned?.waves || []).reduce((n, w) => n + Math.max(0, (w.total || 0) - (w.done || 0)), 0);
+  const pb = $("#planBadge");
+  if (pb) { pb.textContent = String(open); pb.hidden = open <= 0; }
 }
 // v1.2.1 Bees panel: Queen Bee -> Queued -> Buzzing Now -> Finished (web/bees_panel.js).
 let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") !== "0"; // expanded by default
 function renderBees() {
   dock.setTitle("bees", "Bees");
   setHtml($("#bees"), beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen }));
+  syncTrayBusy();
 }
 $("#bees").addEventListener("click", (e) => {
   const wt = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (wt) { e.stopPropagation(); worktreeAction(wt); return; }
@@ -2694,7 +2877,7 @@ function connect() {
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
   on("message", (m) => { if (insertLiveMessage(S.st?.messages, m) && m.threadId === S.threadId) whenIdle("live", () => renderChat()); refreshSoon(); });
-  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d) && d.threadId === S.threadId) whenIdle("live", () => renderChat()); }); // v1.2.15 permission card resolved
+  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d) && d.threadId === S.threadId) whenIdle("live", () => { renderChat(); renderQueue(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
   // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
   on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.title || d?.url || "a page"} in the built-in Browser`, { ms: 2400 }); });
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
@@ -2785,6 +2968,18 @@ function syncShellFlags(st) {
   if (!IN_SHELL || POPOUT || !st) return;
   const ctt = st.closeToTray !== false;
   if (shellSent.closeToTray !== ctt) { shellSent.closeToTray = ctt; shellInvoke("win_set_close_to_tray", { enabled: ctt }).catch(() => {}); }
+}
+/** v1.2.24: spark the system tray icon with electric blue-white lightning whenever Queen Bee or any bee is running. */
+function syncTrayBusy() {
+  if (!IN_SHELL || POPOUT) return;
+  const working = (S.st?.workers || []).filter((w) => w.status === "working");
+  const bees = working.filter((w) => w.role !== "queen").length;
+  const busy = working.length > 0 || S.thinking.size > 0 || S.busy.size > 0 || Boolean(S.st?.activeRuns?.length);
+  const detail = !busy ? "" : bees > 0 ? `${bees} ${bees === 1 ? "bee" : "bees"} buzzing` : "Queen Bee working";
+  const key = `${busy ? "1" : "0"}|${detail}`;
+  if (shellSent.trayBusy === key) return;
+  shellSent.trayBusy = key;
+  shellInvoke("win_set_tray_busy", { busy, detail }).catch(() => {});
 }
 /** Settings › Window, Tray & Startup switches: saved in state.json + pushed live to the shell. */
 async function setWindowFlag(key, on) {

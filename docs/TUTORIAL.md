@@ -165,6 +165,7 @@ chat box until you click **Send now** on one or send a new message; then they go
 - **Alt+Enter** sends right away. If Queen Bee (or the Direct model) is writing a reply, that reply is stopped and your
   message goes now. If only bees are working, they keep working and Queen Bee starts on your message at once; their
   review follows when she is free (only one Queen Bee run per chat at a time). **Send now** on a queued chip does the same.
+  With an empty chat box, **Alt+Enter** sends the oldest queued message now (like its chip's **Send now**).
 - **Shift+Enter** adds a new line.
 
 **Images.** Click any image in the chat, an image attachment, or a thumbnail in the chat box to see it full-window. Click
@@ -206,8 +207,9 @@ straight from each official CLI.
 | **End Now** | Cancels the queue and immediately stops every running worker, including its whole process tree. |
 
 The **Start / Pause** button reads **Pause** only while work is running (it switches to Wind Down). It reads **Start**
-when work is paused (click to resume) or when nothing is running. With nothing running, it doesn't change anything; it
-reminds you to message Queen Bee to start work.
+when work is paused (click to resume) or when nothing is running. With nothing running and an open wave in `planned.md`,
+it sends Queen Bee "Start the next open wave in planned.md: <wave>" (your unsent draft stays in the chat box). With
+no open wave, it doesn't change anything; it reminds you to message Queen Bee to start work. It never sets Wind Down.
 
 The **Wave** box shows progress through your project's plan (`planned.md`), for example *"Wave 4 — Auth & Sync · 4/6 done"*.
 

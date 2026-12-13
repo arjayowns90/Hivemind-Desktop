@@ -45,7 +45,7 @@ REVIEW_SCORES:
 export const QUEEN_FORMAT = `Answer in EXACTLY this format (markers on their own lines):
 
 REPLY_TO_USER:
-<markdown reply for the user: short, direct and scannable — hard brevity target of 3-6 short bullets (~40-120 words total), one crisp line per bullet, lead with the answer, no multi-heading status essays or walls of text unless the user explicitly asks for full detail, never repeat an earlier reply or the plan JSON>
+<markdown reply for the user: short, direct and scannable — hard brevity target of 2-4 tiny one-sentence bullets (~25-70 words total, max ~18 words per bullet). Lead with the outcome, fold test counts/unverified notes into those same bullets, NEVER add separate "I checked" / "Bee's test results" / "Still shows" padding bullets or multi-heading essays unless the user explicitly asks for full detail, and never repeat an earlier reply or the plan JSON>
 
 DISPATCH_PLAN:
 \`\`\`json
@@ -64,12 +64,22 @@ Optional, only when one of Hivemind's own gates blocks what the user asked for (
 PERMISSION_REQUESTS:
 \`\`\`json
 [{"kind": "web_search|folder_access|switch_protocol|shell_run", "label": "<short plain-English request>", "detail": "<one sentence: why you need it>", "path": "<absolute folder, folder_access only>"}]
+\`\`\`
+
+Optional, whenever you need the user to choose between 2+ concrete options (instead of listing "pick 1, 2 or 3" in prose), add this section so the user gets clickable choice buttons right under your reply. When you emit USER_QUESTIONS, leave DISPATCH_PLAN as [] so the chat pauses right on your question card and waits for the user's answer:
+
+USER_QUESTIONS:
+\`\`\`json
+[{"question": "<short plain-English question>", "multiSelect": false, "options": ["(Recommended) <best choice>", "<other choice>"]}]
 \`\`\``;
 
 /** v1.2.15 inline permission requests: the only gates a card can open (all of them Hivemind's own user switches). */
 export const PERMISSION_KINDS = Object.freeze(["web_search", "folder_access", "switch_protocol", "shell_run"]);
 /** At most this many permission cards per turn. */
 export const PERMISSION_MAX_PER_TURN = 3;
+/** v1.2.24 inline Queen Bee clickable choice cards: at most 4 questions per card, 2..6 options per question. */
+export const QUESTION_MAX_PER_TURN = 4;
+export const QUESTION_MAX_OPTIONS = 6;
 /** v1.2.15 review digest: per-bee output cap and the cap for the whole worker-results bundle sent to Queen Bee. */
 export const REVIEW_WORKER_CHARS = 3000;
 export const REVIEW_TOTAL_CHARS = 12_000;
@@ -84,7 +94,7 @@ const DELEGATION_RULES = [
   "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
   "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
-  "REPLY_TO_USER is for a busy human: aim for 3-6 short bullets (~40-120 words total), one line per bullet, leading with the outcome and next step. No multi-heading essays or walls of text unless the user explicitly asks for detail; never restate the plan JSON or repeat an earlier reply. The user rules section (when present) overrides these defaults: follow it strictly.",
+  "REPLY_TO_USER is for a busy human: stick to 2-4 tiny one-sentence bullets (~25-70 words total, <=18 words per bullet). Lead with the outcome, fold test counts or unverified steps into the same bullet, and NEVER write separate \"I checked\" / \"Bee's test results\" padding bullets or multi-heading essays unless asked. The user rules section (when present) overrides these defaults: follow it strictly.",
   "Give every worker a short \"name\" of 2-3 plain words (max 24 characters, e.g. \"Login fix\", \"Docs scan\") so the user can tell the bees apart.",
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
@@ -198,12 +208,15 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
-    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: the earlier turns, delegation rules and user rules are already in your history. Keep the same structured format; keep REPLY_TO_USER crisp (3-6 short bullets, ~40-120 words, no multi-heading essays unless asked).");
+    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: the earlier turns, delegation rules and user rules are already in your history. Keep the same structured format; keep REPLY_TO_USER super tight (2-4 tiny one-sentence bullets, ~25-70 words total, no padding bullets or essays unless asked).");
     return lines.join("\n");
   }
   lines.push("# Hivemind Desktop — Queen Bee context");
   lines.push(`Protocol: ${protocol}`);
-  if (project) lines.push(`Active project: ${project.name} (${project.path})${project.plannedPath ? ` · plan: ${project.plannedPath}` : ""}`);
+  if (project) {
+    lines.push(`Active project: ${project.name} (${project.path})${project.plannedPath ? ` · plan: ${project.plannedPath}` : ""}`);
+    if (Array.isArray(project.extraFolders) && project.extraFolders.length) lines.push(`Extra project folders (read/write allowed): ${project.extraFolders.join(" · ")}`);
+  }
   if (thread) lines.push(`Thread: ${thread.title}`);
   // v1.2.5: tell the Queen what she can actually see on disk.
   lines.push(project?.path
@@ -263,11 +276,12 @@ function extractJson(seg) {
 export function parseQueenOutput(text) {
   const s = String(text || "");
   const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS"];
-  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS"]);
-  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS"]);
-  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS"]);
-  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "PERMISSION_REQUESTS"]);
-  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES"]);
+  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
+  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
+  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
+  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
+  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "USER_QUESTIONS"]);
+  const qSeg = sectionAfter(s, "USER_QUESTIONS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS"]);
   let scoresRaw = extractJson(scoresSeg);
   if (scoresRaw && !Array.isArray(scoresRaw)) scoresRaw = Array.isArray(scoresRaw.reviews) ? scoresRaw.reviews : [];
   const reviews = (scoresRaw || [])
@@ -292,7 +306,68 @@ export function parseQueenOutput(text) {
   const plannedOps = opsRaw && typeof opsRaw === "object"
     ? { queenSignedOff: opsRaw.queenSignedOff === true, ops: Array.isArray(opsRaw) ? opsRaw : (Array.isArray(opsRaw.ops) ? opsRaw.ops : []) }
     : null;
-  return { structured, reply: reply ?? (structured ? "" : s.trim()), dispatch, plannedOps, reviews, permissionRequests: cleanPermissionRequests(extractJson(permSeg)) };
+  return {
+    structured,
+    reply: reply ?? (structured ? "" : s.trim()),
+    dispatch,
+    plannedOps,
+    reviews,
+    permissionRequests: cleanPermissionRequests(extractJson(permSeg)),
+    userQuestions: cleanUserQuestions(extractJson(qSeg)),
+  };
+}
+
+/**
+ * v1.2.24: sanitise USER_QUESTIONS items -> [{ question, multiSelect, options: [...] }].
+ * Keeps 1..QUESTION_MAX_PER_TURN questions, each with 2..QUESTION_MAX_OPTIONS unique single-line option labels.
+ */
+export function cleanUserQuestions(raw) {
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.questions) ? raw.questions : []);
+  const out = [];
+  const seenQ = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const question = oneLine(item.question, 220);
+    if (!question) continue;
+    const qKey = question.toLowerCase();
+    if (seenQ.has(qKey)) continue;
+    const rawOpts = Array.isArray(item.options) ? item.options : [];
+    const options = [];
+    const seenOpt = new Set();
+    for (const o of rawOpts) {
+      const text = oneLine(typeof o === "string" ? o : (o && typeof o.label === "string" ? o.label : ""), 140);
+      if (!text) continue;
+      const oKey = text.toLowerCase();
+      if (seenOpt.has(oKey)) continue;
+      seenOpt.add(oKey);
+      options.push(text);
+      if (options.length >= QUESTION_MAX_OPTIONS) break;
+    }
+    if (options.length < 2) continue;
+    seenQ.add(qKey);
+    out.push({ question, multiSelect: Boolean(item.multiSelect ?? item.is_multi_select ?? item.multi), options });
+    if (out.length >= QUESTION_MAX_PER_TURN) break;
+  }
+  return out;
+}
+
+/**
+ * v1.2.24: format a user's clickable choice-card selections into a crisp plain-English chat message for Queen Bee.
+ */
+export function formatQuestionAnswers(items, answers) {
+  const cleanItems = Array.isArray(items) ? items : [];
+  const list = Array.isArray(answers) ? answers : [];
+  const lines = [];
+  for (let i = 0; i < cleanItems.length; i++) {
+    const q = cleanItems[i];
+    const ans = list[i] && typeof list[i] === "object" ? list[i] : {};
+    const sel = (Array.isArray(ans.selected) ? ans.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
+    const other = oneLine(ans.other, 400);
+    const chosen = [...sel, ...(other ? [other] : [])];
+    if (!chosen.length) continue;
+    lines.push(cleanItems.length === 1 ? chosen.join(", ") : `${i + 1}. ${q.question}: ${chosen.join(", ")}`);
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -395,7 +470,11 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null }) {
+    // v1.2.24: max consecutive FULL TILT Queen auto-rework rounds per user turn (0 disables auto-rework).
+    this.maxReworkRounds = Number.isFinite(maxReworkRounds) && maxReworkRounds >= 0 ? Math.floor(maxReworkRounds) : 4;
+    // v1.2.24: threads whose work was blocked purely by quota exhaustion (auto-resumed on quota_reset).
+    this.quotaPaused = new Map();
     // v1.2.18 Wave 4: generateImage({ optionId, prompt }) -> { ok, name, url, text?, error? } (API-key image options)
     this.generateImage = generateImage;
     // v1.2.22: onAuthError({ cli, providerId }) - a worker / Direct / Queen run failed with a "not signed in" error
@@ -508,7 +587,7 @@ export class Orchestrator {
     if (this.heldQueues.has(threadId)) return null;
     const thread = this.store.getThread(threadId);
     if (!thread) { this.messageQueues.delete(threadId); return null; }
-    if (thread.pendingApproval) return null;
+    if (thread.pendingApproval || this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId)) return null;
     const item = list.shift();
     if (!list.length) this.messageQueues.delete(threadId);
     let msg;
@@ -973,7 +1052,7 @@ export class Orchestrator {
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
-          ...(readOnly && Array.isArray(addDirs) && addDirs.length ? { addDirs } : {}), // v1.2.15: user-granted read-only folders
+          ...(Array.isArray(addDirs) && addDirs.length ? { addDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders
           onEvent: (ev) => {
             // v1.2.19: a Queen / Direct reply never shows a raw (or half-streamed) <!--hmd-next: ...--> tag
             if ((role === "queen" || role === "direct") && ev?.type === "text" && typeof ev.text === "string") {
@@ -1117,8 +1196,10 @@ export class Orchestrator {
    * first await, so the process exists by the time the lock is released. Returns the completion promise.
    */
   launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree = null }) {
+    const extraDirs = this.projectExtraFolders(project);
     const prompt = [
       project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "",
+      extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
       worktree ? worktreeNote(worktree) : "",
       `Task type: ${item.taskType}`,
       "",
@@ -1130,18 +1211,19 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : [], ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
 
   /** Relaunch a bee with a steering note (interrupt / follow-up). */
   runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous, step, worktree = null }) {
     const resume = previous?.sessionId || null;
     const prior = String(previous?.text || "").trim();
+    const extraDirs = this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
     const prompt = resume
       ? [header, step.text].join("\n")
       : [
-        project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
+        project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
         item.brief ? `\n${item.brief}\n` : "", item.task, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         header, step.text,
@@ -1149,7 +1231,7 @@ export class Orchestrator {
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs });
   }
 
   /**
@@ -1308,10 +1390,59 @@ export class Orchestrator {
 
   // ------------------------------------------------ v1.2.15 inline permission requests (Hivemind's own gates only)
 
-  /** Read-only folders the user granted for this thread: "Always" (thread.allowedFolders) + this app session. */
+  /**
+   * v1.2.24 END NOW hard stop: mark EVERY in-flight Queen/review turn across every thread as stopped, mark every
+   * active bee user-stopped, clear quota-paused auto-resume entries, and cancel queued dispatches.
+   */
+  stopAllTurns(reason = "protocol end_now") {
+    for (const [tid, turns] of this.turns.entries()) {
+      for (const t of turns) t.stopped = true;
+      this.emitQueue(tid);
+    }
+    for (const wid of this.activeWorkers) this.userStopped.add(wid);
+    this.quotaPaused.clear();
+    return this.cancelQueued(reason);
+  }
+
+  /**
+   * v1.2.24 automatic quota-reset resume: when a provider window resets under `full_tilt` or `normal` (never
+   * `wind_down` / `end_now`), automatically resume threads whose bees were blocked purely by quota caps.
+   */
+  async resumeQuotaPaused() {
+    const proto = this.store.getProtocol();
+    if (!["full_tilt", "normal"].includes(proto) || !this.quotaPaused.size) return { resumed: [] };
+    let rs = null;
+    try { rs = await this.routerState(); } catch { return { resumed: [] }; }
+    const probe = pickForTask("code", rs);
+    if (!probe?.ok) return { resumed: [] };
+    const resumed = [];
+    for (const [tid, entry] of [...this.quotaPaused.entries()]) {
+      const th = this.store.getThread?.(tid);
+      if (!th) { this.quotaPaused.delete(tid); continue; }
+      if (this.isThreadBusy(tid) || th.pendingApproval || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid)) continue;
+      this.quotaPaused.delete(tid);
+      this.store.addMessage(tid, { role: "system", text: "Quota reset — automatically resuming paused work.", meta: { quotaAutoResume: true } });
+      this.submitMessage(tid, { text: entry.text, prompt: entry.text, meta: { quotaAutoResume: true }, options: entry.options || {} });
+      resumed.push(tid);
+    }
+    return { resumed };
+  }
+
+  /** Explicit companion project folders configured on the project (safe for both Queen and writable workers). */
+  projectExtraFolders(project) {
+    const out = [];
+    for (const f of Array.isArray(project?.extraFolders) ? project.extraFolders : []) {
+      if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
+    }
+    return out;
+  }
+
+  /** Read-only folders the user granted for this thread: "Always" (thread.allowedFolders), project.extraFolders, + this app session. */
   grantedFolders(threadId) {
     const out = [];
     const t = threadId ? this.store.getThread?.(threadId) : null;
+    const proj = t?.projectId ? this.store.getProject?.(t.projectId) : (this.store.state?.activeProjectId ? this.store.getProject?.(this.store.state.activeProjectId) : null);
+    for (const f of Array.isArray(proj?.extraFolders) ? proj.extraFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
     for (const f of Array.isArray(t?.allowedFolders) ? t.allowedFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
     for (const f of this.sessionFolders.get(threadId) || []) if (!out.includes(f)) out.push(f);
     return out;
@@ -1370,7 +1501,17 @@ export class Orchestrator {
         this.emit("permission", { threadId, messageId: msg.id, permission: { ...permission, retry: undefined } });
       } catch (e) { this.emit("error", { threadId, error: `permission card not saved: ${String(e?.message || e)}` }); }
     }
+    if (out.length) this.emitQueue(threadId);
     return out;
+  }
+
+  /** v1.2.24: true while any inline permission card in this thread is still waiting for the user's decision. */
+  hasPendingPermissions(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.meta?.permission?.status === "pending") return true;
+    }
+    return false;
   }
 
   /**
@@ -1388,6 +1529,8 @@ export class Orchestrator {
     if (perm.status !== "pending") throw Object.assign(new Error(`this request was already ${perm.status}`), { status: 409 });
     if (decision === "deny") {
       this.store.updateMessageMeta(threadId, messageId, { permission: { ...perm, status: "denied", resolvedAt: Date.now() } });
+      this.emitQueue(threadId);
+      if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
       return { ok: true, status: "denied", retried: false };
     }
     const options = { ...retryOptions(perm.retry?.options) };
@@ -1417,8 +1560,84 @@ export class Orchestrator {
       retried = true;
       this.store.addMessage(threadId, { role: "system", text: "Allowed - retrying your request.", meta: { permissionRetry: perm.id } });
       this.handleMessage(threadId, perm.retry.text, options).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
+    } else if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) {
+      this.drainQueue(threadId);
     }
+    this.emitQueue(threadId);
     return { ok: true, status: "allowed", scope: decision, retried };
+  }
+
+  /** v1.2.24: true while any Queen Bee clickable choice card in this thread is still waiting for the user's answer. */
+  hasPendingQuestions(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.meta?.questions?.status === "pending") return true;
+    }
+    return false;
+  }
+
+  /**
+   * v1.2.24: attach Queen Bee's clickable choice card (USER_QUESTIONS) as a system message right under her reply.
+   * Pauses any queued follow-up messages on this thread until the user answers or clicks Dismiss.
+   */
+  offerQuestions(threadId, questions) {
+    const clean = cleanUserQuestions(questions);
+    if (!clean.length) return null;
+    const card = { id: `qc_${randomUUID().slice(0, 8)}`, status: "pending", items: clean, answers: null };
+    const msg = this.store.addMessage(threadId, {
+      role: "system",
+      text: clean.map((q) => q.question).join(" · "),
+      meta: { questions: card },
+    });
+    this.emitQueue(threadId);
+    return msg;
+  }
+
+  /**
+   * v1.2.24: handle a user's click / submit / dismiss on an inline Queen Bee choice card.
+   * On answer: resolves the card and dispatches the answer FIRST (ahead of any paused queued messages).
+   * On dismiss: resolves the card and resumes draining any paused queued messages.
+   */
+  async respondQuestions(threadId, messageId, { answers = null, dismiss = false } = {}) {
+    const t = this.store.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const msg = (this.store.getMessages(threadId) || []).find((m) => m?.id === messageId);
+    const card = msg?.meta?.questions;
+    if (!card || !Array.isArray(card.items)) throw Object.assign(new Error("no such choice card"), { status: 404 });
+    if (card.status !== "pending") throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
+    if (dismiss === true) {
+      this.store.updateMessageMeta(threadId, messageId, { questions: { ...card, status: "dismissed", resolvedAt: Date.now() } });
+      this.emitQueue(threadId);
+      if (!this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
+      return { ok: true, status: "dismissed", sent: false };
+    }
+    const normAnswers = card.items.map((q, i) => {
+      const a = Array.isArray(answers) && answers[i] && typeof answers[i] === "object" ? answers[i] : {};
+      const selRaw = (Array.isArray(a.selected) ? a.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
+      const selected = q.multiSelect ? [...new Set(selRaw)] : selRaw.slice(0, 1);
+      const other = oneLine(a.other, 400);
+      return { question: q.question, selected, ...(other ? { other } : {}) };
+    });
+    const replyText = formatQuestionAnswers(card.items, normAnswers);
+    if (!replyText) throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
+    this.store.updateMessageMeta(threadId, messageId, {
+      questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
+    });
+    let sent = false;
+    if (!t.pendingApproval) {
+      this.heldQueues.delete(threadId);
+      if (!this.isThreadBusy(threadId)) {
+        // Dispatch the user's answer right now (ahead of any older queued messages paused behind this card).
+        this.dispatchItem(threadId, this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), { queued: false });
+      } else {
+        const list = this.messageQueues.get(threadId) || [];
+        list.unshift(this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }));
+        this.messageQueues.set(threadId, list);
+      }
+      sent = true;
+    }
+    this.emitQueue(threadId);
+    return { ok: true, status: "answered", replyText, sent };
   }
 
   /** v1.2.5 Wave 3: tie a turn's checkpoint to the message that shows its "↩ Undo changes" / "View turn diff" pills. */
@@ -1441,7 +1660,7 @@ export class Orchestrator {
     return `${body.slice(0, headN)}${note}${body.slice(-tailN)}`;
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0 }) {
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0 }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
@@ -1462,8 +1681,10 @@ export class Orchestrator {
     parts.push(bundle);
     if (userStopped > 0) parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
     parts.push(
-      "This is your ONE sign-off turn for this batch of bees. Reply briefly: what was done, what you verified, anything the user must do. Do not repeat earlier replies.",
-      "Any DISPATCH_PLAN here is NOT started automatically: use [] unless a real defect needs a fix, and then say so in REPLY_TO_USER so the user can ask for it.",
+      "This is your ONE sign-off turn for this batch of bees. Reply in 2-3 tiny one-sentence bullets (~25-60 words total): what changed + test count, and any needed check/next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
+      autoRework
+        ? `FULL TILT auto-rework is active (round ${reworkRound + 1}/${this.maxReworkRounds}): if a real defect or unfinished wave item remains and no user question/permission blocks you, put the next tasks in DISPATCH_PLAN and Hivemind will run them automatically. Otherwise use [] and set queenSignedOff: true.`
+        : "Any DISPATCH_PLAN here is NOT started automatically: use [] unless a real defect needs a fix, and then say so in REPLY_TO_USER so the user can ask for it.",
       QUEEN_FORMAT, "", REVIEW_SCORES_FORMAT,
     );
     return parts.join("\n");
@@ -1685,6 +1906,7 @@ export class Orchestrator {
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
 
     let results = [];
+    let deferredQuestions = [];
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
       const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
@@ -1702,6 +1924,7 @@ export class Orchestrator {
       if (parsed.dispatch.length && this.store.getProtocol() === "end_now") blockedBy.push({ kind: "switch_protocol", label: "Switch END NOW back to Normal so the planned bees can start", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but END NOW blocks all new work.` });
       if (parsed.dispatch.length && this.mode(threadId) === "readonly") blockedBy.push({ kind: "shell_run", label: "Let bees edit files and run commands (Request Review mode)", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but this chat is Read-Only. Request Review still asks you before every plan runs.` });
       this.offerPermissions(threadId, [...blockedBy, ...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
+      this.offerQuestions(threadId, parsed.userQuestions);
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: this.mode(threadId) === "readonly" ? "readonly" : "end_now" });
       return { ok: true, dispatched: 0, readOnly: true, ignoredDispatch: parsed.dispatch.length };
     }
@@ -1725,6 +1948,12 @@ export class Orchestrator {
       this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
       this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
+      // v1.2.24: never bury a question card above dispatched workers — only show it right away when no workers are
+      // starting; if Queen emitted both workers and questions, defer the card until after finish() so it lands at the
+      // bottom of the chat and pauses any queued follow-ups there.
+      const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
+      if (willDispatch && parsed.userQuestions.length) deferredQuestions = parsed.userQuestions;
+      else this.offerQuestions(threadId, parsed.userQuestions);
       if (this.mode(threadId) === "readonly") {
         this.store.addMessage(threadId, { role: "system", text: "Read-Only mode active — no edits or workers dispatched." });
         this.emit("orchestrator", { threadId, phase: "done" });
@@ -1748,7 +1977,7 @@ export class Orchestrator {
       results = await this.runWorkers({ threadId, items, project, turn });
     }
 
-    return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options) });
+    return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions });
   }
 
   // ------------------------------------------------ v1.2.6 Direct model chat (per-thread pinned CLI + model)
@@ -1998,7 +2227,7 @@ export class Orchestrator {
     return out;
   }
 
-  async finish(threadId, project, results, userText, context, research = false, turn = null, retry = null) {
+  async finish(threadId, project, results, userText, context, research = false, turn = null, retry = null, reworkRound = 0) {
     // v1.2.15 runaway guard: ONE Queen sign-off per finished batch, never a second review of the same results
     if (results?.reviewStarted) return { ok: true, dispatched: results.length, reviewed: false, reason: "already_reviewed" };
     if (results) results.reviewStarted = true;
@@ -2049,7 +2278,15 @@ export class Orchestrator {
       let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
       return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkers.size });
     };
-    const rv = await this.runQueen({ threadId, turn, project, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: reviewable, userStopped: userStoppedCount }) });
+    // v1.2.24: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, remember this thread
+    // so scheduleResetWake() can automatically resume it when the quota window resets.
+    const quotaBlocked = results.filter((r) => r.blocked && /\b(?:quota|cap|98%|85%|rate[- ]?limit|exhausted|maxed|no eligible|all .* save)\b/i.test(String(r.reason || "")));
+    if (quotaBlocked.length && quotaBlocked.length === results.length && ["full_tilt", "normal"].includes(this.store.getProtocol()) && userText) {
+      this.quotaPaused.set(threadId, { text: retry?.text || userText, options: retryOptions(retry?.options), at: Date.now(), reason: oneLine(quotaBlocked[0].reason, 160) });
+      this.emit("quota_paused", { threadId, reason: oneLine(quotaBlocked[0].reason, 160) });
+    }
+    const canAutoRework = this.store.getProtocol() === "full_tilt" && !research && this.mode(threadId) === "turbo" && reworkRound < this.maxReworkRounds;
+    const rv = await this.runQueen({ threadId, turn, project, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: reviewable, userStopped: userStoppedCount, autoRework: canAutoRework, reworkRound }) });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
       if (!turn?.stopped) { const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta }); this.linkCheckpoint(threadId, cp, m); } else cpNote();
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
@@ -2058,12 +2295,21 @@ export class Orchestrator {
     if (typeof context?.commit === "function") context.commit(rv);
     if (rv.text) {
       const parsed = parseQueenOutput(rv.text);
-      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
+      const willAutoRework = canAutoRework && !turn?.stopped && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
+      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
       this.recordReviews(reviewable, parsed, rv.providerId);
+      if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, retry);
+      const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
+      if (qToShow.length && !willAutoRework) this.offerQuestions(threadId, qToShow);
       if (!research && parsed.plannedOps?.ops?.length && this.mode(threadId) !== "readonly") {
         if (this.mode(threadId) === "review") return this.pause(threadId, { items: [], plannedOps: parsed.plannedOps, summary: "Approve Queen’s plan updates." });
         this.applyOps(project, parsed.plannedOps, threadId);
+      }
+      if (willAutoRework) {
+        const nextItems = parsed.dispatch.map((it) => ({ ...it, loop: true }));
+        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn });
+        return this.finish(threadId, project, nextResults, userText, context, research, turn, retry, reworkRound + 1);
       }
     } else {
       const m = this.store.addMessage(threadId, { role: "system", text: `Queen review unavailable: ${rv.error || "run failed"}`, meta: cpMeta });

@@ -331,7 +331,7 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.equal(fn.match(/enter_kill_on_close_job\(\)/g).length, 1, "no unconditional job entry");
   });
 
-  test("execHidden (one-shot probes) passes --reap-tree; spawnHidden / terminal / bee runs never do", () => {
+  test("execHidden (probes) and bee runs (runners.mjs) pass --reap-tree; spawnHidden default & interactive terminal never do", () => {
     const helper = "C:\\hm\\hivemind-desktop.exe";
     const ro = { platform: "win32", exists: () => true };
     let seen = null;
@@ -351,14 +351,14 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.match(term, /reapTree: false/);
     assert.match(term, /withZeroFlashEnv\(stripAccessToken\(/, "terminal children get the zero-flash env too");
     const runners = read("server", "runners.mjs");
-    assert.doesNotMatch(runners, /reapTree:\s*true|--reap-tree"/);
+    assert.match(runners, /reapTree: true/, "v1.2.24: every bee run gets kernel kill-on-close Job Object reaping");
   });
 
-  test("version 1.2.23 everywhere; zero npm dependencies; this suite is part of npm test", () => {
+  test("version 1.2.24 everywhere; zero npm dependencies; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.23");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.23");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.23"$/m);
+    assert.equal(pkg.version, "1.2.24");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.24");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.24"$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v124_polish.test.mjs"));
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.4$/m);

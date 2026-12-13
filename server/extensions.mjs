@@ -386,8 +386,8 @@ export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills 
   const rl = rules.filter((r) => r.enabled);
   if (!on.length && !rl.length) return lines;
   if (on.length) {
-    lines.push(`Enabled skills (${on.length}; the user can trigger one with /<skill-name>):`);
-    for (const s of on.slice(0, maxSkills)) lines.push(`- /${s.slug} [${s.source}]${s.description ? ` — ${s.description.slice(0, 160)}` : ""}`);
+    lines.push(`Enabled skills (${on.length}; read a matching skill's SKILL.md before planning/dispatching and fold key checklists into worker briefs; the user can also trigger one with /<skill-name>):`);
+    for (const s of on.slice(0, maxSkills)) lines.push(`- /${s.slug} [${s.source}]${s.path ? ` (${s.path})` : ""}${s.description ? ` — ${s.description.slice(0, 160)}` : ""}`);
     if (on.length > maxSkills) lines.push(`- …and ${on.length - maxSkills} more`);
   }
   if (rl.length) lines.push(`Active rule files (follow them): ${rl.map((r) => `${r.name} [${r.scope}] ${r.path}`).join(" · ")}`);

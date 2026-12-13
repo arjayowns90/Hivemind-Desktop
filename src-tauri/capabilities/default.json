@@ -26,6 +26,7 @@
     "allow-win-get-start-with-windows",
     "allow-win-set-window-effect",
     "allow-win-notify",
-    "allow-win-pick-folder"
+    "allow-win-pick-folder",
+    "allow-win-set-tray-busy"
   ]
 }

@@ -29,7 +29,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,14 @@ struct Shell {
     close_to_tray: AtomicBool,
     /// True once the tray icon was built successfully.
     tray_ok: AtomicBool,
+    /// v1.2.24: true while Queen Bee or any worker bee is actively running (drives live blue-white tray sparks).
+    tray_busy: AtomicBool,
+    /// v1.2.24: true once the one-time "minimized to tray while bees are running" heads-up has been shown.
+    tray_hide_notified: AtomicBool,
+    /// Stops the tray spark thread cleanly on app exit.
+    tray_spark_stop: AtomicBool,
+    /// Wakes the tray spark thread immediately on busy/idle or exit transitions (0 % CPU while idle).
+    tray_spark_cv: (Mutex<bool>, Condvar),
     /// Last known normal bounds of `main` / `popout-*` windows (persisted to window_state.json).
     window_states: Mutex<HashMap<String, WinState>>,
     /// v1.2.9 jigsaw: one-shot `main_painted` signal (true = motion allowed).
@@ -170,6 +178,7 @@ fn win_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 fn win_close(app: AppHandle, window: tauri::Window) -> Result<(), String> {
     if window.label() == "main" && close_to_tray_active(&app) {
         save_window_states(&app);
+        notify_minimized_with_active_bees(&app);
         return window.hide().map_err(|e| e.to_string());
     }
     if window.label() == "main" {
@@ -179,6 +188,23 @@ fn win_close(app: AppHandle, window: tauri::Window) -> Result<(), String> {
         return Ok(());
     }
     window.close().map_err(|e| e.to_string())
+}
+
+/// v1.2.24: if the user clicks × while bees are running and close-to-tray hides the window instead of exiting,
+/// show a clear heads-up toast so they know work is still running in the tray (right-click tray -> Stop All & Exit).
+fn notify_minimized_with_active_bees(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if !shell.tray_busy.load(Ordering::SeqCst) {
+        return;
+    }
+    if shell.tray_hide_notified.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    win_notify(
+        app.clone(),
+        "Hivemind Desktop minimized to tray".to_string(),
+        "Bees are still running. Right-click the tray icon and choose Stop All & Exit to halt everything.".to_string(),
+    );
 }
 
 /// True exit from any window (tray-independent): backend process tree killed, then exit code 0.
@@ -196,6 +222,32 @@ fn win_set_close_to_tray(app: AppHandle, enabled: bool) -> bool {
     let effective = enabled && shell.tray_ok.load(Ordering::SeqCst);
     shell.close_to_tray.store(effective, Ordering::SeqCst);
     effective
+}
+
+/// v1.2.24: toggle the live electric-spark tray icon animation while the hive is actively running.
+#[tauri::command]
+fn win_set_tray_busy(app: AppHandle, busy: bool, detail: Option<String>) -> bool {
+    let shell = app.state::<Shell>();
+    if !shell.tray_ok.load(Ordering::SeqCst) {
+        return false;
+    }
+    shell.tray_busy.store(busy, Ordering::SeqCst);
+    if let Some(tray) = app.tray_by_id("hivemind-tray") {
+        let tip = if busy {
+            match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => format!("Hivemind Desktop — {}", d.chars().take(80).collect::<String>()),
+                None => "Hivemind Desktop — Hive buzzing".to_string(),
+            }
+        } else {
+            "Hivemind Desktop".to_string()
+        };
+        let _ = tray.set_tooltip(Some(&tip));
+    }
+    if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
+        *flag = busy;
+        shell.tray_spark_cv.1.notify_all();
+    }
+    busy
 }
 
 /// Start with Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run value "HivemindDesktop" = "<exe path>".
@@ -687,15 +739,16 @@ fn toggle_main(app: &AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "tray-toggle", "Show / Hide Hivemind Desktop", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
+    let stop_exit = MenuItem::with_id(app, "tray-stop-exit", "Stop All Bees & Exit", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "tray-exit", "Exit Hivemind Desktop", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle, &separator, &exit])?;
+    let menu = Menu::with_items(app, &[&toggle, &separator, &stop_exit, &exit])?;
     let mut builder = TrayIconBuilder::with_id("hivemind-tray")
         .tooltip("Hivemind Desktop")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-toggle" => toggle_main(app),
-            "tray-exit" => {
+            "tray-stop-exit" | "tray-exit" => {
                 save_window_states(app);
                 kill_backend(app);
                 app.exit(0);
@@ -712,6 +765,209 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// v1.2.24: blend a single RGBA pixel with additive electric light (clamped 0..255).
+fn blend_spark_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, strength: f32) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || strength <= 0.0 {
+        return;
+    }
+    let idx = ((y as u32 * w + x as u32) * 4) as usize;
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    let a = strength.clamp(0.0, 1.0);
+    buf[idx] = ((buf[idx] as f32) * (1.0 - a) + (r as f32) * a).clamp(0.0, 255.0) as u8;
+    buf[idx + 1] = ((buf[idx + 1] as f32) * (1.0 - a) + (g as f32) * a).clamp(0.0, 255.0) as u8;
+    buf[idx + 2] = ((buf[idx + 2] as f32) * (1.0 - a) + (b as f32) * a).clamp(0.0, 255.0) as u8;
+    let out_a = (buf[idx + 3] as f32).max(255.0 * a * 0.95);
+    buf[idx + 3] = out_a.clamp(0.0, 255.0) as u8;
+}
+
+/// Draw one jagged white-hot + electric-blue lightning arc between normalized points (0..1) on an RGBA tray frame.
+fn draw_tray_arc(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], core_r: i32) {
+    let wf = w as f32;
+    let hf = h as f32;
+    let halo_r = core_r + (w as i32 / 24).max(1);
+    for seg in pts.windows(2) {
+        let (x0, y0) = (seg[0].0 * wf, seg[0].1 * hf);
+        let (x1, y1) = (seg[1].0 * wf, seg[1].1 * hf);
+        let steps = ((x1 - x0).hypot(y1 - y0).ceil() as i32).max(1);
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let cx = (x0 + (x1 - x0) * t).round() as i32;
+            let cy = (y0 + (y1 - y0) * t).round() as i32;
+            // Outer vivid electric-blue halo
+            for dy in -halo_r..=halo_r {
+                for dx in -halo_r..=halo_r {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= halo_r * halo_r {
+                        let fall = 1.0 - ((d2 as f32).sqrt() / (halo_r as f32 + 0.5));
+                        blend_spark_px(buf, w, h, cx + dx, cy + dy, 65, 168, 255, fall * 0.78);
+                    }
+                }
+            }
+            // Inner white-hot lightning core
+            for dy in -core_r..=core_r {
+                for dx in -core_r..=core_r {
+                    if dx * dx + dy * dy <= core_r * core_r {
+                        blend_spark_px(buf, w, h, cx + dx, cy + dy, 245, 251, 255, 0.96);
+                    }
+                }
+            }
+        }
+    }
+    // Bright spark hotspots at arc endpoints
+    for &(nx, ny) in &[pts[0], pts[pts.len() - 1]] {
+        let cx = (nx * wf).round() as i32;
+        let cy = (ny * hf).round() as i32;
+        let hr = halo_r + 1;
+        for dy in -hr..=hr {
+            for dx in -hr..=hr {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= hr * hr {
+                    let fall = 1.0 - ((d2 as f32).sqrt() / (hr as f32 + 0.5));
+                    blend_spark_px(buf, w, h, cx + dx, cy + dy, 230, 246, 255, fall * 0.95);
+                }
+            }
+        }
+    }
+}
+
+/// v1.2.24: pre-generate [idle, spark1, spark2, spark3, spark4] RGBA frames from the honey-gold hex tray icon.
+/// Matches the splash screen's blue-white electric overpower + jagged white-hot lightning arcs.
+fn build_tray_spark_frames(base_rgba: &[u8], w: u32, h: u32) -> Vec<Vec<u8>> {
+    let mut frames = Vec::with_capacity(5);
+    frames.push(base_rgba.to_vec());
+    if w == 0 || h == 0 || base_rgba.len() != (w as usize * h as usize * 4) {
+        return frames;
+    }
+    let core_r = (w as i32 / 36).max(1);
+    let variants: &[(&[&[(f32, f32)]], f32)] = &[
+        // Variant 1: upper-left -> center -> lower-right crackle + top edge spark
+        (&[&[(0.18, 0.28), (0.38, 0.40), (0.50, 0.34), (0.72, 0.54), (0.82, 0.72)], &[(0.32, 0.16), (0.50, 0.22), (0.68, 0.16)]], 0.72),
+        // Variant 2: upper-right -> lower-left high-voltage bolt + mid seam flash
+        (&[&[(0.80, 0.24), (0.60, 0.38), (0.46, 0.52), (0.24, 0.70)], &[(0.20, 0.50), (0.42, 0.46), (0.62, 0.54), (0.82, 0.48)]], 0.80),
+        // Variant 3: twin forked arcs across top & bottom hex bands
+        (&[&[(0.22, 0.36), (0.46, 0.28), (0.62, 0.38), (0.82, 0.30)], &[(0.26, 0.74), (0.48, 0.64), (0.60, 0.76), (0.78, 0.66)]], 0.66),
+        // Variant 4: full core surge — intense blue overpower + cross-arc burst
+        (&[&[(0.50, 0.14), (0.44, 0.38), (0.58, 0.54), (0.48, 0.84)], &[(0.16, 0.56), (0.38, 0.48), (0.64, 0.52), (0.86, 0.42)]], 0.88),
+    ];
+    for &(arcs, overpower) in variants {
+        let mut buf = base_rgba.to_vec();
+        // Shift warm honey-gold icon pixels toward electric sapphire-cyan blue while preserving shading & silhouette
+        for px in buf.chunks_exact_mut(4) {
+            let a = px[3];
+            if a < 16 {
+                continue;
+            }
+            let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32) / 255.0;
+            let boost = (lum * 1.25 + 0.12).clamp(0.0, 1.0);
+            let er = (70.0 * boost + 25.0 * boost * boost).clamp(0.0, 255.0);
+            let eg = (175.0 * boost + 60.0 * boost * boost).clamp(0.0, 255.0);
+            let eb = (255.0 * (0.65 + 0.35 * boost)).clamp(0.0, 255.0);
+            px[0] = (px[0] as f32 * (1.0 - overpower) + er * overpower).clamp(0.0, 255.0) as u8;
+            px[1] = (px[1] as f32 * (1.0 - overpower) + eg * overpower).clamp(0.0, 255.0) as u8;
+            px[2] = (px[2] as f32 * (1.0 - overpower) + eb * overpower).clamp(0.0, 255.0) as u8;
+        }
+        for arc in arcs {
+            draw_tray_arc(&mut buf, w, h, arc, core_r);
+        }
+        frames.push(buf);
+    }
+    frames
+}
+
+/// v1.2.24: background thread that animates rapid electric blue-white sparks on the tray icon whenever the hive is
+/// buzzing, and parks on a Condvar with 0 % CPU whenever idle.
+fn spawn_tray_spark_loop(app: AppHandle) {
+    let (w, h, base) = match app.default_window_icon() {
+        Some(ic) => (ic.width(), ic.height(), ic.rgba().to_vec()),
+        None => return,
+    };
+    let raw_frames = build_tray_spark_frames(&base, w, h);
+    if raw_frames.len() < 2 {
+        return;
+    }
+    let frames: Vec<tauri::image::Image<'static>> = raw_frames
+        .into_iter()
+        .map(|rgba| tauri::image::Image::new_owned(rgba, w, h))
+        .collect();
+    std::thread::spawn(move || {
+        let mut rng: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5EED_1224)
+            ^ 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut showing_idle = true;
+        let mut last_idx = 0usize;
+        let set_frame = |idx: usize| {
+            if let Some(tray) = app.tray_by_id("hivemind-tray") {
+                let _ = tray.set_icon(Some(frames[idx].clone()));
+            }
+        };
+        loop {
+            let shell = app.state::<Shell>();
+            if shell.tray_spark_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if !shell.tray_busy.load(Ordering::SeqCst) {
+                if !showing_idle {
+                    set_frame(0);
+                    showing_idle = true;
+                }
+                if let Ok(guard) = shell.tray_spark_cv.0.lock() {
+                    if !shell.tray_busy.load(Ordering::SeqCst) && !shell.tray_spark_stop.load(Ordering::SeqCst) {
+                        drop(shell.tray_spark_cv.1.wait(guard));
+                    }
+                }
+                continue;
+            }
+            // Fast electrical spark burst: 2-3 rapid frames (50-90 ms) with an occasional 45 ms gap, then a short rest
+            let burst_len = 2 + (next_u64() % 2) as usize;
+            for step in 0..burst_len {
+                if !shell.tray_busy.load(Ordering::SeqCst) || shell.tray_spark_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut idx = 1 + (next_u64() as usize % (frames.len() - 1));
+                if idx == last_idx && frames.len() > 2 {
+                    idx = 1 + (idx % (frames.len() - 1));
+                }
+                last_idx = idx;
+                set_frame(idx);
+                showing_idle = false;
+                let hold_ms = 55 + (next_u64() % 40);
+                if let Ok(guard) = shell.tray_spark_cv.0.lock() {
+                    drop(shell.tray_spark_cv.1.wait_timeout(guard, Duration::from_millis(hold_ms)));
+                }
+                if step + 1 < burst_len && (next_u64() % 3 == 0) && shell.tray_busy.load(Ordering::SeqCst) {
+                    set_frame(0);
+                    showing_idle = true;
+                    if let Ok(guard) = shell.tray_spark_cv.0.lock() {
+                        drop(shell.tray_spark_cv.1.wait_timeout(guard, Duration::from_millis(45)));
+                    }
+                }
+            }
+            if !shell.tray_busy.load(Ordering::SeqCst) || shell.tray_spark_stop.load(Ordering::SeqCst) {
+                continue;
+            }
+            set_frame(0);
+            showing_idle = true;
+            let rest_ms = 160 + (next_u64() % 220);
+            if let Ok(guard) = shell.tray_spark_cv.0.lock() {
+                drop(shell.tray_spark_cv.1.wait_timeout(guard, Duration::from_millis(rest_ms)));
+            };
+        }
+        if !showing_idle {
+            set_frame(0);
+        }
+    });
 }
 
 // ------------------------------------------------------------------------------------------------ window state
@@ -1580,7 +1836,8 @@ pub fn run() {
             win_get_start_with_windows,
             win_set_window_effect,
             win_notify,
-            win_pick_folder
+            win_pick_folder,
+            win_set_tray_busy
         ])
         .on_window_event(|window, event| {
             if tracked_window(window.label()) {
@@ -1597,6 +1854,7 @@ pub fn run() {
                     if close_to_tray_active(window.app_handle()) {
                         api.prevent_close();
                         let _ = window.hide();
+                        notify_minimized_with_active_bees(window.app_handle());
                     }
                 }
             }
@@ -1620,6 +1878,9 @@ pub fn run() {
             let tray_ok = !no_tray && build_tray(&handle).is_ok();
             shell.tray_ok.store(tray_ok, Ordering::SeqCst);
             shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
+            if tray_ok {
+                spawn_tray_spark_loop(handle.clone());
+            }
             if let Some(splash) = app.get_webview_window("splash") {
                 fit_splash_to_monitor(&splash);
             }
@@ -1635,6 +1896,12 @@ pub fn run() {
             save_window_states(handle);
             kill_backend(handle);
             AUDIO_BRANDING_STOP.store(true, Ordering::SeqCst);
+            let shell = handle.state::<Shell>();
+            shell.tray_spark_stop.store(true, Ordering::SeqCst);
+            if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
+                *flag = false;
+                shell.tray_spark_cv.1.notify_all();
+            };
         }
     });
 }

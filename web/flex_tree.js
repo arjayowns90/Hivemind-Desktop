@@ -9,22 +9,22 @@
 //   closed: true      docked fully closed (keeps its place; an edge tab brings it back)   back: saved size (%) while closed
 //   collapsed: true   tabs only: a 26 px title strip                                       rail: "icon64" | "slim40" (tabs, rows)
 //   px: 20..4000      whole-pixel fixed size along the parent split
-// Dynamic chat-thread panes use ids "chat:<threadId>" (multi-chat panes) next to the 14 fixed PANEL_IDS (v1.2.22: + "browser").
+// Dynamic chat-thread panes use ids "chat:<threadId>" (multi-chat panes) next to the 15 fixed PANEL_IDS (v1.2.22: + "browser", v1.2.24: + "plan").
 // v1.2.18: the old separate "projects" panel merged into "threads" (Projects & Threads); saved trees naming "projects"
 // are migrated by migrateLegacyPanels() (renamed to "threads", or dropped when "threads" is already in the tree).
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
+export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
-  threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", diffs: "Diffs", terminal: "CLI Terminal", browser: "Browser",
+  threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", plan: "Plan", diffs: "Diffs", terminal: "CLI Terminal", browser: "Browser",
   board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
 /** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */
 export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
-export const STAGE_PANELS = Object.freeze(["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
+export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
 
 /**
  * v1.2.1: a Commands-only tab stack sitting directly above a stack holding Chat (in a column split) is rendered
@@ -432,26 +432,26 @@ const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
     col([T(["threads"]), T(["metrics"])], [72, 28]),
-    stage(["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
     col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [32, 20, 16, 32]), // v1.2.1: taller 4-section Bees panel
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
-    stage(["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
     col([row([T(["charts"]), T(["metrics", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
     T(["threads"]),
-    stage(["diffs", "chat", "browser", "board", "scheduled"]),
+    stage(["diffs", "chat", "plan", "browser", "board", "scheduled"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["commands"]), T(["chat", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "threads"])], [18, 8, 74]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "plan", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
     T(["commands"]),
-    T(["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
+    T(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
     T(["bees", "protocol", "charts", "models", "metrics", "threads"]),
   ], [7, 57, 36]),
 };
@@ -464,9 +464,9 @@ export const DEFAULT_ASPECT_PROFILES = Object.freeze({
   portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", standard_16_9: "Minimalist Gen 1", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring",
 });
 
-// v3 (v1.2.22): saved v1 / v2 profiles gain the new "browser" panel ONCE on load (see addMissingStagePanel); a v3
-// layout whose user closed the Browser keeps it closed.
-export const LAYOUT_VERSION = 3;
+// v3 (v1.2.22): saved v1 / v2 profiles gain the new "browser" panel ONCE on load;
+// v4 (v1.2.24): saved v1..v3 profiles gain the new "plan" (planned.md) panel ONCE on load.
+export const LAYOUT_VERSION = 4;
 export function defaultLayout() {
   return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
@@ -577,11 +577,14 @@ export function migrateLayout(stored) {
   if (typeof stored.locked === "boolean") out.locked = stored.locked;
   if (typeof stored.autoSwitchByAspect === "boolean") out.autoSwitchByAspect = stored.autoSwitchByAspect;
   const preV3 = !(Number(stored.version) >= 3);
+  const preV4 = !(Number(stored.version) >= 4);
   if (isObj(stored.profiles)) {
     for (const [n, t] of Object.entries(stored.profiles).slice(0, MAX_PROFILES)) {
       try {
-        const tree = validateTree(t);
-        out.profiles[cleanProfileName(n)] = preV3 ? addMissingStagePanel(tree, "browser") : tree;
+        let tree = validateTree(t);
+        if (preV3) tree = addMissingStagePanel(tree, "browser");
+        if (preV4) tree = addMissingStagePanel(tree, "plan");
+        out.profiles[cleanProfileName(n)] = tree;
       } catch { /* skip a broken profile */ }
     }
   }

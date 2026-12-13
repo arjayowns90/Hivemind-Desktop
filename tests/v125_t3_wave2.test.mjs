@@ -284,7 +284,7 @@ describe("3. queue messages while Queen Bee is busy", () => {
     const idx = read("web", "index.html");
     assert.ok(idx.indexOf('id="queueRow"') > idx.indexOf('id="attachRow"') && idx.indexOf('id="queueRow"') < idx.indexOf('id="composerBox"'));
     const app = read("web", "app.js");
-    for (const s of ['on("queue",', 'on("queen_busy",', "/queue/${encodeURIComponent(qid)}/${send ? \"send-now\" : \"cancel\"}", "sent?.queued"]) assert.ok(app.includes(s), s);
+    for (const s of ['on("queue",', 'on("queen_busy",', "/queue/${encodeURIComponent(qid)}/send-now", "/queue/${encodeURIComponent(qid)}/cancel", "sent?.queued"]) assert.ok(app.includes(s), s);
     assert.match(read("web", "styles.css"), /\.qchip \{[^}]*overflow: hidden/);
   });
 });
@@ -598,11 +598,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.23 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.24 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.23");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.23");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.23"$/m);
+    assert.equal(pkg.version, "1.2.24");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.24");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.24"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

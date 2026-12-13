@@ -530,7 +530,7 @@ export function queueChipsHtml(items) {
   return `<span class="qchip-h">Queued for Queen Bee</span>` + list.map((q) => {
     const t = String(q.text || "").replace(/\s+/g, " ").trim();
     const short = t.length > 90 ? `${t.slice(0, 89)}…` : t;
-    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now (Alt+Enter in the chat box) — stops a running Queen Bee / Direct reply; bees keep working">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
+    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now (Alt+Enter on an empty chat box sends the oldest queued message) — stops a running Queen Bee / Direct reply; bees keep working">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
   }).join("");
 }
 
@@ -726,6 +726,46 @@ export function permissionCardHtml(m, mi = 0) {
   const always = `<button type="button" class="btn sm${once ? "" : " primary"}" data-perm-msg="${id}" data-perm-decision="always">${e(ui.always)}</button>`;
   const deny = `<button type="button" class="btn sm ghost" data-perm-msg="${id}" data-perm-decision="deny">Deny</button>`;
   return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card" role="group" aria-label="${e(ui.kind)} request">${head}${detail}${pathRow}<div class="perm-actions">${once}${always}${deny}</div></section></div>`;
+}
+
+// ---------------------------------------------------------------- v1.2.24 inline Queen Bee clickable choice cards
+
+/**
+ * Inline multiple-choice decision card for a role "system" message carrying meta.questions ({ id, status, items,
+ * answers?, summary? }).
+ *  - Single question + single-select: clicking an option sends right away (1 click), with an optional Other box.
+ *  - Multi-select or multi-question: clicking options toggles selections, with a primary "Send choices" button.
+ *  - Resolved: compact one-line summary. "" for anything that is not a choice-card message.
+ */
+export function choiceCardHtml(m, mi = 0) {
+  const q = m?.meta?.questions;
+  if (!q || !Array.isArray(q.items) || !q.items.length) return "";
+  const e = esc;
+  const id = e(m.id);
+  if (q.status !== "pending") {
+    const done = q.status === "answered" ? `✓ ${e(q.summary || "Answered")}` : "Dismissed";
+    const lead = q.items.length === 1 ? e(q.items[0].question) : `${q.items.length} questions`;
+    return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-${q.status === "answered" ? "answered" : "dismissed"}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Choice</span><span class="choice-lead">${lead}</span></div><div class="choice-done">${done}</div></section></div>`;
+  }
+  const instant = q.items.length === 1 && !q.items[0].multiSelect;
+  const groups = q.items.map((item, qi) => {
+    const multi = Boolean(item.multiSelect);
+    const opts = (item.options || []).map((opt, oi) => {
+      const rec = /^\(recommended\)\s*/i.test(opt);
+      const label = rec ? opt.replace(/^\(recommended\)\s*/i, "") : opt;
+      const badge = rec ? `<span class="choice-rec">Recommended</span>` : "";
+      const key = `<span class="choice-num">${oi + 1}</span>`;
+      const mark = multi ? `<span class="choice-chk" aria-hidden="true"></span>` : "";
+      return `<button type="button" class="choice-opt${rec ? " is-rec" : ""}" data-choice-msg="${id}" data-choice-q="${qi}" data-choice-opt="${e(opt)}" data-choice-multi="${multi ? "1" : "0"}" data-choice-instant="${instant ? "1" : "0"}">${mark}${key}<span class="choice-opt-txt">${e(label)}</span>${badge}</button>`;
+    }).join("");
+    const hint = multi ? `<span class="choice-hint">Select one or more</span>` : "";
+    const other = `<div class="choice-other-row"><input type="text" class="choice-other" data-choice-other="${qi}" placeholder="Or type another answer…" maxlength="400" aria-label="Other answer for ${e(item.question)}">${instant ? `<button type="button" class="btn sm primary choice-other-send" data-choice-submit="${id}">Send</button>` : ""}</div>`;
+    return `<div class="choice-group" data-choice-group="${qi}" data-choice-multi="${multi ? "1" : "0"}"><div class="choice-q">${q.items.length > 1 ? `<span class="choice-qn">${qi + 1}.</span> ` : ""}${e(item.question)}${hint}</div><div class="choice-opts">${opts}</div>${other}</div>`;
+  }).join("");
+  const footer = instant
+    ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to reply</span><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`
+    : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`;
+  return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card" data-choice-card="${id}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Queen Bee asks</span></div>${groups}${footer}</section></div>`;
 }
 
 /** Apply a "message_meta" SSE event ({ id, threadId, meta }) to the client's message lists. true = something changed. */

@@ -19,20 +19,20 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 describe("v1.2.23 unit: Queen Bee default brevity contract", () => {
-  test("QUEEN_FORMAT enforces 3-6 short bullets (~40-120 words) while keeping short, direct and scannable", () => {
+  test("QUEEN_FORMAT enforces 2-4 tiny one-sentence bullets (~25-70 words) while keeping short, direct and scannable", () => {
     assert.match(QUEEN_FORMAT, /short, direct and scannable/);
-    assert.match(QUEEN_FORMAT, /3-6 short bullets/);
-    assert.match(QUEEN_FORMAT, /~40-120 words/);
-    assert.match(QUEEN_FORMAT, /no multi-heading status essays/i);
+    assert.match(QUEEN_FORMAT, /2-4 tiny one-sentence bullets/);
+    assert.match(QUEEN_FORMAT, /~25-70 words/);
+    assert.match(QUEEN_FORMAT, /multi-heading essays/i);
   });
 
   test("buildQueenContext carries the brevity rule on fresh and resumed turns and honors user rules override", () => {
     const base = { protocol: "normal", routerState: { providers: {}, order: [], safety: {} }, project: null, messages: [] };
     const fresh = buildQueenContext({ ...base, resuming: false });
     const resumed = buildQueenContext({ ...base, resuming: true });
-    assert.match(fresh, /3-6 short bullets \(~40-120 words total\)/);
+    assert.match(fresh, /2-4 tiny one-sentence bullets \(~25-70 words total/);
     assert.match(fresh, /user rules section \(when present\) overrides these defaults/i);
-    assert.match(resumed, /keep REPLY_TO_USER crisp \(3-6 short bullets, ~40-120 words/);
+    assert.match(resumed, /keep REPLY_TO_USER super tight \(2-4 tiny one-sentence bullets, ~25-70 words/);
   });
 });
 

@@ -8,14 +8,19 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [License](LICENSE)
 
-![Hivemind Desktop main workspace with an imported Codex chat: pasted screenshot, inline chart and a Created 3 files card](docs/screenshots/01-main-workspace.png)
+![Hivemind Desktop main workspace: merged Projects & Threads sidebar, Queen Bee clickable choice cards, slim two-group Model Controls, Live Usage and Bees panel](docs/screenshots/01-main-workspace.png)
 
 </div>
 
 ## ✨ Features
 
-- **👑 Queen Bee orchestrator.** Normal chat goes to a read-only planner / reviewer that breaks work into tasks,
-  dispatches workers, and reviews every result before anything is ticked off in your `planned.md`.
+- **👑 Queen Bee orchestrator + clickable choice cards.** Normal chat goes to a read-only planner / reviewer that
+  breaks work into tasks, dispatches workers, and reviews every result before anything is ticked off in your
+  `planned.md`. Whenever Queen needs your pick between options, she renders **1-click single- or multi-select choice
+  cards** (plus an optional *Other* box) right under her reply.
+- **☑ Dockable `Plan` (`planned.md`) checklist panel.** View your active project's waves and checkboxes live in a
+  dockable tab, tick or untick items in one click, add tasks to any wave, or switch to raw Markdown editing with atomic
+  saves (`.bak` backup written first).
 - **🐝 Multi-CLI worker bees.** Hivemind auto-detects Antigravity (`agy`), Claude Code, Codex, Qwen Code, GitHub
   Copilot CLI, Aider and OpenCode, plus local **Ollama** / **LM Studio** models, and routes each task to the right
   one.
@@ -32,8 +37,9 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   press and hold to move a pane, open the **Visual Layout Editor** with `Alt+L`, and undo with `Ctrl+Z`.
 - **🔎 Quick Search & keybinds.** `Ctrl+K` jumps to any thread, project, panel, setting or action. Every shortcut and
   mouse gesture can be re-recorded, Discord-style, in **Settings → Keybinds**.
-- **🪟 System tray & Start with Windows.** `×` tucks Hivemind into the system tray while your bees keep working, with
-  optional tray notifications and an opt-in **Start with Windows** switch.
+- **🪟 Sparking system tray & Start with Windows.** `×` tucks Hivemind into the system tray while your bees keep
+  working — the tray icon crackles with electric blue-white lightning sparks whenever the hive is active and calms back
+  to honey-gold when idle — with optional tray notifications and an opt-in **Start with Windows** switch.
 - **👋 Welcome & Quick Tour.** A one-time welcome card and a 6-step spotlight tour of the main window. Replay it from
   Settings or `Ctrl+K`.
 - **🎨 Visual customizer.** A graphite default theme, divider color and thickness, pattern or custom-image
@@ -53,7 +59,7 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   run history and 1-click **Open Thread**. Runs go through Queen Bee and obey protocols, SAVE seats and every safety
   guard. Missed runs are staggered and never duplicate a plan still waiting for review.
 - **🧮 Context meter & auto-compact.** A live `%` pill in the chat box with a breakdown popover (messages, tools, MCP,
-  system prompt, skills), an *Auto-compact at* limit (Auto / 1M / 500K / 400K / 300K / 200K) and **Compact now**.
+  system prompt, skills), an *Auto-compact at* limit (Auto / 1M / 500K / 400K / 300K) and **Compact now**.
 - **📝 Draft to `notes.md`.** Let a cheap worker structure quick notes into `<project>/notes.md` with zero Queen
   tokens, then **👑 Hand off notes.md to Queen** in one click.
 - **🐝 Steer a bee.** Add instructions to a queued bee, queue a follow-up for a running one, or **interrupt & steer**
@@ -94,16 +100,19 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal usage view with hover tooltip and icon-only narrow sidebar"><br><sub><b>Minimal usage + instant tooltips</b>: a narrow sidebar collapses to icons with zero clipping.</sub></td>
+    <td width="50%"><img src="docs/screenshots/08-plan-and-browser.png" alt="Dockable Plan (planned.md) checklist panel alongside the built-in interactive Browser"><br><sub><b>Dockable Plan &amp; Built-in Browser</b>: tick or edit <code>planned.md</code> waves live right next to the isolated Chrome / Edge browser panel.</sub></td>
+    <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal usage view with hover tooltip and icon-only narrow sidebar"><br><sub><b>Minimal usage + instant tooltips</b>: slim two-group model cards and narrow icon-only collapse with zero clipping.</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with horizontal edge-docked strips"><br><sub><b>Custom docking</b>: wide edge panels switch to horizontal strips, shown over a hex-grid surface.</sub></td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/04-extensions-bridges.png" alt="Extensions: skills, rules, masked MCP servers, plugins and Cross-CLI Bridges"><br><sub><b>Extensions</b>: skills, rules, masked MCP servers, theme plugins and a Cross-CLI Bridge dry run.</sub></td>
-    <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats from Claude Code, Codex and Antigravity"><br><sub><b>↓ Import</b>: bring Claude Code, Codex and Antigravity chats in with one click.</sub></td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats from Claude Code, Codex and Antigravity"><br><sub><b>↓ Import</b>: bring Claude Code, Codex and Antigravity chats in with one click.</sub></td>
     <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the Minimalist, Command Center, Codex and Claude Code style presets"><br><sub><b>Styles &amp; customizer</b>: Minimalist, Command Center, Codex and Claude Code presets, plus themes, seasons, dividers and glass.</sub></td>
-    <td width="50%"><img src="docs/screenshots/07-splash-screen.png" alt="Animated launch splash: glowing honey hive with electric flashes, dripping honey and pixel bees"><br><sub><b>Launch splash</b>: a glowing hive with electric flashes, dripping honey, a golden floor reflection and pixel bees. The app then opens with a honeycomb reveal.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/07-splash-screen.png" alt="Animated launch splash: glowing honey hive with blue-white electric lightning, dripping honey and pixel bees" width="70%"><br><sub><b>Launch splash</b>: a glowing hive with blue-white electric lightning arcs, dripping honey, a golden floor reflection and pixel bees, opening into the app with a honeycomb reveal.</sub></td>
   </tr>
 </table>
 
@@ -201,7 +210,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.23 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.24 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

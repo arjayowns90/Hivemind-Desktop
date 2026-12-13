@@ -18,6 +18,7 @@ fn main() {
                 "win_set_window_effect",
                 "win_notify",
                 "win_pick_folder",
+                "win_set_tray_busy",
             ]),
         ),
     )

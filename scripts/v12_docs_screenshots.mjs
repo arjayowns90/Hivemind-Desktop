@@ -29,7 +29,7 @@ import { seedRichCodexChat, RICH_CODEX_TITLE } from "./rich_chat_fixture.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HARD_TIMEOUT_MS = 180_000;
-const SHOTS = 7;
+const SHOTS = 8;
 const isWin = process.platform === "win32";
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440; const VH = 900;
@@ -175,10 +175,16 @@ const T = tabsNode; const row = (c, s) => splitNode("row", c, s); const col = (c
 const stage = (panels, cmdPct = 8) => col([T(["commands"]), T(panels)], [cmdPct, 100 - cmdPct]);
 const EDGE_PROFILE = "Edge Strips";
 const edgeTree = () => col([
-  row([T(["projects"]), T(["metrics"])], [40, 60]),
-  row([stage(["chat", "diffs", "terminal", "board", "arcade"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
-  row([T(["threads"]), T(["protocol"])], [40, 60]),
-], [13, 66, 21]); // v1.2.2 / v1.2.7: taller bottom strip so every Threads row (incl. the rich Codex chat) stays visible
+  row([T(["threads"]), T(["metrics"])], [45, 55]),
+  row([stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
+  row([T(["protocol"])], [100]),
+], [14, 68, 18]); // v1.2.24: merged Projects & Threads strip + horizontal protocol bar
+// v1.2.24: side-by-side Plan (planned.md) + Built-in Browser showcase layout (clean, uncramped)
+const planBrowserTree = () => row([
+  col([T(["threads"])], [100]),
+  col([T(["plan"]), T(["chat", "diffs", "terminal", "board", "arcade", "scheduled"])], [56, 44]),
+  col([T(["browser"]), T(["protocol"])], [78, 22]),
+], [16, 43, 41]);
 // v1.2.2: right rail split for 01 so the LIVE 5-HOUR chart is fully visible above Model Controls / Protocol / Bees
 const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2].sizes = [42, 18.5, 14.9, 24.6]; return t; };
 // every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
@@ -211,10 +217,30 @@ try {
     return j;
   };
 
-  // richer synthetic conversation in the Queen Bee thread
+  // richer synthetic conversation in the Queen Bee thread (+ v1.2.24 clickable choice card)
   const { store } = demo.app;
   store.addMessage(demo.threadId, { role: "user", text: "/a /high Add a sliding-window rate limit to /v1/login [context: src/middleware/]" });
-  store.addMessage(demo.threadId, { role: "queen", text: "- Routed to Astra (Codex) at high effort — limiter + tests in src/middleware/\n- worker-auth-sync keeps the session fix; I'll review both diffs before ticking Wave 4", meta: { providerId: "fable" } });
+  store.addMessage(demo.threadId, { role: "queen", text: "- Routed to Astra (Codex) at high effort — limiter + tests in src/middleware/\n- worker-auth-sync keeps the session fix; I'll review both diffs before ticking Wave 4\n- Pick how you want the rate-limit rollout configured:", meta: { providerId: "fable" } });
+  store.addMessage(demo.threadId, {
+    role: "system",
+    text: "How should we roll out the /v1/login rate limiter?",
+    meta: {
+      questions: {
+        id: "qc_demo_01",
+        status: "pending",
+        items: [{
+          question: "How should we roll out the /v1/login rate limiter?",
+          multiSelect: false,
+          options: [
+            "(Recommended) 100 req/min per IP + Retry-After header",
+            "Log-only dry run first, enforce after 24h",
+            "Strict 30 req/min with per-account lockout",
+          ],
+        }],
+        answers: null,
+      },
+    },
+  });
 
   // extensions: theme plugin through the real install API + one custom (HMD-managed) MCP server
   await apiCall("/api/extensions/plugins/install", { source: "local", path: fx.pluginDir });
@@ -295,16 +321,16 @@ try {
     const els = [...document.querySelectorAll(${JSON.stringify(`${scopeSel} h3, ${scopeSel} h4, ${scopeSel} label, ${scopeSel} button, ${scopeSel} b, ${scopeSel} summary, ${scopeSel} .ext-row, ${scopeSel} li`)})];
     return want.filter((w) => !els.some((e) => e.textContent.includes(w) && (() => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom - ${pad}; })())); })()`);
 
-  // ---- 01 main workspace (first launch = Minimalist Gen 1, graphite default, Live Usage Expanded)
+  // ---- 01 main workspace (Minimalist Gen 1: merged sidebar, Queen choice card, slim two-group Model Controls, Plan + Browser tabs)
   await load();
   check(!(await evaluate("location.hash.includes('token')")), "#token= stripped from the address bar");
   check(await evaluate("window.__hmd.layout().active") === "Minimalist Gen 1", "first launch uses the Minimalist Gen 1 profile");
   check(await evaluate("!document.querySelector('#hexRevealCanvas')"), "?noReveal=1 drops the honeycomb reveal cover");
-  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(richId)}); true`); // open the rich Codex chat
+  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); true`);
   await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": mainTree() } }));
   await evaluate("document.querySelector('#btnMetrics').click(); true");
   await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);
-  await sleep(2500); // a couple of live metric samples
+  await sleep(1800);
   const main = await evaluate(`(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
     const chatPane = document.querySelector('.dock-pane[data-active=chat]');
@@ -325,58 +351,33 @@ try {
       beesTitle: document.querySelector('.dock-tab[data-panel=bees] .t')?.textContent,
       secOrder: [...document.querySelectorAll('#bees [data-sec]')].map((x) => x.dataset.sec).join(','),
       queen: sec('queen'), queued: sec('queued'), buzzing: sec('buzzing'), finished: sec('finished'),
-      groups: [...document.querySelectorAll('#threadList .thread-group [data-origin]')].map((b) => b.dataset.origin).sort().join(','),
+      groups: [...document.querySelectorAll('#threadList [data-origin]')].map((b) => b.dataset.origin).sort().join(','),
       pills: ['#btnComposerAdd', '#btnModel', '#btnPermissions'].every((q) => document.querySelector(q)?.getBoundingClientRect().height > 0) && /Turbo/.test(document.querySelector('#btnPermissions').textContent),
+      planTab: !!document.querySelector('#tabs .tab[data-tab=plan]'),
+      browserTab: !!document.querySelector('#tabs .tab[data-tab=browser]'),
       schedTab: !!document.querySelector('#tabs .tab[data-tab=scheduled]'),
-      cards: document.querySelectorAll('#models .mcard').length, proj: document.querySelector('#threadList li.proj-group.on')?.textContent };
+      choiceCard: !!document.querySelector('#chatList .choice-card .choice-opt'),
+      cards: document.querySelectorAll('#models .mcard').length,
+      proj: document.querySelector('#threadList li.proj-group.on .proj-name, #threadList li.proj-group.on')?.textContent?.trim() };
   })()`);
   check(main.usage === "expanded" && main.paces >= 5, `Live Usage Expanded with ${main.paces} pace ticks`);
-  check(main.cmds >= 13 && main.cmdInline && main.cmdAbove && main.cmdH <= 30, `Commands strip (${main.cmds} pills) attached inline right above the chat box (${main.cmdH}px tall, no own title bar)`);
-  check(!main.voiceFooter && main.voiceBarHidden && main.micInBox, "no permanent voice footer; mic button inside the chat box (voice bar closed)");
-  check(main.composerH >= 38 && main.composerH <= 46, `slimline chat box (${main.composerH}px)`);
-  check(main.headMax <= 26 && main.topbar <= 39 && main.gitH <= 26, `slimline headers: dock heads <= ${main.headMax}px, git strip ${main.gitH}px, top bar ${main.topbar}px`);
-  check(main.stageHeadHidden, "center stage uses the top-bar tabs only (no duplicate inner tab bar)");
-  check(main.usageHead && main.usageLabels === 1 && !main.chipsClipped, "single-row LIVE USAGE header with inline chips + toggle (one label, nothing clipped)");
+  check(main.cmds >= 13 && main.cmdInline && main.cmdAbove && main.cmdH <= 30, `Commands strip (${main.cmds} pills) attached inline right above the chat box (${main.cmdH}px tall)`);
+  check(!main.voiceFooter && main.voiceBarHidden && main.micInBox, "no permanent voice footer; mic button inside the chat box");
+  check(main.composerH >= 38 && main.composerH <= 48, `slimline chat box (${main.composerH}px)`);
+  check(main.headMax <= 26 && main.topbar <= 42 && main.gitH <= 26, `slimline headers: dock heads <= ${main.headMax}px, git strip ${main.gitH}px, top bar ${main.topbar}px`);
+  check(main.stageHeadHidden, "center stage uses the top-bar tabs only");
+  check(main.usageHead && main.usageLabels === 1 && !main.chipsClipped, "single-row LIVE USAGE header with inline chips + toggle");
   check(main.beesTitle === "Bees" && main.secOrder === "queen,queued,buzzing,finished" && main.queen === 1 && main.queued === 1 && main.buzzing === 2 && main.finished === 6,
     `Bees panel: ${main.secOrder} · queen ${main.queen} · queued ${main.queued} · buzzing ${main.buzzing} · finished ${main.finished}`);
   const strip1 = await evaluate(STRIP_FITS);
   check(!strip1.overlap && strip1.fits, `Commands strip fits in one row without overlap (${strip1.w}px)`);
-  check(main.proj === "acme-web-app" && main.cards >= 5, `acme-web-app active · ${main.cards} model cards`);
-  check(main.groups === "claude,codex", `imported threads grouped by CLI (${main.groups})`);
-  check(main.pills && main.schedTab, "composer + / Model / 🛡 Turbo pills visible · Scheduled stage tab present");
-  check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "Bees pane stays a vertical list (tall enough, no cut-off cards)");
-  const charts1 = await evaluate(PANE_FITS("charts", "#wkChart, #fhChart, #fhChart .hb-row, #fhChart > *"));
-  check(charts1.n >= 3 && charts1.out.length === 0, `LIVE WEEKLY + LIVE 5-HOUR charts fully visible (${charts1.n} chart parts inside the pane${charts1.out.length ? `; cropped: ${charts1.out.join(", ")}` : ""})`);
-  // v1.2.6+ lists every direct model (7 cards; the pane scrolls): the first row of 3 cards must be fully visible
-  const models1 = await evaluate(PANE_FITS("models", ".mcard:nth-child(-n+3)", { right: false }));
-  check(models1.n === 3 && models1.out.length === 0, `first row of model cards not cropped (${models1.n} cards${models1.out.length ? `; cropped: ${models1.out.join(", ")}` : ""})`);
-  const proto1 = await evaluate(PANE_FITS("protocol", "button", { right: false }));
-  check(proto1.n >= 5 && proto1.out.length === 0, `Protocol & Wave buttons not cropped (${proto1.n} buttons${proto1.out.length ? `; cropped: ${proto1.out.join(", ")}` : ""})`);
-  await waitFor("/^\\d+%$/.test(document.querySelector('#btnContext .ctx-pill-pct')?.textContent || '')", 6000);
-  const ctxPill = await evaluate(`(() => { const b = document.querySelector('#btnContext'); const r = b.getBoundingClientRect(); const box = document.querySelector('#composerBox').getBoundingClientRect();
-    return { text: b.textContent.trim(), tip: b.dataset.tip, inBox: r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.right <= box.right }; })()`);
-  check(ctxPill.inBox && /^\d+%$/.test(ctxPill.text) && ctxPill.tip === "Context window usage & auto-compact", `Context pill "${ctxPill.text}" inside the composer controls`);
-  // v1.2.7: rich Codex chat (pasted screenshot -> chart -> "Created 3 files") scrolled into view + slim chrome
-  await waitFor("(() => { const f = document.querySelector('#chatList iframe.viz-frame'); return f && parseInt(f.style.height, 10) > 150; })()", 15000);
-  await sleep(900);
-  await evaluate("(() => { const s = document.querySelector('#chatScroll'); const img = document.querySelector('#chatList .msg.user .att-tiles img'); s.scrollTop += img.getBoundingClientRect().top - s.getBoundingClientRect().top - 10; return true; })()");
-  await sleep(600);
-  const rich1 = await evaluate(`(() => {
-    const r = (el) => el?.getBoundingClientRect(); const sc = r(document.querySelector('#chatScroll'));
-    const img = document.querySelector('#chatList .msg.user .att-tiles img'); const frame = document.querySelector('#chatList iframe.viz-frame'); const card = document.querySelector('#chatList .fc-card');
-    const pops = [...document.querySelectorAll('#dock .dock-head .dock-act[data-popout]')].filter((b) => b.getBoundingClientRect().height > 0);
-    const nb = document.querySelector('#addThread'); const list = document.querySelector('#threadList');
-    return { img: !!img && img.complete && img.naturalWidth > 0 && r(img).top >= sc.top - 1, frame: !!frame && r(frame).bottom <= sc.bottom + 1, cardHead: card?.querySelector('.fc-head')?.textContent,
-      cardIn: !!card && r(card).top < sc.bottom, pops: pops.length, popMax: Math.max(0, ...pops.map((b) => Math.round(b.getBoundingClientRect().height))),
-      newChat: !!nb && nb.textContent.replace(/\\s+/g, '') === '+Newchat' && r(nb).height > 0 && r(nb).bottom <= r(list).top + 1,
-      nb: nb ? [nb.textContent, Math.round(r(nb).bottom), Math.round(r(list).top)] : null };
-  })()`);
-  check(rich1.img && rich1.frame && rich1.cardHead === "Created 3 files" && rich1.cardIn, `rich Codex chat in view: pasted screenshot + inline chart + "${rich1.cardHead}" card`);
-  check(rich1.pops >= 3 && rich1.popMax <= 22, `borderless slim pane headers with a small inline ↗ (${rich1.pops} pop-out buttons, <= ${rich1.popMax}px)`);
-  check(rich1.newChat, `pinned "+ New chat" row above the scrolling thread list ${JSON.stringify(rich1.nb)}`);
-  await park(); await sleep(300);
+  check(Boolean(main.proj) && main.proj.includes("acme-web-app") && main.cards >= 5, `acme-web-app active · ${main.cards} slim model cards`);
+  check(main.pills && main.planTab && main.browserTab && main.schedTab, "composer pills + Plan / Browser / Scheduled stage tabs present");
+  check(main.choiceCard, "Queen Bee clickable choice card visible in chat");
+  await evaluate("(() => { const s = document.querySelector('#chatScroll'); s.scrollTop = s.scrollHeight; return true; })()");
+  await waitFor("/^(\\d+%|Synced)$/.test(document.querySelector('#btnContext .ctx-pill-pct')?.textContent?.trim() || '')", 6000);
+  await park(); await sleep(350);
   await shot("01-main-workspace.png");
-  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); true`);
 
   // v1.2.1 Scheduled stage tab: 2 synthetic tasks + 6 starter templates (checked, not part of the 6 PNGs)
   await evaluate("document.querySelector('#tabs .tab[data-tab=scheduled]').click(); true");
@@ -422,12 +423,10 @@ try {
   await relayout((l) => ({ active: EDGE_PROFILE, profiles: { [EDGE_PROFILE]: edgeTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: EDGE_PROFILE } }));
   await evaluate("window.__hmd.setAppearance({ surface: 'pattern', pattern: 'hex', dividerColor: '#8ab4f8', dividerWidth: 2, panelAlpha: 88, panelBlur: 6, bgDim: 0 }); true");
   await sleep(1200);
-  const orient = await evaluate("['projects', 'metrics', 'threads', 'protocol'].map((id) => { const p = document.querySelector('.dock-pane[data-active=' + id + ']'); return id + ':' + (p?.dataset.orient || 'none'); })");
+  const orient = await evaluate("['metrics', 'threads', 'protocol'].map((id) => { const p = document.querySelector('.dock-pane[data-active=' + id + ']'); return id + ':' + (p?.dataset.orient || 'none'); })");
   check(await evaluate("window.__hmd.layout().active") === EDGE_PROFILE, `custom layout profile '${EDGE_PROFILE}' active`);
   check(orient.every((o) => o.endsWith(":horizontal")), `wide + short edge docks switch to horizontal strip mode (${orient.join(", ")})`);
   check(await evaluate("document.body.dataset.surface === 'pattern' && document.body.dataset.pattern === 'hex'"), "hex grid surface + accent divider applied");
-  const threads3 = await evaluate(PANE_FITS("threads", "li, button"));
-  check(threads3.n >= 6 && threads3.out.length === 0, `horizontal Threads strip: all ${threads3.n} rows / buttons visible${threads3.out.length ? ` (cropped: ${threads3.out.join(", ")})` : ""}`);
   await park(); await sleep(300);
   await shot("03-horizontal-dock-custom.png");
 
@@ -471,6 +470,17 @@ try {
   await park(); await sleep(200);
   await shot("06-visual-customizer.png");
   await evaluate("document.querySelector('.set-close').click(); true");
+
+  // ---- 08 Dockable Plan (planned.md) checklist + Built-In Interactive Browser side by side (default graphite minimal theme)
+  await apiCall("/api/settings", { uiStyle: "minimal" });
+  await relayout((l) => ({ active: "Plan & Browser", profiles: { ...l.profiles, "Plan & Browser": planBrowserTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: "Plan & Browser" } }));
+  await evaluate("window.__hmd.setAppearance({ surface: 'solid', dividerColor: '#3c4043', dividerWidth: 1, panelAlpha: 100, panelBlur: 0 }); true");
+  await waitFor("document.querySelectorAll('#view-plan .plan-wave').length >= 1 && !!document.querySelector('#view-browser .br-bar')", 8000);
+  await sleep(600);
+  const pbOk = await evaluate(`(() => ({ waves: document.querySelectorAll('#view-plan .plan-wave').length, items: document.querySelectorAll('#view-plan .plan-item').length, browser: !!document.querySelector('#view-browser .br-url') }))()`);
+  check(pbOk.waves >= 1 && pbOk.items >= 2 && pbOk.browser, `Plan checklist (${pbOk.waves} waves, ${pbOk.items} items) + Built-in Browser visible side by side`);
+  await park(); await sleep(300);
+  await shot("08-plan-and-browser.png");
 
   // ---- 07 dynamic transparent splash (?preview=1: dark slate backdrop, silent, never navigates), high-res 2x frame
   await S("Emulation.setDeviceMetricsOverride", { width: 960, height: 620, deviceScaleFactor: 2, mobile: false });

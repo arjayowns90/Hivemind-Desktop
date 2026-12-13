@@ -2,6 +2,70 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.24
+
+**Queen Bee clickable choice cards (`USER_QUESTIONS`)**
+- Queen Bee can now emit an optional `USER_QUESTIONS:` block (1–4 questions, 2–6 options each, single- or multi-select)
+  on any planning, read-only, or review turn.
+- Renders as an interactive inline choice card right under Queen's reply: single-question single-select options reply
+  in **1 click** (with a highlighted `Recommended` badge and an inline *Other* box), while multi-select or
+  multi-question cards toggle selections cleanly and submit via **Send choices** (`POST /api/questions/respond`).
+- Pending choice cards pause queued follow-up messages (and defer above-worker questions to the bottom of the turn) so
+  the chat waits for your answer instead of blowing past it, with a slim `Waiting for your choice` jump bar above the
+  composer. Answering dispatches your pick first; **Dismiss** resumes any paused queue.
+- Resolved cards collapse to a compact one-line summary (`✓ ...` or `Dismissed`).
+- Tightened default Queen Bee reply brevity further to **2–4 tiny one-sentence bullets (~25–70 words total)** across
+  initial, resumed, and review turns.
+
+**Dockable `Plan` (`planned.md`) checklist panel**
+- Added a new dockable **Plan** stage tab (`web/plan_panel.js`, `LAYOUT_VERSION = 4` — existing saved v1–v3 layouts
+  receive the `Plan` tab once automatically without disturbing custom splits).
+- Displays the active project's waves with collapsible cards, active/done pills, a live open-task badge on the tab,
+  1-click checkbox ticking (`POST /api/planned/toggle`), quick inline task adding (`POST /api/planned/add`), and a
+  **Markdown** editor view (`POST /api/planned/save`, atomic write with `.bak` backup first). Live-updates whenever
+  Queen Bee ticks or appends items in `planned.md`.
+
+**Kernel Job Object process reaping, `END NOW` hard stop, & tray exit clarity**
+- Enabled Windows `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`--reap-tree`) for every Queen Bee and worker bee run
+  (`server/runners.mjs`), so clicking **Stop**, **END NOW**, or exiting Hivemind Desktop immediately terminates 100 %
+  of descendant processes — including detached subshells, bash test loops, and child GUI apps that used to escape
+  `taskkill /T`. Interactive CLI Terminal and sign-in sessions still leave user-opened browsers untouched.
+- Fixed an `END NOW` race where an active Queen turn could keep dispatching right after killing workers: `endNow()` now
+  marks every in-flight turn stopped, holds thread queues, and clears queued/quota-paused work before killing child
+  trees.
+- Closing the window while bees are running now shows a one-time tray notice that bees keep working in the background,
+  and the tray menu now includes **Stop All Bees & Exit** alongside **Exit Hivemind Desktop**.
+
+**Full-parity autonomous hive controls & polish**
+- **`FULL TILT` auto-rework loop:** under `FULL TILT`, if Queen Bee's review finds failures or remaining wave items and
+  outputs a follow-up `DISPATCH_PLAN` (with no pending user questions or permission cards), Hivemind now automatically
+  dispatches the rework wave (up to 4 rounds) instead of stopping after round 1; `NORMAL` protocol keeps
+  review plans suggested-only.
+- **Quota-reset auto-resume:** when a `FULL TILT` or `NORMAL` turn pauses because all eligible models hit their cap,
+  Hivemind now automatically resumes it right after the provider's quota reset timer wakes up (honoring `WIND DOWN` /
+  `END NOW` and `SAVE` locks).
+- **Permission cards pause the queue:** pending folder/command permission cards now pause queued chat messages just like
+  choice cards, showing a `Waiting for your approval` jump bar above the composer and resuming automatically once
+  answered.
+- **Auto-loaded skills:** Queen Bee's context now includes each enabled skill's exact `SKILL.md` path so she reads
+  relevant skills automatically before planning and copies key checklists into worker briefs.
+- **Multi-folder projects (`extraFolders`):** projects can now attach companion folders (e.g. a separate notes/plan
+  folder or second repo) in **Project settings** (`POST /api/projects/:id/update` / `PATCH /api/projects/:id`), granting
+  Queen Bee and workers automatic access without per-chat permission prompts and discovering `planned.md` across them.
+- **Instant background patterns & images:** picking any surface pattern or uploading a custom background image while
+  panel opacity is solid (≥98 %) now automatically adjusts panel opacity to 84 % so the background shows immediately
+  in one click (restoring 100 % when switching back to Solid).
+
+**Sparking system tray icon while the hive is active**
+- Whenever Queen Bee or any worker bee is running, the Windows system tray icon crackles with rapid electric
+  blue-white lightning sparks (matching the launch splash screen) and updates its tooltip with live hive activity; when
+  idle, it returns immediately to the honey-gold hex icon with 0 % CPU usage.
+
+**Refreshed GitHub README showcase**
+- Regenerated all synthetic full-window README screenshots (`01`–`08`, zero personal traces) showcasing the merged
+  `Projects & Threads` sidebar, slim two-group `Model Controls`, Queen Bee clickable choice cards, dockable `Plan`
+  checklist, built-in `Browser`, and electric blue-white lightning splash screen.
+
 ## v1.2.23
 
 **Interactive native terminal for CLI sign-in (`POST /api/setup/signin`)**

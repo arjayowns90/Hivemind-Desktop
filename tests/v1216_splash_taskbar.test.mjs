@@ -197,14 +197,14 @@ describe("BUG 2: main is registered with the Windows 10 taskbar and Alt+Tab", ()
 });
 
 describe("v1.2.16 release hygiene", () => {
-  test("version 1.2.23 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.24 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.23");
+    assert.equal(pkg.version, "1.2.24");
     assert.match(pkg.scripts.test, /tests\/v1216_splash_taskbar\.test\.mjs/);
-    assert.equal(CONF.version, "1.2.23");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.23"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.23"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.23/);
+    assert.equal(CONF.version, "1.2.24");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.24"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.24"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.24/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.16") > 0 && cl.indexOf("## v1.2.16") < cl.indexOf("## v1.2.15"));
     const entry = cl.slice(cl.indexOf("## v1.2.16"), cl.indexOf("## v1.2.15"));

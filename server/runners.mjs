@@ -267,8 +267,10 @@ export function resetLocalGate() { localGate.active = 0; localGate.waiters.lengt
  * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
 export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null } = {}) {
-  // Long-lived bee run: no `--reap-tree` (a browser / editor / dev server it opens must survive the run ending).
-  const r = wrapWithExecHelper(resolveDirectCommand(file, args), { reapTree: false });
+  // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
+  // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
+  // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
+  const r = wrapWithExecHelper(resolveDirectCommand(file, args), { reapTree: true });
   const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
   const childEnv = withZeroFlashEnv(stripAccessToken(env));
   delete childEnv.HIVEMIND_EXEC_HELPER;

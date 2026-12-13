@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync } from "./state_store.mjs";
+import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
@@ -97,12 +97,24 @@ const git = (args, cwd) => runGit(args, cwd);
 
 /** Parse planned.md into waves: [{ title, done, total }] (headings with at least one checkbox item). */
 export function parsePlannedWaves(text) {
+  return parsePlannedDetailed(text).map(({ title, done, total }) => ({ title, done, total }));
+}
+
+/** v1.2.24: detailed planned.md parser including 0-based line numbers & checkbox items for the dockable Plan panel. */
+export function parsePlannedDetailed(text) {
   const waves = []; let cur = null;
-  for (const line of String(text || "").split(/\r?\n/)) {
+  const lines = String(text || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) { cur = { title: h[1].trim(), done: 0, total: 0 }; waves.push(cur); continue; }
-    const c = /^\s*[-*+]\s+\[([ xX])\]\s+/.exec(line);
-    if (c && cur) { cur.total++; if (c[1] !== " ") cur.done++; }
+    if (h) { cur = { title: h[1].trim(), line: i, done: 0, total: 0, items: [] }; waves.push(cur); continue; }
+    const c = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
+    if (c && cur) {
+      const done = c[1] !== " ";
+      cur.total++;
+      if (done) cur.done++;
+      cur.items.push({ line: i, text: c[2].trim(), done });
+    }
   }
   return waves.filter((w) => w.total > 0);
 }
@@ -333,7 +345,12 @@ export async function startServer({
       const delay = nextResetDelayMs(await getRouterState());
       if (delay == null) return;
       resetTimer = setTimeout(async () => {
-        try { await telemetry.get({ force: true }); broadcast("quota_reset", { at: Date.now() }); scheduleResetWake(); } catch { /* retry on next refresh */ }
+        try {
+          await telemetry.get({ force: true });
+          broadcast("quota_reset", { at: Date.now() });
+          await orchestrator.resumeQuotaPaused?.();
+          scheduleResetWake();
+        } catch { /* retry on next refresh */ }
       }, Math.min(delay, 2 ** 31 - 1));
       resetTimer.unref();
     } catch { /* telemetry not ready */ }
@@ -444,7 +461,9 @@ export async function startServer({
    */
   const endNow = async (reason = "") => {
     store.latchProtocol("end_now");
-    const cancelledQueued = orchestrator.cancelQueued("protocol end_now");
+    // v1.2.24: mark every in-flight Queen/review turn stopped & hold every thread message queue BEFORE killing PIDs,
+    // so no turn mid-await between workers and review (or waiting queue) can fire another step.
+    const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("protocol end_now") : orchestrator.cancelQueued("protocol end_now");
     let killed = []; let killError = null;
     try { killed = await runners.killAll(); } catch (e) { killError = String(e?.message || e); }
     let terminalStopped = false;
@@ -557,8 +576,8 @@ export async function startServer({
     return (pr || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null))?.path || null;
   };
   const resolveLink = (raw, projectId) => resolveLocalPath(raw, { baseDir: linkBaseDir(projectId), attachmentsDir: path.join(dataDir, "attachments") });
-  // v1.2.7 visualizations: allowed folders (CLI viz folders + the user's own project folders) and per-file viz tokens
-  const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.map((pr) => pr?.path).filter(Boolean) });
+  // v1.2.7 visualizations: allowed folders (CLI viz folders + the user's own project folders & extraFolders) and per-file viz tokens
+  const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...(Array.isArray(pr?.extraFolders) ? pr.extraFolders : [])]).filter(Boolean) });
   const vizToken = (vp) => (token ? crypto.createHmac("sha256", token).update(`viz:${String(vp ?? "")}`).digest("hex").slice(0, 40) : "");
   const runOpen = async (res, cmd, extra) => {
     const r = await launchOpen(cmd);
@@ -840,15 +859,61 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 200, await terminal.stop({ id: body.id }));
       }
+      const plannedTarget = (pid) => {
+        const id = pid || store.state.activeProjectId;
+        const proj = id ? store.getProject(id) : null;
+        if (!proj) return null;
+        let filePath = proj.plannedPath || null;
+        if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md"))) filePath = path.join(proj.path, "planned.md");
+        if (!filePath && Array.isArray(proj.extraFolders)) {
+          for (const f of proj.extraFolders) if (typeof f === "string" && fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
+        }
+        if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
+        return filePath ? { proj, filePath } : null;
+      };
+      const plannedPayload = (target, overrideText = null) => {
+        if (!target) return { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
+        let text = overrideText;
+        let exists = overrideText != null;
+        if (text == null) {
+          try { text = fs.readFileSync(target.filePath, "utf8"); exists = true; }
+          catch { text = ""; exists = false; }
+        }
+        const waves = parsePlannedDetailed(text);
+        const cur = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
+        const current = cur ? { title: cur.title, done: cur.done, total: cur.total } : null;
+        return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text };
+      };
       if (m === "GET" && p === "/api/planned") {
-        const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
-        const proj = pid ? store.getProject(pid) : null;
-        if (!proj?.plannedPath) return send(res, 200, { waves: [], current: null });
-        let text = "";
-        try { text = fs.readFileSync(proj.plannedPath, "utf8"); } catch { return send(res, 200, { waves: [], current: null }); }
-        const waves = parsePlannedWaves(text);
-        const current = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
-        return send(res, 200, { waves, current });
+        const target = plannedTarget(url.searchParams.get("projectId"));
+        return send(res, 200, plannedPayload(target));
+      }
+      if (m === "POST" && p === "/api/planned/toggle") {
+        const body = await readBody(req);
+        const target = plannedTarget(body.projectId);
+        if (!target) return send(res, 404, { error: "no active project" });
+        const r = togglePlannedLine(target.filePath, body.line, body.done);
+        const snap = plannedPayload(target, r.text);
+        broadcast("planned", { projectId: target.proj.id, current: snap.current });
+        return send(res, 200, { ok: true, ...snap });
+      }
+      if (m === "POST" && p === "/api/planned/add") {
+        const body = await readBody(req);
+        const target = plannedTarget(body.projectId);
+        if (!target) return send(res, 404, { error: "no active project" });
+        const r = addPlannedItem(target.filePath, { waveTitle: body.waveTitle, text: body.text });
+        const snap = plannedPayload(target, r.text);
+        broadcast("planned", { projectId: target.proj.id, current: snap.current });
+        return send(res, 200, { ok: true, created: r.created, ...snap });
+      }
+      if (m === "POST" && p === "/api/planned/save") {
+        const body = await readBody(req, 640 * 1024);
+        const target = plannedTarget(body.projectId);
+        if (!target) return send(res, 404, { error: "no active project" });
+        const r = savePlannedText(target.filePath, body.content);
+        const snap = plannedPayload(target, r.text);
+        broadcast("planned", { projectId: target.proj.id, current: snap.current });
+        return send(res, 200, { ok: true, ...snap });
       }
       if (m === "POST" && p === "/api/projects/active") {
         const body = await readBody(req);
@@ -1102,7 +1167,7 @@ export async function startServer({
         return send(res, 200, store.assignThreadToProject(mm[1], { path: body?.path }));
       }
       if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) return send(res, 200, store.deleteThread(mm[1]));
-      if (m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
+      if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
       if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) return send(res, 200, store.removeProject(mm[1]));
       // ---- v1.2.2 Context Window Meter & Auto-Compact
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/context$/))) {
@@ -1353,6 +1418,13 @@ export async function startServer({
         const body = await readBody(req);
         if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
         try { return send(res, 200, await orchestrator.respondPermission(body.threadId, body.messageId, body.decision)); }
+        catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
+      }
+      // ---- v1.2.24 inline Queen Bee clickable choice cards (single / multi-select + optional Other)
+      if (m === "POST" && p === "/api/questions/respond") {
+        const body = await readBody(req);
+        if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
+        try { return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true })); }
         catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
       }
       // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)

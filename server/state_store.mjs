@@ -1266,14 +1266,39 @@ export class StateStore {
 
   // ------------------------------------------------ projects / threads / messages
 
-  addProject({ name, path: p, plannedPath } = {}, { save = true } = {}) {
+  normalizeExtraFolders(raw, mainPath = "") {
+    if (!Array.isArray(raw)) throw new Error("extraFolders must be an array of folder paths");
+    if (raw.length > 10) throw new Error("at most 10 extra folders per project");
+    const mainNorm = mainPath ? path.resolve(mainPath).toLowerCase() : "";
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+      if (typeof item !== "string" || !item.trim() || /[\r\n]/.test(item)) throw new Error("each extra folder must be a single-line folder path");
+      const trimmed = item.trim();
+      if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) throw new Error(`extra folder not found: ${trimmed}`);
+      const abs = path.resolve(trimmed);
+      const key = abs.toLowerCase();
+      if (key === mainNorm || seen.has(key)) continue;
+      seen.add(key);
+      out.push(abs);
+    }
+    return out;
+  }
+
+  addProject({ name, path: p, plannedPath, extraFolders } = {}, { save = true } = {}) {
     if (!name || typeof name !== "string") throw new Error("project name required");
     if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new Error("project path must be an existing folder");
     const abs = path.resolve(p);
     const existing = this.state.projects.find((x) => x.path.toLowerCase() === abs.toLowerCase());
     if (existing) return existing;
-    const planned = plannedPath || (fs.existsSync(path.join(abs, "planned.md")) ? path.join(abs, "planned.md") : null);
-    const proj = { id: newId("proj"), name: name.slice(0, 120), path: abs, plannedPath: planned, createdAt: Date.now() };
+    const extras = extraFolders !== undefined ? this.normalizeExtraFolders(extraFolders, abs) : [];
+    const findPlanned = () => {
+      if (plannedPath) return plannedPath;
+      if (fs.existsSync(path.join(abs, "planned.md"))) return path.join(abs, "planned.md");
+      for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) return path.join(f, "planned.md");
+      return null;
+    };
+    const proj = { id: newId("proj"), name: name.slice(0, 120), path: abs, plannedPath: findPlanned(), ...(extras.length ? { extraFolders: extras } : {}), createdAt: Date.now() };
     this.state.projects.push(proj);
     if (!this.state.activeProjectId) this.state.activeProjectId = proj.id;
     if (save) this.save(); // v1.2.3: batch auto-import passes { save: false } and saves once at the end
@@ -1470,7 +1495,7 @@ export class StateStore {
     return { ok: true, id };
   }
 
-  /** Validated project patch: { name?, pinned? }. */
+  /** Validated project patch: { name?, pinned?, extraFolders?, plannedPath? }. */
   updateProject(id, body = {}) {
     const p = this.getProject(id);
     if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
@@ -1484,7 +1509,18 @@ export class StateStore {
       if (typeof body.pinned !== "boolean") throw new Error("pinned must be true or false");
       patch.pinned = body.pinned;
     }
-    if (!Object.keys(patch).length) throw new Error("nothing to update (name or pinned)");
+    if ("extraFolders" in body) {
+      patch.extraFolders = this.normalizeExtraFolders(body.extraFolders, p.path);
+      if (!("plannedPath" in body) && !p.plannedPath) {
+        for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) { patch.plannedPath = path.join(f, "planned.md"); break; }
+      }
+    }
+    if ("plannedPath" in body) {
+      if (body.plannedPath === null || body.plannedPath === "") patch.plannedPath = null;
+      else if (typeof body.plannedPath === "string" && !/[\r\n]/.test(body.plannedPath) && fs.existsSync(body.plannedPath.trim())) patch.plannedPath = path.resolve(body.plannedPath.trim());
+      else throw new Error("plannedPath must be null or an existing file path");
+    }
+    if (!Object.keys(patch).length) throw new Error("nothing to update (name, pinned, extraFolders or plannedPath)");
     const previous = { ...p };
     Object.assign(p, patch);
     try { this.save(); } catch (e) { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, previous); throw e; }
@@ -1959,4 +1995,77 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
   writeFileAtomic(plannedPath, next);
   result.written = true;
   return result;
+}
+
+/** v1.2.24: toggle one checkbox line (0-based index) in planned.md, preserving line endings and writing a .bak first. */
+export function togglePlannedLine(plannedPath, lineIndex, done) {
+  if (!plannedPath || !fs.existsSync(plannedPath)) throw Object.assign(new Error("planned.md not found"), { status: 404 });
+  if (!Number.isInteger(lineIndex) || lineIndex < 0) throw Object.assign(new Error("line must be a non-negative integer"), { status: 400 });
+  if (typeof done !== "boolean") throw Object.assign(new Error("done must be true or false"), { status: 400 });
+  const original = fs.readFileSync(plannedPath, "utf8");
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const trailing = original.endsWith(eol);
+  const lines = original.split(/\r?\n/);
+  if (trailing) lines.pop();
+  if (lineIndex >= lines.length) throw Object.assign(new Error("line index out of range"), { status: 400 });
+  const cur = lines[lineIndex];
+  if (!/^\s*[-*+]\s+\[([ xX])\]\s+/.test(cur)) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
+  lines[lineIndex] = done ? cur.replace(/\[[ xX]\]/, "[x]") : cur.replace(/\[[ xX]\]/, "[ ]");
+  const next = lines.join(eol) + (trailing ? eol : "");
+  if (next !== original) {
+    fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
+    writeFileAtomic(plannedPath, next);
+  }
+  return { ok: true, changed: next !== original, text: next };
+}
+
+/** v1.2.24: append a new unchecked item into a project's planned.md (creating the file or wave heading when needed). */
+export function addPlannedItem(plannedPath, { waveTitle = "", text = "" } = {}) {
+  if (!plannedPath) throw Object.assign(new Error("active project required"), { status: 400 });
+  const cleanText = String(text || "").replace(/[\r\n]+/g, " ").trim().slice(0, 400);
+  if (!cleanText) throw Object.assign(new Error("task text required"), { status: 400 });
+  const cleanWave = String(waveTitle || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  const itemLine = `- [ ] ${cleanText}`;
+  if (!fs.existsSync(plannedPath)) {
+    const content = `## ${cleanWave || "Wave 1"}\n${itemLine}\n`;
+    writeFileAtomic(plannedPath, content);
+    return { ok: true, created: true, text: content };
+  }
+  const original = fs.readFileSync(plannedPath, "utf8");
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const trailing = original.endsWith(eol);
+  const lines = original.split(/\r?\n/);
+  if (trailing) lines.pop();
+  let h = -1;
+  if (cleanWave) {
+    h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim().toLowerCase() === cleanWave.toLowerCase());
+  } else {
+    // Default to the last heading that already has checklist items (or the last heading overall)
+    for (let i = lines.length - 1; i >= 0; i--) { if (/^#{1,6}\s/.test(lines[i])) { h = i; break; } }
+  }
+  if (h >= 0) {
+    let j = h + 1;
+    while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
+    let k = j; while (k > h + 1 && lines[k - 1].trim() === "") k--;
+    lines.splice(k, 0, itemLine);
+  } else {
+    if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
+    lines.push(`## ${cleanWave || "Wave 1"}`);
+    lines.push(itemLine);
+  }
+  const next = lines.join(eol) + eol;
+  fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
+  writeFileAtomic(plannedPath, next);
+  return { ok: true, created: false, text: next };
+}
+
+/** v1.2.24: save raw markdown to a project's planned.md (atomic write + .bak when overwriting). */
+export function savePlannedText(plannedPath, content) {
+  if (!plannedPath) throw Object.assign(new Error("active project required"), { status: 400 });
+  if (typeof content !== "string") throw Object.assign(new Error("content must be text"), { status: 400 });
+  if (content.includes("\0")) throw Object.assign(new Error("content contains invalid characters"), { status: 400 });
+  if (Buffer.byteLength(content, "utf8") > 512 * 1024) throw Object.assign(new Error("planned.md exceeds 512 KB limit"), { status: 413 });
+  if (fs.existsSync(plannedPath)) fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
+  writeFileAtomic(plannedPath, content);
+  return { ok: true, text: content };
 }

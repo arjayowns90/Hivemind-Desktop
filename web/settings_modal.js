@@ -485,19 +485,44 @@ ${customizer ? customizerHtml() : ""}`;
     c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => { customizer.set({ [i.dataset.apc]: i.value }); sync(); }));
     c.querySelectorAll("[data-apreset]").forEach((b) => (b.onclick = () => { const k = b.dataset.apreset; customizer.set({ [k]: DEFAULT_APPEARANCE[k] }); const i = c.querySelector(`[data-apc="${k}"]`); if (i) i.value = DEFAULT_APPEARANCE[k]; sync(); }));
     c.querySelectorAll("[data-apsel]").forEach((s) => (s.onchange = () => customizer.set({ [s.dataset.apsel]: s.value })));
+    const ensureVisibleSurface = (nextSurface) => {
+      if (nextSurface === "pattern" || nextSurface === "image") {
+        if ((ap().panelAlpha ?? 100) >= 98) {
+          toast("Panel opacity adjusted to 84% so your background shows through", { ms: 2600 });
+          return { panelAlpha: 84 };
+        }
+      } else if (nextSurface === "solid" && ap().panelAlpha === 84) {
+        return { panelAlpha: 100 };
+      }
+      return {};
+    };
     c.querySelectorAll("[data-surface]").forEach((b) => (b.onclick = () => {
       const k = b.dataset.surface;
       if (k === "image" && !ap().bgImage) { c.querySelector("[data-bgfile]").click(); return; }
-      customizer.set({ surface: k, ...(k === "pattern" && ap().pattern === "none" ? { pattern: "hex" } : {}) }); sync();
+      customizer.set({ surface: k, ...(k === "pattern" && ap().pattern === "none" ? { pattern: "hex" } : {}), ...ensureVisibleSurface(k) }); sync();
     }));
-    c.querySelectorAll("[data-pattern]").forEach((b) => (b.onclick = () => { customizer.set({ pattern: b.dataset.pattern, surface: "pattern" }); sync(); }));
+    c.querySelectorAll("[data-pattern]").forEach((b) => (b.onclick = () => {
+      customizer.set({ pattern: b.dataset.pattern, surface: "pattern", ...ensureVisibleSurface("pattern") }); sync();
+    }));
     c.querySelector("[data-bgpick]").onclick = () => c.querySelector("[data-bgfile]").click();
     c.querySelector("[data-bgfile]").onchange = async (e) => {
       const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
-      try { await customizer.uploadBackground(f); toast("Background image set"); } catch (err) { toast(err.message, { error: true }); }
+      try {
+        await customizer.uploadBackground(f);
+        const vis = ensureVisibleSurface("image");
+        if (Object.keys(vis).length) customizer.set(vis);
+        else toast("Background image set");
+      } catch (err) { toast(err.message, { error: true }); }
       sync();
     };
-    c.querySelector("[data-bgclear]").onclick = async () => { try { await customizer.clearBackground(); toast("Background image cleared"); } catch (err) { toast(err.message, { error: true }); } sync(); };
+    c.querySelector("[data-bgclear]").onclick = async () => {
+      try {
+        await customizer.clearBackground();
+        if (ap().surface === "solid" && ap().panelAlpha === 84) customizer.set({ panelAlpha: 100 });
+        toast("Background image cleared");
+      } catch (err) { toast(err.message, { error: true }); }
+      sync();
+    };
     c.querySelectorAll("[data-pcolor]").forEach((i) => (i.oninput = () => { customizer.set({ providerColors: { ...ap().providerColors, [i.dataset.pcolor]: i.value } }); }));
     const cliBox = c.querySelector("[data-cliicons]"); const cliFile = c.querySelector("[data-clifile]"); let cliKey = "";
     const cliRedraw = () => { if (cliBox) cliBox.innerHTML = cliIconRowsHtml(ap()); };

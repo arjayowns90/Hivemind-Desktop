@@ -31,7 +31,7 @@ describe("v1.2.1: Commands strip inline above the chat box, still a movable dock
     assert.deepEqual(F.findTabs(out, "commands").node.panels, ["commands"]);
     const back = F.movePanel(out, "commands", "chat", "center");
     assert.ok(F.commandsAttached(back), "drop on Chat -> back above the composer");
-    assert.deepEqual(F.findTabs(back, "chat").node.panels, ["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"], "never stacked as a Chat tab");
+    assert.deepEqual(F.findTabs(back, "chat").node.panels, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"], "never stacked as a Chat tab");
     const closed = F.removePanel(t0, "commands");
     assert.ok(F.commandsAttached(F.addPanel(closed, "commands")), "re-open from the Layout menu");
     assert.deepEqual(F.validateTree(back), back);

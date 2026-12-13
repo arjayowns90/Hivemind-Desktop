@@ -258,10 +258,10 @@ test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async 
 });
 
 test("dock: Scheduled is a fixed panel (14 since v1.2.22 added Browser) and a center-stage tab", () => {
-  assert.equal(F.PANEL_IDS.length, 14);
+  assert.equal(F.PANEL_IDS.length, 15);
   assert.ok(F.PANEL_IDS.includes("scheduled"));
   assert.equal(F.PANEL_TITLES.scheduled, "Scheduled");
-  assert.deepEqual(F.STAGE_PANELS, ["chat", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
+  assert.deepEqual(F.STAGE_PANELS, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
   for (const name of F.BUILTIN_PROFILE_NAMES) {
     const tree = F.builtinTree(name);
     assert.ok(F.hasPanel(tree, "scheduled"), name);

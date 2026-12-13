@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.23 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.24 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.23");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.23");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.23"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.23"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.23/);
+    assert.equal(pkg.version, "1.2.24");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.24");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.24"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.24"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.24/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -918,7 +918,7 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
     assert.deepEqual([shot.width, shot.height], [1920, 1240], "high-res 2x splash frame");
     const log = read("CHANGELOG.md"); const v = log.slice(log.indexOf("## v1.2.7"), log.indexOf("## v1.2.6"));
     for (const s of ["New launch splash and honeycomb window reveal", "stepped hexagonal layers", "Electric flashes", "Honey drops", "Honeycomb reveal", "Updated screenshots"]) assert.ok(v.includes(s), s);
-    assert.match(read("scripts", "v12_docs_screenshots.mjs"), /const SHOTS = 7;/);
+    assert.match(read("scripts", "v12_docs_screenshots.mjs"), /const SHOTS = 8;/);
   });
 });
 
