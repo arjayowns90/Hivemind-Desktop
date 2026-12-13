@@ -9,6 +9,7 @@ import { buildModelCatalog, findCatalogModel } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages } from "./context_meter.mjs";
+import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint } from "./checkpoints.mjs";
 
@@ -805,7 +806,35 @@ export class Orchestrator {
   async threadContext(threadId, { project = null } = {}) {
     let inputs = {};
     try { inputs = (await this.getContextInputs?.({ project })) || {}; } catch { inputs = {}; }
-    return computeThreadContext({ messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto" });
+    const thread = this.store.getThread?.(threadId) || null;
+    const modelHint = this.contextModelHint(thread);
+    return computeThreadContext({ thread, messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint });
+  }
+
+  /**
+   * v1.2.19: synchronous { providerId, model } of the model this thread talks to: its pinned Direct model, else Queen
+   * Bee (Fable). Never awaits routerState() so /api/threads/:id/context never blocks on a live quota refresh.
+   */
+  contextModelHint(thread) {
+    const dm = thread?.directModel?.providerId ? thread.directModel : null;
+    const providerId = dm ? dm.providerId : "fable";
+    return { providerId, model: (dm?.model || "") || null, localContextLength: null };
+  }
+
+  /** v1.2.19: is the piggybacked next-prompt suggestion on? (settings.promptSuggestions, default true) */
+  suggestionsOn() { return this.store.state?.settings?.promptSuggestions !== false; }
+
+  /**
+   * v1.2.19: strip the hidden <!--hmd-next: ...--> tag from a finished Queen / Direct reply and store the suggestion on
+   * the thread (null when the model gave none). Returns the clean reply text.
+   */
+  takeSuggestion(threadId, text) {
+    if (typeof text !== "string") return text;
+    const { cleanText, suggestion } = extractNextSuggestion(text);
+    if (threadId && this.suggestionsOn() && typeof this.store.setThreadSuggestion === "function") {
+      try { this.store.setThreadSuggestion(threadId, suggestion || null); } catch { /* a missing / deleted thread: nothing to store */ }
+    }
+    return cleanText;
   }
 
   /** Before the Queen runs: compact older turns when the thread reached its auto-compact limit. */
@@ -923,13 +952,21 @@ export class Orchestrator {
       // v1.2.6: model = explicit per-run model override (Direct model chat / pinned Draft model); record = extra fields
       const hasModel = typeof model === "string";
       this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: hasModel ? (model || provider.model || "") : provider.model, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: Date.now(), ...(record || {}) });
-      let handle;
+      let handle; let streamFilter = null;
       try {
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
           ...(readOnly && Array.isArray(addDirs) && addDirs.length ? { addDirs } : {}), // v1.2.15: user-granted read-only folders
-          onEvent: (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: scrubDeep(ev, this.scrub) }),
+          onEvent: (ev) => {
+            // v1.2.19: a Queen / Direct reply never shows a raw (or half-streamed) <!--hmd-next: ...--> tag
+            if ((role === "queen" || role === "direct") && ev?.type === "text" && typeof ev.text === "string") {
+              const visible = (streamFilter ||= createSuggestionStreamFilter()).push(ev.text);
+              if (!visible) return;
+              ev = { ...ev, text: visible };
+            }
+            this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: scrubDeep(ev, this.scrub) });
+          },
         });
       } catch (e) {
         this.safeUpsertWorker({ id: workerId, status: "failed", error: String(e?.message || e), endedAt: Date.now() });
@@ -948,7 +985,7 @@ export class Orchestrator {
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
-        output: res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
+        output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
       });
       return res;
     } finally {
@@ -996,7 +1033,8 @@ export class Orchestrator {
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
     // pasted recent history (handoff) instead of resuming, so switching back to 👑 Queen Bee keeps the full context.
     const stored = continuity && !this.directTurnsSinceQueen(threadId) ? this.store.cliSessionFor(threadId, runner) : null;
-    const make = async (resuming) => (typeof buildPrompt === "function" ? await buildPrompt({ resuming }) : prompt);
+    // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
+    const make = async (resuming) => { const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming }) : prompt; return this.suggestionsOn() ? `${p}\n\n${SUGGEST_PROMPT_HINT}` : p; };
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
@@ -1016,6 +1054,7 @@ export class Orchestrator {
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId };
     }
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}) };
+    if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
     return out;
   }
@@ -1737,6 +1776,8 @@ export class Orchestrator {
     else if (!resuming) lines.push("Permissions: Turbo - you may read and edit files in the project folder.");
     if (brief) lines.push("", brief);
     if (rules && !resuming) lines.push("", rules); // v1.2.15: user rules once per native session (it keeps them)
+    // v1.2.19: the hidden next-prompt suggestion line, once per native session (like the rules, the session keeps it)
+    if (!resuming && this.suggestionsOn()) lines.push("", SUGGEST_PROMPT_HINT);
     if (!resuming) {
       const all = this.store.getMessages(threadId) || [];
       const prior = all.length && all[all.length - 1]?.role === "user" ? all.slice(0, -1) : all;
@@ -1891,6 +1932,7 @@ export class Orchestrator {
         return stop(`${label} stopped.`, "stopped");
       }
       const { res, session, durationMs } = ran;
+      if (typeof res.text === "string") res.text = res.stopped ? extractNextSuggestion(res.text).cleanText : this.takeSuggestion(threadId, res.text); // v1.2.19
       let cp = null;
       if (begun) {
         try {

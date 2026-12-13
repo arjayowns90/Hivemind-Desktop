@@ -146,6 +146,8 @@
       <div class="composer" id="composerBox" data-voice="off">
         <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
         <textarea id="composer" rows="1" placeholder="Message Queen Bee or type /g /o /a /f /n..."></textarea>
+        <!-- v1.2.19: Tab-to-accept next-prompt suggestion (positioned over the empty chat box; never takes clicks) -->
+        <div class="composer-ghost" id="composerGhost" aria-hidden="true" hidden><span class="cg-text"></span><kbd class="cg-kbd">Tab</kbd></div>
         <div class="composer-tools">
           <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>
           <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>

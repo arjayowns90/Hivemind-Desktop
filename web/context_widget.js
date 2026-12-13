@@ -25,9 +25,16 @@ export function fmtTokens(n) {
 /** "ok" | "warn" (>= 75 %) | "danger" (>= 90 %). */
 export function contextLevel(pct) { const p = Number(pct) || 0; return p >= DANGER_PCT ? "danger" : p >= WARN_PCT ? "warn" : "ok"; }
 
-/** Pill state: { text: "18%", level, ring (0..1) }. */
+/** v1.2.19: CLI origin -> the name shown on a synced (untouched imported) chat. */
+export const ARCHIVE_SOURCES = Object.freeze({ claude: "Claude Code", codex: "GPT / Codex", antigravity: "Antigravity" });
+export const archiveSourceName = (origin) => ARCHIVE_SOURCES[origin] || (origin ? String(origin).charAt(0).toUpperCase() + String(origin).slice(1) : "a CLI");
+/** v1.2.19: tooltip of the calm "Synced" pill. */
+export const syncedTip = (ctx) => `Synced archive from ${archiveSourceName(ctx?.importedFrom)} — context starts fresh if you reply or copy into a project`;
+
+/** Pill state: { text: "18%", level, ring (0..1) } - always 0..100 %; an untouched imported archive reads "Synced". */
 export function contextPill(ctx) {
-  const pct = Math.max(0, Number(ctx?.pct) || 0);
+  if (ctx?.importedArchive) return { text: "Synced", level: "synced", ring: 0, archive: true };
+  const pct = Math.min(100, Math.max(0, Number(ctx?.pct) || 0));
   return { text: `${Math.round(pct)}%`, level: contextLevel(pct), ring: Math.min(1, pct / 100) };
 }
 
@@ -44,17 +51,29 @@ export function contextSegments(ctx) {
 }
 
 /** Popover markup (the Auto-compact select carries data-ctx-select; Compact now carries data-ctx-act="compact"). */
+/** v1.2.19: the Auto-compact select (Auto (400K) / 1M / 500K / 400K / 300K). */
+export function presetSelectHtml(ctx) {
+  const presets = Array.isArray(ctx?.presets) ? ctx.presets : [];
+  return `<label class="ctx-row"><span>Auto-compact at</span><select data-ctx-select aria-label="Auto-compact at">${presets.map((p) => `<option value="${esc(p.value)}"${String(p.value) === String(ctx.autoCompactAt) ? " selected" : ""}>${esc(p.label)}${p.wouldCompactNow ? " · Would compact now" : ""}</option>`).join("")}</select></label>`;
+}
+
 export function contextPopoverHtml(ctx, { busy = false } = {}) {
   if (!ctx) return `<div class="ctx-h">Context</div><div class="ctx-empty">Start a chat to measure its context window.</div>`;
-  const level = contextLevel(ctx.pct);
-  const pct = Number(ctx.pct) || 0;
+  if (ctx.importedArchive) {
+    return `<div class="ctx-h">Context</div>
+    <div class="ctx-top"><span class="ctx-used synced">Synced archive</span><span class="ctx-num">${esc(archiveSourceName(ctx.importedFrom))}</span></div>
+    <p class="ctx-archive" data-ctx-archive>This chat was synced from ${esc(archiveSourceName(ctx.importedFrom))} and has not been continued in Hivemind yet, so none of it is in a context window. Context starts fresh if you reply or copy it into a project.</p>
+    ${presetSelectHtml(ctx)}`;
+  }
+  const pct = Math.min(100, Math.max(0, Number(ctx.pct) || 0));
+  const level = contextLevel(pct);
   const segs = contextSegments(ctx);
   const presets = Array.isArray(ctx.presets) ? ctx.presets : [];
   const cur = presets.find((p) => String(p.value) === String(ctx.autoCompactAt)) || presets[0] || null;
   return `<div class="ctx-h">Context</div>
     <div class="ctx-top"><span class="ctx-used ${level}">${esc(pct >= 10 ? Math.round(pct) : pct.toFixed(1))}% used</span><span class="ctx-num">${esc(fmtTokens(ctx.usedTokens))} / ${esc(fmtTokens(ctx.limitTokens))}</span></div>
     <div class="ctx-bar" role="img" aria-label="${esc(`${Math.round(pct)}% of the context window used`)}">${segs.filter((s) => s.width > 0).map((s) => `<i style="width:${s.width}%;background:${s.color}" title="${esc(`${s.label}: ${fmtTokens(s.tokens)}`)}"></i>`).join("")}</div>
-    <label class="ctx-row"><span>Auto-compact at</span><select data-ctx-select aria-label="Auto-compact at">${presets.map((p) => `<option value="${esc(p.value)}"${String(p.value) === String(ctx.autoCompactAt) ? " selected" : ""}>${esc(p.label)}${p.wouldCompactNow ? " · Would compact now" : ""}</option>`).join("")}</select></label>
+    ${presetSelectHtml(ctx)}
     ${cur?.wouldCompactNow ? `<div class="ctx-hint">Would compact now</div>` : ""}
     ${realUsageHtml(ctx)}
     <ul class="ctx-legend">${segs.map((s) => `<li><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${esc(fmtTokens(s.tokens))}</b></li>`).join("")}</ul>
@@ -84,8 +103,11 @@ export function createContextWidget({ pill, pop, api, getThreadId, toast = () =>
   const paint = () => {
     const st = contextPill(ctx);
     pill.dataset.level = ctx ? st.level : "ok";
-    pill.innerHTML = `${ringSvg(ctx ? st.ring : 0)}<b class="ctx-pill-pct">${ctx ? st.text : "0%"}</b>`;
-    pill.setAttribute("aria-label", `Context window usage ${ctx ? st.text : "0%"} — auto-compact settings`);
+    pill.classList.toggle("synced", Boolean(st.archive));
+    // v1.2.19: an untouched imported archive gets a calm muted "Synced" pill (no ring, no percentage)
+    pill.innerHTML = st.archive ? `<b class="ctx-pill-pct ctx-pill-synced">Synced</b>` : `${ringSvg(ctx ? st.ring : 0)}<b class="ctx-pill-pct">${ctx ? st.text : "0%"}</b>`;
+    pill.dataset.tip = st.archive ? syncedTip(ctx) : "Context window usage & auto-compact";
+    pill.setAttribute("aria-label", st.archive ? `${syncedTip(ctx)} — auto-compact settings` : `Context window usage ${ctx ? st.text : "0%"} — auto-compact settings`);
     if (open) pop.innerHTML = contextPopoverHtml(ctx, { busy });
   };
   async function refresh() {

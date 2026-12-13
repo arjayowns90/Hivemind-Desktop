@@ -310,6 +310,13 @@ body.popout .dock-head { display: none; }
 .composer:focus-within { border-color: #3a404d; }
 .composer textarea { flex: 1 1 auto; min-width: 0; width: auto; height: 40px; min-height: 40px; resize: none; border: 0; outline: 0; background: none; padding: 10px 12px; font-size: 13px; line-height: 20px; display: block; overflow-y: hidden; }
 .composer textarea::placeholder { color: var(--muted); }
+/* v1.2.19 Tab-to-accept next-prompt ghost: sits exactly over the empty textarea's text box (JS copies its offsets,
+   padding and font), never takes clicks, and hides the placeholder while shown so the two never overlap */
+.composer textarea.has-ghost::placeholder { color: transparent; }
+.composer-ghost { position: absolute; z-index: 1; pointer-events: none; user-select: none; box-sizing: border-box; display: flex; align-items: flex-start; gap: 8px; overflow: hidden; white-space: nowrap; color: var(--muted); opacity: .78; }
+.composer-ghost[hidden] { display: none; }
+.composer-ghost .cg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+.composer-ghost .cg-kbd { flex: none; align-self: center; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; font: 600 10px/15px var(--mono, monospace); color: var(--muted); background: var(--surface-2, transparent); font-style: normal; }
 .composer-tools { position: static; flex: none; height: 40px; display: flex; align-items: center; gap: 1px; }
 .composer-tools .ico.sm { width: 30px; height: 30px; padding: 0; justify-content: center; }
 #btnChatVoice.on { color: #34d399; background: rgba(16,185,129,.12); }
@@ -1321,6 +1328,11 @@ body[data-palette="amber"] .sb-list li .unread-dot, body[data-palette="obsidian"
 .ctx-pill[data-level="warn"] .ctx-ring-fg { stroke: #f59e0b; } .ctx-pill[data-level="warn"] .ctx-pill-pct { color: #f59e0b; }
 .ctx-pill[data-level="danger"] .ctx-ring-fg { stroke: #ef4444; } .ctx-pill[data-level="danger"] .ctx-pill-pct { color: #ef4444; }
 .ctx-pill[data-level="danger"] { border-color: rgba(239,68,68,.5); }
+/* v1.2.19: untouched imported archive -> calm muted "Synced" pill (no ring, no red, no percentage) */
+.ctx-pill[data-level="synced"] .ctx-pill-pct, .ctx-pill .ctx-pill-synced { color: var(--muted); font-weight: 500; letter-spacing: .01em; }
+.ctx-pill[data-level="synced"] { border-color: var(--line); }
+.context-pop .ctx-used.synced { color: #8e96a3; }
+.context-pop .ctx-archive { margin: 0 0 10px; color: #a3aab6; font-size: 12px; line-height: 1.45; }
 @container (max-width: 560px) { .composer-pill.ctx-pill .ctx-pill-pct { display: inline; } }
 .context-pop { position: absolute; z-index: 21; right: 12px; bottom: calc(100% - 4px); width: min(300px, calc(100% - 24px)); padding: 12px 12px 10px; background: #16181d; color: #e6e8ec; border: 1px solid #2c313b; border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,.55); font-size: 12px; }
 .context-pop .ctx-h { font-weight: 600; font-size: 12.5px; margin-bottom: 9px; color: #f1f3f6; }

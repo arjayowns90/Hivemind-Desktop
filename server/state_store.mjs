@@ -10,6 +10,7 @@ import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } fr
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
+import { cleanSuggestion } from "./prompt_suggest.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
@@ -657,7 +658,7 @@ export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
 export const PERMISSION_MODES = ["turbo", "review", "readonly"];
 
-/** v1.2.2 settings.context ({ autoCompactAt: "auto" | 1M | 500K | 400K | 300K | 200K }). Throws on bad values. */
+/** v1.2.2 settings.context ({ autoCompactAt: "auto" | 1M | 500K | 400K | 300K }; a legacy 200K loads as 300K). Throws on bad values. */
 export const DEFAULT_CONTEXT_SETTINGS = Object.freeze({ autoCompactAt: "auto" });
 export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETTINGS) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("context settings must be an object");
@@ -830,6 +831,8 @@ function freshState() {
       // v1.2.18 Wave 4: Smart Capability Routing (on by default) + the "Remember my choice" defaults per capability.
       smartRouting: true,
       capabilityDefaults: {},
+      // v1.2.19: Tab-to-accept next-prompt suggestions piggybacked on Queen / Direct replies (zero extra AI calls).
+      promptSuggestions: true,
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1002,6 +1005,9 @@ export class StateStore {
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
     this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
     if (typeof this.state.settings.smartRouting !== "boolean") this.state.settings.smartRouting = true;
+    if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
+    // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
+    for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
     if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
@@ -1199,6 +1205,8 @@ export class StateStore {
     // v1.2.18 Wave 4: smartRouting (boolean) + capabilityDefaults (full replace; { capability: null } entries reset)
     if ("smartRouting" in patch) { if (typeof patch.smartRouting !== "boolean") throw new Error("smartRouting must be true or false"); ui.smartRouting = patch.smartRouting; }
     if ("capabilityDefaults" in patch) ui.capabilityDefaults = normalizeCapabilityDefaults(patch.capabilityDefaults);
+    // v1.2.19: Tab-to-accept next-prompt suggestions on / off
+    if ("promptSuggestions" in patch) { if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false"); ui.promptSuggestions = patch.promptSuggestions; }
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
@@ -1301,6 +1309,22 @@ export class StateStore {
   }
 
   getThread(id) { return this.state.threads.find((t) => t.id === id) || null; }
+
+  /**
+   * v1.2.19: the thread's Tab-to-accept next-prompt suggestion (a validated single line of at most 120 chars, or null).
+   * Saved in state.json; a new user message clears it. Returns the stored value.
+   */
+  setThreadSuggestion(threadId, text) {
+    const t = this.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const next = text == null ? null : cleanSuggestion(String(text));
+    if ((t.nextSuggestion ?? null) === next) return next;
+    const prev = t.nextSuggestion;
+    t.nextSuggestion = next;
+    try { this.save(); } catch (e) { t.nextSuggestion = prev; throw e; }
+    this.emit("thread", t);
+    return next;
+  }
 
   // ------------------------------------------------ v1.2.2 thread / project context-menu actions
 
@@ -1661,6 +1685,8 @@ export class StateStore {
     }
     list.push(msg);
     t.updatedAt = msg.at;
+    // v1.2.19: the user moved on - the old next-prompt suggestion no longer applies
+    if (role === "user" && t.nextSuggestion != null) { t.nextSuggestion = null; this.emit("thread", t); }
     this.save();
     this.emit("message", msg);
     // v1.2.8: a Hivemind turn on an Antigravity-imported thread refreshes its catch-up handoff file (deferred, error-safe)

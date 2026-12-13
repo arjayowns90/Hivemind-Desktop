@@ -315,6 +315,7 @@ ${customizer ? customizerHtml() : ""}`;
         : `<p class="desc" data-cap-none>No remembered choices yet — tick “Remember my choice” on a model picker card to add one.</p>`;
       c.innerHTML = `<div class="set-sec" data-routing-sec><h3>Smart Capability Routing</h3><p class="desc">Messages that need a tool only some models have (YouTube / video / PDF reading, image generation, interactive charts, code review, live web research) go straight to a model that has it. Slash commands and pinned models always win, and a model on SAVE is never used without asking.</p>
         ${tog("data-smartrouting", s.smartRouting !== false, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
+        ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt; it shows as a ghost in the empty chat box — press Tab to use it, Esc to dismiss.")}
         <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>`;
       const persist = async (patch) => {
         try {
@@ -325,6 +326,7 @@ ${customizer ? customizerHtml() : ""}`;
         } catch (e) { toast(e.message, { error: true }); rerender("routing"); }
       };
       c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
+      c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
       c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => { const next = { ...(s.capabilityDefaults || {}) }; delete next[b.dataset.capReset]; persist({ capabilityDefaults: next }); }));
       const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
     } else if (section === "voice") {

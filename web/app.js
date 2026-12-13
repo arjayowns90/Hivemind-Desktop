@@ -557,6 +557,11 @@ function renderSidebar() {
   // v1.2.5: a project picked with no threads yet stays on an empty chat (ready for a new one) instead of borrowing one.
   if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;
   const threadRow = (t, nested = false) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}${nested ? " proj-thread" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more"><span class="thr-ico" aria-hidden="true"></span>${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span><button type="button" class="thr-folder-btn" data-assign-folder="${esc(t.id)}" data-tip="${esc(folderButtonTip(t))}" aria-label="Assign to project folder">${FOLDER_SVG}</button></li>`;
+  // v1.2.19: a project row is gold ONLY when the open chat belongs to it (a native chat of that project), or when no
+  // chat is open yet (the empty new-chat state right after clicking the project). Viewing an imported or a loose chat
+  // highlights just that chat row; the top-bar #projPill still names the active workspace folder.
+  const activeThr = currentThread();
+  const projOn = (p) => (activeThr ? !activeThr.importedFrom && activeThr.projectId === p.id : p.id === st.activeProjectId);
   const rows = [];
   // v1.2.18: the group-header badges use a fixed gradient id, so an unchanged list renders byte-identical and setHtml
   // keeps the DOM (a fresh per-call id made every state push rebuild the whole sidebar).
@@ -568,7 +573,7 @@ function renderSidebar() {
     if (!folded) {
       for (const { project: p, threads } of model.folders) {
         const open = lsGet(projFoldKey(p.id)) !== "1";
-        rows.push(`<li class="proj-group${p.id === st.activeProjectId ? " on" : ""}${p.pinned ? " pinned" : ""}" data-proj-id="${esc(p.id)}" aria-expanded="${open}" data-tip="${esc(p.name)} (${threads.length} chat${threads.length === 1 ? "" : "s"})${p.pinned ? " · pinned" : ""} · right-click for more"><button type="button" class="pg-chev" data-proj-toggle="${esc(p.id)}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${open ? "▾" : "▸"}</button>${FOLDER_SVG}${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span>${threads.length ? `<span class="pg-count">${threads.length}</span>` : ""}<button type="button" class="pg-add" data-new-proj-thread="${esc(p.id)}" data-tip="New chat in ${esc(p.name)}" aria-label="New chat in ${esc(p.name)}">+</button></li>`);
+        rows.push(`<li class="proj-group${projOn(p) ? " on" : ""}${p.pinned ? " pinned" : ""}" data-proj-id="${esc(p.id)}" aria-expanded="${open}" data-tip="${esc(p.name)} (${threads.length} chat${threads.length === 1 ? "" : "s"})${p.pinned ? " · pinned" : ""} · right-click for more"><button type="button" class="pg-chev" data-proj-toggle="${esc(p.id)}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${open ? "▾" : "▸"}</button>${FOLDER_SVG}${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span>${threads.length ? `<span class="pg-count">${threads.length}</span>` : ""}<button type="button" class="pg-add" data-new-proj-thread="${esc(p.id)}" data-tip="New chat in ${esc(p.name)}" aria-label="New chat in ${esc(p.name)}">+</button></li>`);
         if (open) rows.push(...threads.map((t) => threadRow(t, true)));
       }
       rows.push(...model.loose.map((t) => threadRow(t)));
@@ -590,6 +595,46 @@ function renderSidebar() {
   setHtml($("#threadList"), rows.join(""));
   composerMenu.sync();
   $("#projPillName").textContent = activeProject()?.name || "No project";
+  renderGhost();
+}
+// ---- v1.2.19 Tab-to-accept next-prompt suggestion: a ghost line over the EMPTY chat box (zero extra AI calls; the
+// suggestion rides on the last Queen / Direct reply). Tab fills it in, Escape dismisses it, typing / pasting hides it.
+/** The suggestion to show right now, or "" (setting off, text typed, slash menu open, dismissed, none stored). */
+function ghostSuggestion() {
+  const box = $("#composer"); const t = currentThread();
+  if (!box || !t || S.st?.settings?.promptSuggestions === false) return "";
+  const sug = typeof t.nextSuggestion === "string" ? t.nextSuggestion.trim() : "";
+  if (!sug || box.value || !$("#slashPop")?.hidden) return "";
+  if (S.ghostDismissed === `${t.id}\u0000${sug}`) return "";
+  return sug;
+}
+function renderGhost() {
+  const g = $("#composerGhost"); const box = $("#composer"); if (!g || !box) return;
+  const sug = ghostSuggestion();
+  if (!sug) { if (!g.hidden) g.hidden = true; box.classList.remove("has-ghost"); return; }
+  g.querySelector(".cg-text").textContent = sug;
+  g.dataset.suggestion = sug;
+  // pixel-align with the textarea's own text box (offsets, padding, font) inside #composerBox
+  const cs = getComputedStyle(box);
+  Object.assign(g.style, { left: `${box.offsetLeft}px`, top: `${box.offsetTop}px`, width: `${box.clientWidth}px`, height: `${box.clientHeight}px`,
+    paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft,
+    fontFamily: cs.fontFamily, fontSize: cs.fontSize, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing });
+  box.classList.add("has-ghost");
+  if (g.hidden) g.hidden = false;
+}
+/** Tab: put the suggestion into the chat box (Enter then sends it, or edit it first). */
+function acceptGhost() {
+  const sug = ghostSuggestion(); const box = $("#composer"); if (!sug || !box) return false;
+  box.value = sug;
+  renderGhost();
+  box.focus(); box.setSelectionRange(sug.length, sug.length);
+  autosizeComposer();
+  return true;
+}
+function dismissGhost() {
+  const sug = ghostSuggestion(); const t = currentThread(); if (!sug || !t) return false;
+  S.ghostDismissed = `${t.id}\u0000${sug}`; renderGhost();
+  return true;
 }
 /** v1.2.18: make a project active WITHOUT switching the open chat (used when a chat inside another project is opened). */
 async function setActiveProjectQuiet(id) {
@@ -1590,7 +1635,7 @@ function renderSlash() {
   if (!rows || !rows.length) { pop.hidden = true; slashItems = []; return; }
   slashItems = rows; slashSel = Math.min(slashSel, rows.length - 1);
   pop.innerHTML = rows.map((r, i) => `<div class="slash-item${i === slashSel ? " sel" : ""}${r.kind === "skill" ? " skill" : ""}" data-i="${i}"><span class="dot${r.available ? " on" : ""}" title="${r.available ? "ready" : r.available === false ? "not installed / unavailable" : "unknown"}"></span><span class="cmd">${esc(r.cmd)}</span><span>${esc(r.label)}</span><span class="alias">${esc((r.aliases || []).join(" "))}</span></div>`).join("");
-  pop.hidden = false;
+  pop.hidden = false; renderGhost();
 }
 function acceptSlash(i = slashSel) {
   const r = slashItems[i]; if (!r) return;
@@ -1607,7 +1652,7 @@ function acceptSlash(i = slashSel) {
   }
   composer.dispatchEvent(new Event("input")); $("#slashPop").hidden = true; composer.focus(); autosizeComposer();
 }
-composer.addEventListener("input", () => { browseCommands = false; slashSel = 0; renderSlash(); autosizeComposer(); });
+composer.addEventListener("input", () => { browseCommands = false; slashSel = 0; renderSlash(); autosizeComposer(); renderGhost(); });
 // v1.2.1 slimline chat box: one row (~42 px) by default, auto-grows with the text up to COMPOSER_MAX_PX (then scrolls),
 // shrinks back when cleared / sent. The #composerResize divider sets a manual height (kept until double-click reset or
 // dragged back down to the slim size).
@@ -1651,7 +1696,12 @@ composer.addEventListener("keydown", (e) => {
   const open = !$("#slashPop").hidden;
   if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { slashSel = (slashSel + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length; renderSlash(); e.preventDefault(); return; }
   if (open && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { acceptSlash(); e.preventDefault(); return; }
-  if (open && e.key === "Escape") { $("#slashPop").hidden = true; return; }
+  if (open && e.key === "Escape") { $("#slashPop").hidden = true; renderGhost(); return; }
+  // v1.2.19: Tab accepts the ghost next-prompt suggestion, Escape dismisses it (only while it is shown)
+  if (!open && !$("#composerGhost").hidden) {
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { if (acceptGhost()) { e.preventDefault(); return; } }
+    if (e.key === "Escape" && dismissGhost()) { e.preventDefault(); e.stopPropagation(); return; }
+  }
   // v1.2.15: Enter sends (queues while the thread is busy); Alt+Enter sends right away (stops a running Queen / Direct
   // reply, or starts her turn now while only bees work). AltGr typing never reaches here as Alt+Enter.
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send({ now: e.altKey && !e.ctrlKey }); }
@@ -1837,6 +1887,8 @@ async function send(opts = {}) {
 async function sendInner({ now = false } = {}) {
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) return;
+  // v1.2.19: the open thread's old next-prompt suggestion is spent once the user sends anything (the server clears it too)
+  { const t = currentThread(); if (t?.nextSuggestion) { S.ghostDismissed = `${t.id}\u0000${String(t.nextSuggestion).trim()}`; t.nextSuggestion = null; } }
   // v1.2.2 Direct Bee Steering: the message goes to the selected queued / buzzing bee, not to a thread.
   const steer = composerMenu.relay.steer;
   if (steer) {

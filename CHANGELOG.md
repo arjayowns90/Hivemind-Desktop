@@ -2,6 +2,36 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.19
+
+**Only the open chat is highlighted in the sidebar**
+- A project folder now turns gold only when the open chat belongs to it, or when you just clicked the project and no
+  chat is open yet. Viewing an imported chat (Antigravity, Claude Code, GPT / Codex) or a loose Hivemind chat
+  highlights only that chat row. The top-bar project pill still shows the active workspace folder.
+
+**Model-aware Auto context limit and Claude Code's presets**
+- The Auto-compact presets now match Claude Code: **Auto**, **1M**, **500K**, **400K** and **300K**. 200K is gone. A
+  saved 200K threshold loads as 300K, so older settings never break.
+- **Auto** now follows the model the chat talks to: 1M for Gemini 4 and 400K for Claude, Fable, Antigravity Claude,
+  Codex and default chats. The Context popover shows the resolved value, for example `Auto (400K)` or `Auto (1M)`.
+- The context percentage never goes above 100 %. A chat that mixes imported history with new Hivemind turns estimates
+  only the recent messages Hivemind actually sends, not the whole archive.
+
+**Calm "Synced" pill for untouched imported chats**
+- An imported chat that nobody has answered in Hivemind yet shows a muted **Synced** pill instead of a red `101%`
+  ring. The tooltip names the CLI, for example "Synced archive from Claude Code — context starts fresh if you reply or copy into a project".
+  Clicking it explains that the chat is a synced archive and still lets you change the Auto-compact threshold.
+
+**Tab-to-accept next prompt suggestions (zero extra AI calls)**
+- Queen Bee and Direct model replies can end with a hidden line that suggests your likely next prompt. No extra AI
+  call or quota is used: the suggestion rides on the reply you already asked for.
+- The suggestion appears as a faint ghost line with a `Tab` badge in the empty chat box. Press `Tab` to fill it in,
+  then `Enter` to send it or edit it first. `Esc` dismisses it, and typing or pasting hides it.
+- The hidden tag never shows in the chat, not even half-typed while a reply streams. Suggestions are checked (one
+  short line, at most 120 characters, no HTML) and cleared as soon as you send a new message. Untouched imported
+  chats never get one.
+- Turn it off in **Settings → Smart Capability Routing → Tab-to-accept next prompt suggestions**.
+
 ## v1.2.18
 
 **Drag model cards to reorder them**

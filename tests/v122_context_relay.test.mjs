@@ -70,7 +70,7 @@ const queenProv = () => prov("fable", { queenOnly: true, capabilities: ["queen",
 // ======================================================================================== 1. context meter
 test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () => {
   assert.equal(estimateTokens("abcd"), 1); assert.equal(estimateTokens("abcde"), 2); assert.equal(estimateTokens(null), 0); assert.equal(estimateTokens(""), 0);
-  assert.deepEqual([...AUTO_COMPACT_PRESETS], ["auto", 1_000_000, 500_000, 400_000, 300_000, 200_000]);
+  assert.deepEqual([...AUTO_COMPACT_PRESETS], ["auto", 1_000_000, 500_000, 400_000, 300_000], "v1.2.19: Claude Code's presets, no 200K");
   const ctx = computeThreadContext({
     thread: { messages: [{ text: "x".repeat(400) }, { text: "y".repeat(40) }] },
     skills: [{ slug: "deploy", description: "Ship it", enabled: true }, { slug: "off", description: "disabled", enabled: false }],
@@ -87,15 +87,15 @@ test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () =
   assert.equal(ctx.limitTokens, 400_000, "auto = 400K");
   assert.equal(ctx.autoCompactAt, "auto");
   assert.equal(ctx.pct, Math.round((ctx.usedTokens / 400_000) * 1000) / 10);
-  assert.deepEqual(ctx.presets.map((p) => p.label), ["Auto", "1M", "500K", "400K", "300K", "200K"]);
+  assert.deepEqual(ctx.presets.map((p) => p.label), ["Auto (400K)", "1M", "500K", "400K", "300K"]);
   assert.ok(ctx.presets.every((p) => p.wouldCompactNow === false), "a small thread never compacts");
 
-  // a ~250K-token thread: only presets below the usage show "Would compact now"
-  const big = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(200_000) })), autoCompactAt: 300_000 });
-  assert.ok(big.usedTokens > 250_000 && big.usedTokens < 300_000, String(big.usedTokens));
-  assert.equal(big.limitTokens, 300_000);
-  assert.deepEqual(Object.fromEntries(big.presets.map((p) => [p.label, p.wouldCompactNow])), { Auto: false, "1M": false, "500K": false, "400K": false, "300K": false, "200K": true });
-  assert.equal(normalizeAutoCompact("auto"), "auto"); assert.equal(normalizeAutoCompact(200_000), 200_000); assert.equal(normalizeAutoCompact("500000"), 500_000);
+  // a ~325K-token thread: only presets below the usage show "Would compact now"
+  const big = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
+  assert.ok(big.usedTokens > 300_000 && big.usedTokens < 400_000, String(big.usedTokens));
+  assert.equal(big.limitTokens, 300_000); assert.equal(big.pct, 100, "v1.2.19: the displayed percentage is clamped to 100");
+  assert.deepEqual(Object.fromEntries(big.presets.map((p) => [p.label, p.wouldCompactNow])), { "Auto (400K)": false, "1M": false, "500K": false, "400K": false, "300K": true });
+  assert.equal(normalizeAutoCompact("auto"), "auto"); assert.equal(normalizeAutoCompact(200_000), 300_000, "v1.2.19: legacy 200K -> 300K"); assert.equal(normalizeAutoCompact("500000"), 500_000);
   for (const bad of [123, "1M", null, -1, 400_001]) assert.throws(() => normalizeAutoCompact(bad), /autoCompactAt/);
   assert.equal(fmtTokens(42_500), "42.5K"); assert.equal(fmtTokens(400_000), "400K"); assert.equal(fmtTokens(1_000_000), "1M"); assert.equal(fmtTokens(900), "900");
 });
@@ -132,10 +132,11 @@ test("context widget (web): pill levels, color-coded segments and the popover la
   assert.equal(segs.length, 5); assert.ok(segs.reduce((a, s) => a + s.width, 0) <= 100);
   assert.equal(segs[0].tokens, ctx.breakdown.messages);
   const html = contextPopoverHtml({ ...ctx, usedTokens: 42_500, compactable: true });
-  for (const s of ['<div class="ctx-h">Context</div>', "% used", "42.5K / 400K", "Auto-compact at", ">Auto<", ">1M<", ">500K<", ">400K<", ">300K<", ">200K<", "Messages", "System tools", "MCP tools", "System prompt", "Skills", "Compact now", "#3b82f6", "#f97316", "#10b981", "#f59e0b", "#9ca3af"]) assert.ok(html.includes(s), s);
-  const hot = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(200_000) })), autoCompactAt: 200_000 });
+  for (const s of ['<div class="ctx-h">Context</div>', "% used", "42.5K / 400K", "Auto-compact at", ">Auto (400K)<", ">1M<", ">500K<", ">400K<", ">300K<", "Messages", "System tools", "MCP tools", "System prompt", "Skills", "Compact now", "#3b82f6", "#f97316", "#10b981", "#f59e0b", "#9ca3af"]) assert.ok(html.includes(s), s);
+  assert.ok(!html.includes(">200K<"), "v1.2.19: no 200K option");
+  const hot = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
   const hotHtml = contextPopoverHtml(hot);
-  assert.match(hotHtml, /200K · Would compact now/); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
+  assert.match(hotHtml, /300K · Would compact now/); assert.match(hotHtml, />100% used</, "never above 100 %"); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
   assert.match(hotHtml, /class="ctx-used danger"/);
   assert.match(contextPopoverHtml(null), /Start a chat/);
 });
@@ -163,9 +164,10 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   // settings: validated + persisted
   assert.equal((await s.req("/api/context/settings", { autoCompactAt: 123 })).status, 400);
   assert.equal((await s.req("/api/context/settings", { autoCompactAt: "auto", extra: 1 })).status, 200, "unknown body keys are ignored");
-  assert.deepEqual((await s.post("/api/context/settings", { autoCompactAt: 200_000 })).context, { autoCompactAt: 200_000 });
-  assert.deepEqual(new StateStore({ dataDir: s.app.store.dataDir, swarmStatePath: path.join(s.root, "board.json") }).getContextSettings(), { autoCompactAt: 200_000 });
-  assert.equal((await s.get(`/api/threads/${thread.id}/context`)).limitTokens, 200_000);
+  // v1.2.19: a legacy 200K request is migrated to 300K (never refused, never stored as 200K)
+  assert.deepEqual((await s.post("/api/context/settings", { autoCompactAt: 200_000 })).context, { autoCompactAt: 300_000 });
+  assert.deepEqual(new StateStore({ dataDir: s.app.store.dataDir, swarmStatePath: path.join(s.root, "board.json") }).getContextSettings(), { autoCompactAt: 300_000 });
+  assert.equal((await s.get(`/api/threads/${thread.id}/context`)).limitTokens, 300_000);
 
   // compact now
   const c2 = await s.post(`/api/threads/${thread.id}/compact`, {});
@@ -177,9 +179,9 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   const c3 = await s.post(`/api/threads/${thread.id}/compact`, {});
   assert.equal(c3.compacted, false, "second press: nothing left to compact");
 
-  // auto-compact trigger: push the thread over the 200K limit, then message the Queen
-  for (let i = 0; i < 5; i++) s.app.store.addMessage(thread.id, { role: "worker", text: `big ${i} ${"b".repeat(180_000)}` });
-  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens >= 200_000);
+  // auto-compact trigger: push the thread over the 300K limit, then message the Queen
+  for (let i = 0; i < 5; i++) s.app.store.addMessage(thread.id, { role: "worker", text: `big ${i} ${"b".repeat(250_000)}` });
+  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens >= 300_000);
   calls.length = 0;
   await s.post(`/api/threads/${thread.id}/message`, { text: "What next?" });
   await waitFor(() => calls.some((c) => c.provider.id === "fable"), { what: "Queen run" });
@@ -188,7 +190,7 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   const after2 = s.app.store.getMessages(thread.id);
   assert.equal(after2[0].meta.compacted, true);
   assert.ok(after2[0].meta.compactedCount >= 8);
-  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens < 200_000, "compacted below the limit");
+  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens < 300_000, "compacted below the limit");
   const queenPrompt = calls.find((c) => c.provider.id === "fable").prompt;
   // v1.2.15: the 3 newest big bee turns survive compaction, but a fresh session's history clips each [worker] line
   assert.equal(queenPrompt.split("b".repeat(1000)).length - 1, 0, "raw bee output never reaches the Queen verbatim");

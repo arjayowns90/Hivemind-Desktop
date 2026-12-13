@@ -385,7 +385,7 @@ and red at 90 %. Click it for the **Context** popover:
 
 - **`% used`** and **`used / limit`** (e.g. `42.5K / 400K`), with a color-coded bar split into **Messages**, **System
   tools**, **MCP tools**, **System prompt** and **Skills**.
-- **Auto-compact at:** **Auto** (400K), **1M**, **500K**, **400K**, **300K** or **200K**. Any limit below the current
+- **Auto-compact at:** **Auto** (model-aware: 1M for Gemini 4, 400K for Claude, Fable, Codex and default), **1M**, **500K**, **400K** or **300K**. Any limit below the current
   usage is marked *Would compact now*.
 - **Compact now** condenses older turns into one short summary and keeps the latest four messages word for word.
 

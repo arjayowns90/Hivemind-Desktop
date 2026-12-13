@@ -4,9 +4,16 @@
 // trigger, never used for billing. Fixed buckets (system tools, MCP tool schemas, the base system prompt) are
 // conservative constants for what every CLI worker / the Queen carries on top of the thread itself.
 
-/** Auto-compact thresholds offered in the Context popover ("auto" resolves to AUTO_COMPACT_DEFAULT). */
-export const AUTO_COMPACT_PRESETS = Object.freeze(["auto", 1_000_000, 500_000, 400_000, 300_000, 200_000]);
+/**
+ * Auto-compact thresholds offered in the Context popover (Claude Code's own presets). "auto" resolves to the active
+ * model's context window (modelContextLimit), falling back to AUTO_COMPACT_DEFAULT.
+ */
+export const AUTO_COMPACT_PRESETS = Object.freeze(["auto", 1_000_000, 500_000, 400_000, 300_000]);
 export const AUTO_COMPACT_DEFAULT = 400_000;
+/** v1.2.19: retired presets -> their replacement (a saved 200K threshold loads as 300K). */
+export const LEGACY_AUTO_COMPACT = Object.freeze({ 200_000: 300_000 });
+/** v1.2.19: how many recent messages Hivemind actually sends as history (Queen handoff / Direct handoff tail). */
+export const CONTEXT_TAIL_MESSAGES = 20;
 
 /** Built-in CLI tool definitions (Read / Edit / Bash / Grep ...) carried by every run. */
 export const SYSTEM_TOOLS_TOKENS = 8_000;
@@ -20,17 +27,41 @@ export const MESSAGE_OVERHEAD_TOKENS = 4;
 /** Deterministic fast token estimate: ceil(chars / 4). */
 export function estimateTokens(text) { return Math.ceil(String(text || "").length / 4); }
 
-/** "auto" / number -> concrete token limit. Unknown values fall back to the default. */
-export function resolveAutoCompact(value) {
-  if (value === "auto" || value == null) return AUTO_COMPACT_DEFAULT;
+/**
+ * v1.2.19: the context window of the model a thread talks to. A live local server's reported context length wins;
+ * Gemini 4 -> 1M; Claude / Fable / Antigravity Claude / Codex (GPT-5 / GPT-6) -> 400K; anything else -> 400K.
+ */
+export function modelContextLimit({ providerId = null, model = null, localContextLength = null } = {}) {
+  const local = Number(localContextLength);
+  if (Number.isFinite(local) && local > 0) return Math.round(local);
+  const pid = String(providerId || "").toLowerCase();
+  const m = String(model || "");
+  if (pid === "gemini" || /^gemini-4/i.test(m)) return 1_000_000;
+  if (["claude", "fable", "gclaude", "codex"].includes(pid) || /^claude|^gpt-6|^gpt-5/i.test(m)) return 400_000;
+  return AUTO_COMPACT_DEFAULT;
+}
+
+/** v1.2.19: short label of the model's window for the Context popover: "400K", "1M · Gemini 4", "32K · local". */
+export function modelContextLabel(hint = {}) {
+  const n = modelContextLimit(hint || {});
+  const local = Number(hint?.localContextLength) > 0;
+  const gemini = !local && (String(hint?.providerId || "").toLowerCase() === "gemini" || /^gemini-4/i.test(String(hint?.model || "")));
+  return `${fmtTokens(n)}${local ? " · local" : gemini ? " · Gemini 4" : ""}`;
+}
+
+/** "auto" / number -> concrete token limit ("auto" = the model's window). Unknown values fall back to the default. */
+export function resolveAutoCompact(value, modelHint = null) {
+  if (value === "auto" || value == null) return modelHint ? modelContextLimit(modelHint) : AUTO_COMPACT_DEFAULT;
   const n = Number(value);
+  if (LEGACY_AUTO_COMPACT[n]) return LEGACY_AUTO_COMPACT[n];
   return AUTO_COMPACT_PRESETS.includes(n) ? n : AUTO_COMPACT_DEFAULT;
 }
 
-/** Validate an autoCompactAt setting. Returns the clean value or throws. */
+/** Validate an autoCompactAt setting. Returns the clean value (legacy 200K -> 300K) or throws. */
 export function normalizeAutoCompact(value) {
   if (value === "auto") return "auto";
   const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof n === "number" && LEGACY_AUTO_COMPACT[n]) return LEGACY_AUTO_COMPACT[n];
   if (typeof n === "number" && AUTO_COMPACT_PRESETS.includes(n)) return n;
   throw new Error(`autoCompactAt must be one of ${AUTO_COMPACT_PRESETS.join(", ")}`);
 }
@@ -74,14 +105,59 @@ export function realUsage(messages) {
   return { turns, lastTurnTokens, windowTokens: lastTurnTokens + after, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
 }
 
+/** v1.2.19: an imported CLI chat nobody has answered in Hivemind yet (every message came from the import). */
+export function isImportedArchive(thread, messages) {
+  const msgs = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
+  return Boolean(thread?.importedFrom) && msgs.every((m) => Boolean(m?.meta?.imported));
+}
+
+/**
+ * v1.2.19: the messages Hivemind would really send for a thread that mixes imported history with native turns and has
+ * no real CLI usage yet: everything after the newest compaction summary, capped to the recent handoff tail.
+ */
+export function sentContextTail(messages, limit = CONTEXT_TAIL_MESSAGES) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  let from = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.meta?.compacted) { from = i; break; }
+  return msgs.slice(Math.max(from, msgs.length - limit));
+}
+
+/** Displayed percentage: one decimal, never above 100 (usedTokens itself stays unclamped for the compact trigger). */
+export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, used) / Math.max(1, limit)) * 1000) / 10);
+
 /**
  * Live context-window snapshot for a thread.
- *  thread: { messages?: [{ text }] } (or pass `messages` directly)
+ *  thread: { messages?: [{ text }], importedFrom? } (or pass `messages` directly)
  *  skills / rules / mcpServers: Extensions-manager entries (disabled ones are ignored)
- *  autoCompactAt: "auto" | preset number
+ *  autoCompactAt: "auto" | preset number (a legacy 200K reads as 300K)
+ *  modelHint: { providerId, model, localContextLength } of the model the thread talks to ("auto" = its window)
  */
-export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null } = {}) {
-  const msgs = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
+export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null } = {}) {
+  const all = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
+  const setting = autoCompactAt === "auto" ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
+  const autoResolvedTokens = resolveAutoCompact("auto", modelHint || {});
+  const limitTokens = setting === "auto" ? autoResolvedTokens : resolveAutoCompact(setting);
+  const meta = { autoResolvedTokens, modelContextLabel: modelContextLabel(modelHint || {}) };
+  const presetsFor = (used) => AUTO_COMPACT_PRESETS.map((value) => {
+    const lim = value === "auto" ? autoResolvedTokens : value;
+    return { value, label: value === "auto" ? `Auto (${fmtTokens(autoResolvedTokens)})` : presetLabel(value), tokens: lim, wouldCompactNow: used != null && used >= lim };
+  });
+  // v1.2.19: an untouched imported archive is not a live Hivemind session - nothing of it is in any context window yet
+  if (isImportedArchive(thread, all)) {
+    return {
+      importedArchive: true, importedFrom: thread.importedFrom,
+      usedTokens: 0, limitTokens, pct: null, autoCompactAt: setting, ...meta,
+      breakdown: { messages: 0, systemTools: 0, mcpTools: 0, systemPrompt: 0, skills: 0 },
+      messageCount: all.length, compactable: false,
+      presets: presetsFor(null),
+    };
+  }
+  // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
+  const real = realUsage(all);
+  // v1.2.19: imported history + native turns -> estimate only the bounded tail Hivemind actually sends (never re-count
+  // hundreds of ancient pre-compaction imported messages once real CLI usage arrives)
+  const mixed = all.some((m) => m?.meta?.imported);
+  const msgs = mixed ? sentContextTail(all) : all;
   const messageTokens = msgs.reduce((sum, m) => sum + estimateTokens(m?.text) + MESSAGE_OVERHEAD_TOKENS, 0);
   const skillTokens = enabledOnly(skills).reduce((sum, s) => sum + estimateTokens(`/${s.slug || s.name || ""} ${s.description || ""}`) + 8, 0);
   const ruleTokens = enabledOnly(rules).reduce((sum, r) => sum + (Number.isFinite(r.bytes) ? Math.ceil(r.bytes / 4) : estimateTokens(r.text)), 0);
@@ -93,20 +169,17 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     skills: skillTokens,
   };
   const estimated = Object.values(breakdown).reduce((a, b) => a + b, 0);
-  // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
-  const real = realUsage(msgs);
   const usedTokens = real ? Math.max(estimated, real.windowTokens) : estimated;
-  const setting = autoCompactAt === "auto" || AUTO_COMPACT_PRESETS.includes(Number(autoCompactAt)) ? (autoCompactAt === "auto" ? "auto" : Number(autoCompactAt)) : "auto";
-  const limitTokens = resolveAutoCompact(setting);
   return {
     usedTokens, limitTokens,
-    pct: Math.round((usedTokens / limitTokens) * 1000) / 10,
-    autoCompactAt: setting,
+    pct: clampPct(usedTokens, limitTokens),
+    autoCompactAt: setting, ...meta,
     breakdown,
-    messageCount: msgs.length,
-    compactable: msgs.length > 4,
+    messageCount: all.length,
+    compactable: all.length > 4,
+    ...(mixed ? { tailMessages: msgs.length } : {}),
     ...(real ? { source: "real", estimatedTokens: estimated, real } : {}),
-    presets: AUTO_COMPACT_PRESETS.map((value) => ({ value, label: presetLabel(value), wouldCompactNow: usedTokens >= resolveAutoCompact(value) })),
+    presets: presetsFor(usedTokens),
   };
 }
 
