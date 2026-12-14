@@ -2,6 +2,76 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.32
+
+**Faster Queen Bee: Fast Coordinator vs Deep Queen**
+- **New:** routine turns (quick questions, short replies, status checks, protocol switches, simple dispatches and
+  reviews of clean results) now go to a **Fast Coordinator**, which defaults to Sonnet 5.5 Medium, so they answer in
+  seconds. **Deep Queen** (Fable 5.2 High) still handles `/queen` (or `/deep`) messages, multi-step architecture and
+  design, tough root-cause debugging, worker failure recovery and release / wave sign-off. Every reply footer shows
+  which one answered.
+- **New:** **Settings › Smart Capability Routing › Queen Speed** turns the Fast Coordinator on or off (off = Deep Queen
+  for every turn) and picks its model and effort, next to the Scout / Big Reads picker.
+
+**Smart small-task batching & one consolidated batch review**
+- **Changed:** Queen Bee now bundles 2–4 small related tweaks (tiny UI, CSS, copy or test changes in the same area)
+  into one combined worker bee instead of starting a separate bee for each. Large independent workstreams still run in
+  parallel under **Full Tilt**.
+- **Changed:** a bee that finishes cleanly no longer waits for its own review. Queen Bee reviews the whole batch once,
+  after its last bee finishes. A bee that fails, errors or hits a hard block wakes an immediate Deep Queen review, so
+  problems are never delayed.
+
+**GPU-only GPU / VRAM anti-lockup limits (gaming never stalls coding bees)**
+- **Fixed:** **Max GPU load** and **Max VRAM use** now hold back only real GPU-heavy jobs: items marked `"gpu": true`
+  plus Unreal Engine / UE5 cooks, Blender, Ollama / LM Studio and other local LLMs, CUDA / ROCm / PyTorch training,
+  ComfyUI / Stable Diffusion and NVENC / AMF encodes, along with local models. Plain coding, JS / TS / Node tests,
+  Rust / Cargo and Tauri builds keep running while a game uses 95% of your VRAM.
+- **New:** a **Max CPU load** guard (default 95%, 100 = off) holds back heavy build / test bees when the CPU is
+  saturated. **Settings › Hardware & Anti-Lockup** now shows all four limits (free RAM, CPU, GPU, VRAM), with a note
+  that GPU / VRAM limits apply only to GPU-heavy jobs.
+
+**Slim docked Queen Bee question panel & instant send while bees run**
+- **Changed:** active Queen Bee choice cards now dock in a slim panel directly above the chat box instead of taking up
+  the chat stream. It shows one question at a time with pager arrows, thin numbered options, an optional *Other* box,
+  and **Skip**, **Continue / Submit**, collapse and close controls.
+- **Fixed:** answering a Queen Bee question card while worker bees are busy now sends right away without queueing,
+  stopping any running bee or touching your unsent chat draft, with a single user message per submit.
+
+**Tighter two-row chat box, hover-expanding pills & closed worker bubbles**
+- **Changed:** dragging the chat box resize handle down reaches a tight two-row height (one text line right above the
+  controls row, with no dead strip) before snapping to a single line, and remembers your chosen height across reloads.
+- **Changed:** the Model, Permissions and Context pills in the chat box show just their icons at rest (with the Context
+  ring filled) and smoothly expand on hover, keyboard focus or when their menu is open without shifting the chat box.
+- **Changed:** newly started worker bubbles (and *Worked for …* summary rows) now start collapsed by default while
+  their timer keeps ticking; opening a bubble stays open through live updates and completion.
+
+**25 MB chat image attachments with automatic shrink**
+- **New:** paste or attach images up to **25 MB**. Large images are shrunk automatically off the main thread to stay
+  under 3 MB while keeping their aspect ratio, with a note and tooltip showing the original and new sizes. Smaller
+  images pass through unchanged, animated GIFs over 3 MB and files over 25 MB are refused cleanly, and errors leave your
+  chat draft intact.
+
+**Narrow side panels & compact usage day labels**
+- **Fixed:** **Model Controls** switches to a clean vertical list when its side panel is narrow (around 130–160 px)
+  with vertical drag-to-reorder intact, **Protocol & Wave** buttons wrap cleanly inside their rounded bubble at every
+  width, and narrow panels never add horizontal scrollbars.
+- **Fixed:** the **Live Usage** weekly chart automatically switches to number-only day labels (`1`–`7`) when its panel
+  is too narrow for `Day 1`–`Day 7` without overlap, while keeping `1h`–`5h` untouched.
+
+**Offline spelling & lone-Alt window menu fixes**
+- **Fixed:** right-clicking a misspelled word now reliably shows spelling suggestions on the first click even when the
+  cursor is elsewhere, UI scale or pane zoom is changed, or the chat box is scrolled. Live auto-correct uses a tighter
+  confidence rule across common typos with zero false fixes on valid names and uncommon words.
+- **Fixed:** pressing and releasing a lone **Alt** key no longer wakes the white Windows window menu or steals focus
+  from the chat box, while **Alt+Space**, **Alt+Enter**, **Alt+L**, **Alt+F4** and **AltGr** keep working normally.
+
+**Seasonal pile along the chat box rooftop**
+- **New:** Winter snow, Autumn leaves and Spring petals now build into a clearly visible drift (up to 17 px tall) along
+  the top outside edge of the chat box. The snow is bright with a crisp crest highlight and a soft cool rim, and the
+  leaf and petal clusters are richer, so the pile stands out on dark backgrounds without ever covering your text. It
+  hands off cleanly to the top of the docked question panel when that is open, and respects **Off** and reduced-motion
+  preferences.
+
 ## v1.2.31
 
 **Gemini (`agy` 1.5.30) bee reports**

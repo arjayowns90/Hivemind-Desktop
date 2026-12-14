@@ -161,15 +161,15 @@ describe("v1.2.30 Bees panel: sorting + pagination (pure render)", () => {
 });
 
 describe("v1.2.30 wiring, version, changelog", () => {
-  test("app.js wires Show more / Show all / filter; version 1.2.31; CHANGELOG entry; suite in npm test", () => {
+  test("app.js wires Show more / Show all / filter; version 1.2.32; CHANGELOG entry; suite in npm test", () => {
     const app = read("web", "app.js");
     assert.match(app, /data-more-finished[^\n]*beesFinishedShown \+= FINISHED_PAGE/);
     assert.match(app, /data-all-finished[^\n]*beesFinishedShown = Infinity/);
     assert.match(app, /finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter/);
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.31");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.31");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.31"$/m);
+    assert.equal(pkg.version, "1.2.32");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.30$/m);
     assert.ok(pkg.scripts.test.includes("tests/v1230_bee_history_pagination.test.mjs"));
   });

@@ -7,12 +7,10 @@ import { editableTarget } from "./context_menu.js";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const MIRROR_PROPS = [
-  "direction", "boxSizing", "width", "overflowX", "overflowY",
-  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle",
-  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "fontStyle", "fontVariant", "fontWeight", "fontStretch", "fontSize", "fontSizeAdjust",
   "lineHeight", "fontFamily", "textAlign", "textTransform", "textIndent", "textDecoration",
-  "letterSpacing", "wordSpacing", "tabSize",
+  "letterSpacing", "wordSpacing", "tabSize", "overflowWrap", "wordBreak",
 ];
 
 /** True when `el` is an editable text field where spelling suggestions should appear. */
@@ -37,11 +35,17 @@ export function caretOffsetFromPoint(field, clientX, clientY, { doc = document, 
   // Keyboard context menu (ContextMenu / Shift+F10) or synthetic event with no coordinates -> use current caret
   if (!clientX && !clientY) return Math.min(val.length, Math.max(0, field.selectionStart ?? 0));
 
-  // If the user explicitly selected a single word inside the field, honour that selection
-  try {
-    const a = field.selectionStart; const b = field.selectionEnd;
-    if (a != null && b != null && b > a && b - a <= 64 && !/\s/.test(val.slice(a, b))) return a;
-  } catch { /* input type without selection API */ }
+  const fr = field.getBoundingClientRect();
+  // Account for CSS zoom on ancestors (.app-root --ui-scale and per-pane style.zoom): mirror lives on body at 1x.
+  const rawScaleX = field.offsetWidth > 0 ? fr.width / field.offsetWidth : 1;
+  const rawScaleY = field.offsetHeight > 0 ? fr.height / field.offsetHeight : 1;
+  const scaleX = Number.isFinite(rawScaleX) && rawScaleX > 0.05 ? rawScaleX : 1;
+  const scaleY = Number.isFinite(rawScaleY) && rawScaleY > 0.05 ? rawScaleY : 1;
+  const localX = (clientX - fr.left) / scaleX - (field.clientLeft || 0);
+  const localY = (clientY - fr.top) / scaleY - (field.clientTop || 0);
+  if (localX < -2 || localY < -2) return -1;
+  if (field.clientWidth > 0 && localX > field.clientWidth + 2) return -1;
+  if (field.clientHeight > 0 && localY > field.clientHeight + 2) return -1;
 
   let mirror = doc.getElementById("__hmdSpellMirror");
   if (!mirror) {
@@ -53,17 +57,29 @@ export function caretOffsetFromPoint(field, clientX, clientY, { doc = document, 
   }
   const cs = win.getComputedStyle(field);
   for (const p of MIRROR_PROPS) mirror.style[p] = cs[p];
-  mirror.style.whiteSpace = field.tagName === "TEXTAREA" ? "pre-wrap" : "pre";
-  mirror.style.wordWrap = field.tagName === "TEXTAREA" ? "break-word" : "normal";
+  const isTextarea = field.tagName === "TEXTAREA";
+  mirror.style.boxSizing = "border-box";
+  mirror.style.borderWidth = "0px";
+  mirror.style.borderStyle = "none";
+  mirror.style.overflowX = "hidden";
+  mirror.style.overflowY = "hidden";
+  mirror.style.whiteSpace = isTextarea ? "pre-wrap" : "pre";
+  if (isTextarea) {
+    if (!mirror.style.overflowWrap || mirror.style.overflowWrap === "normal") mirror.style.overflowWrap = "break-word";
+    // Match exact clientWidth (excludes any active vertical scrollbar so line wraps match 1:1)
+    mirror.style.width = field.clientWidth > 0 ? `${field.clientWidth}px` : cs.width;
+  } else {
+    mirror.style.overflowWrap = "normal";
+    mirror.style.width = "auto";
+  }
   mirror.style.height = "auto";
   mirror.textContent = val;
 
   const tn = mirror.firstChild;
   if (!tn || tn.nodeType !== 3) return -1;
-  const fr = field.getBoundingClientRect();
   const mr = mirror.getBoundingClientRect();
-  const tx = mr.left + (clientX - fr.left) + (field.scrollLeft || 0);
-  const ty = mr.top + (clientY - fr.top) + (field.scrollTop || 0);
+  const tx = mr.left + localX + (field.scrollLeft || 0);
+  const ty = mr.top + localY + (field.scrollTop || 0);
 
   const range = doc.createRange();
   const rectAt = (idx) => {
@@ -72,46 +88,104 @@ export function caretOffsetFromPoint(field, clientX, clientY, { doc = document, 
     return range.getBoundingClientRect();
   };
 
-  // Binary-search for a character on the clicked visual line (handles wrapped lines cleanly)
-  let lo = 0; let hi = val.length - 1;
   let onLine = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    const r = rectAt(mid);
-    if (!r.width && !r.height) {
-      // newline character: advance or retreat
-      if (mid + 1 <= hi) lo = mid + 1;
-      else hi = mid - 1;
-      continue;
-    }
-    if (ty < r.top - 2) hi = mid - 1;
-    else if (ty > r.bottom + 2) lo = mid + 1;
-    else { onLine = mid; break; }
-  }
-  if (onLine < 0) return -1;
+  let lineTop = 0;
+  let lineBot = 0;
 
-  // Walk left/right within that visual line to locate the exact character hit
-  const lineRect = rectAt(onLine);
-  const lineTop = lineRect.top - 2;
-  const lineBot = lineRect.bottom + 2;
-  if (tx >= lineRect.left - 2 && tx <= lineRect.right + 2) return onLine;
-
-  if (tx < lineRect.left) {
-    for (let i = onLine - 1; i >= 0; i--) {
-      if (val[i] === "\n") break;
-      const r = rectAt(i);
-      if (r.bottom < lineTop || r.top > lineBot) break;
-      if (tx >= r.left - 2 && tx <= r.right + 2) return i;
-    }
+  if (!isTextarea) {
+    // Single-line <input>: text is vertically centered inside clientHeight, so skip vertical line search
+    onLine = 0;
+    const r0 = rectAt(0);
+    lineTop = r0.top - 4;
+    lineBot = r0.bottom + 4;
   } else {
-    for (let i = onLine + 1; i < val.length; i++) {
-      if (val[i] === "\n") break;
-      const r = rectAt(i);
-      if (r.bottom < lineTop || r.top > lineBot) break;
-      if (tx >= r.left - 2 && tx <= r.right + 2) return i;
+    // Binary-search for a character on the clicked visual line (handles wrapped lines, zero-rect chars & red-underline gaps)
+    const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 13) * 1.45;
+    const maxLineGap = Math.max(8, lh * 0.55);
+    let lo = 0; let hi = val.length - 1;
+    let bestIdx = -1; let bestDist = Infinity;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      let probe = mid;
+      let r = rectAt(probe);
+      if (!r.width && !r.height) {
+        // Outward search inside [lo, hi] for a measurable char without discarding either half
+        let found = -1;
+        for (let step = 1; mid - step >= lo || mid + step <= hi; step++) {
+          if (mid - step >= lo) {
+            const rl = rectAt(mid - step);
+            if (rl.width || rl.height) { found = mid - step; r = rl; break; }
+          }
+          if (mid + step <= hi) {
+            const rr = rectAt(mid + step);
+            if (rr.width || rr.height) { found = mid + step; r = rr; break; }
+          }
+        }
+        if (found < 0) break;
+        probe = found;
+      }
+      if (ty < r.top - 2) {
+        const d = r.top - ty;
+        if (d < bestDist) { bestDist = d; bestIdx = probe; }
+        hi = probe - 1;
+      } else if (ty > r.bottom + 2) {
+        const d = ty - r.bottom;
+        if (d < bestDist) { bestDist = d; bestIdx = probe; }
+        lo = probe + 1;
+      } else {
+        onLine = probe;
+        break;
+      }
     }
+    if (onLine < 0 && bestIdx >= 0 && bestDist <= maxLineGap) onLine = bestIdx;
+    if (onLine < 0) return -1;
+    const lr = rectAt(onLine);
+    lineTop = lr.top - 2;
+    lineBot = lr.bottom + 2;
   }
-  return -1;
+
+  // Locate the exact character hit along that visual line (allowing tiny subpixel kerning gaps, never far empty space)
+  let hit = -1;
+  const lineRect = rectAt(onLine);
+  if (tx >= lineRect.left - 2 && tx <= lineRect.right + 2) {
+    hit = onLine;
+  } else {
+    let nearIdx = -1; let nearDist = Infinity;
+    const consider = (idx, r) => {
+      if (!r.width && !r.height) return false;
+      if (tx >= r.left - 2 && tx <= r.right + 2) { hit = idx; return true; }
+      const d = tx < r.left ? r.left - tx : tx - r.right;
+      if (d < nearDist) { nearDist = d; nearIdx = idx; }
+      return false;
+    };
+    consider(onLine, lineRect);
+    if (hit < 0 && tx < lineRect.left) {
+      for (let i = onLine - 1; i >= 0; i--) {
+        if (val[i] === "\n") break;
+        const r = rectAt(i);
+        if (isTextarea && (r.bottom < lineTop || r.top > lineBot)) break;
+        if (consider(i, r)) break;
+        if (r.right < tx - 6) break;
+      }
+    } else if (hit < 0) {
+      for (let i = onLine + 1; i < val.length; i++) {
+        if (val[i] === "\n") break;
+        const r = rectAt(i);
+        if (isTextarea && (r.bottom < lineTop || r.top > lineBot)) break;
+        if (consider(i, r)) break;
+        if (r.left > tx + 6) break;
+      }
+    }
+    if (hit < 0 && nearIdx >= 0 && nearDist <= 4) hit = nearIdx;
+  }
+
+  if (hit < 0) return -1;
+  // If the user explicitly selected a single word and right-clicked inside that selection, honour the selection start
+  try {
+    const a = field.selectionStart; const b = field.selectionEnd;
+    if (a != null && b != null && b > a && b - a <= 64 && hit >= a && hit <= b && !/\s/.test(val.slice(a, b))) return a;
+  } catch { /* input type without selection API */ }
+  return hit;
 }
 
 /** Replace [start, end] inside an <input>/<textarea> via execCommand("insertText") so native Ctrl+Z undo keeps working. */
@@ -158,7 +232,9 @@ export function createSpellController({
   // Lazy-load dictionary on first focus or right-click in any spellable field (never at boot)
   doc.addEventListener("focusin", (e) => { if (isSpellableField(e.target)) engine.ensureLoaded().catch(() => {}); }, true);
   doc.addEventListener("pointerdown", (e) => { if (e.button === 2 && isSpellableField(e.target)) engine.ensureLoaded().catch(() => {}); }, true);
-  doc.addEventListener("contextmenu", (e) => { lastCtxEvent = e; }, true);
+  doc.addEventListener("contextmenu", (e) => {
+    lastCtxEvent = { target: e.target, clientX: e.clientX, clientY: e.clientY };
+  }, true);
 
   function clearUndoTimer() {
     if (lastFix?.timer) { clearTimeout(lastFix.timer); lastFix.timer = null; }
@@ -281,12 +357,30 @@ export function createSpellController({
     }
   }
 
-  function menuItems(st) {
+  function prepareForMenu(target, evt = null, { timeoutMs = 400 } = {}) {
+    if (evt && (evt.clientX || evt.clientY || evt.target)) {
+      lastCtxEvent = { target: evt.target || target, clientX: evt.clientX || 0, clientY: evt.clientY || 0 };
+    }
+    if (engine.isLoaded()) return null;
+    const field = editableTarget(target);
+    if (!field || !isSpellableField(field)) return null;
+    const hasText = (field.tagName === "INPUT" || field.tagName === "TEXTAREA")
+      ? Boolean(String(field.value || "").trim())
+      : Boolean(String(field.textContent || "").trim());
+    if (!hasText) return null;
+    return Promise.race([
+      engine.ensureLoaded().catch(() => {}),
+      new Promise((r) => setTimeout(r, timeoutMs)),
+    ]);
+  }
+
+  function menuItems(st, explicitEvt = null) {
     if (!st?.editable || st.readOnly || !isSpellableField(st.field)) return [];
-    const evt = lastCtxEvent && st.field.contains(lastCtxEvent.target) ? lastCtxEvent : null;
+    const rawEvt = explicitEvt && (explicitEvt.clientX || explicitEvt.clientY || explicitEvt.target) ? explicitEvt : lastCtxEvent;
+    const evt = rawEvt && (!rawEvt.target || st.field.contains(rawEvt.target)) ? rawEvt : null;
     if (!engine.isLoaded()) {
       const target = st.field;
-      const snapEvt = evt ? { target: evt.target, clientX: evt.clientX, clientY: evt.clientY } : null;
+      const snapEvt = evt ? { target: evt.target || st.field, clientX: evt.clientX, clientY: evt.clientY } : null;
       engine.ensureLoaded().then(() => onOpenMenuRefresh?.(target, snapEvt)).catch(() => {});
       return [];
     }
@@ -530,6 +624,7 @@ export function createSpellController({
   }
 
   return {
+    prepareForMenu,
     menuItems,
     applyExternalFix,
     flushBeforeSend,

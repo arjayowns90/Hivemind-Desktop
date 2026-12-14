@@ -46,15 +46,15 @@ describe("v1.2.28 static: slim bubble CSS + wiring", () => {
     assert.doesNotMatch(css, /body\[data-style="(codex|claude)"\][^{]*\.chat \.msg-steps\[open\] \{/, "no style preset re-boxes the open list");
   });
   test("DOM + click-to-toggle + search-hit wiring unchanged", () => {
-    for (const s of ['<div class="wcard${collapsed.has(key) ? " collapsed" : ""}"', '<div class="wcard-h">', '<span class="wcard-name"', '<span class="wcard-prov">', '<span class="wcard-time" data-elapsed=', '<div class="wcard-b">']) assert.ok(app.includes(s), s);
+    for (const s of ['<div class="wcard${expandedWorkerCards.has(key) ? "" : " collapsed"}"', '<div class="wcard-h">', '<span class="wcard-name"', '<span class="wcard-prov">', '<span class="wcard-time" data-elapsed=', '<div class="wcard-b">']) assert.ok(app.includes(s), s);
     assert.match(app, /const h = e\.target\.closest\("\.wcard-h"\);\n\s*if \(h\) \{ const c = h\.parentElement; c\.classList\.toggle\("collapsed"\);/);
     assert.match(css, /\.chat \.msg\.search-hit \.wcard \{ box-shadow/);
   });
-  test("CHANGELOG + npm test wiring; web/styles.css stays LF; version stays 1.2.31", () => {
+  test("CHANGELOG + npm test wiring; web/styles.css stays LF; version stays 1.2.32", () => {
     const log = read("CHANGELOG.md"); const v = log.indexOf("## v1.2.28"); const next = log.indexOf("## v1.2.27");
     assert.ok(v >= 0 && next > v && /slim|Antigravity/i.test(log.slice(v, next)), "bullet under ## v1.2.28");
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.31");
+    assert.equal(pkg.version, "1.2.32");
     assert.ok(pkg.scripts.test.includes("tests/v1228_slim_bubbles.test.mjs"));
     assert.ok(!fs.readFileSync(path.join(ROOT, "web", "styles.css")).includes(13), "LF only");
   });
@@ -93,7 +93,8 @@ describe("v1.2.28 live: slim bubbles in a real headless Chrome", { skip: BROWSER
     assert.equal(o.bt, "0px", "no box when open either");
     await clickSel(".wcard-h", 0);
     assert.equal((await page.evaluate(cardJs(0))).collapsed, true);
-    assert.ok((await page.evaluate(`JSON.parse(localStorage.getItem("hmd_collapsed") || "[]").includes("w_slim_fix")`)), "collapse persisted");
+    // v1.2.32: worker bubbles start closed by default; the open / closed choice is session-only (never persisted)
+    assert.equal(await page.evaluate(`localStorage.getItem("hmd_collapsed")`), null, "no persisted collapse list: closed is the default");
   });
 
   test("every worker line is slim when collapsed; a working bee shows a pulsing provider dot", async () => {

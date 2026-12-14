@@ -320,7 +320,7 @@ describe("hardware spec awareness + anti-lockup guards", () => {
     assert.equal(DEFAULT_SAFETY.maxParallelWorkers, 6); assert.equal(DEFAULT_MAX_PARALLEL_WORKERS, 6);
     assert.equal(DEFAULT_SAFETY.claudeMaxConcurrent, 3); assert.equal(DEFAULT_SAFETY.claudeCooldownSec, 5);
     assert.equal(DEFAULT_SAFETY.localMaxConcurrent, 1);
-    assert.deepEqual({ minFreeRamGb: DEFAULT_SAFETY.minFreeRamGb, maxGpuPct: DEFAULT_SAFETY.maxGpuPct, maxVramPct: DEFAULT_SAFETY.maxVramPct, singleHeavyTask: DEFAULT_SAFETY.singleHeavyTask }, { ...HARDWARE_GUARD_DEFAULTS });
+    assert.deepEqual({ minFreeRamGb: DEFAULT_SAFETY.minFreeRamGb, maxCpuPct: DEFAULT_SAFETY.maxCpuPct, maxGpuPct: DEFAULT_SAFETY.maxGpuPct, maxVramPct: DEFAULT_SAFETY.maxVramPct, singleHeavyTask: DEFAULT_SAFETY.singleHeavyTask }, { ...HARDWARE_GUARD_DEFAULTS });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY });
     const bad = { maxParallelWorkers: [0, 13, 1.5], claudeMaxConcurrent: [0, 11], claudeCooldownSec: [-1, 121], localMaxConcurrent: [0, 5], minFreeRamGb: [1, 33, 6.5, "6"], maxGpuPct: [49, 101], maxVramPct: [49, 101] };
     for (const [k, vals] of Object.entries(bad)) for (const v of vals) assert.throws(() => normalizeSafety({ [k]: v }), new RegExp(k), `${k}=${v}`);
@@ -350,7 +350,9 @@ describe("hardware spec awareness + anti-lockup guards", () => {
     assert.equal(checkHardwareGuards({ ...s, minFreeRamGb: 4 }, { freeRamGb: 5.4 }, {}).ok, true, "threshold is configurable");
     assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 97 }, {}).ok, true, "GPU load never blocks cloud / light tasks");
     assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 97 }, { isLocal: true }).guard, "maxGpuPct");
-    assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 97 }, { isHeavy: true }).guard, "maxGpuPct");
+    // v1.2.32: GPU / VRAM limits hold back only local models and real GPU jobs, never plain heavy (CPU) build / test work
+    assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 97 }, { isHeavy: true }).ok, true, "a CPU-heavy build is never held by GPU load");
+    assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 97 }, { isHeavy: true, isGpu: true }).guard, "maxGpuPct");
     assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: 10, vramPct: 91 }, { isLocal: true }).guard, "maxVramPct");
     assert.equal(checkHardwareGuards({ ...s, maxVramPct: 95 }, { freeRamGb: 12, vramPct: 91 }, { isLocal: true }).ok, true);
     assert.equal(checkHardwareGuards(s, { freeRamGb: 12, gpuPct: null, vramPct: null }, { isLocal: true }).ok, true, "unknown readings never block");
@@ -471,7 +473,7 @@ describe("hardware spec awareness + anti-lockup guards", () => {
     const { get, post } = json(app.url);
     try {
       const h = await get("/api/hardware");
-      assert.deepEqual(h.specs, TEST_SPECS); assert.equal(h.live.freeRamGb, 11.5); assert.deepEqual(h.guards, { minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true }); assert.equal(h.heavyActive, 0);
+      assert.deepEqual(h.specs, TEST_SPECS); assert.equal(h.live.freeRamGb, 11.5); assert.deepEqual(h.guards, { minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, maxCpuPct: 95 }); assert.equal(h.heavyActive, 0);
       const th = await (await post("/api/threads", { title: "hw" })).json();
       await post(`/api/threads/${th.id}/message`, { text: "plan the next wave" });
       await waitFor(() => prompts.length >= 1, { what: "queen prompt" });

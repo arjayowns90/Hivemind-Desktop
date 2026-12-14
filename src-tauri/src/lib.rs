@@ -424,6 +424,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .build()
         .map_err(|e| e.to_string())?;
     grant_local_microphone(&win, port);
+    install_alt_menu_guard(&win);
     restore_window_state(&app, &win, 360.0, 240.0);
     let _ = win.show();
     let _ = win.set_focus();
@@ -700,6 +701,52 @@ fn ensure_app_window_style(hwnd: windows::Win32::Foundation::HWND) {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
     }
 }
+
+/// Swallow lone-Alt (and F10) menu-mode activation (`WM_SYSCOMMAND` with `SC_KEYMENU` and `lParam == 0`) on frameless
+/// windows that carry `WS_SYSMENU` for Alt+Tab presence. Without this, pressing and releasing Alt alone puts the window
+/// into hidden Windows menu mode and steals focus from the chat box (so the next Down-arrow pops open the native system
+/// menu at top-left). `Alt+Space` passes `lParam == 0x20` (`' '`), `Alt+F4` sends `SC_CLOSE`, and `Alt+Tab` / `Alt+Enter`
+/// / `Alt+L` / `AltGr` / `Alt+drag` never send `SC_KEYMENU` with `lParam == 0`, so all of them keep working untouched.
+#[cfg(windows)]
+const ALT_MENU_SUBCLASS_ID: usize = 0x484D_414C;
+
+#[cfg(windows)]
+unsafe extern "system" fn alt_menu_subclass_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    subclass_id: usize,
+    _ref_data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND};
+    if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 {
+        return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(alt_menu_subclass_proc), subclass_id);
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(windows)]
+fn install_alt_menu_guard(win: &WebviewWindow) {
+    let w = win.clone();
+    let _ = win.run_on_main_thread(move || {
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        if let Ok(hwnd) = w.hwnd() {
+            // SAFETY: called on the UI thread that owns `hwnd`; subclass is removed on WM_NCDESTROY.
+            unsafe {
+                let _ = SetWindowSubclass(hwnd, Some(alt_menu_subclass_proc), ALT_MENU_SUBCLASS_ID, 0);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn install_alt_menu_guard(_win: &WebviewWindow) {}
 
 /// v1.2.16: explicitly (re-)register a window with the Windows taskbar + Alt+Tab through the shell's ITaskbarList.
 /// Windows 10 Explorer skips a window whose HSHELL_WINDOWCREATED arrived while it was DWM-cloaked, and a later
@@ -1625,6 +1672,7 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     grant_local_microphone(&main, port);
+    install_alt_menu_guard(&main);
     restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
     shell.set("Opening Hivemind...", 0.96);
     let _ = rx.recv_timeout(Duration::from_secs(10));

@@ -754,16 +754,18 @@ describe("R3-10. races: Chrome kill awaited before relaunch, Stop hold kept for 
     assert.ok(!store.getMessages(tid).some((m) => m.role === "user" && /^older/.test(m.text)), "no held message was dispatched");
   });
 
-  test("answer queued while busy goes out first after the turn; the Stop hold keeps the rest", async () => {
+  test("answer queued while Queen Bee is mid-reply goes out first after the turn; the Stop hold keeps the rest", async () => {
     const { orch, tid } = setup();
     const card = orch.offerQuestions(tid, [{ question: "Go?", multiSelect: false, options: ["Yes", "No"] }]);
     orch.messageQueues.set(tid, [orch.newQueueItem({ text: "held one" })]);
     orch.heldQueues.add(tid); // the user pressed Stop earlier
-    orch.markBusy(tid, 1);
+    // v1.2.32: an answer only queues while Queen Bee herself is replying (bees-only busy sends at once, see
+    // tests/v1231_choice_card_send_bees_busy.test.mjs)
+    orch.markBusy(tid, 1); orch.trackQueen(tid, "queen_fake", true);
     await orch.respondQuestions(tid, card.id, { answers: [{ selected: ["Yes"] }] });
     assert.deepEqual(orch.listQueue(tid).map((q) => q.text), ["Yes", "held one"]);
     assert.equal(orch.queuePausedBy(tid), "busy", "the answer is next: not labelled 'stopped'");
-    orch.markBusy(tid, -1);
+    orch.trackQueen(tid, "queen_fake", false); orch.markBusy(tid, -1);
     const d = orch.drainQueue(tid);
     assert.ok(d, "the answer is dispatched despite the hold");
     await waitIdle(orch, tid);

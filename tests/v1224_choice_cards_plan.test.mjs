@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { QUEEN_FORMAT, parseQueenOutput, cleanUserQuestions, formatQuestionAnswers, QUESTION_MAX_PER_TURN, QUESTION_MAX_OPTIONS, Orchestrator } from "../server/orchestrator.mjs";
 import { togglePlannedLine, addPlannedItem, savePlannedText } from "../server/state_store.mjs";
 import { parsePlannedDetailed } from "../server/index.mjs";
-import { choiceCardHtml } from "../web/render_utils.js";
+import { choiceCardHtml, choicePanelHtml } from "../web/render_utils.js";
 import { summarizePlan } from "../web/plan_panel.js";
 import * as F from "../web/flex_tree.js";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
@@ -75,28 +75,39 @@ describe("v1.2.24 unit: Queen Bee USER_QUESTIONS parsing & sanitization", () => 
     );
   });
 
-  test("choiceCardHtml renders pending single-select (1-click), multi-select, and compact resolved states", () => {
-    const pending = choiceCardHtml({
+  test("choiceCardHtml renders slim pending status & compact resolved states; choicePanelHtml renders docked single & multi-select panels", () => {
+    const singleMsg = {
       id: "m_1",
       meta: { questions: { id: "qc_1", status: "pending", items: [{ question: "Which build?", multiSelect: false, options: ["(Recommended) Fast", "Full"] }] } },
-    });
-    assert.match(pending, /choice-rec">Recommended<\/span>/);
-    assert.match(pending, /data-choice-instant="1"/);
-    assert.match(pending, /choice-other/);
+    };
+    const pendingStatus = choiceCardHtml(singleMsg);
+    assert.match(pendingStatus, /data-choice-status="m_1"/);
+    assert.match(pendingStatus, /Asking 1 question - waiting for your answer/);
+    assert.doesNotMatch(pendingStatus, /QUEEN BEE ASKS/i);
 
-    const multi = choiceCardHtml({
+    const singlePanel = choicePanelHtml(singleMsg, { step: 0, answers: [{ selected: [], other: "" }] });
+    assert.match(singlePanel, /\(Recommended\) Fast/);
+    assert.doesNotMatch(singlePanel, /choice-rec/);
+    assert.match(singlePanel, /Other \(write your answer\)/);
+    assert.match(singlePanel, /Submit/);
+    assert.doesNotMatch(singlePanel, /choice-pager/);
+
+    const multiMsg = {
       id: "m_2",
       meta: { questions: { id: "qc_2", status: "pending", items: [{ question: "Pick targets", multiSelect: true, options: ["Web", "Desktop"] }] } },
-    });
-    assert.match(multi, /data-choice-multi="1"/);
-    assert.match(multi, /Send choices/);
+    };
+    const multiPanel = choicePanelHtml(multiMsg, { step: 0, answers: [{ selected: [], other: "" }] });
+    assert.match(multiPanel, /data-choice-multi="1"/);
+    assert.match(multiPanel, /Multi-select/);
+    assert.match(multiPanel, /Submit/);
 
     const done = choiceCardHtml({
       id: "m_1",
       meta: { questions: { id: "qc_1", status: "answered", summary: "Fast", items: [{ question: "Which build?", multiSelect: false, options: ["Fast", "Full"] }] } },
     });
     assert.match(done, /choice-answered/);
-    assert.match(done, /✓ Fast/);
+    assert.match(done, /choice-done-ico[^>]*>✓</);
+    assert.match(done, />Fast</);
   });
 });
 
@@ -206,15 +217,21 @@ describe("v1.2.24 server + headless Chrome: choice cards & Plan panel end-to-end
   });
 
   const BROWSER = findBrowser();
-  test("real headless Chrome: clicking a choice card option + toggling a Plan panel checkbox", { skip: BROWSER ? false : "no Chrome / Edge" }, async () => {
-    const cardMsg = demo.app.orchestrator.offerQuestions(demo.threadId, [
+  test("real headless Chrome: clicking a docked choice panel option + Submit + toggling a Plan panel checkbox", { skip: BROWSER ? false : "no Chrome / Edge" }, async () => {
+    // Use a fresh native thread (seeded demo threads are imported and never show the docked panel).
+    const freshTid = demo.app.store.addThread({ title: "Choice Panel E2E", projectId: demo.projectId }).id;
+    demo.app.store.addMessage(freshTid, { role: "user", text: "Ready to ship?" });
+    const cardMsg = demo.app.orchestrator.offerQuestions(freshTid, [
       { question: "Ship choice cards?", multiSelect: false, options: ["(Recommended) Yes, ship it", "Wait"] },
     ]);
     const page = await openCdpPage(`${demo.url}/?noReveal=1#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1440, height: 900 });
     try {
-      await page.waitFor(`!!document.querySelector('[data-choice-card="${cardMsg.id}"] .choice-opt')`, 10000);
-      await page.evaluate(`document.querySelector('[data-choice-card="${cardMsg.id}"] .choice-opt').click(); true`);
-      await page.waitFor(`!document.querySelector('[data-choice-card="${cardMsg.id}"]') && !!document.querySelector('.choice-card.choice-answered')`, 8000);
+      await page.openThread(freshTid);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${cardMsg.id}"] .choice-opt')`, 10000);
+      await page.evaluate(`document.querySelector('#choiceDock [data-choice-card="${cardMsg.id}"] .choice-opt').click(); true`);
+      await page.waitFor(`!document.querySelector('#choiceDock [data-choice-submit="${cardMsg.id}"]').disabled`, 4000);
+      await page.evaluate(`document.querySelector('#choiceDock [data-choice-submit="${cardMsg.id}"]').click(); true`);
+      await page.waitFor(`!document.querySelector('#choiceDock [data-choice-card="${cardMsg.id}"]') && !!document.querySelector('.choice-card.choice-answered')`, 8000);
 
       await page.evaluate(`document.querySelector('#tabs .tab[data-tab="plan"]').click(); true`);
       await page.waitFor(`document.querySelectorAll('#view-plan .plan-item input[type="checkbox"]').length >= 2`, 8000);
@@ -238,12 +255,12 @@ describe("v1.2.24 version, changelog, sparking tray wiring & privacy", () => {
     assert.match(read("src-tauri", "capabilities", "default.json"), /"allow-win-set-tray-busy"/);
     assert.match(read("web", "app.js"), /shellInvoke\("win_set_tray_busy", \{ busy, detail \}\)/);
   });
-  test("version 1.2.31 everywhere + CHANGELOG entry + zero personal paths", () => {
+  test("version 1.2.32 everywhere + CHANGELOG entry + zero personal paths", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.31");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.31");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.31"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.31"/);
+    assert.equal(pkg.version, "1.2.32");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.32"/);
     assert.match(read("CHANGELOG.md"), /## v1\.2\.29/);
     assert.match(pkg.scripts.test, /tests\/v1224_choice_cards_plan\.test\.mjs/);
     assert.doesNotMatch(read("tests", "v1224_choice_cards_plan.test.mjs"), /[A-Z]:\\\\Users\\\\|\/Users\/|\/home\//);

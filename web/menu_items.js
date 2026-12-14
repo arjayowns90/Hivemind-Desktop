@@ -182,9 +182,9 @@ export function spellMenuItems(info, ctx = {}) {
   ];
 }
 
-export function editMenu(st, ctx) {
+export function editMenu(st, ctx, evt = null) {
   const sel = Boolean(st?.selection); const field = Boolean(st?.editable); const ro = Boolean(st?.readOnly);
-  const spell = field && !ro && typeof ctx?.spellItems === "function" ? ctx.spellItems(st) : null;
+  const spell = field && !ro && typeof ctx?.spellItems === "function" ? ctx.spellItems(st, evt) : null;
   const base = [
     { label: "Cut", icon: "✂", hint: "Ctrl+X", hidden: !field, disabled: !sel || ro, action: call(ctx.cut, st) },
     { label: "Copy", icon: "⧉", hint: "Ctrl+C", disabled: !sel, action: call(ctx.copySelection, st) },

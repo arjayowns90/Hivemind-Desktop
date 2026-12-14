@@ -126,7 +126,8 @@ describe("v1.2.13 static: reply path + indicator wiring", () => {
     assert.match(idx, /if \(!disc \|\| !t\) return getRouterState\(\);/);
   });
   test("SSE message -> immediate insert + render; Queen events never re-render the chat", () => {
-    assert.match(app, /on\("message", \(m\) => \{ if \(insertLiveMessage\(S\.st\?\.messages, m\) && m\.threadId === S\.threadId\) whenIdle\("live", \(\) => renderChat\(\)\); refreshSoon\(\); \}\);/);
+    // v1.2.32: a live message for another (docked) thread re-renders the chat panes instead of the main chat
+    assert.match(app, /on\("message", \(m\) => \{ if \(insertLiveMessage\(S\.st\?\.messages, m\)\) whenIdle\("live", \(\) => \{ if \(m\.threadId === S\.threadId\) renderChat\(\); else renderChatPanes\(\); \}\); refreshSoon\(\); \}\);/);
     assert.doesNotMatch(app, /\["approval", "message",/);
     assert.match(app, /if \(d\.role !== "queen" && d\.threadId === S\.threadId\)/);
     assert.match(read("server", "orchestrator.mjs"), /this\.emit\("worker_event", \{ workerId, threadId, providerId: provider\.id, role, event:/);

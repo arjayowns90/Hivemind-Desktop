@@ -14,7 +14,24 @@ import { psHiddenArgs, execHidden } from "./subprocess.mjs";
 const GB = 1024 ** 3;
 const round1 = (n) => Math.round(n * 10) / 10;
 
-export const HARDWARE_GUARD_DEFAULTS = Object.freeze({ minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true });
+export const HARDWARE_GUARD_DEFAULTS = Object.freeze({ minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true });
+
+/**
+ * v1.2.32 GPU-task heuristics: real GPU workloads (Unreal Engine cooks / UE5 / UnrealEditor / BuildCookRun, Blender,
+ * Ollama / LM Studio / local LLM inference, CUDA / ROCm / PyTorch GPU training, ComfyUI / Stable Diffusion, NVENC / AMF
+ * hardware video encoding). Plain JS / TS / Node tests, Rust / Cargo and Tauri builds never match.
+ */
+export const GPU_TASK_RE = /\b(?:unreal(?:\s*engine)?|ue[45]|unrealeditor(?:-cmd)?|buildcookrun|runuat|blender|ollama|lm\s?studio|llama\.cpp|vllm|local\s+llms?|llm\s+inference|cuda|rocm|pytorch|torch\.cuda|comfy\s?ui|stable[\s-]diffusion|sdxl|automatic1111|nvenc|h26[45]_nvenc|hevc_nvenc|h26[45]_amf|hevc_amf|amf\s+encod\w*|gpu\s+(?:training|inference|render\w*|encod\w*))\b/i;
+/** Task types that are pure reading / writing about something: never GPU work, whatever they mention. */
+const NON_GPU_TASK_TYPES = new Set(["read_heavy", "web_research", "summarize", "boilerplate", "scout", "read", "audit"]);
+
+/** Is a dispatch item real GPU-heavy work? Explicit "gpu": true / false wins; otherwise the heuristics above. */
+export function isGpuItem(item = {}) {
+  if (item?.gpu === true) return true;
+  if (item?.gpu === false) return false;
+  if (item?.readOnly === true || NON_GPU_TASK_TYPES.has(item?.taskType)) return false;
+  return GPU_TASK_RE.test(`${item?.task || ""} ${item?.name || ""}`);
+}
 
 // One read of the adapter name + VRAM size. Picks the adapter with the most VRAM (the discrete GPU on hybrid laptops).
 export const WINDOWS_GPU_SPEC_SCRIPT = String.raw`
@@ -104,12 +121,14 @@ const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 
 /**
  * Anti-lockup guard decision. Pure function.
- *  safety:  { minFreeRamGb, maxGpuPct, maxVramPct, singleHeavyTask }
- *  live:    { freeRamGb, gpuPct, vramPct } (null = unknown -> that guard cannot block)
- *  opts:    { isLocal, isHeavy, heavyActive }
+ *  safety:  { minFreeRamGb, maxCpuPct, maxGpuPct, maxVramPct, singleHeavyTask }
+ *  live:    { freeRamGb, cpuPct, gpuPct, vramPct } (null = unknown -> that guard cannot block)
+ *  opts:    { isLocal, isHeavy, isGpu, heavyActive }
+ * v1.2.32: GPU / VRAM limits hold back ONLY local models and real GPU-heavy jobs (isGpu), never plain CPU / RAM coding,
+ * build or test work, so a game holding 95 % VRAM never pauses coding bees. CPU-heavy work keeps the RAM + CPU guards.
  * Returns { ok: true } or { ok: false, reason, guard }.
  */
-export function checkHardwareGuards(safety = {}, live = {}, { isLocal = false, isHeavy = false, heavyActive = 0 } = {}) {
+export function checkHardwareGuards(safety = {}, live = {}, { isLocal = false, isHeavy = false, isGpu = false, heavyActive = 0 } = {}) {
   const s = { ...HARDWARE_GUARD_DEFAULTS, ...(safety || {}) };
   const l = live || {};
   if (isHeavy && s.singleHeavyTask !== false && heavyActive >= 1) {
@@ -119,7 +138,11 @@ export function checkHardwareGuards(safety = {}, live = {}, { isLocal = false, i
   if (l.freeRamGb != null && Number.isFinite(free) && intIn(s.minFreeRamGb, 1, 1024) && free < s.minFreeRamGb) {
     return { ok: false, guard: "minFreeRamGb", reason: `anti-lockup: only ${round1(free)} GB RAM free (< minFreeRamGb ${s.minFreeRamGb} GB)` };
   }
-  if (isLocal || isHeavy) {
+  const cpu = Number(l.cpuPct);
+  if (isHeavy && l.cpuPct != null && Number.isFinite(cpu) && intIn(s.maxCpuPct, 50, 99) && cpu > s.maxCpuPct) {
+    return { ok: false, guard: "maxCpuPct", reason: `anti-lockup: CPU at ${round1(cpu)}% (> maxCpuPct ${s.maxCpuPct}%), holding back heavy task` };
+  }
+  if (isLocal || isGpu) {
     const what = isLocal ? "local model" : "GPU-heavy task";
     const gpu = Number(l.gpuPct);
     if (l.gpuPct != null && Number.isFinite(gpu) && gpu > s.maxGpuPct) {
@@ -138,7 +161,7 @@ export const HEAVY_TASK_TYPES = Object.freeze(["build", "test"]);
 
 /** Is a dispatch item / pick a heavy (build / test / engine / GPU) task? */
 export function isHeavyItem(item = {}) {
-  return item?.heavy === true || HEAVY_TASK_TYPES.includes(item?.taskType);
+  return item?.heavy === true || HEAVY_TASK_TYPES.includes(item?.taskType) || isGpuItem(item);
 }
 
 /**
@@ -150,6 +173,7 @@ export class HardwareService {
   constructor({
     probe = null, getMetricsLatest = () => null, freemem = os.freemem, totalmem = os.totalmem, cpuReader = createCpuReader(),
     gpuLiveProbe = null, platform = process.platform, now = () => Date.now(), gpuCacheMs = 5000, metricsMaxAgeMs = 10_000,
+    guardCpuReader = createCpuReader(), cpuGuardWindowMs = 1000,
   } = {}) {
     this.specs = null;
     this.ready = (probe ? Promise.resolve().then(probe) : detectHardware()).then((s) => { this.specs = s || null; return this.specs; }, () => null);
@@ -157,7 +181,21 @@ export class HardwareService {
     this.gpuLiveProbe = gpuLiveProbe || (platform === "win32" ? () => runPowerShellJson(WINDOWS_GPU_LIVE_SCRIPT, { timeoutMs: 6000 }) : async () => null);
     this.now = now; this.gpuCacheMs = gpuCacheMs; this.metricsMaxAgeMs = metricsMaxAgeMs;
     this.gpuCache = null; this.gpuInflight = null; this.lastCpuPct = null;
+    // v1.2.32 maxCpuPct: the guard reads CPU over a >= 1 s window (a separate reader, so the snapshot's own sample
+    // window is untouched and back-to-back guard retries never see a noisy 0 / 100 % tick)
+    this.guardCpuReader = guardCpuReader; this.cpuGuardWindowMs = cpuGuardWindowMs; this.cpuGuard = null;
     try { this.cpuReader(); } catch { /* prime */ }
+    try { this.guardCpuReader(); this.cpuGuard = { at: this.now(), pct: null }; } catch { /* prime */ }
+  }
+
+  /** v1.2.32: CPU % for the maxCpuPct guard (fresh metrics sample first, else a >= cpuGuardWindowMs reader window). */
+  cpuForGuard() {
+    const m = this.getMetricsLatest?.() || null;
+    if (m && this.now() - (m.ts || 0) <= this.metricsMaxAgeMs && m.cpuPct != null) return m.cpuPct;
+    if (this.cpuGuard && this.now() - this.cpuGuard.at < this.cpuGuardWindowMs) return this.cpuGuard.pct;
+    let pct = null; try { pct = this.guardCpuReader(); } catch { pct = null; }
+    this.cpuGuard = { at: this.now(), pct: pct == null ? null : round1(pct) };
+    return this.cpuGuard.pct;
   }
 
   /** Cheap live readings that never spawn anything (free RAM is always live; GPU only if metrics are ON). */
@@ -198,12 +236,14 @@ export class HardwareService {
    * Guard check against live readings. The cheap guards (singleHeavyTask + minFreeRamGb, no process spawned) run
    * FIRST: an item that is blocked anyway never triggers a PowerShell GPU probe while it waits.
    */
-  async check(safety, { isLocal = false, isHeavy = false, heavyActive = 0 } = {}) {
+  async check(safety, { isLocal = false, isHeavy = false, isGpu = false, heavyActive = 0 } = {}) {
     const quick = this.liveQuick();
-    const pre = checkHardwareGuards(safety, { freeRamGb: quick.freeRamGb }, { isLocal: false, isHeavy, heavyActive });
+    const cpuPct = isHeavy ? this.cpuForGuard() : null;
+    const pre = checkHardwareGuards(safety, { freeRamGb: quick.freeRamGb, cpuPct }, { isLocal: false, isHeavy, isGpu: false, heavyActive });
     if (!pre.ok) return { ...pre, live: quick };
-    const live = await this.live({ needGpu: isLocal || isHeavy });
-    return { ...checkHardwareGuards(safety, live, { isLocal, isHeavy, heavyActive }), live };
+    // v1.2.32: only local models and real GPU-heavy jobs ever read (or wait on) the GPU
+    const live = await this.live({ needGpu: isLocal || isGpu });
+    return { ...checkHardwareGuards(safety, { ...live, cpuPct }, { isLocal, isHeavy, isGpu, heavyActive }), live };
   }
 
   /** Snapshot for GET /api/hardware and the Queen's context (never spawns anything). */
@@ -211,7 +251,7 @@ export class HardwareService {
     const s = { ...HARDWARE_GUARD_DEFAULTS, ...(safety || {}) };
     return {
       specs: this.specs, live: this.liveQuick(),
-      guards: { minFreeRamGb: s.minFreeRamGb, maxGpuPct: s.maxGpuPct, maxVramPct: s.maxVramPct, singleHeavyTask: s.singleHeavyTask !== false },
+      guards: { minFreeRamGb: s.minFreeRamGb, maxGpuPct: s.maxGpuPct, maxVramPct: s.maxVramPct, singleHeavyTask: s.singleHeavyTask !== false, maxCpuPct: s.maxCpuPct },
       ...extra,
     };
   }
@@ -228,7 +268,7 @@ export function formatHardwareContext(hw) {
     `- CPU: ${sp.cpuModel || "unknown"} · ${sp.cpuCores ?? "?"} logical cores · live ${fmt(l.cpuPct)}`,
     `- RAM: ${fmt(sp.totalRamGb ?? l.ramTotalGb, " GB")} total · ${fmt(l.freeRamGb, " GB")} free · live ${fmt(l.ramPct)} used`,
     `- GPU: ${sp.gpuModel || "unknown"} · VRAM ${fmt(sp.vramTotalGb, " GB")} · live GPU ${fmt(l.gpuPct)} · VRAM ${fmt(l.vramPct)}`,
-    `- Guards: minFreeRamGb ${g.minFreeRamGb} · maxGpuPct ${g.maxGpuPct} · maxVramPct ${g.maxVramPct} · singleHeavyTask ${g.singleHeavyTask ? "ON" : "OFF"}${hw.heavyActive != null ? ` · heavy tasks running ${hw.heavyActive}` : ""}`,
-    "- build and test items always count as heavy. Mark other engine / GPU-heavy items with \"heavy\": true. Under pressure, prefer fewer parallel items and cloud seats over local models.",
+    `- Guards: minFreeRamGb ${g.minFreeRamGb} · maxGpuPct ${g.maxGpuPct} · maxVramPct ${g.maxVramPct} · singleHeavyTask ${g.singleHeavyTask ? "ON" : "OFF"}${g.maxCpuPct != null ? ` · maxCpuPct ${g.maxCpuPct}` : ""}${hw.heavyActive != null ? ` · heavy tasks running ${hw.heavyActive}` : ""}`,
+    "- build and test items always count as heavy (RAM + CPU guards). Mark real GPU work (Unreal / UE5 cooks, Blender, local LLM inference, CUDA / PyTorch training, ComfyUI / Stable Diffusion, NVENC encodes) with \"gpu\": true: GPU / VRAM limits hold back ONLY those, so a game using the GPU never pauses coding / build / test bees. Under pressure, prefer fewer parallel items and cloud seats over local models.",
   ];
 }

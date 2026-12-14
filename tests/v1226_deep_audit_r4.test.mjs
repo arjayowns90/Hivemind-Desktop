@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { StateStore, repairStateShape } from "../server/state_store.mjs";
-import { renderMarkdown, renderInline, classifyLink, choiceCardHtml, attachmentsHtml } from "../web/render_utils.js";
+import { renderMarkdown, renderInline, classifyLink, choiceCardHtml, choicePanelHtml, attachmentsHtml } from "../web/render_utils.js";
 import { findBrowser } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
@@ -288,8 +288,12 @@ describe("R4-6. hostile markdown renders inert (pure renderers)", () => {
     assert.equal(classifyLink("https://example.com/a?b=1").kind, "web");
   });
   test("choice cards / attachments escape hostile questions, options and names", () => {
-    const html = choiceCardHtml({ id: "m\"><img onerror=1>", meta: { questions: { id: "q", status: "pending", items: [{ question: "<script>x</script>", options: ["<img src=x onerror=1>", "(recommended) \"><svg onload=1>"] }] } } });
-    assert.doesNotMatch(html, tagRe); assert.doesNotMatch(unquoted(html), /<[^>]*\son[a-z]+\s*=/i);
+    const stripSpriteSvg = (s) => s.replace(/<svg(?: class="choice-[a-z-]+")? aria-hidden="true"><use href="#i-[a-z-]+"\/><\/svg>/g, "");
+    const hostileMsg = { id: "m\"><img onerror=1>", meta: { questions: { id: "q", status: "pending", items: [{ question: "<script>x</script>", options: ["<img src=x onerror=1>", "(recommended) \"><svg onload=1>"] }] } } };
+    const statusHtml = stripSpriteSvg(choiceCardHtml(hostileMsg));
+    assert.doesNotMatch(statusHtml, tagRe); assert.doesNotMatch(unquoted(statusHtml), /<[^>]*\son[a-z]+\s*=/i);
+    const panelHtml = stripSpriteSvg(choicePanelHtml(hostileMsg, { step: 0, answers: [{ selected: [], other: "\"><script>alert(1)</script>" }] }));
+    assert.doesNotMatch(panelHtml, tagRe); assert.doesNotMatch(unquoted(panelHtml), /<[^>]*\son[a-z]+\s*=/i);
     const att = attachmentsHtml([{ name: "<img src=x onerror=1>", path: "C:\\Projects\\a\".png" }, { url: "javascript:alert(1)", name: "x" }]);
     assert.doesNotMatch(att, /<img[^>]*\sonerror/i);
   });
@@ -356,12 +360,13 @@ describe("R4-1. live: SSE drop mid-turn re-syncs busy / thinking / messages (hea
     orchestrator.markBusy(tid, 1);
     store.addMessage(tid, { role: "system", text: "", meta: { questions: { id: "q1", status: "pending", items: [{ question: "Pick one CHOICE-MARK", options: ["A", "B"] }] } } });
     await page.waitFor(isVisible("#btnStop"), 15000);
-    await page.waitFor(`document.querySelectorAll("#chatList [data-choice-card]").length === 1`, 8000);
+    await page.waitFor(`document.querySelectorAll("#chatList [data-choice-status]").length === 1 && !document.getElementById("choiceDock").hidden && document.querySelectorAll("#choiceDock [data-choice-card]").length === 1`, 8000);
     server.closeAllConnections(); // a second blip with the card open
     await sleep(500);
     orchestrator.markBusy(tid, -1);
     await page.waitFor(`!${isVisible("#btnStop")}`, 15000);
-    assert.equal(await page.evaluate(`document.querySelectorAll("#chatList [data-choice-card]").length`), 1, "card not double-rendered");
+    assert.equal(await page.evaluate(`document.querySelectorAll("#chatList [data-choice-status]").length`), 1, "stream status row not double-rendered");
+    assert.equal(await page.evaluate(`document.querySelectorAll("#choiceDock [data-choice-card]").length`), 1, "docked panel not double-rendered");
     assert.deepEqual(page.errors, []);
   });
 });

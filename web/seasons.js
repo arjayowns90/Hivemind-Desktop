@@ -20,6 +20,8 @@ const MAX_SPRAY = 320;
 const MAX_WAKES = 32;
 const STATE_KEY = "hmd_season_pack_v1";
 const STATE_SAMPLES = 96;
+const ROOF_DECAY_S = 0.010;   // gentle continuous settling/thinning so roof piles stay alive, never frozen
+const ROOF_MAX_CAP = 17;      // hard ceiling (px) for chat-box roof piles (16-18 px range: clearly visible, no commands bar above)
 
 /** Swapper order. */
 export const SEASONS = Object.freeze(["off", "winter", "spring", "summer", "autumn"]);
@@ -57,10 +59,40 @@ const SPRING_COLORS = [
  */
 export function createSeasons(canvas, { initial = "off", onChange } = {}) {
   const ctx = canvas?.getContext?.("2d") || null;
+  canvas?.setAttribute?.("aria-hidden", "true");
   let mode = isSeason(initial) ? initial : "off";
   let raf = 0;
   let running = false;
-const activeSeason = () => mode;
+  const activeSeason = () => mode;
+
+  // Reduced-motion support: disables animation and roof piles when prefers-reduced-motion: reduce is active.
+  let reducedMql = null;
+  let reducedMotion = false;
+  function readReducedMotion() {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    if (!reducedMql) reducedMql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    return Boolean(reducedMql?.matches);
+  }
+  const onReducedChange = () => {
+    const next = readReducedMotion();
+    if (next === reducedMotion) return;
+    reducedMotion = next;
+    if (mode === "off") return;
+    if (reducedMotion) {
+      stop({ keepMql: true });
+      updateCanvas();
+    } else {
+      start();
+      updateCanvas();
+    }
+  };
+  function bindReducedMql() {
+    reducedMotion = readReducedMotion();
+    reducedMql?.addEventListener?.("change", onReducedChange);
+  }
+  function unbindReducedMql() {
+    reducedMql?.removeEventListener?.("change", onReducedChange);
+  }
 
   let W = 0, H = 0, dpr = 1;
   let cols = 0;
@@ -70,6 +102,240 @@ const activeSeason = () => mode;
   const particles = [];
   const spray = [];
   const wakes = [];
+
+  // Chat-box roof piles: one per visible chat pane (#view-chat and any docked .chatpane).
+  // Reuses the same 1D height-field column model (COL_W) as the bottom bank, measured ONLY on resize / layout change.
+  const roofs = new Map(); // paneKey -> { key, el, kind, left, top, width, right, rL, rR, cols, field, nextField, seeds, profile }
+  let roofDirty = true;
+  let roofMeasureCount = 0;
+  let roofRo = null;
+  let roofMo = null;
+  let observedEls = new Set();
+  let roofPhase = 0;
+
+  function roofCapFor(season) {
+    if (season === "winter") return 17;
+    if (season === "autumn") return 16;
+    if (season === "spring") return 15;
+    return 0; // summer & off do not pile
+  }
+
+  function roofCornerGeometry(r, x) {
+    const u = Math.max(0, Math.min(r.width, x - r.left));
+    const rL = r.rL;
+    const rR = r.rR;
+    let drop = 0;
+    let taper = 1;
+    if (rL > 0.5 && u < rL) {
+      const dx = rL - u;
+      drop = rL - Math.sqrt(Math.max(0, rL * rL - dx * dx));
+      const t = Math.max(0, Math.min(1, (u - rL * 0.2) / Math.max(1, rL * 0.8)));
+      taper = t * t * (3 - 2 * t);
+    } else if (rR > 0.5 && u > r.width - rR) {
+      const rem = r.width - u;
+      const dx = rR - rem;
+      drop = rR - Math.sqrt(Math.max(0, rR * rR - dx * dx));
+      const t = Math.max(0, Math.min(1, (rem - rR * 0.2) / Math.max(1, rR * 0.8)));
+      taper = t * t * (3 - 2 * t);
+    } else {
+      const edge = Math.min(u, r.width - u);
+      if (edge < 8) {
+        const t = Math.max(0, edge / 8);
+        taper = t * t * (3 - 2 * t);
+      }
+    }
+    return { baseY: r.top + drop, taper };
+  }
+
+  function makeRoofProfile(nCols, seedOffset = 0) {
+    const prof = new Float32Array(nCols);
+    const p1 = 0.6 + seedOffset * 1.9;
+    const p2 = 2.3 + seedOffset * 3.1;
+    const p3 = 4.1 + seedOffset * 0.8;
+    for (let i = 0; i < nCols; i++) {
+      const u = nCols > 1 ? i / (nCols - 1) : 0.5;
+      // Distinct soft drifts and lower saddles in [0.22, 1.0] so the outline reads as drifted snow, not a flat bar
+      const wave =
+        0.5 +
+        0.30 * Math.sin(u * Math.PI * 3.2 + p1) +
+        0.18 * Math.sin(u * Math.PI * 6.7 + p2) +
+        0.12 * Math.cos(u * Math.PI * 11.4 + p3);
+      const shaped = Math.pow(Math.max(0, Math.min(1, wave)), 1.25);
+      prof[i] = Math.max(0.20, Math.min(1.0, 0.18 + shaped * 0.82));
+    }
+    return prof;
+  }
+
+  function readTopRadii(el, width, height) {
+    if (!el || typeof window.getComputedStyle !== "function") return [0, 0];
+    try {
+      const cs = window.getComputedStyle(el);
+      const maxR = Math.max(0, Math.min(width * 0.25, height * 0.5));
+      const rL = Math.max(0, Math.min(maxR, parseFloat(cs.borderTopLeftRadius) || 0));
+      const rR = Math.max(0, Math.min(maxR, parseFloat(cs.borderTopRightRadius) || 0));
+      return [rL, rR];
+    } catch {
+      return [0, 0];
+    }
+  }
+
+  function discoverRoofTargets() {
+    if (typeof document === "undefined" || typeof document.getElementById !== "function") return [];
+    const found = [];
+    const consider = (key, paneEl, dockEl, boxEl) => {
+      if (!paneEl || paneEl.hidden) return;
+      if (typeof paneEl.closest === "function" && paneEl.closest("#panelStore")) return;
+      let target = null;
+      let kind = "composer";
+      if (dockEl && !dockEl.hidden) {
+        const panel = dockEl.querySelector?.(".choice-panel");
+        if (panel && !panel.hidden) {
+          const pr = panel.getBoundingClientRect();
+          if (pr.width >= 40 && pr.height >= 16 && pr.bottom > 0 && pr.top < H && pr.right > 0 && pr.left < W) {
+            target = panel;
+            kind = "choiceDock";
+          }
+        }
+      }
+      if (!target && boxEl && !boxEl.hidden) {
+        const br = boxEl.getBoundingClientRect();
+        if (br.width >= 40 && br.height >= 16 && br.bottom > 0 && br.top < H && br.right > 0 && br.left < W) {
+          target = boxEl;
+          kind = "composer";
+        }
+      }
+      if (target) {
+        const rect = target.getBoundingClientRect();
+        const [rL, rR] = readTopRadii(target, rect.width, rect.height);
+        found.push({ key, paneEl, dockEl, boxEl, el: target, kind, left: rect.left, top: rect.top, width: rect.width, right: rect.right, rL, rR });
+      }
+    };
+    const mainPane = document.getElementById("view-chat");
+    if (mainPane) consider("main", mainPane, document.getElementById("choiceDock"), document.getElementById("composerBox"));
+    if (typeof document.querySelectorAll === "function") {
+      const panes = document.querySelectorAll(".chatpane");
+      for (let i = 0; i < panes.length; i++) {
+        const p = panes[i];
+        const key = `pane:${p.dataset?.chatThread || i}`;
+        consider(key, p, p.querySelector?.(".cp-choice-dock"), p.querySelector?.(".cp-form"));
+      }
+    }
+    return found;
+  }
+
+  function syncRoofObservers(targets) {
+    if (!running || reducedMotion) return;
+    if (typeof ResizeObserver === "function") {
+      if (!roofRo) {
+        roofRo = new ResizeObserver(() => { roofDirty = true; });
+      }
+      const nextObserved = new Set();
+      const dockRoot = typeof document.getElementById === "function" ? document.getElementById("dock") : null;
+      const compWrap = typeof document.getElementById === "function" ? document.getElementById("composerWrap") : null;
+      if (dockRoot) nextObserved.add(dockRoot);
+      if (compWrap) nextObserved.add(compWrap);
+      for (const t of targets) {
+        if (t.paneEl) nextObserved.add(t.paneEl);
+        if (t.el) nextObserved.add(t.el);
+        if (t.dockEl) nextObserved.add(t.dockEl);
+        if (t.boxEl) nextObserved.add(t.boxEl);
+      }
+      for (const el of observedEls) {
+        if (!nextObserved.has(el)) { try { roofRo.unobserve(el); } catch {} }
+      }
+      for (const el of nextObserved) {
+        if (!observedEls.has(el)) { try { roofRo.observe(el); } catch {} }
+      }
+      observedEls = nextObserved;
+    }
+    if (!roofMo && typeof MutationObserver === "function" && typeof document.getElementById === "function") {
+      roofMo = new MutationObserver(() => { roofDirty = true; });
+      const dockRoot = document.getElementById("dock");
+      if (dockRoot) roofMo.observe(dockRoot, { childList: true });
+      const mainPane = document.getElementById("view-chat");
+      if (mainPane) roofMo.observe(mainPane, { attributes: true, attributeFilter: ["hidden", "class"] });
+      const choiceDock = document.getElementById("choiceDock");
+      if (choiceDock) roofMo.observe(choiceDock, { attributes: true, attributeFilter: ["hidden"], childList: true });
+      for (const t of targets) {
+        if (t.dockEl && t.dockEl !== choiceDock) {
+          roofMo.observe(t.dockEl, { attributes: true, attributeFilter: ["hidden"], childList: true });
+        }
+      }
+    }
+  }
+
+  function disconnectRoofObservers() {
+    if (roofRo) { roofRo.disconnect(); roofRo = null; }
+    if (roofMo) { roofMo.disconnect(); roofMo = null; }
+    observedEls.clear();
+  }
+
+  function measureRoofs() {
+    roofDirty = false;
+    roofMeasureCount++;
+    const targets = discoverRoofTargets();
+    const seenKeys = new Set();
+    const s = activeSeason();
+    const rCap = roofCapFor(s);
+    for (let ti = 0; ti < targets.length; ti++) {
+      const t = targets[ti];
+      seenKeys.add(t.key);
+      const nCols = Math.max(2, Math.ceil(t.width / COL_W) + 1);
+      const prev = roofs.get(t.key);
+      if (prev) {
+        const widthChanged = prev.cols !== nCols;
+        if (widthChanged) {
+          const newField = new Float32Array(nCols);
+          const newSeeds = new Float32Array(nCols);
+          for (let i = 0; i < nCols; i++) {
+            const src = Math.min(prev.cols - 1, Math.round((i / (nCols - 1)) * (prev.cols - 1)));
+            newField[i] = Math.min(rCap, prev.field[src]);
+            newSeeds[i] = prev.seeds[src];
+          }
+          prev.cols = nCols;
+          prev.field = newField;
+          prev.nextField = new Float32Array(nCols);
+          prev.seeds = newSeeds;
+          prev.profile = makeRoofProfile(nCols, ti * 0.7);
+        }
+        prev.el = t.el;
+        prev.kind = t.kind;
+        prev.left = t.left;
+        prev.top = t.top;
+        prev.width = t.width;
+        prev.right = t.right;
+        prev.rL = t.rL;
+        prev.rR = t.rR;
+      } else {
+        const seeds = new Float32Array(nCols);
+        for (let i = 0; i < nCols; i++) seeds[i] = Math.random();
+        roofs.set(t.key, {
+          key: t.key,
+          el: t.el,
+          kind: t.kind,
+          left: t.left,
+          top: t.top,
+          width: t.width,
+          right: t.right,
+          rL: t.rL,
+          rR: t.rR,
+          cols: nCols,
+          field: new Float32Array(nCols),
+          nextField: new Float32Array(nCols),
+          seeds,
+          profile: makeRoofProfile(nCols, ti * 0.7),
+        });
+      }
+    }
+    for (const k of [...roofs.keys()]) {
+      if (!seenKeys.has(k)) roofs.delete(k);
+    }
+    syncRoofObservers(targets);
+  }
+
+  function clearRoofs() {
+    for (const r of roofs.values()) r.field.fill(0);
+  }
 
   const mouse = { x: -9999, y: -9999, vx: 0, vy: 0, pvx: 0, pvy: 0, active: false, lastMove: 0 };
 
@@ -271,6 +537,8 @@ const activeSeason = () => mode;
     wakes.length = 0;
     critters.reset();
     plow.reset();
+    clearRoofs();
+    roofDirty = true;
     if (cols > 0) {
       const cap = capFor(s);
       heightField.fill(cap > 0 ? Math.min(4, cap * 0.03) : 0);
@@ -320,23 +588,41 @@ const activeSeason = () => mode;
     const want = targetCount(s);
     while (particles.length < want) particles.push(spawnParticle(s, true));
     if (particles.length > want) particles.length = want;
+    roofDirty = true;
   }
 
   function updateCanvas() {
-    canvas.hidden = mode === "off";
-    canvas.style.display = mode === "off" ? "none" : "block";
+    const off = mode === "off" || reducedMotion;
+    canvas.hidden = off;
+    canvas.style.display = off ? "none" : "block";
   }
 
-  function depositAt(col, amount, cap) {
-    if (cap <= 0 || amount <= 0) return;
+  function depositInto(field, nCols, col, amount, cap, capAt) {
+    if (cap <= 0 || amount <= 0 || nCols < 2) return;
     const k = [0.10, 0.22, 0.36, 0.22, 0.10];
     for (let o = -2; o <= 2; o++) {
       const idx = col + o;
-      if (idx < 0 || idx >= cols) continue;
-      if (heightField[idx] < cap) {
-        heightField[idx] = Math.min(cap, heightField[idx] + amount * k[o + 2]);
+      if (idx < 0 || idx >= nCols) continue;
+      const localCap = capAt ? capAt(idx) : cap;
+      if (localCap > 0 && field[idx] < localCap) {
+        field[idx] = Math.min(localCap, field[idx] + amount * k[o + 2]);
       }
     }
+  }
+
+  function depositAt(col, amount, cap) {
+    depositInto(heightField, cols, col, amount, cap, null);
+  }
+
+  function depositOnRoof(r, col, amount, rCap) {
+    if (rCap <= 0 || amount <= 0) return;
+    const capAt = (idx) => {
+      const x = r.left + Math.min(r.width, idx * COL_W);
+      const { taper } = roofCornerGeometry(r, x);
+      const drift = 0.92 + 0.08 * Math.sin(roofPhase + idx * 0.17);
+      return Math.min(ROOF_MAX_CAP, rCap * taper * r.profile[idx] * drift);
+    };
+    depositInto(r.field, r.cols, col, amount, rCap, capAt);
   }
 
   function scatterParticles(mx, my, vx, vy, speed) {
@@ -613,31 +899,186 @@ const activeSeason = () => mode;
     ctx.restore();
   }
 
+  function relaxRoof(r, season, dt, rCap) {
+    const n = r.cols;
+    if (n < 2 || rCap <= 0) return;
+    const f = r.field;
+    const nf = r.nextField;
+    const maxStep = season === "autumn" ? 1.35 : 0.85;
+    nf.set(f);
+    for (let i = 0; i < n; i++) {
+      const h = f[i];
+      if (i > 0) {
+        const dL = h - f[i - 1];
+        if (dL > maxStep) {
+          const flow = (dL - maxStep) * 0.28;
+          nf[i] -= flow;
+          nf[i - 1] += flow;
+        }
+      }
+      if (i < n - 1) {
+        const dR = h - f[i + 1];
+        if (dR > maxStep) {
+          const flow = (dR - maxStep) * 0.28;
+          nf[i] -= flow;
+          nf[i + 1] += flow;
+        }
+      }
+    }
+    const decay = Math.exp(-ROOF_DECAY_S * dt);
+    for (let i = 0; i < n; i++) {
+      let v = i === 0
+        ? nf[0] * 0.92 + nf[1] * 0.08
+        : (i === n - 1 ? nf[n - 1] * 0.92 + nf[n - 2] * 0.08 : nf[i] * 0.84 + (nf[i - 1] + nf[i + 1]) * 0.08);
+      v *= decay;
+      const x = r.left + Math.min(r.width, i * COL_W);
+      const { taper } = roofCornerGeometry(r, x);
+      const localCap = Math.min(ROOF_MAX_CAP, rCap * taper * r.profile[i]);
+      f[i] = v < 0.02 ? 0 : Math.min(localCap, v);
+    }
+  }
+
+  function drawRoofPiles(season, rCap) {
+    if (rCap <= 0 || roofs.size === 0) return;
+    for (const r of roofs.values()) {
+      const n = r.cols;
+      if (n < 2 || r.width < 40) continue;
+      let maxH = 0;
+      for (let i = 0; i < n; i++) if (r.field[i] > maxH) maxH = r.field[i];
+      if (maxH <= 0.25) continue;
+
+      if (season === "winter") {
+        // Soft low undulating snow mound following the exact outer rounded top edge
+        ctx.save();
+        ctx.beginPath();
+        const x0 = r.left;
+        const g0 = roofCornerGeometry(r, x0);
+        ctx.moveTo(x0, g0.baseY - r.field[0]);
+        for (let i = 1; i < n; i++) {
+          const px = r.left + Math.min(r.width, (i - 1) * COL_W);
+          const py = roofCornerGeometry(r, px).baseY - r.field[i - 1];
+          const cx = r.left + Math.min(r.width, i * COL_W);
+          const cy = roofCornerGeometry(r, cx).baseY - r.field[i];
+          ctx.quadraticCurveTo(px, py, (px + cx) * 0.5, (py + cy) * 0.5);
+        }
+        const xEnd = r.left + r.width;
+        const gEnd = roofCornerGeometry(r, xEnd);
+        ctx.lineTo(xEnd, gEnd.baseY - r.field[n - 1]);
+        // Trace back along the exact outer top border curve so zero pixels enter the box interior
+        for (let i = n - 1; i >= 0; i--) {
+          const bx = r.left + Math.min(r.width, i * COL_W);
+          ctx.lineTo(bx, roofCornerGeometry(r, bx).baseY);
+        }
+        ctx.closePath();
+
+        // Soft cool shadow rim first (offset glow) so the drift stands out sharply against dark chat backgrounds
+        ctx.save();
+        ctx.shadowColor = "rgba(150,190,235,0.55)";
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = -0.5;
+        const grad = ctx.createLinearGradient(0, r.top - maxH, 0, r.top + Math.max(r.rL, r.rR) * 0.35 + 1);
+        grad.addColorStop(0, "rgba(255,255,255,1)");
+        grad.addColorStop(0.45, "rgba(244,250,255,0.99)");
+        grad.addColorStop(0.8, "rgba(214,232,252,0.97)");
+        grad.addColorStop(1, "rgba(178,204,234,0.95)");
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+
+        // Crisp cool contour so the snow mound reads cleanly on both dark and light presets
+        ctx.strokeStyle = "rgba(108,146,190,0.70)";
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+
+        // Crisp frost highlight along the top crest
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < n; i++) {
+          const h = r.field[i];
+          const cx = r.left + Math.min(r.width, i * COL_W);
+          const cy = roofCornerGeometry(r, cx).baseY - h;
+          if (h > 0.35) {
+            if (!penDown) { ctx.moveTo(cx, cy); penDown = true; }
+            else ctx.lineTo(cx, cy);
+          } else {
+            penDown = false;
+          }
+        }
+        ctx.strokeStyle = "rgba(255,255,255,1)";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        // Sparkle glints on the tallest drifts (stable per column, gently twinkling with the roof phase)
+        for (let i = 2; i < n - 2; i += 7) {
+          const h = r.field[i];
+          if (h < 4) continue;
+          const tw = 0.55 + 0.45 * Math.sin(roofPhase * 9 + r.seeds[i] * 12.6);
+          if (tw < 0.35) continue;
+          const cx = r.left + Math.min(r.width, i * COL_W);
+          const cy = roofCornerGeometry(r, cx).baseY - h + 1.6;
+          ctx.fillStyle = `rgba(255,255,255,${(0.55 + 0.45 * tw).toFixed(2)})`;
+          ctx.fillRect(cx - 0.6, cy - 0.6, 1.3, 1.3);
+        }
+        ctx.restore();
+      } else if (season === "autumn" || season === "spring") {
+        // Individual flat stylised leaves (autumn) or blossom petals (spring) lying at rest at varied angles
+        const isLeaf = season === "autumn";
+        const pal = isLeaf ? AUTUMN_COLORS : SPRING_COLORS;
+        const rim = isLeaf ? "rgba(58,22,6,0.62)" : "rgba(196,98,140,0.66)";
+        const minH = isLeaf ? 0.55 : 0.6;
+        const stackH = isLeaf ? 2.4 : 2.2;
+        ctx.save();
+        for (let i = 1; i < n - 1; i += 2) {
+          const h = r.field[i];
+          if (h < minH) continue;
+          const s = r.seeds[i];
+          // Organic horizontal jitter so resting leaves/petals never look grid-spaced
+          const jitterX = (s - 0.5) * COL_W * 2.1;
+          const x = Math.max(r.left + 4, Math.min(r.right - 4, r.left + Math.min(r.width, i * COL_W) + jitterX));
+          const { baseY, taper } = roofCornerGeometry(r, x);
+          if (taper < 0.22) continue;
+          // Richer clusters: up to 4 stacked leaves / petals as the pile grows taller
+          const layers = Math.max(1, Math.min(4, 1 + Math.floor(h / (stackH * 1.6))));
+          for (let layer = 0; layer < layers; layer++) {
+            const ls = layer === 0 ? s : ((s * 3.71 + 0.31 * layer + 0.173 * layer * layer) % 1);
+            const c = pal[Math.floor(ls * pal.length) % pal.length];
+            const len = isLeaf ? (4.5 + ls * 2.7) : (3.3 + ls * 2.0);
+            const halfH = isLeaf ? (1.4 + ls * 0.85) : (1.2 + ls * 0.65);
+            const ang = (((ls * 7.3) % 1) - 0.5) * (isLeaf ? 0.52 : 0.56);
+            const projHalf = halfH + Math.abs(Math.sin(ang)) * len * 0.65;
+            const maxLift = Math.max(projHalf, Math.min(rCap - projHalf, h - projHalf * 0.35));
+            const lift = layer === 0 ? projHalf : Math.max(projHalf, Math.min(rCap - projHalf, projHalf + Math.min(h - projHalf, maxLift * (0.35 + 0.22 * layer))));
+            if (lift + projHalf > rCap + 0.05) continue;
+            const py = baseY - lift;
+            const px = x + (layer === 0 ? 0 : (ls - 0.5) * 5);
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(ang);
+            ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${isLeaf ? "1" : "0.98"})`;
+            ctx.strokeStyle = rim;
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            if (isLeaf) {
+              ctx.moveTo(-len, 0);
+              ctx.quadraticCurveTo(0, -halfH * 1.4, len, 0);
+              ctx.quadraticCurveTo(0, halfH * 1.4, -len, 0);
+            } else {
+              ctx.ellipse(0, 0, len, halfH, 0, 0, Math.PI * 2);
+            }
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+    }
+  }
+
   let lastTs = performance.now();
 
-  function step(ts) {
-    raf = 0;
-    if (!running) return;
-    raf = requestAnimationFrame(step);
-    const season = activeSeason();
-    if (season === "off" || document.hidden) {
-      lastTs = ts;
-      return;
-    }
-    const nowWall = Date.now();
-    const wallGapSec = (nowWall - lastWallMs) / 1000;
-    lastWallMs = nowWall;
-    if (W <= 0 || H <= 0) resize();
-    if (wallGapSec > 0.6) {
-      applyElapsedFill(season, wallGapSec);
-    }
-    const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
-    lastTs = ts;
-    const cap = capFor(season);
-    if (nowWall - lastPersistMs >= 3000) saveStateNow();
-
-    const tSec = ts * 0.001;
+  function simulateTick(season, dt, tSec, cap, rCap) {
     const ambientWindX = Math.sin((tSec / WIND_PERIOD_S) * Math.PI * 2) * WIND_MAX_PXS;
+    roofPhase += dt * 0.05;
 
     // 1. Step wakes (moving directional wind slipstreams) & light spindrift/leaf kick-up
     for (let j = wakes.length - 1; j >= 0; j--) {
@@ -692,10 +1133,13 @@ const activeSeason = () => mode;
       const refH = season === "spring" ? cap * 0.6 : Math.max(24, H * FILL_REF_RATIO);
       baseDeposit = (cols * refH) / (FILL_SECONDS * expectedLandings);
     }
+    const roofDeposit = rCap > 0 ? (season === "winter" ? 3.6 : (season === "autumn" ? 13 : 26)) : 0;
+    const hasRoofs = rCap > 0 && roofs.size > 0;
 
     // 2. Step particles
     for (let i = 0; i < particles.length; i++) {
       const f = particles[i];
+      const prevY = f.y;
       const targetVx = ambientWindX + Math.sin(tSec * f.driftFreq + f.driftPhase) * f.driftAmp;
       const targetVy = season === "summer"
         ? f.baseVy + Math.cos(tSec * f.driftFreq * 0.7 + f.driftPhase) * 6
@@ -736,6 +1180,27 @@ const activeSeason = () => mode;
           continue;
         }
         if (f.y < -48) { f.y = -48; f.vy = Math.abs(f.vy) * 0.3; }
+
+        // Check chat-box roof landing (~70% of non-seed falling particles settle on the roof; the rest drift past)
+        if (hasRoofs && f.vy > 0 && f.kind !== "seed" && f.driftPhase > 1.8) {
+          let landedRoof = false;
+          for (const r of roofs.values()) {
+            if (f.x >= r.left + 2 && f.x <= r.right - 2) {
+              const rCol = Math.max(0, Math.min(r.cols - 1, Math.round((f.x - r.left) / COL_W)));
+              const { baseY, taper } = roofCornerGeometry(r, f.x);
+              const rSurfY = baseY - r.field[rCol];
+              if (taper > 0.05 && prevY <= rSurfY + 3 && f.y >= rSurfY) {
+                depositOnRoof(r, rCol, roofDeposit * f.weight, rCap);
+                particles[i] = spawnParticle(season, false);
+                particles[i].vx = ambientWindX;
+                landedRoof = true;
+                break;
+              }
+            }
+          }
+          if (landedRoof) continue;
+        }
+
         const col = Math.max(0, Math.min(cols - 1, Math.round(f.x / COL_W)));
         const surfY = H - heightField[col];
         if (f.y >= surfY && f.vy > 0) {
@@ -783,6 +1248,9 @@ const activeSeason = () => mode;
         heightField[cols - 1] = nextField[cols - 1] * 0.95 + nextField[cols - 2] * 0.05;
       }
     }
+    if (hasRoofs) {
+      for (const r of roofs.values()) relaxRoof(r, season, dt, rCap);
+    }
 
     // 4. Step kicked-up spray (particles flung past left/right edges exit permanently!)
     const grav = season === "winter" ? 480 : 260;
@@ -813,7 +1281,9 @@ const activeSeason = () => mode;
         }
       }
     }
+  }
 
+  function renderFrame(season, dt, tSec, cap, rCap) {
     // 5. Render
     ctx.clearRect(0, 0, W, H);
 
@@ -861,6 +1331,9 @@ const activeSeason = () => mode;
         }
       }
     }
+
+    // Chat-box roof piles (outside top edge of visible chat boxes or docked question panels)
+    drawRoofPiles(season, rCap);
 
     // Bottom accumulated bank (Winter snow, Autumn leaf bed, Spring petal drift)
     if (cap > 0) {
@@ -954,17 +1427,124 @@ const activeSeason = () => mode;
     }
   }
 
+  function step(ts) {
+    raf = 0;
+    if (!running) return;
+    raf = requestAnimationFrame(step);
+    const season = activeSeason();
+    if (season === "off" || reducedMotion || document.hidden) {
+      lastTs = ts;
+      return;
+    }
+    const nowWall = Date.now();
+    const wallGapSec = (nowWall - lastWallMs) / 1000;
+    lastWallMs = nowWall;
+    if (W <= 0 || H <= 0) resize();
+    if (roofDirty) measureRoofs();
+    if (wallGapSec > 0.6) {
+      applyElapsedFill(season, wallGapSec);
+    }
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+    lastTs = ts;
+    const cap = capFor(season);
+    const rCap = roofCapFor(season);
+    if (nowWall - lastPersistMs >= 3000) saveStateNow();
+
+    const tSec = ts * 0.001;
+    simulateTick(season, dt, tSec, cap, rCap);
+    renderFrame(season, dt, tSec, cap, rCap);
+  }
+
+  function advance(seconds = 1) {
+    const season = activeSeason();
+    if (!running || season === "off" || reducedMotion || seconds <= 0) return roofState();
+    if (W <= 0 || H <= 0) resize();
+    if (roofDirty) measureRoofs();
+    const cap = capFor(season);
+    const rCap = roofCapFor(season);
+    const dt = 0.05;
+    const ticks = Math.max(1, Math.round(seconds / dt));
+    let tSec = lastTs * 0.001;
+    for (let k = 0; k < ticks; k++) {
+      tSec += dt;
+      simulateTick(season, dt, tSec, cap, rCap);
+    }
+    lastTs = tSec * 1000;
+    renderFrame(season, dt, tSec, cap, rCap);
+    return roofState();
+  }
+
+  function roofState() {
+    const season = activeSeason();
+    const rCap = roofCapFor(season);
+    const list = [];
+    for (const r of roofs.values()) {
+      let maxH = 0;
+      let sum = 0;
+      let nonZero = 0;
+      let minTopY = Infinity;
+      let maxBottomY = -Infinity;
+      for (let i = 0; i < r.cols; i++) {
+        const h = r.field[i];
+        if (h > maxH) maxH = h;
+        sum += h;
+        if (h > 0.25) {
+          nonZero++;
+          const x = r.left + Math.min(r.width, i * COL_W);
+          const { baseY } = roofCornerGeometry(r, x);
+          if (baseY - h < minTopY) minTopY = baseY - h;
+          if (baseY > maxBottomY) maxBottomY = baseY;
+        }
+      }
+      list.push({
+        key: r.key,
+        kind: r.kind,
+        targetId: r.el?.id || "",
+        left: +r.left.toFixed(1),
+        top: +r.top.toFixed(1),
+        width: +r.width.toFixed(1),
+        right: +r.right.toFixed(1),
+        rL: +r.rL.toFixed(1),
+        rR: +r.rR.toFixed(1),
+        cap: rCap,
+        maxHeight: +maxH.toFixed(2),
+        avgHeight: +(r.cols > 0 ? sum / r.cols : 0).toFixed(2),
+        nonZeroCols: nonZero,
+        topY: nonZero > 0 ? +minTopY.toFixed(2) : null,
+        bottomY: nonZero > 0 ? +maxBottomY.toFixed(2) : null,
+      });
+    }
+    return {
+      active: running && !reducedMotion && season !== "off",
+      mode: season,
+      reducedMotion,
+      measureCount: roofMeasureCount,
+      roofs: list,
+    };
+  }
+
   function start() {
     if (running || !ctx) return;
+    bindReducedMql();
+    if (reducedMotion) { updateCanvas(); return; }
     running = true;
     for (const [t, ev, fn, o] of LISTENERS) t().addEventListener(ev, fn, o);
     W = 0; H = 0; // force a fresh fit for the (possibly new) window size
     resize();
+    roofDirty = true;
+    measureRoofs();
     lastTs = performance.now(); lastWallMs = Date.now();
     raf = requestAnimationFrame(step);
   }
-  function stop() {
-    if (!running) return;
+  function stop({ keepMql = false } = {}) {
+    if (!keepMql) unbindReducedMql();
+    disconnectRoofObservers();
+    roofs.clear();
+    roofDirty = true;
+    if (!running) {
+      if (ctx && W > 0 && H > 0) ctx.clearRect(0, 0, W, H);
+      return;
+    }
     saveStateNow();
     running = false;
     if (raf) cancelAnimationFrame(raf);
@@ -977,7 +1557,8 @@ const activeSeason = () => mode;
   }
   function set(next) {
     const m = isSeason(next) ? next : "off";
-    if (m === mode && (m === "off" ? !running : running)) { updateCanvas(); return mode; }
+    reducedMotion = readReducedMotion();
+    if (m === mode && (m === "off" || reducedMotion ? !running : running)) { updateCanvas(); return mode; }
     if (m === "off") { stop(); mode = m; } // the outgoing season's bank is saved under its own name first
     else if (!running) { mode = m; start(); }
     else { saveStateNow(); mode = m; resetSeasonState(); }
@@ -996,6 +1577,12 @@ const activeSeason = () => mode;
     cycle() { return set(nextSeason(mode)); },
     /** Send the snow plow out right now (Winter only; automation / demo). */
     spawnPlow() { if (mode === "winter" && running) plow.spawnNow(W); return plow.active; },
+    /** Deterministically step the simulation forward by `seconds` and render one frame (testing). */
+    advance,
+    /** Read-only snapshot of active chat-box roof piles (testing / diagnostics). */
+    roofState,
+    /** Re-measure visible chat-box roofs on demand. */
+    refreshRoofs() { roofDirty = true; if (running && !reducedMotion) measureRoofs(); return roofState(); },
     destroy() { stop(); },
   };
 }

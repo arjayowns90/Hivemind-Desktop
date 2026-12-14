@@ -52,9 +52,16 @@ export function elapsedPace(resetsAt, windowMs, now = Date.now()) {
 }
 
 const WINDOWS = {
-  "7d": { pct: "weeklyPct", pace: "weeklyPacePct", reset: "weeklyResetsAt", ms: WEEK_MS, segments: 7, axis: [1, 2, 3, 4, 5, 6, 7].map((d) => `Day ${d}`) },
+  "7d": { pct: "weeklyPct", pace: "weeklyPacePct", reset: "weeklyResetsAt", ms: WEEK_MS, segments: 7, axis: [1, 2, 3, 4, 5, 6, 7].map((d) => `Day ${d}`), shortAxis: [1, 2, 3, 4, 5, 6, 7].map(String) },
   "5h": { pct: "fiveHPct", pace: "fiveHPacePct", reset: "fiveHResetsAt", ms: FIVE_H_MS, segments: 5, axis: ["1h", "2h", "3h", "4h", "5h"] },
 };
+/** True when the weekly chart plot is too narrow for all 7 "Day 1".."Day 7" labels without overlap. */
+export function weeklyShortAxisNeeded(plotWidthPx, fontSizePx = 10.5) {
+  const w = Number(plotWidthPx);
+  if (!Number.isFinite(w) || w <= 0) return false;
+  const fs = Number.isFinite(Number(fontSizePx)) && Number(fontSizePx) > 0 ? Number(fontSizePx) : 10.5;
+  return w < Math.ceil(fs * 17.6);
+}
 const usageOf = (p) => p?.usage || {};
 /**
  * v1.2.30: the providers drawn in BOTH charts (any weekly or 5-hour reading), so the Weekly and 5-Hour rows always line
@@ -180,6 +187,26 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   }
   root.addEventListener("pointerdown", () => { tip.hidden = true; });
 
+  // ---------------------------------------------------------------- responsive weekly axis
+  function syncWeeklyAxis() {
+    const plot = q("#wkChart")?.querySelector(".hb-plot");
+    const axis = plot?.querySelector(".hb-axis");
+    if (!plot || !axis) return;
+    const w = plot.clientWidth;
+    if (!w) return;
+    const fs = parseFloat(getComputedStyle(axis).fontSize) || 10.5;
+    const short = weeklyShortAxisNeeded(w, fs);
+    const want = short ? "short" : "full";
+    if (plot.dataset.axis === want) return;
+    plot.dataset.axis = want;
+    const labels = short ? WINDOWS["7d"].shortAxis : WINDOWS["7d"].axis;
+    const spans = axis.querySelectorAll("span");
+    for (let i = 0; i < spans.length && i < labels.length; i++) spans[i].textContent = labels[i];
+  }
+  if (typeof ResizeObserver === "function" && q("#wkChart")) {
+    new ResizeObserver(() => syncWeeklyAxis()).observe(q("#wkChart"));
+  }
+
   // ---------------------------------------------------------------- render
   function render() {
     if (chipsEl) chipsEl.innerHTML = chipsHtml();
@@ -189,6 +216,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     q("#fhLegend").innerHTML = `<span class="u-key"><i class="u-key-pace"></i>pace</span>`;
     q("#uTrackWk").innerHTML = trackHtml("7d");
     q("#uTrackFh").innerHTML = trackHtml("5h");
+    syncWeeklyAxis();
     tip.hidden = true; hovering = null;
     setFocus(focus);
   }

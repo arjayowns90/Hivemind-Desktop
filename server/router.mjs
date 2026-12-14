@@ -26,10 +26,36 @@ export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
 export const SCOUT_TASKS = new Set(["scout", "read", "audit"]);
 export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS, ...SCOUT_TASKS];
 /** v1.2.30: per-task routing slots (settings.taskModels) and their defaults. */
-export const TASK_MODEL_SLOTS = Object.freeze(["scout"]);
-export const TASK_MODEL_LABELS = Object.freeze({ scout: "Scout / Big Reads & Audits" });
+export const TASK_MODEL_SLOTS = Object.freeze(["scout", "coordinator"]);
+export const TASK_MODEL_LABELS = Object.freeze({ scout: "Scout / Big Reads & Audits", coordinator: "Fast Coordinator" });
 export const DEFAULT_SCOUT_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
-export const DEFAULT_TASK_MODELS = Object.freeze({ scout: DEFAULT_SCOUT_MODEL });
+/** v1.2.32: the Fast Coordinator slot (routine Queen turns); Deep Queen stays Fable 5.2 High. */
+export const DEFAULT_COORDINATOR_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
+export const DEFAULT_TASK_MODELS = Object.freeze({ scout: DEFAULT_SCOUT_MODEL, coordinator: DEFAULT_COORDINATOR_MODEL });
+
+/**
+ * v1.2.32: pick the seat for a Fast Coordinator (read-only Queen) turn. A slot model that lives on the Queen seat's own
+ * CLI (e.g. Claude Code Sonnet 5.5 while Deep Queen is Claude Code Fable) runs on that read-only Queen seat with the
+ * fast model, so both tiers share one native session; any other seat must be installed, enabled, not on SAVE and not
+ * exhausted. Never gated by the protocol (the coordinator is read-only, like the Queen). { ok: false } -> Deep Queen.
+ */
+export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
+  const cfg = slot && typeof slot === "object" && typeof slot.providerId === "string" ? slot : DEFAULT_COORDINATOR_MODEL;
+  const providers = state?.providers || {};
+  const model = typeof cfg.model === "string" ? cfg.model : "";
+  const effort = typeof cfg.effort === "string" && cfg.effort ? cfg.effort : null;
+  let p = providers[cfg.providerId];
+  if (cfg.providerId === "local") p = rankCandidates(state, Object.values(providers).filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
+  if (!p) return { ok: false, reason: `fast coordinator: ${cfg.providerId} not configured` };
+  const queen = providers.fable;
+  if (model && queen && queen.id !== p.id && queen.runner && queen.runner === p.runner && eligible(queen) && queen.prio !== "save" && !isExhausted(queen, "head", state)) {
+    return { ok: true, providerId: queen.id, provider: queen, model, effort, coordinator: true, reason: `fast coordinator -> ${model} on the Queen seat (${queen.runner})` };
+  }
+  if (!eligible(p)) return { ok: false, reason: `fast coordinator: ${p.id} unavailable` };
+  if (p.prio === "save") return { ok: false, reason: `fast coordinator: ${p.id} on SAVE` };
+  if (isExhausted(p, "head", state)) return { ok: false, reason: `fast coordinator: ${p.id} at its cap` };
+  return { ok: true, providerId: p.id, provider: p, model, effort, coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
+}
 
 /** Is this dispatch item a read-only scout job (role "scout" or taskType scout / read / audit)? */
 export function isScoutItem(item) {
@@ -74,6 +100,8 @@ export const SLASH_PROVIDERS = {
   "/d": "aider", "/aider": "aider", // Aider CLI
   "/oc": "opencode", "/opencode": "opencode", // OpenCode CLI
 };
+/** v1.2.32: explicit Deep Queen (Fable 5.2 High) for this message, bypassing the Fast Coordinator. */
+export const SLASH_DEEP_QUEEN = Object.freeze(["/queen", "/deep"]);
 export const SLASH_EFFORT = {
   "/low": "low", "/med": "medium", "/high": "high", "/extra": "xhigh",
 };
@@ -121,7 +149,7 @@ export function slashCommandTable(providers = null) {
 /** Is "/tok" one of the built-in provider / effort shortcuts (or an alias)? */
 export function isBuiltinSlash(tok) {
   const t = String(tok || "").toLowerCase();
-  return Boolean(SLASH_PROVIDERS[t] || SLASH_EFFORT[t]);
+  return Boolean(SLASH_PROVIDERS[t] || SLASH_EFFORT[t] || SLASH_DEEP_QUEEN.includes(t));
 }
 
 /**
@@ -131,7 +159,7 @@ export function isBuiltinSlash(tok) {
  */
 export function parseSlash(text) {
   let rest = String(text || "").trimStart();
-  const out = { provider: null, slash: null, effort: null, queen: false, readOnly: false, text: rest, skillCandidate: null, skillText: null };
+  const out = { provider: null, slash: null, effort: null, queen: false, deep: false, readOnly: false, text: rest, skillCandidate: null, skillText: null };
   for (let i = 0; i < 3; i++) {
     const m = rest.match(/^(\/[a-z]+)(?=\s|$)/i);
     if (!m) break;
@@ -140,6 +168,8 @@ export function parseSlash(text) {
       out.provider = SLASH_PROVIDERS[tok]; out.slash = tok;
     } else if (SLASH_EFFORT[tok]) {
       out.effort = SLASH_EFFORT[tok];
+    } else if (SLASH_DEEP_QUEEN.includes(tok)) {
+      out.deep = true; // v1.2.32: /queen or /deep -> Deep Queen for this message
     } else break;
     rest = rest.slice(m[1].length).trimStart();
   }

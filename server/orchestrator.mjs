@@ -3,10 +3,10 @@ import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL } from "./router.mjs";
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
-import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
+import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
@@ -51,7 +51,7 @@ REPLY_TO_USER:
 
 DISPATCH_PLAN:
 \`\`\`json
-[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false}]
+[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false}]
 \`\`\`
 
 PLANNED_OPS:
@@ -102,8 +102,54 @@ const DELEGATION_RULES = [
   "Give every worker a short \"name\" of 2-3 plain words (max 24 characters, e.g. \"Login fix\", \"Docs scan\") so the user can tell the bees apart.",
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
-  "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, local / heavy items wait while GPU or VRAM is above maxGpuPct / maxVramPct, and only one \"heavy\": true (or build / test) item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
+  "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, heavy (build / test / \"heavy\": true) items wait while CPU > maxCpuPct, and only local models and real GPU jobs (\"gpu\": true: Unreal / UE5 cooks, Blender, local LLM inference, CUDA / PyTorch training, ComfyUI / Stable Diffusion, NVENC encodes) wait while GPU or VRAM is above maxGpuPct / maxVramPct, so a game using the GPU never pauses coding / build / test bees. Only one heavy item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
 ];
+
+/** v1.2.32 smart small-task batching (Queen delegation rule). */
+export const BATCHING_RULE_MARK = "BATCH SMALL TWEAKS";
+export const BATCHING_RULE = `${BATCHING_RULE_MARK}: bundle 2-4 small related tweaks in the same area (tiny UI, CSS, copy or test adjustments) into ONE combined worker bee with a short numbered checklist, instead of spawning a separate tiny bee for each (every bee pays full startup, context and test-run overhead). Split work into parallel bees only for genuinely large, independent workstreams (e.g. under Full Tilt).`;
+/** v1.2.32 single consolidated batch review (code-enforced; told to the Queen so she reviews the batch as a whole). */
+export const CONSOLIDATED_REVIEW_MARK = "CONSOLIDATED BATCH REVIEW";
+export const CONSOLIDATED_REVIEW_RULE = `${CONSOLIDATED_REVIEW_MARK}: Hivemind waits until every bee of a batch has finished and then asks you for ONE review of the whole batch; a bee that fails or hits a hard block wakes you early so the problem is never delayed.`;
+
+/**
+ * v1.2.32 Fast Coordinator vs Deep Queen. Deep Queen (Fable 5.2 High) is kept for explicit /queen (/deep), multi-step
+ * architecture / complex design, tough root-cause debugging, worker failure recovery and release / wave sign-off;
+ * everything routine (quick questions, short replies, status checks, protocol switches, single-step dispatches) runs on
+ * the Fast Coordinator slot.
+ */
+export const DEEP_QUEEN_RE = /\b(?:architect\w*|system design|design (?:doc|the|a|an)\b|multi[- ]?step|step[- ]by[- ]step plan|roadmap|plan (?:out|the (?:whole|next|entire|full))|(?:refactor|rewrite|overhaul) (?:the )?(?:whole|entire)|overhaul|migrat\w*|root[- ]?cause|debug\w*|diagnos\w*|investigat\w*|race condition|deadlock|memory leak|regression|crash\w*|hang(?:s|ing)?|flak\w*|escalat\w*|security (?:audit|review)|threat model|release|sign[- ]?off|ship (?:it|v?\d)|final (?:review|wave|check|pass)|wave \d+|post[- ]?mortem|think (?:hard|deeply)|ultrathink|deep dive)\b/i;
+const SIGNOFF_RE = /\b(?:release|sign[- ]?off|ship (?:it|v?\d)|final (?:review|wave|check|pass)|wave \d+|v\d+\.\d+\.\d+)\b/i;
+const PROTOCOL_BLOCK_RE = /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i;
+
+/** v1.2.32: did a bee fail / error / hit a hard block (never a user stop or a protocol hold)? */
+export function isFailedResult(r) {
+  if (!r || r.ok || r.userStopped) return false;
+  if (r.blocked && PROTOCOL_BLOCK_RE.test(String(r.reason || ""))) return false;
+  return true;
+}
+
+/**
+ * v1.2.32: which Queen tier answers. kind: "turn" | "review" | "failure_review". Returns { tier: "fast" | "deep", reason }.
+ */
+export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slash = null, research = false, results = [], reworkRound = 0 } = {}) {
+  if (!enabled) return { tier: "deep", reason: "Fast Coordinator is off" };
+  if (slash?.deep) return { tier: "deep", reason: "explicit /queen" };
+  const t = String(text || "");
+  if (kind === "failure_review") return { tier: "deep", reason: "worker failure recovery" };
+  if (kind === "review") {
+    if ((results || []).some(isFailedResult)) return { tier: "deep", reason: "worker failure recovery" };
+    if (reworkRound > 0) return { tier: "deep", reason: "rework round sign-off" };
+    if (SIGNOFF_RE.test(t)) return { tier: "deep", reason: "release / wave sign-off review" };
+    return { tier: "fast", reason: "routine review of clean results" };
+  }
+  if (research) return { tier: "deep", reason: "deep research" };
+  if (slash?.effort === "xhigh") return { tier: "deep", reason: "extra effort requested" };
+  if (DEEP_QUEEN_RE.test(t)) return { tier: "deep", reason: "complex planning / debugging / sign-off" };
+  const listLines = t.split(/\r?\n/).filter((l) => /^\s*(?:[-*•]|\d+[.)])\s+/.test(l)).length;
+  if (t.length > 700 || listLines >= 6) return { tier: "deep", reason: "long multi-part request" };
+  return { tier: "fast", reason: "routine turn" };
+}
 
 /**
  * v1.2.30 Queen Bee quota protection (settings.autoDelegateReads, ON by default): the explicit scout-delegation
@@ -137,6 +183,12 @@ export function activitySteps(steps) {
 /** { durationMs, steps? } for a Queen reply's message meta. */
 export function queenActivityMeta(q) {
   const meta = {};
+  // v1.2.32: which Queen tier answered (Fast Coordinator vs Deep Queen) rides on the message for the bubble footer
+  if (q?.queenTier === "fast" || q?.queenTier === "deep") {
+    meta.queenTier = q.queenTier;
+    if (q.queenModel) meta.queenModel = String(q.queenModel).slice(0, 80);
+    if (q.tierReason) meta.tierReason = String(q.tierReason).slice(0, 120);
+  }
   if (Number(q?.durationMs) > 0) meta.durationMs = Math.round(Number(q.durationMs));
   const steps = activitySteps(q?.steps);
   if (steps.length) meta.steps = steps;
@@ -248,7 +300,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
-  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`);
+  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`);
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
@@ -321,6 +373,7 @@ export function parseQueenOutput(text) {
       readOnly: Boolean(d.readOnly) || d.role === "scout" || ["scout", "read", "audit"].includes(d.taskType),
       loop: d.loop === true || d.isLoop === true,
       heavy: d.heavy === true,
+      ...(d.gpu === true ? { gpu: true } : {}), // v1.2.32: real GPU work (the only items GPU / VRAM limits hold back)
     }));
   const opsRaw = extractJson(opsSeg);
   const plannedOps = opsRaw && typeof opsRaw === "object"
@@ -1194,21 +1247,32 @@ export class Orchestrator {
     return prev.then(fn).finally(() => { release(); if (this.queenLocks.get(threadId) === tail) this.queenLocks.delete(threadId); });
   }
 
-  async runQueenUnlocked({ threadId, prompt, buildPrompt = null, project, effort = "high", manualProvider = null, web = false }) {
+  async runQueenUnlocked({ threadId, prompt, buildPrompt = null, project, effort = "high", manualProvider = null, web = false, tier = null }) {
     const st = await this.routerState();
-    const pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
+    // v1.2.32 Fast Coordinator vs Deep Queen: a "fast" turn runs on the coordinator slot (read-only, its own model /
+    // effort); when that seat is unusable (SAVE / missing / capped) the turn quietly escalates to Deep Queen.
+    let tierInfo = tier && typeof tier === "object" ? { ...tier } : null;
+    let pick = null; let runModel = null;
+    if (tierInfo?.tier === "fast" && !manualProvider) {
+      const cp = pickCoordinator(st, this.coordinatorSlot());
+      if (cp.ok) { pick = cp; runModel = cp.model || ""; effort = cp.effort || NO_EFFORT; }
+      else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
+    }
+    if (!pick) pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
     if (!pick.ok) return { ok: false, error: pick.reason };
+    if (tierInfo) tierInfo.label = tierInfo.tier === "fast" ? `Fast Coordinator · ${this.coordinatorLabel()}` : `Deep Queen · ${this.deepQueenLabel(pick.providerId, effort)}`;
     const runner = pick.provider?.runner;
     const continuity = Boolean(threadId) && CLI_SESSION_RUNNERS.includes(runner) && typeof this.store.cliSessionFor === "function";
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
     // pasted recent history (handoff) instead of resuming, so switching back to 👑 Queen Bee keeps the full context.
-    const stored = continuity && !this.directTurnsSinceQueen(threadId) ? this.store.cliSessionFor(threadId, runner) : null;
+    // v1.2.32: same when the last Queen reply came from another seat (a Fast Coordinator on a different CLI).
+    const stored = continuity && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
     // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
     const make = async (resuming) => { const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming }) : prompt; return this.suggestionsOn() ? `${p}\n\n${SUGGEST_PROMPT_HINT}` : p; };
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId) });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof runModel === "string" ? { model: runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -1223,7 +1287,7 @@ export class Orchestrator {
       try { this.store.setCliSession(threadId, runner, res.sessionId); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId };
     }
-    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}) };
+    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
     return out;
@@ -1239,6 +1303,42 @@ export class Orchestrator {
     } catch { /* best effort: a fresh session id replaces it anyway */ }
   }
 
+  /** v1.2.32: did the latest Queen reply in this thread come from a different seat than providerId? */
+  queenSeatChanged(threadId, providerId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m?.role === "queen") return Boolean(m.meta?.providerId) && m.meta.providerId !== providerId;
+    }
+    return false;
+  }
+
+  /** v1.2.32: settings.fastCoordinatorEnabled (default ON). */
+  fastCoordinatorOn() { return this.store.state?.settings?.fastCoordinatorEnabled !== false; }
+
+  /** v1.2.32: the configured Fast Coordinator slot ({ providerId, model, effort }; default Sonnet 5.5 Medium). */
+  coordinatorSlot() {
+    const s = this.store.state?.settings?.taskModels?.coordinator;
+    return s && typeof s === "object" && typeof s.providerId === "string" ? s : DEFAULT_COORDINATOR_MODEL;
+  }
+
+  /** "Sonnet 5.5 Medium"-style label of a task-model slot. */
+  slotLabel(s, { withSeat = true } = {}) {
+    let label = s.model || `${s.providerId} default`;
+    try { label = findCatalogModel(buildModelCatalog({ [s.providerId]: { id: s.providerId } }), s)?.label || label; } catch { /* raw id */ }
+    const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[s.effort];
+    return `${label}${eff ? ` ${eff}` : ""}${withSeat ? ` (${s.providerId})` : ""}`;
+  }
+
+  /** v1.2.32: Fast Coordinator label for the message footer (e.g. "Sonnet 5.5 Medium"). */
+  coordinatorLabel() { return this.slotLabel(this.coordinatorSlot(), { withSeat: false }); }
+
+  /** v1.2.32: Deep Queen label ("Fable 5.2 High" on the Queen seat, else the fallback seat's name). */
+  deepQueenLabel(providerId, effort) {
+    const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[effort] || "";
+    return providerId === "fable" ? `Fable 5.2${eff ? ` ${eff}` : ""}` : `${providerId}${eff ? ` ${eff}` : ""}`;
+  }
+
   /** v1.2.30: settings.autoDelegateReads (default ON). */
   autoDelegateReads() { return this.store.state?.settings?.autoDelegateReads !== false; }
 
@@ -1249,13 +1349,7 @@ export class Orchestrator {
   }
 
   /** v1.2.30: "Sonnet 5.5 Medium"-style label of the Scout slot for the Queen prompt. */
-  scoutLabel() {
-    const s = this.scoutSlot();
-    let label = s.model || `${s.providerId} default`;
-    try { label = findCatalogModel(buildModelCatalog({ [s.providerId]: { id: s.providerId } }), s)?.label || label; } catch { /* raw id */ }
-    const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[s.effort];
-    return `${label}${eff ? ` ${eff}` : ""} (${s.providerId})`;
-  }
+  scoutLabel() { return this.slotLabel(this.scoutSlot()); }
 
   /** Decide the provider for one dispatch item. Queen suggestions are honored only if routing rules allow. */
   async resolveWorker(item, { manual = false, loop = false } = {}) {
@@ -1356,8 +1450,10 @@ export class Orchestrator {
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
-  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null }) {
+  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null }) {
     const results = [];
+    // v1.2.32: tell the caller as each bee settles (pending = siblings of this batch still running or queued)
+    const settled = (r) => { if (typeof onSettled !== "function") return; try { onSettled(r, { pending: Math.max(0, items.length - results.length) }); } catch { /* never derail the batch */ } };
     const iso = this.isolationPlan(threadId, items, project);
     // v1.2.5 Wave 3 per-turn checkpoint: snapshot the project tree before writable bees run in it (git only, no-op else)
     let begun = null;
@@ -1368,6 +1464,7 @@ export class Orchestrator {
       this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId);
       this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : {}) });
       results.push({ item, workerId, name: this.store.getWorker?.(workerId)?.name || null, ok: false, blocked: true, reason, ...(userStopped ? { userStopped: true } : {}) });
+      settled(results[results.length - 1]);
     };
     const runOne = async (item, idx) => {
       const workerId = `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1405,7 +1502,7 @@ export class Orchestrator {
             this.safeUpsertWorker({ id: workerId, scout: true, providerId: pick.providerId, readOnly: true, ...(typeof pick.model === "string" && pick.model ? { model: pick.model } : {}) });
           }
           if (this.checkGuards) {
-            try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
+            try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, isGpu: isGpuItem(item), heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
             if (stopRequested()) { bail(); return; }
             // END NOW pressed while the (possibly slow) guard check ran: refuse to start.
             if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work (pressed during guard check)"); return; }
@@ -1459,6 +1556,7 @@ export class Orchestrator {
         }
         const userStopped = this.userStopped.has(workerId) || Boolean(res.userStopped);
         results.push({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(worktree ? { worktree: { branch: worktree.branch } } : {}) });
+        settled(results[results.length - 1]);
       } finally { release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId); }
     };
     const protocol = this.store.getProtocol();
@@ -1767,6 +1865,25 @@ export class Orchestrator {
     // END NOW / WIND DOWN; only the user's own picks are scanned (never the card's question text on its own)
     let lastNorm = null;
     const choiceOptions = () => ({ chatStartIntent: detectChoiceStartIntent(card.items, lastNorm) || false });
+    // Send a choice-card answer immediately whenever Queen Bee herself is not mid-reply (including when the thread is
+    // busy only because worker bees are running — same bees-keep-working semantics as Alt+Enter, never stopping bees).
+    // If Queen Bee herself is mid-reply, queue at the front with bypassHold so it auto-sends as soon as she finishes.
+    const deliverChoiceAnswer = (replyText, meta) => {
+      this.quotaPaused.delete(threadId);
+      const wasBusy = this.isThreadBusy(threadId);
+      const queenActive = wasBusy && this.queenRunsOf(threadId).length > 0;
+      const item = this.newQueueItem({ text: replyText, prompt: replyText, meta, options: choiceOptions() });
+      if (!queenActive) {
+        const msg = this.dispatchItem(threadId, item, { queued: false });
+        this.emitQueue(threadId);
+        return { sent: true, queued: false, messageId: msg.id, mode: wasBusy ? "bees" : "idle", stopped: 0 };
+      }
+      const list = this.messageQueues.get(threadId) || [];
+      list.unshift({ ...item, bypassHold: true });
+      this.messageQueues.set(threadId, list);
+      this.emitQueue(threadId);
+      return { sent: "queued", queued: true, queueId: item.id, position: 1, mode: "queen" };
+    };
     if (change === true) {
       if (dismiss === true) throw Object.assign(new Error("cannot dismiss when changing an answer"), { status: 400 });
       if (t.importedFrom || t.importedKey) throw Object.assign(new Error("cannot change answers in an imported chat"), { status: 403 });
@@ -1779,11 +1896,12 @@ export class Orchestrator {
       this.store.updateMessageMeta(threadId, messageId, {
         questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
       });
-      const sub = this.submitMessage(threadId, { text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id, changedChoiceCard: true }, options: choiceOptions() });
+      const sub = deliverChoiceAnswer(replyText, { fromChoiceCard: card.id, changedChoiceCard: true });
       return {
         ok: true, status: "answered", replyText, changed: true,
-        sent: sub.queued ? "queued" : true,
-        ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { messageId: sub.messageId }),
+        sent: sub.sent,
+        mode: sub.mode,
+        ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { queued: false, messageId: sub.messageId, stopped: 0 }),
       };
     }
     if (card.status !== "pending") throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
@@ -1798,28 +1916,24 @@ export class Orchestrator {
     this.store.updateMessageMeta(threadId, messageId, {
       questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
     });
-    let sent = false;
     if (t.pendingApproval) {
       // v1.2.26 audit: a plan is waiting for approval: keep the answer at the FRONT of the queue (drainQueue releases it
       // once the plan is approved / rejected) instead of dropping it on the floor.
       const list = this.messageQueues.get(threadId) || [];
       // v1.2.26 audit R3: bypassHold sends just this answer; older messages the user held with Stop stay held
-      list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true });
+      const item = { ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true };
+      list.unshift(item);
       this.messageQueues.set(threadId, list);
-      sent = "queued";
-    } else {
-      if (!this.isThreadBusy(threadId)) {
-        // Dispatch the user's answer right now (ahead of any older queued messages paused behind this card).
-        this.dispatchItem(threadId, this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), { queued: false });
-      } else {
-        const list = this.messageQueues.get(threadId) || [];
-        list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true });
-        this.messageQueues.set(threadId, list);
-      }
-      sent = true;
+      this.emitQueue(threadId);
+      return { ok: true, status: "answered", replyText, sent: "queued", queued: true, queueId: item.id, position: 1 };
     }
-    this.emitQueue(threadId);
-    return { ok: true, status: "answered", replyText, sent };
+    const sub = deliverChoiceAnswer(replyText, { fromChoiceCard: card.id });
+    return {
+      ok: true, status: "answered", replyText,
+      sent: sub.sent,
+      mode: sub.mode,
+      ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { queued: false, messageId: sub.messageId, stopped: 0 }),
+    };
   }
 
   /** v1.2.5 Wave 3: tie a turn's checkpoint to the message that shows its "↩ Undo changes" / "View turn diff" pills. */
@@ -1842,7 +1956,7 @@ export class Orchestrator {
     return `${body.slice(0, headN)}${note}${body.slice(-tailN)}`;
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0 }) {
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, failurePending = null }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
@@ -1860,8 +1974,15 @@ export class Orchestrator {
     const blocks = results.map((r, i) => `${heads[i]}\n${r.blocked ? `Reason: ${oneLine(r.reason, Math.min(400, perWorker))}` : this.workerDigest(r.text, perWorker, r.workerId)}\n`);
     let bundle = [title, ...blocks].join("\n");
     if (bundle.length > total) { const note = "\n…[review bundle clipped to its size cap]…\n"; bundle = bundle.slice(0, total - note.length) + note; }
+    // v1.2.32: a whole-batch review says so up front (kept outside the size-capped results bundle)
+    if (failurePending == null) parts.push(`${CONSOLIDATED_REVIEW_MARK}: ${results.length} bee(s) of this batch finished${earlyReviewed ? ` (${earlyReviewed} more failed earlier and were already reviewed)` : ""}. Review them together in this one pass.`, "");
     parts.push(bundle);
     if (userStopped > 0) parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
+    if (failurePending != null) {
+      // v1.2.32: early failure review while the rest of the batch still runs
+      parts.push(`## Early failure review`, `This bee failed while ${failurePending} sibling bee(s) of the same batch are still running or queued; they will come back to you in ONE consolidated review. Diagnose this failure now (root cause, what to retry). Any DISPATCH_PLAN here is offered to the user, never started automatically. Score only this bee.`, QUEEN_FORMAT, "", REVIEW_SCORES_FORMAT);
+      return parts.join("\n");
+    }
     parts.push(
       "This is your ONE sign-off turn for this batch of bees. Reply in short plain-English bullets: what changed, the exact test tally, the delivery items that apply (clickable GitHub URL if pushed, output/installer filepath, clickable .png/.jpg full-window proof links, UNVERIFIED — needs <step>) and one clear next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
       autoRework
@@ -2118,9 +2239,11 @@ export class Orchestrator {
 
     let results = [];
     let deferredQuestions = [];
+    // v1.2.32: Fast Coordinator for routine turns, Deep Queen for complex / explicit ones
+    const turnTier = chooseQueenTier({ kind: "turn", text: slash.text, enabled: this.fastCoordinatorOn(), slash, research: options.deepResearch === true });
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {
@@ -2146,7 +2269,7 @@ export class Orchestrator {
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
       results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, turn });
     } else {
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       const context = lastContext || await ctxFor();
@@ -2185,7 +2308,9 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "done", ok: true });
         return { ok: true, dispatched: 0 };
       }
-      results = await this.runWorkers({ threadId, items, project, turn });
+      const wake = this.failureWake({ threadId, project, userText: slash.text, context: ctxFor, turn });
+      results = await this.runWorkers({ threadId, items, project, turn, onSettled: wake.onSettled });
+      results.earlyReviews = wake.reviews;
     }
 
     return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions });
@@ -2334,7 +2459,7 @@ export class Orchestrator {
       if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
       let g = { ok: true };
       if (this.checkGuards) {
-        try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code", direct: true } })) || { ok: true }; } catch { g = { ok: true }; }
+        try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code", direct: true } })) || { ok: true }; } catch { g = { ok: true }; }
       }
       if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
       if (g.ok !== false) break;
@@ -2439,16 +2564,63 @@ export class Orchestrator {
     return out;
   }
 
+  /** Post one bee's result as a worker message; returns its message id. */
+  postWorkerResult(threadId, r) {
+    const name = r.name || this.store.getWorker?.(r.workerId)?.name || null;
+    const text = r.blocked ? `Blocked: ${r.reason}` : (r.text || (r.userStopped ? "Stopped by you." : r.error) || "");
+    const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}) }, usage: r.usage });
+    if (wm?.id) r.workerMessageId = wm.id;
+    return wm?.id || null;
+  }
+
+  /**
+   * v1.2.32 single consolidated batch review: bees that finish cleanly never wake the Queen while siblings of their
+   * batch still run (finish() reviews the whole batch once). A bee that fails / errors / hits a hard block while
+   * siblings are pending wakes an immediate Deep Queen failure review instead, so problems are never delayed.
+   * Returns { onSettled, reviews } for runWorkers / finish.
+   */
+  failureWake({ threadId, project, userText, context, turn }) {
+    const reviews = [];
+    const onSettled = (r, { pending }) => {
+      if (!threadId || pending <= 0 || !isFailedResult(r) || turn?.stopped) return;
+      if (this.store.getProtocol() === "end_now") return;
+      r.earlyReviewed = true;
+      reviews.push(this.failureReview({ threadId, project, result: r, userText, context, turn, pending }).catch((e) => {
+        this.emit("error", { threadId, error: `failure review: ${String(e?.message || e)}` });
+      }));
+    };
+    return { onSettled, reviews };
+  }
+
+  async failureReview({ threadId, project, result, userText, context, turn, pending }) {
+    const msgId = this.postWorkerResult(threadId, result);
+    this.emit("orchestrator", { threadId, phase: "review", failureReview: true, workerId: result.workerId });
+    const excludeIds = new Set(msgId ? [msgId] : []);
+    const ctxBuild = typeof context === "function" ? ({ resuming }) => context({ resuming, excludeIds }) : async () => String(context || "");
+    const tier = chooseQueenTier({ kind: "failure_review", text: userText, enabled: this.fastCoordinatorOn() });
+    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: [result], failurePending: pending }) });
+    if (turn?.stopped || (rv.stopped && !rv.text)) return;
+    if (typeof context?.commit === "function") context.commit(rv);
+    if (!rv.text) {
+      this.store.addMessage(threadId, { role: "system", text: `Queen failure review unavailable: ${rv.error || "run failed"}` });
+      return;
+    }
+    const parsed = parseQueenOutput(rv.text);
+    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv) }, usage: rv.usage });
+    this.recordReviews([result], parsed, rv.providerId);
+  }
+
   async finish(threadId, project, results, userText, context, research = false, turn = null, retry = null, reworkRound = 0) {
     // v1.2.15 runaway guard: ONE Queen sign-off per finished batch, never a second review of the same results
     if (results?.reviewStarted) return { ok: true, dispatched: results.length, reviewed: false, reason: "already_reviewed" };
     if (results) results.reviewStarted = true;
+    // v1.2.32: an early failure review of this batch finishes first (the Queen lock would queue us behind it anyway)
+    if (results?.earlyReviews?.length) await Promise.allSettled(results.earlyReviews);
     const batchIds = new Set(); // v1.2.15: this batch's worker messages (kept out of a fresh review's history)
     for (const r of results) {
-      const name = r.name || this.store.getWorker?.(r.workerId)?.name || null;
-      const text = r.blocked ? `Blocked: ${r.reason}` : (r.text || (r.userStopped ? "Stopped by you." : r.error) || "");
-      const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}) }, usage: r.usage });
-      if (wm?.id) batchIds.add(wm.id);
+      if (r.workerMessageId) { batchIds.add(r.workerMessageId); continue; } // already posted by its failure review
+      const id = this.postWorkerResult(threadId, r);
+      if (id) batchIds.add(id);
     }
     // v1.2.5 Wave 3: the turn's file changes (checkpoint) ride on the turn's final assistant message
     const cp = results?.checkpoint || null;
@@ -2472,11 +2644,17 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
       return { ok: false, dispatched: results.length, reviewed: false, reason: "stopped" };
     }
-    const reviewable = results.filter((r) => !r.userStopped);
-    const userStoppedCount = results.length - reviewable.length;
+    const reviewable = results.filter((r) => !r.userStopped && !r.earlyReviewed);
+    const earlyReviewed = results.filter((r) => r.earlyReviewed).length;
+    const userStoppedCount = results.length - reviewable.length - earlyReviewed;
     // v1.2.15: bees WIND DOWN / END NOW kept from starting -> a one-click "switch back to Normal" card
     const protoBlocked = results.filter((r) => r.blocked && /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i.test(String(r.reason || "")));
     if (protoBlocked.length && retry) this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.` }], retry);
+    if (results.length && !reviewable.length && earlyReviewed) {
+      cpNote(); // v1.2.32: every remaining bee was already covered by its failure review (or stopped by the user)
+      this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "early_reviewed" });
+      return { ok: true, dispatched: results.length, reviewed: false, reason: "early_reviewed" };
+    }
     if (results.length && !reviewable.length) {
       const m = this.store.addMessage(threadId, { role: "system", text: `You stopped ${results.length === 1 ? "the bee" : `all ${results.length} bees`} of this turn, so Queen Bee did not review it.`, meta: { stoppedByUser: true, ...cpMeta } });
       this.linkCheckpoint(threadId, cp, m);
@@ -2498,7 +2676,8 @@ export class Orchestrator {
       this.emit("quota_paused", { threadId, reason: oneLine(quotaBlocked[0].reason, 160) });
     }
     const canAutoRework = this.store.getProtocol() === "full_tilt" && !research && this.mode(threadId) === "turbo" && reworkRound < this.maxReworkRounds;
-    const rv = await this.runQueen({ threadId, turn, project, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: reviewable, userStopped: userStoppedCount, autoRework: canAutoRework, reworkRound }) });
+    const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: reviewable, reworkRound });
+    const rv = await this.runQueen({ threadId, turn, project, tier: reviewTier, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: reviewable, userStopped: userStoppedCount, autoRework: canAutoRework, reworkRound, earlyReviewed }) });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
       if (!turn?.stopped) { const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta }); this.linkCheckpoint(threadId, cp, m); } else cpNote();
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
@@ -2520,7 +2699,9 @@ export class Orchestrator {
       }
       if (willAutoRework) {
         const nextItems = parsed.dispatch.map((it) => ({ ...it, loop: true }));
-        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn });
+        const wake = this.failureWake({ threadId, project, userText, context, turn });
+        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn, onSettled: wake.onSettled });
+        nextResults.earlyReviews = wake.reviews;
         return this.finish(threadId, project, nextResults, userText, context, research, turn, retry, reworkRound + 1);
       }
     } else {

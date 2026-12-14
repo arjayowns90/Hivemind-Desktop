@@ -94,7 +94,7 @@ export async function killAll() {
 export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
-  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
 });
 let safety = { ...DEFAULT_SAFETY };

@@ -177,7 +177,8 @@ export function flattenAnnotatedImage(img, strokes, comments, { maxDim = 2048, d
     else { ctx.fillStyle = "#1b1e24"; ctx.fillRect(0, 0, width, height); }
     renderStrokesToContext(ctx, width, height, strokes, comments);
     let url = c.toDataURL("image/png");
-    if (url.length > 5_400_000) url = c.toDataURL("image/jpeg", 0.9); // stay under the 4 MB attachment budget
+    if (url.length > 4_000_000) url = c.toDataURL("image/jpeg", 0.88); // stay under the 3 MB model-safe target
+    if (url.length > 4_000_000) url = c.toDataURL("image/jpeg", 0.72);
     return url;
   };
   try { return { dataUrl: paint(true), width, height }; }

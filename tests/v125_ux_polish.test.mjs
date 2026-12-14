@@ -251,11 +251,11 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
 });
 
 describe("v1.2.5 release", () => {
-  test("version 1.2.31 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
+  test("version 1.2.32 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.31");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.31");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.31"$/m);
+    assert.equal(pkg.version, "1.2.32");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
     assert.ok(pkg.scripts.test.includes("tests/v125_ux_polish.test.mjs"));
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.5$/m);
@@ -300,7 +300,9 @@ describe("v1.2.5 Copy reply footer button is wired to the main chat", () => {
   });
 
   test("#chatList's click handler (not only createChatPane) calls the copy helper with the right thread", () => {
-    const start = app.indexOf('$("#chatList").addEventListener("click"');
+    // v1.2.32: the inline Edit & Resend attachment handler is a separate, earlier #chatList click listener; the copy
+    // helper lives in the main one (the listener that handles the footer buttons)
+    const start = app.lastIndexOf('$("#chatList").addEventListener("click"');
     assert.ok(start > 0);
     const body = app.slice(start, app.indexOf("\n});", start));
     assert.ok(body.includes("copyReplyFromClick(e.target, S.st?.messages?.[S.threadId], copyText, msgText)"));

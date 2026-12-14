@@ -3,8 +3,30 @@
 // Dictionary source: web/spell_dict.txt (SCOWL v2 + SymSpell/Google Ngram frequency bands; see docs/SPELL_NOTICE.md).
 
 const ALPHA_WORD_RE = /^[a-zA-Z]+(?:['\u2019][a-zA-Z]+)?$/;
+const TITLE_CASE_RE = /^[A-Z][a-z]+(?:['\u2019][a-z]+)?$/;
 const LETTERS = "abcdefghijklmnopqrstuvwxyz'";
+const VOWELS = new Set(["a", "e", "i", "o", "u", "y"]);
 const PERSONAL_RANK = (10 << 17) | 120000; // solid everyday band so personal words can be suggested for typos of them
+
+// Common English phonetic suffix pairs (2-edit OSA swaps that represent one single spelling slip, e.g. verticle -> vertical).
+const PHONETIC_SUFFIXES = [
+  ["le", "al"], ["al", "le"],
+  ["el", "al"], ["al", "el"],
+  ["le", "el"], ["el", "le"],
+  ["er", "ar"], ["ar", "er"],
+  ["or", "er"], ["er", "or"],
+  ["er", "re"], ["re", "er"],
+  ["ce", "se"], ["se", "ce"],
+  ["cy", "sy"], ["sy", "cy"],
+  ["able", "ible"], ["ible", "able"],
+  ["ance", "ence"], ["ence", "ance"],
+  ["ant", "ent"], ["ent", "ant"],
+  ["ancy", "ency"], ["ency", "ancy"],
+  ["tion", "sion"], ["sion", "tion"],
+  ["ly", "ally"], ["ally", "ly"],
+  ["ary", "ery"], ["ery", "ary"],
+  ["ory", "ery"], ["ery", "ory"],
+];
 
 // QWERTY adjacent-key map used only as a tiny tie-breaker within the same edit distance & frequency band.
 const QWERTY_NEAR = {
@@ -275,6 +297,90 @@ function isNearKey(a, b) {
   return Boolean(near && near.includes(b));
 }
 
+function dedupLetters(w) {
+  return w.replace(/(.)\1+/g, "$1");
+}
+
+function isDoubleLetterMatch(norm, cand) {
+  return norm.length >= 3 && cand.length >= 3 && norm[0] === cand[0] && dedupLetters(norm) === dedupLetters(cand);
+}
+
+function isPhoneticSuffixSwap(norm, cand) {
+  if (norm.length < 6 || cand.length < 6 || norm[0] !== cand[0]) return false;
+  for (let i = 0; i < PHONETIC_SUFFIXES.length; i++) {
+    const [a, b] = PHONETIC_SUFFIXES[i];
+    if (norm.endsWith(a) && cand.endsWith(b)) {
+      const stemA = norm.slice(0, -a.length);
+      const stemB = cand.slice(0, -b.length);
+      if (stemA.length >= 4 && stemA === stemB) return true;
+    }
+  }
+  return false;
+}
+
+function commonPrefixLen(a, b) {
+  const n = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+
+function isSentenceStart(text, start) {
+  if (start <= 0) return true;
+  let i = start - 1;
+  while (i >= 0 && /[ \t"'(\[{]/.test(text[i])) i--;
+  if (i < 0) return true;
+  return /[\n.!?:]/.test(text[i]);
+}
+
+function classifyEdit(norm, cand, dist, kind, editPos, chFrom, chTo) {
+  const sameFirst = norm[0] === cand[0];
+  if (isDoubleLetterMatch(norm, cand)) {
+    return { tier: "strong", tag: "double", bonus: 8, sameFirst, structural: true };
+  }
+  if (isPhoneticSuffixSwap(norm, cand)) {
+    return { tier: "strong", tag: "phonetic-suffix", bonus: 8, sameFirst, structural: true };
+  }
+  if (dist === 1) {
+    if (kind === "transpose") {
+      return { tier: "strong", tag: "transpose", bonus: 7, sameFirst, structural: false };
+    }
+    if (kind === "sub") {
+      if (sameFirst && VOWELS.has(chFrom) && VOWELS.has(chTo)) {
+        return { tier: "strong", tag: "vowel-sub", bonus: 6, sameFirst, structural: false };
+      }
+      if (sameFirst && isNearKey(chFrom, chTo)) {
+        return { tier: "medium", tag: "near-key", bonus: 3, sameFirst, structural: false };
+      }
+      return { tier: "weak", tag: "sub", bonus: sameFirst ? 0 : -4, sameFirst, structural: false };
+    }
+    if (kind === "apostrophe") {
+      return { tier: "medium", tag: "apostrophe", bonus: 4, sameFirst, structural: false };
+    }
+    if (kind === "insert") {
+      if (sameFirst && editPos > 0) {
+        const prev = norm[editPos - 1] || "";
+        const next = norm[editPos] || "";
+        const isSilent =
+          (chTo === "h" && "wcstgr".includes(prev)) ||
+          (chTo === "e" && editPos >= 3 && "dlrnams".includes(next)) ||
+          (chTo === "d" && next === "g") ||
+          (chTo === "n" && (next === "m" || prev === "r")) ||
+          (chTo === "r" && editPos >= 2 && next && !VOWELS.has(next)) ||
+          (chTo === "a" && (prev === "e" || next === "u")) ||
+          (chTo === "u" && "gq".includes(prev));
+        if (isSilent) return { tier: "strong", tag: "silent-insert", bonus: 6, sameFirst, structural: false };
+      }
+      return { tier: "weak", tag: "insert", bonus: sameFirst ? 1 : -4, sameFirst, structural: false };
+    }
+    if (kind === "delete") {
+      return { tier: "weak", tag: "delete", bonus: sameFirst ? 0 : -4, sameFirst, structural: false };
+    }
+  }
+  const pref = commonPrefixLen(norm, cand);
+  return { tier: "weak", tag: "edit2", bonus: (sameFirst ? 2 : -4) + Math.min(4, Math.floor(pref / 2)), sameFirst, structural: false };
+}
+
 /**
  * Create a lazy-loaded offline spelling engine.
  * - loadText: async () => string (defaults to fetching /spell_dict.txt in browser)
@@ -337,24 +443,25 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
 
   /**
    * Find ranked spelling candidates for `word` up to edit distance 2.
-   * Ranking: edit distance ascending, then frequency rank descending (with a small tie-breaker for
-   * adjacent transpositions / QWERTY-adjacent substitutions within the same frequency band).
+   * Ranking: effective edit distance ascending (single-slip structural matches such as doubled-letter shifts and
+   * phonetic suffix swaps rank alongside edit-1), then plausibility-weighted frequency score descending.
    */
-  function suggestDetailed(word, max = 5) {
+  function suggestDetailed(word, max = 5, { includeEdit2 = false } = {}) {
     if (!dict) return [];
     const orig = String(word || "").trim();
     const norm = normalizeSpellToken(orig);
     if (!norm || norm.length < 2 || !ALPHA_WORD_RE.test(norm)) return [];
     if (isKnown(norm)) return [];
 
-    // candidate map: lowerWord -> { word, dist, band, rank, kind, bonus }
     const found = new Map();
-    const record = (cand, dist, rank, kind, bonus = 0) => {
+    const record = (cand, dist, rank, kind, editPos = -1, chFrom = "", chTo = "") => {
       if (rank <= 0) return; // never suggest valid-only (nosuggest) words
       const band = rank >>> 17;
+      const cls = classifyEdit(norm, cand, dist, kind, editPos, chFrom, chTo);
+      const effDist = cls.structural ? 1 : dist;
       const prev = found.get(cand);
-      if (!prev || dist < prev.dist || (dist === prev.dist && (bonus > prev.bonus || rank > prev.rank))) {
-        found.set(cand, { word: cand, dist, band, rank, kind, bonus });
+      if (!prev || effDist < prev.effDist || (effDist === prev.effDist && (cls.bonus > prev.bonus || rank > prev.rank))) {
+        found.set(cand, { word: cand, dist, effDist, band, rank, kind, ...cls, pref: commonPrefixLen(norm, cand) });
       }
     };
 
@@ -364,14 +471,14 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     for (let i = 0; i < L; i++) {
       const c = norm.slice(0, i) + norm.slice(i + 1);
       const r = lookupRank(c);
-      if (r > 0) record(c, 1, r, "delete", 2);
+      if (r > 0) record(c, 1, r, "delete", i, norm[i], "");
     }
     // Adjacent transpositions
     for (let i = 0; i < L - 1; i++) {
       if (norm[i] === norm[i + 1]) continue;
       const c = norm.slice(0, i) + norm[i + 1] + norm[i] + norm.slice(i + 2);
       const r = lookupRank(c);
-      if (r > 0) record(c, 1, r, "transpose", 4);
+      if (r > 0) record(c, 1, r, "transpose", i, norm[i], norm[i + 1]);
     }
     // Substitutions
     for (let i = 0; i < L; i++) {
@@ -383,7 +490,7 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
         if (rep === ch) continue;
         const c = pre + rep + suf;
         const r = lookupRank(c);
-        if (r > 0) record(c, 1, r, "sub", isNearKey(ch, rep) ? 2 : 0);
+        if (r > 0) record(c, 1, r, "sub", i, ch, rep);
       }
     }
     // Insertions
@@ -393,12 +500,12 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
       for (let k = 0; k < LETTERS.length; k++) {
         const c = pre + LETTERS[k] + suf;
         const r = lookupRank(c);
-        if (r > 0) record(c, 1, r, LETTERS[k] === "'" ? "apostrophe" : "insert", LETTERS[k] === "'" ? 3 : 1);
+        if (r > 0) record(c, 1, r, LETTERS[k] === "'" ? "apostrophe" : "insert", i, "", LETTERS[k]);
       }
     }
 
-    // Pass 2: edit-distance-2 via bitmask-prefiltered length buckets (only when Pass 1 has < max candidates)
-    if (found.size < max && L >= 3) {
+    // Pass 2: edit-distance-2 via bitmask-prefiltered length buckets
+    if ((includeEdit2 || found.size < max) && L >= 3) {
       const wMask = charMask(norm);
       const loLen = Math.max(2, L - 2);
       const hiLen = Math.min(32, L + 2);
@@ -411,23 +518,26 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
           const w = words[i];
           if (found.has(w)) continue;
           const d = osaDistance(norm, w, 2);
-          if (d <= 2) record(w, d, ranks[i], "edit2", 0);
+          if (d <= 2) record(w, d, ranks[i], "edit2");
         }
       }
       // Also check personal dictionary at edit distance 2
       for (const pw of personal) {
         if (found.has(pw) || Math.abs(pw.length - L) > 2) continue;
         const d = osaDistance(norm, pw, 2);
-        if (d <= 2) record(pw, d, PERSONAL_RANK, "edit2", 0);
+        if (d <= 2) record(pw, d, PERSONAL_RANK, "edit2");
       }
     }
 
-    const list = [...found.values()];
+    const list = [...found.values()].map((it) => {
+      const tierW = it.structural ? 3.2 : it.tier === "strong" ? 2.4 : it.tier === "medium" ? 0.8 : (it.sameFirst ? 0 : -2.5);
+      const prefW = it.dist === 2 ? Math.min(2.0, it.pref * 0.35) : 0;
+      return { ...it, score: it.band + tierW + prefW };
+    });
     list.sort((a, b) => {
-      if (a.dist !== b.dist) return a.dist - b.dist;
-      // Within the same edit distance, compare frequency band first, then subtle edit-kind bonus, then exact rank
+      if (a.effDist !== b.effDist) return a.effDist - b.effDist;
+      if (Math.abs(a.score - b.score) > 1e-6) return b.score - a.score;
       if (a.band !== b.band) return b.band - a.band;
-      if (a.bonus !== b.bonus) return b.bonus - a.bonus;
       return b.rank - a.rank;
     });
 
@@ -443,18 +553,20 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
   }
 
   /**
-   * Conservative auto-correct confidence rule ("when in doubt, do nothing"):
-   *  1. Skip if dictionary not loaded, word is known, word was restored in this session, or any skip rule applies.
-   *  2. Only auto-correct to common everyday English words (band >= 7, top ~20k words).
-   *  3. Edit distance 1:
-   *     - Accept when there is a single edit-1 candidate in the entire dictionary, OR
-   *     - Accept when the top candidate outranks the runner-up by >= 2 log-frequency bands (>= ~10x more common), OR
-   *     - Accept when the top candidate is an adjacent transposition (and runner-up is not) with band >= 9 and
-   *       band >= runnerUp.band + 1 (>= ~3x more common).
-   *  4. Edit distance 2 (only for words of length >= 6):
-   *     - Accept ONLY when top candidate is very common (band >= 9) AND either unique at dist 2 or
-   *       >= 3 log-frequency bands (~30x) more common than the runner-up.
-   *  5. Otherwise return null.
+   * Conservative auto-correct confidence rule ("clearly one best candidate, otherwise do nothing"):
+   *  1. Skip if dictionary not loaded, word is known (US/UK/AU + personal + ignored), restored in session,
+   *     short (< 3 chars), matches any code/URL/path/mention/slash/digit/underscore/CamelCase/ALL CAPS skip rule,
+   *     or is a mid-sentence Title Case proper noun.
+   *  2. Never auto-correct via a non-transposition first-letter change (protects proper names and tool/brand names).
+   *  3. Never let a non-strong edit-1 collision override a much more common same-first-letter edit-2 word (e.g. kwno -> keno vs know).
+   *  4. Structural single-slip matches (doubled-letter add/remove/shift or phonetic suffix swap such as -le/-al, -er/-ar,
+   *     -ly/-ally): accept when clearly dominant and above the band floor (4 lowercase / 8 Title Case).
+   *  5. Other edit-1 matches: require tier-appropriate band floor (strong >= 6, medium >= 9, weak >= 11; stricter for
+   *     Title Case) plus clear separation from any competing edit-1 candidate; allow unique same-first-letter
+   *     insert/delete on longer lowercase words (len >= 6, band >= 7).
+   *  6. Non-structural edit-2 matches (lowercase len >= 6, same first letter, band >= 9): accept only when unique
+   *     or >= 3 bands ahead of the runner-up.
+   *  7. Otherwise return null and leave it to the right-click suggestion menu.
    */
   function autoCorrect(word, text = word, start = 0, end = word.length) {
     if (!dict) return null;
@@ -463,25 +575,87 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     const lower = normalizeSpellToken(orig);
     if (!lower || lower.length < 3 || restored.has(lower) || isKnown(lower)) return null;
 
-    const cands = suggestDetailed(orig, 3);
+    // Proper-noun guard: never auto-correct mid-sentence Title Case words
+    const titleCased = orig.length >= 2 && TITLE_CASE_RE.test(orig);
+    if (titleCased && !isSentenceStart(String(text || ""), start)) return null;
+
+    const cands = suggestDetailed(orig, 8, { includeEdit2: true });
     if (!cands.length) return null;
     const best = cands[0];
     const second = cands[1] || null;
     if (best.lower === lower) return null;
-    if (best.band < 7) return null;
 
-    if (best.dist === 1) {
-      if (!second || second.dist > 1) return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: "unique-d1" };
-      const minGap = second.band >= 10 ? 3 : 2;
-      if (best.band - second.band >= minGap) return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: "freq-dominant-d1" };
-      if (best.kind === "transpose" && second.kind !== "transpose" && best.band >= 9 && best.band >= second.band + 1) {
-        return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: "transpose-d1" };
+    // Protect names/brands: never auto-correct a non-transposition first-letter edit
+    if (!best.sameFirst && best.kind !== "transpose") return null;
+
+    // Prevent an obscure edit-1 collision from overriding a much more common edit-2 word
+    const bestRawD2 = cands.find((c) => c.dist === 2 && c.sameFirst);
+    if (best.dist === 1 && best.tier !== "strong" && bestRawD2 && bestRawD2.band >= best.band + 3) {
+      return null;
+    }
+
+    // Structural single-slip match (double-letter add/remove/shift or phonetic suffix swap)
+    if (best.structural && best.sameFirst) {
+      const minStructBand = titleCased ? 8 : 4;
+      if (best.band < minStructBand) return null;
+      const realSecond = cands.slice(1).find((c) => c.effDist === 1 && (c.sameFirst || c.kind === "transpose")) || null;
+      if (!realSecond) {
+        return { replacement: best.word, original: orig, dist: best.dist, band: best.band, reason: best.tag };
+      }
+      if (realSecond.tier === "strong" && best.band - realSecond.band < 2) return null;
+      if (best.score - realSecond.score >= 1.5 && best.band >= (titleCased ? 8 : 5)) {
+        return { replacement: best.word, original: orig, dist: best.dist, band: best.band, reason: `${best.tag}-dominant` };
       }
       return null;
     }
 
-    if (best.dist === 2 && lower.length >= 6 && best.band >= 9) {
-      if (!second || best.band - second.band >= 3) {
+    // Edit distance 1 (non-structural)
+    if (best.dist === 1) {
+      const secondD1 = second && second.effDist === 1 ? second : null;
+
+      // Longer lowercase words (len >= 6) with a unique same-first-letter insertion or deletion (e.g. priviledge, concious, shedule, truely)
+      if (!titleCased && !secondD1 && lower.length >= 6 && best.sameFirst && (best.kind === "insert" || best.kind === "delete") && best.band >= 7) {
+        return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `unique-d1-${best.kind}` };
+      }
+
+      const minBand = titleCased
+        ? (best.tier === "strong" ? 8 : best.tier === "medium" ? 10 : 12)
+        : (best.tier === "strong" ? 6 : best.tier === "medium" ? 9 : 11);
+      if (best.band < minBand) return null;
+
+      if (!secondD1) {
+        return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `unique-d1-${best.tag}` };
+      }
+
+      // Short 4-letter words with a vowel substitution and an equally/more common edit-1 neighbor (e.g. vite -> vote vs site): skip
+      if (lower.length <= 4 && best.tag === "vowel-sub" && secondD1.band >= best.band) return null;
+
+      if (secondD1.tier === "strong") {
+        const gap = secondD1.band >= 10 ? 3 : 2;
+        if (best.tier === "strong" && best.band - secondD1.band >= gap) {
+          return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `strong-dom-${best.tag}` };
+        }
+        return null;
+      }
+      if (best.tier === "strong") {
+        if (secondD1.tier === "weak" && best.score - secondD1.score >= 0.4) {
+          return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `strong-over-weak-${best.tag}` };
+        }
+        if (secondD1.tier === "medium" && best.score - secondD1.score >= 1.2) {
+          return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `strong-over-med-${best.tag}` };
+        }
+        return null;
+      }
+      const minGap = secondD1.band >= 10 ? 3 : 2;
+      if (best.band - secondD1.band >= minGap && best.score - secondD1.score >= minGap) {
+        return { replacement: best.word, original: orig, dist: 1, band: best.band, reason: `freq-dom-${best.tag}` };
+      }
+      return null;
+    }
+
+    // Non-structural edit distance 2 (lowercase len >= 6, same first letter, very common word)
+    if (best.dist === 2 && lower.length >= 6 && best.sameFirst && best.band >= 9 && !titleCased) {
+      if (!second || (best.band - second.band >= 3 && best.score - second.score >= 3)) {
         return { replacement: best.word, original: orig, dist: 2, band: best.band, reason: "dominant-d2" };
       }
     }

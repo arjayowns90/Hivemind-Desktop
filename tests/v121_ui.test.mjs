@@ -52,7 +52,7 @@ describe("v1.2.1: Discord-style inline voice", () => {
   test("no permanent voice footer bar; mic button inside the composer beside Attach and Send", () => {
     assert.ok(!html.includes("voice-strip") && !html.includes('id="voiceStrip"'), "the green Hold Space bar is gone");
     assert.ok(!css.includes(".voice-strip"));
-    const tools = between(html, 'class="composer-tools"', "</div>");
+    const tools = between(html, 'class="composer-tools"', 'id="voiceBar"'); // v1.2.32: pills sit in nested hover tracks
     const order = ["btnPermissions", "btnChatVoice", "btnSend"].map((id) => tools.indexOf(`id="${id}"`));
     assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], "Permissions · Mic · Send");
   });
@@ -82,7 +82,7 @@ describe("v1.2.1: slimline auto-growing + resizable chat box", () => {
     assert.match(css, /\.composer-resize \{[^}]*cursor: ns-resize/);
     assert.match(css, /\.composer \{[^}]*min-height: 42px/);
     assert.match(css, /\.composer textarea \{[^}]*height: 40px/);
-    assert.match(app, /const COMPOSER_MIN_PX = 40; const COMPOSER_MAX_PX = 240;/);
+    assert.match(app, /const COMPOSER_MIN_PX = 40; (?:const COMPOSER_MULTI_MIN_PX = \d+; )?const COMPOSER_MAX_PX = 240;/);
     assert.match(app, /function autosizeComposer\(\)/);
     assert.match(app, /hmd_composer_h/, "manual height persisted");
     assert.match(app, /grip\.addEventListener\("dblclick"/, "double-click resets to auto");

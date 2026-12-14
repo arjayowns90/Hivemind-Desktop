@@ -121,6 +121,27 @@ export function groupRows(cards) {
 export function computeDropSlot(cards, x, y, dragId, { gap = 8 } = {}) {
   if (!cards?.length) return null;
   const rows = groupRows(cards);
+  const vertical = rows.length > 1 && rows.every((r) => r.cards.length === 1);
+  if (vertical) {
+    const list = rows.map((r) => r.cards[0]);
+    const ids = list.map((c) => c.id);
+    const k = list.findIndex((c) => y < c.top + c.height / 2);
+    let insertBeforeId; let barTop;
+    if (k >= 0) {
+      const c = list[k]; const prev = list[k - 1];
+      insertBeforeId = c.id;
+      barTop = prev ? (prev.top + prev.height + c.top) / 2 : c.top - gap / 2;
+    } else {
+      const last = list[list.length - 1];
+      insertBeforeId = null;
+      barTop = last.top + last.height + gap / 2;
+    }
+    if (insertBeforeId === dragId) { const n = ids[ids.indexOf(dragId) + 1]; insertBeforeId = n ?? null; }
+    const order = reorderIds(ids, dragId, insertBeforeId);
+    const changed = ids.includes(dragId) && order.some((id, i) => id !== ids[i]);
+    const ref = list[0];
+    return { insertBeforeId, insertIndex: order.indexOf(dragId), barX: ref.left, barTop, barWidth: ref.width, barHeight: 3, vertical: true, changed };
+  }
   let row = rows[0]; let best = Infinity;
   for (const r of rows) {
     const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
@@ -205,7 +226,7 @@ export function attachModelDrag(box, { selector = ".mcard", group = ".models-gri
     const bar = doc.createElement("div"); bar.className = BAR_CLASS; bar.setAttribute("aria-hidden", "true");
     // v1.2.20: hit-test only the cards of the grabbed card's own section (Quota models vs Budget, BYOK & Local)
     const scope = (group && card.closest(group)) || box;
-    drag = { pointerId: press.pointerId, id: press.id, card, scope, ghost, bar, grabX, grabY, rects: measureCards(scope, selector), dirty: false, slot: null, barH: -1 };
+    drag = { pointerId: press.pointerId, id: press.id, card, scope, ghost, bar, grabX, grabY, rects: measureCards(scope, selector), dirty: false, slot: null, barH: -1, barW: -1 };
     press = null;
     try { card.setPointerCapture?.(drag.pointerId); } catch { /* synthetic pointer */ }
     card.addEventListener("lostpointercapture", lost);
@@ -223,9 +244,19 @@ export function attachModelDrag(box, { selector = ".mcard", group = ".models-gri
     const on = !!slot?.changed;
     drag.bar.classList.toggle("on", on);
     if (on) {
-      drag.bar.style.transform = `translate3d(${Math.round(slot.barX - 1.5)}px, ${Math.round(slot.barTop)}px, 0)`;
-      const h = Math.round(slot.barHeight);
-      if (h !== drag.barH) { drag.bar.style.height = `${h}px`; drag.barH = h; }
+      const horiz = !!slot.vertical;
+      drag.bar.classList.toggle("horiz", horiz);
+      if (horiz) {
+        drag.bar.style.transform = `translate3d(${Math.round(slot.barX)}px, ${Math.round(slot.barTop - 1.5)}px, 0)`;
+        const w = Math.round(slot.barWidth);
+        if (w !== drag.barW) { drag.bar.style.width = `${w}px`; drag.barW = w; }
+        if (drag.barH !== 3) { drag.bar.style.height = "3px"; drag.barH = 3; }
+      } else {
+        drag.bar.style.transform = `translate3d(${Math.round(slot.barX - 1.5)}px, ${Math.round(slot.barTop)}px, 0)`;
+        if (drag.barW !== -1) { drag.bar.style.width = ""; drag.barW = -1; }
+        const h = Math.round(slot.barHeight);
+        if (h !== drag.barH) { drag.bar.style.height = `${h}px`; drag.barH = h; }
+      }
     }
   }
   function dirty() { if (drag) { drag.dirty = true; frame.schedule(); } }

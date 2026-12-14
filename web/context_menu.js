@@ -81,10 +81,11 @@ export function editState(target, win = globalThis.window) {
  * separator), `wrap(items, providerEl, event, selector)` may decorate a provider's items (e.g. a "Panel ›" submenu),
  * and `fallback(target, event)` supplies the menu when no provider matched (panel body / top bar / nothing).
  */
-export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e), edit = null, wrap = null, fallback = null } = {}) {
+export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e), edit = null, wrap = null, fallback = null, prepare = null } = {}) {
   const providers = [];
   let levels = []; // [{ el, items, active }]
   let lastFocus = null;
+  let openSeq = 0;
 
   const isOpen = () => levels.length > 0;
   function closeFrom(level) {
@@ -95,6 +96,7 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     }
   }
   function close({ restoreFocus = false } = {}) {
+    openSeq++;
     if (!isOpen()) return;
     closeFrom(0);
     if (restoreFocus && lastFocus?.isConnected) { try { lastFocus.focus({ preventScroll: true }); } catch { /* gone */ } }
@@ -188,14 +190,14 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     const level = levels.findIndex((l) => l.el.contains(btn));
     if (level >= 0) activate(level, Number(btn.dataset.i));
   }, true);
-  doc.addEventListener("pointerdown", (e) => { if (isOpen() && !e.target.closest?.(".ctx-menu")) close(); }, true);
+  doc.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu")) close(); }, true);
   win.addEventListener("blur", () => close());
   win.addEventListener("resize", () => close());
   doc.addEventListener("scroll", (e) => { if (isOpen() && !(e.target instanceof Element && e.target.closest(".ctx-menu"))) close(); }, true);
 
   // ---- keyboard (capture: the menu owns the keys while open)
   doc.addEventListener("keydown", (e) => {
-    if (!isOpen()) return;
+    if (!isOpen()) { if (e.key === "Escape") openSeq++; return; }
     const level = levels.length - 1; const l = levels[level];
     const k = e.key;
     if (k === "Escape") { e.preventDefault(); e.stopPropagation(); if (level > 0) { closeFrom(level); focusItem(level - 1, levels[level - 1].active); } else close({ restoreFocus: true }); return; }
@@ -238,11 +240,24 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
   doc.addEventListener("contextmenu", (e) => {
     e.preventDefault(); // never the white native browser menu, anywhere
     if (!(e.target instanceof Element) || e.target.closest(".ctx-menu")) return;
-    const [items, el] = resolve(e.target, e);
-    if (!normalizeItems(items).length) { close(); return; }
-    let x = e.clientX; let y = e.clientY;
-    if (!x && !y) { const r = el.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; } // keyboard (ContextMenu / Shift+F10)
-    open(items, x, y);
+    const seq = ++openSeq;
+    const target = e.target;
+    const cx = e.clientX; const cy = e.clientY;
+    const showNow = () => {
+      if (seq !== openSeq || !target.isConnected) return;
+      const [items, el] = resolve(target, { target, clientX: cx, clientY: cy });
+      if (!normalizeItems(items).length) { close(); return; }
+      let x = cx; let y = cy;
+      if (!x && !y) { const r = el.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; } // keyboard (ContextMenu / Shift+F10)
+      open(items, x, y);
+    };
+    let pending = null;
+    if (prepare) { try { pending = prepare(target, e); } catch (err) { onError(err); pending = null; } }
+    if (pending && typeof pending.then === "function") {
+      Promise.resolve(pending).catch(() => {}).then(showNow);
+    } else {
+      showNow();
+    }
   });
 
   return {

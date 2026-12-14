@@ -65,6 +65,26 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
     </div></div>`;
 }
 
+/** v1.2.32: default Fast Coordinator slot (mirrors server/router.mjs DEFAULT_COORDINATOR_MODEL). */
+export const DEFAULT_COORDINATOR_SLOT = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
+
+/**
+ * v1.2.32: Settings › Task Routing - Queen speed: "Fast Coordinator" toggle + its model / effort picker. Routine turns
+ * run on the Fast Coordinator; /queen, complex plans, tough debugging, failures and release sign-off go to Deep Queen.
+ */
+export function coordinatorRoutingHtml(s = {}, catalog = null) {
+  const cur = s.taskModels?.coordinator && typeof s.taskModels.coordinator === "object" ? s.taskModels.coordinator : DEFAULT_COORDINATOR_SLOT;
+  const cat = Array.isArray(catalog) ? catalog : [];
+  const on = s.fastCoordinatorEnabled !== false;
+  return `<div class="set-sec" data-queen-speed><h3>Queen Speed · Fast Coordinator vs Deep Queen</h3><p class="desc"><b>Fast Coordinator</b> answers quick questions, short replies, status checks, protocol switches, simple dispatches and clean batch reviews in seconds. <b>Deep Queen</b> (Fable 5.2 High) still takes <code>/queen</code> (or <code>/deep</code>) messages, multi-step architecture and design, tough root-cause debugging, worker failure recovery and release / wave sign-off. Every reply shows which one answered.</p>
+    <div class="scout-row">
+      <label class="toggle"><span>Fast Coordinator for routine turns<small>Off: Deep Queen answers every turn (slower, deepest reasoning).</small></span><input type="checkbox" class="sw" data-fastcoord ${on ? "checked" : ""}></label>
+      <div class="scout-pick"><label class="field">Fast Coordinator model<select data-coord-model aria-label="Fast Coordinator model"${on ? "" : " disabled"}>${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
+        <label class="field">Effort<select data-coord-effort aria-label="Fast Coordinator effort"${on ? "" : " disabled"}>${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+        <button type="button" class="btn sm ghost" data-coord-reset title="Back to Sonnet 5.5 Medium">Reset</button></div>
+    </div></div>`;
+}
+
 export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null, onUpdateModels = () => {} }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
@@ -308,9 +328,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="hw-specs" data-hw><div class="hw-spec">Detecting…</div></div>
         <div class="grid2">
           ${num("minFreeRamGb", "Min free RAM (GB)", 2, 32, "2–32 · default 6 — new workers queue below this")}
-          ${num("maxGpuPct", "Max GPU load (%)", 50, 100, "50–100 · default 85 — holds back local / GPU-heavy work")}
-          ${num("maxVramPct", "Max VRAM use (%)", 50, 100, "50–100 · default 85 — holds back local models")}
+          ${num("maxCpuPct", "Max CPU load (%)", 50, 100, "50–100 · default 95 — holds back heavy build / test bees · 100 = off")}
+          ${num("maxGpuPct", "Max GPU load (%)", 50, 100, "50–100 · default 85 — GPU-heavy jobs &amp; local models only")}
+          ${num("maxVramPct", "Max VRAM use (%)", 50, 100, "50–100 · default 85 — GPU-heavy jobs &amp; local models only")}
         </div>
+        <p class="desc hw-gpu-note" data-gpu-note>GPU / VRAM limits apply only to GPU-heavy jobs (Unreal / UE5 cooks, Blender, Ollama / LM Studio and other local LLMs, CUDA / ROCm / PyTorch training, ComfyUI / Stable Diffusion, NVENC / AMF encodes) and local models, so a game holding your GPU never pauses coding, build or test bees. CPU-heavy builds and tests keep the RAM and CPU guards.</p>
         <div style="display:grid;gap:8px;margin-top:12px">
           ${tog('data-safety-b="singleHeavyTask"', draft.safety.singleHeavyTask !== false, "Single heavy task", "Only one heavy build / engine / GPU task at a time, so overlapping heavy jobs cannot lock up the machine.")}
         </div></div>`;
@@ -387,6 +409,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         ${tog("data-smartrouting", s.smartRouting !== false, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
         ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt; it shows as a ghost in the empty chat box — press Tab to use it, Esc to dismiss.")}
         <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>
+        ${coordinatorRoutingHtml(s, getState().modelCatalog)}
         ${scoutRoutingHtml(s, getState().modelCatalog)}`;
       const persist = async (patch) => {
         try {
@@ -410,6 +433,16 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-scout-model]").onchange = scoutPick;
       c.querySelector("[data-scout-effort]").onchange = scoutPick;
       c.querySelector("[data-scout-reset]").onclick = () => persist({ taskModels: { scout: null } });
+      // v1.2.32 Queen speed: Fast Coordinator toggle + model / effort slot (each change saves at once)
+      c.querySelector("[data-fastcoord]").onchange = (e) => persist({ fastCoordinatorEnabled: e.target.checked });
+      const coordPick = () => {
+        const [providerId, ...rest] = String(c.querySelector("[data-coord-model]").value).split("::");
+        const effort = c.querySelector("[data-coord-effort]").value || null;
+        persist({ taskModels: { coordinator: { providerId, model: rest.join("::"), effort } } });
+      };
+      c.querySelector("[data-coord-model]").onchange = coordPick;
+      c.querySelector("[data-coord-effort]").onchange = coordPick;
+      c.querySelector("[data-coord-reset]").onclick = () => persist({ taskModels: { coordinator: null } });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
       c.innerHTML = `<div class="set-sec"><h3>Voice Agent</h3><p class="desc">Hold ${esc(draft.voice.pushToTalkKey || "Space")} in the chat to talk to Queen Bee, or click the mic for hands-free (auto-mutes after silence).</p>

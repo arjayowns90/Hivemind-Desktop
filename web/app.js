@@ -16,7 +16,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, latestChoiceCardId, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -42,6 +42,7 @@ import { projectPillState, chatHeaderModel, composerPlaceholder } from "./chat_h
 import { createBackgrounds } from "./bg_slideshow.js"; // v1.2.30 global / per-panel backgrounds + folder slideshow
 import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling engine (lazy-loaded)
 import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
+import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -94,12 +95,24 @@ function afterFirstPaint() {
 }
 setTimeout(() => signalMainPainted("fallback"), MAIN_PAINTED_FALLBACK_MS);
 
+// v1.2.32: Queen reply footer names the tier that answered: "⚡ Fast Coordinator · Sonnet 5.5 Medium" or
+// "Deep Queen · Fable 5.2 High" (older replies without a tier keep the plain seat name).
+function queenTierBadge(meta, prov) {
+  const tier = meta?.queenTier;
+  if (tier !== "fast" && tier !== "deep") return esc(prov);
+  const label = String(meta.queenModel || "").replace(/^(?:Fast Coordinator|Deep Queen) · /, "") || prov;
+  const tip = esc(meta.tierReason ? `${tier === "fast" ? "Fast Coordinator" : "Deep Queen"}: ${meta.tierReason}` : "");
+  return tier === "fast"
+    ? `<span class="q-tier fast"${tip ? ` data-tip="${tip}"` : ""}>⚡ Fast Coordinator</span> · ${esc(label)}`
+    : `<span class="q-tier deep"${tip ? ` data-tip="${tip}"` : ""}>Deep Queen</span> · ${esc(label)}`;
+}
+
 // ------------------------------------------------------------------ app state
 const S = {
   st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
   live: new Map(), thinking: new Map(), thinkingSince: new Map(), activity: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
-  busy: new Set(), queue: new Map(), editing: null, reopenChoice: null, newChatReady: false,
+  busy: new Set(), queue: new Map(), editing: null, reopenChoice: null, choiceDrafts: new Map(), newChatReady: false,
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
   pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
 };
@@ -399,8 +412,9 @@ if (POPOUT) {
 }
 
 // ------------------------------------------------------------------ v1.1: seasonal weather + critters swapper
+const ALLOW_SEASONS = !POPOUT || POPOUT === "chat";
 const seasons = createSeasons($("#seasons"), {
-  initial: POPOUT ? "off" : (isSeason(localStorage.getItem("hmd_season")) ? localStorage.getItem("hmd_season") : "off"),
+  initial: ALLOW_SEASONS ? (isSeason(localStorage.getItem("hmd_season")) ? localStorage.getItem("hmd_season") : "off") : "off",
   onChange: (m) => { renderSeasonBtn(m); try { localStorage.setItem("hmd_season", m); } catch { /* storage blocked */ } },
 });
 function renderSeasonBtn(m = seasons.mode) {
@@ -884,9 +898,21 @@ function createChatPane(id) {
   el.className = "dpanel fill chatpane"; el.dataset.tone = "main"; el.dataset.chatThread = tid;
   el.innerHTML = `<div class="cp-bar"><span class="cp-t"></span><button type="button" class="btn ghost sm" data-cp="main" data-tip="Open this thread in the main chat"><span aria-hidden="true">→</span><span class="lbl"> Main chat</span></button></div>`
     + `<div class="chat-scroll cp-list chat"></div>`
-    + `<form class="cp-form"><textarea rows="2" placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
+    + `<div class="choice-dock cp-choice-dock" hidden></div>`
+    + `<div class="attach-row cp-att" hidden></div>`
+    + `<form class="cp-form"><button type="button" class="btn ghost sm cp-pick" aria-label="Attach image or file" data-tip="Attach image or file">+</button><input type="file" class="cp-file" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden><textarea rows="2" placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
+  bindChoiceDock(el.querySelector(".cp-choice-dock"), () => tid);
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-cp=main]")) { goToThread(tid); return; }
+    const choiceChange = e.target.closest("[data-choice-change]");
+    if (choiceChange) {
+      const msgId = choiceChange.dataset.choiceChange;
+      const th = S.st?.threads?.find((x) => x.id === tid);
+      if (msgId && !isChoiceReadOnly(th)) reopenChoiceCard(tid, msgId, el.querySelector(".cp-choice-dock"));
+      return;
+    }
+    const choiceStatus = e.target.closest("[data-choice-status]");
+    if (choiceStatus) { expandChoiceDockFor(el.querySelector(".cp-choice-dock"), tid); return; }
     if (copyReplyFromClick(e.target, S.st?.messages?.[tid], copyText, msgText)) return; // this pane's own thread
     const copyBtn = e.target.closest("[data-copy-code]"); // v1.2.3: code Copy, smart links + attachment chips work here too
     if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
@@ -896,14 +922,58 @@ function createChatPane(id) {
   });
   el.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.closest?.(".cp-list") && openImageFrom(e.target)) e.preventDefault(); });
   const form = el.querySelector(".cp-form"); const ta = form.querySelector("textarea");
+  const attRow = el.querySelector(".cp-att"); const fileInp = form.querySelector(".cp-file");
+  const paneAttachments = [];
+  const renderPaneAtt = () => renderAttachmentRow(attRow, paneAttachments);
+  form.querySelector(".cp-pick").onclick = () => fileInp.click();
+  fileInp.onchange = async (e) => { await attachFilesTo(paneAttachments, e.target.files, renderPaneAtt); e.target.value = ""; };
+  attRow.addEventListener("click", (e) => {
+    const v = e.target.closest("button[data-view]");
+    if (v) { const a = paneAttachments[Number(v.dataset.view)]; if (a?.dataUrl) openLightbox(a.dataUrl, v); return; }
+    const b = e.target.closest("button[data-i]");
+    if (b) { paneAttachments.splice(Number(b.dataset.i), 1); renderPaneAtt(); }
+  });
+  ta.addEventListener("paste", (e) => {
+    const imgs = filesFromTransfer(e.clipboardData).filter((f) => /^image\//.test(f.type || ""));
+    if (!imgs.length) return;
+    e.preventDefault();
+    attachFilesTo(paneAttachments, imgs, renderPaneAtt, { pasted: true });
+  });
+  {
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+    let depth = 0;
+    const off = () => { depth = 0; el.classList.remove("drop-on"); };
+    el.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; el.classList.add("drop-on"); });
+    el.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; el.classList.add("drop-on"); });
+    el.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) el.classList.remove("drop-on"); });
+    el.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); off();
+      const files = filesFromTransfer(e.dataTransfer);
+      if (files.length) { attachFilesTo(paneAttachments, files, renderPaneAtt); ta.focus(); }
+    });
+  }
   let sendNow = false; // v1.2.15 Alt+Enter: send right away (Send-now semantics) instead of queueing while busy
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendNow = e.altKey && !e.ctrlKey; form.requestSubmit(); } });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const now = sendNow; sendNow = false;
-    const text = ta.value.trim(); if (!text) return;
+    if (!await waitPendingAttachments(paneAttachments)) return;
+    const text = [ta.value.trim(), ...paneAttachments.map((a) => a.text)].filter(Boolean).join("\n\n") || (paneAttachments.length ? "See attached images." : "");
+    if (!text) return;
+    const sentAtt = [...paneAttachments];
     ta.disabled = true;
-    try { const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text, ...(now ? { now: true } : {}) }); ta.value = ""; if (r?.now && r.mode !== "idle") toast(sentNowToast(r), { ms: 2000 }); await refreshState(); openForkedThread(r); }
+    try {
+      const body = { text, ...(now ? { now: true } : {}) };
+      const atts = outgoingAttachments(sentAtt);
+      if (atts.length) body.attachments = atts;
+      const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, body);
+      ta.value = "";
+      for (const a of sentAtt) { const idx = paneAttachments.indexOf(a); if (idx >= 0) paneAttachments.splice(idx, 1); }
+      renderPaneAtt();
+      if (r?.now && r.mode !== "idle") toast(sentNowToast(r), { ms: 2000 });
+      await refreshState(); openForkedThread(r);
+    }
     catch (err) { toast(err.message, { error: true }); }
     finally { ta.disabled = false; ta.focus(); }
   });
@@ -915,18 +985,29 @@ function renderChatPane(id, force = false) {
   const cp = chatPanes.get(id); if (!cp) return;
   const tid = threadOfPane(id); const th = S.st?.threads?.find((x) => x.id === tid);
   const msgs = S.st?.messages?.[tid] || [];
-  const sig = `${th?.title || ""}|${msgs.length}|${msgs[msgs.length - 1]?.text?.length || 0}|${S.thinking.get(tid) || ""}`;
-  if (!force && sig === cp.sig) return;
-  cp.sig = sig;
-  cp.el.querySelector(".cp-t").textContent = th ? th.title : "Thread deleted";
-  dock.setTitle(id, chatPaneTitle(id));
-  const list = cp.el.querySelector(".cp-list");
-  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
-  list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
-    : (msgs.map(transcriptHtml).join("") || '<div class="empty">No messages yet.</div>') + typingHtml(tid); // v1.2.15: the same live indicator as the main chat
-  if (force || atBottom) { cp.unpin?.(); cp.unpin = pinToBottom(list); } // v1.2.13: settles with content-visibility
-  cp.el.querySelector(".cp-form").hidden = !th;
-  tickTyping();
+  const latestChoiceId = isChoiceReadOnly(th) ? null : latestChoiceCardId(msgs);
+  const choiceSig = msgs.map((m) => (m?.meta?.questions ? `${m.id}:${m.meta.questions.status}:${m.meta.questions.summary || ""}` : "")).filter(Boolean).join(",");
+  const sig = `${th?.title || ""}|${msgs.length}|${msgs[msgs.length - 1]?.text?.length || 0}|${S.thinking.get(tid) || ""}|${choiceSig}|${latestChoiceId || ""}`;
+  if (force || sig !== cp.sig) {
+    cp.sig = sig;
+    cp.el.querySelector(".cp-t").textContent = th ? th.title : "Thread deleted";
+    dock.setTitle(id, chatPaneTitle(id));
+    const list = cp.el.querySelector(".cp-list");
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const renderPaneMsg = (m, mi) => {
+      if (m.role === "system" && m.meta?.questions) {
+        const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
+        return choiceCardHtml(m, mi, { canChange });
+      }
+      return transcriptHtml(m);
+    };
+    list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
+      : (msgs.map(renderPaneMsg).join("") || '<div class="empty">No messages yet.</div>') + typingHtml(tid); // v1.2.15: the same live indicator as the main chat
+    if (force || atBottom) { cp.unpin?.(); cp.unpin = pinToBottom(list); } // v1.2.13: settles with content-visibility
+    cp.el.querySelector(".cp-form").hidden = !th;
+    tickTyping();
+  }
+  renderChoiceDockFor(cp.el.querySelector(".cp-choice-dock"), tid, { force });
 }
 function renderChatPanes() { for (const id of chatPanes.keys()) renderChatPane(id); }
 /** v1.2.8 Live Folder Sync: opening an imported chat checks its CLI log instantly (one stat(); parsed only if it grew). */
@@ -1127,7 +1208,7 @@ const turnScrubber = createTurnScrubber({
 });
 for (const k of ["pointerdown", "keydown"]) turnScrubber.el.addEventListener(k, () => unpinChat?.()); // a rail jump wins over stick-to-bottom
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
-const collapsed = new Set(JSON.parse(localStorage.getItem("hmd_collapsed") || "[]"));
+const expandedWorkerCards = new Set(); // session-only: worker bubbles start closed by default and return to closed on reload
 
 function workerCard(w, text, { live = false, usage = null } = {}) {
   const pid = w?.providerId || "";
@@ -1137,7 +1218,7 @@ function workerCard(w, text, { live = false, usage = null } = {}) {
   const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "";
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
-  return `<div class="wcard${collapsed.has(key) ? " collapsed" : ""}" style="--wc:${providerColor(pid)}" data-card="${esc(key)}">
+  return `<div class="wcard${expandedWorkerCards.has(key) ? "" : " collapsed"}" style="--wc:${providerColor(pid)}" data-card="${esc(key)}">
     <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name"${w?.id ? ` data-tip="${esc(w.id)}"` : ""}>${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
 }
@@ -1204,7 +1285,9 @@ function renderChat(force = false) {
       const when = Number(m.at) > 0 ? ` data-tip="${esc(`${me} · ${formatMsgTimeFull(m.at)}`)}"` : "";
       if (S.editing && S.editing.threadId === S.threadId && S.editing.index === mi) {
         // v1.2.5 Edit & Resend: inline edit box in place of the bubble
-        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="mef-row"><span class="mef-hint">${currentThread()?.importedFrom ? "Forks into a new Hivemind chat (the imported chat stays untouched); everything after this message is replaced there." : "Everything after this message is replaced by Queen Bee's new answer."}</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
+        const edAtts = Array.isArray(S.editing.attachments) ? S.editing.attachments : [];
+        const edChips = edAtts.length ? edAtts.map((a, i) => chipHtml(a, i)).join("") : "";
+        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="attach-row edit-att"${edAtts.length ? "" : " hidden"}>${edChips}</div><div class="mef-row"><button type="button" class="btn ghost sm" data-edit-pick aria-label="Attach image" data-tip="Attach image">+ Image</button><input type="file" data-edit-file accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><span class="mef-hint">${currentThread()?.importedFrom ? "Forks into a new Hivemind chat (the imported chat stays untouched); everything after this message is replaced there." : "Everything after this message is replaced by Queen Bee's new answer."}</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
         return;
       }
       const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
@@ -1212,7 +1295,7 @@ function renderChat(force = false) {
     } else if (m.role === "queen") {
       // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
-      const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${esc(prov)}${m.meta?.review ? " · review" : ""}</span>`;
+      const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${queenTierBadge(m.meta, prov)}${m.meta?.review ? (m.meta?.failureReview ? " · failure review" : " · review") : ""}</span>`;
       html.push(`<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>`);
       const pills = cpPillsHtml(m); // v1.2.5 Wave 3: this turn changed files -> View turn diff / ↩ Undo changes row
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
@@ -1229,8 +1312,7 @@ function renderChat(force = false) {
       html.push(permissionCardHtml(m, mi)); // v1.2.15 inline approval card (Allow once / Always / Deny)
     } else if (m.role === "system" && m.meta?.questions) {
       const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
-      const reopened = Boolean(canChange && S.reopenChoice?.threadId === S.threadId && S.reopenChoice?.messageId === m.id);
-      html.push(choiceCardHtml(m, mi, { canChange, reopened })); // v1.2.24 inline Queen Bee clickable choice card
+      html.push(choiceCardHtml(m, mi, { canChange })); // slim status or compact answered summary; interactive panel docks above composer
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -1277,6 +1359,7 @@ function renderChat(force = false) {
   tickTyping();
   scrollChat(force);
   turnScrubber.update();
+  renderChoiceDock(force);
   renderChatPanes();
   restoreEditFocus();
   renderStopButton();
@@ -1309,8 +1392,13 @@ function startEdit(index) {
   const m = (S.st?.messages?.[S.threadId] || [])[index];
   if (!m || m.role !== "user") return;
   if (S.busy.has(S.threadId)) { toast("Queen Bee is still working on this thread — wait for her to finish first", { ms: 2400 }); return; }
-  S.editing = { threadId: S.threadId, index, text: msgText(m), sel: null, focus: true };
+  S.editing = { threadId: S.threadId, index, text: msgText(m), attachments: [], sel: null, focus: true };
   setTab("chat"); renderChat();
+}
+function renderEditAttachments() {
+  if (!S.editing || S.editing.threadId !== S.threadId) return;
+  const row = $(`#chatList [data-edit-form="${S.editing.index}"] .edit-att`);
+  if (row) renderAttachmentRow(row, S.editing.attachments);
 }
 function restoreEditFocus() {
   if (!S.editing || S.editing.threadId !== S.threadId) return;
@@ -1323,14 +1411,47 @@ function restoreEditFocus() {
 }
 async function submitEdit() {
   const ed = S.editing; if (!ed) return;
+  if (!await waitPendingAttachments(ed.attachments || [])) return;
   const text = String(ed.text || "").trim();
   if (!text) { toast("The message cannot be empty", { error: true }); return; }
   try {
-    const r = await api(`/api/threads/${encodeURIComponent(ed.threadId)}/edit-resend`, { index: ed.index, text });
+    const atts = outgoingAttachments(ed.attachments || []);
+    const r = await api(`/api/threads/${encodeURIComponent(ed.threadId)}/edit-resend`, { index: ed.index, text, ...(atts.length ? { attachments: atts } : {}) });
     // v1.2.30: editing a message of an imported CLI chat forks it into a new native chat (the import stays untouched)
     S.editing = null; await refreshState(); openForkedThread(r); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
 }
+$("#chatList").addEventListener("paste", (e) => {
+  if (!S.editing || !e.target.closest?.(".msg-edit-ta")) return;
+  const imgs = filesFromTransfer(e.clipboardData).filter((f) => /^image\//.test(f.type || ""));
+  if (!imgs.length) return;
+  e.preventDefault();
+  attachFilesTo(S.editing.attachments, imgs, renderEditAttachments, { pasted: true, imagesOnly: true });
+});
+$("#chatList").addEventListener("dragover", (e) => {
+  if (!S.editing || !e.target.closest?.(".msg-edit-form")) return;
+  if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
+});
+$("#chatList").addEventListener("drop", (e) => {
+  if (!S.editing || !e.target.closest?.(".msg-edit-form")) return;
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+  e.preventDefault(); e.stopPropagation();
+  const imgs = filesFromTransfer(e.dataTransfer).filter((f) => /^image\//.test(f.type || ""));
+  if (imgs.length) attachFilesTo(S.editing.attachments, imgs, renderEditAttachments, { imagesOnly: true });
+});
+$("#chatList").addEventListener("click", (e) => {
+  if (!S.editing) return;
+  if (e.target.closest("[data-edit-pick]")) { $(`#chatList [data-edit-form="${S.editing.index}"] [data-edit-file]`)?.click(); return; }
+  const v = e.target.closest(".edit-att button[data-view]");
+  if (v) { const a = S.editing.attachments[Number(v.dataset.view)]; if (a?.dataUrl) openLightbox(a.dataUrl, v); return; }
+  const rm = e.target.closest(".edit-att button[data-i]");
+  if (rm) { S.editing.attachments.splice(Number(rm.dataset.i), 1); renderEditAttachments(); }
+});
+$("#chatList").addEventListener("change", async (e) => {
+  if (!S.editing || !e.target.matches?.("[data-edit-file]")) return;
+  await attachFilesTo(S.editing.attachments, e.target.files, renderEditAttachments, { imagesOnly: true });
+  e.target.value = "";
+});
 $("#chatList").addEventListener("input", (e) => {
   const ta = e.target.closest(".msg-edit-ta"); if (!ta || !S.editing) return;
   S.editing.text = ta.value; S.editing.sel = [ta.selectionStart, ta.selectionEnd];
@@ -1339,69 +1460,407 @@ $("#chatList").addEventListener("input", (e) => {
 $("#chatList").addEventListener("focusin", (e) => { if (S.editing && e.target.closest?.(".msg-edit-ta")) S.editing.focus = true; });
 $("#chatList").addEventListener("focusout", (e) => { const ta = e.target.closest?.(".msg-edit-ta"); if (S.editing && ta) { S.editing.sel = [ta.selectionStart, ta.selectionEnd]; S.editing.focus = false; } });
 $("#chatList").addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && e.target.closest?.('.choice-card[data-choice-reopen="1"]')) {
-    e.preventDefault(); e.stopPropagation();
-    cancelReopenChoice({ restoreFocus: true });
-    return;
-  }
   const choiceBtn = e.target.closest?.(".choice-card button");
   if (choiceBtn && e.key === " " && !e.repeat) {
     e.preventDefault(); e.stopPropagation();
     choiceBtn.click();
     return;
   }
-  const otherInp = e.target.closest?.(".choice-other"); // v1.2.24 Enter submits choice card's Other box
-  if (otherInp && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    const card = otherInp.closest(".choice-card");
-    if (card) submitChoiceCard(card);
-    return;
-  }
   if (!e.target.closest?.(".msg-edit-ta")) return;
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); S.editing = null; renderChat(); }
   else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitEdit(); }
 });
-function cancelReopenChoice({ restoreFocus = false } = {}) {
+
+// ---- Docked Queen Bee question panel (one question at a time above the chat box)
+function choiceDraftKey(threadId, msgId) { return `${threadId}:${msgId}`; }
+function choiceQuestionHasAnswer(ans) {
+  if (!ans || typeof ans !== "object") return false;
+  return (Array.isArray(ans.selected) && ans.selected.length > 0) || Boolean(String(ans.other || "").trim());
+}
+function activeChoiceForThread(threadId) {
+  if (!threadId) return null;
+  const thr = S.st?.threads?.find((x) => x.id === threadId);
+  if (isChoiceReadOnly(thr)) return null;
+  const msgs = S.st?.messages?.[threadId] || [];
+  if (S.reopenChoice && S.reopenChoice.threadId === threadId) {
+    const latestId = latestChoiceCardId(msgs);
+    const m = msgs.find((x) => x && x.id === S.reopenChoice.messageId);
+    if (m && m.id === latestId && m.meta?.questions?.status === "answered") return { msg: m, isReopen: true };
+    S.reopenChoice = null;
+  }
+  const pending = pendingChoiceCard(msgs);
+  return pending ? { msg: pending, isReopen: false } : null;
+}
+function getChoiceDraft(threadId, msg, isReopen) {
+  const key = choiceDraftKey(threadId, msg.id);
+  const items = msg.meta?.questions?.items || [];
+  let draft = S.choiceDrafts.get(key);
+  if (!draft || draft.isReopen !== isReopen || draft.answers.length !== items.length) {
+    const prev = isReopen && Array.isArray(msg.meta?.questions?.answers) ? msg.meta.questions.answers : [];
+    const answers = items.map((_, i) => {
+      const a = prev[i] && typeof prev[i] === "object" ? prev[i] : {};
+      return {
+        selected: Array.isArray(a.selected) ? [...a.selected] : [],
+        other: typeof a.other === "string" ? a.other : "",
+      };
+    });
+    draft = { messageId: msg.id, threadId, step: 0, collapsed: false, answers, submitting: false, isReopen };
+    S.choiceDrafts.set(key, draft);
+  }
+  draft.step = Math.max(0, Math.min(Math.max(0, items.length - 1), draft.step));
+  return draft;
+}
+function choiceDockSig(msg, draft, isReopen) {
+  return `${msg.id}|${msg.meta?.questions?.status}|${isReopen ? 1 : 0}|${draft.step}|${draft.collapsed ? 1 : 0}|${draft.submitting ? 1 : 0}|${JSON.stringify(draft.answers)}`;
+}
+function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
+  if (!dockEl) return;
+  const active = activeChoiceForThread(threadId);
+  if (!active) {
+    if (!dockEl.hidden || dockEl._choiceSig) {
+      dockEl.hidden = true;
+      dockEl.innerHTML = "";
+      dockEl._choiceSig = "";
+    }
+    return;
+  }
+  const { msg, isReopen } = active;
+  const draft = getChoiceDraft(threadId, msg, isReopen);
+  const sig = choiceDockSig(msg, draft, isReopen);
+  dockEl.hidden = false;
+  if (!force && dockEl._choiceSig === sig && dockEl.firstElementChild) return;
+  dockEl._choiceSig = sig;
+  dockEl.innerHTML = choicePanelHtml(msg, {
+    step: draft.step,
+    collapsed: draft.collapsed,
+    answers: draft.answers,
+    reopened: isReopen,
+    submitting: draft.submitting,
+  });
+}
+function renderChoiceDock(force = false) {
+  renderChoiceDockFor($("#choiceDock"), S.threadId, { force });
+  for (const [paneId, cp] of chatPanes) {
+    renderChoiceDockFor(cp.el.querySelector(".cp-choice-dock"), threadOfPane(paneId), { force });
+  }
+}
+function syncOtherChoiceDocks(sourceDock, threadId) {
+  const mainDock = $("#choiceDock");
+  if (mainDock && mainDock !== sourceDock && S.threadId === threadId) renderChoiceDockFor(mainDock, threadId);
+  for (const [paneId, cp] of chatPanes) {
+    const d = cp.el.querySelector(".cp-choice-dock");
+    if (d && d !== sourceDock && threadOfPane(paneId) === threadId) renderChoiceDockFor(d, threadId);
+  }
+}
+function focusChoicePanel(dockEl, prefer = "panel") {
+  if (!dockEl || dockEl.hidden) return;
+  if (prefer === "expand") { dockEl.querySelector("[data-choice-expand]")?.focus({ preventScroll: true }); return; }
+  if (prefer === "opt") {
+    (dockEl.querySelector(".choice-opt.selected") || dockEl.querySelector(".choice-opt") || dockEl.querySelector(".choice-other") || dockEl.querySelector(".choice-panel"))?.focus({ preventScroll: true });
+    return;
+  }
+  (dockEl.querySelector(".choice-panel") || dockEl.querySelector(".choice-opt"))?.focus({ preventScroll: true });
+}
+function expandChoiceDockFor(dockEl, threadId) {
+  const active = activeChoiceForThread(threadId);
+  if (!active || !dockEl) return;
+  const draft = getChoiceDraft(threadId, active.msg, active.isReopen);
+  if (draft.collapsed) {
+    draft.collapsed = false;
+    renderChoiceDockFor(dockEl, threadId, { force: true });
+    syncOtherChoiceDocks(dockEl, threadId);
+  }
+  focusChoicePanel(dockEl, "opt");
+}
+function reopenChoiceCard(threadId, msgId, dockEl = $("#choiceDock")) {
+  S.reopenChoice = { threadId, messageId: msgId };
+  S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
+  renderChoiceDock(true);
+  focusChoicePanel(dockEl, "opt");
+}
+function cancelReopenChoice({ restoreFocus = false, threadId = S.threadId } = {}) {
   const cur = S.reopenChoice;
-  if (!cur) return false;
+  if (!cur || (threadId && cur.threadId !== threadId)) return false;
   S.reopenChoice = null;
-  renderChat();
-  if (restoreFocus && cur.threadId === S.threadId) {
-    $(`#chatList [data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
+  S.choiceDrafts.delete(choiceDraftKey(cur.threadId, cur.messageId));
+  renderChoiceDock(true);
+  if (restoreFocus) {
+    if (cur.threadId === S.threadId) {
+      $(`#chatList [data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
+    } else {
+      for (const [paneId, cp] of chatPanes) {
+        if (threadOfPane(paneId) === cur.threadId) {
+          cp.el.querySelector(`[data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
+          break;
+        }
+      }
+    }
   }
   return true;
 }
-function collectChoiceAnswers(card) {
-  const groups = [...card.querySelectorAll(".choice-group")];
-  return groups.map((g) => {
-    const selected = [...g.querySelectorAll(".choice-opt.selected")].map((b) => b.dataset.choiceOpt).filter(Boolean);
-    const other = String(g.querySelector(".choice-other")?.value || "").trim();
+function syncChoicePrimaryInPlace(dockEl, msg, draft, isReopen) {
+  const curAns = draft.answers[draft.step] || { selected: [], other: "" };
+  const canProceed = choiceQuestionHasAnswer(curAns);
+  const primary = dockEl.querySelector("[data-choice-primary]");
+  if (primary) {
+    primary.disabled = !canProceed || draft.submitting;
+    primary.classList.toggle("is-dimmed", !canProceed);
+  }
+  const otherRow = dockEl.querySelector(".choice-other-row");
+  if (otherRow) otherRow.classList.toggle("has-val", Boolean(String(curAns.other || "").trim()));
+  dockEl._choiceSig = choiceDockSig(msg, draft, isReopen);
+}
+function toggleChoiceOption(dockEl, threadId, idx) {
+  const active = activeChoiceForThread(threadId);
+  if (!active) return;
+  const { msg, isReopen } = active;
+  const draft = getChoiceDraft(threadId, msg, isReopen);
+  if (draft.submitting) return;
+  const item = msg.meta?.questions?.items?.[draft.step];
+  const opt = item?.options?.[idx];
+  if (opt === undefined) return;
+  const ans = draft.answers[draft.step] || (draft.answers[draft.step] = { selected: [], other: "" });
+  if (item.multiSelect) {
+    const pos = ans.selected.indexOf(opt);
+    if (pos >= 0) ans.selected.splice(pos, 1);
+    else ans.selected.push(opt);
+  } else {
+    ans.selected = ans.selected[0] === opt ? [] : [opt];
+  }
+  const selSet = new Set(ans.selected);
+  for (const b of dockEl.querySelectorAll(".choice-opt")) {
+    const on = selSet.has(b.dataset.choiceOpt);
+    b.classList.toggle("selected", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    const chk = b.querySelector(".choice-check");
+    if (chk) chk.textContent = on ? "✓" : "";
+  }
+  syncChoicePrimaryInPlace(dockEl, msg, draft, isReopen);
+  syncOtherChoiceDocks(dockEl, threadId);
+}
+function submitChoiceCard(dockEl, threadId, msgId) {
+  const active = activeChoiceForThread(threadId);
+  if (!active || active.msg.id !== msgId) return;
+  const { msg, isReopen } = active;
+  const draft = getChoiceDraft(threadId, msg, isReopen);
+  if (draft.submitting) return;
+  const answers = draft.answers.map((a) => {
+    const selected = Array.isArray(a?.selected) ? a.selected.filter(Boolean) : [];
+    const other = String(a?.other || "").trim();
     return { selected, ...(other ? { other } : {}) };
   });
-}
-function setChoiceCardDisabled(card, on) {
-  for (const el of card.querySelectorAll("button, input")) el.disabled = on;
-}
-function submitChoiceCard(card, overrideAnswers = null) {
-  const msgId = card.dataset.choiceCard;
-  if (!msgId) return;
-  const isReopen = card.dataset.choiceReopen === "1";
-  const answers = overrideAnswers || collectChoiceAnswers(card);
-  const hasAny = answers.some((a) => (a.selected && a.selected.length) || a.other);
-  if (!hasAny) { toast("Pick an option or type an answer first", { error: true }); return; }
-  setChoiceCardDisabled(card, true);
-  api("/api/questions/respond", { threadId: S.threadId, messageId: msgId, answers, ...(isReopen ? { change: true } : {}) })
+  if (!answers.some(choiceQuestionHasAnswer)) { toast("Pick an option or type an answer first", { error: true }); return; }
+  draft.submitting = true;
+  renderChoiceDock(true);
+  api("/api/questions/respond", { threadId, messageId: msgId, answers, ...(isReopen ? { change: true } : {}) })
     .then(() => {
+      S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
       if (isReopen && S.reopenChoice?.messageId === msgId) S.reopenChoice = null;
-      refreshSoon(); scrollChat(true);
+      renderChoiceDock(true);
+      refreshSoon();
+      loadQueue(threadId);
+      if (threadId === S.threadId) scrollChat(true);
     })
     .catch((err) => {
-      toast(err.message, { error: true }); setChoiceCardDisabled(card, false);
-      // v1.2.26 audit: a failed one-click answer must not leave its option selected (Enter in "Other" would resend it)
-      if (overrideAnswers) for (const b of card.querySelectorAll(".choice-opt.selected")) { b.classList.remove("selected"); b.setAttribute("aria-pressed", "false"); }
+      draft.submitting = false;
+      toast(err.message, { error: true });
+      renderChoiceDock(true);
       refreshSoon();
     });
 }
+function dismissChoiceCard(dockEl, threadId, msgId) {
+  const active = activeChoiceForThread(threadId);
+  if (!active || active.msg.id !== msgId || active.isReopen) return;
+  const draft = getChoiceDraft(threadId, active.msg, false);
+  if (draft.submitting) return;
+  draft.submitting = true;
+  renderChoiceDock(true);
+  api("/api/questions/respond", { threadId, messageId: msgId, dismiss: true })
+    .then(() => {
+      S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
+      renderChoiceDock(true);
+      refreshSoon();
+      loadQueue(threadId);
+    })
+    .catch((err) => {
+      draft.submitting = false;
+      toast(err.message, { error: true });
+      renderChoiceDock(true);
+      refreshSoon();
+    });
+}
+function advanceOrSubmitChoice(dockEl, threadId) {
+  const active = activeChoiceForThread(threadId);
+  if (!active) return;
+  const { msg, isReopen } = active;
+  const draft = getChoiceDraft(threadId, msg, isReopen);
+  if (draft.submitting || draft.collapsed) return;
+  const total = msg.meta?.questions?.items?.length || 0;
+  if (!choiceQuestionHasAnswer(draft.answers[draft.step])) return;
+  if (draft.step < total - 1) {
+    draft.step += 1;
+    renderChoiceDockFor(dockEl, threadId, { force: true });
+    syncOtherChoiceDocks(dockEl, threadId);
+    focusChoicePanel(dockEl, "panel");
+  } else {
+    submitChoiceCard(dockEl, threadId, msg.id);
+  }
+}
+function bindChoiceDock(dockEl, getThreadId) {
+  if (!dockEl) return;
+  dockEl.addEventListener("input", (e) => {
+    const inp = e.target.closest?.(".choice-other");
+    if (!inp) return;
+    const tid = getThreadId();
+    const active = activeChoiceForThread(tid);
+    if (!active) return;
+    const draft = getChoiceDraft(tid, active.msg, active.isReopen);
+    const qi = Number(inp.dataset.choiceOther);
+    if (!Number.isInteger(qi) || !draft.answers[qi]) return;
+    draft.answers[qi].other = inp.value;
+    const item = active.msg.meta?.questions?.items?.[qi];
+    if (item && !item.multiSelect && inp.value.trim() && draft.answers[qi].selected.length) {
+      draft.answers[qi].selected = [];
+      for (const b of dockEl.querySelectorAll(".choice-opt.selected")) {
+        b.classList.remove("selected");
+        b.setAttribute("aria-pressed", "false");
+      }
+    }
+    syncChoicePrimaryInPlace(dockEl, active.msg, draft, active.isReopen);
+    syncOtherChoiceDocks(dockEl, tid);
+  });
+  dockEl.addEventListener("click", (e) => {
+    const tid = getThreadId();
+    const active = activeChoiceForThread(tid);
+    if (!active) return;
+    const { msg, isReopen } = active;
+    const draft = getChoiceDraft(tid, msg, isReopen);
+    const total = msg.meta?.questions?.items?.length || 0;
+    if (e.target.closest("[data-choice-cancel]")) { cancelReopenChoice({ restoreFocus: true, threadId: tid }); return; }
+    if (e.target.closest("[data-choice-dismiss]")) { dismissChoiceCard(dockEl, tid, msg.id); return; }
+    if (e.target.closest("[data-choice-expand]")) {
+      draft.collapsed = false;
+      renderChoiceDockFor(dockEl, tid, { force: true });
+      syncOtherChoiceDocks(dockEl, tid);
+      focusChoicePanel(dockEl, "opt");
+      return;
+    }
+    if (e.target.closest("[data-choice-collapse]")) {
+      draft.collapsed = true;
+      renderChoiceDockFor(dockEl, tid, { force: true });
+      syncOtherChoiceDocks(dockEl, tid);
+      focusChoicePanel(dockEl, "expand");
+      return;
+    }
+    if (e.target.closest("[data-choice-prev]")) {
+      if (draft.step > 0) {
+        draft.step -= 1;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "panel");
+      }
+      return;
+    }
+    if (e.target.closest("[data-choice-next]")) {
+      if (draft.step < total - 1) {
+        draft.step += 1;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "panel");
+      }
+      return;
+    }
+    const optBtn = e.target.closest("[data-choice-opt]");
+    if (optBtn) {
+      const idx = Number(optBtn.dataset.choiceIndex);
+      if (Number.isInteger(idx)) toggleChoiceOption(dockEl, tid, idx);
+      return;
+    }
+    if (e.target.closest("[data-choice-skip]")) {
+      if (draft.submitting) return;
+      draft.answers[draft.step] = { selected: [], other: "" };
+      if (draft.step < total - 1) {
+        draft.step += 1;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "panel");
+      } else if (draft.answers.some(choiceQuestionHasAnswer)) {
+        submitChoiceCard(dockEl, tid, msg.id);
+      } else if (isReopen) {
+        cancelReopenChoice({ restoreFocus: true, threadId: tid });
+      } else {
+        dismissChoiceCard(dockEl, tid, msg.id);
+      }
+      return;
+    }
+    if (e.target.closest("[data-choice-continue]")) { advanceOrSubmitChoice(dockEl, tid); return; }
+    if (e.target.closest("[data-choice-submit]")) { submitChoiceCard(dockEl, tid, msg.id); return; }
+  });
+  dockEl.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    const tid = getThreadId();
+    const active = activeChoiceForThread(tid);
+    if (!active) return;
+    const { msg, isReopen } = active;
+    const draft = getChoiceDraft(tid, msg, isReopen);
+    const total = msg.meta?.questions?.items?.length || 0;
+    const inOther = Boolean(e.target.closest?.(".choice-other"));
+    if (e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation();
+      if (isReopen) cancelReopenChoice({ restoreFocus: true, threadId: tid });
+      else if (!draft.collapsed) {
+        draft.collapsed = true;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "expand");
+      }
+      return;
+    }
+    if (draft.collapsed || draft.submitting) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (inOther || e.target.closest?.(".choice-opt") || e.target.matches?.(".choice-panel")) {
+        e.preventDefault(); e.stopPropagation();
+        advanceOrSubmitChoice(dockEl, tid);
+      }
+      return;
+    }
+    if (inOther || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key >= "1" && e.key <= "9") {
+      const idx = Number(e.key) - 1;
+      const opts = msg.meta?.questions?.items?.[draft.step]?.options || [];
+      if (idx < opts.length) {
+        e.preventDefault();
+        toggleChoiceOption(dockEl, tid, idx);
+        dockEl.querySelector(`.choice-opt[data-choice-index="${idx}"]`)?.focus({ preventScroll: true });
+      } else if (idx === opts.length) {
+        e.preventDefault();
+        dockEl.querySelector(".choice-other")?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (e.key === "ArrowLeft" && total > 1) {
+      e.preventDefault();
+      if (draft.step > 0) {
+        draft.step -= 1;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "panel");
+      }
+      return;
+    }
+    if (e.key === "ArrowRight" && total > 1) {
+      e.preventDefault();
+      if (draft.step < total - 1) {
+        draft.step += 1;
+        renderChoiceDockFor(dockEl, tid, { force: true });
+        syncOtherChoiceDocks(dockEl, tid);
+        focusChoicePanel(dockEl, "panel");
+      }
+      return;
+    }
+  });
+}
+bindChoiceDock($("#choiceDock"), () => S.threadId);
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 $("#chatList").addEventListener("click", (e) => {
   // v1.2.5 Wave 3 checkpoint pills
@@ -1427,55 +1886,12 @@ $("#chatList").addEventListener("click", (e) => {
   const choiceChange = e.target.closest("[data-choice-change]");
   if (choiceChange) {
     const msgId = choiceChange.dataset.choiceChange;
-    if (msgId && !isChoiceReadOnly(currentThread())) {
-      S.reopenChoice = { threadId: S.threadId, messageId: msgId };
-      renderChat();
-      const card = $(`#chatList [data-choice-card="${CSS.escape(msgId)}"]`);
-      (card?.querySelector(".choice-opt.selected, .choice-opt.was-selected") || card?.querySelector(".choice-opt") || card?.querySelector(".choice-other"))?.focus({ preventScroll: true });
-    }
+    if (msgId && !isChoiceReadOnly(currentThread())) reopenChoiceCard(S.threadId, msgId, $("#choiceDock"));
     return;
   }
-  const choiceCancel = e.target.closest("[data-choice-cancel]");
-  if (choiceCancel) {
-    cancelReopenChoice({ restoreFocus: true });
-    return;
-  }
-  const choiceOpt = e.target.closest("[data-choice-opt]"); // v1.2.24 inline Queen Bee clickable choice card
-  if (choiceOpt) {
-    const card = choiceOpt.closest(".choice-card");
-    const group = choiceOpt.closest(".choice-group");
-    if (!card || !group) return;
-    if (choiceOpt.dataset.choiceInstant === "1") {
-      choiceOpt.classList.add("selected");
-      choiceOpt.setAttribute("aria-pressed", "true");
-      submitChoiceCard(card, [{ selected: [choiceOpt.dataset.choiceOpt] }]);
-      return;
-    }
-    if (choiceOpt.dataset.choiceMulti === "1") {
-      const on = choiceOpt.classList.toggle("selected");
-      choiceOpt.setAttribute("aria-pressed", on ? "true" : "false");
-    } else {
-      for (const b of group.querySelectorAll(".choice-opt")) {
-        const on = b === choiceOpt;
-        b.classList.toggle("selected", on);
-        b.setAttribute("aria-pressed", on ? "true" : "false");
-      }
-    }
-    return;
-  }
-  const choiceSubmit = e.target.closest("[data-choice-submit]");
-  if (choiceSubmit) {
-    const card = choiceSubmit.closest(".choice-card");
-    if (card) submitChoiceCard(card);
-    return;
-  }
-  const choiceDismiss = e.target.closest("[data-choice-dismiss]");
-  if (choiceDismiss) {
-    const card = choiceDismiss.closest(".choice-card");
-    if (card) setChoiceCardDisabled(card, true);
-    api("/api/questions/respond", { threadId: S.threadId, messageId: choiceDismiss.dataset.choiceDismiss, dismiss: true })
-      .then(() => refreshSoon())
-      .catch((err) => { toast(err.message, { error: true }); if (card) setChoiceCardDisabled(card, false); refreshSoon(); });
+  const choiceStatus = e.target.closest("[data-choice-status]");
+  if (choiceStatus) {
+    expandChoiceDockFor($("#choiceDock"), S.threadId);
     return;
   }
   const decision = e.target.closest("[data-decision]");
@@ -1497,7 +1913,7 @@ $("#chatList").addEventListener("click", (e) => {
   const link = e.target.closest("[data-link-kind]");
   if (link) { e.preventDefault(); openLink(link.dataset.linkKind, link.dataset.href, link); return; }
   const h = e.target.closest(".wcard-h");
-  if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? collapsed.add(k) : collapsed.delete(k); localStorage.setItem("hmd_collapsed", JSON.stringify([...collapsed].slice(-200))); }
+  if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? expandedWorkerCards.delete(k) : expandedWorkerCards.add(k); }
 });
 // ---- v1.2.15 full-window image lightbox (#lightbox): any chat image, attachment tile or composer thumbnail opens it,
 // fitted to the window. Escape, Enter or Space closes it and focus returns to the image that opened it.
@@ -1924,8 +2340,9 @@ const spellCtl = createSpellController({
       .catch((err) => toast(err.message, { error: true }));
   },
   onOpenMenuRefresh: (target, evt) => {
-    if (!ctxMenu.isOpen || !target?.isConnected || menuSelectTarget !== target) return;
-    const items = ctxMenu.itemsFor(target, evt || {});
+    if (!ctxMenu.isOpen || !target?.isConnected) return;
+    if (menuSelectTarget !== target && !target.contains(menuSelectTarget)) return;
+    const items = ctxMenu.itemsFor(menuSelectTarget || target, evt || {});
     if (!items.length) return;
     let x = evt?.clientX || 0; let y = evt?.clientY || 0;
     if (!x && !y) { const r = target.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; }
@@ -1962,7 +2379,7 @@ const menuCtx = {
   exportMarkdown: (t) => exportThreadMarkdown(t), // v1.2.3 Wave 2
   copyHandoff: (t) => copyHandoffPrompt(t), // v1.2.8 Antigravity Catch-Up Handoff
   // v1.2.5: dark edit menu (text fields / selected text), divider lines, top bar
-  spellItems: (st) => spellCtl.menuItems(st),
+  spellItems: (st, evt) => spellCtl.menuItems(st, evt),
   cut: (st) => editCommand("cut", st), copySelection: (st) => copyText(st.selection, "selection"), paste: (st) => pasteInto(st.field), selectAll: (st) => selectAllIn(st),
   dividerAction: (name) => dock.dividerAction(name, menuSplitter), toggleLayoutEditor: () => toggleLayoutEditor(),
   quickSearch: () => quickSearch.open(), openSettings: () => settings.open("appearance"), quitApp: () => quitApp(),
@@ -1997,6 +2414,7 @@ const paneIdOf = (el) => { const id = el?.closest?.(".dock-pane")?.dataset.activ
 // ---- context menus on every key surface (most specific selector first)
 const ctxMenu = createContextMenu({
   onError: (e) => failToast(e),
+  prepare: (target, e) => spellCtl.prepareForMenu(target, e),
   // v1.2.5: never the white native WebView2 menu. Text fields / selected text: Cut / Copy / Paste / Select All first.
   edit: (st, target) => { menuSelectTarget = target; return editMenu(st, menuCtx); },
   // specific menus inside a pane (thread, message, link, bee...) get a "Panel ›" submenu with the pane's full menu
@@ -2093,11 +2511,11 @@ composer.addEventListener("input", () => { browseCommands = false; slashSel = 0;
 // v1.2.1 slimline chat box: one row (~42 px) by default, auto-grows with the text up to COMPOSER_MAX_PX (then scrolls),
 // shrinks back when cleared / sent. The #composerResize divider sets a manual height (kept until double-click reset or
 // dragged back down to the slim size).
-const COMPOSER_MIN_PX = 40; const COMPOSER_MAX_PX = 240;
-let composerManual = (() => { const v = Number(localStorage.getItem("hmd_composer_h")); return v >= COMPOSER_MIN_PX ? v : null; })();
+const COMPOSER_MIN_PX = 40; const COMPOSER_MULTI_MIN_PX = 34; const COMPOSER_MAX_PX = 240;
+let composerManual = (() => { const v = Number(localStorage.getItem("hmd_composer_h")); return v >= COMPOSER_MULTI_MIN_PX ? v : null; })();
 function autosizeComposer() {
   const box = $("#composerBox");
-  const wantManual = composerManual && composerManual > COMPOSER_MIN_PX + 4;
+  const wantManual = composerManual != null && composerManual >= COMPOSER_MULTI_MIN_PX;
   if (wantManual || composer.value.includes("\n")) {
     box.classList.add("multi");
     composer.style.height = "auto";
@@ -2123,11 +2541,14 @@ function autosizeComposer() {
 }
 /** v1.2.13: size the composer for a known text height `content` (no measuring: the divider drag reuses one reading). */
 function applyComposerHeight(content, forceMulti = false) {
-  const auto = Math.max(COMPOSER_MIN_PX, Math.min(COMPOSER_MAX_PX, content));
-  const h = composerManual ? Math.max(composerManual, auto) : auto;
+  const multi = Boolean(forceMulti) || (composerManual != null && composerManual >= COMPOSER_MULTI_MIN_PX) || content > COMPOSER_MIN_PX + 4;
+  const floor = multi ? COMPOSER_MULTI_MIN_PX : COMPOSER_MIN_PX;
+  const base = multi && !composer.value ? COMPOSER_MULTI_MIN_PX : content;
+  const auto = Math.max(floor, Math.min(COMPOSER_MAX_PX, base));
+  const h = composerManual != null ? Math.max(composerManual, auto) : auto;
   composer.style.height = `${h}px`;
-  composer.style.overflowY = content > h + 1 ? "auto" : "hidden";
-  $("#composerBox").classList.toggle("multi", Boolean(forceMulti) || h > COMPOSER_MIN_PX + 4);
+  composer.style.overflowY = base > h + 1 ? "auto" : "hidden";
+  $("#composerBox").classList.toggle("multi", multi);
   if (!$("#composerGhost")?.hidden) renderGhost();
 }
 {
@@ -2140,8 +2561,9 @@ function applyComposerHeight(content, forceMulti = false) {
     const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
     const maxH = Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
     const prevH = composer.style.height; composer.style.height = "auto"; const content = composer.value ? composer.scrollHeight : COMPOSER_MIN_PX; composer.style.height = prevH;
+    const snapMin = $("#composerBox").classList.contains("multi") ? COMPOSER_MULTI_MIN_PX : COMPOSER_MIN_PX + 5;
     let y = y0;
-    const frame = frameCoalescer(() => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH, h0 + (y0 - y)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; applyComposerHeight(content); });
+    const frame = frameCoalescer(() => { const h = Math.round(Math.max(0, Math.min(maxH, h0 + (y0 - y)))); composerManual = h < snapMin ? null : h; applyComposerHeight(content); });
     beginResize(e, grip, {
       axis: "y",
       onMove: (ev) => { y = ev.clientY; frame.schedule(); },
@@ -2318,36 +2740,74 @@ const composerMenu = createComposerMenu({ $, api, S, settings, project: activePr
     toast(directModel ? `Pinned ${currentThread()?.directModel?.label || "model"} on this thread` : "👑 Queen Bee (Hive Mode) is back on this thread", { ms: 1600 });
   },
 });
-/** One attachment pipeline for the + picker, Ctrl+V image paste and drag-and-drop onto the Chat pane (v1.2.5). */
-async function attachFiles(files, { pasted = false } = {}) {
+/** One shared attachment pipeline for the main chat, split-pane mini composer, edit-and-resend and bee steering.
+ *  Images up to 25 MB are accepted and auto-shrunk off the main thread when above the model-safe target (3 MB / 2000 px). */
+async function attachFilesTo(targetList, files, onRender, { pasted = false, imagesOnly = false } = {}) {
   const list = [...(files || [])];
-  if (list.length > 6 - S.attachments.length) toast("Attach up to six files per message", { error: true });
-  for (const [i, f] of list.slice(0, Math.max(0, 6 - S.attachments.length)).entries()) {
-    const isImg = /^image\/(?:png|jpeg|gif|webp)$/.test(f.type);
+  if (list.length > 6 - targetList.length) toast("Attach up to six files per message", { error: true });
+  const slots = list.slice(0, Math.max(0, 6 - targetList.length));
+  for (const [i, f] of slots.entries()) {
+    const isImg = SUPPORTED_IMAGE_MIMES.has(f.type);
     const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" }[f.type] || "png";
     // clipboard images arrive as a generic "image.png": give each a distinct, readable name
     const name = pasted && isImg && (!f.name || /^image\.\w+$/i.test(f.name)) ? `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}${i ? `-${i + 1}` : ""}.${ext}` : f.name;
-    await attachOne(f, name);
-  }
-  renderAttachments();
-}
-async function attachOne(f, name = f.name) {
-    if (f.size > 4 * 1024 * 1024) { toast(`${name} is larger than 4 MB`, { error: true }); return; }
-    if (!/^image\/(?:png|jpeg|gif|webp)$/.test(f.type)) {
-      if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); return; }
-      const content = await f.text();
-      if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); return; }
-      attach({ name, text: `Attached file: ${name}\n${content}\nEnd of attached file: ${name}` });
-      return;
+    if (isImg) {
+      if (f.size > MAX_IMAGE_INPUT_BYTES) { toast(`${name} is larger than 25 MB`, { error: true }); continue; }
+      const entry = {
+        id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        busy: true,
+        failed: false,
+        pending: null,
+      };
+      const job = prepareImageAttachment(f, { name }).then(
+        (res) => {
+          const idx = targetList.indexOf(entry);
+          if (idx < 0) return { ok: true, removed: true }; // user removed the chip while shrinking
+          targetList[idx] = { ...res, id: entry.id, busy: false, failed: false };
+          onRender();
+          return { ok: true };
+        },
+        (err) => {
+          entry.busy = false;
+          entry.failed = true;
+          const idx = targetList.indexOf(entry);
+          if (idx >= 0) targetList.splice(idx, 1);
+          onRender();
+          toast(err?.message || `Could not read ${name}`, { error: true });
+          return { ok: false, error: err };
+        },
+      );
+      entry.pending = job;
+      targetList.push(entry);
+      onRender();
+      continue;
     }
-    const dataUrl = await new Promise(resolve => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(f);
-    });
-    if (dataUrl) attach({ name, dataUrl });
-    else toast("Could not read " + name, { error: true });
+    if (imagesOnly) {
+      toast(`${name} is not a supported image (PNG, JPEG, GIF or WebP)`, { error: true });
+      continue;
+    }
+    if (/^image\//.test(f.type || "")) {
+      toast(`${name} is not a supported image (PNG, JPEG, GIF or WebP)`, { error: true });
+      continue;
+    }
+    if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); continue; }
+    const content = await f.text();
+    if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); continue; }
+    if (targetList.length >= 6) { toast("Attach up to six files per message", { error: true }); break; }
+    targetList.push({ name, text: `Attached file: ${name}\n${content}\nEnd of attached file: ${name}` });
+    onRender();
+  }
+}
+/** Wait for any in-flight image shrink jobs in `list`. Returns false if any failed (caller keeps the draft). */
+async function waitPendingAttachments(list) {
+  const jobs = (list || []).filter((a) => a?.busy && a.pending).map((a) => a.pending);
+  if (!jobs.length) return true;
+  const results = await Promise.all(jobs);
+  return results.every((r) => r?.ok !== false);
+}
+async function attachFiles(files, { pasted = false } = {}) {
+  await attachFilesTo(S.attachments, files, renderAttachments, { pasted });
 }
 // v1.2.5 Ctrl+V: an image on the clipboard is attached right away (plain text pastes normally)
 composer.addEventListener("paste", (e) => {
@@ -2382,19 +2842,21 @@ function renderQueue() {
   const row = $("#queueRow"); if (!row) return;
   const items = S.threadId ? S.queue.get(S.threadId) || [] : [];
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
-  const pendingQ = msgs.find((m) => m?.meta?.questions?.status === "pending") || null;
+  const pendingQ = !isChoiceReadOnly(currentThread()) ? pendingChoiceCard(msgs) : null;
   const pendingP = !pendingQ ? (msgs.find((m) => m?.meta?.permission?.status === "pending") || null) : null;
-  row.hidden = !items.length && !pendingQ && !pendingP;
-  const waitHtml = pendingQ
-    ? `<span class="choice-wait" role="note">👑 Waiting for your choice${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-choice="${esc(pendingQ.id)}">Jump to question</button></span>`
-    : pendingP
-      ? `<span class="choice-wait" role="note">🔒 Waiting for your approval${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-perm="${esc(pendingP.id)}">Jump to card</button></span>`
-      : "";
+  // Pending choice cards dock right above the chat box (#choiceDock), so #queueRow only shows queued items or pending permissions.
+  row.hidden = !items.length && !pendingP;
+  const waitHtml = pendingP
+    ? `<span class="choice-wait" role="note">🔒 Waiting for your approval${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-perm="${esc(pendingP.id)}">Jump to card</button></span>`
+    : "";
   // v1.2.26 audit R2: a plan waiting for approval also pauses the queue - say so (before: chips just sat there)
   const planWait = items.length && !pendingQ && !pendingP && S.pausedBy.get(S.threadId) === "plan";
-  row.innerHTML = waitHtml + queueChipsHtml(items) + (planWait
-    ? `<span class="queue-held" role="note">Queued messages wait until you approve or reject the plan.</span>`
-    : items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
+  const choiceWait = items.length && pendingQ;
+  row.innerHTML = waitHtml + queueChipsHtml(items) + (choiceWait
+    ? `<span class="queue-held" role="note">Queued messages wait until you answer or dismiss the question below.</span>`
+    : planWait
+      ? `<span class="queue-held" role="note">Queued messages wait until you approve or reject the plan.</span>`
+      : items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
   renderStopButton();
 }
 async function loadQueue(threadId = S.threadId) {
@@ -2440,10 +2902,24 @@ $("#queueRow").addEventListener("click", async (e) => {
   loadQueue(tid);
 });
 
+function chipHtml(a, i) {
+  if (a.annotationTarget != null) return annotationChipHtml(a, i);
+  const tip = attachmentChipTip(a);
+  if (a.busy) {
+    return `<span class="chip chip-busy" data-busy="1" data-tip="${esc(tip)}"><span class="chip-spin" aria-hidden="true"></span><span>${esc(a.name)}</span><span class="chip-note">Shrinking…</span><button type="button" data-i="${i}" aria-label="Remove">×</button></span>`;
+  }
+  const shrinkBadge = a.shrunk && a.origBytes && a.bytes
+    ? `<span class="chip-note chip-shrunk" data-tip="${esc(tip)}">${esc(formatBytes(a.origBytes))} → ${esc(formatBytes(a.bytes))}</span>`
+    : "";
+  return `<span class="chip${a.shrunk ? " shrunk" : ""}"${a.shrunk ? ` data-shrunk="1" data-tip="${esc(tip)}"` : ""}>${a.dataUrl ? `<button type="button" class="chip-thumb" data-view="${i}" aria-label="View ${esc(a.name)} full size" data-tip="${esc(tip)}"><img src="${esc(a.dataUrl)}" alt="${esc(a.name)}"></button>` : ""}<span>${esc(a.name)}</span>${shrinkBadge}<button type="button" data-i="${i}" aria-label="Remove">×</button></span>`;
+}
+function renderAttachmentRow(row, list) {
+  if (!row) return;
+  row.hidden = !list.length;
+  row.innerHTML = list.map((a, i) => chipHtml(a, i)).join("");
+}
 function renderAttachments() {
-  const row = $("#attachRow");
-  row.hidden = !S.attachments.length;
-  row.innerHTML = S.attachments.map((a, i) => (a.annotationTarget != null ? annotationChipHtml(a, i) : `<span class="chip">${a.dataUrl ? `<button type="button" class="chip-thumb" data-view="${i}" aria-label="View ${esc(a.name)} full size" data-tip="View full size"><img src="${esc(a.dataUrl)}" alt="${esc(a.name)}"></button>` : ""}<span>${esc(a.name)}</span><button data-i="${i}" aria-label="Remove">×</button></span>`)).join("");
+  renderAttachmentRow($("#attachRow"), S.attachments);
 }
 /** v1.2.18 Wave 3: a queued annotation - thumbnail + pencil badge ("2 comments · sketch"); a click re-opens the editor. */
 function annotationChipHtml(a, i) {
@@ -2476,6 +2952,7 @@ async function send(opts = {}) {
 }
 async function sendInner({ now = false } = {}) {
   spellCtl.flushBeforeSend();
+  if (!await waitPendingAttachments(S.attachments)) return;
   const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) {
@@ -2490,9 +2967,10 @@ async function sendInner({ now = false } = {}) {
   const steer = composerMenu.relay.steer;
   if (steer) {
     try {
-      const { path: steerPath, body } = steerRequest(steer, text);
+      const sentAtt = [...S.attachments];
+      const { path: steerPath, body } = steerRequest(steer, text, outgoingAttachments(sentAtt));
       const r = await api(steerPath, body);
-      const sentAtt = S.attachments; composer.value = composerAfterSend(sentDraft); S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); composer.dispatchEvent(new Event("input")); autosizeComposer();
+      composer.value = composerAfterSend(sentDraft); S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); composer.dispatchEvent(new Event("input")); autosizeComposer();
       toast(r.mode === "append" ? `Added to ${steer.name}'s brief` : r.mode === "interrupt" ? `Interrupting ${steer.name} — relaunching with your note` : `Follow-up queued for ${steer.name}`, { ms: 2200 });
       await refreshState();
     } catch (e) { toast(e.message, { error: true }); }
@@ -3322,7 +3800,7 @@ async function refreshState() {
     dock.render(); renderLockBtn(); backgrounds.watchDock($("#dock"));
     const ap = withDefaults(S.st.settings?.appearance);
     appearance = ap; applyAppearance(appearance);
-    if (!POPOUT && isSeason(ap.season) && ap.season !== seasons.mode) seasons.set(ap.season);
+    if (ALLOW_SEASONS && isSeason(ap.season) && ap.season !== seasons.mode) seasons.set(ap.season);
   } else if (!Object.keys(appearancePatch).length) {
     const bg = S.st.settings?.appearance?.bgImage || null;
     appearance = withDefaults({ ...(S.st.settings?.appearance || {}), bgImage: bg }); applyAppearance(appearance);
@@ -3380,8 +3858,8 @@ function connect() {
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
-  on("message", (m) => { if (insertLiveMessage(S.st?.messages, m) && m.threadId === S.threadId) whenIdle("live", () => renderChat()); refreshSoon(); });
-  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d) && d.threadId === S.threadId) whenIdle("live", () => { renderChat(); renderQueue(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
+  on("message", (m) => { if (insertLiveMessage(S.st?.messages, m)) whenIdle("live", () => { if (m.threadId === S.threadId) renderChat(); else renderChatPanes(); }); refreshSoon(); });
+  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d)) whenIdle("live", () => { if (d.threadId === S.threadId) { renderChat(); renderQueue(); } else renderChatPanes(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
   // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
   on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.title || d?.url || "a page"} in the built-in Browser`, { ms: 2400 }); });
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
@@ -3462,7 +3940,7 @@ function applyBootstrap() {
   applyStyle(b.style, b.palette);
   if (b.appearance) {
     appearance = withDefaults(b.appearance); applyAppearance(appearance);
-    if (!POPOUT && isSeason(appearance.season) && appearance.season !== seasons.mode) seasons.set(appearance.season);
+    if (ALLOW_SEASONS && isSeason(appearance.season) && appearance.season !== seasons.mode) seasons.set(appearance.season);
   }
   if (b.layout && !POPOUT && !S.layout) { S.layout = migrateLayout(b.layout); checkAspect({ initial: true }); }
 }
@@ -3861,3 +4339,25 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (dismissActiveModal()) { /* v1.2.26 audit R2: settles its promise */ } else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (S.reopenChoice?.threadId === S.threadId && cancelReopenChoice({ restoreFocus: true })) { e.preventDefault(); } else if (sidePreview.isOpen) sidePreview.close(); }
   // Ctrl+, (settings), Ctrl+Z (layout undo) and every other shortcut: Settings › Keybinds (dispatcher above)
 });
+
+// Prevent a lone Alt press/release from activating Windows/browser menu mode and stealing focus from the chat box.
+// Combos (Alt+Enter, Alt+L, Alt+Space, Alt+F4, Alt+Tab, Ctrl+Alt/AltGr, Alt+drag) keep working unchanged.
+{
+  let loneAlt = false;
+  const isBareAlt = (e) => e.key === "Alt" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
+  window.addEventListener("keydown", (e) => {
+    if (isBareAlt(e)) {
+      if (!e.repeat) loneAlt = true;
+      e.preventDefault();
+    } else if (loneAlt) {
+      loneAlt = false;
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.key === "Alt") {
+      if (loneAlt && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) e.preventDefault();
+      loneAlt = false;
+    }
+  });
+  window.addEventListener("blur", () => { loneAlt = false; });
+}

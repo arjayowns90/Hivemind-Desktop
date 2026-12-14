@@ -869,14 +869,14 @@ export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETT
 export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
-  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
+  maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
 });
 
 /** Integer ranges for every numeric safety setting: [min, max]. */
 export const SAFETY_RANGES = Object.freeze({
   claudeMaxConcurrent: [1, 10], claudeCooldownSec: [0, 120], maxParallelWorkers: [1, 12], localMaxConcurrent: [1, 4],
-  minFreeRamGb: [2, 32], maxGpuPct: [50, 100], maxVramPct: [50, 100],
+  minFreeRamGb: [2, 32], maxCpuPct: [50, 100], maxGpuPct: [50, 100], maxVramPct: [50, 100],
 });
 
 const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -907,7 +907,7 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
     if (!intIn(n, lo, hi)) throw new Error(`claudeCooldownSec must be an integer >= ${lo} and <= ${hi}`);
     out.claudeCooldownSec = n;
   }
-  for (const k of ["maxParallelWorkers", "localMaxConcurrent", "minFreeRamGb", "maxGpuPct", "maxVramPct"]) {
+  for (const k of ["maxParallelWorkers", "localMaxConcurrent", "minFreeRamGb", "maxCpuPct", "maxGpuPct", "maxVramPct"]) {
     if (!(k in patch)) continue;
     const [lo, hi] = SAFETY_RANGES[k];
     if (!intIn(patch[k], lo, hi)) throw new Error(`${k} must be an integer from ${lo} to ${hi}`);
@@ -1045,6 +1045,8 @@ function freshState() {
       workTimers: normalizeWorkTimers(null),
       // v1.2.30: Queen Bee quota protection - bulky reads / audits go to a cheap read-only Scout bee first
       autoDelegateReads: true,
+      // v1.2.32 Queen speed: routine turns run on the Fast Coordinator slot (taskModels.coordinator); OFF = Deep Queen always
+      fastCoordinatorEnabled: true,
       taskModels: normalizeTaskModels(null),
       // Offline spelling suggestions & live chat auto-correct (personal words stay in <dataDir>/state.json only)
       spellAutoCorrect: true,
@@ -1334,6 +1336,7 @@ export class StateStore {
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
     this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
+    if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
     this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
     if (typeof this.state.settings.spellAutoCorrect !== "boolean") this.state.settings.spellAutoCorrect = true;
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
@@ -1591,6 +1594,7 @@ export class StateStore {
     if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
     // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
     if ("autoDelegateReads" in patch) { if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false"); ui.autoDelegateReads = patch.autoDelegateReads; }
+    if ("fastCoordinatorEnabled" in patch) { if (typeof patch.fastCoordinatorEnabled !== "boolean") throw new Error("fastCoordinatorEnabled must be true or false"); ui.fastCoordinatorEnabled = patch.fastCoordinatorEnabled; }
     if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
     // Offline spelling auto-correct toggle + personal dictionary (full replace or server-side add/remove merge)
     if ("spellAutoCorrect" in patch) { if (typeof patch.spellAutoCorrect !== "boolean") throw new Error("spellAutoCorrect must be true or false"); ui.spellAutoCorrect = patch.spellAutoCorrect; }

@@ -745,7 +745,7 @@ export function permissionCardHtml(m, mi = 0) {
   return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card" role="group" aria-label="${e(ui.kind)} request">${head}${detail}${pathRow}<div class="perm-actions">${once}${always}${deny}</div></section></div>`;
 }
 
-// ---------------------------------------------------------------- v1.2.24 inline Queen Bee clickable choice cards
+// ---------------------------------------------------------------- v1.2.24 Queen Bee clickable choice cards & docked panel
 
 /** Id of the latest Queen Bee choice-card message in a thread's message list (or null). */
 export function latestChoiceCardId(msgs) {
@@ -758,60 +758,101 @@ export function latestChoiceCardId(msgs) {
   return null;
 }
 
+/** Latest pending Queen Bee choice-card message in a thread's message list (or null). */
+export function pendingChoiceCard(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    const q = m?.meta?.questions;
+    if (m?.role === "system" && q && q.status === "pending" && Array.isArray(q.items) && q.items.length) return m;
+  }
+  return null;
+}
+
 /**
- * Inline multiple-choice decision card for a role "system" message carrying meta.questions ({ id, status, items,
- * answers?, summary? }).
- *  - Single question + single-select: clicking an option sends right away (1 click), with an optional Other box.
- *  - Multi-select or multi-question: clicking options toggles selections, with a primary "Send choices" button.
- *  - Resolved: compact one-line summary; when `canChange` is true (latest answered card on a writable native thread),
- *    shows a "Change answer" button that reopens the card (`reopened: true`) with the previous picks preselected.
+ * Slim stream row for a role "system" message carrying meta.questions ({ id, status, items, answers?, summary? }).
+ *  - Pending: slim one-line status ("Asking 2 questions - waiting for your answer"); the interactive panel is docked
+ *    directly above the chat box (choicePanelHtml).
+ *  - Answered: compact one-line summary; when `canChange` is true (latest answered card on a writable native thread),
+ *    shows a "Change answer" button that reopens the docked panel with the old picks preselected.
+ *  - Dismissed: slim one-line muted status.
  */
-export function choiceCardHtml(m, mi = 0, { canChange = false, reopened = false } = {}) {
+export function choiceCardHtml(m, mi = 0, { canChange = false } = {}) {
   const q = m?.meta?.questions;
   if (!q || !Array.isArray(q.items) || !q.items.length) return "";
   const e = esc;
   const id = e(m.id);
-  const isReopen = q.status === "answered" && canChange === true && reopened === true;
-  if (q.status !== "pending" && !isReopen) {
-    const done = q.status === "answered" ? `✓ ${e(q.summary || "Answered")}` : "Dismissed";
-    const lead = q.items.length === 1 ? e(q.items[0].question) : `${q.items.length} questions`;
-    const changeBtn = q.status === "answered" && canChange
+  const count = q.items.length;
+  if (q.status === "pending") {
+    const label = `Asking ${count} question${count === 1 ? "" : "s"} - waiting for your answer`;
+    return `<div class="msg choice-row" data-mi="${mi}"><div class="choice-status" data-choice-status="${id}" role="status"><svg class="choice-status-ico" aria-hidden="true"><use href="#i-question"/></svg><span class="choice-status-txt">${e(label)}</span></div></div>`;
+  }
+  if (q.status === "answered") {
+    const rawSummary = String(q.summary || "Answered").trim();
+    const oneLine = rawSummary.replace(/\s*\r?\n\s*/g, " · ");
+    const changeBtn = canChange
       ? `<button type="button" class="btn sm ghost choice-change" data-choice-change="${id}">Change answer</button>`
       : "";
-    return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-${q.status === "answered" ? "answered" : "dismissed"}" data-choice-resolved="${id}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Choice</span><span class="choice-lead">${lead}</span>${changeBtn}</div><div class="choice-done">${done}</div></section></div>`;
+    return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-answered" data-choice-resolved="${id}" role="group" aria-label="Answered choices"><span class="choice-done-ico" aria-hidden="true">✓</span><span class="choice-done" title="${e(rawSummary)}">${e(oneLine)}</span>${changeBtn}</section></div>`;
   }
-  const instant = q.items.length === 1 && !q.items[0].multiSelect;
-  const prevAnswers = isReopen && Array.isArray(q.answers) ? q.answers : [];
-  const groups = q.items.map((item, qi) => {
-    const multi = Boolean(item.multiSelect);
-    const prev = prevAnswers[qi] && typeof prevAnswers[qi] === "object" ? prevAnswers[qi] : {};
-    const prevSel = new Set(Array.isArray(prev.selected) ? prev.selected : []);
-    const prevOther = typeof prev.other === "string" ? prev.other : "";
-    const opts = (item.options || []).map((opt, oi) => {
-      const rec = /^\(recommended\)\s*/i.test(opt);
-      const label = rec ? opt.replace(/^\(recommended\)\s*/i, "") : opt;
-      const badge = rec ? `<span class="choice-rec">Recommended</span>` : "";
-      const key = `<span class="choice-num">${oi + 1}</span>`;
-      const mark = multi ? `<span class="choice-chk" aria-hidden="true"></span>` : "";
-      // v1.2.31: on a reopened ONE-CLICK card the old pick is only marked "was-selected" (never "selected"), so typing a
-      // new answer in the Other box sends just that answer instead of "old pick, new text"
-      const sel = prevSel.has(opt) && !instant;
-      const was = prevSel.has(opt) && instant;
-      return `<button type="button" class="choice-opt${rec ? " is-rec" : ""}${sel ? " selected" : ""}${was ? " was-selected" : ""}" aria-pressed="${sel ? "true" : "false"}"${was ? ' title="Your previous answer"' : ""} data-choice-msg="${id}" data-choice-q="${qi}" data-choice-opt="${e(opt)}" data-choice-multi="${multi ? "1" : "0"}" data-choice-instant="${instant ? "1" : "0"}">${mark}${key}<span class="choice-opt-txt">${e(label)}</span>${badge}</button>`;
-    }).join("");
-    const hint = multi ? `<span class="choice-hint">Select one or more</span>` : "";
-    const other = `<div class="choice-other-row"><input type="text" class="choice-other" data-choice-other="${qi}" placeholder="Or type another answer…" maxlength="400" value="${e(prevOther)}" aria-label="Other answer for ${e(item.question)}">${instant ? `<button type="button" class="btn sm primary choice-other-send" data-choice-submit="${id}">Send</button>` : ""}</div>`;
-    return `<div class="choice-group" data-choice-group="${qi}" data-choice-multi="${multi ? "1" : "0"}"><div class="choice-q">${q.items.length > 1 ? `<span class="choice-qn">${qi + 1}.</span> ` : ""}${e(item.question)}${hint}</div><div class="choice-opts">${opts}</div>${other}</div>`;
+  return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-dismissed" data-choice-resolved="${id}" role="group" aria-label="Dismissed choices"><span class="choice-done">Questions dismissed</span></section></div>`;
+}
+
+/**
+ * Docked question panel shown directly above the chat box (one question at a time, or collapsed to a one-line bar).
+ * `state`: { step, collapsed, answers, reopened, submitting }.
+ */
+export function choicePanelHtml(m, state = {}) {
+  const q = m?.meta?.questions;
+  if (!q || !Array.isArray(q.items) || !q.items.length) return "";
+  const e = esc;
+  const id = e(m.id);
+  const total = q.items.length;
+  const step = Math.max(0, Math.min(total - 1, Number(state.step) || 0));
+  const reopened = Boolean(state.reopened);
+  const collapsed = Boolean(state.collapsed);
+  const submitting = Boolean(state.submitting);
+  const closeAttr = reopened ? `data-choice-cancel="${id}"` : `data-choice-dismiss="${id}"`;
+  const closeLabel = reopened ? "Cancel changing answer" : "Dismiss questions";
+  const closeTip = reopened ? "Cancel" : "Dismiss";
+  const disAttr = submitting ? " disabled" : "";
+
+  if (collapsed) {
+    const barLabel = `${total} question${total === 1 ? "" : "s"} waiting`;
+    return `<section class="choice-panel is-collapsed" data-choice-card="${id}"${reopened ? ' data-choice-reopen="1"' : ""} data-choice-step="${step}" data-choice-total="${total}" role="region" aria-label="Pending questions" tabindex="-1"><button type="button" class="choice-bar-open" data-choice-expand aria-expanded="false"${disAttr}><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><span class="choice-bar-txt">${e(barLabel)}</span><svg class="choice-bar-chev" aria-hidden="true"><use href="#i-chev-up"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></section>`;
+  }
+
+  const item = q.items[step];
+  const multi = Boolean(item.multiSelect);
+  const ansList = Array.isArray(state.answers) ? state.answers : [];
+  const curAns = ansList[step] && typeof ansList[step] === "object" ? ansList[step] : {};
+  const selectedSet = new Set(Array.isArray(curAns.selected) ? curAns.selected : []);
+  const otherVal = typeof curAns.other === "string" ? curAns.other : "";
+  const options = Array.isArray(item.options) ? item.options : [];
+
+  const pagerHtml = total > 1
+    ? `<div class="choice-pager" role="group" aria-label="Question pager"><button type="button" class="choice-ico-btn" data-choice-prev${step <= 0 || submitting ? " disabled" : ""} aria-label="Previous question" data-tip="Previous question (←)"><svg aria-hidden="true"><use href="#i-arrow-left"/></svg></button><span class="choice-page-num">${step + 1}/${total}</span><button type="button" class="choice-ico-btn" data-choice-next${step >= total - 1 || submitting ? " disabled" : ""} aria-label="Next question" data-tip="Next question (→)"><svg aria-hidden="true"><use href="#i-arrow-right"/></svg></button></div>`
+    : "";
+
+  const multiTag = multi ? `<div class="choice-multi-row"><span class="choice-multi-tag">Multi-select</span></div>` : "";
+  const headHtml = `<div class="choice-panel-head"><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><div class="choice-q-wrap"><div class="choice-q-title"><span class="choice-q-num">${step + 1}.</span> ${e(item.question)}</div>${multiTag}</div><div class="choice-head-acts">${pagerHtml}<button type="button" class="choice-ico-btn" data-choice-collapse aria-label="Collapse questions" aria-expanded="true" data-tip="Collapse (Esc)"${disAttr}><svg aria-hidden="true"><use href="#i-chev-down"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></div></div>`;
+
+  const optsHtml = options.map((opt, oi) => {
+    const sel = selectedSet.has(opt);
+    return `<button type="button" class="choice-opt${sel ? " selected" : ""}" aria-pressed="${sel ? "true" : "false"}" data-choice-msg="${id}" data-choice-q="${step}" data-choice-opt="${e(opt)}" data-choice-multi="${multi ? "1" : "0"}" data-choice-index="${oi}"${disAttr}><span class="choice-num">${oi + 1}</span><span class="choice-opt-txt">${e(opt)}</span>${multi ? `<span class="choice-check" aria-hidden="true">${sel ? "✓" : ""}</span>` : ""}</button>`;
   }).join("");
-  const footer = isReopen
-    ? (instant
-      ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to update</span><button type="button" class="btn sm ghost" data-choice-cancel="${id}">Cancel</button></div>`
-      : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-cancel="${id}">Cancel</button></div>`)
-    : (instant
-      ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to reply</span><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`
-      : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`);
-  const heading = isReopen ? "Change answer" : "Queen Bee asks";
-  return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card${isReopen ? " choice-reopen" : ""}" data-choice-card="${id}"${isReopen ? ' data-choice-reopen="1"' : ""} role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">${heading}</span></div>${groups}${footer}</section></div>`;
+
+  const isLast = step >= total - 1;
+  const canProceed = selectedSet.size > 0 || Boolean(otherVal.trim());
+  const primaryLabel = isLast ? "Submit" : "Continue";
+  const primaryAttr = isLast ? `data-choice-submit="${id}"` : `data-choice-continue="${id}"`;
+  const primaryDisabled = !canProceed || submitting ? " disabled" : "";
+
+  const otherRowHtml = `<div class="choice-other-row${otherVal.trim() ? " has-val" : ""}"><span class="choice-num">${options.length + 1}</span><input type="text" class="choice-other" data-choice-other="${step}" placeholder="Other (write your answer)" maxlength="400" value="${e(otherVal)}" aria-label="Other answer for ${e(item.question)}"${disAttr}></div>`;
+  const footHtml = `<div class="choice-foot"><button type="button" class="choice-skip" data-choice-skip${disAttr}>Skip</button><button type="button" class="choice-primary${canProceed ? "" : " is-dimmed"}" ${primaryAttr} data-choice-primary="${isLast ? "submit" : "continue"}"${primaryDisabled}><span>${primaryLabel}</span><span class="choice-enter-hint" aria-hidden="true">↵</span></button></div>`;
+  const bottomHtml = `<div class="choice-bottom${multi ? "" : " is-inline"}">${otherRowHtml}${footHtml}</div>`;
+
+  return `<section class="choice-panel${reopened ? " is-reopen" : ""}" data-choice-card="${id}"${reopened ? ' data-choice-reopen="1"' : ""} data-choice-step="${step}" data-choice-total="${total}" data-choice-multi="${multi ? "1" : "0"}" role="region" aria-label="Queen Bee question ${step + 1} of ${total}" tabindex="-1">${headHtml}<div class="choice-opts" data-choice-q="${step}" data-choice-multi="${multi ? "1" : "0"}">${optsHtml}</div>${bottomHtml}</section>`;
 }
 
 /** Apply a "message_meta" SSE event ({ id, threadId, meta }) to the client's message lists. true = something changed. */

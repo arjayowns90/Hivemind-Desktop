@@ -41,6 +41,12 @@
     <symbol id="i-wind" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h10a2.5 2.5 0 1 0-2.5-2.5M4 12h14a2.5 2.5 0 1 1-2.5 2.5M4 16h7"/></g></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
     <symbol id="i-slash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 8l-4 8"/></g></symbol>
+    <symbol id="i-question" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.4a2.6 2.6 0 0 1 5 .8c0 1.6-2.5 1.9-2.5 3.4"/><circle cx="12" cy="17.2" r=".8" fill="currentColor" stroke="none"/></g></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   </defs>
 </svg>
 
@@ -150,6 +156,8 @@
       <div class="queue-row" id="queueRow" aria-live="polite" hidden></div>
       <!-- Unobtrusive live auto-correct undo hint (auto-hides after a few seconds) -->
       <div class="spell-undo-row" id="spellUndo" role="status" aria-live="polite" hidden></div>
+      <!-- Docked Queen Bee question panel (one question at a time, same width as the chat box) -->
+      <div class="choice-dock" id="choiceDock" hidden></div>
       <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
       <div class="composer" id="composerBox" data-voice="off">
         <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
@@ -157,9 +165,13 @@
         <!-- v1.2.19: Tab-to-accept next-prompt suggestion (positioned over the empty chat box; never takes clicks) -->
         <div class="composer-ghost" id="composerGhost" aria-hidden="true" hidden><span class="cg-text"></span><kbd class="cg-kbd">Tab</kbd></div>
         <div class="composer-tools">
-          <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>
-          <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>
-          <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
+          <div class="composer-pills">
+            <div class="composer-pills-track">
+              <button type="button" class="composer-pill" id="btnModel" aria-haspopup="dialog" aria-expanded="false" aria-label="Model and effort"></button>
+              <button type="button" class="composer-pill" id="btnPermissions" aria-haspopup="dialog" aria-expanded="false" aria-label="Conversation permissions"></button>
+              <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
+            </div>
+          </div>
           <button class="ico sm grammar-btn" id="btnFixGrammar" type="button" aria-label="Fix grammar" aria-busy="false" data-tip="Fix grammar (Alt+Shift+G)"><svg class="gb-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 11.5L5.2 4h1.6l2.7 7.5M3.5 9h5M10.2 10.6l1.4 1.4 2.8-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="gb-spin" aria-hidden="true"></span></button>
           <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
           <!-- v1.2.15: Stop this thread (Queen / Direct reply + its bees); shown only while the open thread is busy -->
@@ -291,7 +303,7 @@
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image viewer (press Escape or click outside the image to close)" tabindex="-1" hidden><button type="button" class="lightbox-annotate" id="lightboxAnnotate" data-lb-annotate aria-label="Annotate this image in the side panel" data-tip="Sketch &amp; pin comments in the side panel (queued to your next message)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span>Annotate</span></button><button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close image viewer" data-tip="Close (Esc)">×</button><img id="lightboxImg" alt=""></div>
 <div class="modal-back" id="modalBack" hidden></div>
 <input type="file" id="layoutImport" accept="application/json,.json" hidden>
-<canvas id="seasons" class="seasons" hidden></canvas>
+<canvas id="seasons" class="seasons" aria-hidden="true" hidden></canvas>
 
 <script type="module" src="/app.js"></script>
 </body>

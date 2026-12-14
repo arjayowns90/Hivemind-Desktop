@@ -47,8 +47,48 @@ const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const MAX_BODY = 2 * 1024 * 1024;
-const MAX_MESSAGE_BODY = 16 * 1024 * 1024; // chat messages may carry pasted / picked images
+export const MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_MESSAGE_BODY = 36 * 1024 * 1024; // holds up to a 25 MB image (base64 ~33.3 MB) or 6 shrunk images + JSON
 const IMAGE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
+
+/**
+ * Validate and save up to 6 base64 image attachments under <dataDir>/attachments.
+ * Rejects bad data URLs (400), empty data (400), images > 25 MB decoded (413), and non-image bytes (415).
+ * Validates every item before writing any file so a failed attachment never leaves orphan files behind.
+ */
+export function saveMessageAttachments(rawList, dataDir) {
+  const list = Array.isArray(rawList) ? rawList.slice(0, 6) : [];
+  if (!list.length) return [];
+  const prepared = [];
+  for (const a of list) {
+    const cleanName = String(a?.name || "image").replace(/[^\w .()-]/g, "_").slice(0, 80);
+    const dm = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(a?.dataUrl || ""));
+    if (!dm) throw Object.assign(new Error("attachments must be png / jpeg / gif / webp data URLs"), { status: 400 });
+    const ext = IMAGE_TYPES[dm[1]];
+    const b64 = dm[2];
+    const approxBytes = Math.floor((b64.length * 3) / 4);
+    if (approxBytes > MAX_IMAGE_ATTACHMENT_BYTES + 4) {
+      throw Object.assign(new Error(`${cleanName} is larger than 25 MB`), { status: 413 });
+    }
+    const buf = Buffer.from(b64, "base64");
+    if (!buf.length) throw Object.assign(new Error(`${cleanName} is empty`), { status: 400 });
+    if (buf.length > MAX_IMAGE_ATTACHMENT_BYTES) {
+      throw Object.assign(new Error(`${cleanName} is larger than 25 MB`), { status: 413 });
+    }
+    if (!sniffImage(buf, ext)) {
+      throw Object.assign(new Error(`${cleanName} is not a valid image`), { status: 415 });
+    }
+    const file = `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}${ext}`;
+    prepared.push({ name: String(a?.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), file, buf });
+  }
+  const attDir = path.join(dataDir, "attachments");
+  fs.mkdirSync(attDir, { recursive: true });
+  return prepared.map(({ name, file, buf }) => {
+    const full = path.join(attDir, file);
+    fs.writeFileSync(full, buf);
+    return { name, url: `/api/attachments/${file}`, path: full };
+  });
+}
 
 function send(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -484,7 +524,7 @@ export async function startServer({
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
-    checkGuards: async ({ isLocal, isHeavy, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, heavyActive }),
+    checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive }),
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
@@ -1496,8 +1536,16 @@ export async function startServer({
       }
       // ---- v1.2.2 Direct Bee Steering
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/steer$/))) {
-        const body = await readBody(req, 64 * 1024);
-        return send(res, 200, await orchestrator.steer(mm[1], { mode: body.mode, text: body.text }));
+        const body = await readBody(req, MAX_MESSAGE_BODY);
+        const w = store.getWorker(mm[1]);
+        if (!w || w.role === "queen") return send(res, 404, { error: "unknown bee" });
+        const steerAtts = saveMessageAttachments(body.attachments, dataDir);
+        const rawText = typeof body.text === "string" ? body.text.trim() : "";
+        const baseText = rawText || (steerAtts.length ? "See attached images." : "");
+        const steerText = steerAtts.length
+          ? `${baseText}\n\nAttached image file(s) (read them with your Read tool):\n${steerAtts.map((a) => `- ${a.path}`).join("\n")}`
+          : body.text;
+        return send(res, 200, await orchestrator.steer(mm[1], { mode: body.mode, text: steerText }));
       }
       // ---- v1.2.1 scheduled tasks / automations
       if (m === "GET" && p === "/api/scheduled") return send(res, 200, { tasks: scheduler.list(), templates: SCHEDULE_TEMPLATES });
@@ -1567,16 +1615,8 @@ export async function startServer({
         // this message goes there instead; the client switches to the returned threadId.
         let tid = mm[1]; let forked = null;
         if (store.getThread(tid).importedFrom) { forked = store.forkImportedToNative(tid); tid = forked.id; }
-        // Optional image attachments: [{ name, dataUrl }] -> saved under <dataDir>/attachments, path handed to the Queen.
-        const attachments = [];
-        for (const a of Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : []) {
-          const dm = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(a?.dataUrl || ""));
-          if (!dm) return send(res, 400, { error: "attachments must be png / jpeg / gif / webp data URLs" });
-          const file = `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}${IMAGE_TYPES[dm[1]]}`;
-          fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
-          fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(dm[2], "base64"));
-          attachments.push({ name: String(a.name || file).replace(/[^\w .()-]/g, "_").slice(0, 80), url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) });
-        }
+        // Optional image attachments: [{ name, dataUrl }] -> validated (<= 25 MB, magic bytes) & saved under <dataDir>/attachments.
+        const attachments = saveMessageAttachments(body.attachments, dataDir);
         // v1.2.22 agent browsing for EVERY model: "open / browse / preview / inspect <url>" -> Hivemind's built-in browser
         // opens the page and the active model (Queen Bee or a Direct model) gets its text snapshot + a PNG screenshot.
         // YouTube links stay with the youtube capability; notes relays never browse.
@@ -1643,19 +1683,27 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
         if (!Number.isInteger(body.index)) return send(res, 400, { error: "index must be an integer" });
+        const addedAtts = saveMessageAttachments(body.attachments, dataDir);
         // v1.2.30: Edit & Resend on an imported CLI chat never mutates the read-only mirror: the chat is forked into a new
         // native thread (same history, same indexes) and the edit is applied + resent there; the client switches to it.
         let tid = mm[1]; let forked = null;
         if (store.getThread(tid).importedFrom) {
           const src = store.getMessages(tid)[body.index];
-          if (src?.role !== "user") return send(res, 400, { error: "only a user message can be edited and resent" });
-          if (typeof body.text !== "string" || !body.text.trim()) return send(res, 400, { error: "text required" });
+          if (src?.role !== "user") { for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ } return send(res, 400, { error: "only a user message can be edited and resent" }); }
+          if (typeof body.text !== "string" || !body.text.trim()) { for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ } return send(res, 400, { error: "text required" }); }
           forked = store.forkImportedToNative(tid); tid = forked.id;
         }
         let r;
         try { r = store.editResend(tid, body.index, body.text); } catch (e) {
           if (forked) { try { store.deleteThread(forked.id); } catch { /* best effort */ } }
+          for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ }
           throw e;
+        }
+        if (addedAtts.length) {
+          r.message.meta = r.message.meta || {};
+          const prevAtts = Array.isArray(r.message.meta.attachments) ? r.message.meta.attachments : [];
+          r.message.meta.attachments = [...prevAtts, ...addedAtts.map(({ name, url }) => ({ name, url }))].slice(0, 6);
+          store.save();
         }
         orchestrator.quotaPaused.delete(tid); orchestrator.quotaPaused.delete(mm[1]); // v1.2.26 audit: the edited turn replaces the quota-paused request
         const atts = (r.message.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));

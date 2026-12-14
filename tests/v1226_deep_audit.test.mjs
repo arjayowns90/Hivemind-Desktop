@@ -292,7 +292,7 @@ describe("C. orchestrator: cards, queues, END NOW, quota pause, Direct folder gr
     orch.submitMessage(tid, { text: "newer message" });
     assert.equal(orch.quotaPaused.has(tid), false, "a newer user message supersedes it");
     orch.markBusy(tid, -1);
-    assert.match(read("server", "index.mjs"), /r = store\.editResend\(tid, body\.index, body\.text\);[\s\S]{0,200}?\n\s*orchestrator\.quotaPaused\.delete\(tid\); orchestrator\.quotaPaused\.delete\(mm\[1\]\)/, "edit-resend route clears it (v1.2.30: on the fork and the original)");
+    assert.match(read("server", "index.mjs"), /r = store\.editResend\(tid, body\.index, body\.text\);[\s\S]{0,700}?\n\s*orchestrator\.quotaPaused\.delete\(tid\); orchestrator\.quotaPaused\.delete\(mm\[1\]\)/, "edit-resend route clears it (v1.2.30: on the fork and the original)");
   });
 
   test("resumeQuotaPaused: one failing thread doesn't abort the rest, and a Stop-held queue is never released", async () => {
@@ -339,22 +339,27 @@ describe("C. orchestrator: cards, queues, END NOW, quota pause, Direct folder gr
   test("stress: 50 interleaved permission / choice responses with busy flips never lose an answer", async () => {
     const store = makeStore(); const orch = makeOrch(store);
     const tid = store.addThread({ title: "stress" }).id;
-    orch.markBusy(tid, 1); // keep everything queued so we can count
+    orch.markBusy(tid, 1); // keep everything queued while Queen Bee is active so we can count
+    orch.trackQueen(tid, "stress_q", true);
     const expected = [];
-    for (let i = 0; i < 25; i++) {
-      const card = orch.offerQuestions(tid, [{ question: `Q${i}?`, multiSelect: false, options: [`opt${i}`, "other"] }]);
-      await orch.respondQuestions(tid, card.id, { answers: [{ selected: [`opt${i}`] }] });
-      expected.push(`opt${i}`);
-      const pm = orch.offerPermissions(tid, [{ kind: "web_search", reason: "r" }], { text: `retry${i}` });
-      const permMsg = pm?.id ? pm : store.getMessages(tid).filter((m) => m.meta?.permission?.status === "pending").pop();
-      await orch.respondPermission(tid, permMsg.id, "once");
-      expected.push(`retry${i}`);
+    try {
+      for (let i = 0; i < 25; i++) {
+        const card = orch.offerQuestions(tid, [{ question: `Q${i}?`, multiSelect: false, options: [`opt${i}`, "other"] }]);
+        await orch.respondQuestions(tid, card.id, { answers: [{ selected: [`opt${i}`] }] });
+        expected.push(`opt${i}`);
+        const pm = orch.offerPermissions(tid, [{ kind: "web_search", reason: "r" }], { text: `retry${i}` });
+        const permMsg = pm?.id ? pm : store.getMessages(tid).filter((m) => m.meta?.permission?.status === "pending").pop();
+        await orch.respondPermission(tid, permMsg.id, "once");
+        expected.push(`retry${i}`);
+      }
+      const texts = orch.listQueue(tid).map((q) => q.text);
+      assert.equal(texts.length, 50);
+      assert.deepEqual([...texts].sort(), [...expected].sort());
+    } finally {
+      orch.trackQueen(tid, "stress_q", false);
+      orch.markBusy(tid, -1);
+      orch.messageQueues.delete(tid);
     }
-    const texts = orch.listQueue(tid).map((q) => q.text);
-    assert.equal(texts.length, 50);
-    assert.deepEqual([...texts].sort(), [...expected].sort());
-    orch.markBusy(tid, -1);
-    orch.messageQueues.delete(tid);
   });
 });
 
@@ -474,9 +479,11 @@ describe("F. capability defaults: merge patch keeps a freshly remembered choice"
 
 // =================================================================================== G. small UI + shell fixes
 describe("G. UI + desktop shell sources", () => {
-  test("app.js: failed one-click choice clears its stale selection; a rejected extra folder keeps the dialog open", () => {
+  test("app.js: failed choice panel submit unlocks controls and toasts; a rejected extra folder keeps the dialog open", () => {
     const app = read("web", "app.js");
-    assert.match(app, /if \(overrideAnswers\) for \(const b of card\.querySelectorAll\("\.choice-opt\.selected"\)\) \{? ?b\.classList\.remove\("selected"\)/); // v1.2.31: also resets aria-pressed
+    const submitFn = /function submitChoiceCard[\s\S]*?\n\}/.exec(app)?.[0] || "";
+    assert.match(submitFn, /draft\.submitting = true;\s*renderChoiceDock\(true\);/);
+    assert.match(submitFn, /\.catch\(\(err\) => \{\s*draft\.submitting = false;\s*toast\(err\.message, \{ error: true \}\);\s*renderChoiceDock\(true\);/);
     assert.match(app, /if \(extraIn\.value\.trim\(\) && pushExtra\(extraIn\.value\) === false\) return;/);
     assert.match(app, /r\.retried === "queued"/);
   });

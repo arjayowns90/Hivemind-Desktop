@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { choiceCardHtml, latestChoiceCardId } from "../web/render_utils.js";
+import { choiceCardHtml, choicePanelHtml, latestChoiceCardId } from "../web/render_utils.js";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
@@ -61,16 +61,19 @@ describe("unit: latestChoiceCardId & choiceCardHtml reopen states", () => {
     assert.match(editable, /data-choice-change="m_card"/);
     assert.match(editable, />Change answer<\/button>/);
 
-    const reopened = choiceCardHtml(msg, 0, { canChange: true, reopened: true });
-    assert.match(reopened, /data-choice-reopen="1"/);
-    assert.match(reopened, /data-choice-opt="Web"[^>]*>/);
-    assert.match(reopened, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Web"/);
-    assert.match(reopened, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Desktop"/);
-    assert.match(reopened, /class="choice-opt" aria-pressed="false"[^>]*data-choice-opt="CLI"/);
-    assert.match(reopened, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Fast"/);
-    assert.match(reopened, /value="custom note"/);
-    assert.match(reopened, /data-choice-cancel="m_card"/);
-    assert.doesNotMatch(reopened, /data-choice-dismiss/);
+    const reopenedQ1 = choicePanelHtml(msg, { step: 0, reopened: true, answers: msg.meta.questions.answers });
+    assert.match(reopenedQ1, /data-choice-reopen="1"/);
+    assert.match(reopenedQ1, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Web"/);
+    assert.match(reopenedQ1, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Desktop"/);
+    assert.match(reopenedQ1, /class="choice-opt" aria-pressed="false"[^>]*data-choice-opt="CLI"/);
+    assert.match(reopenedQ1, /data-choice-cancel="m_card"/);
+    assert.doesNotMatch(reopenedQ1, /data-choice-dismiss/);
+
+    const reopenedQ2 = choicePanelHtml(msg, { step: 1, reopened: true, answers: msg.meta.questions.answers });
+    assert.match(reopenedQ2, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="Fast"/);
+    assert.match(reopenedQ2, /value="custom note"/);
+    assert.match(reopenedQ2, /data-choice-cancel="m_card"/);
+    assert.doesNotMatch(reopenedQ2, /data-choice-dismiss/);
 
     const dismissed = choiceCardHtml({
       id: "m_dis",
@@ -112,8 +115,9 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
     // Older card c1 cannot be changed once c2 exists
     assert.equal((await call("/api/questions/respond", { threadId: tid, messageId: c1.id, answers: [{ selected: ["Beta"] }], change: true })).status, 409);
 
-    // Latest card c2 CAN be changed; while thread is busy, it queues like any normal user message
-    orch.activeQueenByThread.set(tid, { id: "busy_test" });
+    // Latest card c2 CAN be changed; while Queen Bee herself is mid-reply, it queues at the front and auto-drains on finish
+    orch.activeQueenByThread.set(tid, { count: 1 });
+    orch.trackQueen(tid, "queen_busy_test", true);
     try {
       const rBusy = await call("/api/questions/respond", { threadId: tid, messageId: c2.id, answers: [{ selected: ["Two"] }], change: true });
       assert.equal(rBusy.status, 200);
@@ -124,6 +128,7 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
       assert.equal(orch.listQueue(tid).length, 1);
       assert.equal(orch.listQueue(tid)[0].text, "Two");
     } finally {
+      orch.trackQueen(tid, "queen_busy_test", false);
       orch.activeQueenByThread.delete(tid);
       orch.messageQueues.delete(tid);
     }
@@ -210,15 +215,17 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
     try {
       await page.openThread(mainTid);
 
-      // Multi-question card renders all questions together & editable before submit; older card1 is locked (no Change answer)
-      await page.waitFor(`document.querySelectorAll('[data-choice-card="${card2.id}"] .choice-group').length === 2`, 8000);
+      // Multi-question card docks above the composer showing one question at a time; older card1 is locked (no Change answer)
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-step="0"]')`, 8000);
       assert.equal(await page.evaluate(`document.querySelectorAll('[data-choice-change]').length`), 0, "older card stays locked while newer card is pending");
 
-      // Pick Web + Desktop on Q1, Gradual on Q2, then submit via real clicks
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Web"]`);
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Desktop"]`);
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="1"][data-choice-opt="(Recommended) Gradual"]`);
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-submit]`);
+      // Pick Web + Desktop on Q1, Continue to Q2, pick Gradual, then Submit via real clicks
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Web"]`);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Desktop"]`);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-continue]`);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-step="1"]')`, 4000);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="1"][data-choice-opt="(Recommended) Gradual"]`);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-submit]`);
 
       // Wait for card2 to resolve and show Change answer ONLY on card2
       await page.waitFor(`!!document.querySelector('[data-choice-change="${card2.id}"]')`, 8000);
@@ -228,31 +235,37 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
 
       const userCountBeforeCancel = store.getMessages(mainTid).filter((m) => m.role === "user").length;
 
-      // Keyboard access: focus Change answer, press Enter to reopen -> old picks preselected
+      // Keyboard access: focus Change answer, press Enter to reopen -> docked panel preselects old picks across both pages
       await page.evaluate(`document.querySelector('[data-choice-change="${card2.id}"]').focus(); true`);
       await pressKey("Enter", "Enter", 13);
-      await page.waitFor(`!!document.querySelector('[data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
 
-      const preselected = await page.evaluate(`([...document.querySelectorAll('[data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
-      assert.deepEqual(preselected, ["Web", "Desktop", "(Recommended) Gradual"]);
+      const preselectedQ1 = await page.evaluate(`([...document.querySelectorAll('#choiceDock [data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
+      assert.deepEqual(preselectedQ1, ["Web", "Desktop"]);
+      await clickEl(`#choiceDock [data-choice-next]`);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-step="1"]')`, 4000);
+      const preselectedQ2 = await page.evaluate(`([...document.querySelectorAll('#choiceDock [data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
+      assert.deepEqual(preselectedQ2, ["(Recommended) Gradual"]);
 
       // Press Escape to cancel -> closes reopen, sends nothing, restores focus to Change answer
       await pressKey("Escape", "Escape", 27);
-      await page.waitFor(`!document.querySelector('[data-choice-card="${card2.id}"]') && !!document.querySelector('[data-choice-change="${card2.id}"]')`, 6000);
+      await page.waitFor(`!document.querySelector('#choiceDock [data-choice-card="${card2.id}"]') && !!document.querySelector('[data-choice-change="${card2.id}"]')`, 6000);
       await sleep(200);
       assert.equal(store.getMessages(mainTid).filter((m) => m.role === "user").length, userCountBeforeCancel, "Escape cancel sends nothing");
 
-      // Reopen via Space key, change picks (uncheck Desktop, pick CLI, switch to Immediate), and resubmit
+      // Reopen via Space key, change picks (uncheck Desktop, pick CLI, Continue, switch to Immediate), and resubmit
       await page.evaluate(`document.querySelector('[data-choice-change="${card2.id}"]').focus(); true`);
       await pressKey(" ", "Space", 32);
-      await page.waitFor(`!!document.querySelector('[data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
 
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Desktop"]`); // deselect Desktop
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="CLI"]`);     // select CLI
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-q="1"][data-choice-opt="Immediate"]`);
-      await clickEl(`[data-choice-card="${card2.id}"] [data-choice-submit]`);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="Desktop"]`); // deselect Desktop
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="0"][data-choice-opt="CLI"]`);     // select CLI
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-continue]`);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-step="1"]')`, 4000);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-q="1"][data-choice-opt="Immediate"]`);
+      await clickEl(`#choiceDock [data-choice-card="${card2.id}"] [data-choice-submit]`);
 
-      await page.waitFor(`!document.querySelector('[data-choice-card="${card2.id}"]') && document.querySelector('[data-choice-resolved="${card2.id}"] .choice-done')?.textContent?.includes("Immediate")`, 8000);
+      await page.waitFor(`!document.querySelector('#choiceDock [data-choice-card="${card2.id}"]') && document.querySelector('[data-choice-resolved="${card2.id}"] .choice-done')?.textContent?.includes("Immediate")`, 8000);
       await sleep(300);
 
       const userMsgsAfter = store.getMessages(mainTid).filter((m) => m.role === "user");
@@ -277,11 +290,15 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
       assert.match(await page.evaluate(`document.querySelector('[data-choice-resolved="${card2.id}"] .choice-done').textContent`), /Immediate/);
 
       await clickEl(`[data-choice-change="${card2.id}"]`);
-      await page.waitFor(`!!document.querySelector('[data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
-      const reloadedPicks = await page.evaluate(`([...document.querySelectorAll('[data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
-      assert.deepEqual(reloadedPicks, ["Web", "CLI", "Immediate"]);
-      await clickEl(`[data-choice-cancel="${card2.id}"]`);
-      await page.waitFor(`!!document.querySelector('[data-choice-change="${card2.id}"]')`, 6000);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-reopen="1"]')`, 6000);
+      const reloadedPicksQ1 = await page.evaluate(`([...document.querySelectorAll('#choiceDock [data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
+      assert.deepEqual(reloadedPicksQ1, ["Web", "CLI"]);
+      await clickEl(`#choiceDock [data-choice-next]`);
+      await page.waitFor(`!!document.querySelector('#choiceDock [data-choice-card="${card2.id}"][data-choice-step="1"]')`, 4000);
+      const reloadedPicksQ2 = await page.evaluate(`([...document.querySelectorAll('#choiceDock [data-choice-card="${card2.id}"] .choice-opt.selected')].map((b) => b.dataset.choiceOpt))`);
+      assert.deepEqual(reloadedPicksQ2, ["Immediate"]);
+      await clickEl(`#choiceDock [data-choice-cancel="${card2.id}"]`);
+      await page.waitFor(`!document.querySelector('#choiceDock [data-choice-card="${card2.id}"]') && !!document.querySelector('[data-choice-change="${card2.id}"]')`, 6000);
 
       // Thread switch survives: switch to otherTid and back to mainTid
       await clickEl(`li[data-id="${otherTid}"]`);

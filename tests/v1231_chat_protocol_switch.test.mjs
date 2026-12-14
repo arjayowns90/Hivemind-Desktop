@@ -281,13 +281,15 @@ describe("v1.2.31 bee-feature fixes found in review", () => {
     assert.deepEqual(clash.rows.map((r) => r.action), ["hive.voice"], "never steals a user's shortcut");
   });
 
-  test("reopened ONE-CLICK choice card marks the old pick was-selected (Other box sends only the new answer)", async () => {
-    const { choiceCardHtml } = await import("../web/render_utils.js");
+  test("reopened single-select docked panel preselects old pick and typing in Other clears it (sends only the new answer)", async () => {
+    const { choicePanelHtml } = await import("../web/render_utils.js");
     const m = { id: "m1", role: "system", meta: { questions: { id: "q1", status: "answered", summary: "A", items: [{ question: "Pick?", multiSelect: false, options: ["A", "B"] }], answers: [{ question: "Pick?", selected: ["A"] }] } } };
-    const html = choiceCardHtml(m, 0, { canChange: true, reopened: true });
-    assert.match(html, /class="choice-opt was-selected" aria-pressed="false" title="Your previous answer"[^>]*data-choice-opt="A"/);
-    assert.doesNotMatch(html, /choice-opt selected/);
+    const html = choicePanelHtml(m, { step: 0, reopened: true, answers: m.meta.questions.answers });
+    assert.match(html, /data-choice-reopen="1"/);
+    assert.match(html, /class="choice-opt selected" aria-pressed="true"[^>]*data-choice-opt="A"/);
+    assert.match(html, /class="choice-opt" aria-pressed="false"[^>]*data-choice-opt="B"/);
     const app = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+    assert.match(app, /if \(item && !item\.multiSelect && inp\.value\.trim\(\) && draft\.answers\[qi\]\.selected\.length\) \{\s*draft\.answers\[qi\]\.selected = \[\];/, "typing in Other on a single-select question clears the previous pick so only the new Other answer is sent");
     assert.match(app, /if \(open && e\.key === "Escape"\) \{ e\.preventDefault\(\); e\.stopPropagation\(\);/, "slash-popup Escape never also cancels a reopened card");
     assert.match(app, /if \(saved && Array\.isArray\(saved\.spellDictionary\)\) spellEngine\.setPersonalWords\(saved\.spellDictionary\)/);
     const spell = fs.readFileSync(path.join(ROOT, "web", "spell_ui.js"), "utf8");

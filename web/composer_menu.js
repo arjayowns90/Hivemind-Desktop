@@ -62,9 +62,10 @@ export function modelPillLabel({ steer = null, model = null, effortLabel = "", d
 }
 
 /** Request for a steer send: { path, body } (append for queued bees, followup / interrupt for buzzing ones). */
-export function steerRequest(steer, text) {
+export function steerRequest(steer, text, attachments = []) {
   const mode = steer.kind === "queued" ? "append" : (steer.mode === "interrupt" ? "interrupt" : "followup");
-  return { path: `/api/workers/${encodeURIComponent(steer.workerId)}/steer`, body: { mode, text } };
+  const atts = Array.isArray(attachments) && attachments.length ? { attachments } : {};
+  return { path: `/api/workers/${encodeURIComponent(steer.workerId)}/steer`, body: { mode, text, ...atts } };
 }
 
 export function groupThreadsByOrigin(threads) {
@@ -84,13 +85,18 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
   // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
   const relay = { draft: false, steer: null };
   let panel = "", sequence = 0;
-  const close = () => { panel = ""; sequence++; pop.hidden = true; };
+  const syncExpanded = () => {
+    $("#btnModel")?.setAttribute("aria-expanded", String(panel === "model"));
+    $("#btnPermissions")?.setAttribute("aria-expanded", String(panel === "permission"));
+  };
+  const close = () => { panel = ""; sequence++; pop.hidden = true; syncExpanded(); };
   function start(name, title, right = false) {
     sequence++; panel = name; pop.replaceChildren(); pop.hidden = false;
     $("#slashPop").hidden = true;
     pop.classList.toggle("right", right);
     pop.classList.toggle("model-pop", name === "model");
     const h = document.createElement("strong"); h.textContent = title; pop.append(h);
+    syncExpanded();
   }
   function button(label, fn, hint = "", parent = pop) {
     const b = document.createElement("button"); b.type = "button"; b.textContent = label;
@@ -109,8 +115,20 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     changed();
   }
   function pill(id, icon, label) {
-    const b = $(id); b.textContent = icon;
-    const span = document.createElement("span"); span.textContent = " " + label; b.append(span, " ▾");
+    const b = $(id);
+    b.replaceChildren();
+    const ico = document.createElement("span");
+    ico.className = "cp-ico";
+    ico.setAttribute("aria-hidden", "true");
+    ico.textContent = icon;
+    const span = document.createElement("span");
+    span.className = "cp-lbl";
+    span.textContent = label;
+    const caret = document.createElement("span");
+    caret.className = "cp-caret";
+    caret.setAttribute("aria-hidden", "true");
+    caret.textContent = "▾";
+    b.append(ico, span, caret);
     b.title = label;
   }
   function sync() {

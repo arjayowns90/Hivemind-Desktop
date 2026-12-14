@@ -193,7 +193,9 @@ describe("Queen's cheap add-ons: test = heavy, RAM / heavy checked before any GP
     const c = await hw.check(safety, { isHeavy: true, heavyActive: 0 });
     assert.equal(c.guard, "minFreeRamGb"); assert.equal(probes, 0);
     mem.freeGb = 20;
-    const d = await hw.check(safety, { isHeavy: true, heavyActive: 0 });
+    const cpuBuild = await hw.check(safety, { isHeavy: true, heavyActive: 0 });
+    assert.equal(cpuBuild.ok, true); assert.equal(probes, 0, "v1.2.32: a CPU-heavy build / test never reads the GPU");
+    const d = await hw.check(safety, { isHeavy: true, isGpu: true, heavyActive: 0 });
     assert.equal(d.ok, true); assert.equal(probes, 1, "GPU probed only once the cheap guards pass");
     await hw.check(safety, { isLocal: false, isHeavy: false });
     assert.equal(probes, 1, "cloud / light items never probe the GPU");
