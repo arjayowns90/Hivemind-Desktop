@@ -16,7 +16,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, latestChoiceCardId, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -40,6 +40,8 @@ import { createDockDensity, DENSITY_PANELS } from "./dock_density.js"; // v1.2.3
 import { createRefreshButton } from "./refresh_button.js"; // v1.2.30 never-stuck top-bar Refresh
 import { projectPillState, chatHeaderModel, composerPlaceholder } from "./chat_header.js"; // v1.2.30 muted "— Imported" pill + centered chat title
 import { createBackgrounds } from "./bg_slideshow.js"; // v1.2.30 global / per-panel backgrounds + folder slideshow
+import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling engine (lazy-loaded)
+import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -97,7 +99,7 @@ const S = {
   st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
   live: new Map(), thinking: new Map(), thinkingSince: new Map(), activity: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
-  busy: new Set(), queue: new Map(), editing: null, newChatReady: false,
+  busy: new Set(), queue: new Map(), editing: null, reopenChoice: null, newChatReady: false,
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
   pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
 };
@@ -948,6 +950,7 @@ function switchDraft(toTid) {
   if (text.trim() || S.attachments.length) S.drafts.set(from, { text, attachments: S.attachments });
   const next = S.drafts.get(to); S.drafts.delete(to);
   composer.value = next?.text || ""; S.attachments = next?.attachments || [];
+  composer.dispatchEvent(new Event("hmd:composer-reset")); // v1.2.31: spelling forgets the old thread's undo state (decoupled, TDZ-safe)
   renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
 }
 function openThread(id) {
@@ -1177,10 +1180,20 @@ window.addEventListener("message", (e) => {
   }
 });
 
+function isChoiceReadOnly(t) {
+  if (!t) return true;
+  if (t.importedFrom || t.importedKey || t.readOnly === true) return true;
+  const mode = t.permissionMode || S.st?.safety?.defaultPermissionMode || "turbo";
+  return mode === "readonly";
+}
+
 let chatRendered = { threadId: null, sigs: [] };
 function renderChat(force = false) {
   const list = $("#chatList");
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
+  const thr = currentThread();
+  const latestChoiceId = isChoiceReadOnly(thr) ? null : latestChoiceCardId(msgs);
+  if (S.reopenChoice && S.reopenChoice.threadId === S.threadId && S.reopenChoice.messageId !== latestChoiceId) S.reopenChoice = null;
   const me = S.st?.settings?.displayName || "You";
   const html = [];
   msgs.forEach((m, mi) => {
@@ -1215,7 +1228,9 @@ function renderChat(force = false) {
     } else if (m.role === "system" && m.meta?.permission) {
       html.push(permissionCardHtml(m, mi)); // v1.2.15 inline approval card (Allow once / Always / Deny)
     } else if (m.role === "system" && m.meta?.questions) {
-      html.push(choiceCardHtml(m, mi)); // v1.2.24 inline Queen Bee clickable choice card
+      const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
+      const reopened = Boolean(canChange && S.reopenChoice?.threadId === S.threadId && S.reopenChoice?.messageId === m.id);
+      html.push(choiceCardHtml(m, mi, { canChange, reopened })); // v1.2.24 inline Queen Bee clickable choice card
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -1324,6 +1339,17 @@ $("#chatList").addEventListener("input", (e) => {
 $("#chatList").addEventListener("focusin", (e) => { if (S.editing && e.target.closest?.(".msg-edit-ta")) S.editing.focus = true; });
 $("#chatList").addEventListener("focusout", (e) => { const ta = e.target.closest?.(".msg-edit-ta"); if (S.editing && ta) { S.editing.sel = [ta.selectionStart, ta.selectionEnd]; S.editing.focus = false; } });
 $("#chatList").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.closest?.('.choice-card[data-choice-reopen="1"]')) {
+    e.preventDefault(); e.stopPropagation();
+    cancelReopenChoice({ restoreFocus: true });
+    return;
+  }
+  const choiceBtn = e.target.closest?.(".choice-card button");
+  if (choiceBtn && e.key === " " && !e.repeat) {
+    e.preventDefault(); e.stopPropagation();
+    choiceBtn.click();
+    return;
+  }
   const otherInp = e.target.closest?.(".choice-other"); // v1.2.24 Enter submits choice card's Other box
   if (otherInp && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
@@ -1335,6 +1361,16 @@ $("#chatList").addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); S.editing = null; renderChat(); }
   else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitEdit(); }
 });
+function cancelReopenChoice({ restoreFocus = false } = {}) {
+  const cur = S.reopenChoice;
+  if (!cur) return false;
+  S.reopenChoice = null;
+  renderChat();
+  if (restoreFocus && cur.threadId === S.threadId) {
+    $(`#chatList [data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
+  }
+  return true;
+}
 function collectChoiceAnswers(card) {
   const groups = [...card.querySelectorAll(".choice-group")];
   return groups.map((g) => {
@@ -1349,16 +1385,20 @@ function setChoiceCardDisabled(card, on) {
 function submitChoiceCard(card, overrideAnswers = null) {
   const msgId = card.dataset.choiceCard;
   if (!msgId) return;
+  const isReopen = card.dataset.choiceReopen === "1";
   const answers = overrideAnswers || collectChoiceAnswers(card);
   const hasAny = answers.some((a) => (a.selected && a.selected.length) || a.other);
   if (!hasAny) { toast("Pick an option or type an answer first", { error: true }); return; }
   setChoiceCardDisabled(card, true);
-  api("/api/questions/respond", { threadId: S.threadId, messageId: msgId, answers })
-    .then(() => { refreshSoon(); scrollChat(true); })
+  api("/api/questions/respond", { threadId: S.threadId, messageId: msgId, answers, ...(isReopen ? { change: true } : {}) })
+    .then(() => {
+      if (isReopen && S.reopenChoice?.messageId === msgId) S.reopenChoice = null;
+      refreshSoon(); scrollChat(true);
+    })
     .catch((err) => {
       toast(err.message, { error: true }); setChoiceCardDisabled(card, false);
       // v1.2.26 audit: a failed one-click answer must not leave its option selected (Enter in "Other" would resend it)
-      if (overrideAnswers) for (const b of card.querySelectorAll(".choice-opt.selected")) b.classList.remove("selected");
+      if (overrideAnswers) for (const b of card.querySelectorAll(".choice-opt.selected")) { b.classList.remove("selected"); b.setAttribute("aria-pressed", "false"); }
       refreshSoon();
     });
 }
@@ -1384,6 +1424,22 @@ $("#chatList").addEventListener("click", (e) => {
       .catch((err) => { toast(err.message, { error: true }); for (const b of card?.querySelectorAll("button") || []) b.disabled = false; refreshSoon(); });
     return;
   }
+  const choiceChange = e.target.closest("[data-choice-change]");
+  if (choiceChange) {
+    const msgId = choiceChange.dataset.choiceChange;
+    if (msgId && !isChoiceReadOnly(currentThread())) {
+      S.reopenChoice = { threadId: S.threadId, messageId: msgId };
+      renderChat();
+      const card = $(`#chatList [data-choice-card="${CSS.escape(msgId)}"]`);
+      (card?.querySelector(".choice-opt.selected, .choice-opt.was-selected") || card?.querySelector(".choice-opt") || card?.querySelector(".choice-other"))?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const choiceCancel = e.target.closest("[data-choice-cancel]");
+  if (choiceCancel) {
+    cancelReopenChoice({ restoreFocus: true });
+    return;
+  }
   const choiceOpt = e.target.closest("[data-choice-opt]"); // v1.2.24 inline Queen Bee clickable choice card
   if (choiceOpt) {
     const card = choiceOpt.closest(".choice-card");
@@ -1391,13 +1447,19 @@ $("#chatList").addEventListener("click", (e) => {
     if (!card || !group) return;
     if (choiceOpt.dataset.choiceInstant === "1") {
       choiceOpt.classList.add("selected");
+      choiceOpt.setAttribute("aria-pressed", "true");
       submitChoiceCard(card, [{ selected: [choiceOpt.dataset.choiceOpt] }]);
       return;
     }
     if (choiceOpt.dataset.choiceMulti === "1") {
-      choiceOpt.classList.toggle("selected");
+      const on = choiceOpt.classList.toggle("selected");
+      choiceOpt.setAttribute("aria-pressed", on ? "true" : "false");
     } else {
-      for (const b of group.querySelectorAll(".choice-opt")) b.classList.toggle("selected", b === choiceOpt);
+      for (const b of group.querySelectorAll(".choice-opt")) {
+        const on = b === choiceOpt;
+        b.classList.toggle("selected", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      }
     }
     return;
   }
@@ -1845,6 +1907,32 @@ async function resetLayout() {
 }
 
 // ---- the actions every context menu can call (web/menu_items.js)
+// ---- offline spelling engine (lazy-loaded on first editable focus/right-click; 0 ms boot cost)
+const spellEngine = createSpellEngine();
+const spellCtl = createSpellController({
+  engine: spellEngine,
+  composer: $("#composer"),
+  undoRow: $("#spellUndo"),
+  isAutoCorrectEnabled: () => S.st?.settings?.spellAutoCorrect !== false,
+  onAddWord: (word) => {
+    api("/api/settings", { spellDictionaryAdd: word })
+      .then((saved) => {
+        if (S.st && saved && typeof saved === "object") S.st.settings = saved;
+        // v1.2.31: a state refresh that raced the save must not leave the new word flagged again
+        if (saved && Array.isArray(saved.spellDictionary)) spellEngine.setPersonalWords(saved.spellDictionary);
+      })
+      .catch((err) => toast(err.message, { error: true }));
+  },
+  onOpenMenuRefresh: (target, evt) => {
+    if (!ctxMenu.isOpen || !target?.isConnected || menuSelectTarget !== target) return;
+    const items = ctxMenu.itemsFor(target, evt || {});
+    if (!items.length) return;
+    let x = evt?.clientX || 0; let y = evt?.clientY || 0;
+    if (!x && !y) { const r = target.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4; }
+    ctxMenu.open(items, x, y);
+  },
+});
+
 const menuCtx = {
   panelBackground: (id) => backgrounds.menu(id), // v1.2.30 right-click "Background ▸" on every dock panel
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
@@ -1874,6 +1962,7 @@ const menuCtx = {
   exportMarkdown: (t) => exportThreadMarkdown(t), // v1.2.3 Wave 2
   copyHandoff: (t) => copyHandoffPrompt(t), // v1.2.8 Antigravity Catch-Up Handoff
   // v1.2.5: dark edit menu (text fields / selected text), divider lines, top bar
+  spellItems: (st) => spellCtl.menuItems(st),
   cut: (st) => editCommand("cut", st), copySelection: (st) => copyText(st.selection, "selection"), paste: (st) => pasteInto(st.field), selectAll: (st) => selectAllIn(st),
   dividerAction: (name) => dock.dividerAction(name, menuSplitter), toggleLayoutEditor: () => toggleLayoutEditor(),
   quickSearch: () => quickSearch.open(), openSettings: () => settings.open("appearance"), quitApp: () => quitApp(),
@@ -2007,16 +2096,39 @@ composer.addEventListener("input", () => { browseCommands = false; slashSel = 0;
 const COMPOSER_MIN_PX = 40; const COMPOSER_MAX_PX = 240;
 let composerManual = (() => { const v = Number(localStorage.getItem("hmd_composer_h")); return v >= COMPOSER_MIN_PX ? v : null; })();
 function autosizeComposer() {
+  const box = $("#composerBox");
+  const wantManual = composerManual && composerManual > COMPOSER_MIN_PX + 4;
+  if (wantManual || composer.value.includes("\n")) {
+    box.classList.add("multi");
+    composer.style.height = "auto";
+    applyComposerHeight(composer.scrollHeight, true);
+    return;
+  }
+  if (!composer.value) {
+    box.classList.remove("multi");
+    applyComposerHeight(COMPOSER_MIN_PX, false);
+    return;
+  }
+  const wasMulti = box.classList.contains("multi");
+  if (wasMulti) box.classList.remove("multi");
   composer.style.height = "auto";
-  applyComposerHeight(composer.scrollHeight);
+  const inlineH = composer.scrollHeight;
+  if (inlineH > COMPOSER_MIN_PX + 4) {
+    box.classList.add("multi");
+    composer.style.height = "auto";
+    applyComposerHeight(composer.scrollHeight, true);
+  } else {
+    applyComposerHeight(inlineH, false);
+  }
 }
 /** v1.2.13: size the composer for a known text height `content` (no measuring: the divider drag reuses one reading). */
-function applyComposerHeight(content) {
+function applyComposerHeight(content, forceMulti = false) {
   const auto = Math.max(COMPOSER_MIN_PX, Math.min(COMPOSER_MAX_PX, content));
   const h = composerManual ? Math.max(composerManual, auto) : auto;
   composer.style.height = `${h}px`;
   composer.style.overflowY = content > h + 1 ? "auto" : "hidden";
-  $("#composerBox").classList.toggle("multi", h > COMPOSER_MIN_PX + 4);
+  $("#composerBox").classList.toggle("multi", Boolean(forceMulti) || h > COMPOSER_MIN_PX + 4);
+  if (!$("#composerGhost")?.hidden) renderGhost();
 }
 {
   const grip = $("#composerResize");
@@ -2027,24 +2139,31 @@ function applyComposerHeight(content) {
     // the line is dragged); pointermoves only store the latest y and one height write lands per animation frame.
     const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
     const maxH = Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
-    const prevH = composer.style.height; composer.style.height = "auto"; const content = composer.scrollHeight; composer.style.height = prevH;
+    const prevH = composer.style.height; composer.style.height = "auto"; const content = composer.value ? composer.scrollHeight : COMPOSER_MIN_PX; composer.style.height = prevH;
     let y = y0;
     const frame = frameCoalescer(() => { const h = Math.round(Math.max(COMPOSER_MIN_PX, Math.min(maxH, h0 + (y0 - y)))); composerManual = h <= COMPOSER_MIN_PX + 4 ? null : h; applyComposerHeight(content); });
     beginResize(e, grip, {
       axis: "y",
       onMove: (ev) => { y = ev.clientY; frame.schedule(); },
-      onEnd: () => { frame.flush(); try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } },
+      onEnd: () => { frame.flush(); try { if (composerManual) localStorage.setItem("hmd_composer_h", String(composerManual)); else localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } autosizeComposer(); },
     });
   });
   grip.addEventListener("mousedown", (e) => e.stopPropagation());
   grip.addEventListener("dblclick", () => { composerManual = null; try { localStorage.removeItem("hmd_composer_h"); } catch { /* storage blocked */ } autosizeComposer(); });
   requestAnimationFrame(autosizeComposer);
+  if (typeof ResizeObserver === "function") {
+    let lastWrapW = 0;
+    new ResizeObserver(() => {
+      const w = Math.round($("#composerWrap")?.clientWidth || 0);
+      if (w && w !== lastWrapW) { lastWrapW = w; autosizeComposer(); renderGhost(); }
+    }).observe($("#composerWrap"));
+  }
 }
 composer.addEventListener("keydown", (e) => {
   const open = !$("#slashPop").hidden;
   if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { slashSel = (slashSel + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length; renderSlash(); e.preventDefault(); return; }
   if (open && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { acceptSlash(); e.preventDefault(); return; }
-  if (open && e.key === "Escape") { $("#slashPop").hidden = true; renderGhost(); return; }
+  if (open && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("#slashPop").hidden = true; renderGhost(); return; } // v1.2.31: never also cancels a reopened choice card
   // v1.2.19: Tab accepts the ghost next-prompt suggestion, Escape dismisses it (only while it is shown)
   if (!open && !$("#composerGhost").hidden) {
     if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { if (acceptGhost()) { e.preventDefault(); return; } }
@@ -2057,6 +2176,86 @@ composer.addEventListener("keydown", (e) => {
 $("#slashPop").addEventListener("mousedown", (e) => { const it = e.target.closest(".slash-item"); if (it) { e.preventDefault(); acceptSlash(Number(it.dataset.i)); } });
 composer.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== composer) $("#slashPop").hidden = true; }, 120));
 $("#btnSend").onclick = (e) => send({ now: e.altKey });
+// ---- One-shot Fix grammar action (button or Keybinds shortcut; never auto-runs, never sends)
+let grammarAbort = null;
+let grammarTip = "Fix grammar (Alt+Shift+G)";
+function setGrammarTip(shortcut) {
+  grammarTip = shortcut ? `Fix grammar (${prettyShortcut(shortcut)})` : "Fix grammar";
+  const b = $("#btnFixGrammar");
+  if (b && !grammarAbort) b.dataset.tip = grammarTip;
+}
+function setGrammarBusy(busy) {
+  const b = $("#btnFixGrammar");
+  if (!b) return;
+  b.classList.toggle("busy", busy);
+  b.setAttribute("aria-busy", busy ? "true" : "false");
+  b.setAttribute("aria-label", busy ? "Cancel grammar fix" : "Fix grammar");
+  b.dataset.tip = busy ? "Fixing grammar… click to cancel" : grammarTip;
+}
+function cancelGrammarFix() {
+  if (!grammarAbort) return false;
+  const ac = grammarAbort;
+  grammarAbort = null;
+  ac.abort();
+  setGrammarBusy(false);
+  return true;
+}
+async function triggerGrammarFix() {
+  if (grammarAbort) {
+    cancelGrammarFix();
+    toast("Grammar fix cancelled", { ms: 1600 });
+    return;
+  }
+  const fullText = composer.value;
+  const selStart = composer.selectionStart ?? fullText.length;
+  const selEnd = composer.selectionEnd ?? fullText.length;
+  const hasSelection = selEnd > selStart;
+  const targetText = hasSelection ? fullText.slice(selStart, selEnd) : fullText;
+  if (!targetText.trim()) {
+    toast("Nothing to fix", { ms: 1600 });
+    return;
+  }
+  const ac = new AbortController();
+  grammarAbort = ac;
+  setGrammarBusy(true);
+  try {
+    const res = await api("/api/grammar/fix", { text: targetText }, { signal: ac.signal });
+    if (ac.signal.aborted || grammarAbort !== ac) return;
+    grammarAbort = null;
+    setGrammarBusy(false);
+    if (composer.value !== fullText) {
+      toast("Text changed while waiting — grammar fix discarded", { ms: 2600 });
+      return;
+    }
+    if (!res?.changed || res.text === targetText) {
+      toast("No changes needed", { ms: 2000 });
+      return;
+    }
+    const start = hasSelection ? selStart : 0;
+    const end = hasSelection ? selEnd : fullText.length;
+    const caretAfter = hasSelection
+      ? start + res.text.length
+      : (selEnd >= fullText.length ? res.text.length : Math.min(res.text.length, selEnd));
+    spellCtl.applyExternalFix({
+      start,
+      end,
+      replacement: res.text,
+      caretAfter,
+      restoreCaret: selEnd,
+      label: hasSelection ? "Selection grammar fixed" : "Grammar fixed",
+      showHint: true,
+    });
+  } catch (err) {
+    if (ac.signal.aborted || err?.name === "AbortError") return;
+    if (grammarAbort === ac) { grammarAbort = null; setGrammarBusy(false); }
+    toast(err?.message || "Could not fix grammar", { error: true, ms: 3400 });
+  }
+}
+const btnFixGrammar = $("#btnFixGrammar");
+if (btnFixGrammar) {
+  btnFixGrammar.addEventListener("mousedown", (e) => { e.preventDefault(); });
+  btnFixGrammar.onclick = () => { triggerGrammarFix(); };
+}
 // ---- v1.2.15 chat-box Stop: shown next to Send while the open thread is busy (Queen thinking, Direct reply running,
 // or its bees queued / buzzing). One click stops them all, skips the review and holds this thread's queued messages.
 function threadIsBusy(tid) {
@@ -2276,6 +2475,7 @@ async function send(opts = {}) {
   try { await sendInner(opts); } finally { S.sending = false; }
 }
 async function sendInner({ now = false } = {}) {
+  spellCtl.flushBeforeSend();
   const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) {
@@ -3114,6 +3314,7 @@ async function refreshState() {
   let st; try { st = await api("/api/state"); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
   if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
   S.st = st;
+  spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
   applyStyle(S.st.settings?.style, S.st.settings?.palette);
   if (!S.layout) { // first load: the stored layout + appearance + season become the client's working copy
     S.layout = migrateLayout(S.st.settings?.layout);
@@ -3343,6 +3544,7 @@ function applyKeybinds(rows) {
   keybindRows = migrateKeybinds(rows);
   keymap = buildKeymap(keybindRows);
   dock.setGestures({ divider: keymap.divider, pane: keymap.pane });
+  setGrammarTip(shortcutFor(keybindRows, "hive.fixGrammar"));
 }
 function setKeybinds(rows) {
   applyKeybinds(rows);
@@ -3408,6 +3610,7 @@ function runKeyAction(id) {
     case "hive.normal": return setProtocol("normal");
     case "hive.windDown": return setProtocol("wind_down");
     case "hive.voice": return voice.toggle();
+    case "hive.fixGrammar": return triggerGrammarFix();
     case "hive.metrics": return $("#btnMetrics").click();
     case "hive.quit": return quitApp();
     default: return a?.panel ? togglePanelSlot(a.panel) : false;
@@ -3652,9 +3855,9 @@ $("#updatePill").addEventListener("click", async () => {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, board, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => { dockDensity?.refit(); return true; }, renderModels: () => { renderModels(); return true; }, confirmBox: (o) => confirmBox(o || {}), promptText: (o) => promptText(o || {}) });
+window.__hmd = Object.freeze({ dock, board, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => { dockDensity?.refit(); return true; }, renderModels: () => { renderModels(); return true; }, confirmBox: (o) => confirmBox(o || {}), promptText: (o) => promptText(o || {}), spell: () => ({ ...spellEngine.stats(), lastFix: spellCtl.lastFix }) });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (dismissActiveModal()) { /* v1.2.26 audit R2: settles its promise */ } else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (dismissActiveModal()) { /* v1.2.26 audit R2: settles its promise */ } else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (S.reopenChoice?.threadId === S.threadId && cancelReopenChoice({ restoreFocus: true })) { e.preventDefault(); } else if (sidePreview.isOpen) sidePreview.close(); }
   // Ctrl+, (settings), Ctrl+Z (layout undo) and every other shortcut: Settings › Keybinds (dispatcher above)
 });

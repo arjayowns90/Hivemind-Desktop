@@ -747,42 +747,71 @@ export function permissionCardHtml(m, mi = 0) {
 
 // ---------------------------------------------------------------- v1.2.24 inline Queen Bee clickable choice cards
 
+/** Id of the latest Queen Bee choice-card message in a thread's message list (or null). */
+export function latestChoiceCardId(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    const q = m?.meta?.questions;
+    if (m?.role === "system" && q && Array.isArray(q.items) && q.items.length) return m.id || null;
+  }
+  return null;
+}
+
 /**
  * Inline multiple-choice decision card for a role "system" message carrying meta.questions ({ id, status, items,
  * answers?, summary? }).
  *  - Single question + single-select: clicking an option sends right away (1 click), with an optional Other box.
  *  - Multi-select or multi-question: clicking options toggles selections, with a primary "Send choices" button.
- *  - Resolved: compact one-line summary. "" for anything that is not a choice-card message.
+ *  - Resolved: compact one-line summary; when `canChange` is true (latest answered card on a writable native thread),
+ *    shows a "Change answer" button that reopens the card (`reopened: true`) with the previous picks preselected.
  */
-export function choiceCardHtml(m, mi = 0) {
+export function choiceCardHtml(m, mi = 0, { canChange = false, reopened = false } = {}) {
   const q = m?.meta?.questions;
   if (!q || !Array.isArray(q.items) || !q.items.length) return "";
   const e = esc;
   const id = e(m.id);
-  if (q.status !== "pending") {
+  const isReopen = q.status === "answered" && canChange === true && reopened === true;
+  if (q.status !== "pending" && !isReopen) {
     const done = q.status === "answered" ? `✓ ${e(q.summary || "Answered")}` : "Dismissed";
     const lead = q.items.length === 1 ? e(q.items[0].question) : `${q.items.length} questions`;
-    return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-${q.status === "answered" ? "answered" : "dismissed"}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Choice</span><span class="choice-lead">${lead}</span></div><div class="choice-done">${done}</div></section></div>`;
+    const changeBtn = q.status === "answered" && canChange
+      ? `<button type="button" class="btn sm ghost choice-change" data-choice-change="${id}">Change answer</button>`
+      : "";
+    return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card choice-${q.status === "answered" ? "answered" : "dismissed"}" data-choice-resolved="${id}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Choice</span><span class="choice-lead">${lead}</span>${changeBtn}</div><div class="choice-done">${done}</div></section></div>`;
   }
   const instant = q.items.length === 1 && !q.items[0].multiSelect;
+  const prevAnswers = isReopen && Array.isArray(q.answers) ? q.answers : [];
   const groups = q.items.map((item, qi) => {
     const multi = Boolean(item.multiSelect);
+    const prev = prevAnswers[qi] && typeof prevAnswers[qi] === "object" ? prevAnswers[qi] : {};
+    const prevSel = new Set(Array.isArray(prev.selected) ? prev.selected : []);
+    const prevOther = typeof prev.other === "string" ? prev.other : "";
     const opts = (item.options || []).map((opt, oi) => {
       const rec = /^\(recommended\)\s*/i.test(opt);
       const label = rec ? opt.replace(/^\(recommended\)\s*/i, "") : opt;
       const badge = rec ? `<span class="choice-rec">Recommended</span>` : "";
       const key = `<span class="choice-num">${oi + 1}</span>`;
       const mark = multi ? `<span class="choice-chk" aria-hidden="true"></span>` : "";
-      return `<button type="button" class="choice-opt${rec ? " is-rec" : ""}" data-choice-msg="${id}" data-choice-q="${qi}" data-choice-opt="${e(opt)}" data-choice-multi="${multi ? "1" : "0"}" data-choice-instant="${instant ? "1" : "0"}">${mark}${key}<span class="choice-opt-txt">${e(label)}</span>${badge}</button>`;
+      // v1.2.31: on a reopened ONE-CLICK card the old pick is only marked "was-selected" (never "selected"), so typing a
+      // new answer in the Other box sends just that answer instead of "old pick, new text"
+      const sel = prevSel.has(opt) && !instant;
+      const was = prevSel.has(opt) && instant;
+      return `<button type="button" class="choice-opt${rec ? " is-rec" : ""}${sel ? " selected" : ""}${was ? " was-selected" : ""}" aria-pressed="${sel ? "true" : "false"}"${was ? ' title="Your previous answer"' : ""} data-choice-msg="${id}" data-choice-q="${qi}" data-choice-opt="${e(opt)}" data-choice-multi="${multi ? "1" : "0"}" data-choice-instant="${instant ? "1" : "0"}">${mark}${key}<span class="choice-opt-txt">${e(label)}</span>${badge}</button>`;
     }).join("");
     const hint = multi ? `<span class="choice-hint">Select one or more</span>` : "";
-    const other = `<div class="choice-other-row"><input type="text" class="choice-other" data-choice-other="${qi}" placeholder="Or type another answer…" maxlength="400" aria-label="Other answer for ${e(item.question)}">${instant ? `<button type="button" class="btn sm primary choice-other-send" data-choice-submit="${id}">Send</button>` : ""}</div>`;
+    const other = `<div class="choice-other-row"><input type="text" class="choice-other" data-choice-other="${qi}" placeholder="Or type another answer…" maxlength="400" value="${e(prevOther)}" aria-label="Other answer for ${e(item.question)}">${instant ? `<button type="button" class="btn sm primary choice-other-send" data-choice-submit="${id}">Send</button>` : ""}</div>`;
     return `<div class="choice-group" data-choice-group="${qi}" data-choice-multi="${multi ? "1" : "0"}"><div class="choice-q">${q.items.length > 1 ? `<span class="choice-qn">${qi + 1}.</span> ` : ""}${e(item.question)}${hint}</div><div class="choice-opts">${opts}</div>${other}</div>`;
   }).join("");
-  const footer = instant
-    ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to reply</span><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`
-    : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`;
-  return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card" data-choice-card="${id}" role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">Queen Bee asks</span></div>${groups}${footer}</section></div>`;
+  const footer = isReopen
+    ? (instant
+      ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to update</span><button type="button" class="btn sm ghost" data-choice-cancel="${id}">Cancel</button></div>`
+      : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-cancel="${id}">Cancel</button></div>`)
+    : (instant
+      ? `<div class="choice-foot"><span class="choice-foot-tip">Click an option to reply</span><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`
+      : `<div class="choice-foot"><button type="button" class="btn sm primary" data-choice-submit="${id}">Send choices</button><button type="button" class="btn sm ghost" data-choice-dismiss="${id}">Dismiss</button></div>`);
+  const heading = isReopen ? "Change answer" : "Queen Bee asks";
+  return `<div class="msg choice-row" data-mi="${mi}"><section class="choice-card${isReopen ? " choice-reopen" : ""}" data-choice-card="${id}"${isReopen ? ' data-choice-reopen="1"' : ""} role="group" aria-label="Queen Bee choices"><div class="choice-head"><span class="choice-ico" aria-hidden="true">👑</span><span class="choice-kind">${heading}</span></div>${groups}${footer}</section></div>`;
 }
 
 /** Apply a "message_meta" SSE event ({ id, threadId, meta }) to the client's message lists. true = something changed. */

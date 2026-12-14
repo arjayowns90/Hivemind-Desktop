@@ -38,6 +38,7 @@ export const KEYBIND_ACTIONS = Object.freeze([
   { id: "hive.normal", group: "hive", label: "Switch protocol: Normal", kind: "key" },
   { id: "hive.windDown", group: "hive", label: "Switch protocol: Wind Down", kind: "key" },
   { id: "hive.voice", group: "hive", label: "Toggle voice", kind: "key" },
+  { id: "hive.fixGrammar", group: "hive", label: "Fix grammar in chat box", kind: "key" },
   { id: "hive.metrics", group: "hive", label: "Toggle system metrics", kind: "key" },
   { id: "hive.quit", group: "hive", label: "Quit / Exit Hivemind Desktop", kind: "key" },
 ].map((a) => Object.freeze(a)));
@@ -48,6 +49,7 @@ const DEFAULTS = [
   ["layout.undo", "Ctrl+Z"], ["nav.quickSearch", "Ctrl+K"], ["nav.cycleTabs", "Ctrl+Tab"], ["nav.cycleTabsBack", "Ctrl+Shift+Tab"],
   ...PANEL_SLOTS.map((_, i) => [`nav.panel${i + 1}`, `Ctrl+Alt+${i + 1}`]),
   ["nav.zoomIn", "Ctrl+="], ["nav.zoomOut", "Ctrl+-"], ["nav.zoomReset", "Ctrl+0"], ["nav.settings", "Ctrl+,"],
+  ["hive.fixGrammar", "Alt+Shift+G"],
 ];
 export const DEFAULT_KEYBINDS = Object.freeze(DEFAULTS.map(([action, shortcut]) => Object.freeze({ id: `def-${action}`, action, shortcut, enabled: true })));
 export const defaultKeybinds = () => DEFAULT_KEYBINDS.map((r) => ({ ...r }));
@@ -114,6 +116,26 @@ export function migrateKeybinds(stored) {
   const out = []; const seen = new Set();
   for (const r of stored.slice(0, MAX_KEYBINDS)) { try { const row = normalizeRow(r); if (!seen.has(row.id)) { seen.add(row.id); out.push(row); } } catch { /* dropped */ } }
   return out;
+}
+
+/**
+ * v1.2.31: default rows added after the first keybind release. An existing install (it already has a saved list) is
+ * offered each one ONCE: added when its action has no row yet and its shortcut is free, then remembered in `seen` so a
+ * user who deletes it keeps it deleted.
+ */
+export const LATER_DEFAULT_IDS = Object.freeze(["def-hive.fixGrammar"]);
+export function addLaterDefaults(rows, seen) {
+  const seenSet = new Set(Array.isArray(seen) ? seen.filter((x) => typeof x === "string") : []);
+  const out = Array.isArray(rows) ? rows.slice() : [];
+  for (const id of LATER_DEFAULT_IDS) {
+    if (seenSet.has(id)) continue;
+    seenSet.add(id);
+    const def = DEFAULT_KEYBINDS.find((r) => r.id === id);
+    if (!def || out.length >= MAX_KEYBINDS || out.some((r) => r.id === id || r.action === def.action)) continue;
+    if (out.some((r) => r.enabled && r.shortcut === def.shortcut && scopeOf(r) === scopeOf(def))) continue; // never steal a shortcut
+    out.push({ ...def });
+  }
+  return { rows: out, seen: [...seenSet] };
 }
 
 /** Where a shortcut fires: one key space for the keyboard, one per gesture target. */

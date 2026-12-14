@@ -192,6 +192,14 @@ describe("v1.2.18 real headless Chrome: pointer-based model card reorder", { ski
     await sleep(300);
     // every card is really on screen and hit-testable (no tab, header or overlay covering it)
     await page.waitFor(`[...document.querySelectorAll("${QCARDS}")].every((c) => { const r = c.getBoundingClientRect(); return document.elementFromPoint(r.left + 20, r.top + 10)?.closest(".mcard") === c; })`);
+    // v1.2.31: under full-suite load, late usage telemetry can still add / re-sort quota cards after they first become
+    // hit-testable; wait until ids + positions hold still for 600 ms so the drag targets the card it measured
+    { let last = ""; let since = Date.now(); const t0 = Date.now();
+      while (Date.now() - since < 600 && Date.now() - t0 < 15_000) {
+        const now = JSON.stringify((await page.evaluate(CARDS_JS)).map((c) => [c.id, Math.round(c.left), Math.round(c.top)]));
+        if (now !== last) { last = now; since = Date.now(); }
+        await sleep(100);
+      } }
     await page.evaluate(SPY_JS);
   });
   after(async () => { const removed = await page?.close(); assert.notEqual(removed, false, "temp Chrome profile removed"); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });

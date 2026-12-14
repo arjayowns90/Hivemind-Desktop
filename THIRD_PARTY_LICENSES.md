@@ -65,7 +65,22 @@ preinstalled on Windows 10 (current builds) and Windows 11 and is serviced by Mi
 copy already installed on your PC and does not redistribute it. It is licensed by Microsoft under the
 [WebView2 Runtime license terms](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-## 5. Vendor AI CLIs: not bundled
+## 5. Offline English Spelling Word List (`web/spell_dict.txt`)
+
+The bundled offline spelling dictionary (`web/spell_dict.txt`, covering American, British `-ise`/`-ize`, Canadian and
+Australian English) is built from permissively licensed upstream word lists — no GPL, LGPL, AGPL or ShareAlike data:
+
+- **SCOWL v2 / English Speller Database (`en-wl/wordlist`, `rel-2026.02.25`, size ≤ 60):** Copyright 2000–2026 Kevin
+  Atkinson (permissive MIT/BSD-style permission notice; primary words from Public Domain 12dicts and ENABLE2K by Alan
+  Beale, with COCA 3-gram frequency curation). Australian English data: Copyright 2016 Benjamin Titze (permissive
+  permission notice).
+- **Word frequency bands:** Derived from **SymSpell** (`wolfgarbe/SymSpell`, `frequency_dictionary_en_82_765.txt`,
+  Copyright (c) 2018 Wolf Garbe, **MIT License**) and the **Google Books Ngram Dataset** (**Creative Commons Attribution
+  3.0 Unported, CC BY 3.0**).
+
+Full verbatim notices are recorded in [`docs/SPELL_NOTICE.md`](docs/SPELL_NOTICE.md).
+
+## 6. Vendor AI CLIs: not bundled
 
 Hivemind Desktop **does not bundle, modify, patch, wrap in a modified binary, redistribute or reverse-engineer** any
 external AI command-line tool, including:

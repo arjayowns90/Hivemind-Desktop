@@ -114,14 +114,15 @@ describe("v1.2.3 Wave 2: settings persisted + validated in state.json", () => {
     const dir = tmp();
     fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ settings: { style: "minimal", keybinds: [{ id: "old", action: "hive.quit", shortcut: "Ctrl+Q" }, { id: "bad", action: "removed.action" }], closeToTray: "maybe" } }));
     let s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
-    assert.deepEqual(s.state.settings.keybinds, [{ id: "old", action: "hive.quit", shortcut: "Ctrl+Q", enabled: true }], "broken rows dropped, valid kept");
+    assert.deepEqual(s.state.settings.keybinds, [{ id: "old", action: "hive.quit", shortcut: "Ctrl+Q", enabled: true }, { id: "def-hive.fixGrammar", action: "hive.fixGrammar", shortcut: "Alt+Shift+G", enabled: true }], "broken rows dropped, valid kept; v1.2.31 later default (Fix grammar) offered once");
+    assert.deepEqual(s.state.settings.keybindDefaultsSeen, ["def-hive.fixGrammar"]);
     assert.equal(s.state.settings.closeToTray, true, "invalid stored value -> default");
     s.updateSettings({ keybinds: [{ id: "k1", action: "nav.quickSearch", shortcut: "ctrl+p", enabled: true }], closeToTray: false, trayNotifications: false, startWithWindows: true });
     for (const bad of [{ closeToTray: 1 }, { startWithWindows: "on" }, { trayNotifications: null }, { keybinds: [{ id: "x", action: "nav.quickSearch", shortcut: "DblClick" }] }]) {
       assert.throws(() => s.updateSettings(bad), Error, JSON.stringify(bad));
     }
     s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
-    assert.deepEqual(s.state.settings.keybinds, [{ id: "k1", action: "nav.quickSearch", shortcut: "Ctrl+P", enabled: true }]);
+    assert.deepEqual(s.state.settings.keybinds, [{ id: "k1", action: "nav.quickSearch", shortcut: "Ctrl+P", enabled: true }], "a removed later default stays removed after reload");
     assert.deepEqual([s.state.settings.closeToTray, s.state.settings.trayNotifications, s.state.settings.startWithWindows], [false, false, true]);
     assert.deepEqual(normalizeUiSettings({ closeToTray: true }), { closeToTray: true });
   });
@@ -356,9 +357,9 @@ describe("v1.2.3 Wave 2: tray / exit / notifications in the web UI", () => {
     assert.match(app, /exportMarkdown: \(t\) => exportThreadMarkdown\(t\)/);
     assert.match(app, /\/api\/threads\/\$\{encodeURIComponent\(t\.id\)\}\/markdown/);
   });
-  test("hard constraints: version 1.2.30, zero npm dependencies, this suite in npm test", () => {
+  test("hard constraints: version 1.2.31, zero npm dependencies, this suite in npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.30"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
+    assert.equal(pkg.version, "1.2.31"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.match(pkg.scripts.test, /tests\/v123_wave2\.test\.mjs/); assert.match(pkg.scripts.test, /tests\/v123_wave2_shell\.test\.mjs/);
   });
 });

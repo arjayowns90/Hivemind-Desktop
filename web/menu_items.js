@@ -170,15 +170,28 @@ export function panelMenu(panelId, ctx) {
 
 // ------------------------------------------------------------------ v1.2.5 menus (never the white native WebView2 menu)
 
-// 9. Text fields & selected text: the dark Cut / Copy / Paste / Select All menu. st = context_menu.js editState().
+// 9. Text fields & selected text: optional offline spelling suggestions + the dark Cut / Copy / Paste / Select All menu.
+export function spellMenuItems(info, ctx = {}) {
+  if (!info?.word) return [];
+  const sugs = (Array.isArray(info.suggestions) ? info.suggestions : []).slice(0, 5);
+  return [
+    ...sugs.map((s) => ({ label: s, icon: "✓", strong: true, action: call(ctx.replaceSpell, info, s) })),
+    ...(sugs.length ? ["-"] : []),
+    { label: "Add to dictionary", icon: "+", action: call(ctx.addSpellWord, info.word) },
+    { label: "Ignore", icon: "○", action: call(ctx.ignoreSpellWord, info.word) },
+  ];
+}
+
 export function editMenu(st, ctx) {
   const sel = Boolean(st?.selection); const field = Boolean(st?.editable); const ro = Boolean(st?.readOnly);
-  return [
+  const spell = field && !ro && typeof ctx?.spellItems === "function" ? ctx.spellItems(st) : null;
+  const base = [
     { label: "Cut", icon: "✂", hint: "Ctrl+X", hidden: !field, disabled: !sel || ro, action: call(ctx.cut, st) },
     { label: "Copy", icon: "⧉", hint: "Ctrl+C", disabled: !sel, action: call(ctx.copySelection, st) },
     { label: "Paste", icon: "📋", hint: "Ctrl+V", hidden: !field, disabled: ro, action: call(ctx.paste, st) },
     { label: "Select All", icon: "▣", hint: "Ctrl+A", action: call(ctx.selectAll, st) },
   ];
+  return Array.isArray(spell) && spell.length ? [...spell, "-", ...base] : base;
 }
 
 // 10. "Panel ›" submenu appended to specific menus (thread, message, link, bee...) inside a dock pane.

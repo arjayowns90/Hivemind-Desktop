@@ -19,20 +19,28 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 describe("v1.2.23 unit: Queen Bee default brevity contract", () => {
-  test("QUEEN_FORMAT enforces 2-4 tiny one-sentence bullets (~25-70 words) while keeping short, direct and scannable", () => {
-    assert.match(QUEEN_FORMAT, /short, direct and scannable/);
-    assert.match(QUEEN_FORMAT, /2-4 tiny one-sentence bullets/);
-    assert.match(QUEEN_FORMAT, /~25-70 words/);
+  test("QUEEN_FORMAT asks for short plain-English bullets that still carry the practical delivery items", () => {
+    assert.match(QUEEN_FORMAT, /short, direct and scannable plain-English bullets/);
+    assert.match(QUEEN_FORMAT, /clickable GitHub repo\/release URL \(if pushed\)/);
+    assert.match(QUEEN_FORMAT, /installer filepath on disk/);
+    assert.match(QUEEN_FORMAT, /full-window proof screenshot links \(\.png\/\.jpg only\)/);
+    assert.match(QUEEN_FORMAT, /exact test tally/);
+    assert.match(QUEEN_FORMAT, /UNVERIFIED — needs <step>/);
+    assert.match(QUEEN_FORMAT, /one clear next step/);
     assert.match(QUEEN_FORMAT, /multi-heading essays/i);
+    assert.doesNotMatch(QUEEN_FORMAT, /18 words|2-4 tiny/);
   });
 
   test("buildQueenContext carries the brevity rule on fresh and resumed turns and honors user rules override", () => {
     const base = { protocol: "normal", routerState: { providers: {}, order: [], safety: {} }, project: null, messages: [] };
     const fresh = buildQueenContext({ ...base, resuming: false });
     const resumed = buildQueenContext({ ...base, resuming: true });
-    assert.match(fresh, /2-4 tiny one-sentence bullets \(~25-70 words total/);
+    assert.match(fresh, /REPLY_TO_USER is for a busy human: short plain-English bullets/);
+    assert.match(fresh, /exact test tally, "UNVERIFIED — needs <step>"/);
+    assert.doesNotMatch(fresh, /<=18 words|2-4 tiny/);
     assert.match(fresh, /user rules section \(when present\) overrides these defaults/i);
-    assert.match(resumed, /keep REPLY_TO_USER super tight \(2-4 tiny one-sentence bullets, ~25-70 words/);
+    assert.match(resumed, /REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply \(URL, filepath, \.png\/\.jpg proof, test tally, UNVERIFIED — needs <step>, next step\)/);
+    assert.ok(Buffer.byteLength(resumed) <= 900, `resumed context ${Buffer.byteLength(resumed)} bytes`);
   });
 });
 

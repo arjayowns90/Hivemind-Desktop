@@ -39,12 +39,13 @@ import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
+import { fixGrammar } from "./grammar.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const MAX_BODY = 2 * 1024 * 1024;
 const MAX_MESSAGE_BODY = 16 * 1024 * 1024; // chat messages may carry pasted / picked images
 const IMAGE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
@@ -167,6 +168,7 @@ export async function startServer({
   browserOptions = {}, // v1.2.22 built-in browser: { browserPath, findBrowser, loadTimeoutMs, autoBrowse } (tests)
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
+  grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -1124,6 +1126,34 @@ export async function startServer({
         scheduleResetWake();
         return send(res, 200, t);
       }
+      if (m === "POST" && p === "/api/grammar/fix") {
+        const body = await readBody(req, 64 * 1024);
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        req.on("close", onClose);
+        res.on("close", onClose);
+        try {
+          const rs = await getRouterState();
+          const proj = store.getProject(store.state.activeProjectId);
+          const result = await fixGrammar({
+            text: body?.text,
+            routerState: rs,
+            safety: store.getSafety(),
+            hardware,
+            heavyActive: orchestrator.heavyActive(),
+            runners,
+            cwd: (proj?.path && fs.existsSync(proj.path)) ? proj.path : process.cwd(),
+            timeoutMs: grammarOptions?.timeoutMs,
+            signal: abort.signal,
+          });
+          if (res.writableEnded || res.destroyed) return;
+          if (!result.ok) return send(res, result.status || 400, { error: result.error });
+          return send(res, 200, { ok: true, text: result.text, changed: result.changed, providerId: result.providerId, model: result.model });
+        } finally {
+          req.off("close", onClose);
+          res.off("close", onClose);
+        }
+      }
       if (m === "POST" && p === "/api/protocol") {
         const body = await readBody(req);
         if (!PROTOCOLS.includes(body.protocol)) return send(res, 400, { error: `protocol must be one of ${PROTOCOLS.join(", ")}` });
@@ -1583,7 +1613,7 @@ export async function startServer({
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
-        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
+        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
         const sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload);
         const routedOut = { ...(meta.routed ? { routed: meta.routed } : {}), ...(forked ? { threadId: tid, forkedFromImported: mm[1], thread: store.getThread(tid) } : {}) };
         return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}), ...routedOut });
@@ -1630,7 +1660,8 @@ export async function startServer({
         orchestrator.quotaPaused.delete(tid); orchestrator.quotaPaused.delete(mm[1]); // v1.2.26 audit: the edited turn replaces the quota-paused request
         const atts = (r.message.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
         const prompt = atts.length ? `${r.message.text}\n\nAttached image file(s) (read them with your Read tool):\n${atts.map((f) => `- ${f}`).join("\n")}` : r.message.text;
-        orchestrator.handleMessage(tid, prompt, {}).catch((e) => broadcast("error", { threadId: tid, error: String(e?.message || e) }));
+        // v1.2.31: the user's own edited text may lift END NOW / WIND DOWN ("start working"); appended blocks never do
+        orchestrator.handleMessage(tid, prompt, { chatText: String(r.message.text || "") }).catch((e) => broadcast("error", { threadId: tid, error: String(e?.message || e) }));
         return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed, threadId: tid, ...(forked ? { forkedFromImported: mm[1] } : {}) });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
@@ -1707,7 +1738,7 @@ export async function startServer({
       if (m === "POST" && p === "/api/questions/respond") {
         const body = await readBody(req);
         if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
-        try { return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true })); }
+        try { return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true, change: body.change === true })); }
         catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
       }
       // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)

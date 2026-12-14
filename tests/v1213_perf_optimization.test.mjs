@@ -102,7 +102,7 @@ describe("v1.2.13 static wiring", () => {
     assert.match(sp, /onEnd: \(\) => \{\s*frame\.flush\(\);/);
   });
   test(".composer-resize: content height measured once on press, one height write per frame, flushed on end", () => {
-    assert.match(app, /const prevH = composer\.style\.height; composer\.style\.height = "auto"; const content = composer\.scrollHeight; composer\.style\.height = prevH;/);
+    assert.match(app, /const prevH = composer\.style\.height; composer\.style\.height = "auto"; const content = (?:composer\.value \? )?composer\.scrollHeight(?: : COMPOSER_MIN_PX)?; composer\.style\.height = prevH;/); // v1.2.31: an empty box measures as the 1-line minimum
     assert.match(app, /onMove: \(ev\) => \{ y = ev\.clientY; frame\.schedule\(\); \}/);
     assert.match(app, /onEnd: \(\) => \{ frame\.flush\(\);/);
     const fn = app.slice(app.indexOf("const frame = frameCoalescer(() => { const h"), app.indexOf("onMove: (ev) => { y = ev.clientY"));
@@ -309,12 +309,12 @@ describe("v1.2.13 real headless Chrome: rAF-coalesced dividers, deferred backgro
 });
 
 describe("v1.2.13 release hygiene", () => {
-  test("version 1.2.30 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.31 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.30");
+    assert.equal(pkg.version, "1.2.31");
     assert.match(pkg.scripts.test, /tests\/v1213_perf_optimization\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.30");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.30"$/m);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.31");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.31"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.13/m);
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0, "still zero npm dependencies");
   });

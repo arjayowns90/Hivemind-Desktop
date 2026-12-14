@@ -31,7 +31,7 @@ export function normalizeItems(items) {
 export function menuHtml(items, { level = 0 } = {}) {
   const rows = items.map((it, i) => {
     if (isSep(it)) return `<div class="ctx-sep" role="separator"></div>`;
-    const cls = ["ctx-item", it.danger ? "danger" : "", it.disabled ? "disabled" : "", it.submenu ? "has-sub" : "", it.checked ? "checked" : ""].filter(Boolean).join(" ");
+    const cls = ["ctx-item", it.danger ? "danger" : "", it.disabled ? "disabled" : "", it.submenu ? "has-sub" : "", it.checked ? "checked" : "", it.strong ? "strong" : ""].filter(Boolean).join(" ");
     return `<button type="button" class="${cls}" role="${it.checked !== undefined ? "menuitemcheckbox" : "menuitem"}" data-i="${i}" tabindex="-1"`
       + `${it.disabled ? ' aria-disabled="true"' : ""}${it.submenu ? ' aria-haspopup="menu" aria-expanded="false"' : ""}${it.checked !== undefined ? ` aria-checked="${Boolean(it.checked)}"` : ""}${it.title ? ` data-tip="${esc(it.title)}"` : ""}>`
       + `<span class="ctx-ico" aria-hidden="true">${it.checked ? "✓" : esc(it.icon || "")}</span><span class="ctx-label">${esc(it.label)}</span>`

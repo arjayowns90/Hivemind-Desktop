@@ -476,7 +476,7 @@ describe("F. capability defaults: merge patch keeps a freshly remembered choice"
 describe("G. UI + desktop shell sources", () => {
   test("app.js: failed one-click choice clears its stale selection; a rejected extra folder keeps the dialog open", () => {
     const app = read("web", "app.js");
-    assert.match(app, /if \(overrideAnswers\) for \(const b of card\.querySelectorAll\("\.choice-opt\.selected"\)\) b\.classList\.remove\("selected"\)/);
+    assert.match(app, /if \(overrideAnswers\) for \(const b of card\.querySelectorAll\("\.choice-opt\.selected"\)\) \{? ?b\.classList\.remove\("selected"\)/); // v1.2.31: also resets aria-pressed
     assert.match(app, /if \(extraIn\.value\.trim\(\) && pushExtra\(extraIn\.value\) === false\) return;/);
     assert.match(app, /r\.retried === "queued"/);
   });

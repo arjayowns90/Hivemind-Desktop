@@ -12,7 +12,7 @@ import { normalizeExtensions } from "./extensions.mjs";
 import { normalizeAutoCompact } from "./context_meter.mjs";
 import { cleanSuggestion } from "./prompt_suggest.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
-import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keybinds.js";
+import { normalizeKeybinds, migrateKeybinds, defaultKeybinds, addLaterDefaults, LATER_DEFAULT_IDS } from "../web/keybinds.js";
 import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
@@ -1025,6 +1025,7 @@ function freshState() {
       context: { ...DEFAULT_CONTEXT_SETTINGS },
       // v1.2.3 Wave 2: keybinds + close to tray / tray notifications / start with Windows.
       keybinds: defaultKeybinds(),
+      keybindDefaultsSeen: [...LATER_DEFAULT_IDS], // v1.2.31: later defaults already offered (fresh installs get all)
       ...DEFAULT_WINDOW_SETTINGS,
       // v1.2.3 Wave 3: the Welcome Quick Tour opens once on first launch; extra chat-import folders per CLI.
       tourCompleted: false,
@@ -1045,6 +1046,9 @@ function freshState() {
       // v1.2.30: Queen Bee quota protection - bulky reads / audits go to a cheap read-only Scout bee first
       autoDelegateReads: true,
       taskModels: normalizeTaskModels(null),
+      // Offline spelling suggestions & live chat auto-correct (personal words stay in <dataDir>/state.json only)
+      spellAutoCorrect: true,
+      spellDictionary: [],
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1056,6 +1060,31 @@ function freshState() {
     workers: [],
     activeProjectId: null,
   };
+}
+
+const SPELL_WORD_RE = /^[a-z][a-z'-]{0,63}$/;
+const SPELL_DICT_MAX = 2000;
+export function normalizeSpellWord(w) {
+  if (typeof w !== "string") return "";
+  const s = w.trim().replace(/\u2019/g, "'").toLowerCase();
+  return SPELL_WORD_RE.test(s) ? s : "";
+}
+/** Personal spelling dictionary (deduplicated lowercase words, saved in <dataDir>/state.json only). */
+export function normalizeSpellDictionary(v, { strict = false } = {}) {
+  if (!Array.isArray(v)) {
+    if (strict) throw new Error("spellDictionary must be a list of words");
+    return [];
+  }
+  if (strict && v.length > SPELL_DICT_MAX) throw new Error(`spellDictionary supports at most ${SPELL_DICT_MAX} words`);
+  const out = []; const seen = new Set();
+  for (const item of v) {
+    const w = normalizeSpellWord(item);
+    if (!w) { if (strict) throw new Error("spellDictionary entries must be valid words"); continue; }
+    if (seen.has(w)) continue;
+    seen.add(w); out.push(w);
+    if (out.length >= SPELL_DICT_MAX) break;
+  }
+  return out;
 }
 
 /**
@@ -1290,7 +1319,14 @@ export class StateStore {
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
-    this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
+    // v1.2.31: an existing saved list is offered newer default rows (e.g. Alt+Shift+G Fix grammar) once
+    if (Array.isArray(saved?.settings?.keybinds)) {
+      const kb = addLaterDefaults(migrateKeybinds(saved.settings.keybinds), saved.settings.keybindDefaultsSeen);
+      this.state.settings.keybinds = kb.rows; this.state.settings.keybindDefaultsSeen = kb.seen;
+    } else {
+      this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
+      this.state.settings.keybindDefaultsSeen = [...LATER_DEFAULT_IDS];
+    }
     if (typeof this.state.settings.smartRouting !== "boolean") this.state.settings.smartRouting = true;
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
@@ -1299,6 +1335,8 @@ export class StateStore {
     this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
     this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
+    if (typeof this.state.settings.spellAutoCorrect !== "boolean") this.state.settings.spellAutoCorrect = true;
+    this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1470,6 +1508,7 @@ export class StateStore {
    */
   latchProtocol(protocol) {
     if (!PROTOCOLS.includes(protocol)) throw new Error(`unknown protocol '${protocol}' (use ${PROTOCOLS.join(", ")})`);
+    this.rememberRunProtocol();
     this.protocolOverride = protocol;
     this.state.protocol = protocol;
     this.state.protocolUpdatedAt = Date.now();
@@ -1477,8 +1516,25 @@ export class StateStore {
     return protocol;
   }
 
+  /**
+   * v1.2.31: remember the protocol that was running (Normal / Full Tilt) before a switch, so a chat "start" out of
+   * END NOW / WIND DOWN returns to it (in memory only; after a restart it falls back to Normal).
+   */
+  rememberRunProtocol() {
+    const cur = this.protocolOverride || this.state.protocol;
+    if (cur === "normal" || cur === "full_tilt") this.lastRunProtocol = cur;
+  }
+
+  /** v1.2.31: the last running protocol (Normal / Full Tilt), or null when none is known this session. */
+  getLastRunProtocol() {
+    const cur = this.getProtocol();
+    if (cur === "normal" || cur === "full_tilt") return cur;
+    return this.lastRunProtocol || null;
+  }
+
   setProtocol(protocol, reason = "") {
     if (!PROTOCOLS.includes(protocol)) throw new Error(`unknown protocol '${protocol}' (use ${PROTOCOLS.join(", ")})`);
+    this.rememberRunProtocol();
     const now = Date.now();
     this.protocolOverride = protocol; // in effect immediately, even if a save below throws
     this.state.protocol = protocol;
@@ -1536,6 +1592,21 @@ export class StateStore {
     // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
     if ("autoDelegateReads" in patch) { if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false"); ui.autoDelegateReads = patch.autoDelegateReads; }
     if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
+    // Offline spelling auto-correct toggle + personal dictionary (full replace or server-side add/remove merge)
+    if ("spellAutoCorrect" in patch) { if (typeof patch.spellAutoCorrect !== "boolean") throw new Error("spellAutoCorrect must be true or false"); ui.spellAutoCorrect = patch.spellAutoCorrect; }
+    if ("spellDictionary" in patch) ui.spellDictionary = normalizeSpellDictionary(patch.spellDictionary, { strict: true });
+    if ("spellDictionaryAdd" in patch) {
+      const w = normalizeSpellWord(patch.spellDictionaryAdd);
+      if (!w) throw new Error("spellDictionaryAdd must be a valid word");
+      const cur = ui.spellDictionary || this.state.settings.spellDictionary || [];
+      ui.spellDictionary = normalizeSpellDictionary([...cur, w], { strict: true });
+    }
+    if ("spellDictionaryRemove" in patch) {
+      const w = normalizeSpellWord(patch.spellDictionaryRemove);
+      if (!w) throw new Error("spellDictionaryRemove must be a valid word");
+      const cur = ui.spellDictionary || this.state.settings.spellDictionary || [];
+      ui.spellDictionary = cur.filter((x) => x !== w);
+    }
     // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist), per-panel overrides (null = reset to global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
     if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);

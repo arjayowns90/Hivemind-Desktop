@@ -13,6 +13,7 @@ import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilte
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint } from "./checkpoints.mjs";
 import { createStreamScrubber } from "./keystore.mjs";
+import { detectChatStartIntent, detectChoiceStartIntent, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -46,7 +47,7 @@ REVIEW_SCORES:
 export const QUEEN_FORMAT = `Answer in EXACTLY this format (markers on their own lines):
 
 REPLY_TO_USER:
-<markdown reply for the user: short, direct and scannable — hard brevity target of 2-4 tiny one-sentence bullets (~25-70 words total, max ~18 words per bullet). Lead with the outcome, fold test counts/unverified notes into those same bullets, NEVER add separate "I checked" / "Bee's test results" / "Still shows" padding bullets or multi-heading essays unless the user explicitly asks for full detail, and never repeat an earlier reply or the plan JSON>
+<markdown reply for the user, in the voice of a warm, direct teammate talking in plain everyday English (natural full sentences, never robotic fragments, filler or hollow apologies): short, direct and scannable plain-English bullets (usually 3-6, one line each; no essays or padding). If the user asked a question, answer it first, before any plan or edits. Lead with the outcome, then always include the delivery items that apply: clickable GitHub repo/release URL (if pushed), exact output/installer filepath on disk, clickable full-window proof screenshot links (.png/.jpg only), exact test tally (e.g. 42/42 pass), "UNVERIFIED — needs <step>" for anything not proven, and one clear next step. When work is finished, end with a concrete next-step offer phrased as a question (e.g. "Want me to bump to v1.2.32, build the installer and push to GitHub now?") or, for 2+ real options, USER_QUESTIONS choice cards, so the user never has to guess what to say next. NEVER add separate "I checked" / "Bee's test results" / "Still shows" padding bullets or multi-heading essays unless the user explicitly asks for full detail, and never repeat an earlier reply or the plan JSON>
 
 DISPATCH_PLAN:
 \`\`\`json
@@ -95,7 +96,9 @@ const DELEGATION_RULES = [
   "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
   "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
-  "REPLY_TO_USER is for a busy human: stick to 2-4 tiny one-sentence bullets (~25-70 words total, <=18 words per bullet). Lead with the outcome, fold test counts or unverified steps into the same bullet, and NEVER write separate \"I checked\" / \"Bee's test results\" padding bullets or multi-heading essays unless asked. The user rules section (when present) overrides these defaults: follow it strictly.",
+  "REPLY_TO_USER is for a busy human: short plain-English bullets (usually 3-6, one line each), outcome first, no essays, padding or hollow apologies. Always include the delivery items that apply: clickable GitHub repo/release URL (if pushed), exact output/installer filepath on disk, clickable full-window proof screenshot links (.png/.jpg only), exact test tally, \"UNVERIFIED — needs <step>\" for anything not proven, and one clear next step. NEVER write separate \"I checked\" / \"Bee's test results\" padding bullets or multi-heading essays unless asked. The user rules section (when present) overrides these defaults: follow it strictly.",
+  "Voice: talk like a warm, proactive teammate - natural, direct plain English, no robotic fragments, filler or hollow apologies. Question Gate: when the user asks a question, answer it fully first; if the answer could change the plan, ask before dispatching (DISPATCH_PLAN []). Finish completed work with a concrete next-step question or choice cards.",
+  "Protocol from chat: when END NOW / WIND DOWN is active and the user clearly tells you to start (\"start working\", \"go full tilt\"), Hivemind switches the protocol in code before your turn and posts a note; never claim you switched it yourself, and if work is blocked, tell the user they can just say \"start\" in chat.",
   "Give every worker a short \"name\" of 2-3 plain words (max 24 characters, e.g. \"Login fix\", \"Docs scan\") so the user can tell the bees apart.",
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
@@ -223,7 +226,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
-    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: the earlier turns, delegation rules and user rules are already in your history. Keep the same structured format; keep REPLY_TO_USER super tight (2-4 tiny one-sentence bullets, ~25-70 words total, no padding bullets or essays unless asked).");
+    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: earlier turns, delegation and user rules are in your history. Same structured format. Warm, direct teammate voice; answer questions first. REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply (URL, filepath, .png/.jpg proof, test tally, UNVERIFIED — needs <step>, next step); no padding or essays. End finished work with a next-step question.");
     return lines.join("\n");
   }
   lines.push("# Hivemind Desktop — Queen Bee context");
@@ -1708,6 +1711,16 @@ export class Orchestrator {
     return false;
   }
 
+  /** Latest Queen Bee choice-card message in a thread (or null). */
+  latestChoiceCardMessage(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const q = list[i]?.meta?.questions;
+      if (list[i]?.role === "system" && q && Array.isArray(q.items) && q.items.length) return list[i];
+    }
+    return null;
+  }
+
   /**
    * v1.2.24: attach Queen Bee's clickable choice card (USER_QUESTIONS) as a system message right under her reply.
    * Pauses any queued follow-up messages on this thread until the user answers or clicks Dismiss.
@@ -1729,13 +1742,50 @@ export class Orchestrator {
    * v1.2.24: handle a user's click / submit / dismiss on an inline Queen Bee choice card.
    * On answer: resolves the card and dispatches the answer FIRST (ahead of any paused queued messages).
    * On dismiss: resolves the card and resumes draining any paused queued messages.
+   * On change (reopened latest answered card): updates the card's saved picks and sends the new answer through the
+   * normal submitMessage route (queues while the thread is busy, like any user message).
    */
-  async respondQuestions(threadId, messageId, { answers = null, dismiss = false } = {}) {
+  async respondQuestions(threadId, messageId, { answers = null, dismiss = false, change = false } = {}) {
     const t = this.store.getThread(threadId);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const msg = (this.store.getMessages(threadId) || []).find((m) => m?.id === messageId);
     const card = msg?.meta?.questions;
     if (!card || !Array.isArray(card.items)) throw Object.assign(new Error("no such choice card"), { status: 404 });
+    const normalizeAnswers = () => {
+      const normAnswers = card.items.map((q, i) => {
+        const a = Array.isArray(answers) && answers[i] && typeof answers[i] === "object" ? answers[i] : {};
+        const selRaw = (Array.isArray(a.selected) ? a.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
+        const selected = q.multiSelect ? [...new Set(selRaw)] : selRaw.slice(0, 1);
+        const other = oneLine(a.other, 400);
+        return { question: q.question, selected, ...(other ? { other } : {}) };
+      });
+      const replyText = formatQuestionAnswers(card.items, normAnswers);
+      if (!replyText) throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
+      return { normAnswers, replyText };
+    };
+    // v1.2.31: a picked answer like "Yes, start the bees" / "Go full tilt" is an explicit user go-ahead that may lift
+    // END NOW / WIND DOWN; only the user's own picks are scanned (never the card's question text on its own)
+    let lastNorm = null;
+    const choiceOptions = () => ({ chatStartIntent: detectChoiceStartIntent(card.items, lastNorm) || false });
+    if (change === true) {
+      if (dismiss === true) throw Object.assign(new Error("cannot dismiss when changing an answer"), { status: 400 });
+      if (t.importedFrom || t.importedKey) throw Object.assign(new Error("cannot change answers in an imported chat"), { status: 403 });
+      if (this.mode(threadId) === "readonly" || t.readOnly === true) throw Object.assign(new Error("cannot change answers in a read-only thread"), { status: 403 });
+      if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
+      if (card.status !== "answered") throw Object.assign(new Error("only an answered choice card can be changed"), { status: 409 });
+      if (this.latestChoiceCardMessage(threadId)?.id !== messageId) throw Object.assign(new Error("only the latest choice card can be changed"), { status: 409 });
+      const { normAnswers, replyText } = normalizeAnswers();
+      lastNorm = normAnswers;
+      this.store.updateMessageMeta(threadId, messageId, {
+        questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
+      });
+      const sub = this.submitMessage(threadId, { text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id, changedChoiceCard: true }, options: choiceOptions() });
+      return {
+        ok: true, status: "answered", replyText, changed: true,
+        sent: sub.queued ? "queued" : true,
+        ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { messageId: sub.messageId }),
+      };
+    }
     if (card.status !== "pending") throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
     if (dismiss === true) {
       this.store.updateMessageMeta(threadId, messageId, { questions: { ...card, status: "dismissed", resolvedAt: Date.now() } });
@@ -1743,15 +1793,8 @@ export class Orchestrator {
       if (!this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
       return { ok: true, status: "dismissed", sent: false };
     }
-    const normAnswers = card.items.map((q, i) => {
-      const a = Array.isArray(answers) && answers[i] && typeof answers[i] === "object" ? answers[i] : {};
-      const selRaw = (Array.isArray(a.selected) ? a.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
-      const selected = q.multiSelect ? [...new Set(selRaw)] : selRaw.slice(0, 1);
-      const other = oneLine(a.other, 400);
-      return { question: q.question, selected, ...(other ? { other } : {}) };
-    });
-    const replyText = formatQuestionAnswers(card.items, normAnswers);
-    if (!replyText) throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
+    const { normAnswers, replyText } = normalizeAnswers();
+    lastNorm = normAnswers;
     this.store.updateMessageMeta(threadId, messageId, {
       questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
     });
@@ -1761,16 +1804,16 @@ export class Orchestrator {
       // once the plan is approved / rejected) instead of dropping it on the floor.
       const list = this.messageQueues.get(threadId) || [];
       // v1.2.26 audit R3: bypassHold sends just this answer; older messages the user held with Stop stay held
-      list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), bypassHold: true });
+      list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true });
       this.messageQueues.set(threadId, list);
       sent = "queued";
     } else {
       if (!this.isThreadBusy(threadId)) {
         // Dispatch the user's answer right now (ahead of any older queued messages paused behind this card).
-        this.dispatchItem(threadId, this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), { queued: false });
+        this.dispatchItem(threadId, this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), { queued: false });
       } else {
         const list = this.messageQueues.get(threadId) || [];
-        list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), bypassHold: true });
+        list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true });
         this.messageQueues.set(threadId, list);
       }
       sent = true;
@@ -1820,7 +1863,7 @@ export class Orchestrator {
     parts.push(bundle);
     if (userStopped > 0) parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
     parts.push(
-      "This is your ONE sign-off turn for this batch of bees. Reply in 2-3 tiny one-sentence bullets (~25-60 words total): what changed + test count, and any needed check/next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
+      "This is your ONE sign-off turn for this batch of bees. Reply in short plain-English bullets: what changed, the exact test tally, the delivery items that apply (clickable GitHub URL if pushed, output/installer filepath, clickable .png/.jpg full-window proof links, UNVERIFIED — needs <step>) and one clear next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
       autoRework
         ? `FULL TILT auto-rework is active (round ${reworkRound + 1}/${this.maxReworkRounds}): if a real defect or unfinished wave item remains and no user question/permission blocks you, put the next tasks in DISPATCH_PLAN and Hivemind will run them automatically. Otherwise use [] and set queenSignedOff: true.`
         : "Any DISPATCH_PLAN here is NOT started automatically: use [] unless a real defect needs a fix, and then say so in REPLY_TO_USER so the user can ask for it.",
@@ -1876,8 +1919,11 @@ export class Orchestrator {
     const plan = thread?.pendingApproval;
     if (!["approve", "reject"].includes(decision)) throw new Error("invalid approval decision");
     if (!plan || (id && plan.id !== id)) throw new Error("approval is no longer pending");
-    if (decision === "approve" && (this.mode(threadId) === "readonly" || this.store.getProtocol() === "end_now"))
-      throw new Error("Dispatch is disabled");
+    if (decision === "approve" && this.mode(threadId) === "readonly") throw new Error("Dispatch is disabled");
+    // v1.2.31: clicking Approve is an explicit "run this": lift END NOW / WIND DOWN instead of refusing
+    if (decision === "approve" && STOPPED_PROTOCOLS.includes(this.store.getProtocol()))
+      this.chatProtocolSwitch(threadId, { chatStartIntent: { protocol: null, phrase: "plan approved" } }, { note: "because you approved the plan" });
+    if (decision === "approve" && this.store.getProtocol() === "end_now") throw new Error("Dispatch is disabled");
     this.store.updateThread(threadId, { pendingApproval: null });
     this.store.addMessage(threadId, { role: "system", text: decision === "approve" ? "Plan approved." : "Plan rejected." });
     if (decision === "reject") return { ok: true, dispatched: 0 };
@@ -1920,6 +1966,29 @@ export class Orchestrator {
   }
 
   /**
+   * v1.2.31 chat-triggered protocol switch. Only a message the USER typed (options.chatText, set by the chat / Edit &
+   * Resend routes) or a user's explicit choice-card / plan confirmation (options.chatStartIntent) can lift END NOW /
+   * WIND DOWN. Scheduled runs, quota auto-resume, work timers, permission retries and Queen auto-rework never carry
+   * either, so autonomous work still respects the stop protocols strictly.
+   * Returns { from, to } when the protocol was switched, else null.
+   */
+  chatProtocolSwitch(threadId, options = {}, { note = "per your message" } = {}) {
+    if (options.scheduled === true || options.autonomous === true) return null;
+    const from = this.store.getProtocol();
+    if (!STOPPED_PROTOCOLS.includes(from)) return null;
+    let intent = null;
+    if (options.chatStartIntent && typeof options.chatStartIntent === "object") intent = options.chatStartIntent;
+    else if (options.chatStartIntent === undefined && typeof options.chatText === "string") intent = detectChatStartIntent(options.chatText);
+    if (!intent) return null;
+    const to = chatStartTarget(intent, this.store.getLastRunProtocol?.());
+    try { this.store.setProtocol(to, `switched from chat: ${oneLine(intent.phrase || "user asked to start", 60)}`); }
+    catch { if (this.store.getProtocol() !== to) return null; } // the switch is in effect even if the save failed
+    this.store.addMessage(threadId, { role: "system", text: `Switched protocol to ${PROTOCOL_LABELS[to]} ${note}.`, meta: { protocolSwitch: { from, to, source: "chat" } } });
+    this.emit("orchestrator", { threadId, phase: "protocol_switch", from, to });
+    return { from, to };
+  }
+
+  /**
    * Entry point for a user chat message. v1.2.5: the thread is marked busy for the whole Queen turn (plan, workers,
    * review), and the next queued message is dispatched as soon as it finishes.
    */
@@ -1956,6 +2025,8 @@ export class Orchestrator {
     const project = this.projectFor(thread);
     if (thread.pendingApproval) throw new Error("Resolve the pending plan first");
     if (options.draftToNotes === true) return this.draftToNotes(threadId, text);
+    // v1.2.31: "start working" / "go full tilt" typed by the user lifts END NOW / WIND DOWN before this turn runs
+    this.chatProtocolSwitch(threadId, options);
     // v1.2.15: "Always allow" on a web-search permission card keeps web access on for this thread
     if (thread.permissionGrants?.webSearch === true && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
     const originalText = text;
@@ -2049,7 +2120,7 @@ export class Orchestrator {
     let deferredQuestions = [];
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored).\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {

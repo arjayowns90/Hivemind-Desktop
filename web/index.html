@@ -148,6 +148,8 @@
       <div class="cap-pick-row" id="capPick" aria-live="polite" hidden></div>
       <!-- v1.2.5: messages sent while Queen Bee is busy wait here (Send now / steer, Cancel) -->
       <div class="queue-row" id="queueRow" aria-live="polite" hidden></div>
+      <!-- Unobtrusive live auto-correct undo hint (auto-hides after a few seconds) -->
+      <div class="spell-undo-row" id="spellUndo" role="status" aria-live="polite" hidden></div>
       <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
       <div class="composer" id="composerBox" data-voice="off">
         <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
@@ -158,6 +160,7 @@
           <button class="composer-pill" id="btnModel" aria-label="Model and effort"></button>
           <button class="composer-pill" id="btnPermissions" aria-label="Conversation permissions"></button>
           <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
+          <button class="ico sm grammar-btn" id="btnFixGrammar" type="button" aria-label="Fix grammar" aria-busy="false" data-tip="Fix grammar (Alt+Shift+G)"><svg class="gb-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 11.5L5.2 4h1.6l2.7 7.5M3.5 9h5M10.2 10.6l1.4 1.4 2.8-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="gb-spin" aria-hidden="true"></span></button>
           <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
           <!-- v1.2.15: Stop this thread (Queen / Direct reply + its bees); shown only while the open thread is busy -->
           <button class="ico sm composer-stop" id="btnStop" type="button" aria-label="Stop this chat" data-tip="Stop — Queen Bee, the Direct reply and this chat's bees (queued messages wait)" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>

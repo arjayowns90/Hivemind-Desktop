@@ -47,7 +47,7 @@ export function effectivePanelBg(panelId, settings = {}) {
 /** One override entry with the global slideshow fields filled in. */
 function entryBg(source, o, settings, ownerId) {
   const g = slideshowOf(settings);
-  return { source, ...(source === "panel" ? {} : { ownerId }), mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 45, blur: o.blur ?? 0 };
+  return { source, ...(source === "panel" ? {} : { ownerId }), mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 100, blur: o.blur ?? 0 };
 }
 const scopedEntry = (settings, map, id) => { const o = id && isObj(settings?.[map]) && Object.hasOwn(settings[map], id) ? settings[map][id] : null; return o && o.mode && o.mode !== "global" ? o : null; };
 
@@ -211,23 +211,32 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     if (!global || global.element !== h) global = createSlideHost(h, { loadList, withToken, onChange: notify });
     global.setSlideshow(g);
   }
+  const clearHost = (h) => { delete h.dataset.pbg; delete h.dataset.pbgSrc; h.querySelector?.(":scope > .pbg-veil")?.remove(); };
+  const ensureVeil = (h) => {
+    if (!doc.createElement) return;
+    let v = h.querySelector?.(":scope > .pbg-veil");
+    if (!v) { v = doc.createElement("div"); v.className = "pbg-veil"; v.setAttribute("aria-hidden", "true"); h.prepend(v); }
+  };
   function applyPanels(s) {
     const ids = [...BG_PANEL_IDS, ...extraChatPanes()];
-    for (const id of [...panels.keys()]) if (!ids.includes(id)) { const cur = panels.get(id); cur.player.clear(); delete cur.host.dataset.pbg; delete cur.host.dataset.pbgSrc; panels.delete(id); }
+    for (const id of [...panels.keys()]) if (!ids.includes(id)) { const cur = panels.get(id); cur.player.clear(); clearHost(cur.host); panels.delete(id); }
     for (const id of ids) {
       const e = effectiveFor(id, s);
       const host = e.source === "global" ? null : paneBodyOf(id);
       const cur = panels.get(id);
       const key = JSON.stringify(e);
-      if (cur && (cur.host !== host || e.source === "global")) { cur.player.clear(); delete cur.host.dataset.pbg; delete cur.host.dataset.pbgSrc; panels.delete(id); }
+      if (cur && (cur.host !== host || e.source === "global")) { cur.player.clear(); clearHost(cur.host); panels.delete(id); }
       if (!host) continue;
       if (panels.get(id)?.key === key) continue;
       const entry = panels.get(id) || { host, player: createSlideHost(host, { loadList, withToken, onChange: notify }) };
       entry.key = key; panels.set(id, entry);
       host.dataset.pbg = e.mode; host.dataset.pbgSrc = e.source; // "panel" | "project" | "thread"
-      if (e.mode === "none") entry.player.clear();
-      else if (e.mode === "image") entry.player.setImage(withToken(entryImageUrl(id, e)), { opacity: e.opacity, blur: e.blur });
-      else entry.player.setSlideshow(e);
+      if (e.mode === "none") { entry.player.clear(); host.querySelector?.(":scope > .pbg-veil")?.remove(); }
+      else {
+        ensureVeil(host);
+        if (e.mode === "image") entry.player.setImage(withToken(entryImageUrl(id, e)), { opacity: e.opacity, blur: e.blur });
+        else entry.player.setSlideshow(e);
+      }
     }
   }
   function apply(settings = getSettings()) {

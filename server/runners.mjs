@@ -459,6 +459,41 @@ export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(
 export function createStreamParser(kind) {
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = []; let usage = null;
   let lastCallWindow = 0; // v1.2.13: context window of the newest top-level model call (Claude assistant message usage)
+  const agySegs = new Map(); const agyTools = new Set(); // agy agent_response text per step_index; tool steps already shown
+  const agyEnvelope = (ev, out) => {
+    const su = ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object" ? ev.step_update : null;
+    if (su && su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta) {
+      const k = String(su.step_index ?? "");
+      agySegs.set(k, (agySegs.get(k) || "") + su.text_delta);
+      texts.push(su.text_delta); out.push({ type: "text", text: su.text_delta });
+    } else if (su && su.step_type === "tool") {
+      const k = String(su.step_index ?? agyTools.size);
+      if (!agyTools.has(k)) {
+        agyTools.add(k);
+        const params = su.tool_info?.parameters && typeof su.tool_info.parameters === "object" ? su.tool_info.parameters : {};
+        const detail = Object.values(params).find((v) => typeof v === "string" && v) || "";
+        out.push({ type: "tool", name: su.tool_name || su.tool_info?.name || "tool", detail: detail.slice(0, 300) });
+      }
+    }
+    const r = ev.event === "result" && ev.result && typeof ev.result === "object" ? ev.result : null;
+    if (r) {
+      const t = typeof r.response === "string" ? r.response : null;
+      if (t != null) result = t;
+      isError = isError || Boolean(r.is_error) || (typeof r.status === "string" && r.status !== "SUCCESS");
+      out.push({ type: "result", text: t, isError });
+    }
+    if (ev.event === "error") {
+      isError = true;
+      const e = ev.error;
+      out.push({ type: "error", text: (typeof e === "string" ? e : e?.message) || ev.message || "error" });
+    }
+  };
+  // Final report: the CLI's own result text; for agy, when it is missing or blank, fall back to the streamed
+  // agent_response segments (a killed / timed-out run never emits `result`, but its report text was streamed).
+  const finalText = () => {
+    if (kind === "agy" && !String(result ?? "").trim() && agySegs.size) return [...agySegs.values()].map((s) => s.trim()).filter(Boolean).join("\n\n");
+    return result != null ? result : texts.join(kind === "agy" ? "" : "\n\n");
+  };
   const push = (line) => {
     const s = String(line).trim();
     if (!s) return [];
@@ -489,8 +524,11 @@ export function createStreamParser(kind) {
       else if (item.type === "file_change") out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
     }
     if (ev.msg?.type === "agent_message" && ev.msg.message) { texts.push(ev.msg.message); out.push({ type: "text", text: ev.msg.message }); }
-    // agy / generic text events
-    if (kind === "agy" && ev.type !== "result") {
+    // agy >= 1.5 stream-json uses an `event` envelope (no `type`): text arrives as step_update.text_delta on
+    // agent_response steps and the final report as result.response. Without this branch every agy run returned "".
+    if (kind === "agy" && typeof ev.event === "string") agyEnvelope(ev, out);
+    // agy (legacy flat shape) / generic text events
+    if (kind === "agy" && ev.type !== "result" && typeof ev.event !== "string") {
       const t = typeof ev.text === "string" ? ev.text : (typeof ev.delta === "string" ? ev.delta : (typeof ev.content === "string" ? ev.content : null));
       if (t) { texts.push(t); out.push({ type: "text", text: t }); }
     }
@@ -506,7 +544,7 @@ export function createStreamParser(kind) {
   };
   return {
     push,
-    finish: () => ({ text: result != null ? result : texts.join(kind === "agy" ? "" : "\n\n"), steps, sessionId, isError, rateLimits, usage }),
+    finish: () => ({ text: finalText(), steps, sessionId, isError, rateLimits, usage }),
   };
 }
 

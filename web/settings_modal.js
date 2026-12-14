@@ -243,6 +243,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         </div>
         <div class="key-row" style="margin-top:14px"><button type="button" class="btn" data-wtour>▶ Replay Quick Tour</button><span class="muted">The Welcome card and the 6-step tour of the main window (also in Ctrl+K).</span></div>
         <div class="key-row" style="margin-top:8px"><button type="button" class="btn danger" data-wquit>⏻ Exit Hivemind Desktop</button><span class="muted">Stops every worker and the local server, then quits.</span></div></div>
+        <div class="set-sec" data-spelling-sec><h3>Typing &amp; Spelling</h3><p class="desc">Offline English spell-check (American, British &amp; Australian spellings accepted). Right-click any misspelled word in a text box for suggestions, Add to dictionary, or Ignore.</p>
+          <div style="display:grid;gap:8px">
+            ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Skips code, slash commands, @mentions, URLs, paths and pasted text. Press Ctrl+Z or Backspace right away to undo.")}
+          </div>
+          <div class="key-row" style="margin-top:10px"><span class="muted" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
         <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date: new chats and replies appear automatically (checked every few seconds, and instantly when you open a chat). Your pins, renames, projects and replies made here are never overwritten.</p><div data-ls-host></div></div>
         <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Extra folders scanned by Import Chats (besides each CLI's default folder). Picked on the installer's "Import Chats" page or set here. Read-only — Hivemind never writes to a CLI's own files. Leave empty to use only the default folder.</p>
           <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Absolute folder path · default: ${esc(hint)}</small></label>`).join("")}</div>
@@ -262,6 +267,21 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         } catch (e) { m.textContent = e.message; m.className = "muted err"; }
       };
       c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => { const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked); if (ok === false) i.checked = !i.checked; }));
+      c.querySelector("[data-spell-autocorrect]").onchange = async (e) => {
+        try {
+          const saved = await api("/api/settings", { spellAutoCorrect: e.target.checked });
+          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          onSaved?.();
+        } catch (err) { e.target.checked = !e.target.checked; toast(err.message, { error: true }); }
+      };
+      c.querySelector("[data-spell-dict-clear]").onclick = async () => {
+        try {
+          const saved = await api("/api/settings", { spellDictionary: [] });
+          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          rerender("window");
+          onSaved?.();
+        } catch (err) { toast(err.message, { error: true }); }
+      };
       c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
       if (shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {

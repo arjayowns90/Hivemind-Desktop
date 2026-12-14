@@ -331,7 +331,7 @@ describe("v1.2.15 slim resumed Queen context + capped review digest", { timeout:
 describe("v1.2.15 inline permission requests", { timeout: 60_000 }, () => {
   test("PERMISSION_REQUESTS parsing: known kinds only, sanitised, deduped, capped; never part of the reply", () => {
     assert.deepEqual(PERMISSION_KINDS, ["web_search", "folder_access", "switch_protocol", "shell_run"]);
-    assert.match(QUEEN_FORMAT, /PERMISSION_REQUESTS:/); assert.match(QUEEN_FORMAT, /short, direct and scannable/); assert.match(QUEEN_FORMAT, /2-4 tiny one-sentence bullets/);
+    assert.match(QUEEN_FORMAT, /PERMISSION_REQUESTS:/); assert.match(QUEEN_FORMAT, /short, direct and scannable/); assert.match(QUEEN_FORMAT, /plain-English bullets/);
     const p = parseQueenOutput(`${plan("I need the web.")}\n\nPERMISSION_REQUESTS:\n\`\`\`json\n[{"kind":"web_search","label":"Search the web","detail":"Latest release notes"},{"kind":"web_search"},{"kind":"rm_rf","label":"x"},{"kind":"folder_access","path":"relative/dir"},{"kind":"folder_access","path":"C:\\\\data\\\\..\\\\secret"},{"kind":"folder_access","label":"Logs","path":"C:\\\\logs"},{"kind":"shell_run"},{"kind":"switch_protocol"}]\n\`\`\``);
     assert.equal(p.reply, "I need the web.");
     assert.deepEqual(p.permissionRequests.map((r) => r.kind), ["web_search", "folder_access", "shell_run"], "invalid dropped, deduped, max 3");
@@ -583,17 +583,17 @@ const textFiles = () => {
 };
 
 describe("v1.2.15 release hygiene", () => {
-  test("version 1.2.30 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.31 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.30");
+    assert.equal(pkg.version, "1.2.31");
     assert.match(pkg.scripts.test, /tests\/v1215_rules_sync_gates\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.30");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.30"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.2\.30"/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.31");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.31"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.2\.31"/);
     const cl = read("CHANGELOG.md");
     assert.match(cl, /^## v1\.2\.15/m); assert.ok(cl.indexOf("## v1.2.15") < cl.indexOf("## v1.2.14"));
     for (const s of ["Live Folder Sync", "queen-clean-v4.bak", "User Rules", "Permission cards", "taskbar"]) assert.ok(cl.slice(0, cl.indexOf("## v1.2.14")).includes(s), s);
-    assert.match(read("README.md"), /through v1\.2\.30/);
+    assert.match(read("README.md"), /through v1\.2\.31/);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
   });
 

@@ -2,6 +2,58 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.31
+
+**Gemini (`agy` 1.5.30) bee reports**
+- **Fixed:** `agy` 1.5 and later wrap every `--output-format stream-json` line in an `{"event": ...}` envelope, so
+  every Gemini bee used to finish "done" with an empty report. Both the new and the old flat shapes are parsed now,
+  so the bee's full reply, steps and session id come through.
+
+**Natural, proactive Queen Bee + chat-triggered protocol switching**
+- **Changed:** Queen Bee now replies like a warm, direct teammate, in plain everyday English bullets with no robotic
+  fragments, filler or hollow apologies. She answers your question first (Question Gate), includes the delivery
+  details that apply (GitHub URL, installer path, `.png`/`.jpg` proof links, exact test tally, `UNVERIFIED — needs
+  <step>`), and ends finished work with a concrete next-step question or choice cards.
+- **New:** when **End Now** or **Wind Down** is on and you tell Queen Bee in chat to start ("start working", "go ahead
+  and run those", "kick it off", "switch to normal", "go full tilt"), Hivemind switches the protocol for you, posts
+  *"Switched protocol to Normal per your message"* and runs the work straight away. "Full tilt" picks Full Tilt;
+  otherwise your last running protocol (or Normal) is used. Answering "Yes" on a start/run choice card or approving a
+  pending plan does the same.
+- **Safety:** autonomous work never lifts a stop protocol on its own: scheduled tasks, quota auto-resume, work timers,
+  permission retries and Queen auto-rework still respect End Now / Wind Down strictly. Questions ("should we start?"),
+  negations ("don't start yet"), deferrals ("start it tomorrow") and conditionals ("run them if the tests pass") never
+  switch anything.
+
+**Isolated chat vs global background layers**
+- **Fixed:** a chat or project background now fully covers its chat pane. The global background no longer bleeds
+  through it, and dimming, panel opacity and blur apply over the chat background only, while the sidebar keeps the
+  global background.
+
+**Full-width multi-line chat box**
+- **Fixed:** multi-line text now spans the full width of the chat box, with the scrollbar at the right edge and the
+  controls on their own bottom row. The dead band beside the text is gone, and a single empty line keeps the controls
+  inline.
+
+**Offline spelling: right-click suggestions + live auto-correct with undo**
+- **New:** right-click a misspelled word in the chat box, the Edit & Resend box or a split-pane mini composer to get
+  suggestions, **Add to dictionary** (kept across restarts) or **Ignore** (this session). Only the clicked word changes,
+  and Ctrl+Z undoes it.
+- **New:** conservative live auto-correct fixes only clear typos of common words as you type. A single Ctrl+Z or
+  Backspace, or the **Undo** hint, restores your word, and it is never re-corrected in that session. Pasted text is never
+  touched. Turn it off in **Settings › Window**. The bundled US/UK/CA/AU word list is permissively licensed (see
+  `docs/SPELL_NOTICE.md`).
+
+**Fix Grammar button with undo**
+- **New:** a **Fix grammar** button (or **Alt+Shift+G**) cleans up the chat box text, or just the selection, in one
+  shot. It never runs while you type and never sends anything to the chat. One Ctrl+Z or **Undo** restores the exact
+  original, and a reply that arrives after you edited the text is discarded. Existing installs get the shortcut once,
+  unless it is already taken.
+
+**Choice cards: Change answer / Back**
+- **New:** the latest answered Queen Bee choice card has a **Change answer** button. It reopens the card with your
+  previous picks marked, and sends the new answer as a normal message (queued if Queen Bee is busy). **Cancel** or
+  Escape goes back without sending. Older cards, imported chats and read-only chats stay locked.
+
 ## v1.2.30
 
 **Unlimited finished bee history**
