@@ -56,6 +56,16 @@ const WINDOWS = {
   "5h": { pct: "fiveHPct", pace: "fiveHPacePct", reset: "fiveHResetsAt", ms: FIVE_H_MS, segments: 5, axis: ["1h", "2h", "3h", "4h", "5h"] },
 };
 const usageOf = (p) => p?.usage || {};
+/**
+ * v1.2.30: the providers drawn in BOTH charts (any weekly or 5-hour reading), so the Weekly and 5-Hour rows always line
+ * up (G-Opus, Opus, Fable, Astra, Neon ...). A window a provider has no reading for draws as an empty 0 % track.
+ */
+export function usageRows(providers) {
+  return (Array.isArray(providers) ? providers : []).filter((p) => usageOf(p).weeklyPct != null || usageOf(p).fiveHPct != null);
+}
+/** v1.2.30: a weekly window that already reset (no post-reset reading yet). The bar is drawn as a plain 0 % bar (no
+ * badge or pill over the track); only the hover tooltip mentions the reset. */
+export const weeklyResetPassed = (p) => Boolean(usageOf(p).weeklyResetPassed);
 const paceOf = (p, win) => { const u = usageOf(p); const w = WINDOWS[win]; return u[w.pace] != null ? pct(u[w.pace]) : elapsedPace(u[w.reset], w.ms); };
 
 /**
@@ -71,9 +81,9 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   let focus = null; let hovering = null;
 
   const providers = () => (getProviders?.() || []);
-  const rowsFor = (win) => providers().filter((p) => usageOf(p)[WINDOWS[win].pct] != null);
+  const rowsFor = () => usageRows(providers()); // v1.2.30: same rows in both windows (aligned bars)
   const byId = (id) => providers().find((p) => p.id === id) || null;
-  const tipFor = (p, win) => { const w = WINDOWS[win]; const u = usageOf(p); return usageTipText(longName(p.id), win, u[w.pct], paceOf(p, win), u[w.reset]); };
+  const tipFor = (p, win) => { const w = WINDOWS[win]; const u = usageOf(p); return usageTipText(longName(p.id), win, u[w.pct], paceOf(p, win), u[w.reset]) + (win === "7d" && weeklyResetPassed(p) ? " · weekly limit just reset" : ""); };
 
   function applyMode() {
     root.dataset.mode = mode;
@@ -108,7 +118,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     const w = WINDOWS[win]; const rows = rowsFor(win);
     const grid = Array.from({ length: w.segments - 1 }, (_, i) => `<i class="u-grid" style="left:${((i + 1) / w.segments) * 100}%"></i>`).join("");
     const paces = rows.map((p) => { const pace = paceOf(p, win); return pace == null ? "" : `<span class="u-pace" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pace}%;--pc:${esc(color(p.id))}"></span>`; }).join("");
-    const marks = rows.map((p) => `<span class="u-marker" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pct(usageOf(p)[w.pct])}%;--pc:${esc(color(p.id))}"></span>`).join("");
+    const marks = rows.filter((p) => usageOf(p)[w.pct] != null).map((p) => `<span class="u-marker" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pct(usageOf(p)[w.pct])}%;--pc:${esc(color(p.id))}"></span>`).join("");
     return `<span class="u-zone"></span>${grid}<span class="u-trail"></span>${paces}${marks}${rows.length ? "" : `<span class="u-none">no live readings</span>`}`;
   }
 

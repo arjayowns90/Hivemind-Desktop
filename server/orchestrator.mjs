@@ -3,7 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
@@ -50,7 +50,7 @@ REPLY_TO_USER:
 
 DISPATCH_PLAN:
 \`\`\`json
-[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false}]
+[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false}]
 \`\`\`
 
 PLANNED_OPS:
@@ -101,6 +101,19 @@ const DELEGATION_RULES = [
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
   "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, local / heavy items wait while GPU or VRAM is above maxGpuPct / maxVramPct, and only one \"heavy\": true (or build / test) item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
 ];
+
+/**
+ * v1.2.30 Queen Bee quota protection (settings.autoDelegateReads, ON by default): the explicit scout-delegation
+ * directive. OFF -> SCOUT_RULE_SOFT (scouts stay available, nothing is forced).
+ */
+export const SCOUT_DIRECTIVE_MARK = "SCOUT FIRST";
+/** v1.2.30: one-line reminder for resumed sessions (the resumed delta header stays < 900 bytes). */
+export const SCOUT_REMINDER = `${SCOUT_DIRECTIVE_MARK}: bulky reads / audits -> a read-only {"role": "scout"} bee, never your own quota.`;
+export function scoutRule(on = true, label = "Sonnet 5.5 Medium") {
+  return on
+    ? `${SCOUT_DIRECTIVE_MARK} (auto-delegate bulky reads is ON): NEVER spend your own (Fable) quota on large file scans, chat / history mining, repo-wide audits, heavy grepping or bulk copy / summarize jobs. ALWAYS dispatch a cheap read-only scout bee first ({"role": "scout", "taskType": "scout", "readOnly": true}, routed in code to the Scout model: ${label}) and ask it for a compact brief (key findings, file:line refs, <= ~60 lines). Then make your decisions, plans and reviews from that brief.`
+    : `Scouts available: for very large reads you MAY dispatch a read-only scout bee ({"role": "scout", "taskType": "scout"}, routed to ${label}) for a compact brief; auto-delegation is off, so reading yourself is allowed.`;
+}
 
 /** Minimum gap between two worker launches in production (tests inject 0..50 ms). */
 export const DEFAULT_LAUNCH_STAGGER_MS = 3000;
@@ -197,7 +210,7 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null }) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null }) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
@@ -206,6 +219,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push("# Hivemind Desktop — Queen Bee context (resumed session · live delta)");
     lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${oneLine(project.name, 60)}` : " · no project"}`);
     lines.push(liveUsageLine(routerState, telemetry));
+    if (autoDelegateReads !== false) lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
@@ -231,7 +245,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
-  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`));
+  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`);
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
@@ -296,10 +310,12 @@ export function parseQueenOutput(text) {
     .map((d) => ({
       name: cleanBeeName(d.name), // v1.2.15: short readable bee name (null = generated from the task type)
       task: d.task.trim(),
-      taskType: TASK_TYPES.includes(d.taskType) ? d.taskType : "code",
+      // v1.2.30: role "scout" (or taskType scout / read / audit) = a read-only Scout bee routed to the Scout model slot
+      taskType: d.role === "scout" ? "scout" : TASK_TYPES.includes(d.taskType) ? d.taskType : "code",
+      ...(d.role === "scout" || ["scout", "read", "audit"].includes(d.taskType) ? { role: "scout" } : {}),
       provider: typeof d.provider === "string" && d.provider ? d.provider : null,
       effort: ["low", "medium", "high", "xhigh"].includes(d.effort) ? d.effort : null,
-      readOnly: Boolean(d.readOnly),
+      readOnly: Boolean(d.readOnly) || d.role === "scout" || ["scout", "read", "audit"].includes(d.taskType),
       loop: d.loop === true || d.isLoop === true,
       heavy: d.heavy === true,
     }));
@@ -1220,10 +1236,30 @@ export class Orchestrator {
     } catch { /* best effort: a fresh session id replaces it anyway */ }
   }
 
+  /** v1.2.30: settings.autoDelegateReads (default ON). */
+  autoDelegateReads() { return this.store.state?.settings?.autoDelegateReads !== false; }
+
+  /** v1.2.30: the configured Scout slot ({ providerId, model, effort }; default Sonnet 5.5 Medium). */
+  scoutSlot() {
+    const s = this.store.state?.settings?.taskModels?.scout;
+    return s && typeof s === "object" && typeof s.providerId === "string" ? s : DEFAULT_SCOUT_MODEL;
+  }
+
+  /** v1.2.30: "Sonnet 5.5 Medium"-style label of the Scout slot for the Queen prompt. */
+  scoutLabel() {
+    const s = this.scoutSlot();
+    let label = s.model || `${s.providerId} default`;
+    try { label = findCatalogModel(buildModelCatalog({ [s.providerId]: { id: s.providerId } }), s)?.label || label; } catch { /* raw id */ }
+    const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[s.effort];
+    return `${label}${eff ? ` ${eff}` : ""} (${s.providerId})`;
+  }
+
   /** Decide the provider for one dispatch item. Queen suggestions are honored only if routing rules allow. */
   async resolveWorker(item, { manual = false, loop = false } = {}) {
     const st = await this.routerState();
     if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider });
+    // v1.2.30: scout bees always go to the Scout slot (Settings override honored, SAVE never bypassed)
+    if (!manual && isScoutItem(item)) return pickScout(st, this.scoutSlot(), { loop });
     if (item.provider) {
       const p = st.providers[item.provider];
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
@@ -1361,6 +1397,10 @@ export class Orchestrator {
           try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); done(); throw e; }
           if (stopRequested()) { bail(); return; }
           if (!pick.ok) { release(); blocked(item, workerId, pick.reason); return; }
+          if (pick.scout) { // v1.2.30: read-only Scout bee on the Scout model (explicit model only for the configured slot)
+            item = { ...item, readOnly: true, ...(typeof pick.model === "string" ? { model: pick.model } : {}), ...(!item.effort && pick.effort ? { effort: pick.effort } : {}) };
+            this.safeUpsertWorker({ id: workerId, scout: true, providerId: pick.providerId, readOnly: true, ...(typeof pick.model === "string" && pick.model ? { model: pick.model } : {}) });
+          }
           if (this.checkGuards) {
             try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
             if (stopRequested()) { bail(); return; }
@@ -1990,6 +2030,7 @@ export class Orchestrator {
         messages, board: this.store.sharedBoard?.() || null, hardware,
         extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkers.size,
+        autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
       });
     };
     ctxFor.commit = (q) => {

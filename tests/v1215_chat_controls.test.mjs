@@ -570,7 +570,7 @@ describe("v1.2.15 static: composer, lightbox, Start / Pause, split panes", () =>
     assert.match(app, /sendNow = e\.altKey && !e\.ctrlKey; form\.requestSubmit\(\);/, "split pane: AltGr (Ctrl+Alt) never sends now");
     assert.match(app, /\{ text, \.\.\.\(now \? \{ now: true \} : \{\}\) \}/);
     assert.match(html, /id="btnSend" aria-label="Send" data-tip="Send \(Enter\) · Alt\+Enter sends right away while busy"/);
-    assert.match(read("server", "index.mjs"), /body\.now === true \? await orchestrator\.submitNow\(mm\[1\], payload\) : orchestrator\.submitMessage\(mm\[1\], payload\)/);
+    assert.match(read("server", "index.mjs"), /body\.now === true \? await orchestrator\.submitNow\(tid, payload\) : orchestrator\.submitMessage\(tid, payload\)/);
   });
   test("Stop button next to Send while the thread is busy -> POST /api/threads/:id/stop; worker Stop shows errors", () => {
     assert.match(html, /<button class="ico sm composer-stop" id="btnStop" type="button" aria-label="Stop this chat"[^>]*hidden>/);
@@ -617,6 +617,9 @@ describe("v1.2.15 real headless Chrome: Start / Pause, Stop button, lightbox, sp
   before(async () => {
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
     ids = seedScrubberChats(demo.app.store, demo.projectId);
+    // v1.2.30: a message sent into an imported chat forks it into a new native thread and the view follows the fork,
+    // so these Start / Stop checks run on a native copy of the seeded (imported) chat
+    ids.many = demo.app.store.forkImportedToNative(ids.many).id;
     for (const w of demo.app.store.state.workers) if (["working", "queued", "starting"].includes(w.status)) demo.app.store.upsertWorker({ id: w.id, status: "done", endedAt: Date.now() });
     demo.app.store.addMessage(ids.many, { role: "user", text: "look at this", meta: { attachments: [{ name: "shot.png", url: "/api/attachments/shot_0123456789.png" }] } });
     demo.app.store.addMessage(ids.many, { role: "user", text: "and this file", meta: { attachments: [{ name: "diagram.png", path: "C:\\Windows\\Web\\diagram.png", kind: "image" }] } });

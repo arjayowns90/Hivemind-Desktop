@@ -133,13 +133,13 @@ describe("v1.2.20 static wiring", () => {
     assert.match(css, /\.models-sec-head::before, \.models-sec-head::after \{ content: ""; flex: 1 1 auto; height: 1px; background: var\(--line\); \}/);
     assert.doesNotMatch(css, /\.mc-foot/);
   });
-  test("version 1.2.29 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.30 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.29");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.29"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.29/);
+    assert.equal(pkg.version, "1.2.30");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.30");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.30"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.30"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.30/);
     assert.match(pkg.scripts.test, /tests\/v1220_slim_model_cards\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.20") > 0 && cl.indexOf("## v1.2.20") < cl.indexOf("## v1.2.19"));
@@ -171,6 +171,9 @@ describe("v1.2.20 real headless Chrome: slim two-group model cards", { skip: BRO
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true } });
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1600, height: 1000 });
     await page.evaluate(`window.__hmd.dock.openPanel("models"); true`);
+    // v1.2.30: these checks are about the full card form (right-dock auto density): give Model Controls the column
+    await page.evaluate(`(() => { for (const id of ["charts", "protocol", "bees"]) window.__hmd.dock.dockPanel(id); return true; })()`);
+    await page.waitFor(`window.__hmd.densities().models === "normal"`, 5000);
     await page.waitFor(`document.querySelectorAll("${Q}").length >= 3 && document.querySelectorAll("${U}").length >= 2 && document.querySelector("${Q}").getBoundingClientRect().width > 40`);
     await sleep(300);
     await page.evaluate(SPY_JS);

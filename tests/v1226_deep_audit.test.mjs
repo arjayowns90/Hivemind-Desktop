@@ -292,7 +292,7 @@ describe("C. orchestrator: cards, queues, END NOW, quota pause, Direct folder gr
     orch.submitMessage(tid, { text: "newer message" });
     assert.equal(orch.quotaPaused.has(tid), false, "a newer user message supersedes it");
     orch.markBusy(tid, -1);
-    assert.match(read("server", "index.mjs"), /store\.editResend\(mm\[1\], body\.index, body\.text\);\s*\n\s*orchestrator\.quotaPaused\.delete\(mm\[1\]\)/, "edit-resend route clears it");
+    assert.match(read("server", "index.mjs"), /r = store\.editResend\(tid, body\.index, body\.text\);[\s\S]{0,200}?\n\s*orchestrator\.quotaPaused\.delete\(tid\); orchestrator\.quotaPaused\.delete\(mm\[1\]\)/, "edit-resend route clears it (v1.2.30: on the fork and the original)");
   });
 
   test("resumeQuotaPaused: one failing thread doesn't abort the rest, and a Stop-held queue is never released", async () => {

@@ -195,10 +195,11 @@ describe("telemetry", () => {
     assert.equal(t.pacePerHour, 0.5952);
   });
 
-  test("expired 5h window resets to 0 %, expired weekly becomes unknown", () => {
+  test("expired 5h window resets to 0 %, expired weekly resets to 0 % (v1.2.30: flagged, never dropped)", () => {
     const now = Date.now();
     const t = buildTelemetry({ providers: { codex: { tier: "flagship", available: true } }, readings: { codex: { source: "codex-cli", weeklyPct: 99, weeklyResetsAt: now - 1000, fiveHPct: 90, fiveHResetsAt: now - 1000, at: now - 5000 } }, nowMs: now });
-    assert.equal(t.providers.codex.weeklyPct, null);
+    assert.equal(t.providers.codex.weeklyPct, 0);
+    assert.equal(t.providers.codex.weeklyResetPassed, true);
     assert.equal(t.providers.codex.fiveHPct, 0);
   });
 });
@@ -785,7 +786,10 @@ describe("account safety guards", () => {
       "capabilities.mjs": ["https://www.youtube.com", "https://api.openai.com/v1/images/generations", "https://generativelanguage.googleapis.com/v1beta/models/"],
       // v1.2.28 one-click "Update Models" (explicit click only): the user's own saved API key lists its /models; the
       // public models.json is read from raw.githubusercontent.com (host built from a constant, checked before fetch).
-      "model_updater.mjs": ["https://api.anthropic.com/v1/models?limit=100", "https://api.openai.com/v1/models"] };
+      "model_updater.mjs": ["https://api.anthropic.com/v1/models?limit=100", "https://api.openai.com/v1/models"],
+      // v1.2.30 live Claude / Fable usage: the same read-only Claude Code OAuth usage endpoint the Claude Code app uses
+      // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
+      "claude_oauth_usage.mjs": ["https://api.anthropic.com/api/oauth/usage"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its

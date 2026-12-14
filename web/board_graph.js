@@ -1,5 +1,7 @@
 // Board & Graph tab: honeycomb canvas graph (Queen hub + worker hexes + animated pulses), live task stream table,
 // and the Worker Inspector drawer with clickable Review Council scorecards and iteration history.
+// v1.2.30: a "This Project | All Hives" toggle; All Hives draws every project as its own honeycomb cluster (Queen hex,
+// name, wave badge, worker hexes) on a balanced grid with pan / zoom / fit-all; clicking a hive switches project.
 import { esc, providerColor, longName, fmtElapsed } from "./api.js";
 import { beeDisplayName } from "./bees_panel.js"; // v1.2.15: readable bee names, never the raw id
 
@@ -11,10 +13,83 @@ function hex(ctx, cx, cy, r) {
   ctx.closePath();
 }
 
-export function createBoard(root, { onStop } = {}) {
+// ------------------------------------------------------------------ v1.2.30 multi-hive ("All Hives") model + layout
+export const GRAPH_MODES = Object.freeze(["project", "all"]);
+export const GRAPH_MODE_KEY = "hmd_graph_mode";
+/** Worker hexes shown per hive cluster (active first, then the most recent). */
+export const HIVE_MAX_WORKERS = 12;
+const FIN = new Set(["done", "failed", "stopped", "blocked"]);
+const wTime = (w) => Number(w?.endedAt) || Number(w?.startedAt) || Number(w?.queuedAt) || Number(w?.updatedAt) || 0;
+
+/** Is any thread of this project waiting on the user (pending plan approval, choice card or permission card)? */
+export function threadAwaitsUser(thread, messages) {
+  if (thread?.pendingApproval) return true;
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1, n = 0; i >= 0 && n < 40; i--, n++) {
+    const m = list[i]?.meta;
+    if (m?.permission?.status === "pending" || m?.questions?.status === "pending") return true;
+  }
+  return false;
+}
+
+/**
+ * One hive per project: { id, name, active, working, queued, workers (<= HIVE_MAX_WORKERS, working first), total,
+ * awaiting, wave: { title, done, total } | null }. Workers belong to a project through their thread (or an explicit
+ * projectId / worktree.projectId). Queen review records are not drawn as worker hexes.
+ */
+export function hiveModel({ projects = [], threads = [], workers = [], messages = {}, planned = {}, activeProjectId = null } = {}) {
+  const tp = new Map();
+  for (const t of Array.isArray(threads) ? threads : []) if (t?.id) tp.set(t.id, t.projectId || null);
+  const byProject = new Map();
+  for (const w of Array.isArray(workers) ? workers : []) {
+    if (!w || w.role === "queen") continue;
+    const pid = w.projectId || w.worktree?.projectId || (w.threadId ? tp.get(w.threadId) : null);
+    if (!pid) continue;
+    if (!byProject.has(pid)) byProject.set(pid, []);
+    byProject.get(pid).push(w);
+  }
+  return (Array.isArray(projects) ? projects : []).filter((p) => p?.id).map((p) => {
+    const all = byProject.get(p.id) || [];
+    const working = all.filter((w) => w.status === "working").length;
+    const queued = all.filter((w) => w.status === "queued" || w.status === "starting").length;
+    const live = all.filter((w) => !FIN.has(w.status)).sort((a, b) => wTime(b) - wTime(a));
+    const done = all.filter((w) => FIN.has(w.status)).sort((a, b) => wTime(b) - wTime(a));
+    const shown = [...live, ...done].slice(0, HIVE_MAX_WORKERS);
+    const awaiting = (Array.isArray(threads) ? threads : []).some((t) => t?.projectId === p.id && !t.archived && threadAwaitsUser(t, messages?.[t.id]));
+    const cur = planned?.[p.id];
+    const wave = cur && typeof cur.title === "string" ? { title: cur.title, done: Number(cur.done) || 0, total: Number(cur.total) || 0 } : null;
+    return { id: p.id, name: String(p.name || "Project"), active: p.id === activeProjectId, working, queued, workers: shown, total: all.length, awaiting, wave };
+  });
+}
+
+/** Balanced grid for n hive clusters on a w x h canvas: { cols, rows, cellW, cellH }. */
+export function hiveGrid(n, w = 1200, h = 600) {
+  const count = Math.max(1, n | 0);
+  const aspect = Math.max(0.3, w / Math.max(1, h));
+  let cols = Math.max(1, Math.min(count, Math.round(Math.sqrt(count * aspect))));
+  let rows = Math.ceil(count / cols);
+  while (cols > 1 && Math.ceil(count / (cols - 1)) === rows) { cols--; rows = Math.ceil(count / cols); }
+  return { cols, rows, cellW: w / cols, cellH: h / rows };
+}
+
+/** Axial honeycomb ring coordinates (pointy-top) around a center, enough for n cells. */
+function ringCoords(n, maxRing = 5) {
+  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  const ring = [];
+  for (let k = 1; ring.length < n && k < maxRing; k++) {
+    let q = DIRS[4][0] * k, s = DIRS[4][1] * k;
+    for (let d = 0; d < 6; d++) for (let j = 0; j < k; j++) { ring.push([q, s]); q += DIRS[d][0]; s += DIRS[d][1]; }
+  }
+  return ring;
+}
+
+export function createBoard(root, { onStop, getHives = null, onSelectProject = null, storage = (typeof localStorage !== "undefined" ? localStorage : null) } = {}) {
+  let mode = "project";
+  try { if (storage?.getItem(GRAPH_MODE_KEY) === "all") mode = "all"; } catch { /* default */ }
   root.innerHTML = `<div class="board">
     <div class="graph-wrap"><canvas aria-label="Honeycomb worker graph"></canvas>
-      <div class="graph-legend"><span><i style="background:#ef4444"></i>Queen Bee</span><span><i style="background:#60a5fa"></i>working</span><span><i style="background:#34d399"></i>done</span><span><i style="background:#6b7280"></i>stopped / failed</span></div></div>
+      <div class="graph-legend"><span><i style="background:#ef4444"></i>Queen Bee</span><span><i style="background:#60a5fa"></i>working</span><span><i style="background:#34d399"></i>done</span><span><i style="background:#6b7280"></i>stopped / failed</span></div>
+      <div class="graph-head"><div class="hive-seg" role="tablist" aria-label="Honeycomb graph scope"><button type="button" role="tab" data-graph-mode="project">This Project</button><button type="button" role="tab" data-graph-mode="all">All Hives</button></div><button type="button" class="hive-fit" data-graph-fit title="Fit all hives (double-click the graph)" hidden>⤢ Fit</button></div></div>
     <div class="stream"><table class="tasks"><thead><tr><th>WORKER</th><th>PROVIDER</th><th>STATUS</th><th>TASK</th><th>ELAPSED</th></tr></thead><tbody></tbody></table></div>
     <aside class="inspector" aria-label="Worker inspector"></aside>
   </div>`;
@@ -22,12 +97,61 @@ export function createBoard(root, { onStop } = {}) {
   const tbody = root.querySelector("tbody");
   const insp = root.querySelector(".inspector");
   let workers = []; let council = { seats: [], quick: [] }; let visible = false; let raf = 0; let nodes = []; let selected = null; let hover = null;
-  const ro = new ResizeObserver(() => { if (visible) layout(); });
+  // v1.2.30 All Hives: clusters in world space + a pan / zoom view that survives project switches and data refreshes
+  let hives = []; let clusters = []; let view = { k: 1, x: 0, y: 0 }; let userView = false; let hoverHive = null; let flash = null; let drag = null;
+  const ro = new ResizeObserver(() => { if (visible) { layout(); if (mode === "all" && !userView) fitAll(); } });
   ro.observe(canvas);
+  const seg = root.querySelector(".hive-seg"); const fitBtn = root.querySelector("[data-graph-fit]");
+  const syncSeg = () => {
+    seg.querySelectorAll("[data-graph-mode]").forEach((b) => { const on = b.dataset.graphMode === mode; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
+    fitBtn.hidden = mode !== "all"; root.querySelector(".board").dataset.graphMode = mode;
+  };
+  seg.addEventListener("click", (e) => { const b = e.target.closest("[data-graph-mode]"); if (b) setMode(b.dataset.graphMode); });
+  fitBtn.addEventListener("click", () => { userView = false; fitAll(); });
+  function setMode(m) {
+    if (!GRAPH_MODES.includes(m) || m === mode) { syncSeg(); return; }
+    mode = m; try { storage?.setItem(GRAPH_MODE_KEY, m); } catch { /* not persisted */ }
+    hover = null; hoverHive = null; syncSeg(); layout(); if (mode === "all" && !userView) fitAll();
+  }
+  syncSeg();
 
   const recent = () => workers.filter((w) => w.role !== "queen").slice(-14);
 
+  function refreshHives() {
+    const src = typeof getHives === "function" ? (getHives() || {}) : {};
+    hives = hiveModel({ ...src, workers });
+  }
+
+  /** World-space clusters on a balanced grid (one cell per project, 1..N projects). */
+  function layoutHives() {
+    refreshHives();
+    const w = Math.max(320, canvas.clientWidth), h = Math.max(220, canvas.clientHeight - 40);
+    const g = hiveGrid(hives.length, w, h);
+    const r = Math.max(14, Math.min(28, Math.min(g.cellW / 9.5, g.cellH / 8.4)));
+    const size = r * 1.24;
+    clusters = hives.map((hv, i) => {
+      const col = i % g.cols, row = Math.floor(i / g.cols);
+      const inRow = row === g.rows - 1 ? hives.length - row * g.cols : g.cols; // center a short last row
+      const offset = (g.cols - inRow) * g.cellW / 2;
+      const cx = offset + g.cellW * (col + 0.5), cy = 40 + g.cellH * (row + 0.5) + 6;
+      const ring = ringCoords(hv.workers.length, 4);
+      const ws = hv.workers.map((wk, j) => { const [q, s2] = ring[j] || [0, 0]; return { w: wk, x: cx + size * Math.sqrt(3) * (q + s2 / 2), y: cy + size * 1.5 * s2, r: r * 0.95 }; });
+      const reach = (hv.workers.length > 6 ? 2 : 1) * size * 1.75 + r;
+      return { hive: hv, x: cx, y: cy, r, qr: r * 1.08, reach, workers: ws };
+    });
+  }
+
+  function fitAll() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!clusters.length || !w || !h) { view = { k: 1, x: 0, y: 0 }; return; }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const c of clusters) { x0 = Math.min(x0, c.x - c.reach - 10); x1 = Math.max(x1, c.x + c.reach + 10); y0 = Math.min(y0, c.y - c.reach - 34); y1 = Math.max(y1, c.y + c.reach + 40); }
+    const k = Math.max(0.3, Math.min(1.6, Math.min(w / (x1 - x0), (h - 44) / (y1 - y0))));
+    view = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: 44 + (h - 44) / 2 - ((y0 + y1) / 2) * k };
+  }
+
   function layout() {
+    if (mode === "all") { layoutHives(); return; }
     const w = canvas.clientWidth, h = canvas.clientHeight;
     const list = recent();
     const r = Math.max(18, Math.min(34, Math.min(w, h) / 9));
@@ -61,6 +185,7 @@ export function createBoard(root, { onStop } = {}) {
     ctx.strokeStyle = "rgba(255,255,255,0.035)"; ctx.lineWidth = 1;
     const br = 26, bx = br * Math.sqrt(3), by = br * 1.5;
     for (let y = -br, row = 0; y < h + br; y += by, row++) for (let x = (row % 2) * bx / 2 - bx; x < w + bx; x += bx) { hex(ctx, x, y, br); ctx.stroke(); }
+    if (mode === "all") { drawHives(ctx, t, dpr, w, h); return; }
     const Q = nodes.queen;
     // edges + pulses
     for (const n of nodes) {
@@ -96,9 +221,129 @@ export function createBoard(root, { onStop } = {}) {
     if (!nodes.length) { ctx.fillStyle = "#6b7280"; ctx.font = "12px Segoe UI, system-ui"; ctx.fillText("No workers yet — dispatch work from Chat", w / 2, Q.y + Q.r + 24); }
   }
 
-  const hit = (e) => { const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; return nodes.find((n) => (n.x - x) ** 2 + (n.y - y) ** 2 < n.r * n.r) || null; };
-  canvas.addEventListener("mousemove", (e) => { hover = hit(e); canvas.style.cursor = hover ? "pointer" : "default"; });
-  canvas.addEventListener("click", (e) => { const n = hit(e); if (n) inspect(n.w.id); });
+  function drawHives(ctx, t, dpr, w, h) {
+    if (!clusters.length) {
+      ctx.fillStyle = "#6b7280"; ctx.font = "12px Segoe UI, system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("No projects yet — add one to see its hive", w / 2, h / 2); return;
+    }
+    ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const c of clusters) {
+      const hv = c.hive; const busy = hv.working > 0; const hot = c === hoverHive;
+      ctx.save();
+      if (!busy) ctx.globalAlpha = hv.active || hot ? 0.82 : 0.55; // idle hives rest, dimmed
+      // hive halo
+      const glow = busy ? 0.55 + Math.sin(t / 420 + c.x * 0.01) * 0.25 : 0;
+      hex(ctx, c.x, c.y, c.reach); ctx.fillStyle = busy ? `rgba(245,185,66,${0.05 + glow * 0.05})` : "rgba(255,255,255,0.018)"; ctx.fill();
+      if (busy) { ctx.shadowColor = "rgba(245,185,66,0.85)"; ctx.shadowBlur = 16 + glow * 14; }
+      ctx.strokeStyle = hv.active ? "rgba(245,185,66,0.9)" : busy ? `rgba(245,185,66,${0.35 + glow * 0.4})` : hot ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.1)";
+      ctx.lineWidth = hv.active ? 2 : 1.2; ctx.stroke(); ctx.shadowBlur = 0;
+      // waiting on the user: a subtle rotating alert ring
+      if (hv.awaiting) {
+        ctx.save(); ctx.setLineDash([6, 5]); ctx.lineDashOffset = -t / 60; ctx.strokeStyle = "rgba(248,113,113,0.85)"; ctx.lineWidth = 1.6;
+        hex(ctx, c.x, c.y, c.reach + 7); ctx.stroke(); ctx.restore();
+      }
+      // selection flash after a click
+      if (flash && flash.id === hv.id) {
+        const p = Math.min(1, (t - flash.t0) / 700);
+        if (p < 1) { ctx.strokeStyle = `rgba(245,185,66,${1 - p})`; ctx.lineWidth = 3; hex(ctx, c.x, c.y, c.reach + 4 + p * 22); ctx.stroke(); } else flash = null;
+      }
+      // edges + golden sparks to working bees
+      for (const n of c.workers) {
+        const working = n.w.status === "working";
+        ctx.strokeStyle = working ? "rgba(245,185,66,0.5)" : "rgba(255,255,255,0.07)"; ctx.lineWidth = working ? 1.4 : 1;
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(n.x, n.y); ctx.stroke();
+        if (working) for (let k = 0; k < 2; k++) {
+          const p = ((t / 1300) + k / 2 + n.x * 0.002) % 1;
+          ctx.fillStyle = `rgba(253,224,71,${0.95 - p * 0.55})`; ctx.beginPath(); ctx.arc(c.x + (n.x - c.x) * p, c.y + (n.y - c.y) * p, 2.4, 0, TWO_PI); ctx.fill();
+        }
+      }
+      if (busy) for (let k = 0; k < 6; k++) { // orbiting sparks around an active hive
+        const a = t / 900 + (k * TWO_PI) / 6, rr = c.reach * (0.9 + 0.08 * Math.sin(t / 300 + k));
+        ctx.fillStyle = `rgba(253,224,71,${0.5 + 0.4 * Math.sin(t / 200 + k)})`; ctx.beginPath(); ctx.arc(c.x + Math.cos(a) * rr, c.y + Math.sin(a) * rr, 1.8, 0, TWO_PI); ctx.fill();
+      }
+      // worker hexes (fill tinted by provider / model colour, stroke by status)
+      for (const n of c.workers) {
+        const col = n.w.status === "working" ? "#60a5fa" : n.w.status === "done" ? "#34d399" : n.w.status === "queued" || n.w.status === "starting" ? "#fbbf24" : "#6b7280";
+        hex(ctx, n.x, n.y, n.r); ctx.fillStyle = "rgba(17,19,23,0.92)"; ctx.fill();
+        ctx.save(); ctx.globalAlpha *= 0.22; ctx.fillStyle = providerColor(n.w.providerId); ctx.fill(); ctx.restore();
+        ctx.strokeStyle = n === hover ? "#fff" : col; ctx.lineWidth = n.w.status === "working" ? 1.8 : 1.2; ctx.stroke();
+        ctx.fillStyle = providerColor(n.w.providerId); ctx.beginPath(); ctx.arc(n.x, n.y - n.r * 0.4, 2.6, 0, TWO_PI); ctx.fill();
+        ctx.fillStyle = "#d1d5db"; ctx.font = "600 8.5px Segoe UI, system-ui";
+        const name = String(beeDisplayName(n.w)).replace(/^worker-/, ""); ctx.fillText(name.length > 10 ? name.slice(0, 9) + "…" : name, n.x, n.y + 4);
+      }
+      // Queen hex
+      const pulse = busy ? 1 + Math.sin(t / 450) * 0.05 : 1;
+      hex(ctx, c.x, c.y, c.qr * pulse); ctx.fillStyle = busy ? "rgba(239,68,68,0.2)" : "rgba(239,68,68,0.1)"; ctx.fill();
+      ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#fecaca"; ctx.font = "600 10px Segoe UI, system-ui"; ctx.fillText("Queen", c.x, c.y - 4);
+      ctx.fillStyle = busy ? "#fde68a" : "#9ca3af"; ctx.font = "9px Segoe UI, system-ui"; ctx.fillText(busy ? `${hv.working} working` : "resting", c.x, c.y + 8);
+      // header: project name + status
+      const top = c.y - c.reach - 16;
+      ctx.font = "700 13px Segoe UI, system-ui"; ctx.fillStyle = hv.active ? "#fcd34d" : "#e5e7eb";
+      const title = hv.name.length > 26 ? hv.name.slice(0, 25) + "…" : hv.name; ctx.fillText(title, c.x, top);
+      // wave badge / progress under the cluster
+      const by2 = c.y + c.reach + 16;
+      const label = hv.wave ? `${hv.wave.title.length > 28 ? hv.wave.title.slice(0, 27) + "…" : hv.wave.title} · ${hv.wave.done}/${hv.wave.total}` : busy ? `${hv.working} working${hv.queued ? ` · ${hv.queued} queued` : ""}` : hv.awaiting ? "waiting on you" : `idle · ${hv.total} bee${hv.total === 1 ? "" : "s"}`;
+      ctx.font = "600 10px Segoe UI, system-ui"; const tw = ctx.measureText(label).width + 16;
+      ctx.fillStyle = hv.awaiting ? "rgba(248,113,113,0.16)" : busy ? "rgba(245,185,66,0.16)" : "rgba(255,255,255,0.05)";
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(c.x - tw / 2, by2 - 9, tw, 18, 9) : ctx.rect(c.x - tw / 2, by2 - 9, tw, 18); ctx.fill();
+      ctx.fillStyle = hv.awaiting ? "#fca5a5" : busy ? "#fde68a" : "#9ca3af"; ctx.fillText(label, c.x, by2);
+      if (hv.wave && hv.wave.total > 0) {
+        const bw = Math.max(60, tw - 10); ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(c.x - bw / 2, by2 + 12, bw, 3);
+        ctx.fillStyle = "#f5b942"; ctx.fillRect(c.x - bw / 2, by2 + 12, bw * Math.min(1, hv.wave.done / hv.wave.total), 3);
+      }
+      ctx.restore();
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  const toWorld = (e) => { const r = canvas.getBoundingClientRect(); const sx = e.clientX - r.left, sy = e.clientY - r.top; return mode === "all" ? { x: (sx - view.x) / view.k, y: (sy - view.y) / view.k } : { x: sx, y: sy }; };
+  const hit = (e) => {
+    const { x, y } = toWorld(e);
+    const list = mode === "all" ? clusters.flatMap((c) => c.workers) : nodes;
+    return list.find((n) => (n.x - x) ** 2 + (n.y - y) ** 2 < n.r * n.r) || null;
+  };
+  /** v1.2.30: the hive cluster under the pointer (its hex halo, Queen hex or header label). */
+  const hitHive = (e) => {
+    if (mode !== "all") return null;
+    const { x, y } = toWorld(e);
+    return clusters.find((c) => ((c.x - x) ** 2 + (c.y - y) ** 2 < (c.reach + 6) ** 2) || (Math.abs(c.x - x) < c.reach && y > c.y - c.reach - 30 && y < c.y - c.reach)) || null;
+  };
+  /** v1.2.30: select / focus a hive (the view, mode and zoom are kept). */
+  function selectHive(id) {
+    const c = clusters.find((x) => x.hive.id === id);
+    if (!c) return false;
+    flash = { id, t0: performance.now() };
+    for (const x of clusters) x.hive.active = x.hive.id === id;
+    onSelectProject?.(id);
+    return true;
+  }
+  canvas.addEventListener("mousemove", (e) => {
+    if (drag) { view.x = drag.vx + (e.clientX - drag.x); view.y = drag.vy + (e.clientY - drag.y); if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) { drag.moved = true; userView = true; } return; }
+    hover = hit(e); hoverHive = hover ? null : hitHive(e); canvas.style.cursor = hover || hoverHive ? "pointer" : mode === "all" ? "grab" : "default";
+  });
+  canvas.addEventListener("mousedown", (e) => { if (mode === "all" && e.button === 0) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; });
+  window.addEventListener("mouseup", () => { if (drag) setTimeout(() => { drag = null; }, 0); });
+  canvas.addEventListener("click", (e) => {
+    if (drag?.moved) return;
+    const n = hit(e);
+    if (mode === "all") {
+      const c = n ? clusters.find((x) => x.workers.includes(n)) : hitHive(e);
+      if (c) selectHive(c.hive.id);
+      if (n) inspect(n.w.id);
+      return;
+    }
+    if (n) inspect(n.w.id);
+  });
+  canvas.addEventListener("wheel", (e) => {
+    if (mode !== "all") return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect(); const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const k = Math.max(0.25, Math.min(3, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view = { k, x: sx - ((sx - view.x) / view.k) * k, y: sy - ((sy - view.y) / view.k) * k }; userView = true;
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => { if (mode === "all") { userView = false; fitAll(); } });
 
   function renderTable() {
     const rows = [...workers].filter((w) => w.role !== "queen").reverse().slice(0, 100);
@@ -135,10 +380,17 @@ export function createBoard(root, { onStop } = {}) {
   }
 
   return {
-    setWorkers(list) { workers = Array.isArray(list) ? list : []; renderTable(); layout(); if (selected && insp.classList.contains("open")) inspect(selected); },
+    setWorkers(list) { workers = Array.isArray(list) ? list : []; renderTable(); layout(); if (mode === "all" && !userView) fitAll(); if (selected && insp.classList.contains("open")) inspect(selected); },
     setCouncil(c) { council = c || council; },
-    show() { visible = true; layout(); renderTable(); if (!raf) raf = requestAnimationFrame(draw); },
+    show() { visible = true; layout(); if (mode === "all" && !userView) fitAll(); renderTable(); if (!raf) raf = requestAnimationFrame(draw); },
+    // v1.2.30 All Hives
+    setMode, getMode: () => mode, selectHive, fitAll: () => { userView = false; fitAll(); },
+    refresh() { layout(); if (mode === "all" && !userView) fitAll(); },
+    hiveClusters: () => clusters.map((c) => ({ id: c.hive.id, name: c.hive.name, active: c.hive.active, working: c.hive.working, awaiting: c.hive.awaiting, glowing: c.hive.working > 0, workers: c.workers.length, wave: c.hive.wave, ...worldToScreen(c) })),
     hide() { visible = false; cancelAnimationFrame(raf); raf = 0; },
     inspect,
   };
+
+  /** Screen-space (CSS px, canvas-relative) centre + radius of a cluster. */
+  function worldToScreen(c) { return { sx: c.x * view.k + view.x, sy: c.y * view.k + view.y, sr: c.reach * view.k }; }
 }

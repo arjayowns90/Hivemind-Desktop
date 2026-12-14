@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
+import { createOauthUsageCache } from "./claude_oauth_usage.mjs";
 
 export const WEEK_HOURS = 168;
 export const PACE_PER_HOUR = 100 / WEEK_HOURS; // 0.5952 %/h
@@ -18,6 +19,7 @@ export const DEFAULT_PATHS = {
   fableRl: path.join(HOME, ".gemini", "config", "fable_rate_limits.json"),
   codexRl: path.join(HOME, ".gemini", "config", "codex_rate_limits.json"),
   codexSessions: path.join(HOME, ".codex", "sessions"),
+  browserUsage: path.join(HOME, ".gemini", "config", "hivemind_browser_usage.json"),
 };
 
 function readJson(p) {
@@ -86,6 +88,40 @@ export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execHidden
       resolve(parsed);
     });
   });
+}
+
+/**
+ * v1.2.30: Hivemind's own browser-usage snapshot (~/.gemini/config/hivemind_browser_usage.json) for the Google seats:
+ * { google_claude: { weekly_used, weekly_resets_at, weekly_at, five_h_used, five_h_resets_at, five_h_at },
+ *   google_gemini: { ... } } -> { gclaude, gemini } readings (either may be absent). Used only to fill a window the
+ * live `agy usage` probe did not report (agy missing / signed out / timed out). Never throws.
+ */
+export function readBrowserUsage(filePath) {
+  const j = filePath ? readJson(filePath) : null;
+  if (!j || typeof j !== "object") return null;
+  const ms = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : null; };
+  const one = (o) => {
+    if (!o || typeof o !== "object") return null;
+    const weeklyPct = validPct(o.weekly_used); const fiveHPct = validPct(o.five_h_used);
+    if (weeklyPct == null && fiveHPct == null) return null;
+    return { source: "browser", weeklyPct, weeklyResetsAt: weeklyPct != null ? ms(o.weekly_resets_at) : null, weeklyAt: ms(o.weekly_at) || ms(o.updated_at) || 0,
+      fiveHPct, fiveHResetsAt: fiveHPct != null ? ms(o.five_h_resets_at) : null, fiveHAt: ms(o.five_h_at) || ms(o.updated_at) || 0, at: ms(o.updated_at) || ms(j.updated_at) || 0 };
+  };
+  const out = {}; const gc = one(j.google_claude); const gm = one(j.google_gemini);
+  if (gc) out.gclaude = gc; if (gm) out.gemini = gm;
+  return Object.keys(out).length ? out : null;
+}
+/** Fill the windows an agy reading lacks from a browser reading (the live agy value always wins when present). */
+export function fillFromBrowser(agyReading, browser) {
+  if (!browser) return agyReading;
+  const providers = { ...(agyReading?.providers || {}) };
+  for (const [id, b] of Object.entries(browser)) {
+    const a = providers[id] ? { ...providers[id] } : { source: "browser", at: b.at };
+    if (a.weeklyPct == null && b.weeklyPct != null) Object.assign(a, { weeklyPct: b.weeklyPct, weeklyResetsAt: b.weeklyResetsAt, weeklyAt: b.weeklyAt });
+    if (a.fiveHPct == null && b.fiveHPct != null) Object.assign(a, { fiveHPct: b.fiveHPct, fiveHResetsAt: b.fiveHResetsAt, fiveHAt: b.fiveHAt });
+    providers[id] = a;
+  }
+  return { ...(agyReading || { ok: false, buckets: {} }), providers };
 }
 
 /** Background polls reuse agy usage for 3 minutes; a manual Refresh (force: true) is always instant. */
@@ -221,11 +257,14 @@ export function fiveHPacePct(resetsAt, nowMs = Date.now()) {
   return +(Math.max(0, Math.min(100, (1 - rem / FIVE_H_MS) * 100))).toFixed(2);
 }
 
-/** Drop expired windows: a passed weekly reset -> unknown; a passed 5h reset -> 0 %. */
+/**
+ * Expired windows: a passed 5h reset -> 0 %. v1.2.30: a passed WEEKLY reset -> 0 % too (flagged weeklyExpired, so the UI
+ * shows a subtle "reset" tag until a post-reset reading arrives) instead of null, which dropped the whole bar.
+ */
 export function normalizeReading(r, nowMs = Date.now()) {
   if (!r) return null;
   const out = { ...r };
-  if (out.weeklyResetsAt && nowMs >= out.weeklyResetsAt) { out.weeklyPct = null; out.weeklyResetsAt = null; out.weeklyExpired = true; }
+  if (out.weeklyResetsAt && nowMs >= out.weeklyResetsAt) { out.weeklyPct = 0; out.weeklyResetsAt = null; out.weeklyExpired = true; }
   if (out.fiveHResetsAt && nowMs >= out.fiveHResetsAt) { out.fiveHPct = 0; out.fiveHResetsAt = null; out.fiveHResetPassed = true; }
   if (!out.fiveHResetsAt && out.fiveHPct && out.fiveHAt && nowMs - out.fiveHAt > FIVE_H_MS) { out.fiveHPct = null; }
   return out;
@@ -268,6 +307,7 @@ export function buildTelemetry({ providers = {}, readings = {}, nowMs = Date.now
       fiveHResetsAt: r?.fiveHResetsAt ?? null,
       fiveHPacePct: fPace,
       fiveHResetPassed: Boolean(r?.fiveHResetPassed),
+      weeklyResetPassed: Boolean(r?.weeklyExpired), // v1.2.30: weekly window reset, no post-reset reading yet (0 %)
       updatedAt: r?.at || r?.weeklyAt || r?.fiveHAt || null,
     };
   }
@@ -421,17 +461,35 @@ export const TELEMETRY_MAX_AGE_MS = 120_000;
  *    (forced agy read). Concurrent callers share ONE in-flight refresh. Used before every routing decision so the
  *    85 % / 98 % caps are never checked against stale numbers.
  */
-export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = AGY_USAGE_TTL_MS, agyRunner, now = () => Date.now() } = {}) {
+/** v1.2.30: hard per-probe bound for a telemetry refresh (agy usage, ...); a stalled probe never hangs Refresh. */
+export const PROBE_TIMEOUT_MS = 12_000;
+/** Resolve `promise`, or `fallback()` once `ms` passed (the timer never keeps the process alive). */
+export function withTimeout(promise, ms, fallback) {
+  let timer;
+  const t = new Promise((resolve) => { timer = setTimeout(() => resolve(fallback()), ms); timer.unref?.(); });
+  return Promise.race([Promise.resolve(promise).catch(() => fallback()), t]).finally(() => clearTimeout(timer));
+}
+
+export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = AGY_USAGE_TTL_MS, agyRunner, now = () => Date.now(), probeTimeoutMs = PROBE_TIMEOUT_MS, oauthUsage = null } = {}) {
   const P = { ...DEFAULT_PATHS, ...paths };
+  // the user's real browser-usage file is never read under the test runner unless a test points at its own copy
+  if (process.env.NODE_TEST_CONTEXT && !paths.browserUsage) P.browserUsage = null;
   const agy = createAgyUsageCache({ getAgyPath, ttlMs, runner: agyRunner });
+  // v1.2.30 live Claude / Fable usage (Claude Code OAuth usage endpoint); null = off (tests, injected homes)
+  const oauth = oauthUsage && (oauthUsage.credsPath || oauthUsage.credsPaths?.length || oauthUsage.keychain) ? createOauthUsageCache({ ...oauthUsage, now }) : null;
   let last = null; let lastAt = 0; let refreshing = null; let refreshCount = 0;
   const get = async ({ force = false } = {}) => {
-    const providers = await getProviders();
+    const [providers, agyReading, live] = await Promise.all([
+      getProviders(),
+      withTimeout(agy.get({ force }), probeTimeoutMs, () => ({ ...(agy.peek() || { buckets: {}, providers: {} }), ok: Boolean(agy.peek()?.ok), error: "agy usage timed out", cached: true })),
+      oauth ? withTimeout(oauth.get({ force }), probeTimeoutMs, () => null) : null,
+    ]);
     const nowMs = now();
+    const okLive = live?.ok ? live : null; // an error / changed shape / offline falls back to the rate-limit files
     const readings = {
-      agy: await agy.get({ force }),
-      claude: mergeClaudeReadings(readClaudeRateLimits(P.claudeRl, "claude"), P.ownClaudeRl ? readClaudeRateLimits(P.ownClaudeRl, "claude") : null),
-      fable: mergeClaudeReadings(readClaudeRateLimits(P.fableRl, "fable"), P.ownFableRl ? readClaudeRateLimits(P.ownFableRl, "fable") : null),
+      agy: P.browserUsage ? fillFromBrowser(agyReading, readBrowserUsage(P.browserUsage)) : agyReading,
+      claude: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.claudeRl, "claude"), P.ownClaudeRl ? readClaudeRateLimits(P.ownClaudeRl, "claude") : null), okLive?.claude || null),
+      fable: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.fableRl, "fable"), P.ownFableRl ? readClaudeRateLimits(P.ownFableRl, "fable") : null), okLive?.fable || null),
       codex: readCodexRateLimits({ sessionsDir: P.codexSessions, overridePath: P.codexRl, nowMs }),
     };
     last = buildTelemetry({ providers, readings, nowMs });

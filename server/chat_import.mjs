@@ -212,7 +212,7 @@ export const SYSTEMISH = /^\s*<(?:environment_context|user_instructions|command-
 // folders Live Folder Sync watches. Those runs are Hivemind-internal: their prompts (the Queen context frame, worker
 // briefs, Direct handoffs) and the Queen's raw structured protocol replies must never become visible chat turns.
 export const HMD_QUEEN_CONTEXT_HEAD = "# Hivemind Desktop — Queen Bee context";
-const HMD_TASK_TYPES = "code|fix|build|test|read_heavy|web_research|summarize|boilerplate";
+const HMD_TASK_TYPES = "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|read|audit";
 const HMD_INTERNAL_PROMPT_RES = [
   /^#\s*Hivemind Desktop\s*[—-]+\s*Queen Bee context/, // Queen context frame (fresh, resumed and review turns)
   new RegExp(`^(?:Project: [^\\n]{1,1200}\\n)?(?:Isolated git worktree: [^\\n]{1,1200}\\n)?Task type: (?:${HMD_TASK_TYPES})\\s*$`, "m"), // worker bee brief

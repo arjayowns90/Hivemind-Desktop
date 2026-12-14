@@ -433,7 +433,9 @@ const BUILTINS = {
   "Minimalist Gen 1": () => row([
     col([T(["threads"]), T(["metrics"])], [72, 28]),
     stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
-    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [32, 20, 16, 32]), // v1.2.1: taller 4-section Bees panel
+    // v1.2.1: taller 4-section Bees panel. v1.2.30: at 1440 x 900 Live Usage + Protocol fit in full, Model Controls as
+    // priority chips, Bees compact (web/dock_density.js) - zero inner scrollbars.
+    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [35, 18, 17, 30]),
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
     stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
@@ -965,12 +967,15 @@ export const railPx = (kind) => (kind === "slim40" ? SLIM_PX : kind === "icon64"
 /** v1.2.18: narrowest drag width of the left sidebar panels (the ultra-thin icon rail). */
 export const SIDEBAR_MIN_PX = 52;
 export const SIDEBAR_RAIL_PANELS = Object.freeze(["threads", "metrics"]);
+/** v1.2.30: shortest pane heights of the right-dock panels = their single-strip ultra-thin form (web/dock_density.js),
+ *  title bar included: a splitter stops there, so the strip is never squeezed or clipped. */
+export const DENSITY_FLOOR_PX = Object.freeze({ charts: 42, models: 54, protocol: 50, bees: 50 });
 /** Smallest pane sizes (w, h in px): roughly one title bar high; list panes may be narrower. */
 export const DEFAULT_MIN_SIZES = Object.freeze(Object.fromEntries(PANEL_IDS.map((p) => [p, Object.freeze({
   // v1.2.18: the Projects & Threads sidebar (and the System Metrics card stacked under it) can be dragged down to a
   // 52 px icon rail (its <= 84 px container query shows centered icons only).
   w: SIDEBAR_RAIL_PANELS.includes(p) ? SIDEBAR_MIN_PX : RAIL_PANELS.includes(p) ? 120 : p === COMMANDS_PANEL ? 120 : 150,
-  h: p === COMMANDS_PANEL ? 40 : 60,
+  h: p === COMMANDS_PANEL ? 40 : DENSITY_FLOOR_PX[p] ?? 60,
 })])));
 /** Smallest size of a node along `axis` ("w" | "h"): stacks take their largest panel minimum; a split adds them up
  *  along its own direction and takes the largest across it. Closed nodes need nothing. */

@@ -201,7 +201,9 @@ describe("2. true CLI session continuity", () => {
     assert.equal(calls.length, 4, "exactly one retry");
   });
 
-  test("HTTP: an imported Claude chat continues its native session in its recorded folder (importedCwd)", async (t) => {
+  // v1.2.30: replying to an imported chat forks it into a new native Hivemind thread (the import stays a read-only live
+  // mirror, so its CLI session is never resumed or written to). The fork keeps the recorded folder (importedCwd).
+  test("HTTP: a reply to an imported Claude chat runs on a native fork in its recorded folder (importedCwd); the import is untouched", async (t) => {
     const calls = [];
     const s = await makeServer({
       providers: { fable: queenProv("claude") },
@@ -212,10 +214,14 @@ describe("2. true CLI session continuity", () => {
     s.app.store.setActiveProject(proj.id);
     const cwd = tmp("recorded-cwd");
     const { thread } = s.app.store.importThread({ title: "imported", importedFrom: "claude", importedKey: "claude:abc", resumeSessionId: "44444444-dddd-4eee-8fff-000000000004", importedCwd: cwd, messages: [{ role: "user", text: "old" }, { role: "assistant", text: "old answer" }] });
-    await s.post(`/api/threads/${thread.id}/message`, { text: "keep going" });
-    await waitFor(() => msgs(s, thread.id).some((m) => m.text === "continued"), { what: "continued" });
-    assert.equal(calls[0].resume, "44444444-dddd-4eee-8fff-000000000004");
-    assert.equal(calls[0].cwd, cwd, "importedCwd wins over the active project for an unassigned imported thread");
+    const before = JSON.stringify(msgs(s, thread.id));
+    const r = await s.post(`/api/threads/${thread.id}/message`, { text: "keep going" });
+    assert.equal(r.forkedFromImported, thread.id); assert.ok(r.threadId && r.threadId !== thread.id);
+    await waitFor(() => msgs(s, r.threadId).some((m) => m.text === "continued"), { what: "continued" });
+    assert.equal(calls[0].resume, undefined, "the imported CLI session is never resumed (no writes into the mirrored session)");
+    assert.equal(calls[0].cwd, cwd, "importedCwd wins over the active project for an unassigned imported chat's fork");
+    assert.equal(JSON.stringify(msgs(s, thread.id)), before, "the imported thread got nothing");
+    assert.equal(s.app.store.getThread(r.threadId).importedFrom, undefined); assert.equal(s.app.store.getThread(r.threadId).projectId, null);
     const gone = s.app.store.importThread({ title: "gone", importedFrom: "claude", importedKey: "claude:gone", importedCwd: path.join(tmpRoot, "does-not-exist"), messages: [{ role: "user", text: "x" }] }).thread;
     assert.equal(s.app.orchestrator.projectFor(gone).path, proj.path, "a vanished importedCwd falls back to the active project");
   });
@@ -599,11 +605,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.29 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.30 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.29");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
+    assert.equal(pkg.version, "1.2.30");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.30");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.30"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

@@ -121,7 +121,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
     runners: { ...runners, startRun: demoStartRun },
     discover: async () => ({ at: Date.now(), clis: { claude: { cli: "claude", found: true, path: "demo" }, codex: { cli: "codex", found: true, path: "demo" }, agy: { cli: "agy", found: true, path: "demo" }, qwen: { cli: "qwen", found: true, path: "demo" }, copilot: { cli: "copilot", found: false } }, local: { ollama: { reachable: true, models: PROVIDERS.ollama.models } }, providers: PROVIDERS }),
     agyRunner: async () => agy,
-    telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json") },
+    telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json"), browserUsage: path.join(dataDir, "browser-usage.json") },
     metricsOptions,
     homeDir,
     // generic demo hardware specs for screenshots (live RAM / CPU readings stay real)

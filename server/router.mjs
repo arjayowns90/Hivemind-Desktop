@@ -22,7 +22,44 @@ export function workerCap(safety) {
 export const CHEAP_TASKS = new Set(["read_heavy", "web_research", "summarize", "boilerplate"]);
 export const CODE_TASKS = new Set(["code", "fix", "build", "test"]);
 export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
-export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS];
+/** v1.2.30: read-only "scout" work (bulky reads, history mining, repo-wide audits) routed to the Scout model slot. */
+export const SCOUT_TASKS = new Set(["scout", "read", "audit"]);
+export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS, ...SCOUT_TASKS];
+/** v1.2.30: per-task routing slots (settings.taskModels) and their defaults. */
+export const TASK_MODEL_SLOTS = Object.freeze(["scout"]);
+export const TASK_MODEL_LABELS = Object.freeze({ scout: "Scout / Big Reads & Audits" });
+export const DEFAULT_SCOUT_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
+export const DEFAULT_TASK_MODELS = Object.freeze({ scout: DEFAULT_SCOUT_MODEL });
+
+/** Is this dispatch item a read-only scout job (role "scout" or taskType scout / read / audit)? */
+export function isScoutItem(item) {
+  return Boolean(item) && (item.role === "scout" || item.scout === true || SCOUT_TASKS.has(item.taskType));
+}
+
+/**
+ * v1.2.30: pick the provider + model for a scout item. The configured slot (settings.taskModels.scout, default
+ * Sonnet 5.5 Medium) wins when its seat is installed, enabled, not on SAVE and not exhausted; otherwise the cheapest
+ * eligible non-SAVE fast worker is used (local -> budget -> worker pool, via the read_heavy route). SAVE is never
+ * bypassed and the protocol gate always applies. Returns a pickForTask-shaped result plus { model, effort, scout }.
+ */
+export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exclude = [] } = {}) {
+  const cfg = slot && typeof slot === "object" && typeof slot.providerId === "string" ? slot : DEFAULT_SCOUT_MODEL;
+  const providers = state.providers || {};
+  if (state.protocol === "end_now") return { ok: false, providerId: null, reason: "protocol end_now: no new work", blocked: "protocol" };
+  const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { maxWorkers: workerCap(state.safety) });
+  if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };
+  const effort = typeof cfg.effort === "string" && cfg.effort ? cfg.effort : null;
+  let p = providers[cfg.providerId];
+  if (cfg.providerId === "local") p = rankCandidates(state, Object.values(providers).filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
+  const skip = new Set(exclude);
+  if (p && !skip.has(p.id) && eligible(p) && !p.queenOnly && p.prio !== "save" && !isExhausted(p, "worker", state)) {
+    return { ok: true, providerId: p.id, provider: p, model: typeof cfg.model === "string" ? cfg.model : "", effort, scout: true, reason: `scout -> ${p.id}${cfg.model ? ` ${cfg.model}` : ""} (Scout slot)` };
+  }
+  const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : !eligible(p) ? "unavailable" : "at its cap";
+  const fb = pickForTask("read_heavy", state, { loop, exclude: [...skip, cfg.providerId, "fable"] });
+  if (!fb.ok) return { ...fb, reason: `scout: ${cfg.providerId} ${why}; ${fb.reason}` };
+  return { ...fb, model: null, effort, scout: true, fallback: true, reason: `scout: ${cfg.providerId} ${why} -> cheapest fast worker (${fb.reason})` };
+}
 
 /** Manual slash shortcuts -> provider ids. Normal chat (no slash) goes straight to Queen Bee. */
 export const SLASH_PROVIDERS = {

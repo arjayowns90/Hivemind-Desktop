@@ -117,6 +117,8 @@
   <section class="dpanel fill view" data-panel="chat" id="view-chat">
     <!-- v1.2.1: first-launch bar for the CLIs picked on the installer's "Select Installed AI CLIs" page -->
     <div class="setup-bar" id="setupBar" role="status" hidden></div>
+    <!-- v1.2.30: slim centered title header (active thread title + source / project tag) -->
+    <div class="chat-head" id="chatHead" aria-live="polite"><div class="ch-inner"><span class="ch-title" id="chatHeadTitle">New chat</span><span class="ch-tag" id="chatHeadTag" hidden></span></div></div>
     <div class="chat-scroll" id="chatScroll"><div class="chat" id="chatList"></div></div>
     <!-- v1.2.2 Side Preview Panel: images referenced in chat (zoom / fit, Explorer, default app) or a second thread
          ("Split into side pane"), docked on the right of the chat; drag its left edge to resize, × or Esc to close. -->

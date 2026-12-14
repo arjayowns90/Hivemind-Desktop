@@ -290,7 +290,8 @@ describe("plan tooltips UI (real headless Chrome)", { skip: findBrowser() ? fals
       const cardH = await page.evaluate(`document.querySelector('#models .mcard[data-id="codex"]').getBoundingClientRect().height`);
       for (const [id, plan] of [["claude", "Plan: Claude Max (20×)"], ["codex", "Plan: ChatGPT Pro"], ["gemini", "Plan: Google AI Ultra"]]) {
         await away();
-        const pt = await center(`#models .mcard[data-id="${id}"] .mc-name`); assert.ok(pt, `card ${id} visible`);
+        // v1.2.30: the #n badge shows in both the card and the (auto density) chip form
+        const pt = await center(`#models .mcard[data-id="${id}"] .mc-head > .n`); assert.ok(pt, `card ${id} visible`);
         await page.hoverAt(pt.x, pt.y);
         await page.waitFor(`!document.getElementById("tooltip").hidden`, 3000);
         const tt = await page.evaluate(`(() => { const t = document.getElementById("tooltip"); const r = t.getBoundingClientRect(); return { text: t.textContent, inView: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight }; })()`);

@@ -2,6 +2,162 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.30
+
+**Unlimited finished bee history**
+- **Fixed:** finished bees are no longer silently deleted. Every worker save used to cut the list down to the newest
+  200 records, so older bees vanished from the Bees panel and the Inspector. The whole history is now kept. A sanity
+  ceiling of 25,000 records only ever drops the oldest *finished* bees, never a queued or working one.
+- **Fixed:** worker timestamps saved as ISO strings (hand-merged or imported history) are converted to epoch
+  milliseconds when the state file loads. Numeric timestamps are left exactly as they are, and a missing `endedAt`
+  is filled from `finishedAt`.
+
+**Fast, paginated Bees panel**
+- **Changed:** Queued and Buzzing Now bees are always shown in full at the top. Finished bees show the newest **50**
+  cards, sorted by when each bee finished (numbers and ISO strings alike). A **Show 50 more (X remaining)** button
+  and a **Show all** link load the rest, so a history of 600 to 2,000+ bees stays fast.
+- **New:** the Finished header keeps the true total, and a row of per-status totals (**✓ Done (N)**, **✕ Failed (N)**,
+  **• Stopped (N)**) counts the whole history, not just the visible cards.
+- **New:** once the history is longer than one page, a **Filter finished bees** box searches every finished bee by
+  name, task, summary, model, wave or id. Escape clears it.
+
+**Queen Bee quota protection: auto-delegate bulky reads & scouting**
+- **New:** a **Scout / Big Reads & Audits** task-routing slot. A bee dispatched with `role: "scout"` (or task type
+  `scout`, `read` or `audit`) always runs **read-only** on the Scout model: **Sonnet 5.5 · Medium** (Claude Code) by
+  default. If that seat is on **SAVE**, signed out or at its cap, the cheapest available non-SAVE fast worker takes
+  the job (local, then budget, then the worker pool). SAVE is never bypassed, and Queen Bee's own Fable seat is never
+  used as a scout.
+- **New:** **Settings › Smart Capability Routing › Task Routing** has an **Auto-delegate bulky reads & scouting**
+  toggle (on by default), with the **Scout / Big Reads model** picker (any model in the catalog), an Effort picker
+  and a Reset button right next to it. Every change saves immediately.
+- **Changed:** while the toggle is on, Queen Bee's instructions tell her never to spend Fable quota on large file
+  scans, chat or history mining, repo-wide audits, heavy grepping or bulk copy / summarize jobs. She sends a cheap
+  read-only scout bee first, then decides, plans and reviews from its short brief. Resumed sessions get a one-line
+  reminder. With the toggle off she only gets a short note that scouts are available.
+- Both settings are saved in the app's state file (`autoDelegateReads`, `taskModels.scout`). Invalid values are
+  rejected when saving and reset to the defaults when loading, and older state files pick up the defaults.
+
+**All Hives: a multi-project honeycomb graph**
+- **New:** a **This Project | All Hives** toggle in the **Board & Graph** honeycomb header. **This Project** is the
+  same single-project graph as before.
+- **All Hives** draws every project as its own honeycomb cluster, laid out in a balanced grid. Each cluster shows a
+  Queen hex, the project name, the current `planned.md` wave with its progress (or the working / idle count), and up
+  to 12 active or recent worker hexes tinted by provider.
+- Hives with working bees glow and pulse with golden sparks. Idle hives are dimmed. A hive waiting on you (a plan
+  approval, a choice card or a permission card) gets a dashed alert ring.
+- Click a hive (its Queen hex, its name or a worker hex) to switch to that project. The graph stays in All Hives and
+  keeps its zoom. Use the mouse wheel to zoom and drag to pan. **⤢ Fit** or a double-click fits every hive back on
+  screen. The layout works for 1 project or many, and the mode is remembered.
+
+**Sidebar pill cards**
+- **Changed:** each sidebar group (**Hivemind**, **Antigravity**, **Claude Code**, **GPT / Codex**) is now one rounded
+  card. Folded, it is a clean full-width pill. Unfolded, the same card grows downward and the group's project folders
+  and chats sit inside it, inset from the edges, with a subtle divider under the header. The header is always wider
+  than the chats it holds.
+- Opening a group slides its rows in (no motion with reduced-motion on). Click-to-toggle, keyboard Enter / Space, the
+  active-chat highlight, project folder rows, dragging a chat into its own pane and the right-click menus all work as
+  before. The narrow icon rail keeps its own look.
+
+**Right dock: no inner scrollbars, automatic ultra-thin mode**
+- **New:** **Live Usage**, **Model Controls**, **Protocol & Wave** and **Bees** pick their own density from the room
+  their pane has: **normal**, then **compact**, then **ultra-thin**. Each panel uses the roomiest form that fits, so
+  none of them shows an inner scrollbar or a half-clipped row at any height.
+  - **Live Usage:** both bar charts (slimmer bars at compact height). Ultra-thin keeps only the header strip with the
+    live % pills and the Minimal toggle.
+  - **Model Controls:** the model cards. Compact turns them into one-line priority chips (`#1 G-Opus 52% NORMAL`)
+    that wrap. Ultra-thin is a single strip of chips, with the priority shown as a coloured dot. Chips still drag
+    left / right to reorder, the pill or dot still cycles BURN / NORMAL / SAVE on click, and the tooltips stay.
+  - **Protocol & Wave:** toolbar plus wave card. Compact puts the wave on one line. Ultra-thin is a single toolbar
+    row with an inline wave progress badge.
+  - **Bees:** the panel itself never scrolls; only the Finished archive scrolls, inside itself, with its header
+    pinned. Compact folds the Queen card to one line and drops the empty-state boxes. Ultra-thin is one summary strip
+    (`👑 Queen Standby · 0 Queued · 0 Buzzing · 569 Done`).
+- **Fixed:** no more 1-pixel scrollbar just before a panel shrinks. **Live Usage**, **Model Controls** and **Protocol
+  & Wave** can no longer paint a scrollbar at any height. Each one now switches to its next, thinner form about a pixel
+  *before* its content would overflow, not after. It only goes back to the roomier form once there is clearly room
+  again, so it never flickers while you hold a divider at the edge. A pixel-by-pixel test (4 px steps, from normal
+  down to the smallest strip and back up) checks this at every step. The Bees **Finished** archive keeps its own
+  scroll, but its scrollbar only appears while the pointer is over it.
+- **New:** dragging a right-dock divider stops at each panel's ultra-thin strip (Live Usage 42 px, Model Controls
+  54 px, Protocol & Wave 50 px, Bees 50 px, title bar included), so a panel can no longer be squeezed into a clipped
+  sliver. Dragging well past the strip still docks the pane to an edge tab, as before.
+- **Changed:** the default *Minimalist Gen 1* right column is rebalanced (35 / 18 / 17 / 30). At 1440 × 900, Live
+  Usage and Protocol & Wave show in full, Model Controls shows its chips and Bees is compact, with zero inner
+  scrollbars. Saved layouts keep their own sizes.
+
+**Imported chats: muted top-bar project picker + a centered chat title**
+- **Fixed:** opening an imported chat that is not in any project folder used to leave the top-bar project picker
+  naming an unrelated project. It now shows a muted **— Imported** state (and a short note in its menu). Picking a
+  project from the menu switches normally, and an imported chat that *is* assigned to a project folder shows that
+  project as usual.
+- **New:** a slim (30 px) centered header at the top of the chat shows the open chat's title (truncated, full title
+  on hover) and a subtle tag: **Antigravity**, **Claude Code** or **Codex** for imported chats, or the project name
+  for native chats. It updates at once when you switch chats, rename one or start a new chat.
+- **New:** replying to an imported Antigravity / Claude Code / Codex chat now forks it automatically. Its full
+  history is copied into a brand-new native Hivemind chat, your message (or slash command) is sent there, and the view
+  switches to it. The imported chat itself gets nothing and keeps live-syncing as a clean read-only mirror. No project
+  is created; the fork keeps the import's project (or none). While an imported chat is open, the chat box reads
+  *Reply to fork into a new Hivemind chat…*. Assigning an imported chat to a project folder works as before.
+- **New:** **Edit & Resend** on a message in an imported chat also forks. The history is copied into a new native
+  chat, the edit is applied and resent there, and the view switches to it. The imported chat is never changed. An
+  invalid edit (empty text, or a message that isn't yours) is refused before any copy is made.
+
+**Custom backgrounds: global, per panel, and local folder slideshows**
+- **New:** **Settings › Appearance & Customizer › Global Background & Folder Slideshow**: None, Pattern, Image or
+  **Folder slideshow** for the whole app. Pick a local image folder (native folder picker in the desktop app), a hang
+  time (**15s, 30s, 1m, 5m, 15m, 30m, 1h** or a custom number of seconds), a transition (**Crossfade**, **Ken Burns
+  zoom**, **Slide**, **Blur dissolve**, **Instant**), the transition speed, **Shuffle / In order**, and **Prev /
+  Pause / Next**. The slideshow stops all its timers while the window is hidden or minimised.
+- **New:** **Per-Panel Backgrounds**: give any dock panel (Chat, sidebar, Live Usage, Model Controls, Protocol &
+  Wave, Bees, Plan, Board & Graph, Diffs, CLI Terminal and more) its own image or folder slideshow, set it to None, or
+  reset it to the global background with one click. Panels without an override follow the global background.
+- **New: Chat → Project → Global.** The Chat pane now picks its background in this order: **this chat**, then
+  **this project** (shared by every chat in that project, e.g. your game's `ConceptArt` folder), then the **Chat**
+  panel override, then the **global** background. Side and dock panels keep their own per-panel backgrounds.
+- **New:** folder slideshows **include subfolders** by default, so a project pointed at `ConceptArt/` cycles the
+  images in every subfolder too. This goes at most 5 folders deep and up to 2,000 images. Turn it off with the
+  **Include subfolders** checkbox in the slideshow settings.
+- **New:** right-click the Chat pane › **Background ▸**: *This chat: Set image… / Set slideshow folder…*, *Clear this
+  chat background* (when set), *This project (name): Set image… / Set slideshow folder…* and *Clear project
+  background* (whenever the chat belongs to a project), *Global: Set image / slideshow…* and *Background &
+  slideshow settings…*.
+- **New:** **Settings › Appearance & Customizer › Project Backgrounds**, right under Per-Panel Backgrounds, lists
+  every project with **Image… | Folder… | None | Reset**.
+- **New:** right-click any other panel header or empty panel space › **Background ▸**: *Set panel image…*, *Set panel
+  slideshow folder…*, *Background & slideshow settings…* (opens Settings on that panel), *Reset panel to global
+  background* (when the panel has an override) and *Set global background image / slideshow…*. Text fields, selected
+  text and links keep their own menus.
+- **Security:** slideshow images are served only from folders you picked (global, panel, project or chat). A file
+  must sit inside that folder, at most 5 subfolders deep, with plain folder and file names (no `../`, no `\`, no
+  drive letters) and a `.png`, `.jpg`, `.jpeg`, `.webp` or `.avif` extension. Its real location on disk must still be
+  inside the picked folder. The subfolder scan never follows symlinks or junctions, and a file reached through one is
+  refused. Panel, project and chat images are uploaded with the same size and file-signature checks as the global
+  image.
+- Saved in the app's settings as `bgMode`, `bgSlideshow` (incl. `includeSubfolders`), `panelBackgrounds`,
+  `projectBackgrounds` and `threadBackgrounds`. Bad values are rejected when saving and fall back to the defaults
+  when loading.
+
+**Live usage fixes**
+- **Fixed:** the top-bar **Refresh** button could stay stuck gold when a usage probe stalled or failed. Clicks while
+  a refresh is running are now ignored, every probe is bounded to 12 seconds on the server, the request is cancelled
+  after 12 seconds in the app, and the button always returns to normal.
+- **Fixed:** after a weekly limit reset, the provider's bar (most often the red **Fable** bar) disappeared from the
+  **Live Weekly** chart until the next CLI turn. An expired weekly reading now shows as a plain **0 %** bar (no badge
+  or pill over the track; only the hover tooltip mentions the reset) until a fresh reading arrives, and the Weekly and 5-Hour charts always list the same providers in the same
+  order (**G-Opus, Opus, Fable, Astra, Neon**).
+- **New:** Claude and Fable usage is read live from Claude Code's own usage endpoint (the same read-only call the
+  Claude Code app makes, no tokens spent), so the percentages match the Claude Code app even before your first CLI
+  turn after a reset. It times out after 5 seconds, and if the endpoint fails, is offline or changes shape, the app
+  falls back to the rate-limit files as before. The sign-in token is read only for that request and is never logged,
+  stored or shown.
+- **Fixed:** live Claude / Fable usage could report "no credentials". Claude Code's sign-in is now found wherever it
+  keeps it: `CLAUDE_CONFIG_DIR`, `~/.claude`, `~/.config/claude`, any Claude desktop profile under
+  `%LOCALAPPDATA%\Claude-Data`, and the macOS Keychain. An expired sign-in now shows as "credentials expired" (Claude
+  Code renews it on its next run; Hivemind never renews or rewrites it). Fable's weekly limit is also read from the
+  endpoint's newer per-model limits list, so the red Fable bar shows its live value.
+- **New:** when `agy usage` can't report the Google seats (**G-Opus**, **Neon**), any window it is missing is filled
+  in from `hivemind_browser_usage.json`, if that file exists. A live `agy` reading always wins.
+
 ## v1.2.29
 
 **Start Work & Stop Work timers**

@@ -12,7 +12,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
-import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
+import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout } from "./telemetry.mjs";
+import { claudeCredentialCandidates, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
+import { listSlideFolder, resolveSlideFile, allowedSlideFolders, sameFolder, bgImageKey, savePanelImage, clearPanelImage, findPanelImage } from "./backgrounds.mjs";
 import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
 import * as realRunners from "./runners.mjs";
 import { Orchestrator } from "./orchestrator.mjs";
@@ -149,6 +151,7 @@ export async function startServer({
   requireAuth = undefined,
   accessToken = undefined,
   homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
+  claudeUsageFetch = undefined, // v1.2.30 injectable fetch for the live Claude Code OAuth usage read (tests never hit the network)
   pluginGitClone = null, // v1.2: injectable `git clone` for GitHub plugin installs (tests)
   schedulerClock = Date.now, // v1.2.1: injectable clock for the background scheduler (tests)
   schedulerStaggerMs = undefined, // v1.2.2: gap between missed scheduled tasks fired in the same tick (tests inject 0..50)
@@ -283,6 +286,17 @@ export async function startServer({
     // Desktop's own claude.exe rate-limit events are kept in its data folder (standalone accuracy, no Antigravity).
     paths: { ownClaudeRl: path.join(dataDir, "claude_rate_limits.json"), ownFableRl: path.join(dataDir, "fable_rate_limits.json"), ...telemetryPaths },
     agyRunner,
+    // v1.2.30 live Claude / Fable usage via Claude Code's OAuth usage endpoint (read-only, 5 s timeout, token never
+    // logged). Off under the test runner unless a test injects its own fetch (tests never touch the network).
+    // Credentials are discovered generically (CLAUDE_CONFIG_DIR, ~/.claude, XDG, %LOCALAPPDATA%\Claude-Data\*, macOS
+    // Keychain); an injected test home only ever looks inside itself.
+    oauthUsage: (process.env.NODE_TEST_CONTEXT && !claudeUsageFetch) ? null : (planPaths.claudeCredsPath !== undefined) ? {
+      credsPath: planPaths.claudeCredsPath || null, fetchImpl: claudeUsageFetch || globalThis.fetch,
+    } : (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir()) ? null : {
+      credsPaths: claudeCredentialCandidates(homeDir === os.homedir() ? {} : { env: {}, home: homeDir }),
+      keychain: homeDir === os.homedir() && process.platform === "darwin" ? () => readMacKeychainCreds() : null,
+      fetchImpl: claudeUsageFetch || globalThis.fetch,
+    },
   });
 
   // ---- live system metrics (zero polling while OFF) ----
@@ -1103,7 +1117,9 @@ export async function startServer({
         return send(res, 200, await providersPayload({ force: url.searchParams.get("refresh") === "1" }));
       }
       if (m === "POST" && p === "/api/telemetry/refresh") {
-        const t = await telemetry.get({ force: true });
+        // v1.2.30: every probe is bounded (12 s); the whole refresh is bounded too and falls back to the last snapshot
+        const t = await withTimeout(telemetry.get({ force: true }), PROBE_TIMEOUT_MS + 500, () => telemetry.peek());
+        if (!t) return send(res, 504, { error: "Live usage refresh timed out — try again" });
         broadcast("telemetry", t);
         scheduleResetWake();
         return send(res, 200, t);
@@ -1183,6 +1199,52 @@ export async function startServer({
         const upload = validateBackgroundUpload(body);
         const meta = saveBackground(dataDir, upload);
         return send(res, 200, { ok: true, bytes: upload.buf.length, appearance: store.setBackgroundImage(meta) });
+      }
+      // ---- v1.2.30 folder slideshows + per-panel images. Only folders the user picked (settings) are listed / streamed;
+      // every file is checked to be a direct, canonical child of that folder with an allowed image extension.
+      if (p.startsWith("/api/bg/")) {
+        const pickedFolder = (raw) => {
+          const f = String(raw || "");
+          if (!f || !allowedSlideFolders(store.state.settings).some((a) => sameFolder(a, f))) throw Object.assign(new Error("folder is not a selected background folder"), { status: 403 });
+          return f;
+        };
+        if (m === "GET" && p === "/api/bg/folder") {
+          // v1.2.30: sub=1 also scans subfolders (depth 5, 2,000 images, links never followed, confined to the folder)
+          const r = listSlideFolder(pickedFolder(url.searchParams.get("folder")), { includeSubfolders: url.searchParams.get("sub") === "1" });
+          return send(res, 200, { images: r.images, total: r.total, truncated: Boolean(r.truncated) });
+        }
+        if (m === "GET" && p === "/api/bg/image") {
+          const f = resolveSlideFile(pickedFolder(url.searchParams.get("folder")), url.searchParams.get("name"));
+          res.writeHead(200, { "content-type": f.mime, "content-length": f.size, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
+          return fs.createReadStream(f.file).on("error", () => res.destroy()).pipe(res);
+        }
+        if (m === "GET" && p === "/api/bg/panel-image") {
+          const scope = url.searchParams.get("scope") || "panel";
+          const img = findPanelImage(dataDir, bgImageKey(scope, scope === "panel" ? url.searchParams.get("panel") : url.searchParams.get("id")));
+          if (!img) return send(res, 404, { error: "no panel image" });
+          return fs.stat(img.file, (err, st) => {
+            if (err || !st.isFile()) return send(res, 404, { error: "no panel image" });
+            res.writeHead(200, { "content-type": img.mime, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" });
+            fs.createReadStream(img.file).pipe(res);
+          });
+        }
+        if (m === "POST" && p === "/api/bg/panel-image") {
+          const body = await readBody(req, BG_BODY_LIMIT);
+          // v1.2.30: scope "panel" (panelId), "project" or "thread" (targetId) -> stored as <panel> / p-<id> / t-<id>
+          const scope = body.scope === undefined ? "panel" : body.scope;
+          if (!["panel", "project", "thread"].includes(scope)) return send(res, 400, { error: "scope must be panel, project or thread" });
+          const target = scope === "panel" ? body.panelId : body.targetId;
+          const key = bgImageKey(scope, target);
+          if (!key) return send(res, 400, { error: scope === "panel" ? "unknown panel" : `unknown ${scope}` });
+          if (scope === "project" && !store.getProject(target)) return send(res, 404, { error: "unknown project" });
+          if (scope === "thread" && !store.getThread(target)) return send(res, 404, { error: "unknown thread" });
+          const mapKey = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "panelBackgrounds";
+          const id = scope === "panel" ? key : target;
+          if (body.clear === true) { clearPanelImage(dataDir, key); return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, null, scope) }); }
+          const meta = savePanelImage(dataDir, key, validateBackgroundUpload(body));
+          return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, meta, scope) });
+        }
+        return send(res, 404, { error: "not found" });
       }
       if (m === "GET" && p === "/api/hardware") {
         await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]);
@@ -1470,6 +1532,11 @@ export async function startServer({
           if (notes == null) return send(res, 404, { error: "notes.md not found in this project" });
           handoff = { project: pr, notes };
         }
+        // v1.2.30 auto-fork on reply: an imported CLI chat stays a clean read-only live mirror. Once every check above
+        // passed, its history is copied into a brand-new native Hivemind thread (same projectId, never a new project) and
+        // this message goes there instead; the client switches to the returned threadId.
+        let tid = mm[1]; let forked = null;
+        if (store.getThread(tid).importedFrom) { forked = store.forkImportedToNative(tid); tid = forked.id; }
         // Optional image attachments: [{ name, dataUrl }] -> saved under <dataDir>/attachments, path handed to the Queen.
         const attachments = [];
         for (const a of Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : []) {
@@ -1487,7 +1554,7 @@ export async function startServer({
         if (autoBrowse && !draftToNotes && !handoff && capRoute?.capability !== "youtube") {
           const intent = detectBrowseIntent(body.text);
           if (intent) {
-            browsed = await browseForAgent(intent.url, mm[1]);
+            browsed = await browseForAgent(intent.url, tid);
             if (browsed.attachment) attachments.push(browsed.attachment);
           }
         }
@@ -1517,8 +1584,8 @@ export async function startServer({
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
         const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
-        const sub = body.now === true ? await orchestrator.submitNow(mm[1], payload) : orchestrator.submitMessage(mm[1], payload);
-        const routedOut = meta.routed ? { routed: meta.routed } : {};
+        const sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload);
+        const routedOut = { ...(meta.routed ? { routed: meta.routed } : {}), ...(forked ? { threadId: tid, forkedFromImported: mm[1], thread: store.getThread(tid) } : {}) };
         return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}), ...routedOut });
       }
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
@@ -1546,12 +1613,25 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
         if (!Number.isInteger(body.index)) return send(res, 400, { error: "index must be an integer" });
-        const r = store.editResend(mm[1], body.index, body.text);
-        orchestrator.quotaPaused.delete(mm[1]); // v1.2.26 audit: the edited turn replaces the quota-paused request
+        // v1.2.30: Edit & Resend on an imported CLI chat never mutates the read-only mirror: the chat is forked into a new
+        // native thread (same history, same indexes) and the edit is applied + resent there; the client switches to it.
+        let tid = mm[1]; let forked = null;
+        if (store.getThread(tid).importedFrom) {
+          const src = store.getMessages(tid)[body.index];
+          if (src?.role !== "user") return send(res, 400, { error: "only a user message can be edited and resent" });
+          if (typeof body.text !== "string" || !body.text.trim()) return send(res, 400, { error: "text required" });
+          forked = store.forkImportedToNative(tid); tid = forked.id;
+        }
+        let r;
+        try { r = store.editResend(tid, body.index, body.text); } catch (e) {
+          if (forked) { try { store.deleteThread(forked.id); } catch { /* best effort */ } }
+          throw e;
+        }
+        orchestrator.quotaPaused.delete(tid); orchestrator.quotaPaused.delete(mm[1]); // v1.2.26 audit: the edited turn replaces the quota-paused request
         const atts = (r.message.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
         const prompt = atts.length ? `${r.message.text}\n\nAttached image file(s) (read them with your Read tool):\n${atts.map((f) => `- ${f}`).join("\n")}` : r.message.text;
-        orchestrator.handleMessage(mm[1], prompt, {}).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));
-        return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed });
+        orchestrator.handleMessage(tid, prompt, {}).catch((e) => broadcast("error", { threadId: tid, error: String(e?.message || e) }));
+        return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed, threadId: tid, ...(forked ? { forkedFromImported: mm[1] } : {}) });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
         // v1.2.15 one-click Stop: sticky user-stopped flag (never relaunched), queued / launching bees cancelled, the live

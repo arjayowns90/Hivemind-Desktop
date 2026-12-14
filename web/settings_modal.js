@@ -26,13 +26,53 @@ const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable
 const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null, onUpdateModels = () => {} }) {
+/** v1.2.30: default Scout slot (mirrors server/router.mjs DEFAULT_SCOUT_MODEL). */
+export const DEFAULT_SCOUT_SLOT = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
+const SCOUT_EFFORTS = [["", "Model default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"]];
+
+/**
+ * v1.2.30: <option>s for the Scout / Big Reads picker from the live model catalog, grouped per CLI. The current slot is
+ * always listed (even while its CLI is not installed) so the picker never silently shows a different model.
+ */
+export function scoutModelOptions(catalog, cur = DEFAULT_SCOUT_SLOT) {
+  const curKey = `${cur.providerId}::${cur.model || ""}`;
+  let found = false;
+  const groups = (Array.isArray(catalog) ? catalog : []).map((g) => {
+    const opts = (g.models || []).map((m) => {
+      const key = `${m.providerId}::${m.model || ""}`;
+      if (key === curKey) found = true;
+      return `<option value="${esc(key)}"${key === curKey ? " selected" : ""}>${esc(m.label)}${m.available === false ? " (not installed)" : ""}</option>`;
+    }).join("");
+    return opts ? `<optgroup label="${esc(g.label || g.cli || "")}">${opts}</optgroup>` : "";
+  }).join("");
+  const isDefault = cur.providerId === DEFAULT_SCOUT_SLOT.providerId && (cur.model || "") === DEFAULT_SCOUT_SLOT.model;
+  const extra = found ? "" : `<option value="${esc(curKey)}" selected>${esc(isDefault ? "Sonnet 5.5 (Claude Code)" : `${cur.model || "default"} (${cur.providerId})`)}</option>`;
+  return extra + groups;
+}
+
+/** v1.2.30: Settings › Task Routing - "Auto-delegate bulky reads & scouting" + the Scout / Big Reads model picker. */
+export function scoutRoutingHtml(s = {}, catalog = null) {
+  const cur = s.taskModels?.scout && typeof s.taskModels.scout === "object" ? s.taskModels.scout : DEFAULT_SCOUT_SLOT;
+  const cat = Array.isArray(catalog) ? catalog : [];
+  const tog = (attr, checked, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${checked ? "checked" : ""}></label>`;
+  const on = s.autoDelegateReads !== false;
+  return `<div class="set-sec" data-task-routing><h3>Task Routing · Queen Bee quota protection</h3><p class="desc">Big file scans, chat / history mining, repo-wide audits, heavy grepping and bulk copy / summarize jobs go to a cheap read-only <b>Scout</b> bee first. Queen Bee then plans and reviews from its compact brief instead of spending Fable quota. A Scout model on SAVE is never used: the cheapest available fast worker steps in.</p>
+    <div class="scout-row">
+      ${tog("data-autodelegate", on, "Auto-delegate bulky reads &amp; scouting", "On: Queen Bee always spawns a Scout bee for heavy reading. Off: she may read herself (scouts stay available).")}
+      <div class="scout-pick"><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
+        <label class="field">Effort<select data-scout-effort aria-label="Scout effort">${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+        <button type="button" class="btn sm ghost" data-scout-reset title="Back to Sonnet 5.5 Medium">Reset</button></div>
+    </div></div>`;
+}
+
+export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null, onUpdateModels = () => {} }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
 
-  function open(sec = "appearance") {
-    section = sec;
+  let openOpts = {};
+  function open(sec = "appearance", opts = {}) {
+    section = sec; openOpts = opts || {};
     const st = getState();
     const s = st.settings || {};
     draft = {
@@ -63,6 +103,9 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
     });
     mark(sec);
     if (sec !== SECTIONS[0][0]) { const el = back.querySelector(`[data-content="${sec}"]`); body.scrollTop = el.offsetTop - 14; }
+    // v1.2.30: "Background & slideshow settings…" opens straight on the global slideshow or that panel's row
+    const bgEl = openOpts.bgFocus ? back.querySelector(openOpts.bgFocus === "global" ? "[data-bg-global]" : `[data-pbg-row="${CSS.escape(String(openOpts.bgFocus))}"]`) : null;
+    if (bgEl) body.scrollTop = Math.max(0, bgEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 60);
   }
 
   let kbEditor = null;
@@ -86,7 +129,7 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
         </div></div>
         <div class="set-sec"><h3>Color Theme</h3><p class="desc">Theme presets (used by the Command Center style; the minimalist style keeps its matte look unless you pick another theme).</p>
         <div class="swatches">${PALETTES.map(([id, n, col]) => `<button class="swatch" data-pal="${id}"><i style="background:${col}"></i>${n}</button>`).join("")}</div></div>
-${customizer ? customizerHtml() : ""}`;
+${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() : ""}`;
       if (L && customizer) { // Aspect-Ratio Auto-Profiles sit with the customizer (before Typography & Density)
         const lay = L.layout; const bucket = L.bucket(); const names = profileNames(lay);
         const opts = (sel) => names.map((n) => `<option value="${esc(n)}" ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
@@ -123,6 +166,7 @@ ${customizer ? customizerHtml() : ""}`;
       c.querySelectorAll("[data-pal]").forEach((b) => (b.onclick = async () => { draft.palette = b.dataset.pal; sync(); applyStyle(draft.style, draft.palette); await persist({ palette: draft.palette }); }));
       sync();
       if (customizer) wireCustomizer(c);
+      if (backgrounds) backgrounds.wireSettings(c, { focus: openOpts.bgFocus || null }); // v1.2.30
     } else if (section === "layout") {
       if (!L) { c.innerHTML = ""; return; }
       const lay = L.layout; const names = profileNames(lay); const o = L.opts;
@@ -322,7 +366,8 @@ ${customizer ? customizerHtml() : ""}`;
       c.innerHTML = `<div class="set-sec" data-routing-sec><h3>Smart Capability Routing</h3><p class="desc">Messages that need a tool only some models have (YouTube / video / PDF reading, image generation, interactive charts, code review, live web research) go straight to a model that has it. Slash commands and pinned models always win, and a model on SAVE is never used without asking.</p>
         ${tog("data-smartrouting", s.smartRouting !== false, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
         ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt; it shows as a ghost in the empty chat box — press Tab to use it, Esc to dismiss.")}
-        <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>`;
+        <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>
+        ${scoutRoutingHtml(s, getState().modelCatalog)}`;
       const persist = async (patch) => {
         try {
           const saved = await api("/api/settings", patch);
@@ -335,6 +380,16 @@ ${customizer ? customizerHtml() : ""}`;
       c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
       c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => persist({ capabilityDefaultsPatch: { [b.dataset.capReset]: null } })));
       const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
+      // v1.2.30 Queen Bee quota protection: auto-delegate toggle + Scout / Big Reads model slot (each change saves at once)
+      c.querySelector("[data-autodelegate]").onchange = (e) => persist({ autoDelegateReads: e.target.checked });
+      const scoutPick = () => {
+        const [providerId, ...rest] = String(c.querySelector("[data-scout-model]").value).split("::");
+        const effort = c.querySelector("[data-scout-effort]").value || null;
+        persist({ taskModels: { scout: { providerId, model: rest.join("::"), effort } } });
+      };
+      c.querySelector("[data-scout-model]").onchange = scoutPick;
+      c.querySelector("[data-scout-effort]").onchange = scoutPick;
+      c.querySelector("[data-scout-reset]").onclick = () => persist({ taskModels: { scout: null } });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
       c.innerHTML = `<div class="set-sec"><h3>Voice Agent</h3><p class="desc">Hold ${esc(draft.voice.pushToTalkKey || "Space")} in the chat to talk to Queen Bee, or click the mic for hands-free (auto-mutes after silence).</p>

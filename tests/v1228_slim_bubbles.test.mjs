@@ -50,11 +50,11 @@ describe("v1.2.28 static: slim bubble CSS + wiring", () => {
     assert.match(app, /const h = e\.target\.closest\("\.wcard-h"\);\n\s*if \(h\) \{ const c = h\.parentElement; c\.classList\.toggle\("collapsed"\);/);
     assert.match(css, /\.chat \.msg\.search-hit \.wcard \{ box-shadow/);
   });
-  test("CHANGELOG + npm test wiring; web/styles.css stays LF; version stays 1.2.29", () => {
+  test("CHANGELOG + npm test wiring; web/styles.css stays LF; version stays 1.2.30", () => {
     const log = read("CHANGELOG.md"); const v = log.indexOf("## v1.2.28"); const next = log.indexOf("## v1.2.27");
     assert.ok(v >= 0 && next > v && /slim|Antigravity/i.test(log.slice(v, next)), "bullet under ## v1.2.28");
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.29");
+    assert.equal(pkg.version, "1.2.30");
     assert.ok(pkg.scripts.test.includes("tests/v1228_slim_bubbles.test.mjs"));
     assert.ok(!fs.readFileSync(path.join(ROOT, "web", "styles.css")).includes(13), "LF only");
   });

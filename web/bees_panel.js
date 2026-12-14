@@ -3,6 +3,8 @@
 //   2. ⏳ QUEUED (N)                        waiting bees (slot / cooldown / hardware guard / quota reset) + 1-click cancel ×
 //   3. 🐝 BUZZING NOW (N)                   live provider-colored bee cards, ticking timers, Stop ■
 //   4. ▾ FINISHED (N)                       collapsible responsive card grid with ✓ / ✕ / • corner badges (click -> Inspector)
+//                                           v1.2.30: newest 50 cards + "Show 50 more (X remaining)" / "Show all", true
+//                                           per-status totals and a filter that searches the whole history
 // Pure string rendering (no DOM), so the section order and markup are unit-tested in Node.
 
 import { cliIconSvg, cliIconKey } from "./cli_icons.js";
@@ -12,7 +14,10 @@ export const SECTION_LABELS = Object.freeze({
   queen: "👑 QUEEN BEE (REVIEW & ESCALATION)", queued: "⏳ QUEUED", buzzing: "🐝 BUZZING NOW", finished: "FINISHED",
 });
 export const FINISHED_STATUSES = Object.freeze(["done", "failed", "stopped", "blocked"]);
-export const FINISHED_LIMIT = 24;
+/** v1.2.30: finished cards rendered per page (the history itself is unlimited). */
+export const FINISHED_PAGE = 50;
+/** Show the finished-history filter box once the history is longer than one page. */
+export const FINISHED_FILTER_MIN = FINISHED_PAGE;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isQueen = (w) => w?.role === "queen";
@@ -92,6 +97,33 @@ export function effortChevrons(effort) {
   return `<span class="bz-eff" data-effort="${n}" title="Effort: ${label}" aria-label="Effort: ${label}"><svg width="11" height="${h}" viewBox="0 0 11 ${h}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
 }
 
+/** v1.2.30: a worker timestamp (epoch ms, digit string or ISO string) as epoch ms; 0 when missing / unparseable. */
+export function beeTimeMs(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? v : 0;
+  if (typeof v !== "string" || !v.trim()) return 0;
+  const t = v.trim();
+  const n = /^\d+(?:\.\d+)?$/.test(t) ? Number(t) : Date.parse(t);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** v1.2.30: when a bee finished (endedAt || finishedAt || updatedAt || startedAt), numbers and ISO strings alike. */
+export const beeFinishedMs = (w) => beeTimeMs(w?.endedAt) || beeTimeMs(w?.finishedAt) || beeTimeMs(w?.updatedAt) || beeTimeMs(w?.startedAt);
+
+/** v1.2.30: does a bee match the finished-history filter? Every word must appear in its name / task / summary / model / id. */
+export function beeMatches(w, q) {
+  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [beeDisplayName(w), w.name, w.id, w.task, w.summary, w.role, w.model, w.modelLabel, w.providerId, w.status, w.wave, w.error]
+    .filter((x) => typeof x === "string" && x).join("\n").toLowerCase();
+  return words.every((x) => hay.includes(x));
+}
+
+/** v1.2.30: finished totals per status ({ done, failed, blocked, stopped }) over the whole history. */
+export function finishedTally(finished = []) {
+  const t = { done: 0, failed: 0, blocked: 0, stopped: 0 };
+  for (const w of finished) if (w.status in t) t[w.status]++;
+  return t;
+}
+
 /** Split workers into the four sections. */
 export function beeSections(workers = []) {
   const list = Array.isArray(workers) ? workers.filter((w) => w && w.id) : [];
@@ -99,9 +131,11 @@ export function beeSections(workers = []) {
   const queen = queens.filter((w) => w.status === "working").sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))[0]
     || [...queens].sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0))[0] || null;
   const bees = list.filter((w) => !isQueen(w));
-  const queued = bees.filter((w) => w.status === "queued" || w.status === "starting").sort((a, b) => (a.queuedAt || a.updatedAt || 0) - (b.queuedAt || b.updatedAt || 0));
-  const buzzing = bees.filter((w) => w.status === "working").sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
-  const finished = bees.filter((w) => FINISHED_STATUSES.includes(w.status)).sort((a, b) => (b.endedAt || b.updatedAt || 0) - (a.endedAt || a.updatedAt || 0));
+  const queued = bees.filter((w) => w.status === "queued" || w.status === "starting").sort((a, b) => (beeTimeMs(a.queuedAt) || beeTimeMs(a.updatedAt)) - (beeTimeMs(b.queuedAt) || beeTimeMs(b.updatedAt)));
+  const buzzing = bees.filter((w) => w.status === "working").sort((a, b) => beeTimeMs(a.startedAt) - beeTimeMs(b.startedAt));
+  // v1.2.30: newest first on endedAt || finishedAt || updatedAt || startedAt (ms numbers or ISO strings); ties keep list order
+  const finished = bees.filter((w) => FINISHED_STATUSES.includes(w.status)).map((w, i) => [w, beeFinishedMs(w), i])
+    .sort((a, b) => b[1] - a[1] || b[2] - a[2]).map((x) => x[0]);
   return { queen, queued, buzzing, finished };
 }
 
@@ -141,10 +175,11 @@ export function directTagHtml(w) {
 const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Failed"], blocked: ["bad", "✕", "Blocked"], stopped: ["off", "•", "Stopped"] };
 
 /**
- * Full panel markup. opts: { color(pid), shortName(pid), fmtElapsed(ms), now, finishedOpen }.
- * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second).
+ * Full panel markup. opts: { color(pid), shortName(pid), fmtElapsed(ms), now, finishedOpen, finishedShown, finishedFilter }.
+ * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second). v1.2.30: queued + buzzing bees are
+ * always rendered in full; finished bees render `finishedShown` cards (default 50) of the (filtered) newest-first list.
  */
-export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true } = {}) {
+export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "" } = {}) {
   const { queen, queued, buzzing, finished } = beeSections(workers);
   const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}">${esc(label || modelLabel(w, shortName))}</span>`;
   const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${esc(SECTION_LABELS[key])}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
@@ -185,22 +220,51 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 
-  // 4. Finished (collapsible grid)
-  const shown = finished.slice(0, FINISHED_LIMIT);
+  // 4. Finished (collapsible grid, paginated; counts are always over the whole history)
+  const q = String(finishedFilter || "").trim();
+  const matched = q ? finished.filter((w) => beeMatches(w, q)) : finished;
+  const want = Number(finishedShown);
+  const limit = want === Infinity ? Infinity : Math.max(FINISHED_PAGE, Number.isFinite(want) ? Math.floor(want) : FINISHED_PAGE);
+  const shown = matched.slice(0, limit);
+  const remaining = matched.length - shown.length;
+  const tally = finishedTally(finished);
+  const tallyHtml = finished.length ? `<div class="bz-tally" data-bz-tally>${[["done", "ok", "✓", "Done"], ["failed", "bad", "✕", "Failed"], ["blocked", "bad", "✕", "Blocked"], ["stopped", "off", "•", "Stopped"]]
+    .filter(([k]) => tally[k]).map(([k, cls, mark, label]) => `<span class="bz-tl ${cls}" data-tally="${k}">${mark} ${label} (${tally[k]})</span>`).join("")}</div>` : "";
+  const filterHtml = finished.length > FINISHED_FILTER_MIN || q
+    ? `<div class="bz-filter"><input type="search" class="bz-filter-in" data-bz-filter placeholder="Filter ${finished.length} finished bees…" aria-label="Filter finished bees" value="${esc(q)}" spellcheck="false" autocomplete="off">${q ? `<span class="bz-filter-n" data-bz-matches="${matched.length}">${matched.length} match${matched.length === 1 ? "" : "es"}</span>` : ""}</div>` : "";
+  const step = Math.min(FINISHED_PAGE, remaining);
+  const moreHtml = remaining > 0 ? `<div class="bz-more" data-bz-more><button type="button" class="bz-more-btn" data-more-finished data-tip="Render the next ${step} finished bees">Show ${step} more <span class="bz-more-n">(${remaining} remaining)</span></button>`
+    + `<button type="button" class="bz-more-all" data-all-finished data-tip="Render every finished bee (${matched.length})">Show all</button></div>`
+    : shown.length > FINISHED_PAGE ? `<div class="bz-more" data-bz-more><button type="button" class="bz-more-all" data-less-finished data-tip="Back to the newest ${FINISHED_PAGE}">Show fewer</button></div>` : "";
   const finHtml = !finished.length ? `<div class="bz-empty slim">Nothing finished yet.</div>`
-    : finishedOpen ? `<div class="bz-grid">${shown.map((w) => {
+    : !finishedOpen ? ""
+    : !matched.length ? `${tallyHtml}${filterHtml}<div class="bz-empty slim">No finished bees match “${esc(q)}”.</div>`
+    : `${tallyHtml}${filterHtml}<div class="bz-grid" data-bz-shown="${shown.length}">${shown.map((w) => {
       const [cls, mark, label] = STATUS_BADGE[w.status] || STATUS_BADGE.stopped;
-      const d = w.startedAt && w.endedAt ? fmtDur(w.endedAt - w.startedAt) : "—";
+      const t0 = beeTimeMs(w.startedAt); const t1 = beeTimeMs(w.endedAt) || beeTimeMs(w.finishedAt);
+      const d = t0 && t1 && t1 >= t0 ? fmtDur(t1 - t0) : "—";
       return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector · ${esc(w.id)}">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
         <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${worktreeHtml(w, { actions: true })}</div></div>`;
-    }).join("")}</div>${finished.length > shown.length ? `<div class="bz-more">+${finished.length - shown.length} older</div>` : ""}` : "";
+    }).join("")}</div>${moreHtml}`;
 
   return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
     + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length)}${queuedHtml}</section>`
     + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${buzzHtml}</section>`
-    + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`;
+    + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`
+    + beesStripHtml({ queen, queued, buzzing, finished });
+}
+
+/** v1.2.30: the one-row summary the Bees panel collapses to in its ultra-thin density (CSS shows it only there). */
+export function beesStripHtml({ queen = null, queued = [], buzzing = [], finished = [] } = {}) {
+  const busy = queen && queen.status === "working";
+  const part = (k, n, label) => `<span class="bz-st" data-st="${k}"><b>${n}</b> ${label}</span>`;
+  return `<div class="bz-strip" data-bz-strip data-tip="Bees: Queen ${busy ? "reviewing" : "on standby"} · ${queued.length} queued · ${buzzing.length} buzzing · ${finished.length} done — drag the pane taller for the full view">`
+    + `<span class="bz-st bz-st-queen${busy ? " busy" : ""}" data-st="queen"><span aria-hidden="true">👑</span> Queen ${busy ? "Reviewing" : "Standby"}</span>`
+    + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("queued", queued.length, "Queued")}`
+    + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("buzzing", buzzing.length, "Buzzing")}`
+    + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("done", finished.length, "Done")}</div>`;
 }
 
 /** Model pill text: provider short name + effort ("Astra High"), or the worker's own model label. */

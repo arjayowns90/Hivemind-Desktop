@@ -568,6 +568,9 @@ describe("work timers UI (real headless Chrome)", { skip: findBrowser() ? false 
 
 // ---------------------------------------------------------------- v1.2.29 UX polish: compact ⏱ icon + chat breathing room
 
+/** Resolves after two rendering frames, so content-visibility placeholders of visible messages have been laid out. */
+const SETTLE_FRAMES = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`;
+
 describe("v1.2.29 UX polish (real headless Chrome 1440x900): compact ⏱ timer icon + Antigravity-style chat bottom room", { skip: findBrowser() ? false : "no Chrome / Edge found" }, () => {
   test("(g) ⏱ closed by default (zero extra height), opens the panel, closes on ⏱ / Escape / outside click; newest message scrolls to the middle", async () => {
     const demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
@@ -600,6 +603,11 @@ describe("v1.2.29 UX polish (real headless Chrome 1440x900): compact ⏱ timer i
       assert.equal(closed.dot, true, "no armed dot while nothing is armed");
       console.log(`# (g) closed: icon ${closed.pillW}x${closed.pillH}, strip height ${closed.wtH}px, row->wave gap ${closed.waveGap}px, card ${closed.cardH}px`);
 
+      // v1.2.30: measure only after two real rendering frames. Under a loaded full-suite run (first seen once the 30 px
+      // chat header landed), a late chat re-render left the fresh .msg nodes at their 120 px content-visibility
+      // placeholder until the next frame. The scroll position, pinned against the real heights, then read 115 px "into
+      // the room" (a 131 px gap) although the settled page is right (16 px).
+      await page.evaluate(SETTLE_FRAMES);
       // ---- auto stick-to-bottom on load pins the newest message just above the composer (the content end), not into the room
       const pinned = await page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const msgs = document.querySelectorAll("#chatList .msg"); const m = msgs[msgs.length - 1].getBoundingClientRect();
         return { gap: sc.getBoundingClientRect().bottom - m.bottom, room: sc.scrollHeight - sc.clientHeight - sc.scrollTop }; })()`);
@@ -607,7 +615,7 @@ describe("v1.2.29 UX polish (real headless Chrome 1440x900): compact ⏱ timer i
       assert.ok(pinned.room >= 150, `... with the breathing room still below to scroll into (${Math.round(pinned.room)}px)`);
       // ---- chat breathing room: scroll to scrollHeight -> the newest message lands in the upper/middle of the chat
       const scroll = `(() => { const sc = document.getElementById("chatScroll"); sc.scrollTop = sc.scrollHeight; sc.dispatchEvent(new Event("scroll")); return true; })()`;
-      await page.evaluate(scroll); await sleep(300); await page.evaluate(scroll); await sleep(200);
+      await page.evaluate(scroll); await sleep(300); await page.evaluate(SETTLE_FRAMES); await page.evaluate(scroll); await sleep(200); await page.evaluate(SETTLE_FRAMES);
       const room = await page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const msgs = document.querySelectorAll("#chatList .msg"); const last = msgs[msgs.length - 1];
         const s = sc.getBoundingClientRect(), m = last.getBoundingClientRect(), comp = (document.querySelector(".composer") || sc).getBoundingClientRect();
         return { clearance: s.bottom - m.bottom, aboveComposer: comp.top - m.bottom, view: s.height, msgBottomFrac: (m.bottom - s.top) / s.height, atMax: Math.abs(sc.scrollHeight - sc.clientHeight - sc.scrollTop) <= 1, pad: parseFloat(getComputedStyle(document.getElementById("chatList")).paddingBottom) }; })()`);

@@ -18,6 +18,9 @@ describe("Start button while idle starts the next open planned wave", { skip: fi
   before(async () => {
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
     ids = seedScrubberChats(demo.app.store, demo.projectId);
+    // v1.2.30: a message sent into an imported chat forks it into a new native thread and the view follows the fork,
+    // so these Start / Stop checks run on a native copy of the seeded (imported) chat
+    ids.many = demo.app.store.forkImportedToNative(ids.many).id;
     for (const w of demo.app.store.state.workers) if (["working", "queued", "starting"].includes(w.status)) demo.app.store.upsertWorker({ id: w.id, status: "done", endedAt: Date.now() });
     const orig = demo.app.store.setProtocol.bind(demo.app.store);
     demo.app.store.setProtocol = (p, ...rest) => { protocolCalls.push(p); return orig(p, ...rest); };

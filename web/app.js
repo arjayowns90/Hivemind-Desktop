@@ -24,7 +24,7 @@ import { flattenAnnotatedImage, formatAnnotationNotes, summarizeAnnotation, anno
 import { createVoice } from "./voice.js";
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
-import { beesHtml, beeSections, beeDisplayName } from "./bees_panel.js";
+import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
@@ -36,6 +36,10 @@ import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
 import { createTurnScrubber } from "./turn_scrubber.js";
 import { modelsRefreshToast } from "./model_drag.js"; // v1.2.28 one-click "Update Models" toast text
+import { createDockDensity, DENSITY_PANELS } from "./dock_density.js"; // v1.2.30 right-dock auto density (no inner scrollbars)
+import { createRefreshButton } from "./refresh_button.js"; // v1.2.30 never-stuck top-bar Refresh
+import { projectPillState, chatHeaderModel, composerPlaceholder } from "./chat_header.js"; // v1.2.30 muted "— Imported" pill + centered chat title
+import { createBackgrounds } from "./bg_slideshow.js"; // v1.2.30 global / per-panel backgrounds + folder slideshow
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -101,7 +105,24 @@ const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind
 
 const metricsWidget = createMetricsWidget($("#metricsWidget"));
 const arcade = createArcade($("#view-arcade"));
-const board = createBoard($("#view-board"), { onStop: (id) => stopWorker(id) });
+// v1.2.30 All Hives: every project's hive (threads, workers, pending cards, current wave) + click-to-switch project
+const hivePlanned = { at: 0, map: {} };
+async function loadHivePlans(force = false) {
+  if (!force && Date.now() - hivePlanned.at < 15_000) return;
+  hivePlanned.at = Date.now();
+  const out = {};
+  await Promise.all((S.st?.projects || []).slice(0, 24).map(async (p) => {
+    try { const r = await api(`/api/planned?projectId=${encodeURIComponent(p.id)}`); if (r?.current) out[p.id] = r.current; } catch { /* no plan */ }
+  }));
+  hivePlanned.map = out;
+  board.refresh();
+}
+const board = createBoard($("#view-board"), {
+  onStop: (id) => stopWorker(id),
+  getHives: () => ({ projects: S.st?.projects || [], threads: S.st?.threads || [], messages: S.st?.messages || {}, activeProjectId: S.st?.activeProjectId || null,
+    planned: { ...hivePlanned.map, ...(S.st?.activeProjectId && S.planned?.current ? { [S.st.activeProjectId]: S.planned.current } : {}) } }),
+  onSelectProject: (id) => { if (id && id !== S.st?.activeProjectId) selectProject(id).then(() => board.refresh()); },
+});
 // v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
 const scheduled = createScheduledPanel($("#view-scheduled"), {
   api, apiDelete, esc, toast: (t, o) => toast(t, o),
@@ -144,6 +165,7 @@ function commitLayout(next, { render = true, persist = true, profileChange = fal
   renderLockBtn();
   if (persist && !POPOUT) { clearTimeout(layoutSaveT); layoutSaveT = setTimeout(() => api("/api/settings", { layout: S.layout }).catch((e) => toast(`Layout not saved: ${e.message}`, { error: true })), 350); }
 }
+let dockDensity = null; // v1.2.30: created right after the dock (afterDockRender may run before that)
 const dock = createDock($("#dock"), {
   store: $("#panelStore"), getLayout: layoutNow, commit: (l) => commitLayout(l, { render: false }), // the dock re-renders itself
   fixedTree: POPOUT ? tabsNode([POPOUT]) : null,
@@ -157,9 +179,19 @@ const dock = createDock($("#dock"), {
   onBarReorder: (bar, id, slot) => reorderStageTabs(bar, id, slot),
   onRender: () => afterDockRender(), // v1.2.3 Wave 2: per-pane zoom + Visual Layout Editor cards survive every re-render
 });
+// v1.2.30: LIVE USAGE / MODEL CONTROLS / PROTOCOL & WAVE / BEES pick normal -> compact -> ultrathin from what fits their
+// pane (web/dock_density.js), so none of them ever shows an inner scrollbar or a half-clipped row.
+dockDensity = createDockDensity({
+  panels: Object.fromEntries(DENSITY_PANELS.map((id) => [id, document.querySelector(`.dpanel[data-panel="${id}"]`)])),
+  contents: { charts: [$("#usage")], models: [$("#models")], protocol: [$("#waveBox"), $("#workTimers")], bees: [$("#bees")] },
+  // an opened ⏱ timer panel always shows (the ultrathin toolbar row has no room for it)
+  // a card / chip drag owns #models: its density stays put until the drop (no reflow under the pointer)
+  levels: { protocol: () => ($("#wtPanel")?.hidden === false ? ["normal", "compact"] : null),
+    models: () => (modelDrag?.isDragging() ? [document.querySelector('.dpanel[data-panel="models"]')?.dataset.density || "normal"] : null) },
+});
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
-  if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); } else board.hide(); }
+  if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); loadHivePlans(); } else board.hide(); }
   if (on && id === "plan") loadPlanned();
   if (on && id === "diffs") loadDiffs();
   if (on && id === "scheduled") scheduled.refresh();
@@ -415,7 +447,26 @@ const customizer = {
   },
 };
 
+// v1.2.30 global / per-panel backgrounds + folder slideshow (callbacks only; nothing runs until the first state load)
+const backgrounds = createBackgrounds({
+  api, withToken, toast,
+  getSettings: () => S.st?.settings || {},
+  onSettings: (s) => { if (S.st) S.st.settings = s; },
+  pickFolder: IN_SHELL ? (title) => shellInvoke("win_pick_folder", { title }) : null,
+  openSettings: ({ focus } = {}) => settings.open("appearance", { bgFocus: focus || "global" }),
+  getAppearance: () => appearance, setAppearance: (patch) => persistAppearance(patch),
+  uploadGlobalImage: (file) => customizer.uploadBackground(file),
+  // v1.2.30 Chat -> Project -> Global: which chat / project a chat pane shows ("chat" = main, "chat:<id>" = extra pane)
+  getChatContext: (paneId) => {
+    const tid = paneId === "chat" ? (S.newChatReady ? null : S.threadId) : threadOfPane(paneId);
+    const th = tid ? (S.st?.threads || []).find((x) => x.id === tid) || null : null;
+    const projectId = th ? th.projectId || null : paneId === "chat" ? S.st?.activeProjectId || null : null;
+    return { threadId: th?.id || null, projectId, projectName: (S.st?.projects || []).find((x) => x.id === projectId)?.name || "" };
+  },
+  getProjects: () => (S.st?.projects || []).map((x) => ({ id: x.id, name: x.name })),
+});
 const settings = createSettings({
+  backgrounds,
   getState: () => S.st || {}, getProviders: () => S.prov || {},
   applyStyle: (style, palette) => applyStyle(style, palette), onSaved: () => { refreshAll(); voice.refresh(); },
   // v1.2.7: Codex / Claude Code are pure skins over the Minimalist layout: they leave the user's layout alone and only
@@ -543,11 +594,11 @@ $("#btnMetrics").onclick = async () => {
 $("#btnSync").onclick = async () => {
   try { const r = await api("/api/sync-antigravity", { enabled: !S.st?.settings?.syncAntigravity }); toast(r.syncAntigravity ? "Sync Antigravity ON — sharing protocol & board" : "Sync Antigravity OFF — standalone"); await refreshState(); } catch (e) { toast(e.message, { error: true }); }
 };
-$("#btnRefresh").onclick = async () => {
-  $("#btnRefresh").classList.add("on");
-  try { await api("/api/telemetry/refresh", {}); await refreshProviders(true); await refreshState(); toast("Live usage refreshed"); } catch (e) { toast(e.message, { error: true }); }
-  $("#btnRefresh").classList.remove("on");
-};
+// v1.2.30: re-entrancy guard + a hard 12 s bound (AbortController) + finally -> the button can never stay stuck gold
+createRefreshButton($("#btnRefresh"), {
+  run: async (signal) => { await api("/api/telemetry/refresh", {}, { signal }); await refreshProviders(true); await refreshState(); },
+  toast,
+});
 // v1.2.28 one-click "Update Models" (Model Controls header + Settings › CLI Paths & Local Models). Hoisted function
 // declaration (TDZ-safe: the eager createSettings() above only stores a callback that calls it on a click).
 let modelsRefreshing = false;
@@ -637,11 +688,33 @@ function renderSidebar() {
     rows.push(`<li class="thread-archived-toggle"><button type="button" data-archived-toggle aria-expanded="${showArchived}" data-tip="${showArchived ? "Hide" : "Show"} archived threads (${archived.length})"><span class="tg-chev" aria-hidden="true">${showArchived ? "▾" : "▸"}</span><span class="arch-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" focusable="false"><path d="M2 3.5h12v3H2zM3 6.5v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-6M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg></span><span class="tg-lbl">Archived (${archived.length})</span></button></li>`);
     if (showArchived) rows.push(...archived.map((t) => threadRow(t)));
   }
-  setHtml($("#threadList"), rows.join(""));
+  if (setHtml($("#threadList"), rows.join(""))) markGroupCards($("#threadList"), sidebarOpening);
+  sidebarOpening = null;
   composerMenu.sync();
-  $("#projPillName").textContent = activeProject()?.name || "No project";
+  renderTopContext();
   renderGhost();
 }
+/** v1.2.30: the top-bar project pill (muted "— Imported" for an unassigned imported chat) + the centered chat header. */
+function renderTopContext() {
+  const st = S.st || {}; const th = currentThread() || null;
+  const pill = projectPillState({ thread: th, projects: st.projects, activeProjectId: st.activeProjectId });
+  const pillEl = $("#projPill"); const nameEl = $("#projPillName");
+  if (nameEl.textContent !== pill.label) nameEl.textContent = pill.label;
+  pillEl.classList.toggle("muted", pill.muted); pillEl.classList.toggle("imported", pill.imported && pill.muted);
+  pillEl.dataset.tip = pill.tip;
+  const h = chatHeaderModel({ thread: th, projects: st.projects, newChat: S.newChatReady || !th, activeProjectId: st.activeProjectId });
+  const tEl = $("#chatHeadTitle"); const gEl = $("#chatHeadTag"); const head = $("#chatHead");
+  if (tEl.textContent !== h.title) tEl.textContent = h.title;
+  tEl.title = h.tip; head.classList.toggle("empty", h.empty);
+  gEl.hidden = !h.tag; gEl.textContent = h.tag; gEl.dataset.kind = h.tagKind;
+  // v1.2.30: replying to an imported chat forks it into a new native Hivemind chat; the chat box says so
+  const box = $("#composer"); const ph = composerPlaceholder(th);
+  if (box && box.placeholder !== ph) box.placeholder = ph;
+  // v1.2.30 Chat -> Project -> Global: switching chats re-resolves the Chat pane background (after module init)
+  const bgCtx = `${S.newChatReady ? "" : th?.id || ""}|${th?.projectId || (th ? "" : st.activeProjectId || "")}`;
+  if (bgCtx !== lastBgCtx && S.st) { lastBgCtx = bgCtx; queueMicrotask(() => backgrounds.apply(S.st?.settings || {})); }
+}
+let lastBgCtx = "";
 // ---- v1.2.19 Tab-to-accept next-prompt suggestion: a ghost line over the EMPTY chat box (zero extra AI calls; the
 // suggestion rides on the last Queen / Direct reply). Tab fills it in, Escape dismisses it, typing / pasting hides it.
 /** The suggestion to show right now, or "" (setting off, text typed, slash menu open, dismissed, none stored). */
@@ -680,6 +753,22 @@ function dismissGhost() {
   const sug = ghostSuggestion(); const t = currentThread(); if (!sug || !t) return false;
   S.ghostDismissed = `${t.id}\u0000${sug}`; renderGhost();
   return true;
+}
+// v1.2.30 pill cards: every sidebar group (Hivemind, Antigravity, Claude Code, GPT / Codex) reads as ONE rounded card -
+// its full-width pill header with the group's project folders + chats inset INSIDE it when expanded. The list stays a
+// flat <li> run (drag, context menus, keyboard and tests unchanged); this only tags the rows: .tg-open on an expanded
+// header, .tg-item on its rows, .tg-last on the card's final row, .tg-anim on the rows of a group that just opened.
+let sidebarOpening = null;
+function markGroupCards(ul, opening = null) {
+  if (!ul) return;
+  let head = null; let last = null; let anim = false;
+  const close = () => { if (head) head.classList.toggle("tg-open", !!last); if (last) last.classList.add("tg-last"); head = null; last = null; anim = false; };
+  for (const li of ul.children) {
+    if (li.classList.contains("thread-group")) { close(); head = li; anim = Boolean(opening) && li.querySelector("[data-origin]")?.dataset.origin === opening; continue; }
+    if (head && (li.matches("li[data-id]") || li.classList.contains("proj-group"))) { li.classList.add("tg-item"); if (anim) li.classList.add("tg-anim"); last = li; continue; }
+    close();
+  }
+  close();
 }
 /** v1.2.18: make a project active WITHOUT switching the open chat (used when a chat inside another project is opened). */
 async function setActiveProjectQuiet(id) {
@@ -760,6 +849,7 @@ $("#threadList").addEventListener("click", (e) => {
   }
   const group = e.target.closest("[data-origin]");
   if (group) {
+    sidebarOpening = group.getAttribute("aria-expanded") === "true" ? null : group.dataset.origin; // v1.2.30: slide its rows in
     lsSet("hmd_fold_" + group.dataset.origin, group.getAttribute("aria-expanded") === "true" ? "1" : "0");
     renderSidebar(); return;
   }
@@ -811,7 +901,7 @@ function createChatPane(id) {
     const now = sendNow; sendNow = false;
     const text = ta.value.trim(); if (!text) return;
     ta.disabled = true;
-    try { const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text, ...(now ? { now: true } : {}) }); ta.value = ""; if (r?.now && r.mode !== "idle") toast(sentNowToast(r), { ms: 2000 }); await refreshState(); }
+    try { const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, { text, ...(now ? { now: true } : {}) }); ta.value = ""; if (r?.now && r.mode !== "idle") toast(sentNowToast(r), { ms: 2000 }); await refreshState(); openForkedThread(r); }
     catch (err) { toast(err.message, { error: true }); }
     finally { ta.disabled = false; ta.focus(); }
   });
@@ -887,7 +977,8 @@ async function selectProject(id) {
 $("#projPill").onclick = (e) => {
   e.stopPropagation();
   const m = $("#projMenu");
-  m.innerHTML = (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${p.id === S.st.activeProjectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
+  const pill = projectPillState({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
+  m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${!(pill.muted && pill.imported) && p.id === S.st.activeProjectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
   m.hidden = !m.hidden;
 };
 $("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; if (b.dataset.add !== undefined) addProjectModal(); else selectProject(b.dataset.id); });
@@ -1100,7 +1191,7 @@ function renderChat(force = false) {
       const when = Number(m.at) > 0 ? ` data-tip="${esc(`${me} · ${formatMsgTimeFull(m.at)}`)}"` : "";
       if (S.editing && S.editing.threadId === S.threadId && S.editing.index === mi) {
         // v1.2.5 Edit & Resend: inline edit box in place of the bubble
-        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="mef-row"><span class="mef-hint">Everything after this message is replaced by Queen Bee's new answer.</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
+        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="mef-row"><span class="mef-hint">${currentThread()?.importedFrom ? "Forks into a new Hivemind chat (the imported chat stays untouched); everything after this message is replaced there." : "Everything after this message is replaced by Queen Bee's new answer."}</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
         return;
       }
       const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
@@ -1220,8 +1311,9 @@ async function submitEdit() {
   const text = String(ed.text || "").trim();
   if (!text) { toast("The message cannot be empty", { error: true }); return; }
   try {
-    await api(`/api/threads/${encodeURIComponent(ed.threadId)}/edit-resend`, { index: ed.index, text });
-    S.editing = null; await refreshState(); scrollChat(true);
+    const r = await api(`/api/threads/${encodeURIComponent(ed.threadId)}/edit-resend`, { index: ed.index, text });
+    // v1.2.30: editing a message of an imported CLI chat forks it into a new native chat (the import stays untouched)
+    S.editing = null; await refreshState(); openForkedThread(r); scrollChat(true);
   } catch (e) { toast(e.message, { error: true }); }
 }
 $("#chatList").addEventListener("input", (e) => {
@@ -1754,6 +1846,7 @@ async function resetLayout() {
 
 // ---- the actions every context menu can call (web/menu_items.js)
 const menuCtx = {
+  panelBackground: (id) => backgrounds.menu(id), // v1.2.30 right-click "Background ▸" on every dock panel
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
   updateProject: updateProjectMeta, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
@@ -2232,7 +2325,19 @@ async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null
   if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
   if (!keepComposer) { composer.value = composerAfterSend(sentDraft); composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
   S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); $("#slashPop").hidden = true; autosizeComposer();
-  await refreshState(); scrollChat(true);
+  await refreshState();
+  openForkedThread(sent);
+  scrollChat(true);
+}
+/** v1.2.30 auto-fork on reply: the server copied the imported chat into a new native Hivemind thread and sent the
+ *  message there ({ forkedFromImported, threadId }) -> switch the main view to that thread (the imported chat stays a
+ *  read-only live mirror). Call after refreshState so the new thread is known. Returns true when it switched. */
+function openForkedThread(sent) {
+  if (!sent?.forkedFromImported || !sent.threadId || sent.threadId === S.threadId) return false;
+  if (!S.st?.threads?.some((x) => x.id === sent.threadId)) return false;
+  openThread(sent.threadId); setTab("chat");
+  toast("Forked into a new Hivemind chat — the imported chat stays untouched", { ms: 2200 });
+  return true;
 }
 
 // ---- v1.2.18 Wave 4 Smart Capability Routing: inline "which model?" card above the composer
@@ -2306,9 +2411,9 @@ $("#handoffBar").addEventListener("click", async (e) => {
   const lead = splitLead(composer.value); composer.value = joinLead({ ...lead, prov: null }).trim(); composer.dispatchEvent(new Event("input"));
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "notes.md hand-off" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
-    await api(`/api/threads/${S.threadId}/message`, { text: HANDOFF_TEXT, handoffNotes: true });
+    const sent = await api(`/api/threads/${S.threadId}/message`, { text: HANDOFF_TEXT, handoffNotes: true });
     toast("notes.md handed off to Queen Bee", { ms: 2000 });
-    await refreshState(); await loadNotes(); scrollChat(true);
+    await refreshState(); openForkedThread(sent); await loadNotes(); scrollChat(true);
   } catch (err) { toast(err.message, { error: true }); }
 });
 
@@ -2733,7 +2838,8 @@ function renderModels() {
   // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
   // stays each provider's true global priority rank; a drag reorders only within its own section.
   const { quota, unmetered, hidden, needsSignIn, needsApiKey, notInstalled } = splitModelGroups(all);
-  const head = (p, n, col) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
+  // v1.2.30: .mc-short + .mc-pct only show in the compact / ultra-thin chip forms ("#1 G-Opus 52% NORMAL", web/dock_density.js)
+  const head = (p, n, col, pct = null) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-short">${esc(shortName(p.id))}</span>${pct == null ? "" : `<span class="mc-pct">${esc(fmtPct(pct))}</span>`}<span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
   const card = (p, quotaCard) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const tier = p.tier === "local" ? "local · free" : p.tier;
@@ -2742,7 +2848,7 @@ function renderModels() {
     const tip = `${esc(p.label || longName(p.id))} · ${esc(tier)}${plan} · drag to reorder priority`;
     if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}</div>`;
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
-    return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}<div class="mc-bars">
+    return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col, u.weeklyPct)}<div class="mc-bars">
       <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct)}<span class="v">${fmtPct(u.weeklyPct)}</span></div>
       <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct)}<span class="v">${fmtPct(u.fiveHPct)}</span></div></div></div>`;
   };
@@ -2889,15 +2995,38 @@ function renderWave() {
 }
 // v1.2.1 Bees panel: Queen Bee -> Queued -> Buzzing Now -> Finished (web/bees_panel.js).
 let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") !== "0"; // expanded by default
+// v1.2.30: finished history is paginated (50 cards, "Show 50 more" / "Show all") and filterable across every bee.
+let beesFinishedShown = FINISHED_PAGE;
+let beesFinishedFilter = "";
 function renderBees() {
   dock.setTitle("bees", "Bees");
-  setHtml($("#bees"), beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen }));
+  const root = $("#bees");
+  const f = document.activeElement?.matches?.("[data-bz-filter]") && root.contains(document.activeElement) ? document.activeElement : null;
+  const sel = f ? [f.selectionStart, f.selectionEnd] : null;
+  const finTop = root.querySelector('.bz-sec[data-sec="finished"]')?.scrollTop || 0; // v1.2.30: the archive scrolls itself
+  const changed = setHtml($("#bees"), beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter }));
+  if (changed && f) { // a re-render replaced the filter box: keep typing where the caret was
+    const nf = root.querySelector("[data-bz-filter]");
+    if (nf) { nf.focus({ preventScroll: true }); try { nf.setSelectionRange(sel[0], sel[1]); } catch { /* type=search without selection */ } }
+  }
+  if (changed && finTop) { const fin = root.querySelector('.bz-sec[data-sec="finished"]'); if (fin) fin.scrollTop = finTop; } // a rebuild keeps the reading spot
   syncTrayBusy();
 }
+$("#bees").addEventListener("input", (e) => {
+  if (!e.target.matches("[data-bz-filter]")) return;
+  beesFinishedFilter = e.target.value; beesFinishedShown = FINISHED_PAGE; renderBees();
+});
+$("#bees").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.matches("[data-bz-filter]") && e.target.value) { e.stopPropagation(); beesFinishedFilter = ""; beesFinishedShown = FINISHED_PAGE; renderBees(); }
+});
 $("#bees").addEventListener("click", (e) => {
   const wt = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (wt) { e.stopPropagation(); worktreeAction(wt); return; }
   const s = e.target.closest("[data-stop]"); if (s) { e.stopPropagation(); stopWorker(s.dataset.stop); return; }
   const c = e.target.closest("[data-cancel]"); if (c) { e.stopPropagation(); stopWorker(c.dataset.cancel, "Queued bee cancelled"); return; }
+  if (e.target.closest("[data-more-finished]")) { beesFinishedShown += FINISHED_PAGE; renderBees(); return; }
+  if (e.target.closest("[data-all-finished]")) { beesFinishedShown = Infinity; renderBees(); return; }
+  if (e.target.closest("[data-less-finished]")) { beesFinishedShown = FINISHED_PAGE; renderBees(); return; }
+  if (e.target.closest("[data-bz-filter]")) return;
   if (e.target.closest("[data-toggle-finished]")) { beesFinishedOpen = !beesFinishedOpen; try { localStorage.setItem("hmd_bees_finished", beesFinishedOpen ? "1" : "0"); } catch { /* storage blocked */ } renderBees(); return; }
   const b = e.target.closest(".bz-card[data-id]"); if (b) { setTab("board"); board.inspect(b.dataset.id); }
 });
@@ -2989,7 +3118,7 @@ async function refreshState() {
   if (!S.layout) { // first load: the stored layout + appearance + season become the client's working copy
     S.layout = migrateLayout(S.st.settings?.layout);
     checkAspect({ initial: true });
-    dock.render(); renderLockBtn();
+    dock.render(); renderLockBtn(); backgrounds.watchDock($("#dock"));
     const ap = withDefaults(S.st.settings?.appearance);
     appearance = ap; applyAppearance(appearance);
     if (!POPOUT && isSeason(ap.season) && ap.season !== seasons.mode) seasons.set(ap.season);
@@ -2997,6 +3126,7 @@ async function refreshState() {
     const bg = S.st.settings?.appearance?.bgImage || null;
     appearance = withDefaults({ ...(S.st.settings?.appearance || {}), bgImage: bg }); applyAppearance(appearance);
   }
+  backgrounds.apply(S.st.settings); // v1.2.30 global slideshow + per-panel layers (idempotent)
   applyWindowEffect(appearance.windowEffect, { quiet: true });
   syncShellFlags(S.st.settings);
   if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
@@ -3340,6 +3470,7 @@ function afterDockRender() {
   if (!POPOUT && S.st && !S.st.metricsEnabled && dock.hasPanel("metrics")) queueMicrotask(() => { if (!S.st.metricsEnabled && dock.hasPanel("metrics")) syncMetricsPanel(false); });
   else syncMetricsBtn();
   if (layoutEditor) requestAnimationFrame(drawEditorCards);
+  dockDensity?.schedule(); // fresh pane bodies: re-pick each right-dock panel's density
 }
 
 // ---- Alt+L Visual Layout Editor: a card on every pane + a floating toolbar (Snap, Mirror, Default, + Panel, Cancel, Save)
@@ -3521,7 +3652,7 @@ $("#updatePill").addEventListener("click", async () => {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), renderModels: () => { renderModels(); return true; }, confirmBox: (o) => confirmBox(o || {}), promptText: (o) => promptText(o || {}) });
+window.__hmd = Object.freeze({ dock, board, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => { dockDensity?.refit(); return true; }, renderModels: () => { renderModels(); return true; }, confirmBox: (o) => confirmBox(o || {}), promptText: (o) => promptText(o || {}) });
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (dismissActiveModal()) { /* v1.2.26 audit R2: settles its promise */ } else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }

@@ -147,7 +147,9 @@ export function panelMenu(panelId, ctx) {
   const docked = Array.isArray(ctx.dockedPanels?.()) ? ctx.dockedPanels() : [];
   const chatPane = String(panelId).startsWith("chat:");
   const lockTip = locked ? "Unlock the layout to rearrange panels" : "";
+  let bg = null; try { bg = ctx.panelBackground?.(panelId) || null; } catch { bg = null; } // v1.2.30 "Background ▸"
   return [
+    ...(bg ? [bg, "-"] : []),
     { label: "Pop out window ↗", icon: "↗", hidden: chatPane, action: call(ctx.popout, panelId) },
     { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
     { label: "Close panel", icon: "×", disabled: locked, title: locked ? "Unlock the layout to close panels" : "", action: call(ctx.closePanel, panelId) },

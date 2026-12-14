@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { PROTOCOLS, PRIOS } from "./router.mjs";
-import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE, SIGNIN_CLIS } from "./discovery.mjs";
+import { PROTOCOLS, PRIOS, TASK_MODEL_SLOTS, DEFAULT_TASK_MODELS } from "./router.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
 import { normalizeCapabilityDefaults } from "./capabilities.mjs";
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
@@ -18,6 +18,7 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers } from "./work_timers.mjs";
 import { normalizePlanLabels } from "./plan_detect.mjs";
+import { normalizeBgMode, normalizeSlideshow, normalizePanelBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, bgPanelId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -598,13 +599,63 @@ export function repairStateShape(state) {
 
 export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starting"]);
 
+// ---------------------------------------------------------------- v1.2.30 unlimited finished bee history
+/**
+ * Sanity ceiling for state.workers. Finished bee history used to be cut to the newest 200 records on every upsert;
+ * it is now kept in full. Only a runaway list past this ceiling drops its oldest FINISHED records (never a live one).
+ */
+export const WORKER_HISTORY_MAX = 25_000;
+export const WORKER_TIME_FIELDS = Object.freeze(["startedAt", "endedAt", "finishedAt", "updatedAt", "queuedAt"]);
+/** A worker timestamp (epoch ms number, digit string or ISO string) as epoch ms; 0 when missing / unparseable. */
+export function workerTimeMs(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? v : 0;
+  if (typeof v !== "string" || !v.trim()) return 0;
+  const t = v.trim();
+  const n = /^\d+(?:\.\d+)?$/.test(t) ? Number(t) : Date.parse(t);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** When a bee finished (endedAt, else finishedAt, updatedAt, startedAt) as epoch ms; the Bees panel sorts on this. */
+export function workerFinishedMs(w) {
+  return workerTimeMs(w?.endedAt) || workerTimeMs(w?.finishedAt) || workerTimeMs(w?.updatedAt) || workerTimeMs(w?.startedAt);
+}
+/**
+ * Convert parseable string timestamps on worker records to epoch ms numbers (numbers are left exactly as they are,
+ * unparseable strings are left untouched), and fill a missing endedAt from finishedAt. Mutates; returns the number
+ * of records changed (0 for an all-numeric state).
+ */
+export function normalizeWorkerTimes(workers) {
+  let n = 0;
+  for (const w of Array.isArray(workers) ? workers : []) {
+    if (!isPlainObject(w)) continue;
+    let changed = false;
+    for (const k of WORKER_TIME_FIELDS) {
+      if (typeof w[k] !== "string") continue;
+      const ms = workerTimeMs(w[k]);
+      if (ms) { w[k] = ms; changed = true; }
+    }
+    if (w.endedAt == null && typeof w.finishedAt === "number") { w.endedAt = w.finishedAt; changed = true; }
+    if (changed) n++;
+  }
+  return n;
+}
+/** Drop the oldest finished records once the list passes `max` (live / queued bees are never dropped). Returns how many. */
+export function capWorkerHistory(state, max = WORKER_HISTORY_MAX) {
+  const list = state.workers;
+  if (!Array.isArray(list) || list.length <= max) return 0;
+  const over = list.length - max;
+  const drop = new Set(list.filter((w) => !STALE_WORKER_STATUSES.includes(w?.status))
+    .sort((a, b) => workerFinishedMs(a) - workerFinishedMs(b)).slice(0, over));
+  state.workers = list.filter((w) => !drop.has(w));
+  return drop.size;
+}
+
 // ---------------------------------------------------------------- v1.2.15 short bee names
 // Worker ids (w_mxkojsg3_0_zxrg) are for code only. Every bee gets a short readable name: the Queen's own "name"
 // (2-3 plain words, max 24 chars) or one generated from its task type plus a number ("Fix bee 2").
 export const BEE_NAME_MAX = 24;
 export const BEE_TASK_LABELS = Object.freeze({
   code: "Code", fix: "Fix", build: "Build", test: "Test", read_heavy: "Reader", web_research: "Research",
-  summarize: "Summary", boilerplate: "Draft", queen: "Queen", plan: "Plan", review: "Review",
+  summarize: "Summary", boilerplate: "Draft", queen: "Queen", plan: "Plan", review: "Review", scout: "Scout", read: "Scout", audit: "Audit",
 });
 const ID_LIKE_RE = /^(?:w|queen|direct|run|q)_[\w-]*$|^[a-z0-9]{8,}(?:_[a-z0-9]+)+$/i;
 /** Sanitise a bee name: plain letters / digits / spaces / - ' &, at most 3 words and 24 chars. null when unusable. */
@@ -963,6 +1014,8 @@ function freshState() {
       voice: { ...DEFAULT_VOICE },
       council: { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick] },
       appearance: migrateAppearance(null),
+      // v1.2.30 global background mode + folder slideshow + per-panel overrides
+      bgMode: "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {},
       layout: defaultLayout(),
       localModel: "",
       safety: { ...DEFAULT_SAFETY },
@@ -989,6 +1042,9 @@ function freshState() {
       planLabels: {},
       // v1.2.29: Start Work / Stop Work timers (see server/work_timers.mjs)
       workTimers: normalizeWorkTimers(null),
+      // v1.2.30: Queen Bee quota protection - bulky reads / audits go to a cheap read-only Scout bee first
+      autoDelegateReads: true,
+      taskModels: normalizeTaskModels(null),
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1032,6 +1088,33 @@ export function normalizeModelPins(v, { strict = false } = {}) {
     if (x === "" || x === null) continue;
     if (typeof x !== "string" || !DIRECT_MODEL_RE.test(x) || x.startsWith("-")) { fail(`modelPins.${k}: invalid model id`); continue; }
     out[k] = x;
+  }
+  return out;
+}
+
+/**
+ * v1.2.30: settings.taskModels - per-task routing slots { scout: { providerId, model, effort } }. A missing / null / ""
+ * slot falls back to its default (scout = Claude Code Sonnet 5.5 Medium). providerId is any Direct-model provider id
+ * (catalog seat or local server), model follows the Direct-model rule ("" = the seat's own default model), effort is
+ * low / medium / high / xhigh or null. strict: anything invalid throws (PATCH /api/settings -> 400); lenient (loading a
+ * saved state): an invalid slot is reset to its default.
+ */
+export function normalizeTaskModels(v, { strict = false, base = null } = {}) {
+  const fail = (msg) => { if (strict) throw new Error(msg); };
+  const out = {};
+  for (const k of TASK_MODEL_SLOTS) out[k] = { ...((base && base[k]) || DEFAULT_TASK_MODELS[k]) };
+  if (v == null) return out;
+  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) { fail("taskModels must be an object of { slot: { providerId, model, effort } }"); return out; }
+  for (const k of Object.keys(v)) {
+    if (!TASK_MODEL_SLOTS.includes(k)) { fail(`taskModels: unknown slot '${String(k).slice(0, 32)}' (use ${TASK_MODEL_SLOTS.join(", ")})`); continue; }
+    const x = v[k];
+    if (x === null || x === "") { out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    if (!x || typeof x !== "object" || Array.isArray(x)) { fail(`taskModels.${k} must be { providerId, model, effort }`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    const pid = x.providerId, model = x.model ?? "", effort = x.effort ?? null;
+    if (typeof pid !== "string" || !DIRECT_PROVIDER_RE.test(pid) || pid === "__proto__") { fail(`taskModels.${k}.providerId: invalid provider id`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-")))) { fail(`taskModels.${k}.model: invalid model id`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    if (effort !== null && !MODEL_EFFORTS.includes(effort)) { fail(`taskModels.${k}.effort: use ${MODEL_EFFORTS.join(", ")} or null`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    out[k] = { providerId: pid, model, effort };
   }
   return out;
 }
@@ -1203,6 +1286,7 @@ export class StateStore {
     try { this.state.settings.safety = normalizeSafety(this.state.settings.safety || {}); } catch { this.state.settings.safety = { ...DEFAULT_SAFETY }; }
     try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
+    Object.assign(this.state.settings, migrateBackgrounds(this.state.settings)); // v1.2.30
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
@@ -1213,6 +1297,8 @@ export class StateStore {
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
     this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
+    if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
+    this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1223,6 +1309,9 @@ export class StateStore {
     if (setupPreset) this.state.setupPreset = setupPreset; else delete this.state.setupPreset;
     // Latest requested protocol that may not have reached disk yet (e.g. state file locked). Wins over everything.
     this.protocolOverride = null;
+    // v1.2.30: ISO-string worker timestamps (hand-merged / imported history) become epoch ms; numeric records are untouched
+    const timesFixed = normalizeWorkerTimes(this.state.workers);
+    this.recovery.workerTimesNormalized = timesFixed;
     // Any worker still marked "working" belongs to a process that died with the previous app session.
     const stale = this.resetStaleWorkers();
     // v1.2.15: old worker records get a readable name (the raw id is never shown as a name)
@@ -1264,7 +1353,7 @@ export class StateStore {
       }
       if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
     }
-    if (stale || migrated || repaired || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || repaired || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -1444,6 +1533,17 @@ export class StateStore {
     if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
     // v1.2.29: per-seat Plan label overrides (full replace; {} = every seat shows its detected / default plan)
     if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
+    // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
+    if ("autoDelegateReads" in patch) { if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false"); ui.autoDelegateReads = patch.autoDelegateReads; }
+    if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
+    // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist), per-panel overrides (null = reset to global)
+    if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
+    if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);
+    if ("panelBackgrounds" in patch) ui.panelBackgrounds = normalizePanelBackgrounds(patch.panelBackgrounds, this.state.settings.panelBackgrounds);
+    // v1.2.30 Chat -> Project -> Global: per-project / per-chat overrides (merged per id; null = follow the next level)
+    if ("projectBackgrounds" in patch) ui.projectBackgrounds = normalizeScopedBackgrounds(patch.projectBackgrounds, this.state.settings.projectBackgrounds, { label: "projectBackgrounds" });
+    if ("threadBackgrounds" in patch) ui.threadBackgrounds = normalizeScopedBackgrounds(patch.threadBackgrounds, this.state.settings.threadBackgrounds, { label: "threadBackgrounds" });
+    if (ui.bgMode === "slideshow" && !(ui.bgSlideshow || this.state.settings.bgSlideshow)?.folder) throw new Error("pick a slideshow folder first");
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
@@ -1470,6 +1570,27 @@ export class StateStore {
     try { this.save(); } catch (e) { this.state.settings.updates = prev; throw e; }
     this.emit("settings", this.state.settings);
     return next;
+  }
+
+  /**
+   * v1.2.30: a panel's (or, with scope "project" / "thread", a project's / chat's) uploaded image
+   * ({ imagePath, imageVersion }) -> mode "image"; null clears it (back to the next level). Returns that scope's map.
+   */
+  setPanelBackgroundImage(panelId, meta, scope = "panel") {
+    const key = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "panelBackgrounds";
+    const id = scope === "panel" ? bgPanelId(panelId) : (bgImageKey(scope, panelId) ? String(panelId) : null);
+    if (!id) throw Object.assign(new Error(scope === "panel" ? "unknown panel" : `unknown ${scope}`), { status: 400 });
+    if (scope === "project" && !this.getProject(id)) throw Object.assign(new Error("unknown project"), { status: 404 });
+    if (scope === "thread" && !this.getThread(id)) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    const all = { ...(this.state.settings[key] || {}) };
+    const cur = all[id] || {};
+    if (meta) all[id] = { ...cur, mode: "image", imagePath: meta.imagePath, imageVersion: meta.imageVersion };
+    else if (cur.mode === "image") delete all[id];
+    else if (all[id]) { all[id] = { ...cur }; delete all[id].imagePath; delete all[id].imageVersion; }
+    this.state.settings[key] = all;
+    this.save();
+    this.emit("settings", this.state.settings);
+    return all;
   }
 
   /** Custom background image meta ({ ext, version } or null), set only by the upload / clear endpoint. */
@@ -1673,6 +1794,35 @@ export class StateStore {
   }
 
   /**
+   * v1.2.30 auto-fork on reply: copy an imported CLI thread (title + full history) into a brand-new NATIVE Hivemind
+   * thread (no importedFrom / importedKey / resumeSessionId / syncFrozen; copiedFrom = src.id; projectId and the
+   * recorded importedCwd kept as-is, so no project is ever created). The imported original is left untouched and keeps live-syncing as a read-only mirror.
+   */
+  forkImportedToNative(id) {
+    const src = this.getThread(id);
+    if (!src) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (!src.importedFrom) throw Object.assign(new Error("not an imported thread"), { status: 400 });
+    const now = Date.now();
+    const thread = {
+      id: newId("thr"), permissionMode: src.permissionMode ?? null, directModel: src.directModel || null, projectId: src.projectId || null,
+      title: String(src.title || "Chat").slice(0, 200), createdAt: now, updatedAt: now, copiedFrom: src.id,
+      // the recorded workspace folder (not an import link): an unassigned fork still runs where the chat happened,
+      // never in an unrelated active project (orchestrator.projectFor)
+      ...(typeof src.importedCwd === "string" && src.importedCwd ? { importedCwd: src.importedCwd } : {}),
+    };
+    const list = this.getMessages(id).map((m) => ({ ...m, id: newId("msg"), threadId: thread.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
+    this.state.threads.push(thread);
+    this.state.messages[thread.id] = list;
+    try { this.save(); } catch (e) {
+      this.state.threads = this.state.threads.filter((x) => x.id !== thread.id);
+      delete this.state.messages[thread.id];
+      throw e;
+    }
+    this.emit("thread", thread);
+    return { ...thread, messageCount: list.length };
+  }
+
+  /**
    * v1.2.18 1-click folder-to-project: put a thread into the project for `folderPath` (reusing a project whose folder
    * matches case-insensitively, otherwise creating one named after the folder). A native Hivemind thread is MOVED
    * (projectId set, never duplicated); an imported CLI thread is COPIED into a new native thread of that project
@@ -1727,14 +1877,18 @@ export class StateStore {
     const t = this.getThread(id);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const msgs = this.state.messages[id];
+    const bgs = this.state.settings.threadBackgrounds; const bg = bgs?.[id]; // v1.2.30: its chat background goes too
     this.state.threads = this.state.threads.filter((x) => x.id !== id);
     delete this.state.messages[id];
+    if (bg) { this.state.settings.threadBackgrounds = { ...bgs }; delete this.state.settings.threadBackgrounds[id]; }
     try { this.save(); } catch (e) {
       this.state.threads.push(t);
       if (msgs) this.state.messages[id] = msgs;
+      if (bg) this.state.settings.threadBackgrounds = bgs;
       throw e;
     }
     try { removeHandoff(this.dataDir, t); } catch { /* best-effort: never blocks the delete */ }
+    if (bg) { try { clearPanelImage(this.dataDir, bgImageKey("thread", id)); } catch { /* best-effort */ } }
     this.emit("thread", { id, deleted: true });
     return { ok: true, id };
   }
@@ -1783,14 +1937,18 @@ export class StateStore {
     const p = this.getProject(id);
     if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
     const before = { projects: [...this.state.projects], active: this.state.activeProjectId, threads: this.state.threads.filter((t) => t.projectId === id).map((t) => t.id) };
+    const bgs = this.state.settings.projectBackgrounds; const bg = bgs?.[id]; // v1.2.30: its project background goes too
     this.state.projects = this.state.projects.filter((x) => x.id !== id);
     for (const t of this.state.threads) if (t.projectId === id) t.projectId = null;
     if (this.state.activeProjectId === id) this.state.activeProjectId = this.state.projects[0]?.id || null;
+    if (bg) { this.state.settings.projectBackgrounds = { ...bgs }; delete this.state.settings.projectBackgrounds[id]; }
     try { this.save(); } catch (e) {
       this.state.projects = before.projects; this.state.activeProjectId = before.active;
       for (const t of this.state.threads) if (before.threads.includes(t.id)) t.projectId = id;
+      if (bg) this.state.settings.projectBackgrounds = bgs;
       throw e;
     }
+    if (bg) { try { clearPanelImage(this.dataDir, bgImageKey("project", id)); } catch { /* best-effort */ } }
     this.emit("project", { id, removed: true, activeProjectId: this.state.activeProjectId });
     return { ok: true, id, activeProjectId: this.state.activeProjectId, unassignedThreads: before.threads.length };
   }
@@ -2143,7 +2301,7 @@ export class StateStore {
     const i = this.state.workers.findIndex((x) => x.id === w.id);
     const rec = { ...(i >= 0 ? this.state.workers[i] : {}), ...w, updatedAt: Date.now() };
     if (i >= 0) this.state.workers[i] = rec; else this.state.workers.push(rec);
-    if (this.state.workers.length > 200) this.state.workers = this.state.workers.slice(-200);
+    capWorkerHistory(this.state); // v1.2.30: finished history is kept (the old 200-record cut is gone)
     this.save();
     this.emit("worker", rec);
     return rec;

@@ -32,9 +32,10 @@ export function withToken(url) {
   return `${u}${u.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken)}`;
 }
 
-export async function api(path, body) {
+export async function api(path, body, { signal } = {}) {
   const headers = accessToken ? { "x-hivemind-token": accessToken } : {};
   const opts = body === undefined ? { headers } : { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) };
+  if (signal) opts.signal = signal; // v1.2.30: cancellable (e.g. the bounded top-bar Refresh)
   const res = await fetch(path, opts);
   let data = null;
   try { data = await res.json(); } catch { data = null; }

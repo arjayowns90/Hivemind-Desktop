@@ -834,7 +834,7 @@ body[data-palette="light"] .msg-body { color: var(--text); }
 .dock-pane[data-tight] .term-status { display: none; }
 
 /* ---- board & graph */
-.graph-legend { right: 12px; flex-wrap: wrap; gap: 4px 12px; }
+.graph-legend { right: 236px; flex-wrap: wrap; gap: 4px 12px; } /* v1.2.30: room for the This Project | All Hives toggle */
 .dock-pane[data-narrow] .graph-legend { left: 8px; top: 6px; font-size: 10px; gap: 2px 8px; }
 .dock-pane[data-narrow] table.tasks { table-layout: fixed; }
 .dock-pane[data-narrow] .tasks th:nth-child(2), .dock-pane[data-narrow] .tasks td:nth-child(2),
@@ -1110,6 +1110,21 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .bz-badge { position: absolute; right: -5px; bottom: -5px; width: 13px; height: 13px; border-radius: 50%; display: grid; place-items: center; font-size: 8.5px; font-weight: 700; line-height: 1; color: #fff; box-shadow: 0 0 0 2px var(--panel); }
 .bz-badge.ok { background: #22c55e; } .bz-badge.bad { background: #ef4444; } .bz-badge.off { background: #6b7280; }
 .bz-more { font-size: 11px; color: var(--muted); }
+/* v1.2.30 finished history: per-status totals, filter box, "Show 50 more (X remaining)" / "Show all" */
+.bz-tally { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
+.bz-tl { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.bz-tl.ok { color: #34d399; border-color: color-mix(in srgb, #34d399 35%, transparent); }
+.bz-tl.bad { color: #f87171; border-color: color-mix(in srgb, #f87171 35%, transparent); }
+.bz-filter { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+.bz-filter-in { flex: 1; min-width: 0; font: inherit; font-size: 11.5px; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: inherit; }
+.bz-filter-in:focus { outline: none; border-color: var(--accent, #f5b942); }
+.bz-filter-n { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.bz-more[data-bz-more] { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 8px; }
+.bz-more-btn { font: inherit; font-size: 11.5px; padding: 5px 14px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in srgb, var(--line) 25%, transparent); color: inherit; cursor: pointer; }
+.bz-more-btn:hover { border-color: var(--accent, #f5b942); }
+.bz-more-n { color: var(--muted); }
+.bz-more-all { font: inherit; font-size: 11px; padding: 0; border: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.bz-more-all:hover { color: inherit; }
 .dock-pane[data-tight] .bz-card { padding: 6px; gap: 6px; }
 .dock-pane[data-tight] .bz-grid { grid-template-columns: minmax(0, 1fr); }
 .dock-pane[data-tight] .bz-card:not(.fin) .bz-pill { display: none; }
@@ -2375,3 +2390,261 @@ body.dock-resize-x canvas, body.dock-resize-y canvas { pointer-events: none; }
 /* v1.2.29 Antigravity-style bottom breathing room: the newest message can be scrolled up to the middle of the chat
    (id selector so it wins over every chat style's own bottom padding; stick-to-bottom pins to the content end). */
 #chatList { padding-bottom: clamp(220px, 42vh, 460px); }
+
+/* v1.2.30 Board & Graph: "This Project | All Hives" segmented toggle + Fit button */
+.graph-head { position: absolute; right: 12px; top: 8px; display: flex; gap: 6px; align-items: center; z-index: 2; }
+.hive-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: rgba(17,19,23,0.72); }
+.hive-seg button { all: unset; cursor: pointer; font-size: 11.5px; font-weight: 600; padding: 4px 11px; color: var(--muted); }
+.hive-seg button + button { border-left: 1px solid var(--line); }
+.hive-seg button:hover { color: var(--text); }
+.hive-seg button.on { color: #1a1205; background: var(--accent, #f5b942); }
+.hive-seg button:focus-visible, .hive-fit:focus-visible { outline: 2px solid var(--accent, #f5b942); outline-offset: 1px; }
+.hive-fit { all: unset; cursor: pointer; font-size: 11px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: rgba(17,19,23,0.72); }
+.hive-fit:hover { color: var(--text); }
+.board[data-graph-mode="all"] .graph-wrap canvas { cursor: grab; }
+.dock-pane[data-narrow] .graph-head { top: 26px; right: 6px; }
+/* v1.2.30 Settings › Task Routing: auto-delegate toggle + Scout / Big Reads model picker side by side */
+.scout-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 12px; align-items: start; }
+.scout-pick { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 8px; align-items: start; }
+.scout-pick .btn { margin-top: 21px; }
+@media (max-width: 900px) { .scout-row { grid-template-columns: 1fr; } }
+
+/* ================================================================ v1.2.30 sidebar pill cards
+   Each group (Hivemind / Antigravity / Claude Code / GPT / Codex) is ONE rounded card: the full-width pill header, and
+   when it is expanded the same card grows downward around its rows. The rows stay a flat <li> run, so the card's sides
+   + bottom are drawn behind each row (a z-index -1 ::before in #threadList's own stacking context) while the row
+   itself is inset 7 px: the header is always wider than its chats and visibly frames them. Icon rail (<= 84 px) and
+   horizontal strips keep their own look. */
+.dock-pane:not([data-orient="horizontal"]) #threadList { isolation: isolate; --grp-bg: color-mix(in srgb, var(--surface) 62%, transparent); --grp-line: var(--line); --grp-div: color-mix(in srgb, var(--line) 70%, transparent); }
+@container sb (min-width: 85px) {
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group { display: block; margin: 6px 0 0; padding: 0; border: 1px solid var(--grp-line); border-radius: 12px; background: var(--grp-bg); overflow: hidden; transition: border-radius .18s ease; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group:first-child { margin-top: 0; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group:hover { background: var(--grp-bg); }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group > button { width: 100%; height: 28px; padding: 0 10px; border: 0; border-radius: 11px; background: transparent; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group > button:hover { background: var(--surface-2); }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group.tg-open { border-bottom-color: var(--grp-div); border-radius: 12px 12px 0 0; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group.tg-open > button { border-radius: 11px 11px 0 0; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.tg-item { position: relative; margin: 0 7px; overflow: visible; max-width: none; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.tg-item::before { content: ""; position: absolute; z-index: -1; top: 0; bottom: 0; left: -7px; right: -7px; pointer-events: none; background: var(--grp-bg); border: solid var(--grp-line); border-width: 0 1px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group.tg-open + li.tg-item { margin-top: 4px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.thread-group.tg-open + li.tg-item::before { top: -4px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.tg-item.tg-last { margin-bottom: 5px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.tg-item.tg-last::before { bottom: -5px; border-bottom-width: 1px; border-radius: 0 0 12px 12px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.sidebar-divider { margin-top: 4px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.tg-item.tg-anim { animation: tg-row-in .2s ease-out both; }
+}
+@keyframes tg-row-in { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .dock-pane #threadList li.tg-item.tg-anim { animation: none; } }
+
+/* ================================================================ v1.2.30 right-dock auto density (web/dock_density.js)
+   data-density on each panel = the roomiest of normal / compact / ultrathin that fits its pane: no inner scrollbar, no
+   half-clipped row. The pane minimum heights (flex_tree DENSITY_FLOOR_PX) equal the ultra-thin strips. */
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-density]) { padding-top: 6px; padding-bottom: 8px; }
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-density="ultrathin"]) { padding: 2px 8px; overflow: hidden; }
+.dpanel .bz-strip, .dpanel .mc-short, .dpanel .mc-pct { display: none; }
+/* zero-gap: LIVE USAGE / MODEL CONTROLS / PROTOCOL & WAVE bodies can never paint a scrollbar at ANY height (the density
+   controller steps down a couple of px BEFORE content could overflow); data-dd-scroll = even the tightest allowed level
+   does not fit (e.g. the opened timer panel in a very short pane), so scrolling comes back instead of clipping. */
+.dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"])[data-density]) { overflow-y: hidden; scrollbar-gutter: auto; }
+.dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"])[data-density][data-dd-scroll]) { overflow-y: auto; }
+.dock-pane > .dock-body > .dpanel.dd-measure { min-height: 0 !important; }
+
+/* LIVE USAGE: normal = both bar charts, slimmed to fit the default dock; compact = tighter bars; ultrathin = only the
+   header strip of live % pills (the pane's title bar fills the whole pane, the body folds to 0). */
+.dock-pane .dpanel[data-panel="charts"][data-density] .usage { gap: 8px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .u-exp { gap: 8px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card .dh { margin-bottom: 4px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .hbars { padding: 8px 10px 2px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .hb-row { height: 12px; margin: 0 0 4px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .hb-axis { height: 16px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .hb-axis span { top: 2px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .usage,
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .u-exp { gap: 5px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .u-min { gap: 4px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .chart-card .dh { margin-bottom: 2px; font-size: 9.5px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hbars { padding: 5px 8px 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-row { height: 8px; margin: 0 0 3px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-track { inset: 1px 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-fill { top: 1px; bottom: 1px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-axis { height: 13px; font-size: 9.5px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-axis span { top: 1px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="ultrathin"] .u-exp,
+.dock-pane .dpanel[data-panel="charts"][data-density="ultrathin"] .u-min { display: none !important; }
+.dock-pane:has(> .dock-body > .dpanel[data-panel="charts"][data-density="ultrathin"]) > .dock-head { flex: 1 1 auto; height: auto; align-items: center; padding-top: 0; }
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-panel="charts"][data-density="ultrathin"]) { flex: 0 0 0; padding: 0; }
+.dock-pane > .dock-body > .dpanel[data-panel="charts"][data-density="ultrathin"] { min-height: 0; }
+
+/* MODEL CONTROLS: normal = the cards; compact = single-line priority chips ("#1 G-Opus 52% NORMAL") that wrap;
+   ultrathin = one strip of chips (no header). Chips stay .mcard: drag left / right reorders, the pill still cycles. */
+.dock-pane .dpanel[data-panel="models"][data-density] .dh { margin-bottom: 4px; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .models,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .models-grid,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models-grid { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .models-sec-head,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models-sec-head,
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-bars,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-bars,
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-name,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-name { display: none; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mcard,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mcard { display: flex; align-items: center; height: 22px; padding: 0 3px 0 8px; border-radius: 999px; box-sizing: border-box; min-width: 0; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-head,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head { height: 18px; gap: 5px; min-width: 0; font-size: 11px; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-short,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-short { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-pct,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-pct { display: block; flex: none; font-size: 10.5px; font-weight: 500; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .mc-head .prio,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head .prio { flex: 0 1 auto; min-width: 0; overflow: hidden; height: 16px; line-height: 14px; border-radius: 8px; }
+.dock-pane .dpanel[data-panel="models"][data-density="compact"] .models-hidden { flex: 1 0 100%; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .dh,
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models-hidden { display: none; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models { flex-wrap: nowrap; overflow: hidden; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .models-grid { flex: 1 1 auto; flex-wrap: nowrap; overflow: hidden; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mcard { flex: 0 1 auto; overflow: hidden; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head { width: 100%; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head .n { flex: none; }
+
+/* PROTOCOL & WAVE: normal = toolbar + wave card; compact = toolbar + a one-line wave card; ultrathin = ONE toolbar row
+   with an inline wave progress badge (the work-timer panel waits for a taller pane). */
+.dock-pane .dpanel[data-panel="protocol"][data-density] .proto { gap: 8px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density] .wave-box { padding: 8px 11px 9px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density] .wave-top { margin-bottom: 7px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="compact"] .proto { gap: 6px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="compact"] .wave-box { display: flex; align-items: center; gap: 10px; padding: 5px 10px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="compact"] .wave-top { flex: 1 1 auto; min-width: 0; gap: 8px; margin: 0; font-size: 11.5px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="compact"] .wave-bar { flex: 0 0 28%; height: 4px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .proto { flex-direction: row; align-items: center; gap: 6px; padding: 0; border: 0; background: none; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .proto-row { flex: 1 1 auto; width: auto; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .proto-row > .btn,
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .seg button,
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .proto-row > .wt-pill { height: 22px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wt { display: none; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wave-box { flex: 0 1 108px; min-width: 52px; display: flex; flex-direction: column; justify-content: center; gap: 3px; height: 22px; padding: 0 8px; border-radius: 999px; box-sizing: border-box; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wave-top { margin: 0; font-size: 9.5px; line-height: 10px; justify-content: center; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] #waveTitle { display: none; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wave-top .muted { font-size: 9.5px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wave-bar { height: 3px; }
+
+/* BEES: normal + compact never scroll the panel - only the Finished archive scrolls inside itself (its header stays
+   pinned); compact folds the Queen card to one line and drops the empty-state boxes; ultrathin = one summary strip. */
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-panel="bees"][data-density]) { overflow: hidden; }
+.dock-pane > .dock-body > .dpanel[data-panel="bees"][data-density] { height: 100%; min-height: 0; }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bees-card { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bees { flex: 1 1 0; min-height: 0; gap: 10px; }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec { flex: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"] { flex: 1 1 0; min-height: 20px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+/* the archive's own scroll stays, but its scrollbar only shows while the pointer is over it or it has focus (no resting
+   scrollbar anywhere in the right dock); wheel / touch / keyboard scrolling are unchanged */
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"]:not(:hover):not(:focus-within) { scrollbar-width: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"] > .bz-sec-toggle { position: sticky; top: 0; z-index: 1; flex: none; min-height: 16px; background: var(--bg); }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bees { gap: 7px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec { gap: 4px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="queen"] > .bz-sec-h,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="queued"] > .bz-empty,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="buzzing"] > .bz-empty,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen .bz-role,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen .bz-sub,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen .bz-eff,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin) .bz-wt-row { display: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen { padding: 3px 9px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen .bz-sprite { width: 20px; height: 20px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-queen .bz-right { flex-direction: row; align-items: center; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="queued"],
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="buzzing"] { gap: 3px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="ultrathin"] .bz-sec { display: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density="ultrathin"] .bz-strip { display: flex; align-items: center; gap: 6px; height: 22px; min-width: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; cursor: default; }
+.dpanel .bz-strip .bz-st { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dpanel .bz-strip .bz-st b { color: var(--text); font-variant-numeric: tabular-nums; }
+.dpanel .bz-strip .bz-st-queen { color: #f5b942; font-weight: 600; }
+.dpanel .bz-strip .bz-st-queen.busy { color: #fbbf24; }
+.dpanel .bz-strip .bz-st-sep { flex: none; color: var(--muted); }
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec > .bz-empty { padding: 5px 10px; text-align: left; font-size: 11.5px; }
+/* a density only "fits" if the open Finished archive still shows at least a row of cards (else the next one down) */
+.dock-pane .dpanel[data-panel="bees"][data-density="normal"] .bz-sec[data-sec="finished"]:not(.closed):has(.bz-grid) { min-height: 84px; }
+/* compact keeps live work first: Queued / Buzzing hold their one-line cards (a very long list scrolls inside itself,
+   never below one card), the archive takes whatever room is left - so ultrathin only happens near the real floor */
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="queued"]:has(.bz-list),
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="buzzing"]:has(.bz-list) { flex: 0 1 auto; min-height: 50px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="queued"] .bz-list,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="buzzing"] .bz-list { gap: 4px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) { padding: 3px 8px; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-role,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-eff { display: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin) .bz-sprite { width: 20px; height: 20px; }
+/* ultrathin chips: one strip for every model - the BURN / NORMAL / SAVE pill becomes a clickable colour dot (tooltip +
+   click-to-cycle unchanged) and the % lives on in the always-visible LIVE USAGE header pills */
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mcard { flex: 0 1 auto; padding: 0 6px 0 7px; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head { gap: 4px; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-pct { display: none; }
+.dock-pane .dpanel[data-panel="models"][data-density="ultrathin"] .mc-head .prio { flex: none; width: 10px; min-width: 10px; height: 10px; padding: 0; border-radius: 50%; font-size: 0; line-height: 0; background: currentColor; }
+/* ultrathin protocol: the inline wave badge gives way first, so the toolbar keeps its labels */
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .wave-box { flex: 1 20 130px; min-width: 44px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .proto-row > .btn,
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .seg button { padding: 0 7px; font-size: 11px; gap: 4px; }
+.dock-pane .dpanel[data-panel="protocol"][data-density="ultrathin"] .seg { gap: 4px; }
+
+/* ================================================================ v1.2.30 final polish */
+/* muted "— Imported" top-bar project pill (an imported chat that sits in no project folder) */
+.proj-pill.muted #projPillName { color: var(--muted); font-style: italic; letter-spacing: .01em; }
+.proj-pill.muted { border-style: dashed; border-color: color-mix(in srgb, var(--line) 85%, transparent); background: transparent; }
+.proj-pill.muted:hover #projPillName { color: var(--text-2); }
+#projMenu .menu-note { padding: 5px 10px 6px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
+
+/* slim centered chat title header: title + subtle source / project tag (borderless glass, never crowds messages) */
+.chat-head { flex: none; height: 30px; display: flex; align-items: center; justify-content: center; padding: 0 14px; min-width: 0; position: relative; z-index: 2; pointer-events: none; }
+.chat-head .ch-inner { pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; max-width: min(640px, 92%); min-width: 0; height: 24px; padding: 0 12px; border-radius: 999px; background: color-mix(in srgb, var(--panel) 55%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 0 0 1px color-mix(in srgb, var(--line) 45%, transparent); }
+.chat-head .ch-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.chat-head .ch-tag { flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; line-height: 16px; padding: 0 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
+.chat-head .ch-tag[data-kind="import"] { color: var(--text-2); }
+.chat-head.empty .ch-title { color: var(--muted); font-weight: 500; }
+#view-chat.sp-open > .chat-head { margin-right: var(--sp-w); }
+
+/* two-layer background hosts (global slideshow, per-panel image / slideshow): ::before = layer a, ::after = layer b */
+.bgs-host { isolation: isolate; }
+.bgs-host::before, .bgs-host::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background-size: cover; background-position: center; background-repeat: no-repeat; opacity: 0; transform: none; filter: blur(var(--bgs-blur, 0px));
+  transition: opacity var(--bgs-ms, 1200ms) ease, transform var(--bgs-ms, 1200ms) ease, filter var(--bgs-ms, 1200ms) ease; will-change: opacity; }
+.bgs-host::before { background-image: var(--bgs-a, none); }
+.bgs-host::after { background-image: var(--bgs-b, none); }
+.bgs-host[data-bgs-a="in"]::before, .bgs-host[data-bgs-b="in"]::after { opacity: var(--bgs-op, 1); }
+.bgs-host[data-bgs-a="wait"]::before, .bgs-host[data-bgs-b="wait"]::after { transition: none; }
+.bgs-host[data-bgs-tr="instant"]::before, .bgs-host[data-bgs-tr="instant"]::after { transition: none; }
+/* Blur dissolve */
+.bgs-host[data-bgs-tr="blur"][data-bgs-a="out"]::before, .bgs-host[data-bgs-tr="blur"][data-bgs-b="out"]::after,
+.bgs-host[data-bgs-tr="blur"][data-bgs-a="wait"]::before, .bgs-host[data-bgs-tr="blur"][data-bgs-b="wait"]::after { filter: blur(22px); }
+/* Slide (new image in from the right, old one out to the left) */
+.bgs-host[data-bgs-tr="slide"] { clip-path: inset(0); }
+.bgs-host[data-bgs-tr="slide"][data-bgs-a="wait"]::before, .bgs-host[data-bgs-tr="slide"][data-bgs-b="wait"]::after { transform: translateX(100%); }
+.bgs-host[data-bgs-tr="slide"][data-bgs-a="out"]::before, .bgs-host[data-bgs-tr="slide"][data-bgs-b="out"]::after { transform: translateX(-100%); opacity: var(--bgs-op, 1); }
+/* Ken Burns: the shown image slowly zooms for its whole hang time */
+.bgs-host[data-bgs-tr="kenburns"] { clip-path: inset(0); }
+.bgs-host[data-bgs-tr="kenburns"][data-bgs-a="in"]::before, .bgs-host[data-bgs-tr="kenburns"][data-bgs-b="in"]::after { transform: scale(1.12); transition: opacity var(--bgs-ms, 1200ms) ease, transform var(--bgs-hold, 62s) linear; }
+@media (prefers-reduced-motion: reduce) { .bgs-host::before, .bgs-host::after { transition-duration: 0s !important; transform: none !important; } }
+.app-bg .bgs-global { position: absolute; inset: 0; z-index: 0; }
+.app-bg::after { z-index: 1; }
+/* per-panel: the layers sit on the pane body, under the panel's content */
+.dock-body[data-pbg] { isolation: isolate; }
+.dock-body[data-pbg]:not([data-pbg="none"]) { --bgs-op: .45; }
+.dock-body[data-pbg="none"] { background: var(--bg); }
+.dock-body[data-pbg]:not([data-pbg="none"]) > .dpanel, .dock-body[data-pbg]:not([data-pbg="none"]) .chat-scroll { background: transparent; }
+
+/* Settings › Global Background & Folder Slideshow + Per-Panel Backgrounds */
+.bgs-sec .bgs-folder .key-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
+.bgs-sec .grid3 { margin-top: 8px; grid-template-columns: 1.5fr 1fr 1fr; }
+.bgs-hang { flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.bgs-hang .swatch { padding: 3px 8px; min-width: 0; }
+.bgs-custom { width: 86px; height: 26px; }
+.bgs-ctl { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.bgs-transport { display: inline-flex; gap: 4px; }
+.pbg-list { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line-soft); border-radius: 8px; padding: 4px; }
+.pbg-row { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(120px, 1.3fr) auto; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; }
+.pbg-row:nth-child(odd) { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.pbg-row.on .pbg-name { color: var(--accent); }
+.pbg-row .pbg-state { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbg-row.on .pbg-state { color: var(--text-2); }
+.pbg-acts { display: inline-flex; gap: 4px; }
+.pbg-ask { grid-column: 1 / -1; display: flex; gap: 6px; }
+.pbg-ask input { flex: 1 1 auto; min-width: 0; }
+.bg-focus { outline: 1.5px solid var(--accent); outline-offset: 2px; border-radius: 8px; transition: outline-color .4s; }
