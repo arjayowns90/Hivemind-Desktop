@@ -19,11 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import {
   IMPORT_SOURCES, SOURCE_LABEL, ZSTD_SUPPORTED, importRoots, importRootLists, importedKey, idOf, classifyChat,
-  findChatFiles, antigravityTranscript, loadChatFile, importChatIntoStore, AUTO_IMPORT_MAX,
+  findChatFiles, findChatFilesStrict, isTransientFsError, antigravityTranscript, loadChatFile, importChatIntoStore, AUTO_IMPORT_MAX,
 } from "./chat_import.mjs";
 import { writeJsonAtomic, STALE_WORKER_STATUSES } from "./state_store.mjs";
 
 export const LIVE_SYNC_INDEX_FILE = "live_sync_index.json";
+/** v1.2.26 audit R3: passes a log may hit a transient read error before it is fingerprinted as broken. */
+export const LIVE_SYNC_TRANSIENT_TRIES = 3;
 export const LIVE_SYNC_POLL_MS = 15_000;
 /** Lighter fallback poll while fs.watch watchers are attached (they deliver changes; the poll is only a safety net). */
 export const LIVE_SYNC_WATCH_POLL_MS = 60_000;
@@ -91,6 +93,7 @@ export class LiveSync {
     this.timers = { start: null, poll: null, debounce: null };
     this.watchers = [];
     this.inflight = new Map(); // file -> Promise (one parse per file at a time)
+    this.transientTries = new Map(); // v1.2.26 audit R3: file key -> passes that hit a transient read error
     this.deferred = new Set(); // threads skipped because a turn was running
     this.last = { at: null, durationMs: 0, result: null, error: null, reason: null };
     this.sourceAt = {};
@@ -241,10 +244,15 @@ export class LiveSync {
       const fresh = new Set(roots.map(fileKey).filter((k) => !this.index.seededRoots.includes(k)));
       const seen = new Set(); const changed = [];
       const cands = [];
+      // v1.2.26 audit R3: a root whose listing FAILED is neither seeded nor pruned (an unreadable folder is not empty)
+      const failedRoots = new Set();
       for (const r of roots) {
         const firstPass = fresh.has(fileKey(r));
-        for (const c of findChatFiles(source, r)) { const k = fileKey(c.file); if (!seen.has(k)) { seen.add(k); cands.push({ c, firstPass }); } }
+        const listing = findChatFilesStrict(source, r);
+        if (!listing.ok) failedRoots.add(fileKey(r));
+        for (const c of listing.files) { const k = fileKey(c.file); if (!seen.has(k)) { seen.add(k); cands.push({ c, firstPass }); } }
       }
+      if (failedRoots.size) res.failedRoots = (res.failedRoots || 0) + failedRoots.size;
       for (let i = 0; i < cands.length; i++) {
         const { c, firstPass } = cands[i];
         let st = null; try { st = await fsp.stat(c.file); } catch { st = null; }
@@ -267,12 +275,16 @@ export class LiveSync {
         await yieldToLoop();
       }
       // Fingerprints of logs that disappeared from a watched folder are forgotten; their threads stay untouched.
-      const watched = roots.map((r) => fileKey(r) + path.sep);
+      const watched = roots.filter((r) => !failedRoots.has(fileKey(r))).map((r) => fileKey(r) + path.sep);
+      const failedPrefixes = [...failedRoots].map((k) => k + path.sep);
       for (const [k, v] of Object.entries(this.index.files)) {
         if (v.source !== source || seen.has(k) || !watched.some((w) => k.startsWith(w))) continue;
+        if (failedPrefixes.some((w) => k.startsWith(w))) continue; // nested roots: a failed one is never pruned
         if (!fs.existsSync(v.file || k)) { delete this.index.files[k]; this.indexDirty = true; res.removed++; }
       }
-      if (fresh.size && !this.closed) { for (const k of fresh) this.index.seededRoots.push(k); this.indexDirty = true; }
+      if (fresh.size && !this.closed) {
+        for (const k of fresh) { if (failedRoots.has(k)) continue; this.index.seededRoots.push(k); this.indexDirty = true; }
+      }
       this.sourceAt[source] = Date.now();
     }
     if (storeDirty) { try { this.store.save(); } catch { res.errors++; } }
@@ -324,7 +336,10 @@ export class LiveSync {
         // v1.2.15: Hivemind's own Queen / worker / Direct session (its id is tracked on a thread or bee): never imported
         if (this.hivemindSessionIds().has(String(idOf(c)).toLowerCase())) { this.record(c.file, { ...base, threadId: null, kind: "hivemind" }); return {}; }
         let kind = "chat";
-        try { kind = (await classifyChat({ ...c, mtime: st.mtimeMs, size: st.size }, { zstd: this.zstd })).kind; } catch { kind = "unreadable"; }
+        try { kind = (await classifyChat({ ...c, mtime: st.mtimeMs, size: st.size }, { zstd: this.zstd, throwTransient: true })).kind; } catch (e) {
+          if (isTransientFsError(e)) throw e; // v1.2.26 audit R3: a locked log is retried, not filed as unreadable
+          kind = "unreadable";
+        }
         if (kind !== "chat") { this.record(c.file, { ...base, threadId: null, kind }); return {}; }
         if (!allowNew) return {}; // budget used up: picked up on the next pass (fingerprint not recorded)
         const chat = await loadChatFile(c, { zstd: this.zstd, attachmentsDir: this.attachmentsDir });
@@ -345,7 +360,18 @@ export class LiveSync {
       return r.changed ? { updated: true, threadId: thread.id, added: r.added } : { threadId: thread.id };
     })();
     this.inflight.set(k, job);
-    try { return await job; } catch (e) {
+    try {
+      const out = await job;
+      this.transientTries.delete(k);
+      return out;
+    } catch (e) {
+      // v1.2.26 audit R3: a TRANSIENT error (EBUSY / EPERM / EACCES / EMFILE / EIO: the CLI is writing it, AV scan, ...)
+      // records nothing, so the next pass retries; only after LIVE_SYNC_TRANSIENT_TRIES passes is it filed as broken
+      if (isTransientFsError(e)) {
+        const n = (this.transientTries.get(k) || 0) + 1;
+        if (n < LIVE_SYNC_TRANSIENT_TRIES) { this.transientTries.set(k, n); throw e; }
+      }
+      this.transientTries.delete(k);
       // Broken log: remember its fingerprint (error: true) so it is not re-parsed on every poll until it changes.
       const { error: _e, ...keep } = prev && typeof prev === "object" ? prev : {};
       this.record(c.file, { threadId: null, ...keep, ...base, error: true });

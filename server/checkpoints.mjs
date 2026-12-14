@@ -25,8 +25,15 @@ export const isTreeId = (s) => typeof s === "string" && TREE_RE.test(s);
  * Run git with an argv array (never a shell string). Resolves { ok, code, stdout, stderr, error } and never rejects.
  * GIT_TERMINAL_PROMPT=0 so a missing credential can never hang a hidden process waiting on a console prompt.
  */
+// v1.2.26 audit R2: these were inherited from process.env, so a server started from inside a git hook / `git rebase
+// --exec` (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE ... are exported there) ran every checkpoint / worktree / merge
+// command against THAT repo instead of the project folder's (snapshot of the wrong repo, worktree commits landing in
+// another repository, or "not a git repository" for every project). Only explicitly passed values are kept.
+const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
 export function git(args, { cwd, env = null, timeout = 60_000, maxBuffer = 64 * 1024 * 1024, runProc = execHiddenAsync } = {}) {
-  const fullEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(env || {}) };
+  const inherited = { ...process.env };
+  for (const k of Object.keys(inherited)) if (GIT_LOCATION_ENV.includes(k.toUpperCase())) delete inherited[k];
+  const fullEnv = { ...inherited, GIT_TERMINAL_PROMPT: "0", ...(env || {}) };
   return runProc("git", ["--no-optional-locks", ...args.map(String)], { cwd, env: fullEnv, timeout, maxBuffer, windowsHide: true });
 }
 
@@ -134,9 +141,10 @@ export function parentInsideRepo(rootReal, abs) {
  *   - files ADDED during the turn are deleted (and now-empty parent folders removed)
  * Anything else in the working tree is never touched. Uses a throwaway index (real index untouched).
  * Paths whose parent folder resolves (through a symlink / junction) outside the real repo root are skipped.
- * Returns { restored: [...], removed: [...], skipped: [...] }.
+ * Returns { restored: [...], removed: [...], skipped: [...], failed: [{ path, error }], partial }.
+ * opts (tests): runGit (git runner), chunkSize.
  */
-export async function restoreFiles(root, from, to) {
+export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 100 } = {}) {
   if (!isTreeId(from) || !isTreeId(to)) throw Object.assign(new Error("invalid checkpoint tree"), { status: 400 });
   const files = (await changedFiles(root, from, to)).filter((f) => safeRelPath(f.path));
   const restore = files.filter((f) => f.status !== "A").map((f) => f.path);
@@ -147,35 +155,47 @@ export async function restoreFiles(root, from, to) {
   const contained = (rel) => { const abs = path.resolve(rootAbs, rel); return abs.startsWith(rootAbs + path.sep) && parentInsideRepo(rootReal, abs); };
   const skipped = [];
   const removed = [];
-  for (const rel of remove) {
-    const abs = path.resolve(rootAbs, rel);
-    if (!contained(rel)) { skipped.push(rel); continue; } // parent is a symlink / junction leading outside the repo
-    try {
-      const st = fs.lstatSync(abs);
-      if (st.isFile() || st.isSymbolicLink()) { fs.rmSync(abs, { force: true }); removed.push(rel); }
-    } catch { continue; }
-    // tidy up folders the turn created and that are empty now (never the repo root)
-    for (let d = path.dirname(abs); d.startsWith(rootAbs + path.sep); d = path.dirname(d)) {
-      try { if (fs.lstatSync(d).isSymbolicLink() || !withinReal(rootReal, realOf(d)) || fs.readdirSync(d).length) break; fs.rmdirSync(d); } catch { break; }
-    }
-  }
+  const failed = [];
+  // v1.2.26 audit R3: RESTORE FIRST, then delete. Before, added files were deleted first and a checkout failure mid-way
+  // threw a 500 with the tree half-undone and no report. A failed chunk is now retried file by file and whatever still
+  // fails is reported in `failed` (partial: true) instead of throwing.
   const restored = [];
   const restoreSafe = restore.filter((rel) => (contained(rel) ? true : (skipped.push(rel), false)));
   if (restoreSafe.length) {
     const tmp = tempIndexPath();
     const env = { GIT_INDEX_FILE: tmp };
     try {
-      const rt = await git(["read-tree", from], { cwd: root, env });
-      if (!rt.ok) throw Object.assign(new Error((rt.stderr || rt.error || "git read-tree failed").trim().slice(0, 400)), { status: 500 });
-      for (let i = 0; i < restoreSafe.length; i += 100) {
-        const chunk = restoreSafe.slice(i, i + 100);
-        const co = await git(["checkout-index", "-f", "--", ...chunk], { cwd: root, env });
-        if (!co.ok) throw Object.assign(new Error((co.stderr || co.error || "git checkout-index failed").trim().slice(0, 400)), { status: 500 });
-        restored.push(...chunk);
+      const rt = await runGit(["read-tree", from], { cwd: root, env });
+      if (!rt.ok) throw Object.assign(new Error((rt.stderr || rt.error || "git read-tree failed").trim().slice(0, 400)), { status: 500 }); // nothing changed yet
+      const step = Math.max(1, chunkSize | 0);
+      for (let i = 0; i < restoreSafe.length; i += step) {
+        const chunk = restoreSafe.slice(i, i + step);
+        const co = await runGit(["checkout-index", "-f", "--", ...chunk], { cwd: root, env });
+        if (co.ok) { restored.push(...chunk); continue; }
+        for (const rel of chunk) {
+          const one = await runGit(["checkout-index", "-f", "--", rel], { cwd: root, env });
+          if (one.ok) restored.push(rel);
+          else failed.push({ path: rel, error: (one.stderr || one.error || "git checkout-index failed").trim().slice(0, 200) });
+        }
       }
     } finally { rmQuiet(tmp); }
   }
-  return { restored, removed, skipped };
+  for (const rel of remove) {
+    const abs = path.resolve(rootAbs, rel);
+    if (!contained(rel)) { skipped.push(rel); continue; } // parent is a symlink / junction leading outside the repo
+    try {
+      const st = fs.lstatSync(abs);
+      if (st.isFile() || st.isSymbolicLink()) { fs.rmSync(abs, { force: true }); removed.push(rel); }
+    } catch (e) {
+      if (e?.code !== "ENOENT") failed.push({ path: rel, error: String(e?.message || e).slice(0, 200) });
+      continue;
+    }
+    // tidy up folders the turn created and that are empty now (never the repo root)
+    for (let d = path.dirname(abs); d.startsWith(rootAbs + path.sep); d = path.dirname(d)) {
+      try { if (fs.lstatSync(d).isSymbolicLink() || !withinReal(rootReal, realOf(d)) || fs.readdirSync(d).length) break; fs.rmdirSync(d); } catch { break; }
+    }
+  }
+  return { restored, removed, skipped, failed, partial: failed.length > 0 };
 }
 
 // ------------------------------------------------------------------ per-thread checkpoint records
@@ -272,7 +292,10 @@ export async function uncommittedDiff(root, { staged = false, file = null } = {}
 }
 
 const REF_RE = /^(?!-)(?!.*\.\.)(?!.*[\s~^:?*[\\])(?!.*@\{)[\w./-]{1,200}$/;
-export const isSafeRef = (s) => typeof s === "string" && REF_RE.test(s) && !s.endsWith(".lock") && !s.endsWith("/") && !s.endsWith(".");
+// v1.2.26 audit R2: only whole-string rules were checked, so names git itself rejects (check-ref-format: a component
+// starting with "." or ending in ".lock", an empty "a//b" component) passed as "safe" and reached git argv.
+export const isSafeRef = (s) => typeof s === "string" && REF_RE.test(s) && !s.endsWith(".lock") && !s.endsWith("/") && !s.endsWith(".")
+  && s.split("/").every((c) => c !== "" && !c.startsWith(".") && !c.endsWith(".lock"));
 
 /** Base branch for "Branch vs Main": explicit (validated) or the first of main / master / origin/HEAD that exists. */
 export async function resolveBaseBranch(root, wanted = "") {

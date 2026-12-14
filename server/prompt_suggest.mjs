@@ -59,14 +59,33 @@ export function stripPartialSuggestionTag(text) {
  * whole raw text so a tag split across chunks never leaks.
  */
 export function createSuggestionStreamFilter() {
-  let raw = ""; let shown = 0;
+  // v1.2.26 audit R2: push() used to re-run stripPartialSuggestionTag over the WHOLE accumulated reply on every chunk
+  // (O(n^2)): a long streamed reply in small chunks blocked the server event loop for tens of seconds. Now only the
+  // unsettled tail (an open tag waiting for "-->" or a trailing "<!--hmd-next:" prefix) is kept and re-scanned.
+  // Output is identical: the concatenated pushes always equal stripPartialSuggestionTag(raw).
+  let raw = ""; let pending = ""; let closeFrom = -1;
+  const OPEN_RE = /<!--\s*hmd-next\s*:/i;
   return {
     push(chunk) {
-      raw += String(chunk ?? "");
-      const visible = stripPartialSuggestionTag(raw);
-      if (visible.length <= shown) return "";
-      const out = visible.slice(shown);
-      shown = visible.length;
+      const c = String(chunk ?? "");
+      raw += c; pending += c;
+      let out = "";
+      for (;;) {
+        const m = closeFrom >= 0 ? { index: 0, 0: "" } : OPEN_RE.exec(pending);
+        if (!m) break;
+        out += pending.slice(0, m.index);
+        const from = closeFrom >= 0 ? closeFrom : m.index + m[0].length;
+        const close = pending.indexOf("-->", from);
+        if (close < 0) { pending = pending.slice(m.index); closeFrom = Math.max(from - m.index, pending.length - 2); return out; }
+        pending = pending.slice(close + 3); closeFrom = -1;
+      }
+      const lt = pending.lastIndexOf("<");
+      let keep = pending.length;
+      if (lt >= 0) {
+        const tail = pending.slice(lt).replace(/\s+/g, "").toLowerCase();
+        if (tail.length && OPEN.startsWith(tail)) keep = lt;
+      }
+      out += pending.slice(0, keep); pending = pending.slice(keep);
       return out;
     },
     get raw() { return raw; },

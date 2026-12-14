@@ -60,7 +60,7 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri)", () => {
     assert.match(body, /AUDIO_BRANDING_STOP\.load/);
     assert.doesNotMatch(body, /Command::new|\.unwrap\(\)|\.expect\(/);
     assert.match(rs, /spawn_audio_session_branding\(\);\n\s+Ok\(\(\)\)/);
-    assert.match(rs, /RunEvent::Exit = event \{\s*save_window_states\(handle\);\s*kill_backend\(handle\);\s*AUDIO_BRANDING_STOP\.store\(true, Ordering::SeqCst\);/);
+    assert.match(rs, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);\s*AUDIO_BRANDING_STOP\.store\(true, Ordering::SeqCst\);/);
   });
   test("CHANGELOG v1.2.12 is newest (master after compressor, whisper-quiet) and v1.2.11 covers both changes", () => {
     const log = read("CHANGELOG.md");

@@ -15,7 +15,15 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
   let state = { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
   let mode = "list"; // "list" | "raw"
   let dirtyRaw = "";
+  // v1.2.26 audit: the raw text + project the Markdown editor was opened on. Save sends both, so the server refuses
+  // (409) to write into a different project or over changes a bee made to planned.md since the editor was opened.
+  let rawBase = "";
+  let rawProjectId = null;
   let saving = false;
+  // v1.2.26 audit R2: a Save that hit 409 (a bee edited planned.md meanwhile). The editor stays open with the user's
+  // text and shows an inline notice: "Reload latest" (discard mine) or "Overwrite with mine". Before, the 409 was only
+  // a toast and the next Save just 409'd again - there was no way out short of copying the text by hand.
+  let conflict = null;
   const collapsed = new Set();
 
   function render() {
@@ -50,6 +58,13 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
         <div class="plan-wrap">
           ${head}
           <div class="plan-raw-wrap">
+            ${conflict ? `<div class="plan-conflict" role="alert" data-plan-conflict>
+              <span><b>planned.md changed on disk</b> while you were editing (a bee updated it). Your text is kept below.</span>
+              <span class="plan-conflict-btns">
+                <button type="button" class="btn sm primary" data-plan-reload ${saving ? "disabled" : ""}>Reload latest</button>
+                <button type="button" class="btn sm danger" data-plan-overwrite ${saving ? "disabled" : ""}>Overwrite with mine</button>
+              </span>
+            </div>` : ""}
             <textarea class="plan-ta" id="planRawTa" spellcheck="false" placeholder="## Wave 1\n- [ ] First task">${esc(dirtyRaw)}</textarea>
             <div class="plan-raw-foot">
               <span class="muted">Saves atomically to this project's planned.md (.bak backup written first).</span>
@@ -118,10 +133,20 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
     root.innerHTML = `<div class="plan-wrap">${head}${addBar}<div class="plan-list">${body}</div></div>`;
   }
 
-  function applyData(next) {
+  function enterRaw() { mode = "raw"; dirtyRaw = state.raw; rawBase = state.raw; rawProjectId = state.projectId; conflict = null; }
+
+  function applyData(next, { saved = false } = {}) {
+    const prevProject = state.projectId;
     state = next && typeof next === "object"
       ? { exists: Boolean(next.exists), projectId: next.projectId || null, projectName: next.projectName || null, waves: Array.isArray(next.waves) ? next.waves : [], current: next.current || null, raw: String(next.raw || "") }
       : { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
+    if (mode === "raw" && !saved) {
+      // v1.2.26 audit: another project was selected while the Markdown editor was open: drop the old project's draft
+      // (before, Save wrote project A's text into project B's planned.md).
+      if (state.projectId !== rawProjectId || state.projectId !== prevProject) { mode = "list"; dirtyRaw = state.raw; rawBase = ""; rawProjectId = null; conflict = null; render(); }
+      // Same project (a bee finished / planned event): keep the textarea untouched so typing, caret & undo survive.
+      return;
+    }
     if (mode !== "raw") dirtyRaw = state.raw;
     render();
   }
@@ -143,8 +168,7 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       if (mBtn) {
         const nextMode = mBtn.dataset.planMode;
         if (nextMode !== mode) {
-          mode = nextMode;
-          if (mode === "raw") dirtyRaw = state.raw;
+          if (nextMode === "raw") enterRaw(); else mode = nextMode;
           render();
         }
         return;
@@ -168,26 +192,55 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       if (e.target.closest("[data-plan-create]")) {
         const starter = `## Wave 1 — Next Up\n- [ ] First task\n`;
         try {
-          const r = await api("/api/planned/save", { projectId: getProjectId?.(), content: starter });
-          applyData(r); onData(state);
+          const r = await api("/api/planned/save", { projectId: state.projectId || getProjectId?.(), content: starter, expectedRaw: "" });
+          applyData(r, { saved: true }); onData(state);
           toast("Created planned.md", { ms: 2000 });
         } catch (err) { toast(err.message, { error: true }); }
         return;
       }
       if (e.target.closest("[data-plan-cancel]")) {
-        mode = "list"; dirtyRaw = state.raw; render(); return;
+        mode = "list"; dirtyRaw = state.raw; conflict = null; render(); return;
+      }
+      if (e.target.closest("[data-plan-reload]")) {
+        // v1.2.26 audit R2: 1-click "Reload latest": re-open the editor on what is on disk now (drops the user's draft)
+        if (mode !== "raw" || saving) return;
+        try {
+          const latest = await api(`/api/planned?projectId=${encodeURIComponent(rawProjectId || state.projectId || getProjectId?.() || "")}`);
+          applyData(latest, { saved: true }); onData(state);
+          enterRaw(); render();
+          toast("Loaded the latest planned.md", { ms: 1800 });
+        } catch (err) { toast(`Could not reload planned.md: ${err.message}`, { error: true }); }
+        return;
+      }
+      if (e.target.closest("[data-plan-overwrite]")) {
+        // v1.2.26 audit R2: explicit overwrite: re-base on the current file (so it is a deliberate replace, never blind)
+        if (mode !== "raw" || saving) return;
+        const ta = root.querySelector("#planRawTa");
+        dirtyRaw = ta ? ta.value : dirtyRaw;
+        try {
+          const latest = await api(`/api/planned?projectId=${encodeURIComponent(rawProjectId || state.projectId || getProjectId?.() || "")}`);
+          if (String(latest?.projectId || "") && rawProjectId && latest.projectId !== rawProjectId) throw new Error("the project changed - reopen the editor");
+          rawBase = String(latest?.raw || "");
+        } catch (err) { toast(err.message, { error: true }); return; }
+        conflict = null;
+        root.querySelector("[data-plan-save]")?.click();
+        return;
       }
       if (e.target.closest("[data-plan-save]")) {
+        if (mode !== "raw" || saving) return; // a stale Save click after a project switch / double click never writes
         const ta = root.querySelector("#planRawTa");
         const content = ta ? ta.value : dirtyRaw;
-        saving = true; render();
+        dirtyRaw = content; saving = true; render();
         try {
-          const r = await api("/api/planned/save", { projectId: getProjectId?.(), content });
+          const r = await api("/api/planned/save", { projectId: rawProjectId || state.projectId || getProjectId?.(), content, expectedRaw: rawBase });
           saving = false; mode = "list";
-          applyData(r); onData(state);
+          applyData(r, { saved: true }); onData(state);
           toast("Saved planned.md", { ms: 1800 });
         } catch (err) {
-          saving = false; render();
+          saving = false;
+          dirtyRaw = content; // v1.2.26 audit R2: the re-render below must show the user's text, never the opened one
+          if (err?.status === 409 && mode === "raw") { conflict = { message: err.message }; render(); return; }
+          render();
           toast(err.message, { error: true });
         }
       }
@@ -198,13 +251,16 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       if (!cb) return;
       const line = Number(cb.dataset.planLine);
       const done = cb.checked;
+      // v1.2.26 audit: send the item's text so the server refuses (409) when a bee shifted the lines in the meantime
+      const item = state.waves.flatMap((w) => w.items || []).find((it) => it.line === line);
       cb.disabled = true;
       try {
-        const r = await api("/api/planned/toggle", { projectId: getProjectId?.(), line, done });
+        const r = await api("/api/planned/toggle", { projectId: state.projectId || getProjectId?.(), line, done, ...(item ? { text: item.text } : {}) });
         applyData(r); onData(state);
       } catch (err) {
         cb.checked = !done; cb.disabled = false;
         toast(err.message, { error: true });
+        if (err?.status === 409) refresh(); // v1.2.26 audit R2: the list is stale - show what is on disk now
       }
     });
 
@@ -227,7 +283,7 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       const text = String(form.elements.text?.value || "").trim();
       if (!text) return;
       try {
-        const r = await api("/api/planned/add", { projectId: getProjectId?.(), waveTitle, text });
+        const r = await api("/api/planned/add", { projectId: state.projectId || getProjectId?.(), waveTitle, text });
         applyData(r); onData(state);
         const inp = root.querySelector(".plan-add-text");
         if (inp) { inp.value = ""; inp.focus(); }

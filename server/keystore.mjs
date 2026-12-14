@@ -30,11 +30,18 @@ function assertName(name) {
   if (!KEY_NAMES.includes(name)) throw Object.assign(new Error(`unknown key name (use ${KEY_NAMES.join(", ")})`), { status: 400 });
 }
 
+// v1.2.26 audit R3: token = digit somewhere in it, or >= 20 chars with both upper- and lower-case letters (no /i flag:
+// the case classes must stay strict; "Bearer" itself is matched in any case).
+const BEARER_WORD = "\\b([Bb][Ee][Aa][Rr][Ee][Rr]\\s+)";
+const tokenShape = (cls, min) => `(?=${cls}*[0-9]|(?=${cls}*[a-z])(?=${cls}*[A-Z])${cls}{20,})${cls}{${min},}`;
+const BEARER_TOKEN = new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9._~+/-]", 16)}=*`, "g");
+const BEARER_TOKEN_SHORT = new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9_.-]", 8)}`, "g");
+
 /** Remove any occurrence of secrets from a message (defence in depth for upstream error texts). */
 export function redactSecrets(text, secrets = []) {
   let s = String(text ?? "");
   for (const k of secrets) if (k && k.length >= 8) s = s.split(k).join("[redacted]");
-  return s.replace(/\b(sk|ek|rk|pk)-[A-Za-z0-9_\-*.]{6,}/g, "[redacted]").replace(/Bearer\s+[A-Za-z0-9_\-.]{8,}/g, "Bearer [redacted]");
+  return s.replace(/\b(sk|ek|rk|pk)-[A-Za-z0-9_\-*.]{6,}/g, "[redacted]").replace(BEARER_TOKEN_SHORT, "$1[redacted]");
 }
 
 /**
@@ -45,7 +52,106 @@ export function scrubWorkerText(text, secrets = []) {
   if (typeof text !== "string" || !text) return text;
   let s = text;
   for (const k of secrets) if (typeof k === "string" && k.length >= 8 && s.includes(k)) s = s.split(k).join("[redacted]");
-  return s.replace(/\bsk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]");
+  // v1.2.26 audit: well-known credential SHAPES (each long enough that ordinary prose / ids never match). Before, only
+  // a lowercase, word-bounded sk-ant-... was caught: SK-ANT-..., xsk-ant-..., OpenAI, GitHub, Google keys, Bearer
+  // tokens and ?key= URL parameters all reached saved logs untouched.
+  return s
+    .replace(/sk-ant-[A-Za-z0-9_-]{8,}/gi, "[redacted]")
+    .replace(/\bsk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}/g, "[redacted]")
+    .replace(/\bsk-[A-Za-z0-9]{32,}\b/g, "[redacted]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g, "[redacted]")
+    .replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[redacted]")
+    // v1.2.26 audit R3: a Bearer token needs a digit, or >= 20 chars in MIXED case, so prose ("Bearer
+    // token-based-authentication") and paths ("bearer src/auth/middleware.js") are left alone
+    .replace(BEARER_TOKEN, "$1[redacted]")
+    .replace(/([?&](?:key|api_key|apikey|access_token|token)=)[^&\s"'<>#]{8,}/gi, "$1[redacted]");
+}
+
+/**
+ * v1.2.26 audit R2: per-run STREAMING scrubber. Scrubbing each streamed text delta on its own let a key split across
+ * two chunks ("...sk-ant-api03-AbC" + "dEf...") slip through both halves into live SSE worker_event text. push()
+ * returns the scrubbed text that is now SAFE to show and keeps a sliding tail for the next chunk; flush() releases the
+ * tail at stream end. A credential-character run longer than maxHold is released early, cut at a non-credential
+ * character where possible, so a giant blob can't stall the stream.
+ * v1.2.26 audit R3: the tail is only the trailing run of CREDENTIAL characters (plus a "Bearer " right before it) -
+ * holding the whole whitespace-free run stalled CJK / no-space text until the stream ended. softFlush() (called
+ * before a non-text event) keeps a tail that looks like the START of a credential or of a stored secret, so a
+ * half-key is never released early and the second half can't leak on its own.
+ * opts.secrets: () => string[] (the stored secrets; only their prefixes are compared, nothing is retained).
+ */
+const CRED_CHAR = /[A-Za-z0-9._~+/=\-?&:%]/;
+/** Well-known credential prefixes (lower-case; compared case-insensitively). */
+const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza"]);
+const URL_SECRET_PARAM = /[?&](?:key|api_key|apikey|access_token|token)=?$|[?&](?:key|api_key|apikey|access_token|token)=[^&\s"'<>#]*$/i;
+/**
+ * v1.2.26 audit R3: does this held tail look like the beginning of a credential? true when a "Bearer" is held, a
+ * word-start piece of the tail is a prefix of (or starts with) a known key prefix, a URL secret parameter is open,
+ * or a piece of it is a prefix of a stored secret.
+ */
+export function looksLikeCredentialStart(tail, secrets = []) {
+  const t = String(tail || "");
+  if (!t) return false;
+  if (/^\s*bearer\b/i.test(t) || /\bbearer\s*$/i.test(t)) return true;
+  if (URL_SECRET_PARAM.test(t)) return true;
+  const low = t.toLowerCase();
+  const secs = (Array.isArray(secrets) ? secrets : []).filter((k) => typeof k === "string" && k.length >= 8);
+  for (let k = 0; k < t.length; k++) {
+    if (k > 0 && /[A-Za-z0-9]/.test(t[k - 1])) {
+      // stored secrets can start anywhere (no word boundary needed)
+      const piece = t.slice(k);
+      if (secs.some((sec) => sec.startsWith(piece) || piece.startsWith(sec))) return true;
+      continue;
+    }
+    const piece = low.slice(k);
+    if (CRED_PREFIXES.some((p) => p.startsWith(piece) || piece.startsWith(p))) return true;
+    const raw = t.slice(k);
+    if (secs.some((sec) => sec.startsWith(raw) || raw.startsWith(sec))) return true;
+  }
+  return false;
+}
+export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflowKeep = 512, secrets = null } = {}) {
+  const fn = typeof scrub === "function" ? scrub : (s) => s;
+  const secretList = () => { try { const v = typeof secrets === "function" ? secrets() : secrets; return Array.isArray(v) ? v : []; } catch { return []; } };
+  let pending = "";
+  const safeCut = (s) => {
+    // hold the trailing run of credential characters (a credential is made only of these) ...
+    let i = s.length;
+    while (i > 0 && CRED_CHAR.test(s[i - 1])) i--;
+    // ... and a "Bearer " right before it, so the Bearer pattern still sees its token in the same piece
+    const m = /\bbearer\s+$/i.exec(s.slice(0, i));
+    if (m) i = m.index;
+    if (s.length - i > maxHold) {
+      // giant credential-character run: release all but <= maxHold chars, preferably at a non-credential character
+      const floor = s.length - maxHold; const limit = s.length - overflowKeep;
+      let j = limit;
+      while (j > floor && CRED_CHAR.test(s[j - 1])) j--;
+      i = j > floor ? j : limit;
+    }
+    return i;
+  };
+  const release = () => { const out = pending; pending = ""; return fn(out) || ""; };
+  return {
+    push(chunk) {
+      if (chunk == null || chunk === "") return "";
+      pending += String(chunk);
+      const cut = safeCut(pending);
+      if (cut <= 0) return "";
+      const out = pending.slice(0, cut);
+      pending = pending.slice(cut);
+      return fn(out) || "";
+    },
+    flush() {
+      if (!pending) return "";
+      return release();
+    },
+    /** v1.2.26 audit R3: release the tail before a non-text event - unless it looks like a half credential. */
+    softFlush() {
+      if (!pending) return "";
+      if (looksLikeCredentialStart(pending, secretList())) return "";
+      return release();
+    },
+    get pending() { return pending.length; },
+  };
 }
 
 // ---------------------------------------------------------------- DPAPI (Windows, CurrentUser)

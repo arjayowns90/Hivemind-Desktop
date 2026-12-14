@@ -100,16 +100,24 @@ export const DEFAULT_SAFETY = Object.freeze({
 let safety = { ...DEFAULT_SAFETY };
 // Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
 let storedAnthropicKey = null;
+let storedOpenAiKey = null; // v1.2.26 audit: only ever used to scrub worker output
+/** v1.2.26 audit: env credentials a child process inherits; a worker running `env` must not persist them. */
+const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN"]);
 
 /** Hand the decrypted stored Anthropic key to the runner (null clears it). Only used when claudeApiKeyMode is ON. */
-export function configureSecrets({ anthropicApiKey = null } = {}) {
+export function configureSecrets({ anthropicApiKey = null, openaiApiKey = null } = {}) {
   storedAnthropicKey = typeof anthropicApiKey === "string" && anthropicApiKey ? anthropicApiKey : null;
+  storedOpenAiKey = typeof openaiApiKey === "string" && openaiApiKey ? openaiApiKey : null;
   pumpClaude();
   return { hasAnthropicKey: Boolean(storedAnthropicKey) };
 }
 /** Scrub the stored Anthropic key (and any sk-ant-... key) from worker output before it is emitted or saved. */
 export function scrubSecrets(text) {
-  return scrubWorkerText(text, [storedAnthropicKey, process.env.ANTHROPIC_API_KEY]);
+  return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n])]);
+}
+/** v1.2.26 audit R3: the secrets scrubSecrets() removes (for the streaming scrubber's half-key check; memory only). */
+export function secretValues() {
+  return [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n])].filter((v) => typeof v === "string" && v.length >= 8);
 }
 const claudeGate = { active: 0, lastStartAt: 0, waiters: [], timer: null };
 const REAL_CLOCK = Object.freeze({ now: () => Date.now(), setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t) });
@@ -627,7 +635,13 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     async (release) => {
       if (abort.signal.aborted) { release(); return finish({ code: null, stopped: true }); }
       let h;
-      try { h = spawnNow(runId); } catch (e) { release(); throw e; }
+      try { h = spawnNow(runId); } catch (e) {
+        release();
+        // v1.2.26 audit: a synchronous spawn failure (e.g. an unsafe .cmd argument) must not leave a phantom
+        // "claude-queued" run tracked forever (END NOW counted it, the runs list showed a ghost entry).
+        if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }
+        throw e;
+      }
       onEvent?.({ type: "started", pid: h.pid });
       try { return finish(await h.done); } finally { release(); }
     },

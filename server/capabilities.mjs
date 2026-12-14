@@ -96,7 +96,8 @@ export function extractYoutubeUrls(text) {
   const out = [];
   for (const m of String(text || "").matchAll(YT_RE)) {
     let u = m[0].replace(/[.,;:!?]+$/, "");
-    if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+    // v1.2.26 audit: http:// links are upgraded too (parseYoutubeUrl only accepts https, so they used to fail later)
+    u = /^https?:\/\//i.test(u) ? u.replace(/^https?:\/\//i, "https://") : `https://${u}`;
     if (!out.includes(u)) out.push(u);
   }
   return out;

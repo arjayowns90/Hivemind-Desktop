@@ -17,8 +17,12 @@ export const byPinThenRecent = (a, b) => (Number(Boolean(b.pinned)) - Number(Boo
  * `folders` keeps the saved project order with pinned projects first; every non-archived thread appears exactly once.
  */
 export function buildSidebarModel({ projects = [], threads = [] } = {}) {
-  const list = Array.isArray(threads) ? threads : [];
-  const projs = (Array.isArray(projects) ? projects : []).map((p, i) => ({ p, i }))
+  const list = (Array.isArray(threads) ? threads : []).filter((t) => t && typeof t === "object"); // v1.2.26 audit R2: primitives (true / 7) rendered as id-less rows
+  // v1.2.26 audit R2: a null / non-object project entry (corrupted state.json) threw in the sort (`b.p.pinned`) and blanked
+  // the whole sidebar, and two projects sharing one id both received the SAME thread list (every chat listed twice).
+  // Non-objects are skipped and only the first project of each id is kept.
+  const seenIds = new Set();
+  const projs = (Array.isArray(projects) ? projects : []).filter((p) => p && typeof p === "object" && !seenIds.has(p.id) && seenIds.add(p.id)).map((p, i) => ({ p, i }))
     .sort((a, b) => (Number(Boolean(b.p.pinned)) - Number(Boolean(a.p.pinned))) || (a.i - b.i)).map((x) => x.p);
   const ids = new Set(projs.map((p) => p.id));
   const live = list.filter((t) => t && !t.archived).sort(byPinThenRecent);
@@ -28,6 +32,13 @@ export function buildSidebarModel({ projects = [], threads = [] } = {}) {
     if (t.importedFrom) { if (!groups.has(t.importedFrom)) groups.set(t.importedFrom, []); groups.get(t.importedFrom).push(t); continue; }
     if (t.projectId && ids.has(t.projectId)) byProject.get(t.projectId).push(t);
     else loose.push(t);
+  }
+  // v1.2.26 audit R2: a non-string importedFrom (number / boolean / object from a corrupted import) became a Map key that
+  // web/app.js then called `origin.charAt()` on (TypeError -> blank sidebar). Such keys are folded into string keys.
+  for (const k of [...groups.keys()]) {
+    if (typeof k === "string") continue;
+    const items = groups.get(k); groups.delete(k); const key = String(k);
+    groups.set(key, [...(groups.get(key) || []), ...items].sort(byPinThenRecent));
   }
   const folders = projs.map((project) => ({ project, threads: byProject.get(project.id) }));
   const nativeCount = loose.length + folders.reduce((n, f) => n + f.threads.length, 0);

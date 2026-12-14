@@ -177,7 +177,13 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     if (instruction.length > 4000) throw httpError(400, "instruction too long (max 4000 characters)");
     const thread = voiceThread();
     const msg = store.addMessage(thread.id, { role: "user", text: instruction, meta: { voice: true } });
-    orchestrator.handleMessage(thread.id, instruction).catch((e) => emit("error", { threadId: thread.id, error: String(e?.message || e) }));
+    // v1.2.26 audit R2: a rejected turn (e.g. "Resolve the pending plan first", unknown thread) posts no reply message,
+    // so the poll below spun for the full 90 s and then claimed Queen Bee was "still thinking". Remember the failure
+    // (sync throws too) and answer with it at once.
+    let failed = null;
+    try {
+      Promise.resolve(orchestrator.handleMessage(thread.id, instruction)).catch((e) => { failed = e || new Error("failed"); emit("error", { threadId: thread.id, error: String(e?.message || e) }); });
+    } catch (e) { failed = e || new Error("failed"); emit("error", { threadId: thread.id, error: String(e?.message || e) }); }
     if (!wait) return { result: "Sent to Queen Bee. Her reply will appear in the Voice chat thread.", threadId: thread.id };
     const t0 = Date.now();
     for (;;) {
@@ -191,6 +197,10 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
         const answered = reply.role === "queen" || isDirect(reply);
         const spoken = answered ? plainSpeech(reply.text) : `Queen Bee could not answer: ${plainSpeech(reply.text)}`;
         return { result: spoken, reply: reply.text, threadId: thread.id, ok: answered };
+      }
+      if (failed) {
+        const why = redactSecrets(String(failed?.message || failed), []).slice(0, 300);
+        return { result: `Queen Bee could not answer: ${plainSpeech(why)}`, reply: "", error: why, threadId: thread.id, ok: false };
       }
       if (Date.now() - t0 > waitMs) return { result: "Queen Bee is still thinking. Her reply will appear in the Voice chat thread.", threadId: thread.id, pending: true };
       await new Promise((r) => setTimeout(r, pollMs));
@@ -210,7 +220,8 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     try { usage = (await getUsage()) || []; } catch { usage = []; }
     const top = usage.filter((u) => u.weeklyPct != null).slice(0, 3);
     if (top.length) parts.push(`Weekly usage: ${top.map((u) => `${u.id} ${Math.round(u.weeklyPct)} percent`).join(", ")}.`);
-    const hw = getHardware?.();
+    let hw = null;
+    try { hw = getHardware?.(); } catch { hw = null; } // v1.2.26 audit R2: a failing hardware probe broke the whole status tool
     if (hw?.live) {
       const l = hw.live;
       parts.push(`Machine: ${l.freeRamGb != null ? `${Math.round(l.freeRamGb)} gigabytes RAM free` : "RAM unknown"}${l.cpuPct != null ? `, CPU ${Math.round(l.cpuPct)} percent` : ""}${l.gpuPct != null ? `, GPU ${Math.round(l.gpuPct)} percent` : ""}.`);

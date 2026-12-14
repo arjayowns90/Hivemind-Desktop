@@ -95,7 +95,8 @@ export function cleanVizPath(p) {
   if (typeof p !== "string") return null;
   const t = p.trim();
   if (!t || t.length > VIZ_PATH_MAX || /[\0-\x1f<>"|?*]/.test(t.replace(/^[A-Za-z]:/, ""))) return null;
-  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(t) || /^\\\\/.test(t)) return null;
+  // v1.2.26 audit R3: any two leading slashes (\\host, //host, /\host, \/host) is a UNC / network path, not local
+  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(t) || /^[\\/]{2}/.test(t)) return null;
   if (!/\.html?$/i.test(t)) return null;
   if (t.split(/[\\/]/).some((seg) => seg === "..")) return null;
   return t;

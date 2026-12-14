@@ -608,3 +608,55 @@
     Pop $R0
   FunctionEnd
 !macroend
+
+; ---- v1.2.26 audit R4: uninstall while the app is running ----
+; CheckIfAppIsRunning (Restart Manager, RmForceShutdown) terminates hivemind-desktop.exe hard, so the shell never runs its
+; exit path and its Node backend lives on for up to ~2 s (it watches HIVEMIND_PARENT_PID and then shuts down cleanly).
+; That backend's working directory is $INSTDIR, which made the final non-recursive `RMDir "$INSTDIR"` fail and left an
+; empty install folder behind. After the uninstall: while $INSTDIR still exists AND is empty (only "." / ".."), retry the
+; same non-recursive RMDir for up to ~5 s. A folder that still holds any entry is never waited on and never removed.
+!macro NSIS_HOOK_POSTUNINSTALL
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy $R0 0
+  ${Do}
+    ${IfNot} ${FileExists} "$INSTDIR\*.*"
+      ${Break}
+    ${EndIf}
+    ; empty-folder check (read-only FindFirst; bounded to the first 3 names)
+    StrCpy $R3 1
+    StrCpy $R2 0
+    ClearErrors
+    FindFirst $R1 $R2 "$INSTDIR\*.*"
+    ${IfNot} ${Errors}
+      ${DoWhile} $R2 != ""
+        ${If} $R2 != "."
+        ${AndIf} $R2 != ".."
+          StrCpy $R3 0
+          ${Break}
+        ${EndIf}
+        FindNext $R1 $R2
+      ${Loop}
+      FindClose $R1
+    ${EndIf}
+    ${If} $R3 = 0
+      ${Break}
+    ${EndIf}
+    ClearErrors
+    RMDir "$INSTDIR"
+    ${IfNot} ${Errors}
+      ${Break}
+    ${EndIf}
+    IntOp $R0 $R0 + 1
+    ${If} $R0 > 20
+      ${Break}
+    ${EndIf}
+    Sleep 250
+  ${Loop}
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend

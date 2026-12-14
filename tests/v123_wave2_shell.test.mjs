@@ -28,7 +28,7 @@ const ALL_COMMANDS = ["splash_status", "win_minimize", "win_toggle_maximize", "w
 describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () => {
   test("tauri tray-icon feature + windows feature flags", () => {
     assert.match(cargo, /^tauri = \{ version = "2", features = \["tray-icon"\] \}/m);
-    assert.match(cargo, /^version = "1\.2\.25"$/m);
+    assert.match(cargo, /^version = "1\.2\.26"$/m);
     for (const f of ["Win32_System_Registry", "Win32_Graphics_Dwm", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Threading"]) {
       assert.ok(cargo.includes(`"${f}"`), f);
     }
@@ -111,14 +111,15 @@ describe("v1.2.3 wave 2: window state save / restore", () => {
     assert.match(lib, /\.tmp"\)\);[\s\S]*?std::fs::rename\(&tmp/);
     assert.match(lib, /WindowEvent::Moved\(_\) \| tauri::WindowEvent::Resized\(_\) => record_window_state\(window\)/);
     assert.match(lib, /WindowEvent::Destroyed => save_window_states/);
-    assert.match(lib, /RunEvent::Exit = event \{\s*save_window_states\(handle\);\s*kill_backend\(handle\);/);
+    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);/);
     assert.match(lib, /label == "main" \|\| label\.starts_with\("popout-"\)/);
   });
 
   test("restore validates against available_monitors (overlap + min size + monitor size) before show", () => {
     assert.match(lib, /available_monitors\(\)/);
     assert.match(lib, /MIN_VISIBLE_W: i64 = 120/); assert.match(lib, /MIN_VISIBLE_H: i64 = 80/);
-    assert.match(lib, /st\.width <= ms\.width/); assert.match(lib, /min_w \* scale/);
+    // v1.2.26 R4: pure rect_fits(MonitorRect)
+    assert.match(lib, /st\.width <= (?:ms|m)\.width/); assert.match(lib, /min_w \* scale/);
     const boot = /fn boot\(app: AppHandle\)[\s\S]*?\n\}/.exec(lib)[0];
     assert.ok(boot.indexOf("restore_window_state(&app, &main") > 0 && boot.indexOf("restore_window_state(&app, &main") < boot.indexOf("main.show()"));
     const pop = /async fn win_open_popout[\s\S]*?\n\}/.exec(lib)[0];
@@ -142,8 +143,8 @@ describe("v1.2.3 wave 2: backdrop + notifications", () => {
     assert.match(lib, /ToastNotificationManager::CreateToastNotifierWithId/);
     assert.match(lib, /app\.config\(\)\.identifier/);
     assert.match(lib, /request_user_attention\(Some\(tauri::UserAttentionType::Informational\)\)/);
-    assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && is_local_origin/);
-    assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && is_local_origin/);
+    assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_MICROPHONE(?: && | \|\| kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS;\s*if wanted && )is_local_origin/);
+    assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS(?: && |;\s*if wanted && )is_local_origin/);
   });
 });
 

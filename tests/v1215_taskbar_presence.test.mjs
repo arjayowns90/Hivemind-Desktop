@@ -22,12 +22,12 @@ function fnBody(name) {
 describe("single-instance mutex scoped to the data dir", () => {
   test("the default mutex name is unchanged", () => {
     assert.match(LIB, /const SINGLE_INSTANCE_MUTEX: &str = r"Local\\HivemindDesktopSingleInstance";/);
-    const body = fnBody("single_instance_mutex_name");
+    const body = fnBody("single_instance_mutex_name") + fnBody("mutex_name_for"); // v1.2.26 R4: pure helper
     assert.match(body, /_ => SINGLE_INSTANCE_MUTEX\.to_string\(\)/, "no override -> exactly the old name");
   });
 
   test("a HIVEMIND_DESKTOP_DATA_DIR override appends a hash of that path", () => {
-    const body = fnBody("single_instance_mutex_name");
+    const body = fnBody("single_instance_mutex_name") + fnBody("mutex_name_for"); // v1.2.26 R4: pure helper
     assert.match(body, /std::env::var\("HIVEMIND_DESKTOP_DATA_DIR"\)/);
     assert.match(body, /!dir\.trim\(\)\.is_empty\(\)/, "an empty override keeps the default name");
     assert.match(body, /to_lowercase\(\)/, "path case does not split one data dir into two instances");

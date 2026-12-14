@@ -2294,3 +2294,6 @@ body.dock-resize-x canvas, body.dock-resize-y canvas { pointer-events: none; }
 .plan-ta:focus { outline: none; border-color: var(--accent-border); }
 .plan-raw-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
 .plan-raw-btns { display: flex; gap: 6px; }
+/* v1.2.26 audit R2: Save hit a 409 (planned.md changed on disk) */
+.plan-conflict { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--warn, #d9a441); border-radius: 8px; background: color-mix(in srgb, var(--warn, #d9a441) 12%, transparent); font-size: 12px; }
+.plan-conflict-btns { display: flex; gap: 6px; }

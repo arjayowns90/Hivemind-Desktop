@@ -103,8 +103,24 @@ export function createWorktreeManager({ dataDir }) {
     if (fs.existsSync(dir)) return null;
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     const branch = branchFor(workerId);
+    // v1.2.26 audit R2: a `worktree add` that failed AFTER git had created the branch + folder + worktree entry (a
+    // failing post-checkout hook, a checkout error on an unwritable path, a timeout) returned null and leaked all
+    // three: nobody records a null worktree, so nothing ever removed them, and the same worker id could never get a
+    // worktree again. Now a failed add rolls back what IT created (never a pre-existing branch or foreign folder).
+    const branchRef = `refs/heads/${branch}`;
+    if ((await git(["rev-parse", "--verify", "--quiet", branchRef], { cwd: root })).ok) return null; // stale branch: never reuse / clobber
     const r = await git(["worktree", "add", "-b", branch, dir, baseCommit], { cwd: root });
-    if (!r.ok) return null;
+    if (!r.ok) {
+      try {
+        if (isInside(dir, baseDir(root))) {
+          await git(["worktree", "remove", "--force", "--force", dir], { cwd: root });
+          if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+        }
+        await git(["worktree", "prune"], { cwd: root });
+        if ((await git(["rev-parse", "--verify", "--quiet", branchRef], { cwd: root })).ok) await git(["branch", "-D", branch], { cwd: root });
+      } catch { /* best effort */ }
+      return null;
+    }
     // a project inside a sub-folder of the repo runs in the same sub-folder of the worktree
     const rel = path.relative(root, path.resolve(projectPath));
     const cwd = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? path.join(dir, rel) : dir;
@@ -150,7 +166,9 @@ export function createWorktreeManager({ dataDir }) {
     const ahead = await git(["rev-list", "--count", `HEAD..${wt.branch}`], { cwd: root });
     if (ahead.ok && Number(ahead.stdout.trim()) === 0) return { merged: false, nothingToMerge: true, into: into.stdout.trim(), branch: wt.branch };
     // 3. conflict check without touching any working tree
-    const mt = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", wt.branch], { cwd: root });
+    // v1.2.26 audit R2: --name-only output is C-quoted by default, so a conflicting "ünï.txt" came back as
+    // "\"\\303\\274n\\303\\257.txt\"" in conflicts[]. core.quotepath=false keeps non-ASCII names verbatim.
+    const mt = await git(["-c", "core.quotepath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", wt.branch], { cwd: root });
     if (mt.code === 1) {
       const conflicts = mt.stdout.split(/\r?\n/).slice(1).map((s) => s.trim()).filter(Boolean);
       throw fail(`merge refused: ${conflicts.length} conflicting file(s)`, 409, { conflicts });
@@ -159,7 +177,7 @@ export function createWorktreeManager({ dataDir }) {
       // very old git without merge-tree --write-tree: try the merge and abort on conflict (tree is clean, so safe)
       const m = await git(["merge", "--no-ff", "--no-commit", wt.branch], { cwd: root });
       if (!m.ok) {
-        const u = await git(["diff", "--name-only", "--diff-filter=U"], { cwd: root });
+        const u = await git(["-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U"], { cwd: root });
         await git(["merge", "--abort"], { cwd: root });
         throw fail("merge refused: conflicts", 409, { conflicts: u.stdout.split(/\r?\n/).filter(Boolean) });
       }
@@ -186,7 +204,9 @@ export function createWorktreeManager({ dataDir }) {
     let removedWorktree = false;
     if (wt) {
       if (!isInside(wt.path, baseDir(root))) throw fail("refusing: worktree outside the Hivemind data folder", 403);
-      const r = await git(["worktree", "remove", "--force", wt.path], { cwd: root });
+      // v1.2.26 audit R2: a single --force refuses a LOCKED worktree, and `worktree prune` keeps locked entries, so the
+      // hmd/* branch stayed checked out there and `branch -D` failed: remove leaked the entry + branch. Double force.
+      const r = await git(["worktree", "remove", "--force", "--force", wt.path], { cwd: root });
       removedWorktree = r.ok;
       if (!r.ok && fs.existsSync(wt.path) && samePath(wt.path, dir)) { fs.rmSync(wt.path, { recursive: true, force: true }); removedWorktree = true; }
     } else if (fs.existsSync(dir)) { fs.rmSync(dir, { recursive: true, force: true }); removedWorktree = true; }

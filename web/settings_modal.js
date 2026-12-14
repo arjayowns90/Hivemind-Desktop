@@ -327,7 +327,7 @@ ${customizer ? customizerHtml() : ""}`;
       };
       c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
       c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
-      c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => { const next = { ...(s.capabilityDefaults || {}) }; delete next[b.dataset.capReset]; persist({ capabilityDefaults: next }); }));
+      c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => persist({ capabilityDefaultsPatch: { [b.dataset.capReset]: null } })));
       const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;

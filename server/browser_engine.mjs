@@ -7,7 +7,8 @@
 // fetch() and popups can never reach /api/* either).
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { execHiddenAsync } from "./subprocess.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const httpErr = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -102,7 +103,7 @@ export function validateBrowserUrl(rawUrl, { blockedPort = null } = {}) {
 export function blockedRequestPatterns(port) {
   const p = Number(port);
   if (!Number.isInteger(p) || p <= 0) return [];
-  return ["127.*", "localhost", "*.localhost", "[::1]", "[::]", "0.0.0.0", "[::ffff:*]"].flatMap((h) => [`http://${h}:${p}/*`, `https://${h}:${p}/*`, `ws://${h}:${p}/*`])
+  return ["127.*", "localhost", "*.localhost", "localhost.", "*.localhost.", "[::1]", "[::]", "0.0.0.0", "[::ffff:*]"].flatMap((h) => [`http://${h}:${p}/*`, `https://${h}:${p}/*`, `ws://${h}:${p}/*`])
     .map((urlPattern) => ({ urlPattern, requestStage: "Request" }));
 }
 
@@ -181,11 +182,17 @@ const SNAPSHOT_JS = `(() => {
   return { url: location.href, title: clean(document.title || "").replace(/[\\r\\n]+/g, " ").slice(0, 200), text: text.slice(0, ${SNAPSHOT_TEXT_MAX}), textLength: text.length, links };
 })()`;
 
+/** v1.2.26 audit R2: non-blocking Windows tree kill (hidden taskkill, bounded by a timeout; never rejects). */
+export function killTreeAsync(pid, { timeoutMs = 10_000, execImpl = execHiddenAsync } = {}) {
+  if (!pid) return Promise.resolve({ ok: false, error: "no pid" });
+  return execImpl("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: timeoutMs, windowsHide: true });
+}
+
 /**
  * Create the browser engine. Nothing starts until navigate().
- * opts: { dataDir, blockedPort: number | () => number, browserPath?, findBrowser?, spawnImpl?, loadTimeoutMs?, launchTimeoutMs? }
+ * opts: { dataDir, blockedPort: number | () => number, browserPath?, findBrowser?, spawnImpl?, wsImpl? (WebSocket class, tests), killTreeImpl? (async pid kill, tests), loadTimeoutMs?, launchTimeoutMs? }
  */
-export function createBrowserEngine({ dataDir, blockedPort = null, browserPath = undefined, findBrowser = findSystemBrowser, spawnImpl = spawn, loadTimeoutMs = 15_000, launchTimeoutMs = 20_000 } = {}) {
+export function createBrowserEngine({ dataDir, blockedPort = null, browserPath = undefined, findBrowser = findSystemBrowser, spawnImpl = spawn, wsImpl = undefined, killTreeImpl = killTreeAsync, loadTimeoutMs = 15_000, launchTimeoutMs = 20_000 } = {}) {
   const profileDir = browserProfileDir(dataDir);
   const getBlockedPort = () => { const v = typeof blockedPort === "function" ? blockedPort() : blockedPort; const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
   const resolveExe = () => (browserPath !== undefined ? (browserPath ? findBrowser(browserPath) : null) : findBrowser());
@@ -325,11 +332,14 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
     pending.clear(); settleLoad();
   }
 
+  let dyingKill = null; // v1.2.26 audit R3: kill of a Chrome whose DevTools socket dropped (awaited before a relaunch)
   async function killProc(p) {
     if (!p || p.exitCode != null || p.signalCode != null) return;
     const exited = new Promise((r) => p.once("exit", r));
+    // v1.2.26 audit R2: taskkill is ASYNC now. The old execFileSync froze the whole Node event loop (every HTTP request
+    // and SSE stream) for as long as taskkill took - up to its 10 s timeout on a busy PC.
     try {
-      if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(p.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+      if (process.platform === "win32") await killTreeImpl(p.pid);
       else p.kill("SIGKILL");
     } catch { /* already gone */ }
     await Promise.race([exited, sleep(8000)]);
@@ -368,7 +378,7 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
       if (was && !closing) { st.error = "the built-in browser stopped unexpectedly"; }
       emitState();
     });
-    const sock = new WebSocket(wsUrl);
+    const sock = new (wsImpl || globalThis.WebSocket)(wsUrl);
     await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = () => reject(httpErr("could not connect to the browser", 500)); });
     ws = sock;
     sock.onmessage = (ev) => {
@@ -376,7 +386,22 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
       if (msg.id && pending.has(msg.id)) { const p = pending.get(msg.id); pending.delete(msg.id); if (msg.error) p.reject(httpErr(msg.error.message || "browser error", 502)); else p.resolve(msg.result || {}); return; }
       if (msg.method) onEvent(msg).catch(() => {});
     };
-    sock.onclose = () => { if (ws === sock) ws = null; };
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null;
+      // v1.2.26 audit: the DevTools socket dropped while Chrome is still alive. Before, st.running stayed true (every call
+      // 409'd) and the next navigate launched a 2nd Chrome on the same profile while the old one was orphaned forever.
+      if (proc === child && !closing) {
+        proc = null;
+        const was = st.running; resetState();
+        if (was) st.error = "lost the connection to the built-in browser — open a URL to restart it";
+        emitState();
+        // v1.2.26 audit R3: keep the kill promise - ensureRunning() awaits it, so a relaunch never starts on a profile
+        // the old Chrome still holds
+        const k = killProc(child).catch(() => {}).finally(() => { if (dyingKill === k) dyingKill = null; });
+        dyingKill = k;
+      }
+    };
     await send("Target.setDiscoverTargets", { discover: true }, { session: false });
     await send("Browser.setDownloadBehavior", { behavior: "deny" }, { session: false }).catch(() => {});
     // reuse the startup about:blank tab when there is one, so exactly one page exists
@@ -397,6 +422,7 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
   async function ensureRunning() {
     if (st.running && ws) return;
     if (closing) await closing;
+    if (dyingKill) await dyingKill; // v1.2.26 audit R3: the Chrome whose DevTools socket dropped must be gone first
     if (!launching) {
       launching = launch().catch(async (e) => { const p = proc; proc = null; try { ws?.close(); } catch { /* */ } ws = null; resetState(); await killProc(p); st.error = String(e.message || e); emitState(); throw e; })
         .finally(() => { launching = null; });

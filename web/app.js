@@ -93,6 +93,7 @@ const S = {
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
   busy: new Set(), queue: new Map(), editing: null, newChatReady: false,
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
+  pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -300,14 +301,11 @@ $("#layoutMenu").addEventListener("click", (e) => {
 });
 document.addEventListener("click", (e) => { if (!e.target.closest("#layoutMenu") && !e.target.closest("#btnLayout")) $("#layoutMenu").hidden = true; });
 function promptName(title, value, done) {
-  const back = $("#modalBack");
-  back.innerHTML = `<form class="modal small"><h3>${esc(title)}</h3><label class="field">Profile name<input name="n" required maxlength="48" value="${esc(value)}" placeholder="e.g. Ultrawide Review"></label>
-    <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`;
-  back.hidden = false;
-  const f = back.querySelector("form"); f.n.focus(); f.n.select();
-  const close = () => { back.hidden = true; back.innerHTML = ""; };
+  // v1.2.26 audit R2: shared modal() (Escape / backdrop / Tab trap / focus restore)
+  const { back, form: f, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">Profile name<input name="n" required maxlength="48" value="${esc(value)}" placeholder="e.g. Ultrawide Review"></label>
+    <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`);
+  f.n.focus(); f.n.select();
   back.querySelector("[data-x]").onclick = close;
-  back.onmousedown = (ev) => { if (ev.target === back) close(); };
   f.onsubmit = (ev) => { ev.preventDefault(); try { done(f.n.value); close(); } catch (err) { back.querySelector("[data-msg]").textContent = err.message; } };
 }
 
@@ -572,7 +570,11 @@ function renderSidebar() {
   const model = buildSidebarModel({ projects: st.projects, threads: st.threads });
   const live = (st.threads || []).filter((t) => !t.archived);
   // v1.2.5: a project picked with no threads yet stays on an empty chat (ready for a new one) instead of borrowing one.
-  if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) S.threadId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;
+  // v1.2.26: the fallback goes through switchDraft (restores its parked draft) and reloads its queue chips.
+  if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) {
+    const nextId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;
+    switchDraft(nextId); S.threadId = nextId; if (nextId) loadQueue(nextId);
+  }
   const threadRow = (t, nested = false) => `<li data-id="${esc(t.id)}" class="${t.id === S.threadId ? "on" : ""}${t.pinned ? " pinned" : ""}${t.unread ? " unread" : ""}${t.archived ? " archived" : ""}${nested ? " proj-thread" : ""}" data-tip="${esc(t.title)}${t.unread ? " · unread" : ""} · right-click for more"><span class="thr-ico" aria-hidden="true"></span>${t.unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}${t.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(t.title)}</span><button type="button" class="thr-folder-btn" data-assign-folder="${esc(t.id)}" data-tip="${esc(folderButtonTip(t))}" aria-label="Assign to project folder">${FOLDER_SVG}</button></li>`;
   // v1.2.19: a project row is gold ONLY when the open chat belongs to it (a native chat of that project), or when no
   // chat is open yet (the empty new-chat state right after clicking the project). Viewing an imported or a loose chat
@@ -683,7 +685,7 @@ async function newChatInProject(pid) {
 /** v1.2.18: folder path box for the plain browser (the desktop app uses the native folder picker). */
 function folderPathModal(title) {
   return new Promise((resolve) => {
-    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">Folder path<span class="path-row"><input name="v" required placeholder="Full path to the project folder" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>A project named after the folder is created (or reused when it already exists).</small></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Use folder</button></div></form>`);
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">Folder path<span class="path-row"><input name="v" required placeholder="Full path to the project folder" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>A project named after the folder is created (or reused when it already exists).</small></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Use folder</button></div></form>`, { onDismiss: () => resolve(null) });
     form.v.focus();
     const done = (v) => { close(); resolve(v); };
     back.querySelector("[data-x]").onclick = () => done(null);
@@ -817,8 +819,24 @@ function syncOpenedThread(id) {
 }
 const pickSyncFolder = (title) => shellInvoke("win_pick_folder", { title });
 /** Show a thread in the main chat (marks it read). */
+/** v1.2.26 audit R4: per-thread composer drafts. Switching threads used to carry the half-typed text (and attached
+ *  images) into the next thread, where Enter sent it to the wrong chat. Now the text + attachments are parked under the
+ *  thread they were typed in and come back when that thread is opened again ("" = the New chat draft). */
+S.drafts = new Map();
+function switchDraft(toTid) {
+  const from = S.threadId || "";
+  const to = toTid || "";
+  if (from === to || S.sending) return;
+  const text = composer.value;
+  // v1.2.26: no `else delete(from)` — if a switch was skipped mid-send, `from` may still hold its own parked draft.
+  if (text.trim() || S.attachments.length) S.drafts.set(from, { text, attachments: S.attachments });
+  const next = S.drafts.get(to); S.drafts.delete(to);
+  composer.value = next?.text || ""; S.attachments = next?.attachments || [];
+  renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
+}
 function openThread(id) {
   if (S.capPick && S.capPick.threadId !== id) closeCapPicker(); // a picker card belongs to the thread it was asked in
+  switchDraft(id);
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   syncOpenedThread(id);
@@ -836,7 +854,7 @@ async function selectProject(id) {
     const t = latestThreadOf(id);
     S.editing = null;
     if (S.capPick && S.capPick.threadId !== t?.id) closeCapPicker();
-    if (t) { openThread(t.id); } else { S.threadId = null; S.newChatReady = true; renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); }
+    if (t) { openThread(t.id); } else { switchDraft(null); S.threadId = null; S.newChatReady = true; renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); }
     loadGit(); loadPlanned();
   } catch (e) { toast(e.message, { error: true }); }
 }
@@ -864,17 +882,14 @@ $("#addThread").onclick = async () => {
   try { if (S.st?.activeProjectId) { lsSet("hmd_fold_hivemind", "0"); toggleProjFold(S.st.activeProjectId, true); } const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
 function addProjectModal() {
-  const back = $("#modalBack");
   // v1.2.4: placeholder only (never a pre-filled fake name); native folder picker (win_pick_folder) inside the desktop app.
-  back.innerHTML = `<form class="modal small"><h3>Add project</h3>
+  // v1.2.26 audit R2: shared modal() (Escape / backdrop / Tab trap / focus restore)
+  const { back, form: f, close } = modal(`<form class="modal small"><h3>Add project</h3>
     <label class="field">Name<input name="name" required maxlength="120" placeholder="New Project"></label>
     <label class="field" style="margin-top:10px">Folder path<span class="path-row"><input name="path" required placeholder="${IN_SHELL ? "Click to choose a folder, or type / paste a path" : "Full path to the project folder"}" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>planned.md in that folder is picked up automatically.${IN_SHELL ? " Tab into the box to type or paste a path instead." : ""}</small></label>
-    <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Add project</button></div></form>`;
-  back.hidden = false;
-  const f = back.querySelector("form"); f.name.focus();
-  const close = () => { back.hidden = true; back.innerHTML = ""; };
+    <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Add project</button></div></form>`);
+  f.name.focus();
   back.querySelector("[data-x]").onclick = close;
-  back.onmousedown = (e) => { if (e.target === back) close(); };
   let picking = false; let manual = !IN_SHELL;
   const pickFolder = async () => {
     if (!IN_SHELL || picking) return;
@@ -942,7 +957,9 @@ async function revertCheckpoint(id) {
   const tid = S.threadId; S.cpConfirm = null;
   try {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(id)}/revert`, { confirm: true });
-    toast(`↩ Undone: ${r.restored.length} restored, ${r.removed.length} removed`);
+    // v1.2.26 audit R3: a partial Undo reports the files that could not be restored instead of failing silently
+    const failedN = Array.isArray(r.failed) ? r.failed.length : 0;
+    toast(`↩ Undone: ${r.restored.length} restored, ${r.removed.length} removed${failedN ? ` — ${failedN} file${failedN === 1 ? "" : "s"} could not be restored (in use?)` : ""}`, failedN ? { error: true } : undefined);
   } catch (e) { toast(e.message, { error: true }); }
   await refreshState(); if (S.st?.activeProjectId) loadGit();
 }
@@ -1195,7 +1212,12 @@ function submitChoiceCard(card, overrideAnswers = null) {
   setChoiceCardDisabled(card, true);
   api("/api/questions/respond", { threadId: S.threadId, messageId: msgId, answers })
     .then(() => { refreshSoon(); scrollChat(true); })
-    .catch((err) => { toast(err.message, { error: true }); setChoiceCardDisabled(card, false); refreshSoon(); });
+    .catch((err) => {
+      toast(err.message, { error: true }); setChoiceCardDisabled(card, false);
+      // v1.2.26 audit: a failed one-click answer must not leave its option selected (Enter in "Other" would resend it)
+      if (overrideAnswers) for (const b of card.querySelectorAll(".choice-opt.selected")) b.classList.remove("selected");
+      refreshSoon();
+    });
 }
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 $("#chatList").addEventListener("click", (e) => {
@@ -1215,7 +1237,7 @@ $("#chatList").addEventListener("click", (e) => {
     const card = permBtn.closest(".perm-card");
     for (const b of card?.querySelectorAll("button") || []) b.disabled = true;
     api("/api/permissions/respond", { threadId: S.threadId, messageId: permBtn.dataset.permMsg, decision: permBtn.dataset.permDecision })
-      .then((r) => { if (r?.status === "allowed") toast(r.retried ? "Allowed - retrying your request" : "Allowed", { ms: 2200 }); refreshSoon(); })
+      .then((r) => { if (r?.status === "allowed") toast(r.retried === "queued" ? "Allowed - your request will retry as soon as this turn finishes" : r.retried ? "Allowed - retrying your request" : "Allowed", { ms: 2200 }); refreshSoon(); })
       .catch((err) => { toast(err.message, { error: true }); for (const b of card?.querySelectorAll("button") || []) b.disabled = false; refreshSoon(); });
     return;
   }
@@ -1484,16 +1506,64 @@ async function goToThread(id) {
 }
 
 // ---- small modals (rename / confirm / project settings), same look as the Layout "Save profile" dialog
-function modal(html) {
-  const back = $("#modalBack");
-  back.innerHTML = html; back.hidden = false;
-  const close = () => { back.hidden = true; back.innerHTML = ""; };
-  back.onmousedown = (ev) => { if (ev.target === back) close(); };
-  return { back, form: back.querySelector("form"), close };
+// v1.2.26 audit R2: modal() dialogs now SETTLE on every way out. Before, a backdrop click or Escape only hid the
+// dialog, so `await confirmBox(...)` / promptText() / folderPathModal() hung forever (and a 2nd dialog opened over a
+// 1st one orphaned the 1st promise). They also trap Tab inside the dialog and give focus back to the opener on close.
+let activeModal = null;
+const MODAL_FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function modalFocusables(root) {
+  return [...root.querySelectorAll(MODAL_FOCUSABLE)].filter((el) => !el.hidden && !el.closest("[hidden]") && el.getClientRects().length > 0);
 }
+/** Keep Tab / Shift+Tab inside root (wraps around; pulls focus back in when it escaped). */
+function trapModalTab(root, ev) {
+  const els = modalFocusables(root);
+  if (!els.length) { ev.preventDefault(); return; }
+  const first = els[0]; const last = els[els.length - 1]; const a = document.activeElement;
+  if (!root.contains(a)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); return; }
+  if (ev.shiftKey && a === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && a === last) { ev.preventDefault(); first.focus(); }
+}
+/** Dismiss (Cancel) the open modal() dialog. true = there was one. */
+function dismissActiveModal() {
+  const m = activeModal;
+  if (!m) return false;
+  m.dismiss();
+  return true;
+}
+function modal(html, { onDismiss = null } = {}) {
+  const back = $("#modalBack");
+  dismissActiveModal(); // a dialog replaced by a newer one still settles (its awaiting caller gets "cancel")
+  const ae = document.activeElement;
+  const opener = ae && ae !== document.body && !back.contains(ae) ? ae : null;
+  back.innerHTML = html; back.hidden = false;
+  const root = back.firstElementChild;
+  const rec = { root, settled: false };
+  const close = () => {
+    if (rec.settled) return;
+    rec.settled = true;
+    if (activeModal === rec) activeModal = null;
+    // only tear the backdrop down when it still shows THIS dialog (Settings / another dialog may have replaced it)
+    if (root && root.isConnected && root.parentNode === back) { back.hidden = true; back.innerHTML = ""; back.onmousedown = null; }
+    if (opener && opener.isConnected && typeof opener.focus === "function" && (back.hidden || !back.contains(document.activeElement))) {
+      try { opener.focus({ preventScroll: true }); } catch { /* opener gone */ }
+    }
+  };
+  rec.dismiss = () => { if (rec.settled) return; close(); try { onDismiss?.(); } catch { /* caller's cancel */ } };
+  activeModal = rec;
+  back.onmousedown = (ev) => { if (ev.target === back) rec.dismiss(); };
+  return { back, form: back.querySelector("form"), close, dismiss: rec.dismiss };
+}
+// Escape cancels / Tab stays inside the open modal() dialog (capture: runs before composer / panel key handlers)
+document.addEventListener("keydown", (ev) => {
+  const m = activeModal;
+  if (!m || ev.defaultPrevented) return;
+  if (!m.root?.isConnected) { m.dismiss(); return; } // replaced by Settings etc.: settle it, let the key through
+  if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); m.dismiss(); return; }
+  if (ev.key === "Tab") trapModalTab(m.root, ev);
+}, true);
 function promptText({ title, label, value = "", ok = "Save", max = 200 }) {
   return new Promise((resolve) => {
-    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">${esc(label)}<input name="v" required maxlength="${max}" value="${esc(value)}"></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${esc(ok)}</button></div></form>`);
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><label class="field">${esc(label)}<input name="v" required maxlength="${max}" value="${esc(value)}"></label><div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${esc(ok)}</button></div></form>`, { onDismiss: () => resolve(null) });
     form.v.focus(); form.v.select();
     back.querySelector("[data-x]").onclick = () => { close(); resolve(null); };
     form.onsubmit = (ev) => { ev.preventDefault(); const v = form.v.value.trim(); if (!v) return; close(); resolve(v); };
@@ -1501,7 +1571,7 @@ function promptText({ title, label, value = "", ok = "Save", max = 200 }) {
 }
 function confirmBox({ title, text, ok = "Delete", danger = true }) {
   return new Promise((resolve) => {
-    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><p class="modal-text">${esc(text)}</p><div class="set-actions"><span class="set-msg"></span><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-ok>${esc(ok)}</button></div></form>`);
+    const { back, form, close } = modal(`<form class="modal small"><h3>${esc(title)}</h3><p class="modal-text">${esc(text)}</p><div class="set-actions"><span class="set-msg"></span><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-ok>${esc(ok)}</button></div></form>`, { onDismiss: () => resolve(false) });
     back.querySelector("[data-ok]").focus();
     back.querySelector("[data-x]").onclick = () => { close(); resolve(false); };
     form.onsubmit = (ev) => { ev.preventDefault(); close(); resolve(true); };
@@ -1533,7 +1603,13 @@ async function deleteThread(t) {
   if (!(await confirmBox({ title: "Delete thread?", text: `'${t.title}' and all of its messages will be permanently deleted.`, ok: "Delete" }))) return;
   try {
     await apiDelete(`/api/threads/${encodeURIComponent(t.id)}`);
-    if (S.threadId === t.id) { S.threadId = null; localStorage.removeItem("hmd_thread"); }
+    // v1.2.26: text / images typed in the deleted thread go with it (never into the fallback thread renderSidebar picks).
+    if (S.threadId === t.id) {
+      composer.value = ""; S.attachments = [];
+      renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
+      S.threadId = null; localStorage.removeItem("hmd_thread");
+    }
+    S.drafts.delete(t.id);
     if (sidePreview.threadId === t.id) sidePreview.close();
     await refreshState(); toast("Thread deleted", { ms: 1500 });
   } catch (e) { failToast(e); }
@@ -1581,12 +1657,13 @@ function projectSettings(p) {
   };
   const pushExtra = (raw) => {
     const v = String(raw || "").trim();
-    if (!v) return;
-    if (v.toLowerCase() === String(p.path || "").toLowerCase()) { back.querySelector("[data-msg]").textContent = "Already the main project folder"; return; }
+    if (!v) return true;
+    if (v.toLowerCase() === String(p.path || "").toLowerCase()) { back.querySelector("[data-msg]").textContent = "Already the main project folder"; return false; }
     if (!extras.some((x) => x.toLowerCase() === v.toLowerCase())) extras.push(v);
     extraIn.value = "";
     back.querySelector("[data-msg]").textContent = "";
     renderExtras();
+    return true;
   };
   renderExtras();
   back.querySelector("[data-extra-add]").onclick = () => pushExtra(extraIn.value);
@@ -1603,7 +1680,8 @@ function projectSettings(p) {
   back.querySelector("[data-copy]").onclick = () => copyText(p.path, "project path");
   form.onsubmit = async (ev) => {
     ev.preventDefault();
-    if (extraIn.value.trim()) pushExtra(extraIn.value);
+    // v1.2.26 audit: a rejected extra folder keeps the dialog open so its message is actually seen
+    if (extraIn.value.trim() && pushExtra(extraIn.value) === false) return;
     const patch = {};
     if (form.name.value.trim() && form.name.value.trim() !== p.name) patch.name = form.name.value.trim();
     if (form.pinned.checked !== Boolean(p.pinned)) patch.pinned = form.pinned.checked;
@@ -1850,6 +1928,13 @@ function renderStopButton() {
   $("#btnSend").dataset.tip = (S.queue.get(S.threadId) || []).length ? `${tip} · Alt+Enter on an empty box sends the oldest queued message now` : tip;
   syncTrayBusy();
 }
+/** v1.2.26 audit R2: one plain sentence for what a paused queue is waiting for (server queuePausedBy). */
+function queueWaitText(pausedBy) {
+  if (pausedBy === "choice") return "your queued messages wait until you answer or dismiss Queen Bee's question (or click Send now)";
+  if (pausedBy === "permission") return "your queued messages wait until you allow or deny the request (or click Send now)";
+  if (pausedBy === "plan") return "your queued messages wait until you approve or reject the plan";
+  return "your queued messages wait until you click Send now or send a new message";
+}
 async function stopThread(tid = S.threadId) {
   const b = $("#btnStop"); if (!tid || b.disabled) return;
   b.disabled = true; b.classList.add("stopping");
@@ -1857,7 +1942,8 @@ async function stopThread(tid = S.threadId) {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/stop`, {});
     clearThinking(tid); S.busy.delete(tid);
     if (r?.held) S.held.add(tid);
-    toast(r?.held ? "Stopped — your queued messages wait until you click Send now or send a new message" : "Stopped", { ms: 2400 });
+    if (r?.pausedBy) S.pausedBy.set(tid, r.pausedBy); else S.pausedBy.delete(tid);
+    toast(r?.held ? `Stopped — ${queueWaitText(r.pausedBy)}` : "Stopped", { ms: 2600 });
   } catch (e) { toast(e.message || "Stop failed", { error: true }); }
   finally { b.disabled = false; b.classList.remove("stopping"); await refreshState(); loadQueue(tid); }
 }
@@ -1961,7 +2047,11 @@ function renderQueue() {
     : pendingP
       ? `<span class="choice-wait" role="note">🔒 Waiting for your approval${items.length ? ` (${items.length} queued paused)` : ""} <button type="button" class="choice-jump" data-jump-perm="${esc(pendingP.id)}">Jump to card</button></span>`
       : "";
-  row.innerHTML = waitHtml + queueChipsHtml(items) + (items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
+  // v1.2.26 audit R2: a plan waiting for approval also pauses the queue - say so (before: chips just sat there)
+  const planWait = items.length && !pendingQ && !pendingP && S.pausedBy.get(S.threadId) === "plan";
+  row.innerHTML = waitHtml + queueChipsHtml(items) + (planWait
+    ? `<span class="queue-held" role="note">Queued messages wait until you approve or reject the plan.</span>`
+    : items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
   renderStopButton();
 }
 async function loadQueue(threadId = S.threadId) {
@@ -1971,6 +2061,7 @@ async function loadQueue(threadId = S.threadId) {
     S.queue.set(threadId, r.items || []);
     if (r.busy) S.busy.add(threadId); else S.busy.delete(threadId);
     if (r.held) S.held.add(threadId); else S.held.delete(threadId);
+    if (r.pausedBy) S.pausedBy.set(threadId, r.pausedBy); else S.pausedBy.delete(threadId);
   } catch { /* thread gone */ }
   if (threadId === S.threadId) renderQueue();
 }
@@ -1978,7 +2069,8 @@ async function loadQueue(threadId = S.threadId) {
 async function sendQueuedNow(tid, qid) {
   try {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/send-now`, {});
-    toast(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : "Sending your queued message as soon as the plan is resolved") : sentNowToast(r), { ms: 1800 });
+    // v1.2.26 audit R2: say what it actually waits for (was always "the plan", even when nothing was waiting on a plan)
+    toast(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : r.waitingOn === "plan" ? "Sending your queued message as soon as the plan is resolved" : `Not sent yet — ${queueWaitText(r.waitingOn)}`) : sentNowToast(r), { ms: 2200 });
   } catch (err) { toast(err.message, { error: true }); }
   loadQueue(tid);
 }
@@ -2040,6 +2132,7 @@ async function send(opts = {}) {
   try { await sendInner(opts); } finally { S.sending = false; }
 }
 async function sendInner({ now = false } = {}) {
+  const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
   if (!text) {
     // v1.2.24: Alt+Enter on an empty chat box sends the open thread's OLDEST queued message now (the chip's Send now)
@@ -2055,7 +2148,7 @@ async function sendInner({ now = false } = {}) {
     try {
       const { path: steerPath, body } = steerRequest(steer, text);
       const r = await api(steerPath, body);
-      const sentAtt = S.attachments; composer.value = ""; S.attachments = []; renderAttachments(); clearSentAnnotations(sentAtt); composer.dispatchEvent(new Event("input")); autosizeComposer();
+      const sentAtt = S.attachments; composer.value = composerAfterSend(sentDraft); S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); composer.dispatchEvent(new Event("input")); autosizeComposer();
       toast(r.mode === "append" ? `Added to ${steer.name}'s brief` : r.mode === "interrupt" ? `Interrupting ${steer.name} — relaunching with your note` : `Follow-up queued for ${steer.name}`, { ms: 2200 });
       await refreshState();
     } catch (e) { toast(e.message, { error: true }); }
@@ -2068,15 +2161,25 @@ async function sendInner({ now = false } = {}) {
     const sent = await api(`/api/threads/${S.threadId}/message`, payload);
     // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
     if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: composer.value, attachments: sentAtt }); return; }
-    await afterSent(sent, sentAtt);
+    await afterSent(sent, sentAtt, { sentDraft });
   } catch (e) { toast(e.message, { error: true }); }
 }
+/** v1.2.26 audit R4: the composer text after a send resolved. Unchanged -> cleared. The user kept typing after Enter
+ *  (or pressed Enter again while the first send was still in flight, which the S.sending guard ignores) -> only the
+ *  sent prefix goes, the new text stays. Anything else (edited / replaced meanwhile) is left exactly as it is. Before,
+ *  the composer was always wiped, silently losing whatever was typed during the request. */
+function composerAfterSend(sentDraft) {
+  const now = composer.value;
+  if (sentDraft == null || now === sentDraft) return "";
+  if (sentDraft && now.startsWith(sentDraft)) return now.slice(sentDraft.length).replace(/^\s+/, "");
+  return now;
+}
 /** After a message was accepted: toasts, clear the composer + its attachments, refresh and scroll. */
-async function afterSent(sent, sentAtt, { keepComposer = false } = {}) {
+async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null } = {}) {
   if (sent?.now && sent.mode !== "idle") { toast(sentNowToast(sent), { ms: 2000 }); loadQueue(S.threadId); }
   // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
   if (sent?.queued) { const dm = currentThread()?.directModel; toast(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`, { ms: 1800 }); loadQueue(S.threadId); }
-  if (!keepComposer) { composer.value = ""; composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
+  if (!keepComposer) { composer.value = composerAfterSend(sentDraft); composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
   S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); $("#slashPop").hidden = true; autosizeComposer();
   await refreshState(); scrollChat(true);
 }
@@ -2855,6 +2958,22 @@ async function refreshState() {
   board.setWorkers(S.st.workers); board.setCouncil(S.st.settings?.council);
   contextWidget.refreshSoon();
   if (S.notesProject !== S.st.activeProjectId) { S.notesProject = S.st.activeProjectId; loadNotes(); }
+  return true; // v1.2.26 audit R4: applied (false / undefined = offline or deferred until a divider drag ends)
+}
+/** v1.2.26 audit R4: after an SSE reconnect the `queen_busy` / `orchestrator done` / `queue` events sent during the gap
+ *  are lost, and S.busy / S.thinking were only ever updated by those events - so a stream drop mid-turn left the Stop
+ *  button, the "Queen Bee is still working" guard and the thinking dots stuck until a restart. The fresh /api/state
+ *  (`queenBusy` = threads with a live Queen / Direct turn) is authoritative here: busy threads are re-added, finished
+ *  ones dropped, their stale thinking indicators cleared, and the open thread's queue chips re-loaded. */
+function resyncAfterReconnect() {
+  const live = Array.isArray(S.st?.queenBusy) ? new Set(S.st.queenBusy) : null;
+  if (!live) return false;
+  for (const tid of [...S.busy]) if (!live.has(tid)) S.busy.delete(tid);
+  for (const tid of live) S.busy.add(tid);
+  for (const tid of [...S.thinking.keys()]) if (!live.has(tid)) clearThinking(tid);
+  renderChat(); renderProtocol(); renderStopButton();
+  loadQueue(S.threadId);
+  return true;
 }
 async function refreshProviders(force = false) {
   let prov; try { prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
@@ -2872,7 +2991,9 @@ let schedT = 0;
 function connect() {
   const es = new EventSource(withToken("/api/events"));
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
-  on("hello", () => refreshAll());
+  // v1.2.26 audit R4: every hello after the first one is a reconnect -> re-sync the state the lost events carried
+  let hellos = 0;
+  on("hello", async () => { const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); await refreshProviders(); });
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
@@ -2919,7 +3040,7 @@ function connect() {
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
   on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
-  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
+  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {
@@ -3339,9 +3460,9 @@ $("#updatePill").addEventListener("click", async () => {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), renderModels: () => { renderModels(); return true; } });
+window.__hmd = Object.freeze({ dock, seasons, usage, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), renderModels: () => { renderModels(); return true; }, confirmBox: (o) => confirmBox(o || {}), promptText: (o) => promptText(o || {}) });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) closeLightbox(); else if (!$("#modalBack").hidden && settings.isOpen) settings.close(); else if (dismissActiveModal()) { /* v1.2.26 audit R2: settles its promise */ } else if (!$("#modalBack").hidden) { $("#modalBack").hidden = true; $("#modalBack").innerHTML = ""; } else if (sidePreview.isOpen) sidePreview.close(); }
   // Ctrl+, (settings), Ctrl+Z (layout undo) and every other shortcut: Settings › Keybinds (dispatcher above)
 });

@@ -458,7 +458,9 @@ const BUILTINS = {
 export const BUILTIN_PROFILE_NAMES = Object.freeze(Object.keys(BUILTINS));
 export const DEFAULT_PROFILE = "Minimalist Gen 1";
 export const isBuiltinProfile = (name) => BUILTIN_PROFILE_NAMES.includes(name);
-export const builtinTree = (name) => (BUILTINS[name] ? normalizeTree(BUILTINS[name]()) : null);
+// v1.2.26 audit R2: `BUILTINS[name]` also resolved inherited Object.prototype members, so a profile name such as
+// "valueOf" / "hasOwnProperty" called them with no receiver and threw (activeTree() of such a layout = blank dock).
+export const builtinTree = (name) => (isBuiltinProfile(name) ? normalizeTree(BUILTINS[name]()) : null);
 
 export const DEFAULT_ASPECT_PROFILES = Object.freeze({
   portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", standard_16_9: "Minimalist Gen 1", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring",
@@ -488,8 +490,42 @@ export function profileNames(layout) {
 /** The tree of a profile: the user's saved version (edited built-ins included) or the built-in default. */
 export function profileTree(layout, name) {
   const saved = layout?.profiles?.[name];
-  if (saved) { try { return validateTree(saved); } catch { /* fall back */ } }
+  // v1.2.26 audit R3: bad / zero / missing split sizes are repaired BEFORE validation; one broken size used to fail
+  // validateTree() and silently replace the whole custom layout with the built-in default
+  if (saved) { try { return ensureOpenTree(validateTree(repairTreeSizes(saved))); } catch { /* fall back */ } }
   return builtinTree(name);
+}
+/**
+ * v1.2.26 audit R3: a copy of a raw (unvalidated) tree whose split `sizes` are usable: one entry per child, every entry
+ * a positive finite number (a bad / zero / null / missing entry gets an equal share = the mean of the good ones, all
+ * bad = equal shares), rescaled to 100. Anything else in the tree is left for validateTree() to judge.
+ */
+export function repairTreeSizes(tree) {
+  const fix = (n, depth) => {
+    if (!isObj(n) || depth > MAX_DEPTH + 2) return n;
+    if ((n.type !== "row" && n.type !== "col") || !Array.isArray(n.children)) return n;
+    const count = n.children.length;
+    const raw = Array.isArray(n.sizes) ? n.sizes : [];
+    const vals = n.children.map((_, i) => { const v = Number(raw[i]); return raw[i] !== null && Number.isFinite(v) && v > 0 && v <= 1e6 ? v : 0; });
+    const good = vals.filter((v) => v > 0);
+    const share = good.length ? good.reduce((a, b) => a + b, 0) / good.length : 1;
+    const sizes = count ? scale100(vals.map((v) => (v > 0 ? v : share))) : [];
+    return { ...n, sizes, children: n.children.map((c) => fix(c, depth + 1)) };
+  };
+  return isObj(tree) ? fix(clone(tree), 1) : tree;
+}
+/**
+ * v1.2.26 audit R2: a saved / imported tree whose every stack is docked closed passed validateTree() and rendered as a
+ * blank dock with no splitter, so no edge tab to bring anything back; a `closed` flag on a split ROOT made removePanel()
+ * refuse every close ("last panel"). The root can never be docked: drop its flag, and re-open the first stack along the
+ * first-child path when nothing would show (the same "one pane always stays open" rule dockAt / applyResize enforce).
+ */
+function ensureOpenTree(tree) {
+  if (!isObj(tree) || (!tree.closed && openStackCount(tree))) return tree;
+  const t = clone(tree);
+  delete t.closed; delete t.back;
+  if (!openStackCount(t)) { let n = t; while (n && n.type !== "tabs") { n = n.children[0]; if (n) { delete n.closed; delete n.back; } } }
+  return normalizeTree(t) || tree;
 }
 export const activeTree = (layout) => profileTree(layout, layout?.active) || builtinTree(DEFAULT_PROFILE);
 

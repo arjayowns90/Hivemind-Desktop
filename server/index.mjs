@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText } from "./state_store.mjs";
+import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS } from "./telemetry.mjs";
@@ -283,11 +283,13 @@ export async function startServer({
   // ---- encrypted key store (DPAPI on Windows). Keys never reach state.json, logs or HTTP responses. ----
   const keystore = createKeyStore({ dataDir, ...keystoreOptions });
   const refreshSecrets = async () => {
-    let anthropicApiKey = null;
+    let anthropicApiKey = null; let openaiApiKey = null;
     try { anthropicApiKey = keystore.status().hasAnthropicKey ? await keystore.getKey("anthropicApiKey") : null; } catch { anthropicApiKey = null; }
-    runners.configureSecrets?.({ anthropicApiKey });
+    // v1.2.26 audit: the stored OpenAI key is scrubbed from worker output too (it was never handed to the scrubber)
+    try { openaiApiKey = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { openaiApiKey = null; }
+    runners.configureSecrets?.({ anthropicApiKey, openaiApiKey });
   };
-  const secretsReady = keystore.status().hasAnthropicKey ? refreshSecrets() : Promise.resolve(runners.configureSecrets?.({ anthropicApiKey: null }));
+  const secretsReady = (keystore.status().hasAnthropicKey || keystore.status().hasOpenAiKey) ? refreshSecrets() : Promise.resolve(runners.configureSecrets?.({ anthropicApiKey: null }));
 
   // ---- interactive CLI terminal ----
   const terminal = new TerminalManager({
@@ -349,8 +351,8 @@ export async function startServer({
           await telemetry.get({ force: true });
           broadcast("quota_reset", { at: Date.now() });
           await orchestrator.resumeQuotaPaused?.();
-          scheduleResetWake();
-        } catch { /* retry on next refresh */ }
+        } catch { /* telemetry / resume failed this time */ }
+        finally { scheduleResetWake(); } // v1.2.26 audit: one failure must not end the wake-up chain until the next refresh
       }, Math.min(delay, 2 ** 31 - 1));
       resetTimer.unref();
     } catch { /* telemetry not ready */ }
@@ -548,7 +550,8 @@ export async function startServer({
     getUsage: async () => (await providersPayload()).providers.map((p) => ({ id: p.id, weeklyPct: p.usage?.weeklyPct ?? null, fiveHPct: p.usage?.fiveHPct ?? null })),
     getHardware: () => hardwareSnapshot(),
     onSecretsChanged: async (name) => {
-      if (name === "anthropicApiKey") { await refreshSecrets(); broadcast("safety", store.getSafety()); }
+      await refreshSecrets(); // v1.2.26 audit: both stored keys feed the worker-output scrubber
+      if (name === "anthropicApiKey") broadcast("safety", store.getSafety());
       disc = null; broadcast("discovery", { reason: "keys" }); // v1.2.21: a saved / cleared key can show or hide BYOK harnesses
     },
     ...(voiceFetch ? { fetchImpl: voiceFetch } : {}),
@@ -577,7 +580,9 @@ export async function startServer({
   };
   const resolveLink = (raw, projectId) => resolveLocalPath(raw, { baseDir: linkBaseDir(projectId), attachmentsDir: path.join(dataDir, "attachments") });
   // v1.2.7 visualizations: allowed folders (CLI viz folders + the user's own project folders & extraFolders) and per-file viz tokens
-  const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...(Array.isArray(pr?.extraFolders) ? pr.extraFolders : [])]).filter(Boolean) });
+  // v1.2.26 audit: extra folders are re-checked on use (a credential folder / the dataDir persisted by an older build is ignored)
+  const safeExtraFolders = (pr) => (Array.isArray(pr?.extraFolders) ? pr.extraFolders : []).filter((f) => typeof f === "string" && f && !sensitiveFolderReason(f, { dataDir, extra: true }));
+  const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
   const vizToken = (vp) => (token ? crypto.createHmac("sha256", token).update(`viz:${String(vp ?? "")}`).digest("hex").slice(0, 40) : "");
   const runOpen = async (res, cmd, extra) => {
     const r = await launchOpen(cmd);
@@ -696,6 +701,7 @@ export async function startServer({
     throw httpErr("not found", 404);
   }
 
+  const undoInFlight = new Set(); // v1.2.26 audit R3: threads with an Undo (checkpoint revert) in progress
   async function checkpointRoutes(req, res, m, threadId, cid, action) {
     const th = store.getThread(threadId);
     if (!th) throw httpErr("unknown thread", 404);
@@ -713,23 +719,30 @@ export async function startServer({
     if (m === "POST" && action === "revert") {
       const body = await readBody(req, 4 * 1024); needConfirm(body);
       if (orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
-      // 1. safety checkpoint of the current state FIRST, so the Undo itself can be undone
-      const safety = await snapshotTree(root);
-      if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
-      // 2. restore only the files this turn touched (added files are removed)
-      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
-      const after = await snapshotTree(root);
-      let undo = null;
-      if (after.ok && after.tree !== safety.tree) {
-        const files = await changedFiles(root, safety.tree, after.tree);
-        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
-        pushCheckpoint(store, threadId, undo);
-        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
-        patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
-      }
-      patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
-      broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
-      return send(res, 200, { ok: true, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out });
+      // v1.2.26 audit R3: one Undo per thread at a time (a double click must not run two restores over each other)
+      if (undoInFlight.has(threadId)) throw httpErr("an Undo is already running for this thread", 409);
+      undoInFlight.add(threadId);
+      try {
+        // 1. safety checkpoint of the current state FIRST, so the Undo itself can be undone
+        const safety = await snapshotTree(root);
+        if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
+        if (orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
+        // 2. restore only the files this turn touched (restored first, then added files are removed; a partial result
+        //    lists the files that could not be restored instead of failing the whole Undo)
+        const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
+        const after = await snapshotTree(root);
+        let undo = null;
+        if (after.ok && after.tree !== safety.tree) {
+          const files = await changedFiles(root, safety.tree, after.tree);
+          undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
+          pushCheckpoint(store, threadId, undo);
+          const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+          patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
+        }
+        patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
+        broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
+        return send(res, 200, { ok: !out.partial, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out });
+      } finally { undoInFlight.delete(threadId); }
     }
     throw httpErr("not found", 404);
   }
@@ -796,7 +809,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
         try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
-        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       if (m === "POST" && p === "/api/setup/dismiss") {
         await readBody(req);
@@ -863,10 +876,14 @@ export async function startServer({
         const id = pid || store.state.activeProjectId;
         const proj = id ? store.getProject(id) : null;
         if (!proj) return null;
-        let filePath = proj.plannedPath || null;
+        // v1.2.26 audit: re-validate on every use so a plannedPath / extraFolders entry persisted by an older build (any
+        // existing file, a credential folder, the dataDir) can never be read or overwritten through the Plan panel.
+        const extras = safeExtraFolders(proj);
+        let filePath = null;
+        if (proj.plannedPath) { try { filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]); } catch { filePath = null; } }
         if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md"))) filePath = path.join(proj.path, "planned.md");
-        if (!filePath && Array.isArray(proj.extraFolders)) {
-          for (const f of proj.extraFolders) if (typeof f === "string" && fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
+        if (!filePath) {
+          for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
         }
         if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
         return filePath ? { proj, filePath } : null;
@@ -892,7 +909,7 @@ export async function startServer({
         const body = await readBody(req);
         const target = plannedTarget(body.projectId);
         if (!target) return send(res, 404, { error: "no active project" });
-        const r = togglePlannedLine(target.filePath, body.line, body.done);
+        const r = togglePlannedLine(target.filePath, body.line, body.done, { expectText: typeof body.text === "string" ? body.text : undefined });
         const snap = plannedPayload(target, r.text);
         broadcast("planned", { projectId: target.proj.id, current: snap.current });
         return send(res, 200, { ok: true, ...snap });
@@ -910,7 +927,7 @@ export async function startServer({
         const body = await readBody(req, 640 * 1024);
         const target = plannedTarget(body.projectId);
         if (!target) return send(res, 404, { error: "no active project" });
-        const r = savePlannedText(target.filePath, body.content);
+        const r = savePlannedText(target.filePath, body.content, { expectedRaw: typeof body.expectedRaw === "string" ? body.expectedRaw : undefined });
         const snap = plannedPayload(target, r.text);
         broadcast("planned", { projectId: target.proj.id, current: snap.current });
         return send(res, 200, { ok: true, ...snap });
@@ -1322,7 +1339,7 @@ export async function startServer({
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
-        return send(res, 200, { threadId: mm[1], busy: orchestrator.isThreadBusy(mm[1]), held: orchestrator.isQueueHeld(mm[1]), items: orchestrator.listQueue(mm[1]) });
+        return send(res, 200, { threadId: mm[1], busy: orchestrator.isThreadBusy(mm[1]), held: orchestrator.isQueueHeld(mm[1]), pausedBy: orchestrator.queuePausedBy?.(mm[1]) ?? null, items: orchestrator.listQueue(mm[1]) });
       }
       // ---- v1.2.15 chat-box Stop: stop this thread's Queen / Direct run and bees, skip the review, hold its queue
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/stop$/))) {
@@ -1345,6 +1362,7 @@ export async function startServer({
         if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
         if (!Number.isInteger(body.index)) return send(res, 400, { error: "index must be an integer" });
         const r = store.editResend(mm[1], body.index, body.text);
+        orchestrator.quotaPaused.delete(mm[1]); // v1.2.26 audit: the edited turn replaces the quota-paused request
         const atts = (r.message.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
         const prompt = atts.length ? `${r.message.text}\n\nAttached image file(s) (read them with your Read tool):\n${atts.map((f) => `- ${f}`).join("\n")}` : r.message.text;
         orchestrator.handleMessage(mm[1], prompt, {}).catch((e) => broadcast("error", { threadId: mm[1], error: String(e?.message || e) }));

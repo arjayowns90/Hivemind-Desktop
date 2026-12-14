@@ -6,6 +6,10 @@ import { parseSlash } from "./router.mjs";
 
 /** v1.2.2: gap between scheduled tasks that came due in the same tick (e.g. missed while HMD was closed). */
 export const DEFAULT_STAGGER_MS = 10_000;
+/** v1.2.26 audit R3: a scheduled run that has not finished after this long is marked failed and stopped. */
+export const DEFAULT_RUN_TIMEOUT_MS = 2 * 3600 * 1000;
+/** v1.2.26 audit R3: how far ahead a cron expression is searched (covers every leap day). */
+export const CRON_SCAN_YEARS = 8;
 
 const daily = (timeHHMM) => ({ kind: "daily", timeHHMM });
 const weekly = (dayOfWeek) => ({ kind: "weekly", dayOfWeek, timeHHMM: "09:00" });
@@ -17,6 +21,8 @@ export const templates = [
   ["Docs & README Drift", "Check whether docs still match the latest code every Monday.", weekly(1)],
   ["Quota Reset Resume", "Check live usage windows and draft the next wave plan.", { kind: "interval", everyMinutes: 240 }],
 ].map(([title, prompt, schedule]) => ({ title, prompt, schedule }));
+
+const TIMED_OUT = Symbol("timed out");
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -69,12 +75,65 @@ export function computeNextRun(schedule, fromMs) {
   const [minute, hour, dom, month, dow] = fields.map((f, i) => cronField(f, ...bounds[i]));
   if (dow.has(7)) dow.add(0);
   const bothRestricted = !fields[2].startsWith("*") && !fields[4].startsWith("*");
-  const d = new Date();
-  for (let t = (Math.floor(fromMs / 60000) + 1) * 60000; t <= fromMs + 366 * 86400000; t += 60000) {
-    d.setTime(t);
-    if (!minute.has(d.getMinutes()) || !hour.has(d.getHours()) || !month.has(1 + d.getMonth())) continue;
-    const a = dom.has(d.getDate()), b = dow.has(d.getDay());
-    if (bothRestricted ? a || b : a && b) return t;
+  // v1.2.26 audit R2: the cron scan walked real minutes and matched LOCAL wall-clock fields, so on a DST fall-back day
+  // "30 1 * * *" matched both 01:30 EDT and 01:30 EST (fired twice), and on a spring-forward day "30 2 * * *" never
+  // matched the skipped hour (fired 0 times). Now a repeated wall-clock minute is skipped and a wall-clock minute that
+  // a forward jump skipped fires once at the first instant after the jump (vixie-cron semantics: only for jobs with a
+  // fixed hour field; "*"/"*/n" hour jobs keep following real elapsed time).
+  const fixedHour = !fields[1].startsWith("*");
+  const matchUTC = (u) => { // u: Date whose UTC fields hold a local wall-clock time
+    if (!minute.has(u.getUTCMinutes()) || !hour.has(u.getUTCHours()) || !month.has(1 + u.getUTCMonth())) return false;
+    const a = dom.has(u.getUTCDate()), b = dow.has(u.getUTCDay());
+    return bothRestricted ? a || b : a && b;
+  };
+  const wallOf = (ms) => ms - new Date(ms).getTimezoneOffset() * 60000;
+  const d = new Date(), u = new Date();
+  const first = (Math.floor(fromMs / 60000) + 1) * 60000;
+  // v1.2.26 audit R3: scan DAYS first (up to CRON_SCAN_YEARS ahead: month / day-of-month / weekday on the local
+  // calendar day), then walk minutes only inside a matching day. The old 366-day minute walk cost ~45 ms for an
+  // impossible date ("0 0 30 2 *") and wrongly answered "no upcoming occurrence" for a leap day ("0 0 29 2 *").
+  const dayMatches = (day) => {
+    if (!month.has(1 + day.getMonth())) return false;
+    const a = dom.has(day.getDate()), b = dow.has(day.getDay());
+    return bothRestricted ? a || b : a && b;
+  };
+  const scanMinutes = (from, to) => { // the minute walk (with the DST rules) over real instants [from, to)
+    let prevOff = new Date(from - 60000).getTimezoneOffset();
+    for (let t = from; t < to; t += 60000) {
+      d.setTime(t);
+      const off = d.getTimezoneOffset();
+      if (fixedHour && off < prevOff) { // clocks jumped forward right before t: wall minutes (wall(t) - gap, wall(t)) never existed
+        const wall = t - off * 60000;
+        for (let k = 1; k <= prevOff - off; k++) { u.setTime(wall - k * 60000); if (matchUTC(u)) return t; }
+      }
+      prevOff = off;
+      u.setTime(t - off * 60000);
+      if (!matchUTC(u)) continue;
+      const before = new Date(t - 3 * 3600000).getTimezoneOffset();
+      if (fixedHour && off > before) { // clocks fell back within the last 3 h: is this wall minute a repeat of an earlier instant?
+        const e = t - (off - before) * 60000;
+        if (wallOf(e) === t - off * 60000) continue;
+      }
+      return t;
+    }
+    return null;
+  };
+  // fast reject: a day-of-month that no chosen month ever has (Feb 30, Apr 31, ...) and no weekday alternative
+  if (fields[4].startsWith("*")) {
+    const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (![...month].some((mo) => [...dom].some((dd) => dd <= MONTH_DAYS[mo - 1]))) return null;
+  }
+  const start = new Date(first);
+  const y0 = start.getFullYear(), m0 = start.getMonth(), d0 = start.getDate();
+  const maxDays = Math.ceil(CRON_SCAN_YEARS * 366);
+  for (let i = 0; i <= maxDays; i++) {
+    const day = new Date(y0, m0, d0 + i);
+    if (!dayMatches(day)) continue;
+    // a matching day is walked to 3 h past its end, so a wall minute skipped by a forward jump at midnight still fires
+    const from = Math.max(first, +day);
+    const to = +new Date(y0, m0, d0 + i + 1) + 3 * 3600000;
+    const t = scanMinutes(from, to);
+    if (t !== null) return t;
   }
   return null;
 }
@@ -84,7 +143,8 @@ export function computeNextRun(schedule, fromMs) {
  * getProviderPrio(id) -> "burn" | "normal" | "save" | null: a targeted task (e.g. /n) is skipped while its provider is on
  * SAVE unless the task sets overrideSave: true. sleep(ms) is injectable for tests.
  */
-export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now, staggerMs = DEFAULT_STAGGER_MS, getProviderPrio = null, sleep = null }) {
+export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now, staggerMs = DEFAULT_STAGGER_MS, getProviderPrio = null, sleep = null, runTimeoutMs = DEFAULT_RUN_TIMEOUT_MS }) {
+  const runLimit = Number.isFinite(runTimeoutMs) && runTimeoutMs > 0 ? runTimeoutMs : DEFAULT_RUN_TIMEOUT_MS;
   const gap = Number.isFinite(staggerMs) && staggerMs >= 0 ? staggerMs : DEFAULT_STAGGER_MS;
   const wait = sleep || ((ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }));
   const prioOf = async (id) => {
@@ -98,6 +158,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   const runningIds = new Set();
   const staggeredIds = new Set(); // due, waiting for their stagger turn (never double-fired by the next tick)
   let timer;
+  let generation = 0; // v1.2.26 audit R2: bumped by stop() so stagger-waiting runs of an older tick never fire
   function commit(id, next) {
     writeJsonAtomic(file, next);
     tasks = next;
@@ -170,23 +231,64 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
           const text = (t.target ? t.target + " " : "") + t.prompt;
           entry.threadId = thread.id;
           store.addMessage(thread.id, { role: "user", text });
-          const result = await orchestrator.handleMessage(thread.id, text, { scheduled: true });
+          // v1.2.26 audit R3: a hung turn used to keep this id in runningIds forever (never fired again, 409 on every
+          // edit). The run now races a timeout: it is marked failed ("timed out"), the thread's turn is stopped and the
+          // id released in the finally below.
+          const turn = Promise.resolve().then(() => orchestrator.handleMessage(thread.id, text, { scheduled: true }));
+          let timer = null;
+          const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), runLimit); timer.unref?.(); });
+          let result;
+          try { result = await Promise.race([turn, timedOut]); } finally { clearTimeout(timer); }
+          if (result === TIMED_OUT) {
+            turn.catch(() => {}); // the abandoned turn may still settle later: never an unhandled rejection
+            try { await orchestrator.stopThread?.(thread.id); } catch { /* best effort */ }
+            throw new Error("timed out");
+          }
           if (result?.ok === false) throw new Error(result.error || "Run failed");
         }
       } catch (e) {
         Object.assign(entry, { status: "failed", reason: String(e.message || e) });
       }
       const now = clock();
-      const nextRunAt = t.enabled && t.schedule.kind !== "once" ? computeNextRun(t.schedule, now) : null;
+      // v1.2.26 audit R2: a stored schedule that no longer validates (hand-edited / older-version file, e.g. a 1-minute
+      // interval) made computeNextRun THROW here, so the run was never committed, nextRunAt stayed in the past and
+      // the task re-fired on every 15 s tick forever. Same for a record missing history[] / runCount. Now an
+      // invalid schedule disables the task (with the reason) and the record fields are defaulted.
+      let nextRunAt = null, schedErr = null;
+      try { nextRunAt = t.enabled && t.schedule?.kind !== "once" ? computeNextRun(t.schedule, now) : null; } catch (e) { schedErr = String(e?.message || e); }
+      const history = Array.isArray(t.history) ? t.history : [];
       const next = { ...t, enabled: nextRunAt !== null, nextRunAt, updatedAt: now, lastRunAt: at, lastStatus: entry.status,
-        lastThreadId: entry.threadId ?? null, lastError: entry.status === "failed" ? entry.reason : null,
-        runCount: t.runCount + Number(entry.status !== "skipped"), history: [...t.history, entry].slice(-20) };
+        lastThreadId: entry.threadId ?? null, lastError: entry.status === "failed" ? entry.reason : (schedErr ? "Schedule disabled: " + schedErr : null),
+        runCount: (Number.isFinite(t.runCount) ? t.runCount : 0) + Number(entry.status !== "skipped"), history: [...history, entry].slice(-20) };
       commit(id, tasks.map(x => x.id === id ? next : x));
       return next;
     } finally { runningIds.delete(id); }
   }
+  // v1.2.26 audit R2: wall-clock jumped BACKWARDS (clock fixed after a wrong time, VM snapshot restore) left nextRunAt
+  // far in the future (an every-5-min task could stall for days), and an enabled record with a missing / garbage
+  // nextRunAt (hand-edited file) silently never fired. A nextRunAt that a monotonic clock could never produce from
+  // `now` (further away than one full period, +1 h DST slack) or that is not a number is recomputed from `now`.
+  const HOUR = 3600000;
+  const horizonOf = (sc) => sc?.kind === "interval" ? Number(sc.everyMinutes) * 60000 + HOUR
+    : sc?.kind === "daily" ? 25 * HOUR : sc?.kind === "weekly" ? 169 * HOUR : Infinity;
+  function resync(now) {
+    let changed = false;
+    const next = tasks.map((t) => {
+      if (!t.enabled || runningIds.has(t.id) || staggeredIds.has(t.id)) return t;
+      const bad = typeof t.nextRunAt !== "number" || !Number.isFinite(t.nextRunAt);
+      if (!bad && !(t.nextRunAt - now > horizonOf(t.schedule))) return t;
+      changed = true;
+      try {
+        const n = computeNextRun(t.schedule, now);
+        return { ...t, nextRunAt: n, enabled: n !== null, updatedAt: now };
+      } catch (e) { return { ...t, nextRunAt: null, enabled: false, updatedAt: now, lastError: "Schedule disabled: " + String(e?.message || e) }; }
+    });
+    if (changed) commit(null, next);
+  }
   async function tick() {
     const now = clock();
+    const myGen = generation;
+    resync(now);
     const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id))
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
     // v1.2.2: several tasks due at once (missed while HMD was closed) fire `gap` ms apart, oldest first.
@@ -199,7 +301,12 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
       turnChain = myTurn;
       try {
         await myTurn;
-        if (!tasks.some(x => x.id === t.id && x.enabled)) return null; // deleted / paused while waiting
+        // v1.2.26 audit R2: only "still exists and enabled" was re-checked after the stagger wait, so a task that was
+        // Run-Now'd or rescheduled to a later time while waiting fired AGAIN (double run), and stop() never cancelled
+        // queued staggered runs. Re-check that the task is still due, not already running, and the scheduler not stopped.
+        if (generation !== myGen) return null;
+        const cur = tasks.find(x => x.id === t.id);
+        if (!cur || !cur.enabled || runningIds.has(t.id) || !(cur.nextRunAt <= clock())) return null; // deleted / paused / already run while waiting
         return await run(t.id);
       } catch (e) { emit("error", { error: String(e?.message || e) }); return null; } finally { staggeredIds.delete(t.id); }
     });
@@ -208,5 +315,5 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   return { list: () => tasks.map(t => ({ ...t, running: runningIds.has(t.id) })), create: patch => save(patch), update: (id, patch) => save(patch, editable(id)),
     remove(id) { editable(id); commit(id, tasks.filter(t => t.id !== id)); }, run, tick,
     start() { timer ??= setInterval(() => tick().catch(e => emit("error", { error: e.message })), 15000).unref(); },
-    stop() { clearInterval(timer); timer = null; } };
+    stop() { clearInterval(timer); timer = null; generation++; } };
 }

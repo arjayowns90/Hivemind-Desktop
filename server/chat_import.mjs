@@ -3,7 +3,7 @@
 // Nothing here ever writes to a CLI's own files.
 //
 // v1.2.3 chat-import fix (schema-driven, works for every install - nothing user-specific is hard-coded):
-//  - streaming line reader (fs.createReadStream -> optional zlib zstd -> readline): no whole-file size cap, so 1 GB
+//  - streaming line reader (fs.createReadStream -> optional zlib zstd -> line splitter): no whole-file size cap, so 1 GB
 //    Claude logs and 280 MB compressed Codex rollouts import fine; only the newest MAX_MESSAGES turns are kept.
 //  - head-only classification BEFORE ranking / capping, capped PER SOURCE: headless worker runs (Claude `sdk-*`
 //    entrypoints, `codex exec`), sub-agents (Antigravity children, Claude sidechains, Codex sub-agent threads),
@@ -16,8 +16,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import zlib from "node:zlib";
+import { StringDecoder } from "node:string_decoder";
 import crypto from "node:crypto";
 import { cleanUserTurn, cleanUserText, attachmentFromPath, extractVisualizations, vizTitleFromPath } from "../web/import_text.js";
 
@@ -77,6 +77,9 @@ export function importRootLists(homeDir = os.homedir(), extraDirs = {}) {
   return out;
 }
 
+/** v1.2.26 audit R3: transient file-system error codes (a locked / busy file or folder that will be readable later). */
+export const TRANSIENT_FS_CODES = Object.freeze(["EBUSY", "EPERM", "EACCES", "EMFILE", "ENFILE", "EIO", "EAGAIN"]);
+export const isTransientFsError = (e) => Boolean(e && TRANSIENT_FS_CODES.includes(e.code));
 const safeStat = (p) => { try { return fs.statSync(p); } catch { return null; } };
 const listDir = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
 const readText = (p, max = 1024 * 1024) => { try { const st = fs.statSync(p); if (!st.isFile() || st.size > max) return null; return fs.readFileSync(p, "utf8"); } catch { return null; } };
@@ -85,36 +88,58 @@ const isZst = (f) => /\.zst$/i.test(f);
 
 // ---------------------------------------------------------------- streaming reader
 
+/** v1.2.26 audit R2: longest single JSONL line ever buffered (UTF-16 chars); longer lines are skipped, never held. */
+export const LINE_MAX_CHARS = 128 * 1024 * 1024;
+
 /**
  * Async line iterator over a (possibly zstd-compressed) log: fs.createReadStream -> zlib.createZstdDecompress() ->
- * readline. Never loads the whole file. Throws a clean error for .zst files on a Node without zstd.
+ * newline splitter. Never loads the whole file. Throws a clean error for .zst files on a Node without zstd.
+ * v1.2.26 audit R2: readline buffered a whole line however long it was, so a log with one giant / newline-free run (a
+ * NUL-filled file left by a crash, a corrupt rollout) grew a single string past V8's ~512 MB limit and threw
+ * "Invalid string length" from inside readline's 'data' handler: an UNCAUGHT exception that killed the server. Any line
+ * over `maxLine` chars is now dropped while it streams by (the lines around it survive). A UTF-8 BOM on the first line
+ * is stripped (it made JSON.parse reject the whole first record) and so is a CRLF's "\r".
  */
-export async function* streamLines(file, { zstd = ZSTD_SUPPORTED } = {}) {
+export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE_MAX_CHARS } = {}) {
   if (isZst(file) && (!zstd || !ZSTD_SUPPORTED)) throw Object.assign(new Error(ZSTD_NOTE), { status: 422, code: "ZSTD_UNSUPPORTED" });
+  const cap = Math.max(1, Number(maxLine) || LINE_MAX_CHARS);
   const input = fs.createReadStream(file);
   let src = input;
-  let failed = null;
-  const fail = (e) => { if (!failed) failed = e; };
-  input.on("error", fail);
   if (isZst(file)) {
     src = zlib.createZstdDecompress();
-    src.on("error", fail);
     input.on("error", (e) => src.destroy(e));
     input.pipe(src);
   }
-  const rl = readline.createInterface({ input: src, crlfDelay: Infinity });
-  src.on("error", () => rl.close());
-  input.on("error", () => rl.close());
+  const dec = new StringDecoder("utf8");
+  let buf = ""; let skipping = false; let first = true;
+  const done = (s) => { if (first) { first = false; if (s.charCodeAt(0) === 0xfeff) s = s.slice(1); } return s.endsWith("\r") ? s.slice(0, -1) : s; };
+  /** Complete lines of one decoded piece (the unterminated rest stays in buf unless it is already over the cap). */
+  const split = (s) => {
+    const out = []; let at = 0;
+    while (at < s.length) {
+      const nl = s.indexOf("\n", at);
+      const end = nl < 0 ? s.length : nl;
+      if (!skipping) {
+        if (buf.length + (end - at) > cap) { skipping = true; buf = ""; } // oversized: drop it, keep streaming
+        else buf = buf ? buf + s.slice(at, end) : s.slice(at, end);
+      }
+      if (nl < 0) break;
+      if (skipping) { skipping = false; first = false; } else out.push(done(buf));
+      buf = ""; at = nl + 1;
+    }
+    return out;
+  };
   try {
-    for await (const line of rl) { if (failed) break; yield line; }
+    for await (const chunk of src) for (const line of split(dec.write(chunk))) yield line;
+    for (const line of split(dec.end())) yield line;
+    if (!skipping && buf) yield done(buf);
   } finally {
-    rl.close(); input.destroy(); if (src !== input) src.destroy();
+    input.destroy(); if (src !== input) src.destroy();
   }
-  if (failed) throw failed;
 }
 
 /** First `bytes` bytes of a log (decompressed for .zst) as text; "" when unreadable. */
-export async function readHead(file, bytes = 64 * 1024, { zstd = ZSTD_SUPPORTED } = {}) {
+export async function readHead(file, bytes = 64 * 1024, { zstd = ZSTD_SUPPORTED, throwTransient = false } = {}) {
   if (!isZst(file)) {
     let fd = null;
     try {
@@ -122,7 +147,11 @@ export async function readHead(file, bytes = 64 * 1024, { zstd = ZSTD_SUPPORTED 
       const buf = Buffer.alloc(bytes);
       const { bytesRead } = await fd.read(buf, 0, bytes, 0);
       return buf.subarray(0, bytesRead).toString("utf8");
-    } catch { return ""; } finally { try { await fd?.close(); } catch { /* ignore */ } }
+    } catch (e) {
+      // v1.2.26 audit R3: Live Sync must not file a locked log as "empty" (its fingerprint would stick until it changes)
+      if (throwTransient && isTransientFsError(e)) throw e;
+      return "";
+    } finally { try { await fd?.close(); } catch { /* ignore */ } }
   }
   if (!zstd || !ZSTD_SUPPORTED) return "";
   return new Promise((resolve) => {
@@ -150,7 +179,9 @@ async function readTail(file, bytes = 256 * 1024) {
   } catch { return ""; } finally { try { await fd?.close(); } catch { /* ignore */ } }
 }
 
-const parseJsonLine = (line) => { try { const j = JSON.parse(line); return j && typeof j === "object" ? j : null; } catch { return null; } };
+// v1.2.26 audit R2: a UTF-8 BOM ahead of the first record (head reads, session_index.jsonl) made JSON.parse throw, so the
+// record was silently lost - for Codex that is session_meta (cwd -> project) and for Claude the opening user turn.
+const parseJsonLine = (line) => { try { const s = typeof line === "string" && line.charCodeAt(0) === 0xfeff ? line.slice(1) : line; const j = JSON.parse(s); return j && typeof j === "object" ? j : null; } catch { return null; } };
 const completeLines = (text) => { const i = text.lastIndexOf("\n"); return (i < 0 ? [] : text.slice(0, i).split("\n")); };
 const jsonStr = (s) => { try { return JSON.parse(`"${s}"`); } catch { return s; } };
 const firstField = (text, key) => { const m = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text); return m ? jsonStr(m[1]) : null; };
@@ -399,6 +430,10 @@ export function mergeFileChanges(list) {
 const VIZ_READ_MAX = 512 * 1024;
 /** Title of a visualization file (its chart "title", else <title>), read-only; null when unreadable. */
 export function vizFileTitle(p) {
+  // v1.2.26 audit R2: the path comes from the imported transcript's text (a model-written viz marker). cleanVizPath only
+  // refuses a leading "\\", so "//host/share/x.html" and "/\host\share\x.html" reached this synchronous stat at import
+  // time: an outbound SMB connection (NTLM credential leak) that can also block the event loop for the network timeout.
+  if (typeof p !== "string" || /^[\\/]{2}/.test(p.trim())) return null;
   const st = safeStat(p);
   if (!st?.isFile() || st.size > VIZ_READ_MAX) return null;
   let text = "";
@@ -811,21 +846,21 @@ export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORT
 
 // ---------------------------------------------------------------- file discovery
 
-function claudeFiles(root) {
+function claudeFiles(root, ls = listDir) {
   const out = [];
-  for (const proj of listDir(root)) {
+  for (const proj of ls(root)) {
     if (!proj.isDirectory()) continue;
-    for (const f of listDir(path.join(root, proj.name))) {
+    for (const f of ls(path.join(root, proj.name))) {
       if (f.isFile() && f.name.endsWith(".jsonl")) out.push({ source: "claude", root, file: path.join(root, proj.name, f.name), stem: f.name.slice(0, -6) });
     }
   }
   return out;
 }
-function codexFiles(root) {
+function codexFiles(root, ls = listDir) {
   const out = [];
   const walk = (d, depth) => {
     if (depth > 5) return;
-    for (const e of listDir(d)) {
+    for (const e of ls(d)) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p, depth + 1);
       else if (e.isFile() && /\.jsonl(?:\.zst)?$/i.test(e.name)) out.push({ source: "codex", root, file: p, stem: e.name.replace(/\.jsonl(?:\.zst)?$/i, "") });
@@ -840,9 +875,9 @@ function antigravityFile(root, id) {
   for (const n of ["transcript_full.jsonl", "transcript.jsonl"]) { const f = path.join(logs, n); if (safeStat(f)?.isFile()) return f; }
   return null;
 }
-function antigravityFiles(root) {
+function antigravityFiles(root, ls = listDir) {
   const out = [];
-  for (const conv of listDir(root)) {
+  for (const conv of ls(root)) {
     if (!conv.isDirectory() || !CHAT_ID_RE.test(conv.name)) continue;
     const f = antigravityFile(root, conv.name);
     if (f) out.push({ source: "antigravity", root, file: f, stem: conv.name });
@@ -852,6 +887,24 @@ function antigravityFiles(root) {
 const FINDERS = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles };
 /** v1.2.8: candidate chat logs of ONE source under ONE root folder (readdir only, read-only). */
 export function findChatFiles(source, root) { try { return FINDERS[source] ? FINDERS[source](root) : []; } catch { return []; } }
+/**
+ * v1.2.26 audit R3: strict variant of findChatFiles -> { files, ok }. ok is false when the root is missing / not a
+ * folder or ANY listing failed (permissions, busy, too many open files), so Live Sync can tell "empty" from "failed" and
+ * never seeds or forgets a folder it could not read. A sub-folder that vanished mid-listing (ENOENT) is not a failure.
+ */
+export function findChatFilesStrict(source, root) {
+  const finder = FINDERS[source];
+  if (!finder) return { files: [], ok: false };
+  try { if (!fs.statSync(root).isDirectory()) return { files: [], ok: false }; } catch { return { files: [], ok: false }; }
+  let ok = true;
+  const ls = (d) => {
+    try { return fs.readdirSync(d, { withFileTypes: true }); } catch (e) {
+      if (d === root || (e?.code !== "ENOENT" && e?.code !== "ENOTDIR")) ok = false;
+      return [];
+    }
+  };
+  try { const files = finder(root, ls); return { files, ok }; } catch { return { files: [], ok: false }; }
+}
 /** v1.2.8: the Antigravity transcript of one conversation folder (null when missing). */
 export function antigravityTranscript(root, id) { return CHAT_ID_RE.test(String(id || "")) ? antigravityFile(root, id) : null; }
 
@@ -907,9 +960,9 @@ export function isHivemindInternalHead(source, head) {
  * Classify a candidate from the head of its log only. Returns { kind, cwd } where kind is "chat" | "headless" |
  * "subagent" | "scheduled" | "released" | "empty" | "unreadable".
  */
-export async function classifyChat(c, { zstd = ZSTD_SUPPORTED } = {}) {
+export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = false } = {}) {
   if (c.source === "antigravity") {
-    const head = await readHead(c.file, 8 * 1024);
+    const head = await readHead(c.file, 8 * 1024, { throwTransient });
     const first = head.split("\n")[0] || "";
     const type = /"type":"([A-Z_]+)"/.exec(first.slice(0, 600))?.[1];
     if (type) return { kind: type === "USER_INPUT" ? "chat" : "subagent", cwd: null };
@@ -918,7 +971,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED } = {}) {
   }
   if (c.source === "claude") {
     if (safeStat(path.join(path.dirname(c.file), `${c.stem}.desktop-released.json`))?.isFile()) return { kind: "released", cwd: null };
-    const head = await readHead(c.file, 128 * 1024);
+    const head = await readHead(c.file, 128 * 1024, { throwTransient });
     const userAt = head.search(/"type":"(?:user|assistant)"/);
     if (userAt < 0) return { kind: head.length < 128 * 1024 ? "empty" : "chat", cwd: firstField(head, "cwd") };
     const entry = firstField(head, "entrypoint") || "";
@@ -931,7 +984,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED } = {}) {
   }
   // codex
   if (isZst(c.file) && (!zstd || !ZSTD_SUPPORTED)) return { kind: "unreadable", cwd: null };
-  const head = await readHead(c.file, 64 * 1024, { zstd });
+  const head = await readHead(c.file, 64 * 1024, { zstd, throwTransient });
   const first = head.split("\n")[0] || "";
   if (!first.includes('"session_meta"')) return { kind: first.trim() ? "chat" : "empty", cwd: null };
   const originator = firstField(first, "originator") || "";
@@ -1061,12 +1114,18 @@ function discover(rootLists, sources) {
 }
 
 function summaryOf(c, { title, parsed = null, cached = null, cwd = null, kind = "chat", note = null }) {
-  const id = parsed?.id || idOf(c);
+  // v1.2.26 audit R2: the listed id (Import modal -> manual import key) must be the same id Live Folder Sync and the
+  // auto-import key a log by (idOf = file name). A Codex log whose name carries no uuid was listed under its
+  // session_meta id while Live Sync imported it under its file stem: one conversation, two threads (and "already
+  // imported" never matched). The parser's id is only the fallback when the file name is not a usable id.
+  const fileId = idOf(c);
+  const id = CHAT_ID_RE.test(String(fileId || "")) ? fileId : (parsed?.id || fileId);
+  const resumeId = parsed?.resumeSessionId && CHAT_ID_RE.test(String(parsed.resumeSessionId)) ? parsed.resumeSessionId : id;
   const total = parsed ? (parsed.total ?? parsed.messages.length) : cached ? cached.total : null;
   const out = {
     id, source: c.source, sourceLabel: SOURCE_LABEL[c.source], key: importedKey(c.source, id),
     projectPath: parsed?.projectPath || cached?.cwd || cwd || null, title, updatedAt: parsed?.lastAt || cached?.lastAt || c.mtime || Date.now(),
-    messageCount: total, sizeBytes: c.size ?? null, resumeSessionId: c.source === "antigravity" ? null : id, kind, hidden: kind !== "chat",
+    messageCount: total, sizeBytes: c.size ?? null, resumeSessionId: c.source === "antigravity" ? null : resumeId, kind, hidden: kind !== "chat",
   };
   if (note) out.note = note;
   return out;
@@ -1148,7 +1207,7 @@ export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs =
   if (source === "antigravity") {
     for (const r of roots) { const f = antigravityFile(r, id); if (f) cands.push({ source, root: r, file: f, stem: id }); }
   } else {
-    const all = roots.flatMap(FINDERS[source]);
+    const all = roots.flatMap((r) => FINDERS[source](r)); // v1.2.26 audit R3: never pass flatMap's index as `ls`
     cands = all.filter((c) => c.stem === id || idOf(c) === id);
     if (!cands.length) {
       // The id may come from inside the file (sessionId / session_meta) rather than the file name.

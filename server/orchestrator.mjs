@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS } from "./router.mjs";
-import { applyPlannedOps, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
+import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
@@ -12,6 +12,7 @@ import { computeThreadContext, compactMessages } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint } from "./checkpoints.mjs";
+import { createStreamScrubber } from "./keystore.mjs";
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -415,11 +416,13 @@ export function cleanPermissionPath(v, { dataDir = null, home = os.homedir() } =
   if (typeof v !== "string") return null;
   const t = v.trim().replace(/^["']|["']$/g, "");
   if (!t || t.length > 1024 || /[\x00-\x1f\x7f]/.test(t)) return null;
-  if (/^[\\/]{2}/.test(t)) return null; // UNC (\\host\share, //host) and device paths (\\?\, \\.\)
+  // v1.2.26 audit R3: the shared shape rules (state_store unsafePathShape): UNC / device paths, drive-relative (C:foo),
+  // ADS (file:stream), '..', 8.3 short names and reserved device names
+  if (unsafePathShape(t, { allowUnc: false })) return null;
   const drive = /^[A-Za-z]:/.test(t);
   if (drive && !/^[A-Za-z]:[\\/]/.test(t)) return null; // drive-relative (C:foo)
   const rest = drive ? t.slice(2) : t;
-  if (/[:<>"|?*]/.test(rest)) return null; // ADS (file:stream) and wildcard / reserved characters
+  if (/[:<>"|?*]/.test(rest)) return null; // wildcard / reserved characters
   if (!drive && !t.startsWith("/")) return null; // relative, ~ and other non-absolute forms
   const segs = rest.split(/[\\/]+/).filter(Boolean);
   for (const seg of segs) {
@@ -524,6 +527,9 @@ export class Orchestrator {
   // ------------------------------------------------ v1.2.5 per-thread Queen busy state + message queue
 
   isThreadBusy(threadId) { return this.activeQueenByThread.has(threadId); }
+  /** v1.2.26 audit R4: every thread with a live Queen / Direct turn (GET /api/state `queenBusy`; the UI re-syncs its
+   *  busy / thinking state from it after an SSE reconnect, when the `queen_busy` / `done` events of the gap were lost). */
+  busyThreadIds() { return [...this.activeQueenByThread.keys()]; }
 
   markBusy(threadId, delta) {
     const cur = this.activeQueenByThread.get(threadId);
@@ -539,9 +545,25 @@ export class Orchestrator {
   }
 
   /** v1.2.15: is this thread's queue held after an explicit Stop (chips stay until Send now / a new message)? */
-  isQueueHeld(threadId) { return this.heldQueues.has(threadId) && Boolean(this.messageQueues.get(threadId)?.length); }
+  isQueueHeld(threadId) { return this.heldQueues.has(threadId) && Boolean(this.messageQueues.get(threadId)?.length) && !this.messageQueues.get(threadId)[0]?.bypassHold; }
 
-  emitQueue(threadId) { this.emit("queue", { threadId, busy: this.isThreadBusy(threadId), held: this.isQueueHeld(threadId), items: this.listQueue(threadId) }); }
+  /**
+   * v1.2.26 audit R2: WHY this thread's queued messages are not being sent right now ("plan" | "choice" | "permission" |
+   * "stopped" | "busy"), or null (empty queue / it drains). Sent with every queue event, the queue GET, Stop and Send
+   * now, so the composer can always say what the queue is waiting for (before: a card pause after Stop looked like a
+   * plain "Stopped" hold and "Send now" silently did nothing).
+   */
+  queuePausedBy(threadId) {
+    if (!this.messageQueues.get(threadId)?.length) return null;
+    if (this.store.getThread?.(threadId)?.pendingApproval) return "plan";
+    if (this.hasPendingQuestions(threadId)) return "choice";
+    if (this.hasPendingPermissions(threadId)) return "permission";
+    if (this.heldQueues.has(threadId) && !this.messageQueues.get(threadId)[0]?.bypassHold) return "stopped";
+    if (this.isThreadBusy(threadId)) return "busy";
+    return null;
+  }
+
+  emitQueue(threadId) { this.emit("queue", { threadId, busy: this.isThreadBusy(threadId), held: this.isQueueHeld(threadId), pausedBy: this.queuePausedBy(threadId), items: this.listQueue(threadId) }); }
 
   newQueueItem({ text, prompt = text, meta = {}, options = {} } = {}) {
     return { id: `q_${randomUUID().slice(0, 8)}`, text: String(text), prompt: String(prompt), meta, options, at: Date.now() };
@@ -556,6 +578,8 @@ export class Orchestrator {
   submitMessage(threadId, { text, prompt = text, meta = {}, options = {} } = {}) {
     if (!this.store.getThread(threadId)) throw Object.assign(new Error("unknown thread"), { status: 404 });
     if (options.draftToNotes !== true) this.heldQueues.delete(threadId);
+    // v1.2.26 audit: the user moved on - a newer message supersedes the quota-paused request (no stale replay at reset)
+    if (options.draftToNotes !== true && meta?.quotaAutoResume !== true) this.quotaPaused.delete(threadId);
     if (options.draftToNotes !== true && (this.isThreadBusy(threadId) || this.messageQueues.get(threadId)?.length)) {
       const list = this.messageQueues.get(threadId) || [];
       if (list.length >= MESSAGE_QUEUE_MAX) throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
@@ -581,13 +605,17 @@ export class Orchestrator {
   }
 
   /** Start the next queued message once the thread is idle (held while a plan waits for approval or after a Stop). */
-  drainQueue(threadId) {
+  drainQueue(threadId, { overrideCards = false } = {}) {
     const list = this.messageQueues.get(threadId);
     if (!list?.length || this.isThreadBusy(threadId)) return null;
-    if (this.heldQueues.has(threadId)) return null;
+    // v1.2.26 audit R3: a card answer / permission retry queued at the front (bypassHold) goes out; the older
+    // messages behind it stay held by the user's Stop
+    if (this.heldQueues.has(threadId) && !list[0]?.bypassHold) return null;
     const thread = this.store.getThread(threadId);
     if (!thread) { this.messageQueues.delete(threadId); return null; }
-    if (thread.pendingApproval || this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId)) return null;
+    if (thread.pendingApproval) return null;
+    // overrideCards: an explicit "Send now" click beats a choice / permission card pause (the card stays answerable)
+    if (!overrideCards && (this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId))) return null;
     const item = list.shift();
     if (!list.length) this.messageQueues.delete(threadId);
     let msg;
@@ -637,9 +665,11 @@ export class Orchestrator {
     this.heldQueues.delete(threadId);
     if (!this.isThreadBusy(threadId)) {
       list.unshift(...list.splice(i, 1));
-      const d = this.drainQueue(threadId);
+      // v1.2.26 audit R2: Send now is the user's explicit override of a pending choice / permission card pause.
+      // Before, after a Stop with a card still waiting, Send now returned dispatched:false and nothing happened.
+      const d = this.drainQueue(threadId, { overrideCards: true });
       if (!d) this.emitQueue(threadId); // e.g. a plan waits for approval: the chip stays first in line
-      return { ok: true, queueId, stopped: 0, dispatched: Boolean(d), mode: "idle", ...(d ? { messageId: d.messageId } : {}) };
+      return { ok: true, queueId, stopped: 0, dispatched: Boolean(d), mode: "idle", ...(d ? { messageId: d.messageId } : { waitingOn: this.queuePausedBy(threadId) }) };
     }
     const [item] = list.splice(i, 1);
     if (!list.length) this.messageQueues.delete(threadId);
@@ -699,6 +729,7 @@ export class Orchestrator {
     const turns = [...(this.turns.get(threadId) || [])];
     for (const t of turns) t.stopped = true;
     if (this.messageQueues.get(threadId)?.length) this.heldQueues.add(threadId);
+    this.quotaPaused.delete(threadId); // v1.2.26 audit: a stopped thread must never be auto-resumed at the next quota reset
     const ids = new Set(this.queenRunsOf(threadId));
     for (const w of this.store.state?.workers || []) {
       if (w?.threadId !== threadId) continue;
@@ -708,12 +739,19 @@ export class Orchestrator {
     const errors = res.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error || "stop failed"}`);
     const wasWorking = turns.length > 0 || ids.size > 0;
     const held = this.isQueueHeld(threadId);
+    // v1.2.26 audit R2: when a choice / permission card (or a plan) still waits, say so - a new message alone will NOT
+    // release the queue then (the card pauses it), so "send a new message" was misleading and the queue looked stuck.
+    const pausedBy = this.queuePausedBy(threadId);
+    const why = !held ? "" : pausedBy === "choice" ? " Your queued messages wait until you answer or dismiss Queen Bee's question above (or click Send now)."
+      : pausedBy === "permission" ? " Your queued messages wait until you allow or deny the request above (or click Send now)."
+        : pausedBy === "plan" ? " Your queued messages wait until you approve or reject the plan above."
+          : " Your queued messages wait until you click Send now or send a new message.";
     if (wasWorking) {
-      try { this.store.addMessage(threadId, { role: "system", text: `Stopped by you.${held ? " Your queued messages wait until you click Send now or send a new message." : ""}`, meta: { stoppedByUser: true } }); } catch { /* the stop itself already happened */ }
+      try { this.store.addMessage(threadId, { role: "system", text: `Stopped by you.${why}`, meta: { stoppedByUser: true } }); } catch { /* the stop itself already happened */ }
     }
     this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
     this.emitQueue(threadId);
-    return { ok: errors.length === 0, threadId, stopped: res.filter((r) => r.ok && !r.cancelled && !r.alreadyFinished).length, cancelled: res.filter((r) => r.cancelled).length, turns: turns.length, held, ...(errors.length ? { errors } : {}) };
+    return { ok: errors.length === 0, threadId, stopped: res.filter((r) => r.ok && !r.cancelled && !r.alreadyFinished).length, cancelled: res.filter((r) => r.cancelled).length, turns: turns.length, held, pausedBy, ...(errors.length ? { errors } : {}) };
   }
 
   // ------------------------------------------------ v1.2.15 one-click Stop (sticky per-worker flag)
@@ -1048,6 +1086,13 @@ export class Orchestrator {
       const hasModel = typeof model === "string";
       this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: hasModel ? (model || provider.model || "") : provider.model, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: Date.now(), ...(record || {}) });
       let handle; let streamFilter = null;
+      // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
+      // and the held tail is flushed before any non-text event and when the run ends.
+      // v1.2.26 audit R3: the stored secrets let softFlush() recognise a held half of one (never stored by the scrubber)
+      const textScrub = createStreamScrubber(this.scrub, { secrets: () => (typeof this.runners?.secretValues === "function" ? this.runners.secretValues() : []) });
+      const emitEv = (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: ev });
+      let streamEnded = false;
+      const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
       try {
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
@@ -1060,7 +1105,15 @@ export class Orchestrator {
               if (!visible) return;
               ev = { ...ev, text: visible };
             }
-            this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: scrubDeep(ev, this.scrub) });
+            if (ev?.type === "text" && typeof ev.text === "string") {
+              const safe = textScrub.push(ev.text) + (streamEnded ? textScrub.flush() : ""); // late event: no tail to hold
+              if (safe) emitEv({ ...scrubDeep({ ...ev, text: "" }, this.scrub), text: safe });
+              return;
+            }
+            // v1.2.26 audit R3: a non-text event releases the held tail only when it can't be the first half of a key
+            if (streamEnded) flushText();
+            else { const rest = textScrub.softFlush(); if (rest) emitEv({ type: "text", text: rest }); }
+            emitEv(scrubDeep(ev, this.scrub));
           },
         });
       } catch (e) {
@@ -1073,6 +1126,7 @@ export class Orchestrator {
       try { res = await handle.promise; } catch (e) {
         res = { ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id };
       }
+      streamEnded = true; flushText(); // v1.2.26 audit R2: release the scrubber's held tail at stream end
       // Never persist / review a secret a worker happened to print (e.g. a stored Anthropic API key).
       res = { ...res };
       for (const k of ["text", "error", "stderr"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
@@ -1395,10 +1449,11 @@ export class Orchestrator {
    * active bee user-stopped, clear quota-paused auto-resume entries, and cancel queued dispatches.
    */
   stopAllTurns(reason = "protocol end_now") {
-    for (const [tid, turns] of this.turns.entries()) {
-      for (const t of turns) t.stopped = true;
-      this.emitQueue(tid);
-    }
+    for (const turns of this.turns.values()) for (const t of turns) t.stopped = true;
+    // v1.2.26 audit: really HOLD every thread's message queue. Before, each stopped turn's `finally` drained the next
+    // queued message, so END NOW replayed every queued message one after another as fresh Queen turns.
+    for (const [tid, list] of this.messageQueues.entries()) if (list?.length) this.heldQueues.add(tid);
+    for (const tid of new Set([...this.turns.keys(), ...this.messageQueues.keys()])) this.emitQueue(tid);
     for (const wid of this.activeWorkers) this.userStopped.add(wid);
     this.quotaPaused.clear();
     return this.cancelQueued(reason);
@@ -1419,10 +1474,18 @@ export class Orchestrator {
     for (const [tid, entry] of [...this.quotaPaused.entries()]) {
       const th = this.store.getThread?.(tid);
       if (!th) { this.quotaPaused.delete(tid); continue; }
-      if (this.isThreadBusy(tid) || th.pendingApproval || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid)) continue;
+      // v1.2.26 audit: never release a queue the user held with Stop (submitMessage would clear the hold)
+      if (this.isThreadBusy(tid) || th.pendingApproval || this.heldQueues.has(tid) || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid)) continue;
       this.quotaPaused.delete(tid);
-      this.store.addMessage(tid, { role: "system", text: "Quota reset — automatically resuming paused work.", meta: { quotaAutoResume: true } });
-      this.submitMessage(tid, { text: entry.text, prompt: entry.text, meta: { quotaAutoResume: true }, options: entry.options || {} });
+      try {
+        this.submitMessage(tid, { text: entry.text, prompt: entry.text, meta: { quotaAutoResume: true }, options: entry.options || {} });
+      } catch (e) {
+        // v1.2.26 audit: one failing thread (e.g. a full queue -> 429) must not abort the other threads' resume
+        this.quotaPaused.set(tid, entry);
+        this.emit("error", { threadId: tid, error: `quota auto-resume failed: ${String(e?.message || e)}` });
+        continue;
+      }
+      try { this.store.addMessage(tid, { role: "system", text: "Quota reset — automatically resuming paused work.", meta: { quotaAutoResume: true } }); } catch { /* notice only */ }
       resumed.push(tid);
     }
     return { resumed };
@@ -1560,8 +1623,17 @@ export class Orchestrator {
       retried = true;
       this.store.addMessage(threadId, { role: "system", text: "Allowed - retrying your request.", meta: { permissionRetry: perm.id } });
       this.handleMessage(threadId, perm.retry.text, options).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
-    } else if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) {
-      this.drainQueue(threadId);
+    } else {
+      if (perm.retry?.text) {
+        // v1.2.26 audit: the thread is busy (review / bees still running) or a plan waits for approval: queue the retry
+        // at the front instead of silently dropping it; drainQueue sends it as soon as the thread is free.
+        const list = this.messageQueues.get(threadId) || [];
+        // v1.2.26 audit R3: bypassHold sends just this retry; older messages the user held with Stop stay held
+        list.unshift({ ...this.newQueueItem({ text: perm.retry.text, prompt: perm.retry.text, meta: { permissionRetry: perm.id }, options }), bypassHold: true });
+        this.messageQueues.set(threadId, list);
+        retried = "queued";
+      }
+      if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
     }
     this.emitQueue(threadId);
     return { ok: true, status: "allowed", scope: decision, retried };
@@ -1624,14 +1696,21 @@ export class Orchestrator {
       questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
     });
     let sent = false;
-    if (!t.pendingApproval) {
-      this.heldQueues.delete(threadId);
+    if (t.pendingApproval) {
+      // v1.2.26 audit: a plan is waiting for approval: keep the answer at the FRONT of the queue (drainQueue releases it
+      // once the plan is approved / rejected) instead of dropping it on the floor.
+      const list = this.messageQueues.get(threadId) || [];
+      // v1.2.26 audit R3: bypassHold sends just this answer; older messages the user held with Stop stay held
+      list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), bypassHold: true });
+      this.messageQueues.set(threadId, list);
+      sent = "queued";
+    } else {
       if (!this.isThreadBusy(threadId)) {
         // Dispatch the user's answer right now (ahead of any older queued messages paused behind this card).
         this.dispatchItem(threadId, this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), { queued: false });
       } else {
         const list = this.messageQueues.get(threadId) || [];
-        list.unshift(this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }));
+        list.unshift({ ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id } }), bypassHold: true });
         this.messageQueues.set(threadId, list);
       }
       sent = true;
@@ -2150,7 +2229,8 @@ export class Orchestrator {
       const once = (resume) => {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules });
-        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web });
+        // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
+        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
       // v1.2.15: the per-thread Queen lock (one Queen / Direct process per thread; the session id is read inside it)
       const ran = await this.withQueenLock(threadId, async () => {

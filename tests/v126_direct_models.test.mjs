@@ -632,8 +632,11 @@ describe("4. server end-to-end: message route, End Now kill, queue", () => {
       const end = await s.post("/api/protocol", { protocol: "end_now" });
       assert.ok(end);
       await waitFor(() => s.app.store.getMessages(t.id).some((m) => m.meta?.direct && m.meta.stopped), { what: "stopped direct reply" });
-      // the queued message is dispatched after the stop but END NOW blocks it: no new run starts
-      await waitFor(() => s.app.store.getMessages(t.id).some((m) => /END NOW is active/.test(m.text)), { what: "end now notice" });
+      // v1.2.26 audit: END NOW HOLDS the thread's queue (the stopped turn no longer replays it): no new run starts and
+      // the queued message stays parked as a chip until the user clicks Send now / sends a new message.
+      await waitFor(() => s.app.orchestrator.isQueueHeld(t.id), { what: "queue held by END NOW" });
+      await new Promise((r) => setTimeout(r, 150));
+      assert.deepEqual(s.app.orchestrator.listQueue(t.id).map((q) => q.text), ["second"], "queued message kept, not replayed");
       assert.equal(calls.length, 1, "nothing new started under END NOW");
       assert.ok(!calls.some((c) => c.providerId === "fable"), "zero Queen Bee calls");
     } finally { await s.close(); }
@@ -703,13 +706,13 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.25 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.26 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.25");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.25");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.25"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.25"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.25/);
+    assert.equal(pkg.version, "1.2.26");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.26");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.26"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.26"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.26/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.6$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v126_direct_models\.test\.mjs/);

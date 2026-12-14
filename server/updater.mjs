@@ -11,15 +11,20 @@ export const GITHUB_WEB = "https://github.com";
 export const DEFAULT_UPDATE_SETTINGS = Object.freeze({ check: false, repo: "" });
 /** owner/repo (GitHub naming rules, no URL parts). */
 export const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+const DOT_REPO_RE = /\/\.+$/;
+/** v1.2.26 audit R2: a failed check (offline at boot, rate limit, timeout) is retried after 5 min, not the full 6 h. */
+export const UPDATE_ERROR_RETRY_MS = 5 * 60 * 1000;
 
 /** "owner/repo" from a plain slug or a github.com URL (https / git / ssh forms); null when it is neither. */
 export function parseRepo(v) {
   const s = String(v ?? "").trim().replace(/\.git$/i, "").replace(/\/+$/, "");
   if (!s) return null;
-  if (REPO_RE.test(s)) return s;
+  // v1.2.26 audit R2: REPO_RE allowed "owner/.." (and "owner/."), which new URL() resolved to /repos/releases/latest -
+  // a path outside the configured repository. GitHub forbids dot-only repository names, so reject them.
+  if (REPO_RE.test(s)) return DOT_REPO_RE.test(s) ? null : s;
   const m = /^(?:https?:\/\/|git\+https:\/\/|git:\/\/|ssh:\/\/git@|git@)?(?:www\.)?github\.com[/:]([^/\s]+\/[^/\s#?]+)/i.exec(s);
   const slug = m ? m[1].replace(/\.git$/i, "") : null;
-  return slug && REPO_RE.test(slug) ? slug : null;
+  return slug && REPO_RE.test(slug) && !DOT_REPO_RE.test(slug) ? slug : null;
 }
 
 /** Validate an updates settings patch ({ check?: boolean, repo?: "owner/repo" | github URL | "" }). Throws on bad input. */
@@ -41,10 +46,16 @@ export function normalizeUpdateSettings(patch = {}, cur = DEFAULT_UPDATE_SETTING
   return out;
 }
 
-/** -1 / 0 / 1 for dotted versions ("v1.2.10" > "1.2.9"); pre-release tags sort before the release. */
+/** -1 / 0 / 1 for dotted versions ("v1.2.10" > "1.2.9"); pre-release tags sort before the release (SemVer 2 rules). */
 export function compareVersions(a, b) {
+  // v1.2.26 audit R2: split("-", 2) DROPPED everything after a second "-" ("rc-2" == "rc-1"), pre-releases were
+  // compared as whole strings ("beta.10" < "beta.9") and "+build" metadata counted as a pre-release-free newer
+  // version. Now: build metadata is ignored, the pre-release is everything after the FIRST "-", and its dot-separated
+  // identifiers compare numerically when numeric (numeric < alphanumeric; a shorter identifier list sorts first).
   const parse = (v) => {
-    const [core, pre = ""] = String(v ?? "").trim().replace(/^v/i, "").split("-", 2);
+    const s = String(v ?? "").trim().replace(/^v/i, "").replace(/\+.*$/, "");
+    const dash = s.indexOf("-");
+    const core = dash >= 0 ? s.slice(0, dash) : s; const pre = dash >= 0 ? s.slice(dash + 1) : "";
     return { nums: core.split(".").map((x) => Number.parseInt(x, 10) || 0), pre };
   };
   const A = parse(a); const B = parse(b);
@@ -55,7 +66,16 @@ export function compareVersions(a, b) {
   if (A.pre === B.pre) return 0;
   if (!A.pre) return 1;
   if (!B.pre) return -1;
-  return A.pre > B.pre ? 1 : -1;
+  const pa = A.pre.split("."); const pb = B.pre.split(".");
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if (pa[i] === undefined) return -1;
+    if (pb[i] === undefined) return 1;
+    const na = /^\d+$/.test(pa[i]); const nb = /^\d+$/.test(pb[i]);
+    if (na && nb) { const d = Number(pa[i]) - Number(pb[i]); if (d) return d > 0 ? 1 : -1; continue; }
+    if (na !== nb) return na ? -1 : 1;
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
 }
 
 /** Only GitHub release pages of the configured repository are ever opened. */
@@ -63,6 +83,8 @@ export function safeReleaseUrl(raw, repo) {
   try {
     const u = new URL(String(raw || ""));
     if (u.protocol !== "https:" || u.hostname !== "github.com") return null;
+    // v1.2.26 audit R2: release URLs with embedded user:pass credentials or a non-default port passed the host check.
+    if (u.username || u.password || u.port) return null;
     if (!u.pathname.toLowerCase().startsWith(`/${String(repo).toLowerCase()}/releases`)) return null;
     return u.toString();
   } catch { return null; }
@@ -76,7 +98,9 @@ export function safeReleaseUrl(raw, repo) {
 export function createUpdateChecker({ currentVersion, getSettings = () => DEFAULT_UPDATE_SETTINGS, env = process.env, fetchImpl = null, now = Date.now, timeoutMs = UPDATE_TIMEOUT_MS, cacheMs = UPDATE_CACHE_MS } = {}) {
   const underTest = Boolean(env.NODE_TEST_CONTEXT) && !fetchImpl;
   const doFetch = fetchImpl || globalThis.fetch;
-  let cache = null; let inflight = null;
+  // v1.2.26 audit R3: inflight = { repo, promise, seq }: reused only for the SAME repo and a non-forced check; only the
+  // newest request (highest seq) may write the cache, so a slow answer for an old repo never overwrites a newer one
+  let cache = null; let inflight = null; let seqCounter = 0; let newestSeq = 0;
   const base = () => {
     let s = DEFAULT_UPDATE_SETTINGS;
     try { s = { ...DEFAULT_UPDATE_SETTINGS, ...(getSettings() || {}) }; } catch { /* defaults */ }
@@ -94,9 +118,12 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
   async function check({ force = false } = {}) {
     const b = base();
     if (!b.enabled) return status();
-    if (!force && cache && cache.repo === b.repo && now() - cache.checkedAt < cacheMs) return status();
-    if (inflight) return inflight;
-    inflight = (async () => {
+    // v1.2.26 audit R2: an error result was cached for the full 6 h, so one offline boot hid updates for 6 hours.
+    const ttl = cache?.error ? Math.min(cacheMs, UPDATE_ERROR_RETRY_MS) : cacheMs;
+    if (!force && cache && cache.repo === b.repo && now() - cache.checkedAt < ttl) return status();
+    if (!force && inflight && inflight.repo === b.repo) return inflight.promise;
+    const seq = ++seqCounter; newestSeq = seq;
+    const promise = (async () => {
       const ac = new AbortController();
       const t = setTimeout(() => ac.abort(), timeoutMs);
       t.unref?.();
@@ -110,13 +137,15 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
         if (!tag) throw new Error("release has no version tag");
         const latest = tag.replace(/^v/i, "");
         const url = safeReleaseUrl(j.html_url, b.repo) || new URL(`/${b.repo}/releases/latest`, GITHUB_WEB).toString();
-        cache = { repo: b.repo, latest, url, updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
+        if (seq === newestSeq) cache = { repo: b.repo, latest, url, updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
       } catch (e) {
-        cache = { repo: b.repo, latest: null, url: null, updateAvailable: false, checkedAt: now(), error: e?.name === "AbortError" ? "timed out" : String(e?.message || e).slice(0, 200) };
+        if (seq === newestSeq) cache = { repo: b.repo, latest: null, url: null, updateAvailable: false, checkedAt: now(), error: e?.name === "AbortError" ? "timed out" : String(e?.message || e).slice(0, 200) };
       } finally { clearTimeout(t); }
       return status();
     })();
-    try { return await inflight; } finally { inflight = null; }
+    const mine = { repo: b.repo, promise, seq };
+    inflight = mine;
+    try { return await promise; } finally { if (inflight === mine) inflight = null; }
   }
   return { check, status };
 }

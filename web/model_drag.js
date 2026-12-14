@@ -53,7 +53,9 @@ export function splitModelGroups(providers) {
 export function reorderIds(ids, dragId, insertBeforeId) {
   const list = [...ids];
   if (!list.includes(dragId) || insertBeforeId === dragId) return list; // "before itself" never moves anything
-  const rest = list.filter((id) => id !== dragId);
+  // v1.2.26 audit R2: filter() removed EVERY copy of a duplicated id but re-inserted one, so the list shrank and
+  // applyProviderOrder() then wrote `undefined` slots into the priority order sent to /api/priority. Remove one copy only.
+  const rest = [...list]; rest.splice(rest.indexOf(dragId), 1);
   const at = insertBeforeId == null ? -1 : rest.indexOf(insertBeforeId);
   rest.splice(at < 0 ? rest.length : at, 0, dragId);
   return rest;

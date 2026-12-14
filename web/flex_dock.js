@@ -686,7 +686,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const h = cancel ? null : hitTest(e.clientX, e.clientY, { shift: e.shiftKey, id: d.id });
     drop(d.id, h);
   };
+  // v1.2.26 audit R3: the drop target can vanish mid-drag (closed by a feature toggle / another window); applyLayoutOp
+  // then throws "drop target ... is not in the layout". The drop is a no-op with a notice instead of an uncaught error.
   function drop(id, h) {
+    try { dropUnsafe(id, h); } catch (err) {
+      console.warn("[dock] drop", err);
+      notify?.("That drop target is no longer in the layout — nothing was moved");
+    }
+  }
+  function dropUnsafe(id, h) {
     if (!h) return;
     if (h.kind === "reorder") { apply({ kind: "reorder", panel: id, target: h.target, slot: h.slot }); return; }
     if (h.kind === "bar") { try { onBarReorder?.(h.bar, id, h.slot); } catch (err) { console.warn("[dock] bar reorder", err); } return; }
@@ -701,7 +709,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   }
   window.addEventListener("pointerup", (e) => finish(e));
   window.addEventListener("pointercancel", (e) => finish(e, true));
-  window.addEventListener("blur", () => { if (drag?.held) { endDrag(); } });
+  // v1.2.26 audit R2: only press-and-hold drags ended on blur. An Alt+Tab mid tab-drag loses the pointer capture without
+  // a pointerup, so the ghost / drop overlay / body.dock-dragging stayed on screen and the NEXT click anywhere dropped
+  // the panel where the pointer happened to be (an unintended layout move). Every drag is cancelled on blur now.
+  window.addEventListener("blur", () => { if (drag) { if (drag.started) lastDragEnd = performance.now(); endDrag(); } });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && drag?.started && !drag.cancelled) { // cancel the drag; only ITS release click is swallowed (finish)
       overlay.hidden = true; compass.hidden = true; ghost.hidden = true; marker.hidden = true;

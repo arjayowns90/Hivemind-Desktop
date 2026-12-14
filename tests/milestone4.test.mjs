@@ -513,7 +513,7 @@ describe("Tauri 2 frameless Windows shell", () => {
     assert.match(lib, /PREFERRED_PORT: u16 = 4789/); assert.match(lib, /GET \/api\/health HTTP\/1\.1/);
     assert.match(lib, /http:\/\/127\.0\.0\.1:\{port\}\/#token=\{token\}/);
     assert.match(lib, /MIN_SPLASH: Duration = Duration::from_millis\(1800\)/);
-    assert.match(lib, /add_PermissionRequested/); assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && is_local_origin/);
+    assert.match(lib, /add_PermissionRequested/); assert.match(lib, /COREWEBVIEW2_PERMISSION_KIND_MICROPHONE(?: && | \|\| kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS;\s*if wanted && )is_local_origin/);
     for (const c of ["win_minimize", "win_toggle_maximize", "win_close", "splash_status", "app_quit"]) assert.match(lib, new RegExp(`fn ${c}\\(`), c);
     assert.match(lib, /RunEvent::Exit = event[\s\S]*kill_backend/); assert.match(lib, /"taskkill"\)[\s\S]*"\/T", "\/F"/);
     assert.match(lib, /Node\.js 22\+ was not found/);

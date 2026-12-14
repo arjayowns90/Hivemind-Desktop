@@ -2,6 +2,28 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.26
+
+**Four-round deep audit & hardening (64+ bugs fixed)**
+- **Security:** project folders, extra folders and Plan paths can no longer point at credential, system, root or
+  Hivemind data folders (8.3 names, alternate data streams, loopback UNC / admin shares and device paths are refused).
+  API keys split across two streamed text chunks are now scrubbed. Hostile markdown, HTML and `javascript:` / `data:`
+  links render inert in every message role, thread title and choice card.
+- **Tauri shell:** the main window and pop-outs only navigate to the app's own `127.0.0.1` port. Microphone and
+  notification permissions are granted to that exact origin only. Exiting during boot now stops the backend, and
+  `--exec-hidden` with no target exits instead of opening the app. New Rust unit tests (`cargo test`) cover this logic.
+- **SSE reconnect sync:** after a dropped event stream, busy / thinking / queue state re-syncs from `/api/state`, so the
+  Stop button and thinking dots never stick and no message is shown twice or lost.
+- **Per-thread composer drafts:** half-typed text and attached images stay with the thread they were typed in, and text
+  typed while a send is in flight is kept. Deleting the open thread discards its draft instead of moving it into the
+  next thread.
+- **Corrupt state auto-repair:** a damaged `state.json` (junk, id-less or duplicate records, bad shapes) is repaired on
+  load. The original is backed up to `state.json.repair.bak` first, and valid records are never dropped.
+- **Reliability:** non-blocking browser process kill, Plan panel save conflicts with one-click reload / overwrite,
+  Escape and backdrop clicks always close dialogs, END NOW holds the queue, and fixes to Live Sync, Scheduler,
+  Checkpoint Undo, the updater and FlexDock layout repair. Uninstalling while the app is running no longer leaves an
+  empty install folder.
+
 ## v1.2.25
 
 **`StateStore` constructor isolation guard & test hygiene**

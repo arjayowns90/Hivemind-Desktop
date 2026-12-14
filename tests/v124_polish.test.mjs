@@ -302,7 +302,7 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.match(main, /SetInformationJobObject\(\s*job,\s*JobObjectExtendedLimitInformation/);
     assert.match(main, /AssignProcessToJobObject\(job, GetCurrentProcess\(\)\)/);
     const fn = main.slice(main.indexOf("fn maybe_exec_hidden"));
-    assert.ok(fn.indexOf("enter_kill_on_close_job()") < fn.indexOf("Command::new(&target)"), "job before spawn: no race window");
+    assert.ok(fn.indexOf("enter_kill_on_close_job()") < fn.indexOf("Command::new(&spec.target)"), "job before spawn: no race window");
     assert.match(fn, /const CREATE_NO_WINDOW: u32 = 0x0800_0000;\s+cmd\.creation_flags\(CREATE_NO_WINDOW\)/);
     assert.doesNotMatch(main, /CloseHandle\(job\)/, "the job handle lives exactly as long as the relay");
   });
@@ -326,8 +326,9 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
 
   test("kill-on-close job is OPT-IN: only entered when --reap-tree follows --exec-hidden / --exec-hidden-cmd", () => {
     const fn = main.slice(main.indexOf("fn maybe_exec_hidden"), main.indexOf("fn main()"));
-    assert.match(fn, /let reap_tree = target\.to_str\(\) == Some\("--reap-tree"\);/);
-    assert.match(fn, /if reap_tree \{\s+let _in_job = enter_kill_on_close_job\(\);/, "job only inside the reap_tree branch");
+    // v1.2.26 R4: the argv parsing moved into the pure (Rust unit-tested) parse_exec_hidden
+    assert.match(main, /let reap_tree = args\.get\(i\)\.and_then\(\|a\| a\.to_str\(\)\) == Some\("--reap-tree"\);/);
+    assert.match(fn, /if spec\.reap_tree \{\s+let _in_job = enter_kill_on_close_job\(\);/, "job only inside the reap_tree branch");
     assert.equal(fn.match(/enter_kill_on_close_job\(\)/g).length, 1, "no unconditional job entry");
   });
 
@@ -354,11 +355,11 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.match(runners, /reapTree: true/, "v1.2.24: every bee run gets kernel kill-on-close Job Object reaping");
   });
 
-  test("version 1.2.25 everywhere; zero npm dependencies; this suite is part of npm test", () => {
+  test("version 1.2.26 everywhere; zero npm dependencies; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.25");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.25");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.25"$/m);
+    assert.equal(pkg.version, "1.2.26");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.26");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.26"$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v124_polish.test.mjs"));
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.4$/m);

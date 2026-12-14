@@ -144,7 +144,9 @@ export function classifyLink(raw) {
   return { kind: IMAGE_LINK_RE.test(t) ? "image" : "file", target: t };
 }
 
-const WIN_PATH_FULL = /^[a-z]:[\\/][^\s<>"'`|*?]*$/i;
+// v1.2.26 audit R2: a WHOLE code span / quoted string may hold apostrophes and spaces (C:\Clients\O'Connor\a.png,
+// C:\Bob's Docs\notes.md): it is delimited, so it is one path. Before, ' (and spaces) disqualified it entirely.
+const WIN_PATH_FULL = /^[a-z]:[\\/](?:[^\s<>"'`|*?]|'|[ \t](?=\S))*$/i;
 const REL_PATH_FULL = /^(?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])+[\w@.-]+\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?$/;
 /** True when a whole string (e.g. an inline `code` span) is a local path or web URL worth making clickable. */
 export function looksLikeLinkTarget(s) {
@@ -160,7 +162,7 @@ export function linkHtml(link, labelHtml) {
 }
 
 // code span | [label](<target>) | [label](target, one level of (parens)) | bare http(s) / file:/// URL | Windows path | relative path with a folder + extension
-const INLINE_TOKEN_RE = /`([^`\n]+)`|\[([^\]\n]{1,300})\]\(<([^>\n]{1,2048})>\)|\[([^\]\n]{1,300})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)|((?:https?:\/\/|file:\/\/\/)[^\s<>"'`]+)|((?<![\w/\\])[a-z]:[\\/][^\s<>"'`|*?]*)|((?<![\w/\\:.@-])(?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])+[\w@.-]+\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?(?![\w/\\]))/gi;
+const INLINE_TOKEN_RE = /`([^`\n]+)`|\[([^\]\n]{1,300})\]\(<([^>\n]{1,2048})>\)|\[([^\]\n]{1,300})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)|((?:https?:\/\/|file:\/\/\/)[^\s<>"'`]+)|"(?![a-z]:[^"\n]*[,;] )([a-z]:[\\/][^"\n<>|*?`]{0,1024})"|((?<![\w/\\])[a-z]:[\\/](?:[^\s<>"'`|*?]|(?<=\w)'(?=\w))*)|((?<![\w/\\:.@-])(?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])+[\w@.-]+\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?(?![\w/\\]))/gi;
 
 /**
  * Inline markdown for ONE raw (unescaped) line: `code`, **bold**, *italic* and clickable links. Tokens are cut out of
@@ -171,7 +173,7 @@ export function renderInline(raw) {
   const src = String(raw ?? "").replace(/[\0\uE000\uE001]/g, "");
   const parts = [];
   const hold = (html) => `\uE000${parts.push(html) - 1}\uE001`;
-  const text = src.replace(INLINE_TOKEN_RE, (all, code, mdLabelA, mdTargetA, mdLabelB, mdTargetB, url, win, rel) => {
+  const text = src.replace(INLINE_TOKEN_RE, (all, code, mdLabelA, mdTargetA, mdLabelB, mdTargetB, url, qwin, win, rel) => {
     if (code !== undefined) {
       const link = looksLikeLinkTarget(code) ? classifyLink(code) : null;
       return hold(link ? `<code>${linkHtml(link, esc(code))}</code>` : `<code>${esc(code)}</code>`);
@@ -182,8 +184,14 @@ export function renderInline(raw) {
       const labelHtml = esc(label).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
       return link ? hold(linkHtml(link, labelHtml)) : all;
     }
+    if (qwin !== undefined) {
+      // v1.2.26 audit R2: "C:\Bob's Docs\notes.md" (double-quoted, may contain spaces / apostrophes) = one link
+      const link = /\S$/.test(qwin) ? classifyLink(qwin) : null;
+      return link ? `"${hold(linkHtml(link, esc(qwin)))}"` : all;
+    }
     const bare = url ?? win ?? rel;
-    const trimmed = trimBare(bare);
+    // v1.2.26 audit R2: bare Windows paths keep an in-word apostrophe (O'Connor) but not a trailing possessive ('s)
+    const trimmed = win !== undefined ? trimBare(bare.replace(/(\.[A-Za-z0-9]{1,8})'s$/i, "$1")) : trimBare(bare);
     const rest = bare.slice(trimmed.length);
     const link = classifyLink(trimmed);
     return link ? hold(linkHtml(link, esc(trimmed))) + rest : all;

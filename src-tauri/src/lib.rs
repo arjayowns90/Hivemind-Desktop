@@ -1,21 +1,22 @@
 //! Hivemind Desktop - frameless Tauri 2 shell around the local Node server.
 //!
 //! Boot sequence (background thread, the transparent splash stays responsive meanwhile):
-//!   1. generate a random 32-byte (64 hex chars) per-launch access token;
-//!   2. find node.exe + the sibling / bundled `server/index.mjs`, pick port 4789 (or a free fallback port);
-//!   3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, HIVEMIND_ACCESS_TOKEN and HIVEMIND_PARENT_PID;
-//!   4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
-//!   5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
-//!      http://127.0.0.1:<port>/#token=<token>, show it once loaded;
-//!   6. v1.2.9 transparent honeycomb jigsaw handoff: `main` is shown DWM-cloaked (DWMWA_CLOAK) so WebView2 paints the
-//!      real live DOM invisibly; web/app.js reports `main_painted` after its first real render; WebView2 CapturePreview
-//!      grabs the window 1:1 as an in-memory PNG; a temporary transparent, borderless, shadowless `reveal` window
-//!      (web/reveal.html) opens at the exact same client bounds behind the topmost splash and assembles that PNG as
-//!      flying hexagonal pieces over the desktop; on `reveal_done` `main` is uncloaked underneath (zero jump) and the
-//!      reveal window is destroyed 40 ms later. The splash lingers SPLASH_LINGER (~1.6 s), fades (~480 ms), closes,
-//!      and `main` takes the focus. Any failure (no cloak, reduced motion, capture error / timeout, no reveal_done)
-//!      uncloaks `main` at once - it can never stay invisible. `main` itself is never transparent (native Aero Snap,
-//!      shadow, resizing, Mica).
+//!  1. generate a random 32-byte (64 hex chars) per-launch access token;
+//!  2. find node.exe + the sibling / bundled `server/index.mjs`, pick port 4789 (or a free fallback port);
+//!  3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, HIVEMIND_ACCESS_TOKEN and HIVEMIND_PARENT_PID;
+//!  4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
+//!  5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
+//!     http://127.0.0.1:<port>/#token=<token>, show it once loaded;
+//!  6. v1.2.9 transparent honeycomb jigsaw handoff: `main` is shown DWM-cloaked (DWMWA_CLOAK) so WebView2 paints the
+//!     real live DOM invisibly; web/app.js reports `main_painted` after its first real render; WebView2 CapturePreview
+//!     grabs the window 1:1 as an in-memory PNG; a temporary transparent, borderless, shadowless `reveal` window
+//!     (web/reveal.html) opens at the exact same client bounds behind the topmost splash and assembles that PNG as
+//!     flying hexagonal pieces over the desktop; on `reveal_done` `main` is uncloaked underneath (zero jump) and the
+//!     reveal window is destroyed 40 ms later. The splash lingers SPLASH_LINGER (~1.6 s), fades (~480 ms), closes,
+//!     and `main` takes the focus. Any failure (no cloak, reduced motion, capture error / timeout, no reveal_done)
+//!     uncloaks `main` at once - it can never stay invisible. `main` itself is never transparent (native Aero Snap,
+//!     shadow, resizing, Mica).
+//!
 //! On exit the whole Node process tree is killed (taskkill /T /F), so no orphan survives the app.
 //!
 //! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
@@ -94,6 +95,9 @@ struct Shell {
     reveal_frame: Mutex<Option<Vec<u8>>>,
     /// True once `main` was uncloaked (finish_reveal is idempotent).
     revealed: AtomicBool,
+    /// v1.2.26 audit R4: set first thing on RunEvent::Exit. The boot thread checks it right after it stored the spawned
+    /// Node child (and on every health poll), so an exit that raced the spawn never leaves an orphan backend behind.
+    exiting: AtomicBool,
 }
 
 /// One entry of window_state.json: physical outer position + physical inner size of the normal (un-maximized) window.
@@ -197,14 +201,22 @@ fn notify_minimized_with_active_bees(app: &AppHandle) {
     if !shell.tray_busy.load(Ordering::SeqCst) {
         return;
     }
-    if shell.tray_hide_notified.swap(true, Ordering::SeqCst) {
+    if shell.tray_hide_notified.load(Ordering::SeqCst) {
         return;
     }
-    let _ = win_notify(
-        app.clone(),
-        "Hivemind Desktop minimized to tray".to_string(),
-        "Bees are still running. Right-click the tray icon and choose Stop All & Exit to halt everything.".to_string(),
+    // v1.2.26 audit: only consume the one-per-busy-session flag when the toast was actually shown. Before, a failed toast
+    // (Focus Assist / unregistered AppUserModelID) used the flag up and its fallback flashed the taskbar button of the
+    // window that had just been hidden (no button) - so the user never got any heads-up, then or later.
+    let title = clean_text("Hivemind Desktop minimized to tray", 64);
+    let body = clean_text(
+        "Bees are still running. Right-click the tray icon and choose Stop All & Exit to halt everything.",
+        240,
     );
+    if show_toast(&app.config().identifier, &title, &body) {
+        shell.tray_hide_notified.store(true, Ordering::SeqCst);
+    } else if let Some(tray) = app.tray_by_id("hivemind-tray") {
+        let _ = tray.set_tooltip(Some("Hivemind Desktop — minimized, bees still running (right-click: Stop All & Exit)"));
+    }
 }
 
 /// True exit from any window (tray-independent): backend process tree killed, then exit code 0.
@@ -231,7 +243,11 @@ fn win_set_tray_busy(app: AppHandle, busy: bool, detail: Option<String>) -> bool
     if !shell.tray_ok.load(Ordering::SeqCst) {
         return false;
     }
-    shell.tray_busy.store(busy, Ordering::SeqCst);
+    let was_busy = shell.tray_busy.swap(busy, Ordering::SeqCst);
+    if was_busy && !busy {
+        // v1.2.26 audit: a new busy session gets its own "still running in the tray" heads-up
+        shell.tray_hide_notified.store(false, Ordering::SeqCst);
+    }
     if let Some(tray) = app.tray_by_id("hivemind-tray") {
         let tip = if busy {
             match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -243,9 +259,13 @@ fn win_set_tray_busy(app: AppHandle, busy: bool, detail: Option<String>) -> bool
         };
         let _ = tray.set_tooltip(Some(&tip));
     }
-    if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
-        *flag = busy;
-        shell.tray_spark_cv.1.notify_all();
+    // v1.2.26 audit: only wake the spark thread on a real idle <-> busy change. A bee-count tooltip update ("2 bees" ->
+    // "3 bees") used to cut the current frame / rest short, making the icon flicker faster than designed.
+    if was_busy != busy {
+        if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
+            *flag = busy;
+            shell.tray_spark_cv.1.notify_all();
+        }
     }
     busy
 }
@@ -394,6 +414,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
     let parsed = url.parse().map_err(|_| "invalid local URL".to_string())?;
     let clean_title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .on_navigation(move |u| is_app_url(u, port))
         .title(format!("{} - Hivemind Desktop", if clean_title.is_empty() { "Panel" } else { clean_title.as_str() }))
         .inner_size(760.0, 560.0)
         .min_inner_size(360.0, 240.0)
@@ -402,7 +423,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-    grant_local_microphone(&win);
+    grant_local_microphone(&win, port);
     restore_window_state(&app, &win, 360.0, 240.0);
     let _ = win.show();
     let _ = win.set_focus();
@@ -554,24 +575,23 @@ fn kill_backend(app: &AppHandle) {
 
 /// Grant microphone access (GPT Realtime Voice / local speech) to the local server origin only.
 #[cfg(windows)]
-fn grant_local_microphone(win: &WebviewWindow) {
-    let _ = win.with_webview(|wv| unsafe {
+fn grant_local_microphone(win: &WebviewWindow, port: u16) {
+    let _ = win.with_webview(move |wv| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
             COREWEBVIEW2_PERMISSION_STATE_ALLOW,
         };
         use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
         let Ok(core) = wv.controller().CoreWebView2() else { return };
-        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+        let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
             args.PermissionKind(&mut kind)?;
             let mut uri = windows::core::PWSTR::null();
             args.Uri(&mut uri)?;
             let uri = take_pwstr(uri);
-            if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && is_local_origin(&uri) {
-                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
-            } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && is_local_origin(&uri) {
+            let wanted = kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS;
+            if wanted && is_local_origin(&uri, port) {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
             }
             Ok(())
@@ -582,10 +602,32 @@ fn grant_local_microphone(win: &WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn grant_local_microphone(_win: &WebviewWindow) {}
+fn grant_local_microphone(_win: &WebviewWindow, _port: u16) {}
 
-fn is_local_origin(uri: &str) -> bool {
-    uri.starts_with("http://127.0.0.1:") || uri.starts_with("http://localhost:")
+/// v1.2.26 audit R4: microphone / notification permission only for OUR local server origin. The old prefix test
+/// (`starts_with("http://127.0.0.1:")`) also matched `http://127.0.0.1:4789@evil.example/` (userinfo trick) and any
+/// other local port (a dev server the user runs), so the permission went to pages that are not Hivemind Desktop.
+fn is_local_origin(uri: &str, port: u16) -> bool {
+    uri.parse::<tauri::Url>().map(|u| is_app_url(&u, port)).unwrap_or(false)
+}
+
+/// v1.2.26 audit R4: true only for a URL served by OUR local server: http, host exactly 127.0.0.1, our port, no
+/// user-info (also a `blob:` URL of that origin, and about:blank). The capability grants the shell commands to every
+/// `http://127.0.0.1:*` page, so `main` / pop-out windows must never navigate to another local web server (a dev
+/// server on :3000 would otherwise get win_set_start_with_windows, win_pick_folder, ...). Links in chat never navigate
+/// (they open through the server); this is the defence-in-depth net for anything that would.
+fn is_app_url(url: &tauri::Url, port: u16) -> bool {
+    match url.scheme() {
+        "http" => {
+            url.host_str() == Some("127.0.0.1")
+                && url.port_or_known_default() == Some(port)
+                && url.username().is_empty()
+                && url.password().is_none()
+        }
+        "blob" => url.path().parse::<tauri::Url>().map(|inner| inner.scheme() == "http" && is_app_url(&inner, port)).unwrap_or(false),
+        "about" => url.path() == "blank",
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ data dir / settings
@@ -768,11 +810,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// v1.2.24: blend a single RGBA pixel with additive electric light (clamped 0..255).
-fn blend_spark_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, strength: f32) {
-    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || strength <= 0.0 {
+/// v1.2.26 audit R4: the pixel index is computed in usize (u32 `y * w * 4` overflowed - a debug-build panic - for icons
+/// over ~32k px) and the colour is one [r, g, b] value (clippy: too_many_arguments).
+fn blend_spark_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, [r, g, b]: [u8; 3], strength: f32) {
+    if x < 0 || y < 0 || i64::from(x) >= i64::from(w) || i64::from(y) >= i64::from(h) || strength.is_nan() || strength <= 0.0 {
         return;
     }
-    let idx = ((y as u32 * w + x as u32) * 4) as usize;
+    let Some(idx) = (y as usize).checked_mul(w as usize).and_then(|v| v.checked_add(x as usize)).and_then(|v| v.checked_mul(4)) else {
+        return;
+    };
     if idx + 3 >= buf.len() {
         return;
     }
@@ -803,7 +849,7 @@ fn draw_tray_arc(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], core_r: i32
                     let d2 = dx * dx + dy * dy;
                     if d2 <= halo_r * halo_r {
                         let fall = 1.0 - ((d2 as f32).sqrt() / (halo_r as f32 + 0.5));
-                        blend_spark_px(buf, w, h, cx + dx, cy + dy, 65, 168, 255, fall * 0.78);
+                        blend_spark_px(buf, w, h, cx + dx, cy + dy, [65, 168, 255], fall * 0.78);
                     }
                 }
             }
@@ -811,7 +857,7 @@ fn draw_tray_arc(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], core_r: i32
             for dy in -core_r..=core_r {
                 for dx in -core_r..=core_r {
                     if dx * dx + dy * dy <= core_r * core_r {
-                        blend_spark_px(buf, w, h, cx + dx, cy + dy, 245, 251, 255, 0.96);
+                        blend_spark_px(buf, w, h, cx + dx, cy + dy, [245, 251, 255], 0.96);
                     }
                 }
             }
@@ -827,7 +873,7 @@ fn draw_tray_arc(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], core_r: i32
                 let d2 = dx * dx + dy * dy;
                 if d2 <= hr * hr {
                     let fall = 1.0 - ((d2 as f32).sqrt() / (hr as f32 + 0.5));
-                    blend_spark_px(buf, w, h, cx + dx, cy + dy, 230, 246, 255, fall * 0.95);
+                    blend_spark_px(buf, w, h, cx + dx, cy + dy, [230, 246, 255], fall * 0.95);
                 }
             }
         }
@@ -835,6 +881,9 @@ fn draw_tray_arc(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], core_r: i32
 }
 
 /// v1.2.24: pre-generate [idle, spark1, spark2, spark3, spark4] RGBA frames from the honey-gold hex tray icon.
+/// One jagged arc: normalized (0..1) polyline points on the tray icon.
+type ArcPath<'a> = &'a [(f32, f32)];
+
 /// Matches the splash screen's blue-white electric overpower + jagged white-hot lightning arcs.
 fn build_tray_spark_frames(base_rgba: &[u8], w: u32, h: u32) -> Vec<Vec<u8>> {
     let mut frames = Vec::with_capacity(5);
@@ -843,7 +892,7 @@ fn build_tray_spark_frames(base_rgba: &[u8], w: u32, h: u32) -> Vec<Vec<u8>> {
         return frames;
     }
     let core_r = (w as i32 / 36).max(1);
-    let variants: &[(&[&[(f32, f32)]], f32)] = &[
+    let variants: &[(&[ArcPath], f32)] = &[
         // Variant 1: upper-left -> center -> lower-right crackle + top edge spark
         (&[&[(0.18, 0.28), (0.38, 0.40), (0.50, 0.34), (0.72, 0.54), (0.82, 0.72)], &[(0.32, 0.16), (0.50, 0.22), (0.68, 0.16)]], 0.72),
         // Variant 2: upper-right -> lower-left high-voltage bolt + mid seam flash
@@ -856,7 +905,7 @@ fn build_tray_spark_frames(base_rgba: &[u8], w: u32, h: u32) -> Vec<Vec<u8>> {
     for &(arcs, overpower) in variants {
         let mut buf = base_rgba.to_vec();
         // Shift warm honey-gold icon pixels toward electric sapphire-cyan blue while preserving shading & silhouette
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             let a = px[3];
             if a < 16 {
                 continue;
@@ -1037,23 +1086,44 @@ fn record_window_state(window: &tauri::Window) {
 /// True when the saved rect is usable on one of the connected monitors (enough of it visible, not smaller than the
 /// window's minimum size, not larger than that monitor).
 fn bounds_fit(st: &WinState, monitors: &[tauri::Monitor], min_w: f64, min_h: f64) -> bool {
+    let rects: Vec<MonitorRect> = monitors
+        .iter()
+        .map(|m| MonitorRect { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height, scale: m.scale_factor() })
+        .collect();
+    rect_fits(st, &rects, min_w, min_h)
+}
+
+/// One connected monitor in physical pixels (pure stand-in for tauri::Monitor, unit-testable).
+#[derive(Clone, Copy, Debug)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+/// Pure core of bounds_fit. i64 math throughout: negative coordinates (monitors left of / above the primary), the
+/// -32000 minimized sentinel and u32::MAX sizes from a hand-edited window_state.json never overflow. A non-finite or
+/// non-positive scale factor (bad driver report) counts as 1.0.
+fn rect_fits(st: &WinState, monitors: &[MonitorRect], min_w: f64, min_h: f64) -> bool {
     if st.width == 0 || st.height == 0 {
         return false;
     }
-    let (x0, y0) = (st.x as i64, st.y as i64);
-    let (x1, y1) = (x0 + st.width as i64, y0 + st.height as i64);
+    let (x0, y0) = (i64::from(st.x), i64::from(st.y));
+    let (x1, y1) = (x0 + i64::from(st.width), y0 + i64::from(st.height));
     monitors.iter().any(|m| {
-        let (mp, ms, scale) = (m.position(), m.size(), m.scale_factor());
-        let (mx0, my0) = (mp.x as i64, mp.y as i64);
-        let (mx1, my1) = (mx0 + ms.width as i64, my0 + ms.height as i64);
+        let scale = if m.scale.is_finite() && m.scale > 0.0 { m.scale } else { 1.0 };
+        let (mx0, my0) = (i64::from(m.x), i64::from(m.y));
+        let (mx1, my1) = (mx0 + i64::from(m.width), my0 + i64::from(m.height));
         let overlap_w = x1.min(mx1) - x0.max(mx0);
         let overlap_h = y1.min(my1) - y0.max(my0);
         overlap_w >= MIN_VISIBLE_W
             && overlap_h >= MIN_VISIBLE_H
-            && st.width <= ms.width
-            && st.height <= ms.height
-            && st.width as f64 + 2.0 >= min_w * scale
-            && st.height as f64 + 2.0 >= min_h * scale
+            && st.width <= m.width
+            && st.height <= m.height
+            && f64::from(st.width) + 2.0 >= min_w * scale
+            && f64::from(st.height) + 2.0 >= min_h * scale
     })
 }
 
@@ -1481,10 +1551,20 @@ fn boot(app: AppHandle) {
         }
         Err(e) => return fail(&app, format!("Could not start Node.js: {e}")),
     }
+    // v1.2.26 audit R4: the app began exiting (tray Exit) while the backend was being spawned: its Exit handler may have
+    // run before the child was stored, so reap it here instead of leaving an orphan node.exe on the port.
+    if shell.exiting.load(Ordering::SeqCst) {
+        kill_backend(&app);
+        return;
+    }
 
     // Poll /api/health until the server answers (or dies / times out).
     let mut progress = 0.2f32;
     loop {
+        if shell.exiting.load(Ordering::SeqCst) {
+            kill_backend(&app);
+            return;
+        }
         if health_ok(port) {
             break;
         }
@@ -1531,6 +1611,7 @@ fn boot(app: AppHandle) {
     };
     let main = match builder
         .initialization_script(REVEAL_INIT_JS)
+        .on_navigation(move |u| is_app_url(u, port))
         .on_page_load(move |_w, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 if let Some(tx) = tx.lock().ok().and_then(|mut g| g.take()) {
@@ -1543,7 +1624,7 @@ fn boot(app: AppHandle) {
         Ok(w) => w,
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
-    grant_local_microphone(&main);
+    grant_local_microphone(&main, port);
     restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
     shell.set("Opening Hivemind...", 0.96);
     let _ = rx.recv_timeout(Duration::from_secs(10));
@@ -1587,7 +1668,6 @@ fn boot(app: AppHandle) {
 }
 
 /// Name of the per-session mutex that marks a running instance.
-#[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX: &str = r"Local\HivemindDesktopSingleInstance";
 
 /// The mutex name for this process: exactly SINGLE_INSTANCE_MUTEX normally; with a HIVEMIND_DESKTOP_DATA_DIR override
@@ -1595,8 +1675,14 @@ const SINGLE_INSTANCE_MUTEX: &str = r"Local\HivemindDesktopSingleInstance";
 /// to the normal one while two launches on the same data dir still stay single-instance.
 #[cfg(windows)]
 fn single_instance_mutex_name() -> String {
-    match std::env::var("HIVEMIND_DESKTOP_DATA_DIR") {
-        Ok(dir) if !dir.trim().is_empty() => {
+    mutex_name_for(std::env::var("HIVEMIND_DESKTOP_DATA_DIR").ok().as_deref())
+}
+
+/// Pure core of single_instance_mutex_name (unit-tested on every platform).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mutex_name_for(data_dir: Option<&str>) -> String {
+    match data_dir {
+        Some(dir) if !dir.trim().is_empty() => {
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
             for b in dir.trim().to_lowercase().bytes() {
                 hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
@@ -1893,6 +1979,7 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            handle.state::<Shell>().exiting.store(true, Ordering::SeqCst);
             save_window_states(handle);
             kill_backend(handle);
             AUDIO_BRANDING_STOP.store(true, Ordering::SeqCst);
@@ -1904,4 +1991,148 @@ pub fn run() {
             };
         }
     });
+}
+
+// ------------------------------------------------------------------------------------------------ unit tests (pure helpers)
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> tauri::Url {
+        s.parse().expect("test URL parses")
+    }
+
+    #[test]
+    fn app_url_accepts_only_our_local_server() {
+        assert!(is_app_url(&url("http://127.0.0.1:4789/"), 4789));
+        assert!(is_app_url(&url("http://127.0.0.1:4789/?popout=bees#token=abc"), 4789));
+        assert!(is_app_url(&url("blob:http://127.0.0.1:4789/0b6f1c2e-1111-2222-3333-444455556666"), 4789));
+        assert!(is_app_url(&url("about:blank"), 4789));
+        for bad in [
+            "http://127.0.0.1:3000/",                       // another local server (dev server)
+            "http://127.0.0.1:4789@evil.example/",          // userinfo trick: host is evil.example
+            "http://user:pw@127.0.0.1:4789/",               // credentials in the URL
+            "https://127.0.0.1:4789/",                      // other scheme
+            "http://localhost:4789/",                       // the shell only ever loads 127.0.0.1
+            "http://127.0.0.2:4789/",
+            "http://evil.example/",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///C:/Projects/my-app/index.html",
+            "blob:http://127.0.0.1:3000/0b6f1c2e",
+            "blob:https://evil.example/0b6f1c2e",
+            "about:srcdoc",
+            "tauri://localhost/index.html",
+        ] {
+            assert!(!is_app_url(&url(bad), 4789), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn local_origin_permission_check_is_strict() {
+        assert!(is_local_origin("http://127.0.0.1:4789/", 4789));
+        assert!(is_local_origin("http://127.0.0.1:4789", 4789));
+        assert!(!is_local_origin("http://127.0.0.1:4789@evil.example/", 4789));
+        assert!(!is_local_origin("http://127.0.0.1:4790/", 4789));
+        assert!(!is_local_origin("http://localhost:4789.evil.example/", 4789));
+        assert!(!is_local_origin("", 4789));
+        assert!(!is_local_origin("not a url", 4789));
+    }
+
+    #[test]
+    fn panel_ids_are_short_lowercase_identifiers() {
+        for ok in ["bees", "plan", "chat_2", "a", "abcdefghijklmnopqrstuvwxyz012345"] {
+            assert!(valid_panel_id(ok), "{ok}");
+        }
+        for bad in ["", "Bees", "../x", "a b", "a/b", "a#b", "a?b", "a.b", "é", "abcdefghijklmnopqrstuvwxyz0123456"] {
+            assert!(!valid_panel_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn clean_text_strips_controls_caps_and_xml_escapes() {
+        assert_eq!(clean_text("a<b>&\"c'", 64), "a&lt;b&gt;&amp;&quot;c&apos;");
+        assert_eq!(clean_text("line1\nline2\u{7}", 64), "line1 line2");
+        assert_eq!(clean_text("  padded  ", 64), "padded");
+        assert_eq!(clean_text("ééééé", 3), "ééé"); // cap counts chars, never splits UTF-8
+        assert_eq!(clean_text("<<<<", 2), "&lt;&lt;"); // cap applies before escaping
+        assert_eq!(clean_text("", 10), "");
+        assert!(!clean_text("</text><text>injected", 64).contains('<'));
+    }
+
+    const PRIMARY: MonitorRect = MonitorRect { x: 0, y: 0, width: 1920, height: 1080, scale: 1.0 };
+    const LEFT_4K: MonitorRect = MonitorRect { x: -3840, y: -500, width: 3840, height: 2160, scale: 1.5 };
+
+    fn st(x: i32, y: i32, width: u32, height: u32) -> WinState {
+        WinState { x, y, width, height, maximized: false }
+    }
+
+    #[test]
+    fn bounds_fit_on_primary_and_negative_coordinate_monitors() {
+        assert!(rect_fits(&st(100, 100, 1200, 800), &[PRIMARY], 1080.0, 680.0));
+        // monitor left of / above the primary (negative coordinates), 150 % DPI: min size scales with the monitor
+        assert!(rect_fits(&st(-3000, -200, 1800, 1100), &[PRIMARY, LEFT_4K], 1080.0, 680.0));
+        assert!(!rect_fits(&st(-3000, -200, 1300, 900), &[PRIMARY, LEFT_4K], 1080.0, 680.0), "smaller than min * 1.5");
+    }
+
+    #[test]
+    fn bounds_fit_rejects_offscreen_minimized_degenerate_and_oversized() {
+        assert!(!rect_fits(&st(-32000, -32000, 160, 28), &[PRIMARY], 360.0, 240.0), "minimized sentinel");
+        assert!(!rect_fits(&st(5000, 5000, 1200, 800), &[PRIMARY], 1080.0, 680.0), "monitor unplugged");
+        assert!(!rect_fits(&st(1900, 100, 1200, 800), &[PRIMARY], 1080.0, 680.0), "only 20 px visible");
+        assert!(!rect_fits(&st(0, 0, 0, 800), &[PRIMARY], 1.0, 1.0));
+        assert!(!rect_fits(&st(0, 0, 4000, 800), &[PRIMARY], 1.0, 1.0), "wider than the monitor");
+        assert!(!rect_fits(&st(i32::MAX, i32::MAX, u32::MAX, u32::MAX), &[PRIMARY], 1.0, 1.0), "no overflow");
+        assert!(!rect_fits(&st(i32::MIN, i32::MIN, u32::MAX, u32::MAX), &[PRIMARY, LEFT_4K], 1.0, 1.0));
+        assert!(!rect_fits(&st(100, 100, 1200, 800), &[], 1.0, 1.0), "no monitors");
+    }
+
+    #[test]
+    fn bounds_fit_survives_bad_scale_factors() {
+        for scale in [f64::NAN, 0.0, -2.0, f64::INFINITY] {
+            let m = MonitorRect { scale, ..PRIMARY };
+            assert!(rect_fits(&st(100, 100, 1200, 800), &[m], 1080.0, 680.0), "scale {scale} counts as 1.0");
+        }
+    }
+
+    #[test]
+    fn window_state_json_tolerates_junk() {
+        let ok: WinState = serde_json::from_str(r#"{"x":-1920,"y":-40,"width":1400,"height":900}"#).unwrap();
+        assert_eq!(ok, WinState { x: -1920, y: -40, width: 1400, height: 900, maximized: false });
+        assert!(serde_json::from_str::<WinState>(r#"{"x":0,"y":0,"width":-5,"height":10}"#).is_err());
+        assert!(serde_json::from_str::<WinState>(r#"{"x":"a"}"#).is_err());
+        assert!(tracked_window("main") && tracked_window("popout-bees"));
+        assert!(!tracked_window("splash") && !tracked_window("reveal"));
+    }
+
+    #[test]
+    fn mutex_name_is_stable_and_data_dir_scoped() {
+        assert_eq!(mutex_name_for(None), SINGLE_INSTANCE_MUTEX);
+        assert_eq!(mutex_name_for(Some("   ")), SINGLE_INSTANCE_MUTEX);
+        let a = mutex_name_for(Some(r"C:\Projects\my-app\data"));
+        assert!(a.starts_with(SINGLE_INSTANCE_MUTEX) && a.len() == SINGLE_INSTANCE_MUTEX.len() + 9);
+        assert_eq!(a, mutex_name_for(Some(r" c:\projects\MY-APP\data ")), "case / whitespace insensitive");
+        assert_ne!(a, mutex_name_for(Some(r"C:\Projects\other\data")));
+    }
+
+    #[test]
+    fn spark_blend_never_writes_out_of_bounds() {
+        let (w, h) = (4u32, 4u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for (x, y) in [(-1, 0), (0, -1), (4, 0), (0, 4), (i32::MAX, i32::MAX), (i32::MIN, 0)] {
+            blend_spark_px(&mut buf, w, h, x, y, [255, 255, 255], 1.0);
+        }
+        assert!(buf.iter().all(|&b| b == 0));
+        blend_spark_px(&mut buf, w, h, 3, 3, [200, 220, 255], 2.0); // strength clamps to 1
+        assert_eq!(&buf[60..64], &[200, 220, 255, 242]);
+        let mut short = vec![0u8; 10]; // a buffer shorter than w * h * 4 (bad icon data) is never indexed past its end
+        blend_spark_px(&mut short, w, h, 3, 3, [1, 1, 1], 1.0);
+        // huge icon dimensions: the old u32 y * w * 4 overflowed (debug panic); now simply out of the buffer -> no-op
+        blend_spark_px(&mut short, 100_000, 100_000, 99_999, 99_999, [1, 1, 1], 1.0);
+        blend_spark_px(&mut short, u32::MAX, u32::MAX, i32::MAX, i32::MAX, [1, 1, 1], f32::NAN);
+        let frames = build_tray_spark_frames(&vec![0u8; (32 * 32 * 4) as usize], 32, 32);
+        assert!(frames.len() >= 2 && frames.iter().all(|f| f.len() == 32 * 32 * 4));
+        let _ = build_tray_spark_frames(&[], 0, 0); // degenerate icon: no panic
+    }
 }

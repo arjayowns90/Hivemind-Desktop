@@ -86,7 +86,7 @@ describe("v1.2.1: slimline auto-growing + resizable chat box", () => {
     assert.match(app, /function autosizeComposer\(\)/);
     assert.match(app, /hmd_composer_h/, "manual height persisted");
     assert.match(app, /grip\.addEventListener\("dblclick"/, "double-click resets to auto");
-    assert.match(app, /composer\.value = ""; [^\n]*autosizeComposer\(\)/, "shrinks back after send");
+    assert.match(app, /composer\.value = (?:""|composerAfterSend\(sentDraft\)); [^\n]*autosizeComposer\(\)/, "shrinks back after send");
   });
 });
 

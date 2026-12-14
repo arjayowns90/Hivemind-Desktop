@@ -206,6 +206,9 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         ? sess.connectUrl : `https://api.openai.com/v1/realtime?model=${encodeURIComponent(sess.model || cfg.realtimeModel)}`;
       const r = await fetch(connectUrl, {
         method: "POST", body: offer.sdp, headers: { authorization: `Bearer ${eph}`, "content-type": "application/sdp" },
+        // v1.2.26 audit R2: no timeout here left the bar on "Connecting..." forever (and `connecting` never cleared,
+        // so every later press re-awaited the same hung promise) when the SDP exchange stalled.
+        signal: AbortSignal.timeout(20_000),
       });
       if (!r.ok) throw new Error(`OpenAI Realtime connect failed (HTTP ${r.status})`);
       await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });

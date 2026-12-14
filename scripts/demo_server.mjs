@@ -97,8 +97,11 @@ export const DEFAULT_DEMO_NAMES = Object.freeze({ user: "Alex", projects: Object
 export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES } = {}) {
   const N = { ...DEFAULT_DEMO_NAMES, ...names };
   const [mainName, ...otherNames] = N.projects?.length ? N.projects : DEFAULT_DEMO_NAMES.projects;
-  const dataDir = fs.mkdtempSync(path.join(tmpRoot, "hmd-demo-"));
-  const homeDir = path.join(dataDir, "home"); // synthetic, empty unless a caller seeds it
+  // v1.2.26: projects live NEXT TO the data folder (a project inside Hivemind's own dataDir is refused by the store)
+  const baseDir = fs.mkdtempSync(path.join(tmpRoot, "hmd-demo-"));
+  const dataDir = path.join(baseDir, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const homeDir = path.join(baseDir, "home"); // synthetic, empty unless a caller seeds it
   fs.mkdirSync(homeDir, { recursive: true });
   const now = Date.now();
   const weekReset = now + 0.62 * WEEK; // ~Day 3 of 7 -> pace line at 38 %
@@ -128,12 +131,13 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const { store } = app;
 
   // projects (the main one is a throwaway demo git repo, so the Diffs tab / git indicator show a real code diff)
-  const mk = (n) => { const d = path.join(dataDir, "projects", n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const mk = (n) => { const d = path.join(baseDir, "projects", n); fs.mkdirSync(d, { recursive: true }); return d; };
   const planned = path.join(mk("plans"), "planned.md");
   fs.writeFileSync(planned, `# ${mainName}\n\n` + "## Wave 3 — Billing\n- [x] Invoice export\n- [x] Tax rules\n\n## Wave 4 — Auth & Sync\n- [x] Session store\n- [x] Token rotation\n- [x] Refresh endpoint\n- [x] Device list\n- [ ] Verify session before refresh\n- [ ] Cache invalidation on logout\n");
   // (no git -> a plain empty folder: the demo never points a project at the real repository)
-  const atlasPath = makeDemoRepo(path.join(dataDir, "projects", mainName), mainName) || mk(mainName);
-  const atlas = store.addProject({ name: mainName, path: atlasPath, plannedPath: planned });
+  const atlasPath = makeDemoRepo(path.join(baseDir, "projects", mainName), mainName) || mk(mainName);
+  // v1.2.26: a plan file must live inside the project or one of its extra folders -> the plans folder is an extra folder
+  const atlas = store.addProject({ name: mainName, path: atlasPath, extraFolders: [path.dirname(planned)], plannedPath: planned });
   for (const n of otherNames) store.addProject({ name: n, path: mk(n) });
   store.setActiveProject(atlas.id);
   // tourCompleted: the Welcome / Quick Tour overlay never covers demo screenshots.
@@ -183,7 +187,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   app.scheduler.create({ title: "Daily Repo Digest", prompt: "Summarize yesterday's commits, open diffs, and next priorities every morning.", schedule: { kind: "daily", timeHHMM: "09:00" }, projectId: atlas.id, permissionMode: "readonly" });
   app.scheduler.create({ title: "Nightly Test Sweep", prompt: "Run the project test suite and flag regressions every night.", schedule: { kind: "daily", timeHHMM: "23:00" }, target: "/a", projectId: atlas.id, permissionMode: "review" });
 
-  const close = async () => { await app.close(); try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* best effort */ } };
+  const close = async () => { await app.close(); try { fs.rmSync(baseDir, { recursive: true, force: true }); } catch { /* best effort */ } };
   return { app, url: app.url, dataDir, homeDir, projectDir: atlasPath, projectId: atlas.id, threadId: t1.id, close };
 }
 

@@ -424,6 +424,122 @@ export function defaultSwarmStatePath(env = process.env) {
   return env.CLI_SWARM_STATE || path.join(os.homedir(), ".gemini", "config", "cli_swarm_state.json");
 }
 
+/** v1.2.26 audit: credential folders that may never be a project folder, an extra folder or hold a project's plan file. */
+export const SENSITIVE_FOLDER_SEGMENTS = Object.freeze([".ssh", ".aws", ".gnupg", ".kube", ".azure", ".docker", ".gemini"]);
+/** v1.2.26 audit: OS folders (directly under a drive / filesystem root) that may never be a project or extra folder. */
+const SYSTEM_TOP_FOLDERS = Object.freeze(process.platform === "win32"
+  ? ["windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information", "recovery"]
+  : ["etc", "bin", "sbin", "usr", "boot", "proc", "sys", "dev", "var", "lib", ...(process.platform === "darwin" ? ["system", "library", "private"] : [])]);
+
+const folderKey = (p) => { const r = path.resolve(String(p)).replace(/[\\/]+$/, ""); return process.platform === "win32" ? r.toLowerCase() : r; };
+const folderInside = (p, root) => { const a = folderKey(p); const b = folderKey(root); return a === b || a.startsWith(`${b}${path.sep}`); };
+
+const RESERVED_DEVICE_SEG_RE = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\..*)?$/i;
+/** v1.2.26 audit R3: is this UNC host the local machine (localhost, 127.x.x.x, ::1 and its spellings)? */
+export function isLoopbackHost(host) {
+  const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
+  if (/^127(?:\.\d{1,3}){0,3}$/.test(h)) return true;
+  if (/^0*:(?:0*:)*0*1$/.test(h) || h === "::ffff:127.0.0.1") return true;
+  return /^(?:0+:){0,6}:?0*1$/.test(h) && h.includes(":");
+}
+
+/**
+ * v1.2.26 audit R3: the ONE shared path-shape rule set (cleanPermissionPath in orchestrator.mjs reuses it). Returns a
+ * reason string or null. Rejects control characters, Win32 device paths (\\?\, \\.\), UNC paths (only loopback
+ * hosts when { allowUnc: true }), drive-relative paths (C:foo), any ':' after the drive prefix (alternate data streams:
+ * "x::$INDEX_ALLOCATION"), '..' segments, 8.3 short-name segments (PROGRA~1) and reserved device names.
+ */
+export function unsafePathShape(raw, { allowUnc = false } = {}) {
+  const t = String(raw ?? "");
+  if (!t || /[\x00-\x1f\x7f]/.test(t)) return "an invalid path";
+  let rest = t;
+  if (/^[\\/]{2}/.test(t)) {
+    if (/^[\\/]{2}[?.](?:[\\/]|$)/.test(t)) return "a device path";
+    if (!allowUnc) return "a network path";
+    const host = t.slice(2).split(/[\\/]/)[0];
+    if (!host || isLoopbackHost(host) || /^[^\\/]*\.ipv6-literal\.net$/i.test(host)) return "a loopback network path";
+    rest = t.slice(2 + host.length);
+  } else if (/^[A-Za-z]:/.test(t)) {
+    if (!/^[A-Za-z]:(?:[\\/]|$)/.test(t)) return "a drive-relative path";
+    rest = t.slice(2);
+  }
+  if (rest.includes(":")) return "an alternate data stream path";
+  for (const seg of rest.split(/[\\/]+/).filter(Boolean)) {
+    const bare = seg.replace(/[. ]+$/, "");
+    if (seg === "..") return "a parent-folder path";
+    if (/~\d/.test(seg)) return "a short (8.3) path name";
+    if (bare && RESERVED_DEVICE_SEG_RE.test(bare)) return "a reserved device name";
+  }
+  return null;
+}
+
+/** v1.2.26 audit R3: the resolved real path (junctions / symlinks / short names expanded), or null when unresolvable. */
+export function realFolderPath(p) {
+  try { return (fs.realpathSync.native || fs.realpathSync)(p); } catch { return null; }
+}
+
+/** v1.2.26 audit R3: is abs inside <home>/.gemini/antigravity/{scratch,playground}/<name> (an Antigravity workspace)? */
+export function antigravityWorkspaceRest(abs, home = os.homedir()) {
+  if (!home) return null;
+  for (const kind of ["scratch", "playground"]) {
+    const base = path.join(home, ".gemini", "antigravity", kind);
+    if (folderInside(abs, base) && folderKey(abs) !== folderKey(base)) return folderKey(abs).slice(folderKey(base).length + 1).split(/[\\/]+/).filter(Boolean);
+  }
+  return null;
+}
+
+/**
+ * v1.2.26 audit: why `folder` may not be used as a project folder (null when it is fine). Blocks filesystem / drive roots,
+ * top-level OS folders (C:\Windows, C:\Program Files, /etc, ...), the Windows system root, credential folders anywhere
+ * in the path (.ssh, .aws, .gemini, ...), %APPDATA%\Microsoft (DPAPI keys / credentials) and Hivemind's own dataDir
+ * (the folder or anything inside it). With { extra: true } (extra folders / plan files) parents of the dataDir and the
+ * home folder and its parents are blocked too, so a companion folder can never grant a worker write access to the whole
+ * profile or to Hivemind's state.
+ * v1.2.26 audit R3: unsafe path shapes (8.3 names, ADS, loopback UNC / admin shares, device paths) are refused, the
+ * checks run again on the REAL path (a junction / symlink can't point a harmless name at a protected folder), and a
+ * MAIN project folder may live in an Antigravity workspace (~/.gemini/antigravity/{scratch,playground}/<name>).
+ */
+export function sensitiveFolderReason(folder, opts = {}) {
+  return folderReason(folder, opts, 0);
+}
+function folderReason(folder, { dataDir = null, home = os.homedir(), extra = false, env = process.env } = {}, depth = 0) {
+  const raw = String(folder ?? "");
+  let shape = unsafePathShape(raw, { allowUnc: true });
+  if (!shape && raw) shape = unsafePathShape(path.resolve(raw), { allowUnc: true });
+  if (shape === "a short (8.3) path name" && depth === 0) {
+    // an 8.3 name that resolves to a real long-name folder is judged by that real folder
+    const real = realFolderPath(path.resolve(raw));
+    if (real && !/~\d/.test(real)) return folderReason(real, { dataDir, home, extra, env }, depth + 1);
+  }
+  if (shape) return shape;
+  const abs = path.resolve(raw);
+  const parsed = path.parse(abs);
+  if (parsed.root === abs || parsed.root.replace(/[\\/]+$/, "") === abs.replace(/[\\/]+$/, "")) return "a drive / filesystem root";
+  const segs = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean).map((s) => s.replace(/[. ]+$/, "").toLowerCase());
+  if (segs.length === 1 && SYSTEM_TOP_FOLDERS.includes(segs[0])) return "a system folder";
+  for (const sysRoot of [env.SystemRoot, env.windir, env.WINDIR]) if (sysRoot && folderInside(abs, sysRoot)) return "a system folder";
+  // v1.2.26 audit R3: a main project folder in an Antigravity workspace skips the .gemini rule (only for the part below
+  // scratch / playground); .gemini itself, its other sub-folders and every extra folder stay blocked
+  const agRest = !extra ? antigravityWorkspaceRest(abs, home) : null;
+  const credSegs = agRest ? agRest.map((s) => s.replace(/[. ]+$/, "")) : segs;
+  if (credSegs.some((s) => SENSITIVE_FOLDER_SEGMENTS.includes(s))) return "a credential folder";
+  if (segs.some((s, i) => s === "appdata" && segs[i + 2] === "microsoft")) return "a Windows credential / key folder";
+  // a main project folder may CONTAIN the dataDir (e.g. the home folder); an extra folder / plan file may not
+  if (dataDir && (folderInside(abs, dataDir) || (extra && folderInside(dataDir, abs)))) return "Hivemind's own data folder";
+  if (extra && home && folderInside(home, abs)) return "the home folder (or a parent of it)";
+  if (depth === 0) {
+    // v1.2.26 audit R3: re-check the junction / symlink target
+    const real = realFolderPath(abs);
+    if (real && folderKey(real) !== folderKey(abs)) {
+      const realDataDir = dataDir ? (realFolderPath(dataDir) || dataDir) : null;
+      return folderReason(real, { dataDir: realDataDir, home, extra, env }, depth + 1);
+    }
+  }
+  return null;
+}
+
 export function readJsonSafe(p) {
   try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
 }
@@ -446,6 +562,36 @@ export function loadJsonWithRecovery(p, { now = Date.now } = {}) {
   const backupPath = `${p}.${stamp}.corrupt.bak`;
   try { fs.copyFileSync(p, backupPath); } catch (e) { return { data: null, status: "corrupt", backupPath: null, error: String(e?.message || e) }; }
   return { data: null, status: "corrupt", backupPath };
+}
+
+const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const hasStringId = (v) => isPlainObject(v) && typeof v.id === "string" && v.id.length > 0;
+
+/**
+ * v1.2.26 audit R4: make a loaded state structurally safe. Every projects / threads / workers entry must be an object
+ * with a non-empty string id (a null / string / number / id-less entry crashed the constructor - `"x" in "str"` - or any
+ * later `.find((t) => t.id ...)`, so the server would not start at all); duplicate ids keep the FIRST record only (a
+ * duplicate thread id made deleteThread remove both threads); messages[tid] must be an array of objects. Valid records
+ * are never touched. Mutates `state`; returns how many records were dropped / repaired (0 = already clean).
+ */
+export function repairStateShape(state) {
+  let n = 0;
+  for (const k of ["projects", "threads", "workers"]) {
+    const seen = new Set(); const out = [];
+    for (const v of state[k]) {
+      if (!hasStringId(v) || seen.has(v.id)) { n++; continue; }
+      seen.add(v.id); out.push(v);
+    }
+    state[k] = out;
+  }
+  for (const [tid, list] of Object.entries(state.messages)) {
+    if (!Array.isArray(list)) { state.messages[tid] = []; n++; continue; }
+    const clean = list.filter(isPlainObject);
+    if (clean.length !== list.length) { n += list.length - clean.length; state.messages[tid] = clean; }
+  }
+  if (!Array.isArray(state.order)) { state.order = []; n++; }
+  else { const clean = state.order.filter((x) => typeof x === "string"); if (clean.length !== state.order.length) { n += state.order.length - clean.length; state.order = clean; } }
+  return n;
 }
 
 export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starting"]);
@@ -1004,9 +1150,18 @@ export class StateStore {
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
     const saved = loaded.data;
     const base = freshState();
-    this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...(saved.settings || {}) } } : base;
+    // v1.2.26 audit R4: a non-object settings value ("abc" / [1, 2]) used to be spread in character by character
+    const savedSettings = isPlainObject(saved?.settings) ? saved.settings : {};
+    this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...savedSettings } } : base;
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
-    for (const k of ["messages", "priorities"]) if (!this.state[k] || typeof this.state[k] !== "object") this.state[k] = base[k];
+    for (const k of ["messages", "priorities"]) if (!isPlainObject(this.state[k])) this.state[k] = base[k];
+    // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
+    const repaired = repairStateShape(this.state);
+    this.recovery.repaired = repaired;
+    if (repaired && saved) {
+      this.repairBackupPath = `${this.statePath}.repair.bak`;
+      try { if (!fs.existsSync(this.repairBackupPath)) fs.copyFileSync(this.statePath, this.repairBackupPath); } catch { /* best effort */ }
+    }
     stripRemovedProviders(this.state);
     // v1.2.6: older threads have no directModel (= Queen Bee); a damaged value falls back to Queen Bee too.
     for (const t of this.state.threads) {
@@ -1078,7 +1233,7 @@ export class StateStore {
       }
       if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
     }
-    if (stale || migrated || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || migrated || repaired || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -1226,6 +1381,16 @@ export class StateStore {
     // v1.2.18 Wave 4: smartRouting (boolean) + capabilityDefaults (full replace; { capability: null } entries reset)
     if ("smartRouting" in patch) { if (typeof patch.smartRouting !== "boolean") throw new Error("smartRouting must be true or false"); ui.smartRouting = patch.smartRouting; }
     if ("capabilityDefaults" in patch) ui.capabilityDefaults = normalizeCapabilityDefaults(patch.capabilityDefaults);
+    // v1.2.26 audit: capabilityDefaultsPatch merges onto the CURRENT server-side defaults ({ capability: null } resets one),
+    // so a Settings window opened from a stale snapshot can never erase a "Remember my choice" saved a moment earlier.
+    if ("capabilityDefaultsPatch" in patch) {
+      const d = patch.capabilityDefaultsPatch;
+      if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("capabilityDefaultsPatch must be an object of { capability: optionId | null }");
+      normalizeCapabilityDefaults(d); // validates every key / value (null entries allowed)
+      const merged = { ...(ui.capabilityDefaults || this.state.settings.capabilityDefaults || {}) };
+      for (const [k, v] of Object.entries(d)) { if (v === null || v === "") delete merged[k]; else merged[k] = v; }
+      ui.capabilityDefaults = normalizeCapabilityDefaults(merged);
+    }
     // v1.2.19: Tab-to-accept next-prompt suggestions on / off
     if ("promptSuggestions" in patch) { if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false"); ui.promptSuggestions = patch.promptSuggestions; }
     // v1.2.22: muted "Sign in needed" reminders (full replace; [] unmutes all)
@@ -1281,6 +1446,8 @@ export class StateStore {
       const trimmed = item.trim();
       if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) throw new Error(`extra folder not found: ${trimmed}`);
       const abs = path.resolve(trimmed);
+      const why = sensitiveFolderReason(abs, { dataDir: this.dataDir, extra: true });
+      if (why) throw Object.assign(new Error(`extra folder not allowed (${why}): ${abs}`), { status: 400 });
       const key = abs.toLowerCase();
       if (key === mainNorm || seen.has(key)) continue;
       seen.add(key);
@@ -1289,15 +1456,39 @@ export class StateStore {
     return out;
   }
 
+  /**
+   * v1.2.26 audit: a project's plan file must be an existing regular *.md file INSIDE the project folder or one of its
+   * extra folders. Before this, any existing file (state.json, a credential file, a system file) could be set as
+   * plannedPath and then overwritten wholesale through POST /api/planned/save.
+   */
+  normalizePlannedPath(raw, roots = []) {
+    if (typeof raw !== "string" || !raw.trim() || /[\r\n\0]/.test(raw)) throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
+    const abs = path.resolve(raw.trim());
+    let st = null;
+    try { st = fs.statSync(abs); } catch { st = null; }
+    if (!st || !st.isFile()) throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
+    if (!/\.(?:md|markdown)$/i.test(abs)) throw Object.assign(new Error("plannedPath must be a Markdown (.md) file"), { status: 400 });
+    if (unsafePathShape(raw.trim(), { allowUnc: true }) || unsafePathShape(abs, { allowUnc: true })) throw Object.assign(new Error("plannedPath must be a plain local .md file path"), { status: 400 });
+    if (!roots.some((r) => r && folderInside(abs, r) && folderKey(abs) !== folderKey(r))) throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
+    // v1.2.26 audit R3: the REAL .md (junctions / symlinks resolved) must stay inside the REAL path of a root too
+    const realMd = realFolderPath(abs);
+    if (!realMd || !roots.some((r) => { const rr = r && realFolderPath(r); return rr && folderInside(realMd, rr) && folderKey(realMd) !== folderKey(rr); })) throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
+    if (sensitiveFolderReason(path.dirname(abs), { dataDir: this.dataDir, extra: true })) throw Object.assign(new Error("plannedPath is in a protected folder"), { status: 400 });
+    return abs;
+  }
+
   addProject({ name, path: p, plannedPath, extraFolders } = {}, { save = true } = {}) {
     if (!name || typeof name !== "string") throw new Error("project name required");
     if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new Error("project path must be an existing folder");
     const abs = path.resolve(p);
     const existing = this.state.projects.find((x) => x.path.toLowerCase() === abs.toLowerCase());
     if (existing) return existing;
+    const why = sensitiveFolderReason(abs, { dataDir: this.dataDir });
+    if (why) throw Object.assign(new Error(`project folder not allowed (${why}): ${abs}`), { status: 400 });
     const extras = extraFolders !== undefined ? this.normalizeExtraFolders(extraFolders, abs) : [];
+    const checkedPlanned = plannedPath === undefined || plannedPath === null || plannedPath === "" ? null : this.normalizePlannedPath(plannedPath, [abs, ...extras]);
     const findPlanned = () => {
-      if (plannedPath) return plannedPath;
+      if (checkedPlanned) return checkedPlanned;
       if (fs.existsSync(path.join(abs, "planned.md"))) return path.join(abs, "planned.md");
       for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) return path.join(f, "planned.md");
       return null;
@@ -1521,8 +1712,11 @@ export class StateStore {
     }
     if ("plannedPath" in body) {
       if (body.plannedPath === null || body.plannedPath === "") patch.plannedPath = null;
-      else if (typeof body.plannedPath === "string" && !/[\r\n]/.test(body.plannedPath) && fs.existsSync(body.plannedPath.trim())) patch.plannedPath = path.resolve(body.plannedPath.trim());
-      else throw new Error("plannedPath must be null or an existing file path");
+      else patch.plannedPath = this.normalizePlannedPath(body.plannedPath, [p.path, ...(patch.extraFolders || (Array.isArray(p.extraFolders) ? p.extraFolders : []))]);
+    } else if ("extraFolders" in body && p.plannedPath && !folderInside(p.plannedPath, p.path) && !patch.extraFolders.some((f) => folderInside(p.plannedPath, f))) {
+      // the plan file lived in an extra folder that was just removed: forget it (it would no longer be a granted folder)
+      patch.plannedPath = null;
+      for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) { patch.plannedPath = path.join(f, "planned.md"); break; }
     }
     if (!Object.keys(patch).length) throw new Error("nothing to update (name, pinned, extraFolders or plannedPath)");
     const previous = { ...p };
@@ -2002,7 +2196,7 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
 }
 
 /** v1.2.24: toggle one checkbox line (0-based index) in planned.md, preserving line endings and writing a .bak first. */
-export function togglePlannedLine(plannedPath, lineIndex, done) {
+export function togglePlannedLine(plannedPath, lineIndex, done, { expectText } = {}) {
   if (!plannedPath || !fs.existsSync(plannedPath)) throw Object.assign(new Error("planned.md not found"), { status: 404 });
   if (!Number.isInteger(lineIndex) || lineIndex < 0) throw Object.assign(new Error("line must be a non-negative integer"), { status: 400 });
   if (typeof done !== "boolean") throw Object.assign(new Error("done must be true or false"), { status: 400 });
@@ -2013,7 +2207,10 @@ export function togglePlannedLine(plannedPath, lineIndex, done) {
   if (trailing) lines.pop();
   if (lineIndex >= lines.length) throw Object.assign(new Error("line index out of range"), { status: 400 });
   const cur = lines[lineIndex];
-  if (!/^\s*[-*+]\s+\[([ xX])\]\s+/.test(cur)) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
+  const cm = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(cur);
+  if (!cm) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
+  // v1.2.26 audit: the panel sends the item text it showed; lines shifted by a bee edit must not tick a neighbour
+  if (typeof expectText === "string" && cm[2].trim() !== expectText.trim()) throw Object.assign(new Error("planned.md changed on disk - reload the plan and try again"), { status: 409 });
   lines[lineIndex] = done ? cur.replace(/\[[ xX]\]/, "[x]") : cur.replace(/\[[ xX]\]/, "[ ]");
   const next = lines.join(eol) + (trailing ? eol : "");
   if (next !== original) {
@@ -2064,11 +2261,17 @@ export function addPlannedItem(plannedPath, { waveTitle = "", text = "" } = {}) 
 }
 
 /** v1.2.24: save raw markdown to a project's planned.md (atomic write + .bak when overwriting). */
-export function savePlannedText(plannedPath, content) {
+export function savePlannedText(plannedPath, content, { expectedRaw } = {}) {
   if (!plannedPath) throw Object.assign(new Error("active project required"), { status: 400 });
   if (typeof content !== "string") throw Object.assign(new Error("content must be text"), { status: 400 });
   if (content.includes("\0")) throw Object.assign(new Error("content contains invalid characters"), { status: 400 });
   if (Buffer.byteLength(content, "utf8") > 512 * 1024) throw Object.assign(new Error("planned.md exceeds 512 KB limit"), { status: 413 });
+  if (typeof expectedRaw === "string") {
+    // v1.2.26 audit: optimistic concurrency - refuse to overwrite edits a bee (or another window) made since the editor opened
+    let current = "";
+    try { current = fs.readFileSync(plannedPath, "utf8"); } catch { current = ""; }
+    if (current !== expectedRaw && current.replace(/\r\n/g, "\n") !== expectedRaw.replace(/\r\n/g, "\n")) throw Object.assign(new Error("planned.md changed on disk since you opened the editor - copy your edits, reload and try again"), { status: 409 });
+  }
   if (fs.existsSync(plannedPath)) fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
   writeFileAtomic(plannedPath, content);
   return { ok: true, text: content };
