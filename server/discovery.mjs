@@ -37,8 +37,8 @@ export const PROVIDER_CATALOG = {
     capabilities: [...CODE_CAPS, "review", ...CHEAP_CAPS], defaultPrio: "save",
   },
   codex: {
-    label: "Codex CLI · Astra 6.2", short: "Codex", cli: "codex", runner: "codex",
-    model: "gpt-6.2-astra", effort: "medium", tier: "flagship", quotaGroup: "codex",
+    label: "Codex CLI · Astra 6.3", short: "Codex", cli: "codex", runner: "codex",
+    model: "gpt-6.3-astra", effort: "medium", tier: "flagship", quotaGroup: "codex",
     capabilities: [...CODE_CAPS, "review", "read_heavy", "summarize", "boilerplate"], defaultPrio: "burn",
   },
   copilot: {
@@ -103,6 +103,7 @@ export const CLI_MODELS = Object.freeze({
     mdl("claude", "claude-haiku-4-5", "Haiku 4.5", NONE),
   ]) }),
   codex: Object.freeze({ label: "Codex CLI", icon: "codex", models: Object.freeze([
+    mdl("codex", "gpt-6.3-astra", "GPT-6.3 Astra", E4),
     mdl("codex", "gpt-6.2-astra", "GPT-6.2 Astra", E4),
     mdl("codex", "gpt-6.2-sol", "GPT-6.2 Sol", E4),
     mdl("codex", "gpt-5.4", "GPT-5.4", E4),
@@ -119,6 +120,7 @@ export const CLI_MODELS = Object.freeze({
     mdl("copilot", "", "Copilot (default)", NONE),
     mdl("copilot", "claude-sonnet-5.5", "Claude Sonnet 5.5", NONE),
     mdl("copilot", "claude-opus-5.5", "Claude Opus 5.5", NONE),
+    mdl("copilot", "gpt-6.3-astra", "GPT-6.3 Astra", NONE),
     mdl("copilot", "gpt-6.2-sol", "GPT-6.2 Sol", NONE),
     mdl("copilot", "gpt-6.2-astra", "GPT-6.2 Astra", NONE),
     mdl("copilot", "gpt-5.3-codex", "GPT-5.3 Codex", NONE),

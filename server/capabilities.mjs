@@ -23,7 +23,7 @@ export const CAPABILITIES = Object.freeze({
   }),
   video_audio: Object.freeze({
     id: "video_audio", label: "Video / Audio analysis", title: "Choose model for Video / Audio", icon: "🎞",
-    seats: Object.freeze([["gemini", "native video / audio read_file"]]), apis: Object.freeze([]),
+    seats: Object.freeze([["gemini", "native video / audio read_file"], ["codex", "native audio / video (GPT-6.3 Astra)"]]), apis: Object.freeze([]),
   }),
   pdf_vision: Object.freeze({
     id: "pdf_vision", label: "PDF analysis", title: "Choose model for PDF Analysis", icon: "📄",
@@ -307,7 +307,8 @@ export function buildCapabilityPromptPrefix(capability, { youtubeContext = null,
       return `## YouTube video\nThe user linked ${youtubeUrls.length > 1 ? "these YouTube videos" : "this YouTube video"}:\n${list(youtubeUrls.length ? youtubeUrls : [url])}\nOpen / look it up with your own YouTube and Google search_web tools, then answer the user's message below.`;
     }
     case "video_audio":
-      return `## Video / audio file\nRead ${mediaPaths.length > 1 ? "these files" : "this file"} directly with your read_file tool (native video / audio understanding) before answering:\n${list(mediaPaths.length ? mediaPaths : ["(the attached file)"])}`;
+      // v1.2.27: Codex (GPT-6.3 Astra) understands audio / video natively but has no tool literally named read_file
+      return `## Video / audio file\nRead ${mediaPaths.length > 1 ? "these files" : "this file"} directly ${optionId === "codex" ? "(native audio / video understanding)" : "with your read_file tool (native video / audio understanding)"} before answering:\n${list(mediaPaths.length ? mediaPaths : ["(the attached file)"])}`;
     case "pdf_vision":
       return `## PDF\nRead ${pdfPaths.length > 1 ? "these PDFs" : "this PDF"} directly (native PDF reading - text, tables and figures) before answering:\n${list(pdfPaths.length ? pdfPaths : ["(the attached file)"])}`;
     case "image_gen":

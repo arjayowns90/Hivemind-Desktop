@@ -2,6 +2,17 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.27
+
+**GPT-6.3 Astra is the new Codex default**
+- **Codex CLI:** the Codex seat now runs OpenAI's GPT-6.3 Astra (`gpt-6.3-astra`) by default and is labelled
+  "Codex CLI · Astra 6.3". GPT-6.2 Astra, GPT-6.2 Sol, GPT-5.4 and o4-mini stay selectable in the Codex model picker.
+- **GitHub Copilot:** GPT-6.3 Astra is added to the Copilot model picker.
+- **Smart Capability Routing:** video / audio files can now go to Codex (native audio and video understanding in
+  GPT-6.3 Astra) as well as Gemini. When both are on, the inline card lets you pick.
+- **Upgrades:** the Codex default is not saved in your settings, so existing installs switch to GPT-6.3 Astra
+  automatically. Threads you pinned to GPT-6.2 Astra (or any other model) keep that model.
+
 ## v1.2.26
 
 **Four-round deep audit & hardening (64+ bugs fixed)**

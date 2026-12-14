@@ -114,7 +114,7 @@ describe("1. project click: select + switch chat, never dock / close / hide a pa
   });
 
   test("renderSidebar keeps an empty-project chat empty instead of borrowing another thread", () => {
-    // v1.2.26: same condition + same fallback pick; the fallback now goes through switchDraft and reloads its queue.
+    // v1.2.27: same condition + same fallback pick; the fallback now goes through switchDraft and reloads its queue.
     assert.ok(app.includes("if (S.threadId ? !(st.threads || []).some((t) => t.id === S.threadId) : !S.newChatReady) {\n    const nextId = (latestThreadOf(st.activeProjectId) || [...live].sort(byPinThenRecent)[0])?.id || null;\n    switchDraft(nextId); S.threadId = nextId; if (nextId) loadQueue(nextId);"));
     assert.match(app, /S\.threadId = t\.id; S\.newChatReady = false;/, "creating the first chat leaves the empty state");
   });
@@ -599,11 +599,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.26 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.2.27 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.26");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.26");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.26"$/m);
+    assert.equal(pkg.version, "1.2.27");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.27");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.27"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

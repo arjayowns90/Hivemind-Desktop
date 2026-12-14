@@ -391,7 +391,7 @@ export function buildAgyArgs({ prompt, model, effort, readOnly, resume, addDirs 
 }
 
 export function buildCodexArgs({ model, effort, readOnly, resume, cwd }) {
-  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.2-astra", "-c", `model_reasoning_effort="${normEffort(effort, "medium") === "max" ? "xhigh" : normEffort(effort, "medium")}"`];
+  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${normEffort(effort, "medium") === "max" ? "xhigh" : normEffort(effort, "medium")}"`];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
   if (resume) return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
   return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];

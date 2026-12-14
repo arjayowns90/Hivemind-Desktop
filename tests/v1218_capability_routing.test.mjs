@@ -65,7 +65,7 @@ describe("1. server/capabilities.mjs: detection", () => {
     assert.equal(CAPABILITIES.code_review.label, "Code review / Second opinion");
     const seatIds = (c) => CAPABILITIES[c].seats.map(([id]) => id).filter((id) => id !== "local:*");
     assert.deepEqual(seatIds("youtube"), ["gemini"]);
-    assert.deepEqual(seatIds("video_audio"), ["gemini"]);
+    assert.deepEqual(seatIds("video_audio"), ["gemini", "codex"]);
     assert.deepEqual(seatIds("image_gen"), ["gemini"]);
     assert.deepEqual([...CAPABILITIES.image_gen.apis], ["openai_image", "gemini_image"]);
     assert.deepEqual(seatIds("web_research").sort(), ["claude", "codex", "copilot", "gclaude", "gemini", "qwen"]);
@@ -155,8 +155,9 @@ describe("1b. resolveCapabilityRoute: never nag, dynamic seats, SAVE lock, saved
 
   test("exactly one non-SAVE option -> auto (YouTube / video on Gemini, image gen on agy only, PDF on Claude only)", () => {
     const p = seats();
-    for (const [t, cap] of [["what is in https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube"], ["transcribe ./talk.mp4", "video_audio"], ["generate an image of a fox", "image_gen"]]) {
-      const r = resolveCapabilityRoute({ text: t, providers: p });
+    // v1.2.27: video / audio also fits Codex (GPT-6.3 Astra) now, so it is checked with Codex off
+    for (const [t, cap, prov] of [["what is in https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube", p], ["transcribe ./talk.mp4", "video_audio", seats({ avail: ["gemini", "claude"] })], ["generate an image of a fox", "image_gen", p]]) {
+      const r = resolveCapabilityRoute({ text: t, providers: prov });
       assert.equal(r.action, "auto", t); assert.equal(r.capability, cap); assert.equal(r.providerId, "gemini"); assert.equal(r.optionId, "gemini");
       assert.equal(r.saveOverride, false); assert.match(r.reason, /only Gemini/);
     }
@@ -167,7 +168,7 @@ describe("1b. resolveCapabilityRoute: never nag, dynamic seats, SAVE lock, saved
   });
 
   test("SAVE lock: a SAVE-only capability asks (saveOverridePrompt) instead of silently overriding SAVE", () => {
-    const p = seats({ prio: { gemini: "save" } });
+    const p = seats({ prio: { gemini: "save" }, avail: ALL_IDS.filter((id) => id !== "codex") }); // v1.2.27: Codex also has video / audio
     for (const t of ["what is in https://youtu.be/abcdefgh", "describe ./demo.mov", "draw a picture of a dragon"]) {
       const r = resolveCapabilityRoute({ text: t, providers: p });
       assert.equal(r.action, "pick", t); assert.equal(r.saveOverridePrompt, true);

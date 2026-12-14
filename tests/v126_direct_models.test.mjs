@@ -52,7 +52,7 @@ describe("1. per-CLI model catalog & strict model-id validation", () => {
   test("CLI_MODELS lists the exact v1.2.6 models per CLI (friendly names, exact CLI ids, effort support)", () => {
     const ids = (cli) => CLI_MODELS[cli].models.map((m) => [m.label, m.providerId, m.model]);
     assert.deepEqual(ids("claude"), [["Fable 5.2", "claude", "claude-fable-5-2"], ["Opus 5.5", "claude", "claude-opus-5-5"], ["Sonnet 5.5", "claude", "claude-sonnet-5-5"], ["Haiku 4.5", "claude", "claude-haiku-4-5"]]);
-    assert.deepEqual(ids("codex"), [["GPT-6.2 Astra", "codex", "gpt-6.2-astra"], ["GPT-6.2 Sol", "codex", "gpt-6.2-sol"], ["GPT-5.4", "codex", "gpt-5.4"], ["o4-mini", "codex", "o4-mini"]]);
+    assert.deepEqual(ids("codex"), [["GPT-6.3 Astra", "codex", "gpt-6.3-astra"], ["GPT-6.2 Astra", "codex", "gpt-6.2-astra"], ["GPT-6.2 Sol", "codex", "gpt-6.2-sol"], ["GPT-5.4", "codex", "gpt-5.4"], ["o4-mini", "codex", "o4-mini"]]);
     assert.deepEqual(ids("agy"), [["Claude Opus 5.5", "gclaude", "claude-opus-5-5"], ["Claude Sonnet 5.5", "gclaude", "claude-sonnet-5-5"], ["Gemini 4 Neon", "gemini", "gemini-4-neon"], ["Gemini 4 Carbon", "gemini", "gemini-4-carbon"], ["Gemini 4 Hydrogen", "gemini", "gemini-4-hydrogen"]]);
     assert.equal(CLI_MODELS.copilot.models[0].model, "", "Copilot default = no --model flag");
     assert.ok(CLI_MODELS.copilot.models.some((m) => m.model === "claude-sonnet-5.5"), "Copilot uses its own dotted ids");
@@ -706,13 +706,13 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.26 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.27 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.26");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.26");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.26"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.26"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.26/);
+    assert.equal(pkg.version, "1.2.27");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.27");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.27"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.27"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.27/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.6$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v126_direct_models\.test\.mjs/);
