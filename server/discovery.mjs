@@ -149,6 +149,23 @@ export function buildModelCatalog(providers = {}) {
     const models = g.models
       .filter((m) => provs[m.providerId])
       .map((m) => ({ key: `${m.providerId}::${m.model}`, providerId: m.providerId, model: m.model, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, available: ok(provs[m.providerId]) }));
+    // v1.2.28 "Update Models": discovered models ride on the provider objects (p.extraModels, server/model_updater.mjs),
+    // appended after the built-ins (invalid ids and keys already listed are skipped). The seat's current default goes
+    // first in its group. With no extraModels the output is exactly the built-in catalog.
+    const keys = new Set(models.map((m) => m.key));
+    for (const pid of [...new Set(g.models.map((m) => m.providerId))]) {
+      const p = provs[pid];
+      if (!p || !Array.isArray(p.extraModels)) continue;
+      for (const x of p.extraModels) {
+        if (!x || typeof x.model !== "string" || !isValidModelId(x.model)) continue;
+        const key = `${pid}::${x.model}`;
+        if (keys.has(key)) continue;
+        keys.add(key);
+        const efforts = Array.isArray(x.efforts) ? x.efforts.filter((e) => MODEL_EFFORTS.includes(e)) : [];
+        const entry = { key, providerId: pid, model: x.model, label: typeof x.label === "string" && x.label ? x.label : x.model, efforts, defaultEffort: efforts.includes(x.defaultEffort) ? x.defaultEffort : null, available: ok(p), source: typeof x.source === "string" ? x.source : "remote" };
+        if (x.model === p.model) models.unshift(entry); else models.push(entry);
+      }
+    }
     if (models.length) groups.push({ cli, label: g.label, icon: g.icon, available: models.some((m) => m.available), models });
   }
   for (const p of Object.values(provs)) {

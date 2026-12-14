@@ -782,7 +782,10 @@ describe("account safety guards", () => {
       "git_ops.mjs": ["https://github.com"],
       // v1.2.18 Wave 4 Smart Capability Routing: the read-only YouTube title / caption lookup for a routed YouTube message
       // (YouTube hosts only), and the user's own OpenAI / Gemini API key for the optional API image-generation options.
-      "capabilities.mjs": ["https://www.youtube.com", "https://api.openai.com/v1/images/generations", "https://generativelanguage.googleapis.com/v1beta/models/"] };
+      "capabilities.mjs": ["https://www.youtube.com", "https://api.openai.com/v1/images/generations", "https://generativelanguage.googleapis.com/v1beta/models/"],
+      // v1.2.28 one-click "Update Models" (explicit click only): the user's own saved API key lists its /models; the
+      // public models.json is read from raw.githubusercontent.com (host built from a constant, checked before fetch).
+      "model_updater.mjs": ["https://api.anthropic.com/v1/models?limit=100", "https://api.openai.com/v1/models"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its

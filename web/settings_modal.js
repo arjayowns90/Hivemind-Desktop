@@ -26,7 +26,7 @@ const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable
 const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
-export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null }) {
+export function createSettings({ getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null, onUpdateModels = () => {} }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -40,6 +40,7 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
       safety: { ...(s.safety || {}) }, localModel: s.localModel || "", cliOverrides: { ...(s.cliOverrides || {}) },
       council: { seats: [...(s.council?.seats || [])], quick: [...(s.council?.quick || [])] },
       voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ...(s.voice || {}) }, displayName: s.displayName || "",
+      modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
     };
     back.innerHTML = `<div class="modal" role="dialog" aria-label="Settings">
       <nav class="set-nav"><h2>Settings</h2>${SECTIONS.map(([id, t]) => `<button data-sec="${id}">${t}</button>`).join("")}</nav>
@@ -264,8 +265,11 @@ ${customizer ? customizerHtml() : ""}`;
       const clis = provs?.clis || {};
       c.innerHTML = `<div class="set-sec"><h3>CLI Path Overrides</h3><p class="desc">Leave empty to auto-discover. Only official, unmodified CLI binaries are launched.</p>
         <div class="grid2">${CLIS.map((k) => `<label class="field">${k}<input type="text" data-cli="${k}" placeholder="${esc(clis[k]?.found ? "auto-discovered" : "not found — set a path")}" value="${esc(draft.cliOverrides[k] || "")}"><small>${clis[k]?.found ? `found · ${esc(clis[k].status || clis[k].source || "")}${clis[k].version ? ` · v${esc(clis[k].version)}` : ""}` : "not installed"}</small></label>`).join("")}</div></div>
-        <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>`;
+        <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>
+        ${modelsSection(provs)}`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
+      c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
+      c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; }));
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
@@ -539,6 +543,23 @@ ${customizer ? customizerHtml() : ""}`;
     sync();
   }
 
+  /** v1.2.28: "Models" - the one-click Update Models button + a Default model pin per installed CLI seat. */
+  function modelsSection(provs) {
+    const catalog = Array.isArray(getState().modelCatalog) ? getState().modelCatalog : [];
+    const seats = (provs?.providers || []).filter((p) => p && p.binPath && p.tier !== "local" && !p.queenOnly);
+    const rows = seats.map((p) => {
+      const entries = [];
+      for (const g of catalog) for (const m of g.models || []) if (m.providerId === p.id && m.model) entries.push(m);
+      const pin = draft.modelPins[p.id] || "";
+      if (pin && !entries.some((m) => m.model === pin)) entries.push({ model: pin, label: pin });
+      const opts = entries.map((m) => `<option value="${esc(m.model)}"${m.model === pin ? " selected" : ""}>${esc(m.label || m.model)}</option>`).join("");
+      return `<label class="field">${esc(longName(p.id))}<select data-modelpin="${esc(p.id)}"><option value=""${pin ? "" : " selected"}>Auto — latest flagship</option>${opts}</select></label>`;
+    }).join("");
+    return `<div class="set-sec"><h3>Models</h3><p class="desc">Pull new models from your CLIs, local servers &amp; the GitHub model catalog — no app update needed. A Default model pin keeps a seat on that model.</p>
+      <div class="rules-row"><button type="button" class="btn sm" data-models-refresh>↻ Update Models</button></div>
+      ${rows ? `<div class="grid2">${rows}</div>` : `<p class="desc">No CLI seats installed.</p>`}</div>`;
+  }
+
   function localModelOptions(provs) {
     const out = [];
     for (const l of provs?.localModels || []) for (const m of l.models || []) out.push(`<option value="${esc(m)}">${esc(m)} · ${esc(longName(l.providerId))}</option>`);
@@ -553,7 +574,7 @@ ${customizer ? customizerHtml() : ""}`;
     const msg = back.querySelector("[data-msg]");
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
-      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec } });
+      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec }, modelPins: draft.modelPins });
       msg.textContent = "Saved"; msg.className = "set-msg ok";
       onSaved?.();
     } catch (e) { msg.textContent = e.message; msg.className = "set-msg err"; }

@@ -23,7 +23,8 @@ import { createKeyStore } from "./keystore.mjs";
 import { createVoiceService } from "./voice.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
-import { createUpdateChecker } from "./updater.mjs";
+import { createUpdateChecker, parseRepo } from "./updater.mjs";
+import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO } from "./model_updater.mjs";
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
@@ -151,6 +152,7 @@ export async function startServer({
   startScheduler = true, // v1.2.1: tests drive scheduler.tick() by hand
   openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
   updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
+  modelUpdaterOptions = {}, // v1.2.28 "Update Models": { fetchImpl, codexCachePath, repo, timeoutMs } (tests)
   ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
   liveSyncOptions = {}, // v1.2.8: Live Folder Sync overrides ({ pollMs, startDelayMs, watch, debounceMs }); false = off (tests)
   capabilityEnv = process.env, // v1.2.18 Wave 4: where OPENAI_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY are read (tests inject {})
@@ -241,6 +243,11 @@ export async function startServer({
 
   // ---- discovery (cached) ----
   let disc = null; let discAt = 0; let discInflight = null;
+  // v1.2.28 "Update Models": the last refreshed model overlay (loaded from <dataDir>/models_catalog_cache.json at boot,
+  // no network) is applied to every discovery result, so new models / seat defaults survive restarts and re-scans.
+  let modelOverlay = buildOverlay(loadOverlayCache(dataDir));
+  let discRaw = null;
+  const overlaid = (raw) => ({ ...raw, providers: applyModelOverlay(raw?.providers || {}, modelOverlay, { pins: store.state.settings.modelPins }) });
   // v1.2.21: BYOK harnesses (Aider / OpenCode) also count a key saved in Hivemind's own key store - boolean status only,
   // the plaintext never reaches discovery or any provider object. (keystore is created below; discovery runs lazily.)
   const storedKeyPresent = () => { try { const st = keystore.status(); return st.hasOpenAiKey === true || st.hasAnthropicKey === true; } catch { return false; } };
@@ -257,7 +264,8 @@ export async function startServer({
     if (discInflight) return discInflight;
     discInflight = (async () => {
       try {
-        disc = await runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) });
+        discRaw = await runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) });
+        disc = overlaid(discRaw);
         discAt = Date.now();
         return disc;
       } finally { discInflight = null; }
@@ -393,6 +401,39 @@ export async function startServer({
   const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
   // v1.2.5 opt-in GitHub Releases update check (6 h cache, short timeout, never downloads or runs anything).
   const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
+
+  // ---- v1.2.28 one-click "Update Models" (network only on a click; never at boot, never on a timer)
+  const codexModelsCachePath = () => {
+    if (modelUpdaterOptions.codexCachePath !== undefined) return modelUpdaterOptions.codexCachePath || null;
+    if (process.env.NODE_TEST_CONTEXT) return null; // tests never read the host's real Codex cache
+    return path.join(process.env.CODEX_HOME || path.join(homeDir, ".codex"), "models_cache.json");
+  };
+  let modelsInflight = null;
+  const refreshModelsNow = () => {
+    if (modelsInflight) return modelsInflight;
+    modelsInflight = (async () => {
+      // BYOK keys stay in this closure: they only ever reach the provider's request header (never a log / cache / reply)
+      const keys = {};
+      try { if (keystore.status().hasAnthropicKey) keys.anthropicApiKey = await keystore.getKey("anthropicApiKey"); } catch { /* unreadable: skipped */ }
+      try { if (keystore.status().hasOpenAiKey) keys.openaiApiKey = await keystore.getKey("openaiApiKey"); } catch { /* unreadable: skipped */ }
+      const repo = modelUpdaterOptions.repo ?? (parseRepo(process.env.HIVEMIND_UPDATE_REPO) || store.getUpdateSettings().repo || DEFAULT_MODELS_REPO);
+      const r = await refreshModels({
+        dataDir, state: store.state, keys, repo,
+        fetchImpl: modelUpdaterOptions.fetchImpl || null,
+        codexCachePath: codexModelsCachePath(),
+        ...(modelUpdaterOptions.timeoutMs ? { timeoutMs: modelUpdaterOptions.timeoutMs } : {}),
+        discover: () => runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) }),
+        beforeProviders: (await getDiscovery()).providers,
+      });
+      modelOverlay = r.overlay; discRaw = r.discovery; disc = overlaid(discRaw); discAt = Date.now();
+      broadcast("discovery", { reason: "models" });
+      broadcast("models", { added: r.added.length, fetchedAt: r.fetchedAt });
+      return { ok: r.ok, added: r.added, updatedDefaults: r.updatedDefaults, sources: r.sources, catalog: r.catalog, fetchedAt: r.fetchedAt };
+    })();
+    const mine = modelsInflight;
+    mine.then(() => {}, () => {}).finally(() => { if (modelsInflight === mine) modelsInflight = null; });
+    return mine;
+  };
 
   const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
   // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
@@ -945,6 +986,11 @@ export async function startServer({
           fs.createReadStream(full).pipe(res);
         });
       }
+      if (m === "POST" && p === "/api/models/refresh") {
+        // v1.2.28 one-click "Update Models" (single-flight: concurrent clicks share one refresh)
+        await readBody(req, 1024);
+        return send(res, 200, await refreshModelsNow());
+      }
       if (m === "GET" && p === "/api/providers") {
         return send(res, 200, await providersPayload({ force: url.searchParams.get("refresh") === "1" }));
       }
@@ -971,12 +1017,18 @@ export async function startServer({
         const body = await readBody(req);
         const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
         const before = discoveryKey();
+        const pinsBefore = JSON.stringify(store.state.settings.modelPins || {});
         const s = store.updateSettings(body);
         applySafety();
         orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
         orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
         // Re-scan installed CLIs ONLY when CLI paths / local endpoints / local model changed (never for style / theme).
         if (discoveryKey() !== before) { disc = null; broadcast("discovery", { reason: "settings" }); }
+        else if (JSON.stringify(store.state.settings.modelPins || {}) !== pinsBefore) {
+          // v1.2.28: a Default model pin changed - re-apply the model overlay to the last scan (no CLI is re-spawned)
+          if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
+          broadcast("discovery", { reason: "model_pins" });
+        }
         return send(res, 200, s);
       }
       // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)

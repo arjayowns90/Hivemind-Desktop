@@ -981,6 +981,8 @@ function freshState() {
       promptSuggestions: true,
       // v1.2.22: login CLIs whose "Sign in needed" reminder the user muted (re-opened from Model Controls / Recheck).
       mutedSignInClis: [],
+      // v1.2.28: per-seat Default model pins (Settings › CLI Paths & Local Models). Empty = follow the latest flagship.
+      modelPins: {},
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1004,6 +1006,26 @@ export function normalizeMutedSignInClis(v, { strict = false } = {}) {
   for (const x of v) {
     if (typeof x !== "string" || !SIGNIN_CLIS.includes(x)) { if (strict) throw new Error(`mutedSignInClis: unknown CLI (use ${SIGNIN_CLIS.join(", ")})`); continue; }
     if (!out.includes(x)) out.push(x);
+  }
+  return out;
+}
+
+/**
+ * v1.2.28: settings.modelPins - { <CLI seat id>: <model id> }. Keys must be catalog CLI seats (never a local server,
+ * never __proto__ & co.); "" / null removes a pin; a model id follows the Direct-model rule and never starts with "-".
+ * strict: anything invalid throws (PATCH /api/settings -> 400); lenient (loading a saved state): it is dropped.
+ */
+export function normalizeModelPins(v, { strict = false } = {}) {
+  const fail = (msg) => { if (strict) throw new Error(msg); };
+  if (v == null) return {};
+  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) { fail("modelPins must be an object of { seat: modelId }"); return {}; }
+  const out = {};
+  for (const k of Object.keys(v)) {
+    if (!Object.hasOwn(PROVIDER_CATALOG, k) || !PROVIDER_CATALOG[k].cli) { fail(`modelPins: unknown CLI seat '${String(k).slice(0, 32)}'`); continue; }
+    const x = v[k];
+    if (x === "" || x === null) continue;
+    if (typeof x !== "string" || !DIRECT_MODEL_RE.test(x) || x.startsWith("-")) { fail(`modelPins.${k}: invalid model id`); continue; }
+    out[k] = x;
   }
   return out;
 }
@@ -1182,6 +1204,7 @@ export class StateStore {
     if (typeof this.state.settings.smartRouting !== "boolean") this.state.settings.smartRouting = true;
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
+    this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1395,6 +1418,8 @@ export class StateStore {
     if ("promptSuggestions" in patch) { if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false"); ui.promptSuggestions = patch.promptSuggestions; }
     // v1.2.22: muted "Sign in needed" reminders (full replace; [] unmutes all)
     if ("mutedSignInClis" in patch) ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
+    // v1.2.28: per-seat Default model pins (full replace; {} = every seat follows the latest flagship)
+    if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");

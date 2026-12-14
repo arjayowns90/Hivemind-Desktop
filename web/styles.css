@@ -483,6 +483,17 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; table-lay
 .mcard:hover { border-color: #353a46; }
 /* v1.2.18 pointer-based card reorder (web/model_drag.js): lifted ghost, dashed placeholder slot, glowing drop bar */
 .mcard { touch-action: none; }
+/* v1.2.28 one-click "Update Models" pill in the Model Controls header (one line at every width; icon-only <= 200 px) */
+.dpanel[data-panel="models"] .dh { align-items: center; }
+.dpanel[data-panel="models"] .dh .muted { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.models-refresh { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; height: 18px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--muted); font: inherit; font-size: 10.5px; font-weight: 600; letter-spacing: .3px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.models-refresh:hover { color: var(--accent); border-color: var(--accent); }
+.models-refresh svg { width: 11px; height: 11px; }
+.models-refresh[aria-busy="true"] { pointer-events: none; opacity: .75; }
+.models-refresh[aria-busy="true"] svg { animation: models-spin .8s linear infinite; }
+@keyframes models-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .models-refresh[aria-busy="true"] svg { animation: none; } }
+@container (max-width: 200px) { .dpanel[data-panel="models"] .models-refresh .mr-lbl { display: none; } }
 .mcard.mcard-placeholder { opacity: .28; border: 1px dashed var(--accent-border, var(--accent)); background: transparent; transition: none; }
 .mcard.mcard-ghost { position: fixed; left: 0; top: 0; margin: 0; box-sizing: border-box; pointer-events: none; z-index: 9500; will-change: transform; transition: none;
   border-color: var(--accent); background: var(--panel); cursor: grabbing;
@@ -1699,12 +1710,15 @@ body[data-palette="light"] .code-head { color: #9ca3af; }
 /* "Worked for 2m ›": a quiet line, not a boxed card, until it is opened */
 .chat .msg-steps { border: 0; background: none; margin: 0 0 4px; overflow-x: hidden; }
 .chat .msg-steps > summary { padding: 2px 0; gap: 5px; font-size: 12px; }
-.chat .msg-steps > summary .ms-caret { order: 2; color: var(--muted); font-size: 10px; }
+.chat .msg-steps > summary .ms-caret { order: 2; color: var(--muted); font-size: 14px; line-height: 1; display: inline-flex; align-items: center; }
+/* v1.2.28 Antigravity thin chevron "›" (was a solid "▸"); turns 90° when opened */
+.chat .msg-steps > summary .ms-caret::before { content: "›"; font-size: 14px; line-height: 1; opacity: .75; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; overflow: hidden; }
 .chat .msg-steps > summary .ms-sum { order: 1; flex: 0 1 auto; }
 .chat .msg-steps > summary .ms-n { order: 3; display: none; }
-.chat .msg-steps[open] { border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface); padding: 0 9px; }
+/* v1.2.28: opened = the same quiet line + a hairline left-indented list (no 4-sided box, every theme / palette) */
+.chat .msg-steps[open] { border: 0; border-radius: 0; background: none; padding: 0; }
 .chat .msg-steps[open] > summary .ms-n { display: inline; }
-.chat .msg-steps[open] .ms-list { padding-left: 0; padding-right: 0; overflow-x: hidden; }
+.chat .msg-steps[open] .ms-list { margin: 2px 0 4px 5px; padding: 2px 0 4px 10px; border-top: 0; border-left: 1.5px solid var(--line-soft); overflow-x: hidden; }
 .chat .msg-worked { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
 
 /* muted footer under each reply */
@@ -1720,6 +1734,26 @@ body[data-palette="light"] .code-head { color: #9ca3af; }
 
 /* worker cards & system lines fill the column too */
 .chat .msg > .wcard { margin-top: 0; }
+/* v1.2.28 Antigravity-style slim worker run line: "[icon] Fix bee 2  Codex CLI  04:15 · done  ›" - borderless, no
+   card / pill bulk; click toggles it open into a hairline left-indented body. Same DOM / classes as before. */
+.chat .wcard { border: 0; border-radius: 4px; background: none; padding: 0; margin: 2px 0 4px; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.chat .msg > .wcard { margin: 2px 0 4px; }
+.chat .wcard-h { gap: 6px; padding: 2px 0; font-size: 12px; line-height: 18px; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; user-select: none; transition: color .15s; }
+.chat .wcard-h > svg { flex: none; width: 13px; height: 13px; color: var(--wc, var(--muted)); }
+.chat .wcard-h:has(.cli-badge) > svg { display: none; }
+.chat .wcard-h .cli-badge { order: -1; flex: none; width: 13px; height: 13px; }
+.chat .wcard-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-weight: 500; font-size: 12px; transition: color .15s; }
+.chat .wcard-prov { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; border-radius: 0; background: none; font-size: 11px; color: var(--wc, var(--muted)); opacity: .85; }
+.chat .wcard-time { flex: none; margin-left: 0; display: inline-flex; align-items: center; gap: 5px; font-family: inherit; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.chat .wcard-h .mf-usage { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: 0; padding: 0; border: 0; border-radius: 0; background: none; font-size: 11px; }
+.chat .wcard-h::after { content: "›"; order: 99; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; overflow: hidden; font-size: 14px; line-height: 1; opacity: .75; transition: transform .15s; }
+.chat .wcard:not(.collapsed) > .wcard-h::after { transform: rotate(90deg); }
+.chat .wcard-h:hover, .chat .wcard-h:hover .wcard-name, .chat .wcard-h:hover .wcard-time { color: var(--text); }
+/* an active bee: a tiny pulsing provider-colored dot before its live timer */
+.chat .wcard-time[data-elapsed]:not([data-elapsed=""])::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wc, var(--accent)); animation: wcard-live 1.4s ease-in-out infinite; }
+@keyframes wcard-live { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+.chat .wcard-b { margin: 3px 0 6px 6px; padding: 4px 0 4px 11px; border-left: 1.5px solid var(--line); background: none; font-size: 12.5px; line-height: 1.55; color: var(--text-2); min-width: 0; overflow-x: hidden; }
+.chat .wcard-b > :first-child { margin-top: 0; } .chat .wcard-b > :last-child { margin-bottom: 0; }
 .chat .msg > .avatar.sys { display: none; }
 
 /* centered composer sharing the reading column */
@@ -1922,14 +1956,12 @@ body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .co
 body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer:focus-within { border-color: #474747; }
 body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles img.att-tile, body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles img.att-img { border-color: #333; }
 body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .viz, body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .fc-card { background: #1e1e1e; border-color: #2c2c2c; }
-body[data-style="codex"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg-steps[open] { background: #1e1e1e; border-color: #2c2c2c; }
 /* Light: crisp white composer / cards, dark readable text, Codex blue accent */
 body[data-style="codex"][data-palette="light"] { --accent: #2563eb; --accent-soft: rgba(37, 99, 235, 0.10); --accent-border: rgba(37, 99, 235, 0.40); --accent-ink: #ffffff; }
 body[data-style="codex"][data-palette="light"] .chat .msg.queen > .msg-body, body[data-style="codex"][data-palette="light"] .chat .msg.imported > .msg-body { color: #1c2330; overflow-x: hidden; }
 body[data-style="codex"][data-palette="light"] .composer { background: #ffffff; border-color: #d9dde4; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08); }
 body[data-style="codex"][data-palette="light"] .composer:focus-within { border-color: #b8c0cc; }
 body[data-style="codex"][data-palette="light"] .viz, body[data-style="codex"][data-palette="light"] .fc-card { background: #ffffff; border-color: #e3e6ec; }
-body[data-style="codex"][data-palette="light"] .chat .msg-steps[open] { background: #f7f8fa; border-color: #e3e6ec; }
 
 /* ======================================================================================================================
    v1.2.7 style preset "claude" (Claude Code desktop look): warm obsidian, terracotta accent, matte rounded bubbles.
@@ -1959,7 +1991,6 @@ body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .c
 body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .composer:focus-within { border-color: rgba(217, 119, 87, 0.55); }
 body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles.att-large img.att-tile, body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .att-tiles.att-large img.att-img { border-color: #3a3832; }
 body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .viz, body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .fc-card { background: #23221e; border-color: #34322c; }
-body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg-steps[open] { background: #23221e; border-color: #34322c; }
 body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) a.fc-name:hover { color: #e9a184; }
 /* Light: warm off-white surfaces, dark readable text, Claude terracotta accent */
 body[data-style="claude"][data-palette="light"] { --accent: #d97757; --accent-soft: rgba(217, 119, 87, 0.12); --accent-border: rgba(217, 119, 87, 0.45); --accent-ink: #ffffff; }
@@ -1969,7 +2000,6 @@ body[data-style="claude"][data-palette="light"] .chat .msg.queen .msg-body stron
 body[data-style="claude"][data-palette="light"] .chat .msg .msg-body :not(pre) > code { background: rgba(217, 119, 87, 0.12); color: #9a3f22; }
 body[data-style="claude"][data-palette="light"] .composer { background: #fffdf9; border-color: #e4ded2; }
 body[data-style="claude"][data-palette="light"] .viz, body[data-style="claude"][data-palette="light"] .fc-card { background: #fffdf9; border-color: #e8e2d6; }
-body[data-style="claude"][data-palette="light"] .chat .msg-steps[open] { background: #faf8f3; border-color: #e8e2d6; }
 body[data-style="claude"][data-palette="light"] #btnSend, body[data-style="claude"][data-palette="light"] #btnSend:hover { color: #ffffff; }
 body[data-style="claude"][data-palette="light"] a.fc-name:hover { color: #b4532f; }
 

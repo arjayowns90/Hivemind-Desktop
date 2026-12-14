@@ -412,10 +412,13 @@ export function buildCopilotArgs({ prompt, model, readOnly }) {
   return a;
 }
 
-export function buildGenericArgs(cli, { prompt, readOnly }) {
+export function buildGenericArgs(cli, { prompt, readOnly, model } = {}) {
+  // v1.2.28: a picked / discovered model is passed with the CLI's own flag (aider --model <id>; opencode run -m
+  // <provider/model>). Never a flag-looking id: the caller checked isValidModelId (no leading "-").
+  const m = typeof model === "string" && model && !model.startsWith("-") ? model : "";
   switch (cli) {
-    case "aider": return ["--message", String(prompt || ""), "--yes-always", "--no-auto-commits"];
-    case "opencode": return ["run", String(prompt || "")];
+    case "aider": return ["--message", String(prompt || ""), "--yes-always", "--no-auto-commits", ...(m ? ["--model", m] : [])];
+    case "opencode": return m ? ["run", "-m", m, String(prompt || "")] : ["run", String(prompt || "")];
     default: return [];
   }
 }
@@ -595,7 +598,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     case "qwen": args = buildQwenArgs({ model: m, readOnly: ro }); break;
     case "copilot": args = buildCopilotArgs({ prompt: fullPrompt, model: m, readOnly: ro }); stdinText = null; break;
     case "generic": {
-      args = buildGenericArgs(provider.cli, { prompt: fullPrompt, readOnly: ro });
+      args = buildGenericArgs(provider.cli, { prompt: fullPrompt, readOnly: ro, model: m });
       if (provider.cli === "aider" || provider.cli === "opencode") stdinText = null;
       break;
     }

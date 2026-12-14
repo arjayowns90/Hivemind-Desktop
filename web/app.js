@@ -34,6 +34,7 @@ import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
 import { createTurnScrubber } from "./turn_scrubber.js";
+import { modelsRefreshToast } from "./model_drag.js"; // v1.2.28 one-click "Update Models" toast text
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -426,6 +427,7 @@ const settings = createSettings({
   // v1.2.8 Live Folder Sync: native folder picker for the watched CLI folders (desktop app only)
   pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null,
   onUpdateStatus: (s) => renderUpdatePill(s), // v1.2.5 GitHub Releases check
+  onUpdateModels: () => updateModels(), // v1.2.28 one-click "Update Models"
 });
 
 // ------------------------------------------------------------------ v1.2.3 Wave 3: Welcome card + Quick Tour
@@ -540,6 +542,24 @@ $("#btnRefresh").onclick = async () => {
   try { await api("/api/telemetry/refresh", {}); await refreshProviders(true); await refreshState(); toast("Live usage refreshed"); } catch (e) { toast(e.message, { error: true }); }
   $("#btnRefresh").classList.remove("on");
 };
+// v1.2.28 one-click "Update Models" (Model Controls header + Settings › CLI Paths & Local Models). Hoisted function
+// declaration (TDZ-safe: the eager createSettings() above only stores a callback that calls it on a click).
+let modelsRefreshing = false;
+async function updateModels() {
+  if (modelsRefreshing) return;
+  modelsRefreshing = true;
+  for (const b of $$("[data-models-refresh]")) { b.disabled = true; b.setAttribute("aria-busy", "true"); }
+  try {
+    const r = await api("/api/models/refresh", {});
+    await refreshState(); await refreshProviders();
+    toast(modelsRefreshToast(r, longName), { ms: 4200 });
+  } catch (e) { toast(`Models not updated: ${e.message}`, { error: true }); }
+  finally {
+    modelsRefreshing = false;
+    for (const b of $$("[data-models-refresh]")) { b.disabled = false; b.removeAttribute("aria-busy"); }
+  }
+}
+$("#btnModelsRefresh").onclick = () => updateModels();
 $("#btnSettings").onclick = () => settings.open("appearance");
 $("#btnExtensions").onclick = () => settings.open("extensions");
 
@@ -3004,6 +3024,7 @@ function connect() {
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
+  on("models", () => { refreshSoon(); providersSoon(); }); // v1.2.28: another window clicked "Update Models"
   on("providers", () => providersSoon()); // v1.2.22: live sign-in changes (auth error at runtime, Recheck, terminal exit)
   on("extensions", () => loadExtensions());
   on("scheduled_update", () => { clearTimeout(schedT); schedT = setTimeout(() => scheduled.refresh(), 150); });

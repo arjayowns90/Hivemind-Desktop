@@ -2,6 +2,31 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.28
+
+**One-click "Update Models"**
+- **New button:** a small **↻ Models** pill in the Model Controls header (and **↻ Update Models** in Settings › CLI
+  Paths & Local Models) pulls new models into the model pickers and seat defaults without an app update or restart.
+- **Sources:** the built-in list (always the offline baseline), Codex CLI's own local model list (read-only), your
+  Ollama / LM Studio servers, the `/models` list of an API key saved in Hivemind (Anthropic / OpenAI, optional), and a
+  public `models.json` model catalog in the GitHub repository set in Settings › Profile, Data & Sync.
+- **Safety:** the catalog is size-capped, fetched only from `raw.githubusercontent.com` with redirects refused, and
+  rejected whole on any invalid entry. Model ids can never look like a CLI flag. API keys only go into the request
+  header and never into errors, logs or the saved cache. Nothing is fetched at startup or on a timer.
+- **Offline:** the last fetched models are kept in `models_catalog_cache.json` in the data folder and keep working
+  after a restart. The toast says when the GitHub catalog was offline.
+- **Default model pins:** Settings › CLI Paths & Local Models › Models has a Default model per installed CLI.
+  "Auto — latest flagship" follows new flagships. A pinned seat, and any thread pinned to a model, never changes on
+  an update.
+- **Aider / OpenCode:** a picked model is now passed with `--model` (Aider) or `-m provider/model` (OpenCode).
+
+**Slim Antigravity-style expandable chat bubbles**
+- **Worker runs:** bee cards in chat are now a single quiet line (icon · name · model · time · usage ›) with no
+  border, box or pill. A thin chevron turns when the line is opened, and the output shows under a hairline left
+  indent. A working bee shows a small pulsing dot next to its timer.
+- **"Worked for 34s ›":** activity lines use the same thin chevron. When opened, the steps list is indented under a
+  hairline instead of a bordered box, in every style and theme.
+
 ## v1.2.27
 
 **GPT-6.3 Astra is the new Codex default**

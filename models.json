@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "catalogVersion": "2026.12.14-1",
+  "updatedAt": "2026-12-14",
+  "providers": {
+    "codex": {
+      "default": "gpt-6.3-astra",
+      "seatLabel": "Codex CLI · Astra 6.3",
+      "models": [
+        { "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "o4-mini", "label": "o4-mini", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+      ]
+    },
+    "claude": {
+      "default": "claude-opus-5-5",
+      "seatLabel": "Claude CLI · Opus 5.5",
+      "models": [
+        { "id": "claude-fable-5-2", "label": "Fable 5.2", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
+        { "id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "efforts": [], "defaultEffort": null }
+      ]
+    },
+    "fable": {
+      "default": "claude-fable-5-2",
+      "seatLabel": "Queen Bee · Fable 5.2 High",
+      "models": []
+    },
+    "gclaude": {
+      "default": "claude-opus-5-5",
+      "seatLabel": "Google Claude · Opus 5.5 (agy)",
+      "models": [
+        { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" },
+        { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+      ]
+    },
+    "gemini": {
+      "default": "gemini-4-neon",
+      "seatLabel": "Google Gemini · Neon 4 (agy)",
+      "models": [
+        { "id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
+        { "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" },
+        { "id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" }
+      ]
+    },
+    "copilot": {
+      "default": "",
+      "seatLabel": "GitHub Copilot CLI",
+      "models": [
+        { "id": "claude-sonnet-5.5", "label": "Claude Sonnet 5.5", "efforts": [], "defaultEffort": null },
+        { "id": "claude-opus-5.5", "label": "Claude Opus 5.5", "efforts": [], "defaultEffort": null },
+        { "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": [], "defaultEffort": null },
+        { "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": [], "defaultEffort": null },
+        { "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": [], "defaultEffort": null },
+        { "id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "efforts": [], "defaultEffort": null }
+      ]
+    },
+    "qwen": {
+      "default": "",
+      "seatLabel": "Qwen Code CLI",
+      "models": [
+        { "id": "qwen3-coder-plus", "label": "Qwen3 Coder Plus", "efforts": [], "defaultEffort": null },
+        { "id": "qwen3-coder-flash", "label": "Qwen3 Coder Flash", "efforts": [], "defaultEffort": null }
+      ]
+    },
+    "aider": {
+      "default": "",
+      "seatLabel": "Aider",
+      "models": []
+    },
+    "opencode": {
+      "default": "",
+      "seatLabel": "OpenCode",
+      "models": []
+    }
+  }
+}

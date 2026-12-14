@@ -48,6 +48,30 @@ export function splitModelGroups(providers) {
 }
 
 /**
+ * v1.2.28 pure: the toast text after a one-click "Update Models" (POST /api/models/refresh). `nameOf` maps a provider id
+ * to its display name (api.js longName).
+ */
+export function modelsRefreshToast(r, nameOf = (id) => id) {
+  const added = Array.isArray(r?.added) ? r.added.filter((a) => a && a.available) : [];
+  const defaults = Array.isArray(r?.updatedDefaults) ? r.updatedDefaults : [];
+  let text;
+  if (added.length) {
+    const n = added.length;
+    const names = added.slice(0, 3).map((a) => a.label || a.model).join(", ");
+    text = `Models updated · ${n} new model${n === 1 ? "" : "s"} found (${names}${n > 3 ? `, +${n - 3} more` : ""})`;
+  } else if (defaults.length) {
+    const d = defaults[0];
+    // the seat label is "<Seat> · <Model>[ (agy)]": name the model only
+    const model = String(d.label || "").split(" · ").slice(1).join(" · ").replace(/ \(agy\)$/, "") || d.to || "its CLI default";
+    text = `Models updated · ${nameOf(d.providerId)} now defaults to ${model}`;
+  } else text = "All models up to date";
+  const rc = r?.sources?.remoteCatalog;
+  const skip = /no GitHub repository|under tests/i.test(String(rc?.error || ""));
+  if (rc && rc.ok === false && !skip) text += ` · GitHub catalog offline${rc.from === "cache" ? " (using saved copy)" : ""}`;
+  return text;
+}
+
+/**
  * Pure: move `dragId` so it sits right before `insertBeforeId` (null / unknown = the end). Unknown dragId = unchanged copy.
  */
 export function reorderIds(ids, dragId, insertBeforeId) {
