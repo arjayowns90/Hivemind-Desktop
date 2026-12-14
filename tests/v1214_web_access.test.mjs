@@ -123,19 +123,19 @@ describe("v1.2.14 orchestrator: the toggle reaches the Queen, her bees and Direc
 describe("v1.2.14 static wiring", () => {
   test("startRun hands web to the Claude arg builder only; the message route still forwards both toggles", () => {
     const r = read("server", "runners.mjs");
-    assert.match(r, /case "claude": args = buildClaudeArgs\(\{ model: m, effort: eff, readOnly: ro, resume, addDirs, web: web === true \}\);/);
+    assert.match(r, /case "claude": args = buildClaudeArgs\(\{ model, effort, readOnly, resume, addDirs, web: web === true \}\);/); // v1.2.33: inside buildRunInvocation
     assert.equal((r.match(/web: web === true/g) || []).length, 1, "no other runner is touched");
     assert.match(read("server", "index.mjs"), /options: \{ webSearch: body\.webSearch === true, deepResearch: body\.deepResearch === true,/);
   });
 });
 
 describe("v1.2.14 release hygiene", () => {
-  test("version 1.2.32 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.32");
+    assert.equal(pkg.version, "1.2.33");
     assert.match(pkg.scripts.test, /tests\/v1214_web_access\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.14/m);
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0, "still zero npm dependencies");
   });

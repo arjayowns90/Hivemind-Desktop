@@ -135,7 +135,7 @@ describe("1. per-CLI model catalog & strict model-id validation", () => {
     assert.equal(hy[hy.indexOf("--model") + 1], "gemini-4-hydrogen-xhigh");
     const x = buildCodexArgs({ model: "o4-mini", effort: "low" });
     assert.equal(x[x.indexOf("-m") + 1], "o4-mini");
-    assert.deepEqual(buildCopilotArgs({ prompt: "p", model: "claude-sonnet-5.5", readOnly: true }), ["-p", "p", "--model", "claude-sonnet-5.5"]);
+    assert.deepEqual(buildCopilotArgs({ prompt: "p", model: "claude-sonnet-5.5", readOnly: true }), ["-p", "p", "--model", "claude-sonnet-5.5", "--deny-tool=shell", "--deny-tool=write"]); // v1.2.33: read-only denies shell + write
     assert.ok(!buildCopilotArgs({ prompt: "p", model: "" }).includes("--model"), "Copilot default -> no --model");
   });
 });
@@ -706,13 +706,13 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.32 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.33 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.32");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.32"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.32/);
+    assert.equal(pkg.version, "1.2.33");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.6$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v126_direct_models\.test\.mjs/);

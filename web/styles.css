@@ -313,10 +313,13 @@ body.popout .dock-head { display: none; }
 /* v1.2.19 Tab-to-accept next-prompt ghost: sits exactly over the empty textarea's text box (JS copies its offsets,
    padding and font), never takes clicks, and hides the placeholder while shown so the two never overlap */
 .composer textarea.has-ghost::placeholder { color: transparent; }
-.composer-ghost { position: absolute; z-index: 1; pointer-events: none; user-select: none; box-sizing: border-box; display: flex; align-items: flex-start; gap: 8px; overflow: hidden; white-space: nowrap; color: var(--muted); opacity: .78; }
+.composer-ghost { position: absolute; z-index: 1; pointer-events: none; user-select: none; box-sizing: border-box; display: block; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; color: var(--muted); opacity: .78; }
 .composer-ghost[hidden] { display: none; }
-.composer-ghost .cg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
-.composer-ghost .cg-kbd { flex: none; align-self: center; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; font: 600 10px/15px var(--mono, monospace); color: var(--muted); background: var(--surface-2, transparent); font-style: normal; }
+.composer-ghost .cg-text { font-style: italic; }
+.composer-ghost .cg-kbd { display: inline-block; vertical-align: 0.08em; margin-left: 8px; white-space: nowrap; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; font: 600 10px/15px var(--mono, monospace); color: var(--muted); background: var(--surface-2, transparent); font-style: normal; }
+.composer-ghost.cg-single { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.composer-ghost.cg-single .cg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-ghost.cg-single .cg-kbd { flex: none; margin-left: 0; }
 .composer-tools { position: static; flex: none; height: 40px; display: flex; align-items: center; gap: 1px; }
 .composer-tools .ico.sm { width: 30px; height: 30px; padding: 0; justify-content: center; }
 /* Multi-line composer: give textarea full width so the scrollbar sits at the right edge and controls take their own bottom row */
@@ -1512,7 +1515,7 @@ body.popout .dock-root::after { display: none; }
 .dock-splitter.drag { background: var(--accent); box-shadow: 0 0 14px 3px color-mix(in srgb, var(--accent) 55%, transparent); }
 .dock-root[data-gap] .dock-splitter:hover::before, .dock-root[data-gap] .dock-splitter.drag::before { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .dock-root[data-gap] .dock-splitter:hover, .dock-root[data-gap] .dock-splitter.drag { background: transparent; box-shadow: none; }
-.dock-splitter[data-fixed], .dock-root.locked .dock-splitter { cursor: default; }
+.dock-split > .dock-splitter[data-fixed], .dock-root.locked .dock-split > .dock-splitter { cursor: default; }
 .dock-splitter[data-fixed]:hover { background: var(--divider); box-shadow: none; }
 .dock-root.locked .dock-splitter:hover { box-shadow: none; }
 body[data-style="command"] .dock-splitter:hover, body[data-style="command"] .dock-splitter.drag { box-shadow: none; }
@@ -2541,25 +2544,34 @@ body[data-style="claude"][data-palette="light"] .choice-panel { background: #fff
 .dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"])[data-density][data-dd-scroll]) { overflow-y: auto; }
 .dock-pane > .dock-body > .dpanel.dd-measure { min-height: 0 !important; }
 
-/* LIVE USAGE: normal = both bar charts, slimmed to fit the default dock; compact = tighter bars; ultrathin = only the
-   header strip of live % pills (the pane's title bar fills the whole pane, the body folds to 0). */
-.dock-pane .dpanel[data-panel="charts"][data-density] .usage { gap: 8px; }
-.dock-pane .dpanel[data-panel="charts"][data-density] .u-exp { gap: 8px; }
-.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card .dh { margin-bottom: 4px; }
-.dock-pane .dpanel[data-panel="charts"][data-density] .hbars { padding: 8px 10px 2px; }
+/* LIVE USAGE: normal = both bar charts, slimmed to fit the default dock; compact = tighter bars (side-by-side when >= 260 px
+   wide, stacked + vertically scrollable if needed when narrow); ultrathin = only the header strip of live % pills when dragged
+   below 100 px tall at wide widths (never when narrow or >= 120 px tall). */
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-panel="charts"][data-density="compact"]) { padding: 3px 6px 4px; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .usage { gap: 8px; min-width: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .u-exp { gap: 8px; min-width: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card { min-width: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card .dh { margin-bottom: 4px; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card .dh > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .chart-card .dh .legend { flex: none; white-space: nowrap; }
+.dock-pane .dpanel[data-panel="charts"][data-density] .hbars { padding: 8px 10px 2px; min-width: 0; overflow: hidden; }
 .dock-pane .dpanel[data-panel="charts"][data-density] .hb-row { height: 12px; margin: 0 0 4px; }
 .dock-pane .dpanel[data-panel="charts"][data-density] .hb-axis { height: 16px; }
 .dock-pane .dpanel[data-panel="charts"][data-density] .hb-axis span { top: 2px; }
 .dock-pane .dpanel[data-panel="charts"][data-density="compact"] .usage,
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .u-exp { gap: 5px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .u-exp { gap: 4px; }
 .dock-pane .dpanel[data-panel="charts"][data-density="compact"] .u-min { gap: 4px; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .chart-card .dh { margin-bottom: 2px; font-size: 9.5px; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hbars { padding: 5px 8px 0; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-row { height: 8px; margin: 0 0 3px; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-track { inset: 1px 0; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-fill { top: 1px; bottom: 1px; }
-.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-axis { height: 13px; font-size: 9.5px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .chart-card .dh { margin-bottom: 1px; font-size: 9px; line-height: 12px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hbars { padding: 3px 6px 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-row { height: 6px; margin: 0 0 2px; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-row:last-of-type { margin-bottom: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-track { inset: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-fill { top: 0; bottom: 0; }
+.dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-axis { height: 12px; font-size: 9px; }
 .dock-pane .dpanel[data-panel="charts"][data-density="compact"] .hb-axis span { top: 1px; }
+@container (min-width: 260px) {
+  .dock-pane .dpanel[data-panel="charts"][data-density="compact"][data-wide-short] .u-exp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; }
+}
 .dock-pane .dpanel[data-panel="charts"][data-density="ultrathin"] .u-exp,
 .dock-pane .dpanel[data-panel="charts"][data-density="ultrathin"] .u-min { display: none !important; }
 .dock-pane:has(> .dock-body > .dpanel[data-panel="charts"][data-density="ultrathin"]) > .dock-head { flex: 1 1 auto; height: auto; align-items: center; padding-top: 0; }

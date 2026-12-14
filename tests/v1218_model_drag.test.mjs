@@ -322,7 +322,7 @@ describe("v1.2.18 real headless Chrome: pointer-based model card reorder", { ski
   test("clicking the BURN / NORMAL / SAVE pill cycles priority and never starts a drag", async () => {
     const n0 = await page.evaluate("window.__prioCalls.length");
     const b = await page.evaluate(`(() => { const el = document.querySelector("#models .mcard [data-prio]"); const r = el.getBoundingClientRect(); return { id: el.dataset.prio, text: el.textContent.trim(), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    const NEXT = { BURN: "NORMAL", NORMAL: "SAVE", SAVE: "BURN" };
+    const NEXT = { BURN: "NORMAL", NORMAL: "SAVE", SAVE: "NORMAL" };
     await press(b);
     await page.mouse("mouseMoved", b.x + 8, b.y + 1); await page.evaluate(FRAMES_JS); // even a sloppy click on the pill is no drag
     assert.deepEqual(await page.evaluate(LEFTOVER_JS), CLEAN);

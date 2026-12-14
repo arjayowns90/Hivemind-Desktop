@@ -133,13 +133,13 @@ describe("v1.2.20 static wiring", () => {
     assert.match(css, /\.models-sec-head::before, \.models-sec-head::after \{ content: ""; flex: 1 1 auto; height: 1px; background: var\(--line\); \}/);
     assert.doesNotMatch(css, /\.mc-foot/);
   });
-  test("version 1.2.32 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.32");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.32");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.32"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.32"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.32/);
+    assert.equal(pkg.version, "1.2.33");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
     assert.match(pkg.scripts.test, /tests\/v1220_slim_model_cards\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.20") > 0 && cl.indexOf("## v1.2.20") < cl.indexOf("## v1.2.19"));
@@ -333,24 +333,30 @@ describe("v1.2.20 real headless Chrome: slim two-group model cards", { skip: BRO
   });
 
   for (const [label, sel] of [["Quota", Q], ["Budget, BYOK & Local", U]]) {
-    test(`clicking the pill on a ${label} card cycles BURN -> NORMAL -> SAVE and never starts a drag`, async () => {
+    test(`clicking the pill on a ${label} card steps BURN <-> NORMAL <-> SAVE and never starts a drag`, async () => {
       await reveal(sel);
-      const NEXT = { BURN: "NORMAL", NORMAL: "SAVE", SAVE: "BURN" };
       const id = await page.evaluate(`document.querySelector("${sel} [data-prio]").dataset.prio`);
       const seen = [];
-      for (let i = 0; i < 3; i++) {
+      let dir = 1;
+      const stepNext = (cur) => {
+        if (cur === "BURN") { dir = 1; return "NORMAL"; }
+        if (cur === "SAVE") { dir = -1; return "NORMAL"; }
+        return dir === -1 ? "BURN" : "SAVE";
+      };
+      for (let i = 0; i < 4; i++) {
         const b = await page.evaluate(`(() => { const el = document.querySelector('#models [data-prio="${id}"]'); const r = el.getBoundingClientRect(); return { text: el.textContent.trim(), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
         seen.push(b.text);
+        const expected = stepNext(b.text);
         const n0 = await page.evaluate("window.__prioCalls.length");
         await press(b);
         await page.mouse("mouseMoved", b.x + 8, b.y + 1); await page.evaluate(FRAMES_JS); // even a sloppy click is no drag
         assert.deepEqual(await page.evaluate(LEFTOVER_JS), CLEAN);
         await page.mouse("mouseMoved", b.x, b.y); await release(b.x, b.y);
-        await page.waitFor(`document.querySelector('#models [data-prio="${id}"]')?.textContent.trim() === "${NEXT[b.text]}"`, 5000);
-        assert.deepEqual(await page.evaluate(`window.__prioCalls.slice(${n0})`), [{ id, prio: NEXT[b.text].toLowerCase() }]);
-        assert.equal(demo.app.store.state.priorities[id], NEXT[b.text].toLowerCase());
+        await page.waitFor(`document.querySelector('#models [data-prio="${id}"]')?.textContent.trim() === "${expected}"`, 5000);
+        assert.deepEqual(await page.evaluate(`window.__prioCalls.slice(${n0})`), [{ id, prio: expected.toLowerCase() }]);
+        assert.equal(demo.app.store.state.priorities[id], expected.toLowerCase());
       }
-      assert.deepEqual([...seen].sort(), ["BURN", "NORMAL", "SAVE"], `${id} went through all three priorities`);
+      assert.deepEqual([...new Set(seen)].sort(), ["BURN", "NORMAL", "SAVE"], `${id} went through all three priorities`);
       assert.ok(await page.evaluate(`!!document.querySelector('${sel}[data-id="${id}"]')`), "the card stays in its group");
     });
   }

@@ -20,13 +20,17 @@ const waitTwoFrames = (page) =>
   page.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 
 describe("v1.2.31 narrow weekly day labels: unit + static", () => {
-  test("weeklyShortAxisNeeded switches based on plot width and font size", () => {
+  test("weeklyShortAxisNeeded switches based on plot width, font size, and measured label width", () => {
     assert.equal(weeklyShortAxisNeeded(100, 10.5), true);
     assert.equal(weeklyShortAxisNeeded(130, 10.5), true);
     assert.equal(weeklyShortAxisNeeded(170, 10.5), true);
-    assert.equal(weeklyShortAxisNeeded(190, 10.5), false);
+    assert.equal(weeklyShortAxisNeeded(190, 10.5), true);
+    assert.equal(weeklyShortAxisNeeded(240, 10.5), false);
     assert.equal(weeklyShortAxisNeeded(278, 10.5), false);
     assert.equal(weeklyShortAxisNeeded(0, 10.5), false);
+    // When actual rendered max label width is measured, decision is exact: 7 * (maxLabel + gap)
+    assert.equal(weeklyShortAxisNeeded(200, 10.5, 31), true);
+    assert.equal(weeklyShortAxisNeeded(250, 10.5, 31), false);
   });
 
   test("styles.css stays LF-only and never uses overflow-x: auto or overflow-x: scroll", () => {
@@ -63,6 +67,7 @@ describe("v1.2.31 Live Usage weekly day labels geometry (headless Chrome)", { sk
         return { text: s.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
       });
       const overlaps = [];
+      let minGap = Infinity;
       for (let i = 0; i < rects.length; i++) {
         for (let j = i + 1; j < rects.length; j++) {
           const a = rects[i], b = rects[j];
@@ -70,8 +75,9 @@ describe("v1.2.31 Live Usage weekly day labels geometry (headless Chrome)", { sk
             overlaps.push([a.text, b.text]);
           }
         }
+        if (i + 1 < rects.length) minGap = Math.min(minGap, rects[i + 1].left - rects[i].right);
       }
-      return { plotW: plot ? plot.getBoundingClientRect().width : 0, labels: rects.map((r) => r.text), overlaps };
+      return { plotW: plot ? plot.getBoundingClientRect().width : 0, labels: rects.map((r) => r.text), overlaps, minGap };
     })()`);
 
   before(async () => {
@@ -91,26 +97,41 @@ describe("v1.2.31 Live Usage weekly day labels geometry (headless Chrome)", { sk
     await rmDirRetry(path.dirname(demo?.dataDir || ""));
   });
 
-  test("widths 130, 160, 220, 320, 480 px: zero day-label overlaps, numbers-only at narrow, full labels at wide", async () => {
+  test("widths 120..480 px across fonts & UI scale: zero day-label overlaps or touching, numbers-only when full labels do not fit", async () => {
     const SHORT = ["1", "2", "3", "4", "5", "6", "7"];
     const FULL = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6", "Day 7"];
     const FIVE_H = ["1h", "2h", "3h", "4h", "5h"];
 
-    for (const w of [130, 160, 220, 320, 480]) {
-      await setRightWidth(w);
-      const wk = await measureAxis("#wkChart");
-      const fh = await measureAxis("#fhChart");
+    for (const cfg of [
+      { label: "system@100%", font: "system", scale: 100 },
+      { label: "mono@100%", font: "mono", scale: 100 },
+      { label: "system@120%", font: "system", scale: 120 },
+    ]) {
+      await page.evaluate(`window.__hmd.setAppearance({ font: ${JSON.stringify(cfg.font)}, scale: ${cfg.scale} }); true`);
+      await sleep(80);
+      await waitTwoFrames(page);
+      for (const w of [120, 150, 170, 190, 220, 320, 480]) {
+        await setRightWidth(w);
+        const wk = await measureAxis("#wkChart");
+        const fh = await measureAxis("#fhChart");
 
-      assert.deepEqual(wk.overlaps, [], `${w}px: no weekly day-label rectangles intersect`);
-      assert.deepEqual(fh.overlaps, [], `${w}px: no 5h label rectangles intersect`);
-      assert.deepEqual(fh.labels, FIVE_H, `${w}px: 5h labels remain unchanged`);
+        assert.ok(wk.plotW > 0, `${cfg.label} ${w}px: weekly chart stays visible`);
+        assert.ok(fh.plotW > 0, `${cfg.label} ${w}px: 5h chart stays visible`);
+        assert.deepEqual(wk.overlaps, [], `${cfg.label} ${w}px: no weekly day-label rectangles intersect`);
+        assert.ok(wk.minGap >= 1.5, `${cfg.label} ${w}px: weekly day labels do not touch (minGap=${wk.minGap.toFixed(1)}px)`);
+        assert.deepEqual(fh.overlaps, [], `${cfg.label} ${w}px: no 5h label rectangles intersect`);
+        assert.deepEqual(fh.labels, FIVE_H, `${cfg.label} ${w}px: 5h labels remain unchanged`);
 
-      if (w <= 160) {
-        assert.deepEqual(wk.labels, SHORT, `${w}px: narrow weekly axis uses plain numbers 1..7`);
-      } else {
-        assert.deepEqual(wk.labels, FULL, `${w}px: wide weekly axis keeps Day 1..Day 7`);
+        if (w <= 170) {
+          assert.deepEqual(wk.labels, SHORT, `${cfg.label} ${w}px: narrow weekly axis uses plain numbers 1..7`);
+        } else if (w >= 320) {
+          assert.deepEqual(wk.labels, FULL, `${cfg.label} ${w}px: wide weekly axis keeps Day 1..Day 7`);
+        }
       }
     }
+    await page.evaluate(`window.__hmd.setAppearance({ font: "system", scale: 100 }); true`);
+    await sleep(60);
+    await waitTwoFrames(page);
   });
 
   test("decision is container-based (works at wide window with narrow chart and vice versa, and after Minimal -> Expanded)", async () => {

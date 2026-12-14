@@ -2,6 +2,35 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.33
+
+**No more `spawn ENAMETOOLONG` with Gemini 4 Neon / Google Claude**
+- **Fixed:** picking **Gemini 4 Neon** or **Google Claude** (Antigravity `agy`) as the Fast Coordinator, Queen Bee,
+  Scout or a worker could fail at once with "Queen Bee unavailable: spawn ENAMETOOLONG": the whole prompt (system
+  prompt, rules, history and context) went on the command line and passed Windows' 32,767-character limit. agy now
+  gets the prompt over stdin (`--input-format text`), so its command line stays a few hundred characters at any
+  prompt size.
+- **Fixed:** agy's `--model` and `--effort` flags always agree now. agy rejects a pair like
+  `gemini-4-neon-medium --effort low`; the effort flag now repeats the model's own suffix (Max becomes Extra, and
+  Claude / Gemini Carbon top out at High).
+- **Fixed:** GitHub Copilot, Aider and OpenCode get a long prompt in a private temp file (deleted when the run ends)
+  instead of on the command line. Claude Code, Codex and Qwen already read the prompt from stdin.
+- **Fixed:** read-only runs (Queen Bee, Fast Coordinator, Scout) are now read-only on every CLI: Copilot denies
+  shell and write tools, Aider runs with `--dry-run`, and OpenCode uses its read-only `plan` agent. Haiku 4.5 never
+  gets an `--effort` flag, and Codex o-series minis top out at High effort.
+- **New:** a test checks every model in the Fast Coordinator and Scout pickers, across every provider and effort
+  choice: it saves and reloads cleanly, runs on the right CLI, sends valid model / effort flags, keeps the command
+  line under 4,000 characters with a 50,000-character prompt, and stays read-only.
+
+**Composer & panels**
+- **Fixed:** the ghost autocomplete **Tab** badge stays on the top suggestion line at any chat box height.
+- **Changed:** the model priority button now steps **Burn → Normal → Save → Normal → Burn** instead of jumping
+  straight from Save back to Burn.
+- **Fixed:** the Live Usage charts no longer vanish or overlap their day labels when the panel is made narrow. Day
+  labels switch to `1`–`7` when `Day 1`–`Day 7` would touch.
+- **Fixed:** the first click-and-drag on a panel divider sometimes did nothing. It now grabs on the first press for
+  every divider kind.
+
 ## v1.2.32
 
 **Faster Queen Bee: Fast Coordinator vs Deep Queen**

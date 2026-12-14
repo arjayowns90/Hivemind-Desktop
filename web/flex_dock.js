@@ -14,7 +14,7 @@ import {
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
-import { canBodyDrag, onScrollbar, clearResizeCursor } from "./hold_move.js";
+import { canBodyDrag, onScrollbar, clearResizeCursor, cssZoom } from "./hold_move.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
@@ -247,10 +247,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const pick = cells.filter((c) => c.dataset.px).sort((a, b) => Number(b.dataset.px) - Number(a.dataset.px))[0] || cells.filter((c) => c.dataset.fixed !== "collapsed").pop();
       if (pick) pick.style.flexGrow = "1";
     }
-    [...box.children].forEach((sp, j, all) => { // lines between two panes that cannot change size are not draggable
+    [...box.children].forEach((sp, j, all) => { // lines that cannot move in either direction are not draggable
       if (!sp.classList.contains("dock-splitter")) return;
-      const a = all[j - 1]?.dataset.fixed; const b = all[j + 1]?.dataset.fixed;
-      if ((a === "collapsed" || a === "rigid") && (b === "collapsed" || b === "rigid")) sp.dataset.fixed = "1";
+      const immovable = (el) => el?.classList?.contains("dock-cell") && (el.dataset.fixed === "collapsed" || el.dataset.fixed === "rigid");
+      const flexBefore = all.slice(0, j).some((el) => el.classList.contains("dock-cell") && !immovable(el));
+      const flexAfter = all.slice(j + 1).some((el) => el.classList.contains("dock-cell") && !immovable(el));
+      if ((immovable(all[j - 1]) && immovable(all[j + 1])) || !flexBefore || !flexAfter) sp.dataset.fixed = "1";
     });
     return box;
   }
@@ -730,7 +732,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const path = JSON.parse(box.dataset.path); const node = nodeAtPath(path);
     const dir = box.classList.contains("row") ? "row" : "col"; const axis = dir === "row" ? "w" : "h";
     const cells = [...box.children].filter((c) => c.classList.contains("dock-cell"));
-    const len = (el) => { const r = el.getBoundingClientRect(); return dir === "row" ? r.width : r.height; };
+    const z = cssZoom(box);
+    const len = (el) => { const r = el.getBoundingClientRect(); return (dir === "row" ? r.width : r.height) / z; };
     const kids = cells.map((c) => {
       const idx = JSON.parse(c.dataset.idx); const tn = node?.children[idx[idx.length - 1]];
       const px = len(c); const f = c.dataset.fixed;
@@ -745,14 +748,16 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return { path, node, dir, axis, cells, kids };
   }
   function startResize(e, sp) {
+    e.preventDefault?.();
     const box = sp.parentElement; const i = Number(sp.dataset.index);
+    const z = cssZoom(box);
     const info = splitInfo(box); const { dir, cells, kids } = info;
-    const br = box.getBoundingClientRect(); const groupPx = dir === "row" ? br.width : br.height;
+    const br = box.getBoundingClientRect(); const groupPx = (dir === "row" ? br.width : br.height) / z;
     const sr = sp.getBoundingClientRect();
-    const line0 = (dir === "row" ? (sr.left + sr.right) / 2 - br.left : (sr.top + sr.bottom) / 2 - br.top);
+    const line0 = ((dir === "row" ? (sr.left + sr.right) / 2 - br.left : (sr.top + sr.bottom) / 2 - br.top)) / z;
     const start = dir === "row" ? e.clientX : e.clientY;
     const lines = [...root.querySelectorAll(`.dock-split.${dir} > .dock-splitter`)].filter((x) => x.parentElement !== box && x.offsetParent)
-      .map((x) => { const r = x.getBoundingClientRect(); return (dir === "row" ? (r.left + r.right) / 2 - br.left : (r.top + r.bottom) / 2 - br.top); });
+      .map((x) => { const r = x.getBoundingClientRect(); return ((dir === "row" ? (r.left + r.right) / 2 - br.left : (r.top + r.bottom) / 2 - br.top)) / z; });
     const saved = cells.map((c) => c.style.flex);
     const splitters = [...box.children].filter((c) => c.classList.contains("dock-splitter"));
     sp.classList.add("drag"); root.classList.add("dock-resizing"); document.body.classList.add(dir === "row" ? "dock-resize-x" : "dock-resize-y", "dock-resizing");
@@ -790,7 +795,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       last = planDividerDrag(kids, i - 1, Math.round(at - line0), { row: dir === "row" });
     };
     const move = (ev) => {
-      const raw = (dir === "row" ? ev.clientX : ev.clientY) - start;
+      const raw = ((dir === "row" ? ev.clientX : ev.clientY) - start) / z;
       moved = Math.max(moved, Math.abs(raw));
       pend = { raw, alt: ev.altKey };
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; plan(); if (last) paint(last); else restore(); });
@@ -798,7 +803,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     let finished = false;
     const done = (ev, cancel) => {
       if (finished) return; finished = true;
-      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", lost); sp.removeEventListener("lostpointercapture", lost);
+      sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", lost); sp.removeEventListener("lostpointercapture", lost);
+      window.removeEventListener("pointermove", move, true);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("pointerup", up, true); window.removeEventListener("mouseup", up, true);
       window.removeEventListener("pointercancel", lost, true); window.removeEventListener("blur", lost, true);
@@ -818,10 +824,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       commitPlan(box, info, last, saved);
     };
     const up = (ev) => done(ev, false);
-    const lost = () => done(null, true); // pointercancel / capture lost without a pointerup: restore, never commit
+    const lost = (ev) => { if (ev?.type === "blur" && ev.target !== window) return; done(null, true); }; // only window blur / cancel / lost capture aborts
     const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); done(null, true); } };
     resizing = { cancel: () => done(null, true) };
-    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", lost); sp.addEventListener("lostpointercapture", lost);
+    sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", lost); sp.addEventListener("lostpointercapture", lost);
+    window.addEventListener("pointermove", move, true);
     window.addEventListener("keydown", key, true);
     // v1.2.10: the release / cancel may land outside the captured line (capture refused, focus lost): the window
     // always ends it too — done() is idempotent, so the line's own pointerup + these never double-commit

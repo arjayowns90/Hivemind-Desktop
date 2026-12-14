@@ -351,8 +351,11 @@ export function emptyMcpConfigPath(dir = os.tmpdir()) {
 export const CLAUDE_READONLY_TOOLS = "Read,Grep,Glob";
 export const CLAUDE_WEB_TOOLS = "WebSearch,WebFetch";
 
+/** v1.2.33: Claude Code models without an effort control (Haiku): never sent `--effort`, whatever the slot asked for. */
+export const CLAUDE_NO_EFFORT_RE = /^claude-haiku-/;
 export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false }) {
-  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", model || "claude-opus-5-5", ...(effort === NO_EFFORT ? [] : ["--effort", normEffort(effort, "medium")])];
+  const mid = model || "claude-opus-5-5";
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", mid, ...(effort === NO_EFFORT || CLAUDE_NO_EFFORT_RE.test(mid) ? [] : ["--effort", normEffort(effort, "medium")])];
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
@@ -371,27 +374,51 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
   return a;
 }
 
-/** agy model ids carry an effort suffix (e.g. claude-opus-5-5-high). */
-export function agyModelId(model, effort) {
+const AGY_SUFFIX_RE = /-(low|medium|high|xhigh)$/;
+/**
+ * v1.2.33: ONE canonical agy model id + effort pair. agy.exe rejects a model whose effort suffix disagrees with
+ * `--effort` (`gemini-4-neon-medium --effort low` -> "conflicts with --effort=low"), so the flag always repeats the
+ * suffix: an id that already carries a suffix keeps it (and its effort wins), "max" becomes "xhigh", and Claude /
+ * Gemini Carbon top out at "high". Orchestrator ids have no effort variants: effort null = no `--effort` flag at all.
+ */
+export function resolveAgyModel(model, effort) {
   const m = model || "gemini-4-neon";
-  if (/-(low|medium|high|xhigh)$/.test(m) || /orchestrator/.test(m)) return m;
+  if (/orchestrator/.test(m)) return { model: m, effort: null };
+  const own = AGY_SUFFIX_RE.exec(m);
+  if (own) return { model: m, effort: own[1] };
   let e = normEffort(effort, "medium");
   if (e === "max") e = "xhigh";
   if (e === "xhigh" && /^(claude|gemini-4-carbon)/.test(m)) e = "high";
-  return `${m}-${e}`;
+  return { model: `${m}-${e}`, effort: e };
 }
 
-export function buildAgyArgs({ prompt, model, effort, readOnly, resume, addDirs = [] }) {
-  const p = String(prompt || "");
-  const a = ["-p", p.startsWith("-") ? ` ${p}` : p, "--output-format", "stream-json", "--model", agyModelId(model, effort), "--effort", normEffort(effort, "medium")];
+/** agy model ids carry an effort suffix (e.g. claude-opus-5-5-high). */
+export function agyModelId(model, effort) { return resolveAgyModel(model, effort).model; }
+
+/**
+ * v1.2.33: the prompt is NEVER on the agy command line. It is piped over stdin (`--input-format text`, print mode
+ * implied by --output-format stream-json): a long Queen / Fast Coordinator prompt used to overflow the 32,767-char
+ * Windows command line and crashed the launch with ENAMETOOLONG. `prompt` is accepted for call-site compatibility only.
+ */
+export function buildAgyArgs({ model, effort, readOnly, resume, addDirs = [] } = {}) {
+  const r = resolveAgyModel(model, effort);
+  const a = ["--input-format", "text", "--output-format", "stream-json", "--model", r.model, ...(r.effort ? ["--effort", r.effort] : [])];
   if (resume) a.push("--conversation", resume);
   if (!readOnly) a.push("--dangerously-skip-permissions");
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
   return a;
 }
 
+/** v1.2.33: Codex reasoning effort for a model: "max" -> "xhigh"; o-series minis top out at "high". */
+export function codexEffort(model, effort) {
+  let e = normEffort(effort, "medium");
+  if (e === "max") e = "xhigh";
+  if (e === "xhigh" && /^o\d/.test(String(model || ""))) e = "high";
+  return e;
+}
+
 export function buildCodexArgs({ model, effort, readOnly, resume, cwd }) {
-  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${normEffort(effort, "medium") === "max" ? "xhigh" : normEffort(effort, "medium")}"`];
+  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${codexEffort(model || "gpt-6.3-astra", effort)}"`];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
   if (resume) return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
   return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];
@@ -405,22 +432,80 @@ export function buildQwenArgs({ model, readOnly }) {
   return a;
 }
 
-export function buildCopilotArgs({ prompt, model, readOnly }) {
-  const a = ["-p", String(prompt || "")];
+// ---------------------------------------------------------------- v1.2.33 long prompts never ride on argv
+/**
+ * Prompts longer than this never go on a command line for CLIs that cannot read stdin (Copilot `-p`, Aider, OpenCode):
+ * they are written to a private temp file instead (deleted when the run ends). Well under cmd.exe's 8,191-char line
+ * (non-Node `.cmd` launchers) and Windows CreateProcess's 32,767 chars, so a launch can never fail with ENAMETOOLONG.
+ */
+export const ARGV_PROMPT_MAX = 6000;
+/** The short instruction that points a file-reading CLI at its temp prompt file. */
+export function promptFileBootstrap(file) {
+  return `Your complete task, instructions and context are in the file ${file} - read that whole file first, then follow it exactly.`;
+}
+/** Write a long prompt to a fresh private temp dir. Returns { file, dir, cleanup() }. */
+export function writePromptFile(text, { tmpDir = os.tmpdir() } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmpDir, "hmd-prompt-"));
+  const file = path.join(dir, "task.md");
+  fs.writeFileSync(file, String(text || ""), { encoding: "utf8", mode: 0o600 });
+  let gone = false;
+  return { file, dir, cleanup() { if (gone) return; gone = true; try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } } };
+}
+
+/**
+ * Copilot `-p` ignores piped stdin, so a long prompt goes through `promptFile` ({ file, dir }): a short bootstrap on argv
+ * plus `--add-dir <dir>` so Copilot may read it. v1.2.33 read-only (Queen / Fast Coordinator / Scout): shell and write
+ * tools are explicitly denied (deny rules beat every allow), and `--allow-all-tools` is only for writable runs.
+ */
+export function buildCopilotArgs({ prompt, model, readOnly, promptFile = null }) {
+  const a = ["-p", promptFile ? promptFileBootstrap(promptFile.file) : String(prompt || "")];
+  if (promptFile) a.push("--add-dir", promptFile.dir);
   if (model) a.push("--model", model);
-  if (!readOnly) a.push("--allow-all-tools");
+  if (readOnly) a.push("--deny-tool=shell", "--deny-tool=write");
+  else a.push("--allow-all-tools");
   return a;
 }
 
-export function buildGenericArgs(cli, { prompt, readOnly, model } = {}) {
+export function buildGenericArgs(cli, { prompt, readOnly, model, promptFile = null } = {}) {
   // v1.2.28: a picked / discovered model is passed with the CLI's own flag (aider --model <id>; opencode run -m
   // <provider/model>). Never a flag-looking id: the caller checked isValidModelId (no leading "-").
+  // v1.2.33: a long prompt rides in promptFile (aider --message-file / opencode --file + short bootstrap); read-only
+  // runs use aider --dry-run (never modifies files) and the opencode read-only "plan" agent.
   const m = typeof model === "string" && model && !model.startsWith("-") ? model : "";
   switch (cli) {
-    case "aider": return ["--message", String(prompt || ""), "--yes-always", "--no-auto-commits", ...(m ? ["--model", m] : [])];
-    case "opencode": return m ? ["run", "-m", m, String(prompt || "")] : ["run", String(prompt || "")];
+    case "aider": return [...(promptFile ? ["--message-file", promptFile.file] : ["--message", String(prompt || "")]), "--yes-always", "--no-auto-commits", ...(readOnly ? ["--dry-run"] : []), ...(m ? ["--model", m] : [])];
+    case "opencode": return ["run", ...(m ? ["-m", m] : []), ...(readOnly ? ["--agent", "plan"] : []), ...(promptFile ? [promptFileBootstrap(promptFile.file), "--file", promptFile.file] : [String(prompt || "")])];
     default: return [];
   }
+}
+
+/** v1.2.33: total command-line length of a spawn (program + args, one separator each). */
+export function argvLength(file, args = []) { return [file, ...args].reduce((n, s) => n + String(s).length + 1, 0); }
+
+/**
+ * v1.2.33: the exact CLI invocation of one run: { args, stdinText, parserKind, promptFile }. startRun spawns exactly
+ * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
+ * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
+ */
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir } = {}) {
+  const text = String(fullPrompt || "");
+  const long = text.length > ARGV_PROMPT_MAX;
+  let args; let stdinText = text; let parserKind = "text"; let promptFile = null;
+  const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
+  switch (provider?.runner) {
+    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; break; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+    case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs }); parserKind = "agy"; break; // v1.2.33: prompt over stdin
+    case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd }); parserKind = "codex"; break;
+    case "qwen": args = buildQwenArgs({ model, readOnly }); break;
+    case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;
+    case "generic": {
+      if (provider.cli === "aider" || provider.cli === "opencode") { args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model, promptFile: fileIfLong() }); stdinText = null; }
+      else args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model });
+      break;
+    }
+    default: throw new Error(`unknown runner '${provider?.runner}'`);
+  }
+  return { args, stdinText, parserKind, promptFile };
 }
 
 // ---------------------------------------------------------------- stream parsers
@@ -628,20 +713,9 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
 
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
-  let args; let stdinText = fullPrompt; let parserKind = "text";
-  switch (provider.runner) {
-    case "claude": args = buildClaudeArgs({ model: m, effort: eff, readOnly: ro, resume, addDirs, web: web === true }); parserKind = "claude"; break; // v1.2.14: web = WebSearch + WebFetch for a read-only run
-    case "agy": args = buildAgyArgs({ prompt: fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs }); stdinText = null; parserKind = "agy"; break;
-    case "codex": args = buildCodexArgs({ model: m, effort: eff, readOnly: ro, resume, cwd }); parserKind = "codex"; break;
-    case "qwen": args = buildQwenArgs({ model: m, readOnly: ro }); break;
-    case "copilot": args = buildCopilotArgs({ prompt: fullPrompt, model: m, readOnly: ro }); stdinText = null; break;
-    case "generic": {
-      args = buildGenericArgs(provider.cli, { prompt: fullPrompt, readOnly: ro, model: m });
-      if (provider.cli === "aider" || provider.cli === "opencode") stdinText = null;
-      break;
-    }
-    default: throw new Error(`unknown runner '${provider.runner}'`);
-  }
+  // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web });
+  const cleanupPrompt = () => promptFile?.cleanup();
   const parser = createStreamParser(parserKind);
   const rawLines = []; let stderr = "";
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
@@ -656,12 +730,15 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
   });
   const finish = ({ code, stopped, error }) => {
+    cleanupPrompt();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
     return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || null, providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
   if (provider.runner !== "claude") {
-    const { runId, pid, done } = spawnNow(null);
+    let h;
+    try { h = spawnNow(null); } catch (e) { cleanupPrompt(); throw e; }
+    const { runId, pid, done } = h;
     return { runId, pid, promise: done.then(finish) };
   }
 
@@ -693,5 +770,6 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
 
 /** For logs: show args without the prompt text. */
 function redactArgs(args) {
-  return args.map((a, i) => (i > 0 && (args[i - 1] === "-p" || args[i - 1] === "--message" || args[i - 1] === "run") && a.length > 40 ? `<prompt ${a.length} chars>` : a));
+  // v1.2.33: any very long argument is prompt text too (opencode's prompt may follow -m <model> / --agent plan)
+  return args.map((a, i) => ((i > 0 && (args[i - 1] === "-p" || args[i - 1] === "--message" || args[i - 1] === "run") && a.length > 40) || a.length > 200 ? `<prompt ${a.length} chars>` : a));
 }

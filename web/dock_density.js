@@ -66,7 +66,8 @@ export function createDockDensity({ panels, contents = {}, levels = {} }) {
   function needOf(el, body) {
     el.classList.add("dd-measure");
     const cs = getComputedStyle(body);
-    const h = el.getBoundingClientRect().height + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    // offsetHeight stays in the same unzoomed CSS pixel space as body.clientHeight under --ui-scale / zoom.
+    const h = el.offsetHeight + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
     el.classList.remove("dd-measure");
     return Math.ceil(h);
   }
@@ -79,7 +80,7 @@ export function createDockDensity({ panels, contents = {}, levels = {} }) {
     const inner = contents[id] || [];
     const allowed = levels[id]?.() || DENSITY_LEVELS[id];
     const order = DENSITY_LEVELS[id];
-    const cur = order.indexOf(was);
+    const cur = allowed.includes(was) ? order.indexOf(was) : -1;
     const measured = MEASURED_PANELS.includes(id);
     let lastFits = true; const rooms = {};
     const lv = pickDensity(allowed, (level) => {

@@ -8,7 +8,7 @@
 // comment pins and a compact comment list. Every change is reported through onAnnotate(target, state, img).
 
 import { beginResize } from "./hold_move.js";
-import { frameCoalescer } from "./hold_move.js"; // v1.2.13: one --sp-w write per animation frame
+import { frameCoalescer, cssZoom } from "./hold_move.js"; // v1.2.13: one --sp-w write per animation frame
 import { pinToBottom } from "./render_utils.js"; // v1.2.13: transcript bottom settles with content-visibility
 import { createImageAnnotator, ANNO_COLORS, ANNO_COLOR_NAMES } from "./image_annotator.js"; // v1.2.18 Wave 3
 
@@ -32,9 +32,10 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   root.tabIndex = -1; // focusable (Ctrl+Z undo while annotating) but never a Tab stop / pane-drag exclusion
 
   const savedW = Number(storage?.getItem?.("hmd_sp_w")) || 0;
-  const maxWidth = () => Math.max(SP_MIN, Math.round((host.getBoundingClientRect().width || 900) * SP_MAX_FRAC));
+  let dragScale = 1;
+  const maxWidth = () => Math.max(SP_MIN, Math.round(((host.getBoundingClientRect().width / cssZoom(host)) || 900) * SP_MAX_FRAC));
   const setWidth = (w, max = maxWidth()) => {
-    const px = Math.round(Math.max(SP_MIN, Math.min(max, w)));
+    const px = Math.round(Math.max(SP_MIN, Math.min(max, w / dragScale)));
     host.style.setProperty("--sp-w", `${px}px`);
     return px;
   };
@@ -199,13 +200,15 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const x0 = e.clientX; const w0 = root.getBoundingClientRect().width; const max = maxWidth();
-    let w = Math.round(w0); let x = x0;
+    dragScale = cssZoom(root);
+    let w = Math.round(w0 / dragScale); let x = x0;
     const frame = frameCoalescer(() => { w = setWidth(w0 + (x0 - x), max); });
     beginResize(e, grip, {
       axis: "x",
       onMove: (ev) => { x = ev.clientX; frame.schedule(); },
       onEnd: () => {
         frame.flush();
+        dragScale = 1;
         try { storage?.setItem?.("hmd_sp_w", String(w)); } catch { /* storage blocked */ }
         try { onUserResize?.(w); } catch { /* caller bug never breaks the drag */ }
         if (mode === "image") applyZoom();

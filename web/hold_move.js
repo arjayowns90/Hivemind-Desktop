@@ -59,6 +59,23 @@ export function canBodyDrag(target, { inHead = false, alt = false } = {}) {
 // can never get stuck. The press is stopped from reaching any ancestor pane-drag / hold listener, and endResize() runs
 // on whichever comes first: pointerup / pointercancel / mouseup / lost pointer capture / window blur / Escape.
 export const RESIZE_BODY_CLASSES = Object.freeze(["dock-resize-x", "dock-resize-y", "dock-resizing"]);
+/** Effective CSS zoom factor on `el` (1 at 100 % UI scale). Converts viewport rects / pointer deltas to CSS px. */
+export function cssZoom(el) {
+  if (!el) return 1;
+  if (Number.isFinite(el.currentCSSZoom) && el.currentCSSZoom > 0) return el.currentCSSZoom;
+  const ow = el.offsetWidth;
+  if (ow > 0 && el.getBoundingClientRect) {
+    const z = el.getBoundingClientRect().width / ow;
+    if (Number.isFinite(z) && z > 0.1 && z < 10) return z;
+  }
+  const root = el.ownerDocument?.documentElement;
+  const gcs = el.ownerDocument?.defaultView?.getComputedStyle || (typeof getComputedStyle === "function" ? getComputedStyle : null);
+  if (root && gcs) {
+    const z = parseFloat(gcs(root).getPropertyValue("--ui-scale"));
+    if (Number.isFinite(z) && z > 0.1 && z < 10) return z;
+  }
+  return 1;
+}
 // v1.2.13: background work (SSE state / metrics redraws, scrubber re-measure) waits while any divider is dragged and
 // runs once right after the drag ends (onResizeEnd listeners fire whenever the resize classes are cleared).
 const resizeEndFns = new Set();
@@ -110,7 +127,7 @@ export function beginResize(e, handle, { axis = "x", onMove, onEnd } = {}) {
   let ended = false;
   const move = (ev) => { if (!ended) onMove?.(ev); };
   const up = (ev) => endResize(ev, false);
-  const lost = (ev) => endResize(ev, true);
+  const lost = (ev) => { if (ev?.type === "blur" && ev.target !== win) return; endResize(ev, true); };
   const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); endResize(ev, true); } };
   function endResize(ev = null, cancelled = false) {
     if (ended) return; ended = true;

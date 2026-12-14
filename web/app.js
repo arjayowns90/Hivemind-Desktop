@@ -14,7 +14,7 @@ import { createUsage } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove, beginResize } from "./hold_move.js";
-import { frameCoalescer, isResizing, onResizeEnd } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
+import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
 import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
@@ -34,6 +34,7 @@ import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
+import { createPriorityCycle } from "./priority_cycle.js";
 import { createTurnScrubber } from "./turn_scrubber.js";
 import { modelsRefreshToast } from "./model_drag.js"; // v1.2.28 one-click "Update Models" toast text
 import { createDockDensity, DENSITY_PANELS } from "./dock_density.js"; // v1.2.30 right-dock auto density (no inner scrollbars)
@@ -201,8 +202,20 @@ dockDensity = createDockDensity({
   contents: { charts: [$("#usage")], models: [$("#models")], protocol: [$("#waveBox"), $("#workTimers")], bees: [$("#bees")] },
   // an opened ⏱ timer panel always shows (the ultrathin toolbar row has no room for it)
   // a card / chip drag owns #models: its density stays put until the drop (no reflow under the pointer)
-  levels: { protocol: () => ($("#wtPanel")?.hidden === false ? ["normal", "compact"] : null),
-    models: () => (modelDrag?.isDragging() ? [document.querySelector('.dpanel[data-panel="models"]')?.dataset.density || "normal"] : null) },
+  // Live Usage only folds into its ultrathin header-pill strip when genuinely dragged below 100 px tall AND wide enough
+  // (> 220 px) for the header % chips to stay visible; otherwise keep the charts visible (scrolling vertically if needed).
+  levels: {
+    charts: () => {
+      const el = document.querySelector('.dpanel[data-panel="charts"]');
+      const pane = el?.closest(".dock-pane");
+      if (!pane) return null;
+      const h = pane.clientHeight; const w = pane.clientWidth;
+      el.toggleAttribute("data-wide-short", h < 170 && w >= 260);
+      return h < 100 && w > 220 ? null : ["normal", "compact"];
+    },
+    protocol: () => ($("#wtPanel")?.hidden === false ? ["normal", "compact"] : null),
+    models: () => (modelDrag?.isDragging() ? [document.querySelector('.dpanel[data-panel="models"]')?.dataset.density || "normal"] : null),
+  },
 });
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
@@ -435,6 +448,7 @@ let appearanceSaveT = 0; let appearancePatch = {};
 function persistAppearance(patch) {
   appearance = withDefaults({ ...appearance, ...patch });
   applyAppearance(appearance); rerenderColored();
+  if ("scale" in patch || "font" in patch || "density" in patch) dockDensity?.schedule();
   if ("windowEffect" in patch) applyWindowEffect(appearance.windowEffect);
   if ("cliIcons" in patch) { renderSidebar(); renderChat(); } // v1.2.4 custom CLI chat icons
   Object.assign(appearancePatch, patch);
@@ -750,6 +764,9 @@ function renderGhost() {
   g.dataset.suggestion = sug;
   // pixel-align with the textarea's own text box (offsets, padding, font) inside #composerBox
   const cs = getComputedStyle(box);
+  const lineH = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 13) * 1.5;
+  const innerH = box.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+  g.classList.toggle("cg-single", innerH < lineH * 1.8);
   Object.assign(g.style, { left: `${box.offsetLeft}px`, top: `${box.offsetTop}px`, width: `${box.clientWidth}px`, height: `${box.clientHeight}px`,
     paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft,
     fontFamily: cs.fontFamily, fontSize: cs.fontSize, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing });
@@ -2558,12 +2575,13 @@ function applyComposerHeight(content, forceMulti = false) {
     if (e.button !== 0) return;
     // v1.2.13: start height, max height and the text's own height are read ONCE on press (none of them change while
     // the line is dragged); pointermoves only store the latest y and one height write lands per animation frame.
-    const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height;
-    const maxH = Math.max(COMPOSER_MAX_PX, Math.round(($("#view-chat").getBoundingClientRect().height || 600) * 0.7));
+    const z = cssZoom(composer);
+    const y0 = e.clientY; const h0 = composer.getBoundingClientRect().height / z;
+    const maxH = Math.max(COMPOSER_MAX_PX, Math.round((($("#view-chat").getBoundingClientRect().height / z) || 600) * 0.7));
     const prevH = composer.style.height; composer.style.height = "auto"; const content = composer.value ? composer.scrollHeight : COMPOSER_MIN_PX; composer.style.height = prevH;
-    const snapMin = $("#composerBox").classList.contains("multi") ? COMPOSER_MULTI_MIN_PX : COMPOSER_MIN_PX + 5;
+    const snapMin = $("#composerBox").classList.contains("multi") ? COMPOSER_MULTI_MIN_PX : COMPOSER_MIN_PX + 1;
     let y = y0;
-    const frame = frameCoalescer(() => { const h = Math.round(Math.max(0, Math.min(maxH, h0 + (y0 - y)))); composerManual = h < snapMin ? null : h; applyComposerHeight(content); });
+    const frame = frameCoalescer(() => { const h = Math.round(Math.max(0, Math.min(maxH, h0 + (y0 - y) / z))); composerManual = h < snapMin ? null : h; applyComposerHeight(content); });
     beginResize(e, grip, {
       axis: "y",
       onMove: (ev) => { y = ev.clientY; frame.schedule(); },
@@ -3504,7 +3522,7 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
   beforeEdit: () => { if (POPOUT) { toast("The Commands strip edits the main window's chat — re-dock it to use", { ms: 2600 }); return; } if (!dock.isVisible("chat")) setTab("chat"); },
 });
 $("#cmdStrip").addEventListener("click", () => autosizeComposer());
-const PRIO_NEXT = { burn: "normal", normal: "save", save: "burn" };
+const prioCycle = createPriorityCycle();
 // v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
 const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey && !p.needsSignIn; // v1.2.21: BYOK w/o key stays hidden; v1.2.22: + waiting on sign-in
 let modelDrag = null; let pendingModelsRender = false;
@@ -3513,11 +3531,12 @@ function renderModels() {
   if (modelDrag?.isDragging()) { pendingModelsRender = true; return; }
   pendingModelsRender = false;
   const all = S.prov?.providers || [];
+  prioCycle.observe(all);
   // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
   // stays each provider's true global priority rank; a drag reorders only within its own section.
   const { quota, unmetered, hidden, needsSignIn, needsApiKey, notInstalled } = splitModelGroups(all);
   // v1.2.30: .mc-short + .mc-pct only show in the compact / ultra-thin chip forms ("#1 G-Opus 52% NORMAL", web/dock_density.js)
-  const head = (p, n, col, pct = null) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-short">${esc(shortName(p.id))}</span>${pct == null ? "" : `<span class="mc-pct">${esc(fmtPct(pct))}</span>`}<span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to cycle BURN → NORMAL → SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
+  const head = (p, n, col, pct = null) => `<div class="mc-head"><span class="n" style="color:${col}">#${n}</span><span class="mc-short">${esc(shortName(p.id))}</span>${pct == null ? "" : `<span class="mc-pct">${esc(fmtPct(pct))}</span>`}<span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to step BURN ↔ NORMAL ↔ SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
   const card = (p, quotaCard) => {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const tier = p.tier === "local" ? "local · free" : p.tier;
@@ -3576,8 +3595,9 @@ function renderModels() {
       setupSignIn(cli, false); return;
     }
     const b = e.target.closest("[data-prio]"); if (!b) return;
-    const p = S.prov.providers.find((x) => x.id === b.dataset.prio);
-    try { await api("/api/priority", { id: p.id, prio: PRIO_NEXT[p.prio] || "normal" }); await refreshProviders(); } catch (err) { toast(err.message, { error: true }); }
+    const p = S.prov.providers.find((x) => x.id === b.dataset.prio); if (!p) return;
+    const next = prioCycle.peek(p.id, p.prio);
+    try { await api("/api/priority", { id: p.id, prio: next.prio }); prioCycle.commit(p.id, next.prio, next.dir); await refreshProviders(); } catch (err) { toast(err.message, { error: true }); }
   });
 }
 /** v1.2.15: is any work running right now (a busy thread, a thinking Queen / Direct reply, queued or buzzing bees)? */

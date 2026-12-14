@@ -55,12 +55,15 @@ const WINDOWS = {
   "7d": { pct: "weeklyPct", pace: "weeklyPacePct", reset: "weeklyResetsAt", ms: WEEK_MS, segments: 7, axis: [1, 2, 3, 4, 5, 6, 7].map((d) => `Day ${d}`), shortAxis: [1, 2, 3, 4, 5, 6, 7].map(String) },
   "5h": { pct: "fiveHPct", pace: "fiveHPacePct", reset: "fiveHResetsAt", ms: FIVE_H_MS, segments: 5, axis: ["1h", "2h", "3h", "4h", "5h"] },
 };
-/** True when the weekly chart plot is too narrow for all 7 "Day 1".."Day 7" labels without overlap. */
-export function weeklyShortAxisNeeded(plotWidthPx, fontSizePx = 10.5) {
+const AXIS_MIN_GAP_PX = 4;
+/** True when the weekly chart plot is too narrow for all 7 "Day 1".."Day 7" labels without touching or overlapping. */
+export function weeklyShortAxisNeeded(plotWidthPx, fontSizePx = 10.5, measuredMaxLabelPx = null) {
   const w = Number(plotWidthPx);
   if (!Number.isFinite(w) || w <= 0) return false;
+  const maxLbl = Number(measuredMaxLabelPx);
+  if (Number.isFinite(maxLbl) && maxLbl > 0) return w < 7 * (maxLbl + AXIS_MIN_GAP_PX);
   const fs = Number.isFinite(Number(fontSizePx)) && Number(fontSizePx) > 0 ? Number(fontSizePx) : 10.5;
-  return w < Math.ceil(fs * 17.6);
+  return w < Math.ceil(7 * (fs * 2.55 + AXIS_MIN_GAP_PX));
 }
 const usageOf = (p) => p?.usage || {};
 /**
@@ -188,6 +191,25 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   root.addEventListener("pointerdown", () => { tip.hidden = true; });
 
   // ---------------------------------------------------------------- responsive weekly axis
+  let measureCtx = null;
+  function measureMaxLabelPx(axis, labels) {
+    try {
+      if (!measureCtx && typeof document !== "undefined") measureCtx = document.createElement("canvas").getContext("2d");
+      if (!measureCtx) return null;
+      const cs = getComputedStyle(axis);
+      const font = cs.font && cs.font.trim()
+        ? cs.font
+        : `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${cs.fontSize || "10.5px"} ${cs.fontFamily || "sans-serif"}`;
+      measureCtx.font = font;
+      const ls = parseFloat(cs.letterSpacing) || 0;
+      let max = 0;
+      for (const text of labels) {
+        const tw = measureCtx.measureText(text).width + Math.max(0, text.length - 1) * ls;
+        if (tw > max) max = tw;
+      }
+      return max > 0 ? max : null;
+    } catch { return null; }
+  }
   function syncWeeklyAxis() {
     const plot = q("#wkChart")?.querySelector(".hb-plot");
     const axis = plot?.querySelector(".hb-axis");
@@ -195,7 +217,8 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     const w = plot.clientWidth;
     if (!w) return;
     const fs = parseFloat(getComputedStyle(axis).fontSize) || 10.5;
-    const short = weeklyShortAxisNeeded(w, fs);
+    const maxLbl = measureMaxLabelPx(axis, WINDOWS["7d"].axis);
+    const short = weeklyShortAxisNeeded(w, fs, maxLbl);
     const want = short ? "short" : "full";
     if (plot.dataset.axis === want) return;
     plot.dataset.axis = want;
@@ -206,6 +229,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   if (typeof ResizeObserver === "function" && q("#wkChart")) {
     new ResizeObserver(() => syncWeeklyAxis()).observe(q("#wkChart"));
   }
+  root.closest?.(".dpanel")?.addEventListener("hmd-density", () => syncWeeklyAxis());
 
   // ---------------------------------------------------------------- render
   function render() {
