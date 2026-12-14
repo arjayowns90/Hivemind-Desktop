@@ -41,6 +41,7 @@ export function createSettings({ getState, getProviders, applyStyle, onSaved, on
       council: { seats: [...(s.council?.seats || [])], quick: [...(s.council?.quick || [])] },
       voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ...(s.voice || {}) }, displayName: s.displayName || "",
       modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
+      planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
     back.innerHTML = `<div class="modal" role="dialog" aria-label="Settings">
       <nav class="set-nav"><h2>Settings</h2>${SECTIONS.map(([id, t]) => `<button data-sec="${id}">${t}</button>`).join("")}</nav>
@@ -269,6 +270,7 @@ ${customizer ? customizerHtml() : ""}`;
         ${modelsSection(provs)}`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
       c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
+      c.querySelectorAll("[data-planlabel]").forEach((i) => (i.oninput = () => { const k = i.dataset.planlabel; const v = i.value.trim(); if (v) draft.planLabels[k] = v.slice(0, 40); else delete draft.planLabels[k]; }));
       c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; }));
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
@@ -557,7 +559,20 @@ ${customizer ? customizerHtml() : ""}`;
     }).join("");
     return `<div class="set-sec"><h3>Models</h3><p class="desc">Pull new models from your CLIs, local servers &amp; the GitHub model catalog — no app update needed. A Default model pin keeps a seat on that model.</p>
       <div class="rules-row"><button type="button" class="btn sm" data-models-refresh>↻ Update Models</button></div>
-      ${rows ? `<div class="grid2">${rows}</div>` : `<p class="desc">No CLI seats installed.</p>`}</div>`;
+      ${rows ? `<div class="grid2">${rows}</div>` : `<p class="desc">No CLI seats installed.</p>`}</div>
+      ${planLabelsSection(provs)}`;
+  }
+
+  /** v1.2.29: optional "Plan label" per seat (shown as "Plan: …" in the usage + model card tooltips). Empty = auto. */
+  function planLabelsSection(provs) {
+    const seats = (provs?.providers || []).filter((p) => p && p.id && p.tier !== "local" && (p.available || draft.planLabels[p.id]));
+    if (!seats.length) return "";
+    const rows = seats.map((p) => {
+      const auto = p.plan?.auto || p.plan?.label || "";
+      return `<label class="field">${esc(longName(p.id))}<input type="text" maxlength="40" data-planlabel="${esc(p.id)}" placeholder="${esc(auto ? `Auto: ${auto}` : "Auto")}" value="${esc(draft.planLabels[p.id] || "")}"></label>`;
+    }).join("");
+    return `<div class="set-sec"><h3>Plan labels</h3><p class="desc">Shown as <b>Plan:</b> in the Live Usage and Model Controls hover tooltips. Claude &amp; Codex plans are detected automatically — label Google, Copilot or Qwen plans yourself (e.g. Google AI Ultra, Copilot Pro). Leave empty for auto.</p>
+      <div class="grid2">${rows}</div></div>`;
   }
 
   function localModelOptions(provs) {
@@ -574,7 +589,7 @@ ${customizer ? customizerHtml() : ""}`;
     const msg = back.querySelector("[data-msg]");
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
-      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec }, modelPins: draft.modelPins });
+      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec }, modelPins: draft.modelPins, planLabels: draft.planLabels });
       msg.textContent = "Saved"; msg.className = "set-msg ok";
       onSaved?.();
     } catch (e) { msg.textContent = e.message; msg.className = "set-msg err"; }

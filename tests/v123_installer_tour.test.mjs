@@ -541,14 +541,14 @@ describe("v1.2.3 Wave 3: docs, version and privacy", () => {
     for (const must of ["Failed to locate your files", "duplicates", "system tray", "Replay Quick Tour", "Keybinds"]) assert.ok(faq.includes(must), `FAQ: ${must}`);
     for (const must of ["Quick Search", "edge tab", "Start with Windows", "Quick Tour", "Import Chats from Other", "Export as Markdown", "(CHANGELOG.md)"]) assert.ok(readme.includes(must), `README: ${must}`);
     const versions = [...log.matchAll(/^## (v\d+\.\d+\.\d+)$/gm)].map((m) => m[1]);
-    assert.deepEqual(versions, ["v1.2.28", "v1.2.27", "v1.2.26", "v1.2.25", "v1.2.24", "v1.2.23", "v1.2.22", "v1.2.21", "v1.2.20", "v1.2.19", "v1.2.18", "v1.2.17", "v1.2.16", "v1.2.15", "v1.2.14", "v1.2.13", "v1.2.12", "v1.2.11", "v1.2.10", "v1.2.9", "v1.2.8", "v1.2.7", "v1.2.6", "v1.2.5", "v1.2.4", "v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0"]);
+    assert.deepEqual(versions, ["v1.2.29", "v1.2.28", "v1.2.27", "v1.2.26", "v1.2.25", "v1.2.24", "v1.2.23", "v1.2.22", "v1.2.21", "v1.2.20", "v1.2.19", "v1.2.18", "v1.2.17", "v1.2.16", "v1.2.15", "v1.2.14", "v1.2.13", "v1.2.12", "v1.2.11", "v1.2.10", "v1.2.9", "v1.2.8", "v1.2.7", "v1.2.6", "v1.2.5", "v1.2.4", "v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0"]);
   });
 
-  test("version stays 1.2.28 everywhere; zero npm dependencies", () => {
+  test("version stays 1.2.29 everywhere; zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.28");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.28");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.28"$/m);
+    assert.equal(pkg.version, "1.2.29");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v123_installer_tour\.test\.mjs/);
   });

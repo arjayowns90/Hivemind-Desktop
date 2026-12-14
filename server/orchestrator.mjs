@@ -521,6 +521,7 @@ export class Orchestrator {
     // and the per-thread Queen lock (one Queen / Direct process per thread, so a CLI session is never resumed twice).
     this.userStopped = new Set(); this.runIdOf = new Map(); this.threadQueens = new Map();
     this.turns = new Map(); this.heldQueues = new Set(); this.queenLocks = new Map();
+    this.protocolHeldQueues = new Set(); // v1.2.29: thread queues held by END NOW (released by a Start Work timer)
     this.inFlight = new Set(); // bees launched and not yet finished (incl. the gap between a run and its steer relaunch)
   }
 
@@ -728,7 +729,7 @@ export class Orchestrator {
     if (!this.store.getThread(threadId)) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const turns = [...(this.turns.get(threadId) || [])];
     for (const t of turns) t.stopped = true;
-    if (this.messageQueues.get(threadId)?.length) this.heldQueues.add(threadId);
+    if (this.messageQueues.get(threadId)?.length) { this.heldQueues.add(threadId); this.protocolHeldQueues.delete(threadId); } // v1.2.29: a user Stop hold outlives a Start timer
     this.quotaPaused.delete(threadId); // v1.2.26 audit: a stopped thread must never be auto-resumed at the next quota reset
     const ids = new Set(this.queenRunsOf(threadId));
     for (const w of this.store.state?.workers || []) {
@@ -1452,12 +1453,31 @@ export class Orchestrator {
     for (const turns of this.turns.values()) for (const t of turns) t.stopped = true;
     // v1.2.26 audit: really HOLD every thread's message queue. Before, each stopped turn's `finally` drained the next
     // queued message, so END NOW replayed every queued message one after another as fresh Queen turns.
-    for (const [tid, list] of this.messageQueues.entries()) if (list?.length) this.heldQueues.add(tid);
+    for (const [tid, list] of this.messageQueues.entries()) if (list?.length) { this.heldQueues.add(tid); this.protocolHeldQueues.add(tid); }
     for (const tid of new Set([...this.turns.keys(), ...this.messageQueues.keys()])) this.emitQueue(tid);
     for (const wid of this.activeWorkers) this.userStopped.add(wid);
     this.quotaPaused.clear();
     return this.cancelQueued(reason);
   }
+
+  /**
+   * v1.2.29 Start Work timer: release the thread queues END NOW held (never a queue the user held with Stop later on)
+   * and dispatch their next message. Returns the thread ids that started a queued message.
+   */
+  releaseProtocolHolds() {
+    const started = [];
+    for (const tid of [...this.protocolHeldQueues]) {
+      this.protocolHeldQueues.delete(tid);
+      if (!this.heldQueues.has(tid)) continue;
+      this.heldQueues.delete(tid);
+      this.emitQueue(tid);
+      try { if (this.drainQueue(tid)) started.push(tid); } catch (e) { this.emit("error", { threadId: tid, error: `queued message not sent: ${String(e?.message || e)}` }); }
+    }
+    return started;
+  }
+
+  /** v1.2.29: does this thread have queued (waiting) messages? */
+  hasQueued(threadId) { return Boolean(this.messageQueues.get(threadId)?.length); }
 
   /**
    * v1.2.24 automatic quota-reset resume: when a provider window resets under `full_tilt` or `normal` (never

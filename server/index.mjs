@@ -20,6 +20,7 @@ import { MetricsService } from "./metrics.mjs";
 import { TerminalManager, TERMINAL_KINDS, SIGNIN_LAUNCH_CMDS, launchSignInTerminal, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
+import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
@@ -35,6 +36,7 @@ import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from
 import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
+import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -132,6 +134,7 @@ export async function startServer({
   runners = realRunners,
   discover = null,
   telemetryPaths = {},
+  planPaths = {}, // v1.2.29 { claudeCredsPath, codexSessionsDir } for the Plan tooltip rows (tests inject temp files)
   agyRunner = undefined,
   webDir = path.join(ROOT, "web"),
   discoveryTtlMs = 5 * 60_000,
@@ -160,6 +163,7 @@ export async function startServer({
   imageFetch = undefined, // v1.2.18 Wave 4: injectable fetch for API-key image generation (tests)
   browserOptions = {}, // v1.2.22 built-in browser: { browserPath, findBrowser, loadTimeoutMs, autoBrowse } (tests)
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
+  workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -565,16 +569,43 @@ export async function startServer({
     refreshSignIn("auth_error", cli);
   };
 
+  // ---- v1.2.29 Plan / subscription tier per seat (only non-secret plan fields are read; 60 s cache, overrides live)
+  const planPath = (key, fallback) => {
+    if (planPaths[key] !== undefined) return planPaths[key] || null;
+    if (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir()) return null; // tests never read the host's real CLI files
+    return fallback();
+  };
+  let planCache = null;
+  const providerPlans = (providers) => {
+    const keys = {}; for (const [id, x] of Object.entries(providers || {})) if (x?.requiresApiKey && x.configured === true && x.needsApiKey !== true) keys[id] = true;
+    const sig = JSON.stringify([Object.keys(providers || {}), keys]);
+    if (!planCache || planCache.sig !== sig || Date.now() - planCache.at > 60_000) {
+      const detected = detectProviderPlans({
+        // CLAUDE_CONFIG_DIR / CODEX_HOME are honoured only for the real home (an injected homeDir stays fully isolated)
+        claudeCredsPath: planPath("claudeCredsPath", () => path.join((homeDir === os.homedir() && process.env.CLAUDE_CONFIG_DIR) || path.join(homeDir, ".claude"), ".credentials.json")),
+        codexSessionsDir: planPath("codexSessionsDir", () => telemetryPaths.codexSessions || path.join((homeDir === os.homedir() && process.env.CODEX_HOME) || path.join(homeDir, ".codex"), "sessions")),
+        providers, keys, overrides: {},
+      });
+      planCache = { sig, at: Date.now(), detected };
+    }
+    const ov = normalizePlanLabels(store.state.settings.planLabels);
+    const out = {};
+    for (const [id, plan] of Object.entries(planCache.detected)) out[id] = Object.hasOwn(ov, id) ? { label: ov[id], source: "override", auto: plan.label } : { ...plan, auto: plan.label };
+    return out;
+  };
+
   const providersPayload = async ({ force = false } = {}) => {
     const d = await getDiscovery({ force });
     const t = await telemetry.get({ force });
     const rs = await getRouterState();
+    if (force) planCache = null;
+    const plans = providerPlans(rs.providers);
     return {
       at: Date.now(),
       clis: d.clis,
       local: d.local,
       order: rs.order,
-      providers: rs.order.map((id) => ({ ...rs.providers[id], usage: t.providers[id] || null })),
+      providers: rs.order.map((id) => ({ ...rs.providers[id], usage: t.providers[id] ? { ...t.providers[id], plan: plans[id] || null } : null, plan: plans[id] || null })),
       telemetry: { pacePerHour: t.pacePerHour, agy: t.agy, lastTelemetryAt: telemetry.lastTelemetryAt },
       slashCommands: slashCommandTable(rs.providers),
       modelCatalog: buildModelCatalog(rs.providers), // v1.2.6 grouped CLI -> models picker
@@ -824,6 +855,112 @@ export async function startServer({
   };
   const allowedHosts = () => new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]);
 
+  const plannedTarget = (pid) => {
+    const id = pid || store.state.activeProjectId;
+    const proj = id ? store.getProject(id) : null;
+    if (!proj) return null;
+    // v1.2.26 audit: re-validate on every use so a plannedPath / extraFolders entry persisted by an older build (any
+    // existing file, a credential folder, the dataDir) can never be read or overwritten through the Plan panel.
+    const extras = safeExtraFolders(proj);
+    let filePath = null;
+    if (proj.plannedPath) { try { filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]); } catch { filePath = null; } }
+    if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md"))) filePath = path.join(proj.path, "planned.md");
+    if (!filePath) {
+      for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
+    }
+    if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
+    return filePath ? { proj, filePath } : null;
+  };
+  const plannedPayload = (target, overrideText = null) => {
+    if (!target) return { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
+    let text = overrideText;
+    let exists = overrideText != null;
+    if (text == null) {
+      try { text = fs.readFileSync(target.filePath, "utf8"); exists = true; }
+      catch { text = ""; exists = false; }
+    }
+    const waves = parsePlannedDetailed(text);
+    const cur = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
+    const current = cur ? { title: cur.title, done: cur.done, total: cur.total } : null;
+    return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text };
+  };
+
+  // ---- v1.2.29 Start Work / Stop Work timers ----
+  // Both actions reuse the exact same paths as the UI: Stop/END NOW = endNow() (turns stopped, queues held, every
+  // worker process tree killed), Stop/Wind Down = setProtocol("wind_down"), Start = setProtocol + the Start button's
+  // "Start the next open wave in planned.md" message through orchestrator.submitMessage (and END NOW-held queues drained).
+  const ACTIVE_BEE = ["working", "queued", "starting"];
+  const timerLabel = (t) => hhmmOf(Number.isFinite(t?.scheduledFor) ? t.scheduledFor : Date.now());
+  const PROTO_NAME = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
+  const fireStopTimer = async (t) => {
+    const label = timerLabel(t);
+    if (t.mode === "wind_down") {
+      // never loosen a stricter stop: END NOW already active stays END NOW
+      const already = store.getProtocol() === "end_now";
+      if (!already) store.setProtocol("wind_down", `Stop timer (${label})`);
+      const message = already ? `Stop timer fired (${label}) — End Now is already active, kept it` : `Stop timer fired (${label}) — Wind Down: active bees finish, nothing new starts`;
+      broadcast("work_timer_fired", { kind: "stop", mode: "wind_down", label, message });
+      return { ok: true, message };
+    }
+    const r = await endNow(`Stop timer (${label})`);
+    // every bee still marked active is stopped (its process tree was just killed)
+    const now = Date.now(); let bees = 0;
+    for (const w of [...store.state.workers]) {
+      if (!w || !ACTIVE_BEE.includes(w.status)) continue;
+      try { store.upsertWorker({ id: w.id, status: "stopped", error: `Stop timer (${label}): END NOW`, endedAt: now }); bees++; } catch { /* best effort */ }
+    }
+    const killed = (r.killed || []).length;
+    const message = `Stop timer fired (${label}) — all work stopped (${bees} bee${bees === 1 ? "" : "s"} stopped · ${killed} process tree${killed === 1 ? "" : "s"} killed)`;
+    broadcast("work_timer_fired", { kind: "stop", mode: "end_now", label, killed, bees, message });
+    return { ok: !r.killError, message, killed, bees };
+  };
+  const fireStartTimer = async (t) => {
+    const label = timerLabel(t);
+    store.setProtocol(t.protocol, `Start timer (${label})`);
+    const parts = [`switched to ${PROTO_NAME[t.protocol] || t.protocol}`];
+    let resumed = [];
+    try { resumed = orchestrator.releaseProtocolHolds ? orchestrator.releaseProtocolHolds() : []; } catch { resumed = []; }
+    if (resumed.length) parts.push(`${resumed.length} queued message${resumed.length === 1 ? "" : "s"} resumed`);
+    try { await orchestrator.resumeQuotaPaused?.(); } catch { /* best effort */ }
+    // the next open planned.md wave of the chosen (else active) project -> Queen Bee, exactly like the Start button
+    let wave = null; let threadId = null;
+    const savedThread = t.threadId ? store.getThread(t.threadId) : null;
+    const proj = (t.projectId && store.getProject(t.projectId)) || (savedThread?.projectId && store.getProject(savedThread.projectId))
+      || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null);
+    if (proj) {
+      const cur = plannedPayload(plannedTarget(proj.id)).current;
+      if (cur && cur.total > cur.done) wave = cur;
+    }
+    if (wave) {
+      const text = `Start the next open wave in planned.md: ${wave.title}`;
+      let th = savedThread;
+      if (th && (th.projectId || null) !== proj.id) th = null;
+      if (!th) {
+        th = store.state.threads.filter((x) => x && x.projectId === proj.id && !x.importedFrom && !x.scheduledTaskId && !x.archived)
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+      }
+      if (th?.pendingApproval) parts.push("wave not started: the open thread has a plan waiting for approval");
+      else if (th && orchestrator.listQueue?.(th.id)?.some((q) => q.text === text)) parts.push("wave already queued");
+      else {
+        if (!th) th = store.addThread({ projectId: proj.id, title: text.slice(0, 60) });
+        const sub = orchestrator.submitMessage(th.id, { text });
+        threadId = th.id;
+        parts.push(sub.queued ? `“${wave.title}” queued for Queen Bee` : `started “${wave.title}”`);
+      }
+    } else if (!resumed.length) parts.push("no open planned.md wave");
+    const message = `Start timer fired (${label}) — ${parts.join(" · ")}`;
+    broadcast("work_timer_fired", { kind: "start", protocol: t.protocol, label, wave: wave?.title || null, threadId, resumed: resumed.length, message });
+    return { ok: true, message, wave: wave?.title || null, threadId };
+  };
+  const workTimerStore = {
+    getWorkTimers: () => store.getWorkTimers(),
+    setWorkTimers: (next) => store.setWorkTimers(next),
+  };
+  const workTimers = workTimerOptions === false ? null : createWorkTimerEngine({
+    store: workTimerStore, fireStart: fireStartTimer, fireStop: fireStopTimer, emit: broadcast, ...workTimerOptions,
+  });
+  const workTimerClock = () => (workTimerOptions && typeof workTimerOptions.clock === "function" ? workTimerOptions.clock() : Date.now());
+
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -913,35 +1050,6 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 200, await terminal.stop({ id: body.id }));
       }
-      const plannedTarget = (pid) => {
-        const id = pid || store.state.activeProjectId;
-        const proj = id ? store.getProject(id) : null;
-        if (!proj) return null;
-        // v1.2.26 audit: re-validate on every use so a plannedPath / extraFolders entry persisted by an older build (any
-        // existing file, a credential folder, the dataDir) can never be read or overwritten through the Plan panel.
-        const extras = safeExtraFolders(proj);
-        let filePath = null;
-        if (proj.plannedPath) { try { filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]); } catch { filePath = null; } }
-        if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md"))) filePath = path.join(proj.path, "planned.md");
-        if (!filePath) {
-          for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
-        }
-        if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
-        return filePath ? { proj, filePath } : null;
-      };
-      const plannedPayload = (target, overrideText = null) => {
-        if (!target) return { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
-        let text = overrideText;
-        let exists = overrideText != null;
-        if (text == null) {
-          try { text = fs.readFileSync(target.filePath, "utf8"); exists = true; }
-          catch { text = ""; exists = false; }
-        }
-        const waves = parsePlannedDetailed(text);
-        const cur = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
-        const current = cur ? { title: cur.title, done: cur.done, total: cur.total } : null;
-        return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text };
-      };
       if (m === "GET" && p === "/api/planned") {
         const target = plannedTarget(url.searchParams.get("projectId"));
         return send(res, 200, plannedPayload(target));
@@ -1009,6 +1117,29 @@ export async function startServer({
         }
         return send(res, 200, await endNow(body.reason || ""));
       }
+      // v1.2.29 Start Work / Stop Work timers
+      if (p === "/api/work-timers" || p.startsWith("/api/work-timers/")) {
+        const now = workTimerClock();
+        if (m === "GET" && p === "/api/work-timers") return send(res, 200, workTimersView(store.getWorkTimers(), now));
+        if (m === "POST" && p === "/api/work-timers") {
+          const body = await readBody(req, 16 * 1024);
+          const next = applyWorkTimersPatch(store.getWorkTimers(), body, now, { isKnownProject: (id) => Boolean(store.getProject(id)), isKnownThread: (id) => Boolean(store.getThread(id)) });
+          store.setWorkTimers(next, { rollback: true });
+          workTimers?.rearm();
+          const view = workTimersView(store.getWorkTimers(), workTimerClock());
+          broadcast("workTimers", view);
+          return send(res, 200, view);
+        }
+        let km;
+        if (m === "DELETE" && (km = p.match(/^\/api\/work-timers\/(start|stop|all)$/))) {
+          store.setWorkTimers(clearWorkTimers(store.getWorkTimers(), km[1]), { rollback: true });
+          workTimers?.rearm();
+          const view = workTimersView(store.getWorkTimers(), workTimerClock());
+          broadcast("workTimers", view);
+          return send(res, 200, view);
+        }
+        return send(res, m === "GET" || m === "POST" || m === "DELETE" ? 404 : 405, { error: "use GET / POST /api/work-timers or DELETE /api/work-timers/(start|stop|all)" });
+      }
       if (m === "POST" && p === "/api/priority") {
         const body = await readBody(req);
         return send(res, 200, store.setPriority(body));
@@ -1018,6 +1149,7 @@ export async function startServer({
         const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
         const before = discoveryKey();
         const pinsBefore = JSON.stringify(store.state.settings.modelPins || {});
+        const plansBefore = JSON.stringify(store.state.settings.planLabels || {});
         const s = store.updateSettings(body);
         applySafety();
         orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
@@ -1029,6 +1161,7 @@ export async function startServer({
           if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
           broadcast("discovery", { reason: "model_pins" });
         }
+        if (JSON.stringify(store.state.settings.planLabels || {}) !== plansBefore) broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
         return send(res, 200, s);
       }
       // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)
@@ -1710,12 +1843,14 @@ export async function startServer({
   });
   boundPort = server.address().port;
   liveSync?.start();
+  workTimers?.start(); // v1.2.29: a timer that came due while HMD was closed / the PC slept fires right now
   const url = `http://${host}:${boundPort}`;
 
   let closed = false;
   const close = async () => {
     if (closed) return; closed = true;
     clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
+    try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
     if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
@@ -1731,7 +1866,7 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, browserEngine, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, browserEngine, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

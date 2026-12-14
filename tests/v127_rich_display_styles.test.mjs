@@ -218,7 +218,7 @@ describe("2. pasted images -> <dataDir>/attachments/imp_<sha256_16>.<ext>", () =
     const app = read("web", "app.js"); const css = read("web", "styles.css");
     assert.ok(app.includes("large: Boolean(m.meta?.imported)"));
     assert.ok(app.includes('.register("img.att-img"'), "right-click menu (Explorer / Copy) on image previews");
-    assert.match(css, /\.att-tiles\.att-large img\.att-tile, \.att-tiles\.att-large img\.att-img \{[^}]*max-width: min\(100%, 300px\)/);
+    assert.match(css, /\.att-tiles\.att-large img\.att-tile, \.att-tiles\.att-large img\.att-img \{[^}]*max-width: min\(280px, 100%\); max-height: 220px/); // v1.2.29: 280 px cap so 2-3 previews share a row
   });
 });
 
@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.28 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.2.29 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.28");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.28");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.28"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.28"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.28/);
+    assert.equal(pkg.version, "1.2.29");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.29"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.29/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));

@@ -16,6 +16,8 @@ import { normalizeKeybinds, migrateKeybinds, defaultKeybinds } from "../web/keyb
 import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
+import { normalizeWorkTimers } from "./work_timers.mjs";
+import { normalizePlanLabels } from "./plan_detect.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -983,6 +985,10 @@ function freshState() {
       mutedSignInClis: [],
       // v1.2.28: per-seat Default model pins (Settings › CLI Paths & Local Models). Empty = follow the latest flagship.
       modelPins: {},
+      // v1.2.29: optional per-seat Plan label overrides shown in the usage / model card tooltips (see server/plan_detect.mjs)
+      planLabels: {},
+      // v1.2.29: Start Work / Stop Work timers (see server/work_timers.mjs)
+      workTimers: normalizeWorkTimers(null),
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1205,6 +1211,8 @@ export class StateStore {
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
+    this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
+    this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1270,6 +1278,20 @@ export class StateStore {
   }
 
   getSafety() { return { ...this.state.settings.safety }; }
+
+  /** v1.2.29: Start Work / Stop Work timers (a normalized copy). */
+  getWorkTimers() { return normalizeWorkTimers(this.state.settings.workTimers); }
+
+  /**
+   * v1.2.29: replace the work timers and persist. rollback: true (API edits) restores the previous timers when the save
+   * fails; the timer engine passes false so a fired timer is never re-armed in memory by a locked state file.
+   */
+  setWorkTimers(next, { rollback = false } = {}) {
+    const prev = this.state.settings.workTimers;
+    this.state.settings.workTimers = normalizeWorkTimers(next);
+    try { this.save(); } catch (e) { if (rollback) this.state.settings.workTimers = prev; throw e; }
+    return this.getWorkTimers();
+  }
 
   getContextSettings() { return { ...DEFAULT_CONTEXT_SETTINGS, ...(this.state.settings.context || {}) }; }
 
@@ -1420,6 +1442,8 @@ export class StateStore {
     if ("mutedSignInClis" in patch) ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
     // v1.2.28: per-seat Default model pins (full replace; {} = every seat follows the latest flagship)
     if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
+    // v1.2.29: per-seat Plan label overrides (full replace; {} = every seat shows its detected / default plan)
+    if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");

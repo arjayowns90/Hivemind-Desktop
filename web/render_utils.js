@@ -641,18 +641,27 @@ export const chatPartSig = (part) => String(part ?? "").replace(/(<iframe class=
  * (chat messages use content-visibility: auto, so messages never seen yet start at an estimated height and grow to
  * their real one when the bottom comes into view). Stops early once the height is stable, when the user scrolls away,
  * or on any wheel / press / key / touch in `el`. Returns cancel().
+ * v1.2.29: `tail` (px, or a function returning px) is trailing breathing room below the content end (the chat's
+ * Antigravity-style bottom padding): the pin lands with the newest message just above the composer, and the user can
+ * still scroll further down into that room. `hold` keeps a user who already scrolled into the room where they are.
  */
-export function pinToBottom(el, { frames = 8, raf = globalThis.requestAnimationFrame?.bind(globalThis) } = {}) {
+export function pinToBottom(el, { frames = 8, raf = globalThis.requestAnimationFrame?.bind(globalThis), tail = 0, hold = false } = {}) {
   if (!el) return () => {};
   const STOP = ["wheel", "pointerdown", "keydown", "touchstart"];
   let n = 0; let lastH = -1; let stopped = false;
+  const room = () => Math.max(0, Number(typeof tail === "function" ? tail() : tail) || 0);
+  const gap = () => el.scrollHeight - room() - el.scrollTop - el.clientHeight; // > 0: the content end is below the view
   const cancel = () => { if (stopped) return; stopped = true; for (const k of STOP) el.removeEventListener?.(k, cancel); };
   const pin = () => {
     if (stopped || el.isConnected === false) { cancel(); return; }
-    if (n && el.scrollHeight === lastH && el.scrollHeight - el.scrollTop - el.clientHeight >= 60) { cancel(); return; } // scrolled away
-    lastH = el.scrollHeight; el.scrollTop = lastH;
+    if (n && el.scrollHeight === lastH && gap() >= 60) { cancel(); return; } // scrolled away
+    lastH = el.scrollHeight;
+    const r = room();
+    if (!r) el.scrollTop = lastH;
+    else { const t = Math.max(0, lastH - el.clientHeight - r); if (!(hold && el.scrollTop > t)) el.scrollTop = t; }
     if (++n >= frames || !raf) { cancel(); return; }
-    raf(() => { if (el.scrollHeight !== lastH || el.scrollHeight - el.scrollTop - el.clientHeight > 1) pin(); else cancel(); });
+    // with a tail, a forced pin (no hold) also corrects an overshoot into the room (estimated heights above that shrank)
+    raf(() => { const g = gap(); if (el.scrollHeight !== lastH || g > 1 || (!hold && room() && g < -1)) pin(); else cancel(); });
   };
   for (const k of STOP) el.addEventListener?.(k, cancel, { passive: true });
   pin();

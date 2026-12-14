@@ -2,6 +2,49 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.2.29
+
+**Start Work & Stop Work timers**
+- **New:** a compact **⏱** icon button at the end of the Protocol & Wave card's **▶ Start / Full Tilt … End Now** row
+  (no extra row, zero added height while closed). Click it to open the timer panel: **Start work at** (HH:MM, Once or
+  Daily, Full Tilt or Normal), **Stop work at** (HH:MM, Once or Daily, End Now or Wind Down) and **+30m / +1h / +2h**
+  quick stops, under a header with the armed times and a live countdown that ticks every second while a timer is
+  armed (and does not run at all while none is). Click **⏱** again, press **Escape**, click **×** or click anywhere
+  outside to fold it back to the icon. While closed, a tiny glowing dot on ⏱ shows a timer is armed (amber = start
+  next, red = stop next) and its tooltip lists the times.
+- **Start:** switches the protocol, resumes the messages END NOW had held, and sends the next open `planned.md` wave
+  to Queen Bee in the thread you were in, exactly like clicking **▶ Start**.
+- **Stop · End Now:** the same path as the End Now button: every Queen turn is stopped, every worker process tree is
+  killed, active bees are marked stopped and queued messages are held. Nothing new starts until you resume.
+- **Stop · Wind Down:** active bees finish, nothing new starts.
+- **Reliable:** timers are saved in the app's state file and survive restarts. A 1-second wall-clock check runs next
+  to the exact timer, so a timer missed while the PC slept or the clock jumped fires right after wake (or right at
+  startup). When Start and Stop are both due at the same moment, **Stop always wins**. Daily timers re-arm for the
+  next day and never fire twice in the same minute.
+- **API:** `GET / POST /api/work-timers`, `DELETE /api/work-timers/start|stop|all` (access token and JSON content
+  type required; bad times, unknown modes and prototype keys are rejected).
+
+**Chat: scroll the newest message up to the middle**
+- **Changed:** the chat now has Antigravity-style breathing room under the last message, so you can scroll the
+  newest message up to the middle of the window instead of it always sitting just above the message box.
+  Auto-scroll still keeps new replies in view right above the message box, and never pulls you back up if you
+  scrolled down into the extra room.
+
+**Plan / subscription tier in the hover tooltips**
+- **New:** hovering a Weekly or 5-hour quota bar (Expanded and Minimal views) or a Model Controls card now shows a
+  **Plan:** row, e.g. `Plan: Claude Max (20×)`, `Plan: ChatGPT Pro`, `Local (Free)` or `API Key (Pay-as-you-go)`.
+- **Auto-detected:** Claude / Fable read only the plan fields (`subscriptionType`, `rateLimitTier`) from the Claude
+  CLI sign-in file; tokens are never read into any payload, log or cache. Codex reads only `plan_type` from the end of
+  its newest session logs (large logs stay fast). Google, Copilot and Qwen show an honest default.
+- **Your own labels:** Settings › CLI Paths & Local Models › **Plan labels** lets you name any seat's plan (e.g.
+  `Google AI Ultra`, `Copilot Pro`, up to 40 characters). Empty = auto; the placeholder shows the detected value.
+
+**Chat: attached images sit side by side**
+- **Changed:** several images attached to one message now line up along a row (2–3 per row, right-aligned above
+  your message) and wrap onto the next row once the row reaches the width of the chat, instead of stacking one per
+  line. Each preview is capped at 280 × 220 so a single image stays the same crisp size; click-to-open full size,
+  Annotate and keyboard focus work as before, with no sideways scrolling.
+
 ## v1.2.28
 
 **One-click "Update Models"**

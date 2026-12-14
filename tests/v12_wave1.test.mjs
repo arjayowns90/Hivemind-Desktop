@@ -148,8 +148,13 @@ describe("v1.2: responsive collapse + horizontal edge-dock", () => {
   });
   test("protocol buttons: inline SVG icon + .lbl + data-tip each", () => {
     const html = read("web", "index.html");
-    const proto = html.slice(html.indexOf('data-panel="protocol"'), html.indexOf('data-panel="bees"'));
-    const buttons = proto.match(/<button[^>]*>.*?<\/button>/g);
+    // v1.2.29: the Start / Stop Work timers strip (its own pill + Set / Clear buttons) follows the protocol row
+    const proto = html.slice(html.indexOf('data-panel="protocol"'), html.indexOf('id="workTimers"'));
+    assert.ok(html.indexOf('id="workTimers"') < html.indexOf('data-panel="bees"'), "timers strip lives in the Protocol & Wave card");
+    // v1.2.29: the compact ⏱ timers icon (#wtPill, an emoji glyph + aria-label) closes the protocol row
+    const all = proto.match(/<button[^>]*>.*?<\/button>/g);
+    assert.equal(all.filter((b) => b.includes('id="wtPill"')).length, 1, "⏱ timers icon on the protocol row");
+    const buttons = all.filter((b) => !b.includes('id="wtPill"'));
     assert.equal(buttons.length, 5);
     for (const b of buttons) { assert.match(b, /data-tip="/); assert.match(b, /<svg><use href="#i-/); assert.match(b, /<span class="lbl">/); }
   });

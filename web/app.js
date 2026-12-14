@@ -28,6 +28,7 @@ import { beesHtml, beeSections, beeDisplayName } from "./bees_panel.js";
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
+import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work / Stop Work timers
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
@@ -117,6 +118,11 @@ const planPanel = createPlanPanel($("#view-plan"), {
   api, getProjectId: () => S.st?.activeProjectId || "",
   onData: (next) => { S.planned = next; renderWave(); renderKpis(); renderProtocol(); },
   toast: (t, o) => toast(t, o), esc,
+});
+// v1.2.29 Start Work / Stop Work timers: ⏱ on the protocol row opens the panel (the start timer targets the open thread).
+const workTimersUi = createWorkTimersUi($("#workTimers"), {
+  api, apiDelete, pill: $("#wtPill"), toast: (t, o) => toast(t, o),
+  getContext: () => ({ projectId: S.st?.activeProjectId || null, threadId: S.threadId || null }),
 });
 /** Open a web link in the built-in Browser tab (chat link menu, agent browsing). */
 function openInBuiltinBrowser(url) { setTab("browser"); browserPanel.open(url); }
@@ -987,18 +993,43 @@ const msgFootHtml = (mi, m, badge) => `<div class="msg-foot"><button type="butto
 
 // ------------------------------------------------------------------ chat
 const chatScroll = $("#chatScroll");
+// v1.2.29 Antigravity-style breathing room: #chatList has a tall padding-bottom (styles.css) so the newest message can
+// be scrolled up to the middle of the view. Stick-to-bottom pins to the content end (newest message just above the
+// composer, 16 px gap) and counts "anywhere at or below the content end" as stuck. Cached; the padding is vh-based, so
+// the cache resets whenever the window or the chat scroller changes size.
+let chatTailPx = null;
+const chatTail = () => (chatTailPx ??= Math.max(0, (parseFloat(getComputedStyle($("#chatList")).paddingBottom) || 0) - 16));
+addEventListener("resize", () => { chatTailPx = null; });
 let stickBottom = true;
-chatScroll.addEventListener("scroll", () => { stickBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 60; });
+let chatAtEnd = true; // exactly at the content end (a settled pin): a reflow keeps it there, like the old max-scroll clamp did
+let chatLastTop = 0;
+chatScroll.addEventListener("scroll", () => {
+  const g = chatScroll.scrollHeight - chatTail() - chatScroll.scrollTop - chatScroll.clientHeight;
+  stickBottom = g < 60;
+  // only a real move re-decides "at the end" (a layout change can fire scroll with the same scrollTop before the
+  // ResizeObserver below gets to re-anchor)
+  if (Math.abs(chatScroll.scrollTop - chatLastTop) >= 1) { chatLastTop = chatScroll.scrollTop; chatAtEnd = Math.abs(g) <= 2; }
+});
+// a re-wrap / resize / late-loading image changes heights without a scroll event: re-anchor a reader who sat at the end
+const keepChatEnd = () => {
+  if (!chatAtEnd) return;
+  const t = Math.max(0, chatScroll.scrollHeight - chatScroll.clientHeight - chatTail());
+  if (Math.abs(chatScroll.scrollTop - t) > 1) { chatScroll.scrollTop = t; chatLastTop = chatScroll.scrollTop; stickBottom = true; }
+};
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => { chatTailPx = null; keepChatEnd(); }).observe(chatScroll);
+  new ResizeObserver(keepChatEnd).observe($("#chatList"));
+}
 // v1.2.13: stick-to-bottom re-pins for a few frames while content-visibility estimates settle (pinToBottom); an
 // explicit jump (Ctrl+K hit, Turn Scrubber) or any user wheel / press / key cancels it.
 let unpinChat = null;
-function scrollChat(force = false) { if (force || stickBottom) requestAnimationFrame(() => { unpinChat?.(); unpinChat = pinToBottom(chatScroll); }); }
+function scrollChat(force = false) { if (force || stickBottom) requestAnimationFrame(() => { unpinChat?.(); unpinChat = pinToBottom(chatScroll, { tail: chatTail, hold: !force }); }); }
 // v1.2.10 Chat Turn Scrubber: history rail in the chat column's left margin (hover = preview, click = jump to the turn)
 const turnScrubber = createTurnScrubber({
   host: $("#view-chat"), scroller: chatScroll, list: $("#chatList"),
   getMessages: () => (S.threadId ? (S.st?.messages?.[S.threadId] || []) : []),
   textOf: (m) => msgText(m), threadKey: () => S.threadId || "",
-  isBusy: () => isResizing(), onIdle: (fn) => onResizeEnd(fn), // v1.2.13: no per-turn re-measure mid divider-drag
+  isBusy: () => isResizing(), onIdle: (fn) => onResizeEnd(fn), tail: chatTail, // v1.2.13: no per-turn re-measure mid divider-drag
 });
 for (const k of ["pointerdown", "keydown"]) turnScrubber.el.addEventListener(k, () => unpinChat?.()); // a rail jump wins over stick-to-bottom
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
@@ -2707,7 +2738,8 @@ function renderModels() {
     const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
     const tier = p.tier === "local" ? "local · free" : p.tier;
     const cls = `mcard ${quotaCard ? "mcard-quota" : "mcard-compact"}${p.enabled === false ? " off" : ""}`;
-    const tip = `${esc(p.label || longName(p.id))} · ${esc(tier)} · drag to reorder priority`;
+    const plan = p.plan?.label ? ` · Plan: ${esc(p.plan.label)}` : ""; // v1.2.29 subscription tier in the hover tooltip
+    const tip = `${esc(p.label || longName(p.id))} · ${esc(tier)}${plan} · drag to reorder priority`;
     if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}</div>`;
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${col}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
     return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}<div class="mc-bars">
@@ -3013,7 +3045,7 @@ function connect() {
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
   // v1.2.26 audit R4: every hello after the first one is a reconnect -> re-sync the state the lost events carried
   let hellos = 0;
-  on("hello", async () => { const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); await refreshProviders(); });
+  on("hello", async () => { const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); if (reconnect) workTimersUi.load(); await refreshProviders(); });
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
@@ -3052,6 +3084,14 @@ function connect() {
     }
   });
   on("planned", () => loadPlanned());
+  // v1.2.29 Start / Stop Work timers: live strip updates + a toast and desktop notification when one fires
+  on("workTimers", (d) => workTimersUi.setView(d));
+  on("work_timer_fired", (d) => {
+    const msg = String(d?.message || "Work timer fired");
+    toast(msg, { ms: 5200, error: d?.kind === "stop" && d?.mode === "end_now" });
+    desktopNotify(d?.kind === "stop" ? "Stop Work timer" : "Start Work timer", msg.slice(0, 200));
+    workTimersUi.fired(d); refreshSoon();
+  });
   // v1.2.5 Wave 3: a turn checkpoint / worktree merge or discard / commit changed what the Diffs panel shows
   ["checkpoint", "worktrees", "git"].forEach((t) => on(t, () => { refreshSoon(); if (dock.isVisible("diffs")) loadDiffs(); else if (S.st?.activeProjectId) loadGit(); }));
   // v1.2.2: compaction rewrote a thread / context setting changed / notes.md relay / subtle notices
@@ -3464,7 +3504,7 @@ $("#updatePill").addEventListener("click", async () => {
   afterFirstPaint(); // v1.2.9: the real panes / theme / sidebar / chats are rendered -> the shell may capture them
   try { applyMetrics(await api("/api/metrics")); } catch { /* offline */ }
   // Zero-flash: no git call at all while no project is selected (the server also skips non-git folders).
-  await Promise.all([refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions()]);
+  await Promise.all([refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions(), workTimersUi.load()]);
   renderKpis();
   connect();
   setInterval(() => { if (!document.hidden && S.st?.activeProjectId) loadGit(); }, 20_000);

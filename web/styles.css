@@ -538,6 +538,47 @@ body.mcard-dragging-body #tip, body.mcard-dragging-body #tooltip, body.mcard-dra
 .wave-top .muted { font-weight: 400; font-size: 11.5px; }
 .wave-bar { height: 5px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .wave-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #f59e0b, #f5b942); border-radius: 4px; transition: width .6s ease; }
+/* v1.2.29 Start Work / Stop Work timers: a compact ⏱ icon button on the protocol row (a glowing dot while a timer is
+   armed: amber = start next, red = stop next); clicking it opens the panel below the row (summary header + 2 compact
+   rows + quick stops). Closed, #workTimers is [hidden] so it adds zero height. Wraps, never overflows. */
+.wt { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wt[hidden] { display: none; }
+.proto-row > .wt-pill { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; min-width: 28px; max-width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text-2); font-size: 13px; line-height: 1; }
+.proto-row > .wt-pill:hover { color: var(--text); border-color: #3a404d; }
+.proto-row > .wt-pill[aria-expanded="true"] { color: var(--text); background: var(--surface-2); border-color: #4a5060; }
+.wt-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: #f5b942; box-shadow: 0 0 6px 1px rgba(245,185,66,.75); pointer-events: none; }
+.wt-dot[data-kind="stop"] { background: #ef4444; box-shadow: 0 0 6px 1px rgba(239,68,68,.75); }
+.wt-dot[hidden] { display: none; }
+.wt-head { display: flex; align-items: center; gap: 6px; min-width: 0; height: 22px; font-size: 11.5px; color: var(--text-2); }
+.wt-x { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 15px; line-height: 1; }
+.wt-x:hover { color: var(--text); background: var(--surface-2); }
+.wt-ico { flex: none; font-size: 12px; line-height: 1; }
+.wt-sum { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-cd { flex: none; padding: 1px 7px; border-radius: 10px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; background: rgba(245,185,66,.14); color: #f5b942; }
+.wt-cd[data-kind="stop"] { background: rgba(239,68,68,.14); color: #fca5a5; }
+.wt-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.wt-panel[hidden] { display: none; }
+.wt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.wt-lbl { flex: 0 0 74px; font-size: 11.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.wt-row.armed .wt-lbl { color: var(--text); }
+.wt-row input, .wt-row select { height: 24px; min-width: 0; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); color: var(--text); font-size: 11.5px; color-scheme: dark; }
+.wt-time { flex: 0 1 84px; }
+.wt-repeat { flex: 0 1 66px; }
+.wt-act { flex: 0 1 90px; }
+.wt-btn { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-size: 11px; }
+.wt-btn.go { color: var(--text); border-color: rgba(16,185,129,.45); }
+.wt-btn:disabled { opacity: .45; cursor: default; }
+.wt-st { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wt-row.armed .wt-st { color: #f5b942; }
+.wt-row[data-kind="stop"].armed .wt-st { color: #fca5a5; }
+.wt-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 10.5px; }
+.wt-chip { height: 20px; padding: 0 7px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--text-2); font-size: 10.5px; }
+.wt-chip:hover, .wt-btn:not(:disabled):hover { color: var(--text); border-color: #4a5060; }
+body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row select { color-scheme: light; }
+@container (max-width: 445px) {
+  .wt-lbl { flex-basis: 100%; }
+  .wt-st { flex: 1 1 auto; }
+}
 .bees-card { background: transparent; border: 0; padding: 0; }
 
 /* ================================================================ overlays */
@@ -895,6 +936,7 @@ body[data-palette="light"] .msg-body { color: var(--text); }
 /* instant floating tooltip pill (positioned + edge-clamped by web/usage_chart.js) */
 .u-tip { position: absolute; z-index: 30; max-width: calc(100% - 8px); padding: 3px 8px 3px 7px; border-radius: 6px; border-left: 3px solid var(--pc, var(--accent)); background: #e8eaed; color: #202124; font-size: 11px; font-weight: 600; line-height: 1.35; pointer-events: none; box-shadow: 0 3px 10px rgba(0,0,0,.4); animation: none; transition: none; }
 body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
+.u-tip .u-tip-plan { display: block; margin-top: 1px; font-weight: 500; opacity: .82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* v1.2.29 Plan row */
 
 /* ================================================================ v1.2 Commands strip (13th dockable panel) */
 .dpanel[data-panel="commands"] { container-type: inline-size; }
@@ -1691,7 +1733,7 @@ body[data-palette="light"] .code-head { color: #9ca3af; }
 .chat .msg.user .msg-bubble { margin: 0 0 0 auto; max-width: min(76%, 620px); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 10px 15px; color: var(--text); font-size: 13.5px; line-height: 1.5; box-shadow: 0 1px 2px #0003; }
 .chat .msg.user .msg-bubble > p:first-child { margin-top: 0; } .chat .msg.user .msg-bubble > p:last-child { margin-bottom: 0; }
 .chat .msg.user .msg-bubble .att-row { margin-top: 8px; }
-.att-tiles { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: min(76%, 620px); margin-left: auto; }
+.att-tiles { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; gap: 6px; max-width: min(76%, 620px); min-width: 0; margin-left: auto; }
 .att-tiles img.att-tile, .att-tiles img.att-img { display: block; width: 52px; height: 52px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); cursor: pointer; transition: border-color .15s, transform .15s; }
 .att-tile-link { display: block; border-radius: 8px; line-height: 0; }
 .att-tile-link::before { content: none !important; }
@@ -1913,9 +1955,11 @@ a.fc-name:hover, a.fc-name:focus-visible { text-decoration: underline; color: #7
 body[data-palette="light"] .fc-add { color: #1a7f37; } body[data-palette="light"] .fc-del { color: #cf222e; }
 
 /* real pasted screenshots of imported chats: generous rounded previews above the bubble (not 52 px tiles) */
-.att-tiles.att-large { gap: 8px; }
-.att-tiles.att-large img.att-tile, .att-tiles.att-large img.att-img { width: auto; height: auto; max-width: min(100%, 300px); max-height: 240px; object-fit: contain; border-radius: 12px; background: var(--surface-2); }
-.att-tiles.att-large .att-tile-link { max-width: 100%; }
+/* v1.2.29: large previews sit side by side along a row across the full chat column and wrap onto the next row once
+   the row is full (each preview is capped at 280 x 220, so 2-3 fit per row; a lone image keeps the same crisp size). */
+.att-tiles.att-large { gap: 8px; max-width: 100%; }
+.att-tiles.att-large > .att-tile-link, .att-tiles.att-large > img { flex: 0 1 auto; min-width: 0; max-width: min(280px, 100%); }
+.att-tiles.att-large img.att-tile, .att-tiles.att-large img.att-img { width: auto; height: auto; max-width: min(280px, 100%); max-height: 220px; object-fit: contain; border-radius: 12px; background: var(--surface-2); }
 
 /* ---- Settings > Style: preview thumbnails of the two new presets */
 .style-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
@@ -1980,7 +2024,7 @@ body[data-style="claude"] .composer:focus-within { border-color: rgba(217, 119, 
 body[data-style="claude"] .composer textarea { padding: 11px 14px; }
 body[data-style="claude"] #btnSend { width: 30px; height: 30px; border-radius: 9px; background: #d97757; color: #1c1009; justify-content: center; }
 body[data-style="claude"] #btnSend:hover { background: #e3896b; color: #1c1009; }
-body[data-style="claude"] .att-tiles.att-large img.att-tile, body[data-style="claude"] .att-tiles.att-large img.att-img { max-width: min(100%, 340px); max-height: 280px; border-radius: 14px; }
+body[data-style="claude"] .att-tiles.att-large img.att-tile, body[data-style="claude"] .att-tiles.att-large img.att-img { max-width: min(280px, 100%); max-height: 220px; border-radius: 14px; }
 body[data-style="claude"] .viz, body[data-style="claude"] .fc-card { border-radius: 12px; }
 /* dark-surface colors: only with the default / Obsidian theme (Light and the other picked themes keep their own) */
 body[data-style="claude"]:is(:not([data-palette]), [data-palette="obsidian"]) .chat .msg.user .msg-bubble { background: #2b2925; border: 1px solid #36332d; color: #ece8df; }
@@ -2327,3 +2371,7 @@ body.dock-resize-x canvas, body.dock-resize-y canvas { pointer-events: none; }
 /* v1.2.26 audit R2: Save hit a 409 (planned.md changed on disk) */
 .plan-conflict { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--warn, #d9a441); border-radius: 8px; background: color-mix(in srgb, var(--warn, #d9a441) 12%, transparent); font-size: 12px; }
 .plan-conflict-btns { display: flex; gap: 6px; }
+
+/* v1.2.29 Antigravity-style bottom breathing room: the newest message can be scrolled up to the middle of the chat
+   (id selector so it wins over every chat style's own bottom padding; stick-to-bottom pins to the content end). */
+#chatList { padding-bottom: clamp(220px, 42vh, 460px); }

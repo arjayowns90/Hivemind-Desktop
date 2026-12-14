@@ -119,7 +119,7 @@ export const scrubberFits = ({ paneW, gap, turns }) => turns >= 2 && paneW >= MI
  */
 // v1.2.13: isBusy() = a divider drag is under way (the rail only follows the pane then; the per-turn re-measure waits),
 // onIdle(fn) = subscribe to "the drag ended" (the deferred re-measure runs once, right then).
-export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "", isBusy = () => false, onIdle = null } = {}) {
+export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "", isBusy = () => false, onIdle = null, tail = () => 0 } = {}) {
   const doc = host.ownerDocument; const win = doc.defaultView;
   const raf = (fn) => (win.requestAnimationFrame ? win.requestAnimationFrame(fn) : win.setTimeout(fn, 16));
   const rail = doc.createElement("nav");
@@ -147,7 +147,8 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
 
   function computeActive() {
     if (!turns.length) return -1;
-    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4) return turns.length - 1; // at the bottom
+    // at the bottom: at (or below, v1.2.29 breathing room = tail()) the content end
+    if (scroller.scrollHeight - (Number(tail()) || 0) - scroller.scrollTop - scroller.clientHeight < 4) return turns.length - 1;
     return activeTurnAt(tops, scroller.scrollTop + Math.min(120, scroller.clientHeight * 0.3));
   }
 

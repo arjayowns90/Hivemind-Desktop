@@ -133,13 +133,13 @@ describe("v1.2.20 static wiring", () => {
     assert.match(css, /\.models-sec-head::before, \.models-sec-head::after \{ content: ""; flex: 1 1 auto; height: 1px; background: var\(--line\); \}/);
     assert.doesNotMatch(css, /\.mc-foot/);
   });
-  test("version 1.2.28 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.2.29 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.28");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.28");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.28"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.28"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.28/);
+    assert.equal(pkg.version, "1.2.29");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.29"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.29/);
     assert.match(pkg.scripts.test, /tests\/v1220_slim_model_cards\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.20") > 0 && cl.indexOf("## v1.2.20") < cl.indexOf("## v1.2.19"));
@@ -203,7 +203,7 @@ describe("v1.2.20 real headless Chrome: slim two-group model cards", { skip: BRO
       assert.equal(c.foot, 0, "no .mc-foot row");
       assert.ok(c.pillRight >= 0 && c.pillRight <= 10 && c.pillTop >= 0 && c.pillTop <= 10, `${c.id} pill top-right (${c.pillRight}, ${c.pillTop})`);
       assert.ok(c.nameH <= 18, "name is one line"); assert.equal(c.ellipsis, "ellipsis"); assert.equal(c.ws, "nowrap");
-      assert.match(c.tip, /· flagship · drag to reorder priority$/, "tier lives in the tooltip");
+      assert.match(c.tip, /· flagship (· Plan: [^·]+ )?· drag to reorder priority$/, "tier (+ v1.2.29 Plan) lives in the tooltip");
     }
   });
 

@@ -902,6 +902,7 @@ describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-w
 
   test("right-click on a chat image link still opens its menu (Open in File Explorer / Default app / Copy path)", async () => {
     const c = await center('#chatList a.lnk-image[data-href="shots/wide.png"]');
+    await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"); // v1.2.29: centring really scrolls now (bottom breathing room); let its scroll event (which dismisses menus) land first
     await page.evaluate(`document.querySelector('#chatList a.lnk-image[data-href="shots/wide.png"]').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${c.x}, clientY: ${c.y}, button: 2 })); true`);
     await page.waitFor(`!!document.querySelector(".ctx-menu")`, 3000);
     const labels = await page.evaluate(`[...document.querySelectorAll(".ctx-menu .ctx-label")].map((e) => e.textContent)`);
@@ -981,14 +982,14 @@ describe("v1.2.18 streamlined installer (src-tauri/nsis/installer.nsi)", () => {
 });
 
 describe("v1.2.18 release hygiene", () => {
-  test("version 1.2.28 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.2.29 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.28");
+    assert.equal(pkg.version, "1.2.29");
     assert.match(pkg.scripts.test, /tests\/v1218_blue_lightning\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.28");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.28"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.28"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.28/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.29");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.29"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.29"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.29/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.18") > 0 && cl.indexOf("## v1.2.18") < cl.indexOf("## v1.2.17"));
     const entry = cl.slice(cl.indexOf("## v1.2.18"), cl.indexOf("## v1.2.17"));

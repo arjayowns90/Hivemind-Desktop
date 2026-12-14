@@ -28,9 +28,12 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   `/low /med /high /extra`, and `[context: …]`.
 - **📊 Live usage & pace line.** Weekly and 5-hour quota bars per provider, color-matched pace ticks, instant hover
   tooltips, and *Expanded* or *Minimal* views. Each provider runs in **BURN / NORMAL / SAVE** mode, with
-  drag-to-reorder priority.
+  drag-to-reorder priority. Hover a bar or a model card to see its **Plan** (e.g. *Claude Max (20×)*, *ChatGPT Pro*),
+  auto-detected for Claude and Codex, or set your own label in Settings.
 - **🚦 Protocols.** *Full Tilt*, *Normal*, *Wind Down* and *End Now*. End Now kills every worker's whole process tree
-  instantly.
+  instantly. **⏱ Start / Stop Work timers** in the Protocol & Wave card start work (Full Tilt or Normal, plus the next
+  open `planned.md` wave) and stop it (End Now or Wind Down) at a set time, once or daily. A timer missed while the PC
+  slept fires as soon as it wakes, and Stop wins when both are due.
 - **🧩 FlexLayout docking.** 5-zone drag & drop, splitters, icon-only collapse in narrow columns, an automatic
   horizontal strip mode on wide edges, a lockable layout, multi-monitor **↗ pop-outs**, layout profiles, and
   aspect-ratio auto-switching. Drag a divider to the window edge to dock a pane fully closed into an **edge tab**,
@@ -157,6 +160,8 @@ On Windows PowerShell, use `npm.cmd` if the script execution policy blocks `npm`
 | `server/telemetry.mjs` | Reads live quotas from each official CLI; computes the weekly pace line and 5-hour use. |
 | `server/router.mjs` | Picks a model per task: BURN / NORMAL / SAVE, your priority order, protocols and safety caps. |
 | `server/runners.mjs` | Streams output from each official CLI or local model; kills whole process trees on Stop / END NOW. |
+| `server/plan_detect.mjs` | Detects each seat's plan (Claude / Codex sign-in files, plan fields only) for the hover tooltips. |
+| `server/work_timers.mjs` | Start Work / Stop Work timers: wall-clock targets, the 1 s heartbeat engine, stop-wins tie-break. |
 | `server/orchestrator.mjs` | Queen Bee plans (read-only), code dispatches workers, Queen reviews every result. |
 | `server/extensions.mjs` | Skills, rules, masked MCP servers, UI plugins and Cross-CLI Bridges. |
 | `server/chat_import.mjs` | Read-only scanners for Claude Code, Codex and Antigravity session history. |
@@ -210,7 +215,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.28 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.29 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

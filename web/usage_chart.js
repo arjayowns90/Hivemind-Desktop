@@ -36,6 +36,11 @@ export function usageTipText(name, win, used, pace, resetsAt, now = Date.now()) 
   if (resetsAt) parts.push(`resets in ${fmtCountdown(resetsAt - now)}`);
   return parts.join(" · ");
 }
+/** v1.2.29: "Plan: Claude Max (20×)" row for a provider's hover tooltip ("" when no plan is known). */
+export function planTipText(p) {
+  const label = p?.plan?.label ?? p?.usage?.plan?.label;
+  return typeof label === "string" && label.trim() ? `Plan: ${label.trim().slice(0, 60)}` : "";
+}
 /** Left offset (px) of a `tipW`-wide tooltip centered on `anchorX`, clamped inside a `boxW`-wide container. */
 export function clampTipLeft(anchorX, tipW, boxW, pad = 4) {
   return Math.round(clamp(anchorX - tipW / 2, pad, Math.max(pad, boxW - tipW - pad)));
@@ -145,6 +150,8 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   function showTip(target, clientX) {
     const p = byId(target.dataset.pid); if (!p) return;
     tip.textContent = tipFor(p, target.dataset.win || "7d");
+    const plan = planTipText(p); // v1.2.29: Plan row under the usage line (Weekly + 5-hour, Minimal + Expanded)
+    if (plan) { const row = document.createElement("span"); row.className = "u-tip-plan"; row.textContent = plan; tip.appendChild(row); }
     tip.style.setProperty("--pc", color(p.id));
     tip.hidden = false;
     placeTip(target, clientX);
