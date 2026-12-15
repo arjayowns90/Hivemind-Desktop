@@ -45,12 +45,22 @@ export function rowMeta(c, { now = Date.now(), locale, timeZone } = {}) {
 /**
  * Open the import modal. deps: { back (modal backdrop element), api, toast, onImported(thread) }
  */
-export function openChatImport({ back, api, apiPatch = null, toast, onImported, pickFolder = null }) {
+export function openChatImport({ back, api, apiPatch = null, toast, onImported, pickFolder = null, registerModal = null }) {
+  const opener = document.activeElement && document.activeElement !== document.body && !back.contains(document.activeElement) ? document.activeElement : null;
   let chats = null; let hidden = {}; let source = "all"; let q = ""; let error = null; let showHidden = false; let scanning = false;
+  let closed = false;
   const busy = new Set();
   let syncPanel = null;
-  const close = () => { syncPanel?.destroy(); syncPanel = null; back.hidden = true; back.innerHTML = ""; };
-  back.innerHTML = `<div class="modal small import-modal" role="dialog" aria-label="Import CLI chats">
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    syncPanel?.destroy(); syncPanel = null;
+    back.hidden = true; back.innerHTML = ""; back.onmousedown = null;
+    if (opener && opener.isConnected && typeof opener.focus === "function") {
+      try { opener.focus({ preventScroll: true }); } catch { /* opener gone */ }
+    }
+  };
+  back.innerHTML = `<div class="modal small import-modal" role="dialog" aria-modal="true" aria-label="Import CLI chats">
     <div class="imp-head"><h3>Import chats</h3><button class="set-close" data-x aria-label="Close">×</button></div>
     <input type="search" class="ext-search" data-q placeholder="Search by title, project or id…">
     <div class="imp-filters" data-filters></div>
@@ -59,6 +69,7 @@ export function openChatImport({ back, api, apiPatch = null, toast, onImported, 
     ${apiPatch ? `<details class="imp-sync"><summary>Live Folder Sync — keep imported chats up to date automatically</summary><div data-ls-host></div></details>` : ""}
     <div class="imp-note">${esc(CLOUD_ONLY_NOTE)}</div></div>`;
   back.hidden = false;
+  if (typeof registerModal === "function") registerModal({ root: back.firstElementChild, dismiss: close });
   back.querySelector("[data-x]").onclick = close;
   back.onmousedown = (e) => { if (e.target === back) close(); };
   const qi = back.querySelector("[data-q]"); qi.focus();

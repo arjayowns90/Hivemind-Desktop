@@ -17,7 +17,9 @@ import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindPro
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers } from "./work_timers.mjs";
+import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
 import { normalizePlanLabels } from "./plan_detect.mjs";
+import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeBgMode, normalizeSlideshow, normalizePanelBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, bgPanelId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
@@ -548,6 +550,25 @@ export function readJsonSafe(p) {
 }
 
 /**
+ * Read a JSON file with Windows-safe retry on EBUSY / EPERM / EACCES (or transient empty/partial reads during a
+ * concurrent external writer such as hive_cli.mjs). Returns null on ENOENT or persistent failure.
+ */
+export function readJsonWithRetry(p, { retries = 10, delayMs = 25, readImpl = fs.readFileSync, sleepImpl = sleepSync } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const raw = readImpl(p, "utf8");
+      const parsed = JSON.parse(String(raw).replace(/^\uFEFF/, ""));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (e) {
+      if (e?.code === "ENOENT") return null;
+      const transient = RENAME_RETRY_CODES.includes(e?.code) || e instanceof SyntaxError;
+      if (!transient || attempt > retries) return null;
+      sleepImpl(delayMs);
+    }
+  }
+}
+
+/**
  * Read a JSON state file, distinguishing "missing" from "corrupt". A corrupt (unparseable / non-object) file is
  * copied to `<file>.<timestamp>.corrupt.bak` before the caller starts fresh, so nothing is ever silently wiped.
  * Returns { data, status: "ok" | "missing" | "corrupt" | "unreadable", backupPath? }.
@@ -638,6 +659,75 @@ export function normalizeWorkerTimes(workers) {
   }
   return n;
 }
+/** Max persisted compact steps per worker record in state.json (live streaming keeps full steps in memory). */
+export const WORKER_PERSIST_STEPS_MAX = 60;
+/** Max persisted output chars per worker record in state.json (64 KB; full output stays in memory). */
+export const WORKER_PERSIST_OUTPUT_MAX = 64 * 1024;
+const WORKER_STEP_TEXT_MAX = 400;
+const BLOAT_STEP_TYPES = new Set(["text_delta", "delta", "text"]);
+
+/** Compact one worker record for disk persistence in state.json without mutating the in-memory object. */
+export function compactWorkerForDisk(w) {
+  if (!isPlainObject(w)) return w;
+  let out = w;
+  const copy = () => (out === w ? (out = { ...w }) : out);
+  if (typeof w.output === "string" && w.output.length > WORKER_PERSIST_OUTPUT_MAX) {
+    const headN = 16 * 1024;
+    const omitted = w.output.length - WORKER_PERSIST_OUTPUT_MAX;
+    const marker = `\n…[${omitted} chars truncated on disk]…\n`;
+    const tailN = Math.max(1024, WORKER_PERSIST_OUTPUT_MAX - headN - marker.length);
+    const c = copy();
+    c.output = `${w.output.slice(0, headN)}${marker}${w.output.slice(-tailN)}`;
+    c.outputTruncated = true;
+    c.outputChars = w.output.length;
+  }
+  if (Array.isArray(w.steps)) {
+    const totalCount = Math.max(Number(w.stepCount) || 0, w.steps.length);
+    const filtered = [];
+    for (const s of w.steps) {
+      if (!s || typeof s !== "object") continue;
+      if (BLOAT_STEP_TYPES.has(s.type)) continue;
+      const item = { ...s };
+      if (typeof item.text === "string" && item.text.length > WORKER_STEP_TEXT_MAX) item.text = `${item.text.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      if (typeof item.detail === "string" && item.detail.length > WORKER_STEP_TEXT_MAX) item.detail = `${item.detail.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      if (typeof item.summary === "string" && item.summary.length > WORKER_STEP_TEXT_MAX) item.summary = `${item.summary.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      filtered.push(item);
+    }
+    const compact = filtered.slice(-WORKER_PERSIST_STEPS_MAX);
+    const c = copy();
+    c.steps = compact;
+    c.stepCount = totalCount;
+  }
+  return out;
+}
+
+/** Normalize persisted quotaPaused map ({ [threadId]: { text, options, at, reason, taskTypes } }). */
+export function normalizeQuotaPaused(raw, threads = null) {
+  if (!isPlainObject(raw)) return {};
+  const validThreads = Array.isArray(threads) ? new Set(threads.map((t) => t?.id).filter(Boolean)) : null;
+  const out = {};
+  for (const [tid, entry] of Object.entries(raw)) {
+    if (typeof tid !== "string" || !tid || tid === "__proto__") continue;
+    if (validThreads && !validThreads.has(tid)) continue;
+    if (!isPlainObject(entry) || typeof entry.text !== "string" || !entry.text.trim()) continue;
+    const opts = isPlainObject(entry.options) ? {
+      ...(entry.options.webSearch === true ? { webSearch: true } : {}),
+      ...(entry.options.deepResearch === true ? { deepResearch: true } : {}),
+    } : {};
+    const taskTypes = Array.isArray(entry.taskTypes)
+      ? [...new Set(entry.taskTypes.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 40)))].slice(0, 12)
+      : [];
+    out[tid] = {
+      text: entry.text.slice(0, 20_000),
+      options: opts,
+      at: Number.isFinite(Number(entry.at)) && Number(entry.at) > 0 ? Number(entry.at) : Date.now(),
+      reason: typeof entry.reason === "string" ? entry.reason.slice(0, 240) : "",
+      ...(taskTypes.length ? { taskTypes } : {}),
+    };
+  }
+  return out;
+}
+
 /** Drop the oldest finished records once the list passes `max` (live / queued bees are never dropped). Returns how many. */
 export function capWorkerHistory(state, max = WORKER_HISTORY_MAX) {
   const list = state.workers;
@@ -871,6 +961,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
+  workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
 });
 
 /** Integer ranges for every numeric safety setting: [min, max]. */
@@ -878,6 +969,9 @@ export const SAFETY_RANGES = Object.freeze({
   claudeMaxConcurrent: [1, 10], claudeCooldownSec: [0, 120], maxParallelWorkers: [1, 12], localMaxConcurrent: [1, 4],
   minFreeRamGb: [2, 32], maxCpuPct: [50, 100], maxGpuPct: [50, 100], maxVramPct: [50, 100],
 });
+
+/** v1.2.34 silence watchdog ranges (seconds): 0 = off, otherwise [min, max]. */
+export const STALL_RANGES = Object.freeze({ workerStallSec: [60, 3600], queenStallSec: [60, 1800] });
 
 const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 
@@ -913,6 +1007,11 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
     if (!intIn(patch[k], lo, hi)) throw new Error(`${k} must be an integer from ${lo} to ${hi}`);
     out[k] = patch[k];
   }
+  for (const [k, [lo, hi]] of Object.entries(STALL_RANGES)) {
+    if (!(k in patch)) continue;
+    if (patch[k] !== 0 && !intIn(patch[k], lo, hi)) throw new Error(`${k} must be 0 (off) or an integer from ${lo} to ${hi}`);
+    out[k] = patch[k];
+  }
   for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask", "useGitWorktrees"]) {
     if (k in patch) {
       if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
@@ -930,7 +1029,14 @@ export const VOICE_MODES = Object.freeze(["realtime", "local"]);
 export const REALTIME_MODELS = Object.freeze(["gpt-realtime-mini", "gpt-realtime"]);
 /** Push-to-talk keys (KeyboardEvent.code values). */
 export const PTT_KEY_RE = /^(Space|F(?:[1-9]|1[0-2])|Control(?:Left|Right)|Alt(?:Left|Right)|Shift(?:Left|Right)|Backquote|Key[A-Z])$/;
-export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20 });
+// v1.2.34: Voice Engine (spoken replies) + Dictation Engine (speech-to-text) switchers. ttsEngine "gpt" == mode "realtime";
+// every other voice engine runs in mode "local". Offline engines need a one-time model download (server/voice_models.mjs).
+export const TTS_ENGINES = Object.freeze(["edge", "kokoro", "piper", "windows", "gpt"]);
+export const STT_ENGINES = Object.freeze(["parakeet", "whisper", "zipformer", "moonshine", "windows"]);
+export const EDGE_VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural$/;
+export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "" });
+/** v1.2.34: keep mode and ttsEngine consistent (GPT Voice <-> realtime). */
+const syncVoiceMode = (out) => { out.mode = out.ttsEngine === "gpt" ? "realtime" : "local"; return out; };
 export const VOICE_AUTO_MUTE_RANGE = Object.freeze([5, 300]);
 
 /** Bring a stored (possibly Milestone 2) voice object onto the Milestone 3 shape without throwing. */
@@ -942,7 +1048,13 @@ export function migrateVoice(v = {}) {
   if (typeof v.pushToTalk === "boolean") out.pushToTalk = v.pushToTalk;
   if (typeof v.pushToTalkKey === "string" && PTT_KEY_RE.test(v.pushToTalkKey)) out.pushToTalkKey = v.pushToTalkKey;
   if (Number.isInteger(v.autoMuteSec)) out.autoMuteSec = Math.max(VOICE_AUTO_MUTE_RANGE[0], Math.min(VOICE_AUTO_MUTE_RANGE[1], v.autoMuteSec));
-  return out;
+  // v1.2.34: a pre-1.2.34 "local" user keeps the Windows voice they had; "realtime" stays GPT Voice.
+  out.ttsEngine = TTS_ENGINES.includes(v.ttsEngine) ? v.ttsEngine : (out.mode === "local" ? "windows" : "gpt");
+  if (STT_ENGINES.includes(v.sttEngine)) out.sttEngine = v.sttEngine;
+  if (typeof v.edgeVoice === "string" && EDGE_VOICE_ID_RE.test(v.edgeVoice)) out.edgeVoice = v.edgeVoice;
+  const rawDev = typeof v.inputDeviceId === "string" ? v.inputDeviceId : (typeof v.voiceInputDeviceId === "string" ? v.voiceInputDeviceId : null);
+  if (rawDev != null && rawDev.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawDev)) out.inputDeviceId = rawDev.trim();
+  return syncVoiceMode(out);
 }
 export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "codex", "gclaude"]), quick: Object.freeze(["codex"]) });
 
@@ -976,6 +1088,12 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
       if (/key$/i.test(k) && k !== "pushToTalkKey") throw new Error("voice API keys are never stored in settings (use the secure key store: POST /api/voice/key)");
     }
     if ("mode" in v) { if (!VOICE_MODES.includes(v.mode)) throw new Error(`voice.mode must be one of ${VOICE_MODES.join(", ")}`); base.mode = v.mode; }
+    // v1.2.34: an old client that only sends mode still flips GPT Voice on / off; an explicit ttsEngine wins.
+    if ("mode" in v && !("ttsEngine" in v)) { if (v.mode === "realtime") base.ttsEngine = "gpt"; else if (base.ttsEngine === "gpt") base.ttsEngine = "windows"; }
+    if ("ttsEngine" in v) { if (!TTS_ENGINES.includes(v.ttsEngine)) throw new Error(`voice.ttsEngine must be one of ${TTS_ENGINES.join(", ")}`); base.ttsEngine = v.ttsEngine; }
+    if ("sttEngine" in v) { if (!STT_ENGINES.includes(v.sttEngine)) throw new Error(`voice.sttEngine must be one of ${STT_ENGINES.join(", ")}`); base.sttEngine = v.sttEngine; }
+    if ("edgeVoice" in v) { if (typeof v.edgeVoice !== "string" || !EDGE_VOICE_ID_RE.test(v.edgeVoice)) throw new Error("voice.edgeVoice must be an Edge neural voice id such as en-US-EmmaMultilingualNeural"); base.edgeVoice = v.edgeVoice; }
+    syncVoiceMode(base);
     if ("realtimeModel" in v) { if (!REALTIME_MODELS.includes(v.realtimeModel)) throw new Error(`voice.realtimeModel must be one of ${REALTIME_MODELS.join(", ")}`); base.realtimeModel = v.realtimeModel; }
     if ("pushToTalk" in v) { if (typeof v.pushToTalk !== "boolean") throw new Error("voice.pushToTalk must be true or false"); base.pushToTalk = v.pushToTalk; }
     if ("pushToTalkKey" in v) { if (typeof v.pushToTalkKey !== "string" || !PTT_KEY_RE.test(v.pushToTalkKey)) throw new Error("voice.pushToTalkKey must be a key code such as Space, F8 or ControlRight"); base.pushToTalkKey = v.pushToTalkKey; }
@@ -983,6 +1101,12 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
       const [lo, hi] = VOICE_AUTO_MUTE_RANGE;
       if (!intIn(v.autoMuteSec, lo, hi)) throw new Error(`voice.autoMuteSec must be an integer from ${lo} to ${hi}`);
       base.autoMuteSec = v.autoMuteSec;
+    }
+    if ("inputDeviceId" in v || "voiceInputDeviceId" in v) {
+      const raw = "inputDeviceId" in v ? v.inputDeviceId : v.voiceInputDeviceId;
+      if (raw == null || raw === "") base.inputDeviceId = "";
+      else if (typeof raw === "string" && raw.length <= 256 && !/[\u0000-\u001f\u007f]/.test(raw)) base.inputDeviceId = raw.trim();
+      else throw new Error("voice.inputDeviceId must be a valid device id string");
     }
     out.voice = base;
   }
@@ -1060,6 +1184,7 @@ function freshState() {
     threads: [],
     messages: {},
     workers: [],
+    quotaPaused: {},
     activeProjectId: null,
   };
 }
@@ -1279,12 +1404,16 @@ export class StateStore {
     if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
       throw new TypeError("StateStore requires an options object: { dataDir, swarmStatePath, ... }");
     }
-    const { dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS } = opts || {};
+    const { dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS, saveDebounceMs = 150 } = opts || {};
     this.dataDir = dataDir;
     // v1.2.8 Antigravity Catch-Up Handoff: thread ids whose <dataDir>/handoff/<id>.md is due for a deferred refresh
     this.handoffDelayMs = handoffDelayMs;
     this.handoffPending = new Set();
     this.handoffTimer = null;
+    // v1.3.0: debounced disk flushes for high-frequency non-transition worker updates (immediate on status transitions & shutdown)
+    this.saveDebounceMs = Number.isFinite(saveDebounceMs) && saveDebounceMs >= 0 ? saveDebounceMs : 150;
+    this.saveTimer = null;
+    this.saveDirty = false;
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
@@ -1297,6 +1426,7 @@ export class StateStore {
     this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...savedSettings } } : base;
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!isPlainObject(this.state[k])) this.state[k] = base[k];
+    this.state.quotaPaused = normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
     const repaired = repairStateShape(this.state);
     this.recovery.repaired = repaired;
@@ -1335,6 +1465,7 @@ export class StateStore {
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
     this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
+    this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
     if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
     this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
@@ -1403,6 +1534,8 @@ export class StateStore {
     for (const w of this.state.workers) {
       if (w && STALE_WORKER_STATUSES.includes(w.status)) { w.status = "stopped"; w.error = reason; w.endedAt = w.endedAt || now; w.updatedAt = now; n++; }
     }
+    // v1.2.34: a step checklist cut off by the shutdown stops spinning
+    for (const list of Object.values(this.state.messages || {})) for (const m of Array.isArray(list) ? list : []) if (m?.meta?.stepChecklist?.live) m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist);
     this.recovery.staleWorkersReset += n;
     return n;
   }
@@ -1465,7 +1598,43 @@ export class StateStore {
   }
 
   save() {
-    writeJsonAtomic(this.statePath, this.state);
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    this.saveDirty = false;
+    const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
+    writeJsonAtomic(this.statePath, diskState);
+  }
+
+  /** Coalesce rapid non-transition disk writes (e.g. streaming worker updates) into one atomic flush. */
+  scheduleSave() {
+    this.saveDirty = true;
+    if (this.saveDebounceMs <= 0) { this.save(); return; }
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      if (!this.saveDirty) return;
+      try { this.save(); } catch { /* reported on next explicit save */ }
+    }, this.saveDebounceMs);
+    this.saveTimer.unref?.();
+  }
+
+  /** Flush any pending debounced state.json write immediately (used on shutdown / close / tests). */
+  flush() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.saveDirty) this.save();
+  }
+
+  /** v1.3.0: read / persist quota-paused auto-resume entries across restarts. */
+  getQuotaPaused() {
+    return normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
+  }
+
+  setQuotaPaused(entries) {
+    const next = normalizeQuotaPaused(entries, this.state.threads);
+    const prev = this.state.quotaPaused;
+    if (JSON.stringify(next) === JSON.stringify(prev || {})) return next;
+    this.state.quotaPaused = next;
+    try { this.save(); } catch (e) { this.state.quotaPaused = prev; throw e; }
+    return next;
   }
 
   emit(type, data) { try { this.onChange(type, data); } catch { /* listener error */ } }
@@ -1486,10 +1655,10 @@ export class StateStore {
     return this.syncOn;
   }
 
-  /** Merge a patch into the shared swarm state file, preserving every other key (atomic rename). */
-  writeSwarmState(patch) {
-    const cur = readJsonSafe(this.swarmStatePath) || {};
-    writeJsonAtomic(this.swarmStatePath, { ...cur, ...patch, updatedAt: Date.now() });
+  /** Merge a patch into the shared swarm state file, preserving every other key (retry read + atomic rename). */
+  writeSwarmState(patch, renameOpts = {}) {
+    const cur = readJsonWithRetry(this.swarmStatePath, renameOpts) || {};
+    writeJsonAtomic(this.swarmStatePath, { ...cur, ...patch, updatedAt: Date.now() }, renameOpts);
   }
 
   readSwarmState() { return readJsonSafe(this.swarmStatePath); }
@@ -1622,7 +1791,12 @@ export class StateStore {
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
       if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
-      for (const k of Object.keys(o)) if (!o[k].trim()) delete o[k];
+      for (const [k, v] of Object.entries(o)) {
+        const trimmed = v.trim();
+        if (!trimmed) { delete o[k]; continue; }
+        if (/[\0\r\n"%^&|<>!;\x60$]/.test(trimmed)) throw new Error(`cliOverrides.${k} contains unsafe shell metacharacters`);
+        o[k] = trimmed;
+      }
     }
     Object.assign(this.state.settings, ui);
     for (const k of allowed) if (k in patch) this.state.settings[k] = patch[k];
@@ -1633,13 +1807,36 @@ export class StateStore {
     return this.state.settings;
   }
 
+  // ---- v1.2.34 Quick Launch bar (settings.quickLaunch). Storing a shortcut never opens it.
+  getQuickLaunch() { return this.state.settings.quickLaunch; }
+  #setQuickLaunch(next) {
+    this.state.settings.quickLaunch = next;
+    this.save();
+    this.emit("settings", this.state.settings);
+    this.emit("quick_launch", { dock: next.dock, autoHide: next.autoHide, count: next.items.length });
+    return next;
+  }
+  updateQuickLaunch(patch) { return this.#setQuickLaunch(patchQuickLaunch(this.getQuickLaunch(), patch)); }
+  /** Add, or update the matching shortcut in place. { item, updated, skipped }. */
+  addQuickLaunch(raw, opts) {
+    const r = upsertItem(this.getQuickLaunch(), raw, opts);
+    if (!r.skipped) this.#setQuickLaunch(r.state);
+    return { item: r.item, updated: r.updated, skipped: r.skipped };
+  }
+  removeQuickLaunch(id) { return this.#setQuickLaunch(removeItem(this.getQuickLaunch(), id)); }
+  /** The user confirmed this exact program once (suggested by Queen Bee). */
+  approveQuickLaunch(id) {
+    const cur = this.getQuickLaunch();
+    return this.#setQuickLaunch({ ...cur, items: cur.items.map((x) => (x.id === id ? { ...x, approved: true } : x)) });
+  }
+
   /** v1.2.5 opt-in GitHub Releases update check settings ({ check, repo }). */
   getUpdateSettings() {
     try { return normalizeUpdateSettings({}, this.state.settings.updates || DEFAULT_UPDATE_SETTINGS); } catch { return { ...DEFAULT_UPDATE_SETTINGS }; }
   }
 
-  setUpdateSettings(patch = {}) {
-    const next = normalizeUpdateSettings(patch, this.getUpdateSettings());
+  setUpdateSettings(patch = {}, opts = {}) {
+    const next = normalizeUpdateSettings(patch, this.getUpdateSettings(), opts);
     const prev = this.state.settings.updates;
     this.state.settings.updates = next;
     try { this.save(); } catch (e) { this.state.settings.updates = prev; throw e; }
@@ -1857,6 +2054,7 @@ export class StateStore {
       ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
     };
     const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
+    for (const m of list) if (m.meta.stepChecklist) m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist); // v1.2.34: the running bees belong to the original
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
     try { this.save(); } catch (e) {
@@ -1952,13 +2150,16 @@ export class StateStore {
     const t = this.getThread(id);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const msgs = this.state.messages[id];
+    const qp = this.state.quotaPaused?.[id];
     const bgs = this.state.settings.threadBackgrounds; const bg = bgs?.[id]; // v1.2.30: its chat background goes too
     this.state.threads = this.state.threads.filter((x) => x.id !== id);
     delete this.state.messages[id];
+    if (qp !== undefined && this.state.quotaPaused) delete this.state.quotaPaused[id];
     if (bg) { this.state.settings.threadBackgrounds = { ...bgs }; delete this.state.settings.threadBackgrounds[id]; }
     try { this.save(); } catch (e) {
       this.state.threads.push(t);
       if (msgs) this.state.messages[id] = msgs;
+      if (qp !== undefined && this.state.quotaPaused) this.state.quotaPaused[id] = qp;
       if (bg) this.state.settings.threadBackgrounds = bgs;
       throw e;
     }
@@ -2357,27 +2558,47 @@ export class StateStore {
     for (const k of ["syncFrozen", "syncCutoffAt"]) { if (prev?.[k] === undefined) delete t[k]; else t[k] = prev[k]; }
   }
 
-  /** v1.2.2: replace a thread's message list (auto-compact / Compact now). Rolled back when the save fails. */
+  /**
+   * v1.2.2 / v1.3.0: replace a thread's message list (auto-compact / Compact now). Clears stored CLI sessions so
+   * resumed Claude/Codex sessions never stay stuck on old uncompacted context. Rolled back when the save fails.
+   */
   setMessages(threadId, list) {
     const t = this.getThread(threadId);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     if (!Array.isArray(list)) throw new Error("messages must be an array");
     const prev = this.state.messages[threadId];
+    const prevCli = t.cliSessions;
+    const prevResume = t.resumeSessionId;
+    const prevHash = t.queenCtxHash;
     const frozen = this.freezeSync(t);
     this.state.messages[threadId] = list.map((m) => ({ ...m, threadId }));
-    try { this.save(); } catch (e) { this.state.messages[threadId] = prev; this.unfreezeSync(t, frozen); throw e; }
+    t.cliSessions = {};
+    if (t.resumeSessionId) t.resumeSessionId = null;
+    if ("queenCtxHash" in t) delete t.queenCtxHash;
+    try { this.save(); } catch (e) {
+      this.state.messages[threadId] = prev;
+      if (prevCli === undefined) delete t.cliSessions; else t.cliSessions = prevCli;
+      if (prevResume === undefined) delete t.resumeSessionId; else t.resumeSessionId = prevResume;
+      if (prevHash !== undefined) t.queenCtxHash = prevHash;
+      this.unfreezeSync(t, frozen);
+      throw e;
+    }
+    this.emit("thread", t);
     this.emit("state", { threadId, messages: this.state.messages[threadId].length });
     return this.state.messages[threadId];
   }
 
   // ------------------------------------------------ workers
 
-  upsertWorker(w) {
+  upsertWorker(w, { defer = null } = {}) {
     const i = this.state.workers.findIndex((x) => x.id === w.id);
+    const prevStatus = i >= 0 ? this.state.workers[i]?.status : null;
     const rec = { ...(i >= 0 ? this.state.workers[i] : {}), ...w, updatedAt: Date.now() };
     if (i >= 0) this.state.workers[i] = rec; else this.state.workers.push(rec);
     capWorkerHistory(this.state); // v1.2.30: finished history is kept (the old 200-record cut is gone)
-    this.save();
+    const statusChanged = i < 0 || (w.status !== undefined && w.status !== prevStatus);
+    const immediate = defer === false || (defer !== true && statusChanged);
+    if (immediate) this.save(); else this.scheduleSave();
     this.emit("worker", rec);
     return rec;
   }

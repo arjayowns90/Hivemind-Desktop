@@ -24,20 +24,38 @@ export function listRuns() {
 
 const isWin = process.platform === "win32";
 
-/** Kill a whole OS process tree. Windows: taskkill /T /F. POSIX: SIGTERM to the process group, then the pid. */
-export function killProcessTree(pid, { timeoutMs = 5000 } = {}) {
+/**
+ * Kill a whole OS process tree. Windows: taskkill /T /F.
+ * POSIX: SIGTERM to the process group (and pid), wait up to graceMs for exit, then escalate to SIGKILL.
+ */
+export function killProcessTree(pid, { timeoutMs = 5000, graceMs = 1500, platform = process.platform, killImpl = process.kill } = {}) {
   return new Promise((resolve) => {
     if (!pid) return resolve({ pid, ok: false, error: "no pid" });
-    if (isWin) {
+    if (platform === "win32") {
       execHidden("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: timeoutMs }, (err, stdout, stderr) => {
         resolve({ pid, ok: !err, error: err ? String(stderr || err.message).trim().slice(0, 200) : null });
       });
-    } else {
-      let ok = false;
-      try { process.kill(-pid, "SIGTERM"); ok = true; } catch { /* not a group leader */ }
-      try { process.kill(pid, "SIGTERM"); ok = true; } catch { /* already gone */ }
-      resolve({ pid, ok });
+      return;
     }
+    let ok = false;
+    const tryKill = (target, sig) => { try { killImpl(target, sig); return true; } catch { return false; } };
+    if (tryKill(-pid, "SIGTERM")) ok = true;
+    if (tryKill(pid, "SIGTERM")) ok = true;
+    const isAlive = () => tryKill(-pid, 0) || tryKill(pid, 0);
+    if (!ok || !isAlive()) return resolve({ pid, ok, escalated: false });
+    const deadline = Date.now() + Math.max(0, Math.min(graceMs, timeoutMs));
+    const poll = () => {
+      if (!isAlive()) return resolve({ pid, ok, escalated: false });
+      if (Date.now() >= deadline) {
+        if (tryKill(-pid, "SIGKILL")) ok = true;
+        if (tryKill(pid, "SIGKILL")) ok = true;
+        return resolve({ pid, ok, escalated: true });
+      }
+      const t = setTimeout(poll, Math.min(50, Math.max(1, deadline - Date.now())));
+      t.unref?.();
+    };
+    const t = setTimeout(poll, Math.min(50, Math.max(1, deadline - Date.now())));
+    t.unref?.();
   });
 }
 
@@ -96,6 +114,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
+  workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
 });
 let safety = { ...DEFAULT_SAFETY };
 // Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
@@ -268,13 +287,19 @@ export function acquireLocalSlot({ signal } = {}) {
 /** Test helper. */
 export function resetLocalGate() { localGate.active = 0; localGate.waiters.length = 0; }
 
+/** v1.2.34: a watchdog that fires this much later than planned means the PC slept: the run gets a fresh window instead. */
+const STALL_SLEEP_GRACE_MS = 30_000;
+
 /**
  * Spawn a tracked child. stdout is split into lines for onLine; stderr goes to onStderr.
- * Returns { runId, pid, child, done: Promise<{ code, signal, stopped }> }.
+ * Returns { runId, pid, child, done: Promise<{ code, signal, stopped, stalled?, error? }> }.
+ * v1.2.34 stallTimeoutMs (0 = off): no stdout / stderr for that long -> the process tree is killed and `done` resolves at
+ * once with { stalled: true, error: "stalled: no output for <N>s" }, so the run, the Claude gate and the worker slot are
+ * released immediately. Every output chunk restarts the timer.
  * Zero-flash: npm `.cmd` Node shims are launched as `node <script>` directly (cmd.exe never spawned); other batch
  * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
-export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null } = {}) {
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0 } = {}) {
   // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
   // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
@@ -287,27 +312,50 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false };
   activeRuns.set(runId, rec);
   changed();
-  let buf = "";
+  let buf = ""; let settled = false; let killing = false;
+  const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
+  let stallTimer = null; let stallDueAt = 0; let onStall = null;
+  const alive = () => {
+    if (!stallMs || settled || killing) return;
+    stallDueAt = Date.now() + stallMs;
+    if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
+  };
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
+    if (settled || killing) return; // a stalled run is already being killed: drop anything its dying process still prints
+    alive();
     buf += chunk;
     let i;
     while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
   });
-  child.stderr.on("data", (c) => onStderr?.(c));
+  child.stderr.on("data", (c) => { if (settled || killing) return; alive(); onStderr?.(c); });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
   if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
   const done = new Promise((resolve) => {
-    let settled = false;
-    const fin = (code, signal, error) => {
+    const fin = (code, signal, error, stalled = false) => {
       if (settled) return; settled = true;
+      clearTimeout(stallTimer);
       if (buf) { onLine?.(buf); buf = ""; }
       activeRuns.delete(runId); changed();
-      resolve({ code, signal, stopped: rec.stopped, error });
+      resolve({ code, signal, stopped: rec.stopped, error, ...(stalled ? { stalled: true } : {}) });
     };
-    child.on("error", (e) => fin(null, null, e.message));
-    child.on("close", (code, signal) => fin(code, signal));
+    onStall = async () => {
+      if (settled || killing) return;
+      if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) { alive(); return; }
+      if (rec.stopped) { alive(); return; } // the user's Stop already owns this kill
+      killing = true;
+      clearTimeout(stallTimer);
+      rec.stalled = true;
+      // v1.3.0: await the full process-tree kill BEFORE calling fin() / releasing worker slots & Claude gate,
+      // so a dying child can never keep writing files while the next bee starts.
+      try { await killProcessTree(child.pid); } catch { /* best effort */ }
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      fin(null, null, `stalled: no output for ${Math.round(stallMs / 100) / 10}s`, true);
+    };
+    alive();
+    child.on("error", (e) => { if (!killing) fin(null, null, e.message); });
+    child.on("close", (code, signal) => { if (!killing) fin(code, signal); });
   });
   return { runId, pid: child.pid, child, done };
 }
@@ -323,13 +371,15 @@ export const NO_EFFORT = "none";
 // Claude bees used to start with a bare `--strict-mcp-config` and no config file, which stripped EVERY MCP server the
 // user had enabled. Now: no strict flag ever; Claude loads its own configured servers, HMD-managed enabled servers are
 // added with `--mcp-config <file>` and servers switched off in the Extensions manager are blocked per tool prefix.
-let mcpLaunch = { mcpConfig: null, disallow: [] };
+let mcpLaunch = { mcpConfig: null, disallow: [], dataDir: null };
+let fallbackMcpDir = null;
 const MCP_TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-/** Set the Claude bee MCP launch options: { mcpConfig: path | null, disallow: [server names] }. */
-export function configureMcp({ mcpConfig = null, disallow = [] } = {}) {
+/** Set the Claude bee MCP launch options: { mcpConfig: path | null, disallow: [server names], dataDir?: path }. */
+export function configureMcp({ mcpConfig = null, disallow = [], dataDir = undefined } = {}) {
   mcpLaunch = {
     mcpConfig: typeof mcpConfig === "string" && mcpConfig ? mcpConfig : null,
     disallow: (Array.isArray(disallow) ? disallow : []).filter((n) => typeof n === "string" && MCP_TOOL_NAME_RE.test(n)).slice(0, 100),
+    dataDir: dataDir === undefined ? mcpLaunch.dataDir : (typeof dataDir === "string" && dataDir ? dataDir : null),
   };
   return { ...mcpLaunch };
 }
@@ -337,11 +387,20 @@ export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLau
 
 // v1.2.5: read-only Claude runs (the Queen, Read-Only mode, END NOW) run under bypassPermissions, and `--tools` only
 // limits BUILT-IN tools, so they must never load an MCP server: `--strict-mcp-config` with an explicit empty config file.
+// v1.3.0: kept inside <dataDir> (never predictable %TEMP%\hivemind-mcp-none.json).
 export const EMPTY_MCP_CONFIG = Object.freeze({ mcpServers: {} });
-export function emptyMcpConfigPath(dir = os.tmpdir()) {
-  const file = path.join(dir, "hivemind-mcp-none.json");
+export function emptyMcpConfigPath(dir = null) {
+  let targetDir = dir || mcpLaunch.dataDir;
+  if (!targetDir) {
+    if (!fallbackMcpDir) fallbackMcpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-mcp-"));
+    targetDir = fallbackMcpDir;
+  }
+  const file = path.join(targetDir, "hivemind-mcp-none.json");
   const body = JSON.stringify(EMPTY_MCP_CONFIG);
-  try { if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) fs.writeFileSync(file, body); } catch { /* fall back below */ }
+  try {
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) fs.writeFileSync(file, body, { mode: 0o600 });
+  } catch { /* fall back below */ }
   return file;
 }
 
@@ -355,7 +414,9 @@ export const CLAUDE_WEB_TOOLS = "WebSearch,WebFetch";
 export const CLAUDE_NO_EFFORT_RE = /^claude-haiku-/;
 export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false }) {
   const mid = model || "claude-opus-5-5";
-  const a = ["-p", "--verbose", "--output-format", "stream-json", "--model", mid, ...(effort === NO_EFFORT || CLAUDE_NO_EFFORT_RE.test(mid) ? [] : ["--effort", normEffort(effort, "medium")])];
+  // v1.2.34: partial messages are the watchdog's heartbeat (without them a long reply or file write prints nothing until
+  // its whole block is finished). The stream parser ignores them; the complete messages still follow.
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages", "--model", mid, ...(effort === NO_EFFORT || CLAUDE_NO_EFFORT_RE.test(mid) ? [] : ["--effort", normEffort(effort, "medium")])];
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
@@ -396,6 +457,13 @@ export function resolveAgyModel(model, effort) {
 export function agyModelId(model, effort) { return resolveAgyModel(model, effort).model; }
 
 /**
+ * v1.2.34: shell commands a read-only agy run may use. Headless agy cannot ask for permission: any other command is
+ * auto-denied and ends the turn with an empty reply. Verified live on agy 1.5.30: a rule matches the EXACT command line
+ * (no globs: `command(git status*)` never matches), so extra arguments, chaining and redirects all stay denied.
+ */
+export const AGY_READONLY_SETTINGS = JSON.stringify({ permissions: { allow: ["git status", "git status --short", "git log", "git diff", "git diff --stat"].map((c) => `command(${c})`) } });
+
+/**
  * v1.2.33: the prompt is NEVER on the agy command line. It is piped over stdin (`--input-format text`, print mode
  * implied by --output-format stream-json): a long Queen / Fast Coordinator prompt used to overflow the 32,767-char
  * Windows command line and crashed the launch with ENAMETOOLONG. `prompt` is accepted for call-site compatibility only.
@@ -404,7 +472,7 @@ export function buildAgyArgs({ model, effort, readOnly, resume, addDirs = [] } =
   const r = resolveAgyModel(model, effort);
   const a = ["--input-format", "text", "--output-format", "stream-json", "--model", r.model, ...(r.effort ? ["--effort", r.effort] : [])];
   if (resume) a.push("--conversation", resume);
-  if (!readOnly) a.push("--dangerously-skip-permissions");
+  if (readOnly) a.push("--settings", AGY_READONLY_SETTINGS); else a.push("--dangerously-skip-permissions");
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
   return a;
 }
@@ -542,7 +610,7 @@ export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(
 
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
-  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; const rateLimits = []; let usage = null;
+  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
   let lastCallWindow = 0; // v1.2.13: context window of the newest top-level model call (Claude assistant message usage)
   const agySegs = new Map(); const agyTools = new Set(); // agy agent_response text per step_index; tool steps already shown
   const agyEnvelope = (ev, out) => {
@@ -565,6 +633,16 @@ export function createStreamParser(kind) {
       const t = typeof r.response === "string" ? r.response : null;
       if (t != null) result = t;
       isError = isError || Boolean(r.is_error) || (typeof r.status === "string" && r.status !== "SUCCESS");
+      // v1.2.34: headless agy auto-denies a tool it would have to ask about, then reports SUCCESS with an empty response
+      if (Array.isArray(r.denied_actions) && r.denied_actions.length) {
+        deniedActions = r.denied_actions;
+        if (!String(r.response ?? "").trim()) {
+          isError = true;
+          const names = [...new Set(r.denied_actions.map((d) => String((typeof d === "string" ? d : d?.display_name || d?.action) || "tool").slice(0, 60)))].join(", ");
+          error = `agy headless permission denied (${names}) — no output produced`;
+          out.push({ type: "error", text: error });
+        }
+      }
       out.push({ type: "result", text: t, isError });
     }
     if (ev.event === "error") {
@@ -629,39 +707,89 @@ export function createStreamParser(kind) {
   };
   return {
     push,
-    finish: () => ({ text: finalText(), steps, sessionId, isError, rateLimits, usage }),
+    finish: () => ({ text: finalText(), steps, sessionId, isError, rateLimits, usage, error, deniedActions }),
   };
 }
 
 // ---------------------------------------------------------------- local model runner (Ollama / OpenAI-compatible)
 
-export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch }) {
+/** Default startup grace before the first token from a cold-loading local model (ms). */
+export const LOCAL_FIRST_TOKEN_GRACE_MS = 180_000;
+
+export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null } = {}) {
   const base = String(baseUrl).replace(/\/+$/, "");
   const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: String(prompt || "") }];
   const isOllama = localKind === "ollama";
   const url = isOllama ? `${base}/api/chat` : `${base}/v1/chat/completions`;
-  const res = await fetchImpl(url, {
-    method: "POST", signal, headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model, messages, stream: true }),
-  });
-  if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
-  const dec = new TextDecoder(); let buf = ""; let text = ""; const steps = [];
-  const handle = (line) => {
-    let s = line.trim();
-    if (!s) return;
-    if (!isOllama) { if (!s.startsWith("data:")) return; s = s.slice(5).trim(); if (s === "[DONE]") return; }
-    let j; try { j = JSON.parse(s); } catch { return; }
-    const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
-    if (t) { text += t; onEvent?.({ type: "text", text: t }); }
-  };
-  for await (const chunk of res.body) {
-    buf += dec.decode(chunk, { stream: true });
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+  const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
+  const firstMs = stallMs ? (Number.isFinite(firstTokenGraceMs) && firstTokenGraceMs > 0 ? firstTokenGraceMs : Math.max(stallMs, LOCAL_FIRST_TOKEN_GRACE_MS)) : 0;
+  const inner = new AbortController();
+  const onParentAbort = () => inner.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) inner.abort(signal.reason);
+    else signal.addEventListener("abort", onParentAbort, { once: true });
   }
-  if (buf) handle(buf);
-  steps.push({ type: "result", text });
-  return { text, steps };
+  let stallTimer = null; let stalled = false; let stalledWaitMs = 0; let gotFirstChunk = false;
+  const arm = (ms) => {
+    clearTimeout(stallTimer);
+    if (!ms || stalled) return;
+    stallTimer = setTimeout(() => {
+      stalled = true;
+      stalledWaitMs = ms;
+      inner.abort(new Error(`stalled: no output for ${Math.round(ms / 100) / 10}s`));
+    }, ms);
+    stallTimer.unref?.();
+  };
+  if (firstMs) arm(firstMs);
+  try {
+    const res = await fetchImpl(url, {
+      method: "POST", signal: inner.signal, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, messages, stream: true }),
+    });
+    if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
+    const dec = new TextDecoder(); let buf = ""; let text = ""; const steps = [];
+    const handle = (line) => {
+      let s = line.trim();
+      if (!s) return;
+      if (!isOllama) { if (!s.startsWith("data:")) return; s = s.slice(5).trim(); if (s === "[DONE]") return; }
+      let j; try { j = JSON.parse(s); } catch { return; }
+      const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
+      if (t) { text += t; onEvent?.({ type: "text", text: t }); }
+    };
+    const iter = res.body[Symbol.asyncIterator]();
+    for (;;) {
+      let next;
+      if (stallMs) {
+        let onAbort;
+        const aborted = new Promise((_, rej) => {
+          if (inner.signal.aborted) return rej(inner.signal.reason || new Error("aborted"));
+          onAbort = () => rej(inner.signal.reason || new Error("aborted"));
+          inner.signal.addEventListener("abort", onAbort, { once: true });
+        });
+        try { next = await Promise.race([iter.next(), aborted]); }
+        finally { if (onAbort) inner.signal.removeEventListener("abort", onAbort); }
+      } else {
+        next = await iter.next();
+      }
+      if (next.done) break;
+      if (!gotFirstChunk) gotFirstChunk = true;
+      if (stallMs) arm(stallMs);
+      buf += dec.decode(next.value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    }
+    if (buf) handle(buf);
+    steps.push({ type: "result", text });
+    return { text, steps };
+  } catch (e) {
+    if (stalled && !signal?.aborted) {
+      throw Object.assign(new Error(`stalled: no output for ${Math.round(stalledWaitMs / 100) / 10}s`), { stalled: true });
+    }
+    throw e;
+  } finally {
+    clearTimeout(stallTimer);
+    if (signal) signal.removeEventListener("abort", onParentAbort);
+  }
 }
 
 // ---------------------------------------------------------------- unified entry point
@@ -677,9 +805,10 @@ export function resolveReadOnly(readOnly, provider = {}) {
 
 /**
  * Start a run for a provider. Returns { runId, pid, promise } where promise resolves to
- * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model }.
+ * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
+ * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -700,10 +829,11 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
       async (release) => {
         try {
           rec.kind = "local"; changed();
-          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl });
+          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs });
           return { ok: true, code: 0, stopped: false, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
-          return { ok: false, code: null, stopped: abort.signal.aborted, text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
+          const isStalled = Boolean(e?.stalled) && !abort.signal.aborted;
+          return { ok: false, code: null, stopped: abort.signal.aborted, ...(isStalled ? { stalled: true } : {}), text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
         } finally { release(); }
       },
       () => ({ ok: false, code: null, stopped: true, text: "", steps: [], error: "cancelled while queued", providerId: provider.id, model: m }),
@@ -722,17 +852,17 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   const env = provider.runner === "claude" ? claudeChildEnv(process.env) : process.env;
   const spawnNow = (runId) => spawnTracked(provider.binPath, args, {
-    cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId,
+    cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
     onLine: (line) => {
       if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
       for (const ev of parser.push(line)) onEvent?.(ev);
     },
     onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
   });
-  const finish = ({ code, stopped, error }) => {
+  const finish = ({ code, stopped, error, stalled }) => {
     cleanupPrompt();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
-    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || null, providerId: provider.id, model: m, args: redactArgs(args) };
+    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
   if (provider.runner !== "claude") {

@@ -174,7 +174,7 @@ describe("R4-1 / R4-2. app.js wiring (static guards for the live tests below)", 
     const src = /function switchDraft\(toTid\) \{[\s\S]*?\n\}/.exec(app)[0];
     const composer = { value: "", dispatchEvent() {} };
     const S = { threadId: "A", sending: false, attachments: [], drafts: new Map() };
-    const sw = new Function("S", "composer", "renderAttachments", "autosizeComposer", "Event", `${src}\nreturn switchDraft;`)(S, composer, () => {}, () => {}, class { constructor(t) { this.type = t; } });
+    const sw = new Function("S", "composer", "renderAttachments", "autosizeComposer", "Event", "composerMemory", "loadComposerHeight", `${src}\nreturn switchDraft;`)(S, composer, () => {}, () => {}, class { constructor(t) { this.type = t; } }, { save() {} }, () => {}); // v1.2.34: drafts are also saved to storage
     // park a draft in A, go to B
     composer.value = "parked in A"; sw("B"); S.threadId = "B";
     assert.equal(composer.value, ""); assert.equal(S.drafts.get("A").text, "parked in A");
@@ -220,7 +220,8 @@ describe("R4-4. Tauri shell hardening (source guards; logic covered by `cargo te
   });
   test("capability still scopes the shell commands to the app windows only", () => {
     const cap = JSON.parse(read("src-tauri", "capabilities", "default.json"));
-    assert.deepEqual(cap.windows.sort(), ["main", "popout-*", "reveal", "splash"]);
+    assert.equal(cap.windows, undefined, "v1.2.34: a window label would also cover the native Browser page inside main");
+    assert.deepEqual(cap.webviews.sort(), ["main", "popout-*", "reveal", "splash"]);
     assert.ok(cap.remote.urls.every((u) => u.startsWith("http://127.0.0.1:")));
   });
 });

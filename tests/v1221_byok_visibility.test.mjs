@@ -195,7 +195,7 @@ describe("v1.2.21 static wiring", () => {
   const rm = app.slice(app.indexOf("function renderModels()"), app.indexOf("// v1.2.18: Pointer Events reorder"));
   test("server passes a keystore boolean (never the key) and refreshes discovery when a key changes", () => {
     assert.match(idx, /const storedKeyPresent = \(\) => \{ try \{ const st = keystore\.status\(\); return st\.hasOpenAiKey === true \|\| st\.hasAnthropicKey === true; \} catch \{ return false; \} \};/);
-    assert.match(idx, /discoverAll\(\{[^)]*hasStoredKey: storedKeyPresent\(\)(, telemetry: tel, authFailedClis: failed)? \}\)/);
+    assert.match(idx, /discoverAll\(\{[^)]*hasStoredKey: storedKeyPresent\(\)(, telemetry: tel, authFailedClis: failed(, hmdPort: boundPort)?)? \}\)/);
     assert.doesNotMatch(idx.slice(idx.indexOf("const storedKeyPresent"), idx.indexOf("const getDiscovery")), /getKey/);
     assert.match(idx, /disc = null; broadcast\("discovery", \{ reason: "keys" \}\);/);
   });
@@ -207,13 +207,13 @@ describe("v1.2.21 static wiring", () => {
     assert.match(rm, /<div class="models-hidden muted" data-tip="\$\{esc\(tip\)\}">\$\{esc\(txt\)\}<\/div>/);
     assert.match(app, /const isShownProvider = \(p\) => \(p\.available \|\| usageOf\(p\)\.weeklyPct != null\) && !p\.needsApiKey( && !p\.needsSignIn)?;/);
   });
-  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.0 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     assert.match(pkg.scripts.test, /tests\/v1221_byok_visibility\.test\.mjs/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.21") > 0 && cl.indexOf("## v1.2.21") < cl.indexOf("## v1.2.20"));

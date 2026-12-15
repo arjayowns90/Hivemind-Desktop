@@ -511,7 +511,7 @@ describe("v1.2.10 Chat Turn Scrubber unit: turn pairing, compression, snippets",
     const mod = read("web", "turn_scrubber.js"); const app = read("web", "app.js"); const css = read("web", "styles.css");
     assert.match(app, /^import \{ createTurnScrubber \} from "\.\/turn_scrubber\.js";/m);
     assert.match(app, /const turnScrubber = createTurnScrubber\(\{\s*host: \$\("#view-chat"\), scroller: chatScroll, list: \$\("#chatList"\),/);
-    assert.match(app, /scrollChat\(force\);\n {2}turnScrubber\.update\(\);/, "refreshed after every chat render");
+    assert.match(app, /scrollChat\(force \|\| Boolean\(pend\)\); \}\n {2}turnScrubber\.update\(\);/, "refreshed after every chat render (v1.2.34: after the scroll restore / rest pin)");
     assert.ok(app.indexOf("const turnScrubber = createTurnScrubber(") < app.indexOf("function renderChat("), "declared before renderChat (TDZ-safe)");
     assert.match(mod, /requestAnimationFrame/); assert.match(mod, /ResizeObserver/);
     assert.match(mod, /rail\.addEventListener\("pointerdown", \(e\) => \{\s*stop\(e\);/); assert.match(mod, /rail\.addEventListener\("mousedown", stop\)/);
@@ -658,13 +658,13 @@ describe("v1.2.10 Chat Turn Scrubber real headless Chrome", { skip: BROWSER ? fa
 });
 
 describe("v1.2.10 version, changelog, wiring, privacy", () => {
-  test("version 1.2.33 everywhere; CHANGELOG v1.2.10 entry; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.3.0 everywhere; CHANGELOG v1.2.10 entry; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     const log = read("CHANGELOG.md");
     assert.ok(log.indexOf("## v1.2.10") > 0 && log.indexOf("## v1.2.10") < log.indexOf("## v1.2.9"), "v1.2.10 is the newest entry");
     const v = log.slice(log.indexOf("## v1.2.10"), log.indexOf("## v1.2.9"));

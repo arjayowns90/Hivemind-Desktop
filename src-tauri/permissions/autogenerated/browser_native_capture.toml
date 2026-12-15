@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-native-capture"
+description = "Enables the browser_native_capture command without any pre-configured scope."
+commands.allow = ["browser_native_capture"]
+
+[[permission]]
+identifier = "deny-browser-native-capture"
+description = "Denies the browser_native_capture command without any pre-configured scope."
+commands.deny = ["browser_native_capture"]

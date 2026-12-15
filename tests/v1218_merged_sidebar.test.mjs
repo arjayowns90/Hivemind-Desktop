@@ -169,7 +169,7 @@ describe("flex_tree: the retired 'projects' panel migrates into 'threads'", () =
     const stored = { version: 2, active: "Mine", profiles: { Mine: { type: "row", sizes: [30, 70], children: [{ type: "col", sizes: [50, 50], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["threads"] }] }, { type: "tabs", panels: ["chat"] }] } },
       profileOpts: { Mine: { minSizes: { projects: { w: 180 }, chat: { w: 300 } } } } };
     const m = F.migrateLayout(stored);
-    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "browser", "plan"]); // v1.2.22 + v1.2.24: v2 layout gains Browser + Plan tabs
+    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "browser", "plan", "sketch"]); // v1.2.22 + v1.2.24 + v1.2.34: v2 layout gains Browser + Plan + Sketchpad tabs
     assert.deepEqual(m.profileOpts.Mine.minSizes, { threads: { w: 180 }, chat: { w: 300 } });
     const n = F.normalizeLayout(stored);
     assert.deepEqual(F.listPanels(n.profiles.Mine), ["threads", "chat"]);
@@ -201,12 +201,12 @@ describe("sidebar model (web/sidebar_tree.js)", () => {
     assert.equal(projFoldKey("p1"), "hmd_fold_proj_p1");
     assert.match(FOLDER_SVG, /^<svg class="fold-ico"[^>]*aria-hidden="true"/); assert.doesNotMatch(FOLDER_SVG, /href|<script|\son\w+=/);
   });
-  test("static wiring: one panel, top row, footer git indicator, menus, no drag from buttons, no private strings", () => {
+  test("static wiring: one panel, top row, menus, no drag from buttons, no private strings", () => {
     const html = read("web", "index.html"); const app = read("web", "app.js");
     assert.ok(!html.includes('data-panel="projects"') && !html.includes('id="projList"'));
     const panel = html.slice(html.indexOf('data-panel="threads"'), html.indexOf('data-panel="metrics"'));
-    for (const id of ["addThread", "addProject", "importThreads", "threadList", "gitInd"]) assert.ok(panel.includes(`id="${id}"`), id);
-    assert.ok(panel.indexOf('id="threadList"') < panel.indexOf('id="gitInd"'), "git indicator in the footer");
+    for (const id of ["addThread", "addProject", "importThreads", "threadList"]) assert.ok(panel.includes(`id="${id}"`), id);
+    assert.ok(!panel.includes('id="gitInd"'), "v1.3.0: the git branch lives in the Diffs header, not in this footer");
     assert.match(panel, /id="addProject" data-tip="New project" aria-label="New project"/);
     assert.ok(!app.includes("#projList"));
     assert.ok(app.includes('.register("#threadList li.proj-group[data-proj-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.projId); return p ? projectMenu(p, menuCtx) : null; })'));
@@ -248,7 +248,7 @@ describe("v1.2.18 real headless Chrome: merged Projects & Threads sidebar", { sk
   test("one unified list: Hivemind -> project folders with their chats -> loose chats -> IMPORTED CHATS -> CLI groups", async () => {
     assert.equal(await page.evaluate(`document.querySelectorAll('[data-panel="projects"], #projList').length`), 0, "no separate Projects panel");
     assert.equal(await page.evaluate(`document.querySelector('.dock-tab[data-panel="threads"] .t')?.textContent`), "Projects & Threads");
-    assert.equal(await page.evaluate(`!!document.querySelector('.dpanel[data-panel="threads"] #threadTop #addProject') && !!document.querySelector('.dpanel[data-panel="threads"] > #gitInd')`), true);
+    assert.equal(await page.evaluate(`!!document.querySelector('.dpanel[data-panel="threads"] #threadTop #addProject') && !document.querySelector('.dpanel[data-panel="threads"] #gitInd') && !!document.querySelector('#view-diffs .pane-head #gitInd')`), true);
     const r = await rows();
     assert.equal(r[0], "G:hivemind");
     const iA = r.indexOf(`P:${ids.acmeP}`); const iB = r.indexOf(`P:${ids.betaP}`);

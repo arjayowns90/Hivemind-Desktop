@@ -27,8 +27,8 @@ const ALL_COMMANDS = ["splash_status", "win_minimize", "win_toggle_maximize", "w
 
 describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () => {
   test("tauri tray-icon feature + windows feature flags", () => {
-    assert.match(cargo, /^tauri = \{ version = "2", features = \["tray-icon"\] \}/m);
-    assert.match(cargo, /^version = "1\.2\.33"$/m);
+    assert.match(cargo, /^tauri = \{ version = "2", features = \["tray-icon", "unstable"\] \}/m);
+    assert.match(cargo, /^version = "1\.3\.0"$/m);
     for (const f of ["Win32_System_Registry", "Win32_Graphics_Dwm", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Threading"]) {
       assert.ok(cargo.includes(`"${f}"`), f);
     }
@@ -129,7 +129,7 @@ describe("v1.2.3 wave 2: window state save / restore", () => {
 
 describe("v1.2.3 wave 2: backdrop + notifications", () => {
   test("win_set_window_effect: none / mica / acrylic via DWMWA_SYSTEMBACKDROP_TYPE, never crashes", () => {
-    assert.match(lib, /fn win_set_window_effect\(window: tauri::WebviewWindow, effect: String\) -> Result<bool, String>/);
+    assert.match(lib, /fn win_set_window_effect\(webview: tauri::Webview, effect: String\) -> Result<bool, String>/);
     assert.match(lib, /DwmSetWindowAttribute\(hwnd, DWMWA_SYSTEMBACKDROP_TYPE/);
     assert.match(lib, /"none" => 1,/); assert.match(lib, /"mica" => 2,/); assert.match(lib, /"acrylic" => 3,/);
     assert.match(lib, /_ => return Err\(/);

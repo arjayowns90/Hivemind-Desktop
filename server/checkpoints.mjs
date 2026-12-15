@@ -30,11 +30,12 @@ export const isTreeId = (s) => typeof s === "string" && TREE_RE.test(s);
 // command against THAT repo instead of the project folder's (snapshot of the wrong repo, worktree commits landing in
 // another repository, or "not a git repository" for every project). Only explicitly passed values are kept.
 const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
-export function git(args, { cwd, env = null, timeout = 60_000, maxBuffer = 64 * 1024 * 1024, runProc = execHiddenAsync } = {}) {
+export function git(args, { cwd, env = null, timeout = 60_000, maxBuffer = 64 * 1024 * 1024, runProc = execHiddenAsync, disableFsmonitor = true } = {}) {
   const inherited = { ...process.env };
   for (const k of Object.keys(inherited)) if (GIT_LOCATION_ENV.includes(k.toUpperCase())) delete inherited[k];
   const fullEnv = { ...inherited, GIT_TERMINAL_PROMPT: "0", ...(env || {}) };
-  return runProc("git", ["--no-optional-locks", ...args.map(String)], { cwd, env: fullEnv, timeout, maxBuffer, windowsHide: true });
+  const prefix = disableFsmonitor ? ["--no-optional-locks", "-c", "core.fsmonitor=false"] : ["--no-optional-locks"];
+  return runProc("git", [...prefix, ...args.map(String)], { cwd, env: fullEnv, timeout, maxBuffer, windowsHide: true });
 }
 
 /** Repo top-level for a folder, or null (pure fs pre-check first, so non-git folders never spawn git). */
@@ -96,7 +97,7 @@ const cap = (s) => (s.length > DIFF_MAX_CHARS ? { diff: `${s.slice(0, DIFF_MAX_C
 
 /** Unified diff between two trees / commits (binary files shown as "Binary files differ"). */
 export async function diffTrees(root, from, to, { paths = [] } = {}) {
-  const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-renames", from, to, "--", ...paths], { cwd: root });
+  const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-renames", from, to, "--", ...paths], { cwd: root, env: paths.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   if (!r.ok) throw Object.assign(new Error((r.stderr || r.error || "git diff failed").trim().slice(0, 400)), { status: 500 });
   return cap(r.stdout);
 }
@@ -274,9 +275,9 @@ export async function uncommittedDiff(root, { staged = false, file = null } = {}
   const head = await headCommit(root);
   const pathArgs = file && safeRelPath(file) ? [file] : [];
   const args = staged ? ["diff", "--cached", "--no-color", "--no-ext-diff"] : (head ? ["diff", "HEAD", "--no-color", "--no-ext-diff"] : ["diff", "--cached", "--no-color", "--no-ext-diff"]);
-  const d = await git([...args, "--", ...pathArgs], { cwd: root });
+  const d = await git([...args, "--", ...pathArgs], { cwd: root, env: pathArgs.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   if (!d.ok) throw Object.assign(new Error((d.stderr || d.error || "git diff failed").trim().slice(0, 400)), { status: 500 });
-  const ns = await git([...args.filter((a) => a !== "--no-color"), "--name-status", "-z", "--no-renames", "--", ...pathArgs], { cwd: root });
+  const ns = await git([...args.filter((a) => a !== "--no-color"), "--name-status", "-z", "--no-renames", "--", ...pathArgs], { cwd: root, env: pathArgs.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   const files = ns.ok ? parseNameStatusZ(ns.stdout) : [];
   let text = d.stdout;
   const untracked = [];

@@ -8,6 +8,7 @@ export const BLOCKED_OPEN_EXTENSIONS = Object.freeze([
   ".msp", ".mst", ".cpl", ".msc", ".jar", ".psm1", ".psd1", ".ps1xml", ".wsh", ".ws", ".scf", ".url", ".application",
   ".appref-ms", ".settingcontent-ms", ".gadget", ".inf", ".chm", ".dll", ".sys", ".vb", ".appx", ".msix", ".appxbundle", ".msixbundle",
   ".py", ".pyw", ".pyz", ".sh", ".wsc", ".sct", ".xll", ".library-ms", ".search-ms", ".diagcab", ".theme", ".themepack", ".website",
+  ".xlsm", ".docm", ".pptm", ".iso", ".img", ".vhd", ".vhdx", ".appinstaller", ".jnlp", ".ps2", ".psc1", ".msh", ".command", ".app", ".pkg", ".desktop", ".appimage",
 ]);
 export function blockedForOpen(p) {
   const name = String(p ?? "").replace(/[. ]+$/, "").split(/[\\/]/).pop() || "";
@@ -110,15 +111,18 @@ export function webLinkMenu(url, ctx) {
   ];
 }
 
-// 6. Chat messages & code blocks. msg: { text, index, code?, role? }
+// 6. Chat messages & code blocks. msg: { text, index, code?, role?, canRegenerate? }
 export function messageMenu(msg, ctx) {
   const editable = msg.role === "user" && Number.isInteger(msg.index);
+  const regenerable = Boolean(msg.canRegenerate) && Number.isInteger(msg.index);
   return [
     ...(msg.code != null ? [{ label: "Copy code block", icon: "⧉", action: call(ctx.copy, msg.code, "code block") }] : []),
     { label: "Copy message", icon: "⧉", action: call(ctx.copy, msg.text || "", "message") },
     { label: "Quote into composer", icon: "❝", action: call(ctx.quote, msg.text || "") },
     // v1.2.5: edit an earlier user message and rerun the conversation from there
     ...(editable ? [{ label: "Edit & Resend", icon: "✎", disabled: ctx.isBusy?.() === true, title: ctx.isBusy?.() === true ? "Queen Bee is still working on this thread" : "Edit this message, drop everything after it and ask Queen Bee again", action: call(ctx.editResend, msg.index) }] : []),
+    // v1.3.0: regenerate a Queen / assistant / Direct reply from its preceding user prompt
+    ...(regenerable ? [{ label: "Regenerate reply", icon: "↻", disabled: ctx.isBusy?.() === true, title: ctx.isBusy?.() === true ? "Queen Bee is still working on this thread" : "Re-run the preceding prompt to generate a new reply", action: call(ctx.regenerate, msg.index) }] : []),
     "-",
     { label: "Fork thread from here", icon: "⑂", disabled: !Number.isInteger(msg.index), action: call(ctx.forkFrom, msg.index) },
   ];
@@ -141,6 +145,11 @@ export function beeMenu(w, ctx) {
 
 // 8. Dock panel headers (.dock-head)
 const RAIL_LABEL = { null: "Icons only (64 px rail)", icon64: "Slim rail (40 px)", slim40: "Full width" };
+/** v1.2.34 "Auto-hide" toggle of the sidebar / edge column a panel sits in, or null when it is not at an edge. */
+export function autoHideItem(panelId, ctx) {
+  const on = ctx.autoHideState?.(panelId);
+  return typeof on === "boolean" ? { label: "Auto-hide", icon: "⇥", checked: on, title: "Tuck this side away; move the mouse to the edge to slide it out", action: call(ctx.toggleAutoHide, panelId) } : null;
+}
 export function panelMenu(panelId, ctx) {
   const locked = Boolean(ctx.isLocked?.());
   const raw = ctx.paneState?.(panelId); const st = raw && typeof raw === "object" ? raw : {};
@@ -148,6 +157,7 @@ export function panelMenu(panelId, ctx) {
   const chatPane = String(panelId).startsWith("chat:");
   const lockTip = locked ? "Unlock the layout to rearrange panels" : "";
   let bg = null; try { bg = ctx.panelBackground?.(panelId) || null; } catch { bg = null; } // v1.2.30 "Background ▸"
+  const ah = autoHideItem(panelId, ctx); // v1.2.34 (only for panels in an edge column)
   return [
     ...(bg ? [bg, "-"] : []),
     { label: "Pop out window ↗", icon: "↗", hidden: chatPane, action: call(ctx.popout, panelId) },
@@ -162,6 +172,7 @@ export function panelMenu(panelId, ctx) {
       label: "Show docked panels", icon: "⇥", disabled: !docked.length,
       submenu: docked.length ? docked.map((d) => ({ label: d.label, action: call(ctx.openDocked, d.path) })) : [{ label: "Nothing docked", disabled: true }],
     },
+    ...(ah ? [ah] : []),
     { label: "Undo layout", icon: "↶", hint: "Ctrl+Z", disabled: locked || ctx.canUndoLayout?.() === false, action: call(ctx.undoLayout) },
     "-",
     { label: "Reset Layout", icon: "↺", danger: true, action: call(ctx.resetLayout) },
@@ -191,6 +202,18 @@ export function editMenu(st, ctx, evt = null) {
     { label: "Paste", icon: "📋", hint: "Ctrl+V", hidden: !field, disabled: ro, action: call(ctx.paste, st) },
     { label: "Select All", icon: "▣", hint: "Ctrl+A", action: call(ctx.selectAll, st) },
   ];
+  if (field && !ro && typeof ctx?.fixGrammar === "function") {
+    const busy = Boolean(ctx.isGrammarBusy?.());
+    const hint = typeof ctx.fixGrammarHint === "function" ? ctx.fixGrammarHint() : "Alt+Shift+G";
+    const canFix = busy || (typeof ctx.canFixGrammar === "function" ? ctx.canFixGrammar(st) : true);
+    base.push("-", {
+      label: busy ? "Cancel grammar fix" : "Fix grammar",
+      icon: "A✓",
+      hint,
+      disabled: !canFix,
+      action: call(ctx.fixGrammar, st),
+    });
+  }
   return Array.isArray(spell) && spell.length ? [...spell, "-", ...base] : base;
 }
 
@@ -223,9 +246,11 @@ export function dividerMenu(info, ctx) {
 // 12. Top bar / app chrome.
 export function topBarMenu(ctx) {
   const locked = Boolean(ctx.isLocked?.());
+  const topAh = typeof ctx?.topBarAutoHideState === "function" ? ctx.topBarAutoHideState() : null;
   return [
     { label: "Toggle Layout Editor", icon: "▦", hint: "Alt+L", action: call(ctx.toggleLayoutEditor) },
     { label: locked ? "Unlock Layout" : "Lock Layout", icon: locked ? "🔓" : "🔒", action: call(ctx.setLocked, !locked) },
+    ...(typeof topAh === "boolean" ? [{ label: "Auto-hide Top Bar", icon: "⇥", checked: topAh, title: "Collapse the top bar to the top edge; hover to slide it down", action: call(ctx.toggleTopBarAutoHide) }] : []),
     { label: "Quick Search", icon: "⌕", hint: "Ctrl+K", action: call(ctx.quickSearch) },
     { label: "Settings", icon: "⚙", action: call(ctx.openSettings) },
     "-",

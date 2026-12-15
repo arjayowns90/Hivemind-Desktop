@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="frame-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hivemind Desktop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cellipse cx=%2212%22 cy=%2213%22 rx=%228%22 ry=%226.5%22 fill=%22%23f5b942%22/%3E%3C/svg%3E">
@@ -47,6 +47,7 @@
     <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-sketch" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.1l-1.9-1.9a1.5 1.5 0 0 0-2.1 0L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   </defs>
 </svg>
 
@@ -76,10 +77,11 @@
     <button class="tab" data-tab="board" data-tip="Board &amp; Graph — task stream, honeycomb graph, Review Council"><svg><use href="#i-graph"/></svg><span class="lbl">Board &amp; Graph</span></button>
     <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
     <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
+    <button class="tab" data-tab="sketch" data-tip="Sketchpad — draw quick mockups or notes and attach them to chat"><svg><use href="#i-sketch"/></svg><span class="lbl">Sketchpad</span></button>
   </nav>
   <div class="tb-right">
     <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
-    <button type="button" class="update-pill" id="updatePill" hidden data-tip="A newer Hivemind Desktop release is on GitHub — click to open the release page in your browser"></button>
+    <button type="button" class="update-pill" id="updatePill" hidden data-tip="A newer version is ready — one click downloads it, installs it and restarts Hivemind"></button>
     <button class="ico season-btn" id="btnSeason" data-season="off" data-tip="Seasons: Off — click for Winter (snow, plow &amp; winter critters)"><span class="sico" aria-hidden="true">❄</span><span class="lbl">Off</span></button>
     <button class="ico" id="btnLock" data-tip="Lock Layout — prevent accidental panel drags &amp; splitter moves"><svg><use href="#i-unlock"/></svg><span class="lbl">Unlocked</span></button>
     <button class="ico" id="btnLayout" data-tip="Layout profiles — switch, save, import / export, re-open panels"><svg><use href="#i-layout"/></svg><span class="lbl">Layout</span></button>
@@ -110,10 +112,15 @@
 <div class="panel-store" id="panelStore" hidden>
   <!-- v1.2.18: ONE merged "Projects & Threads" panel (the old separate Projects panel folded into it) -->
   <div class="dpanel" data-panel="threads" data-tone="side">
+    <!-- v1.3.0: compact Chats | Files toggle (Chats is 100% default and unchanged) -->
+    <div class="sb-mode-seg" id="sbModeSeg" role="tablist" aria-label="Sidebar view">
+      <button type="button" role="tab" class="on" data-sb-mode="chats" aria-selected="true">Chats</button>
+      <button type="button" role="tab" data-sb-mode="files" aria-selected="false">Files</button>
+    </div>
     <!-- v1.2.7: pinned top row (never scrolls away with the thread list) -->
     <div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread" data-tip="Start a new chat thread"><span class="pl" aria-hidden="true">+</span><span class="lbl">New chat</span></button><button type="button" class="sb-import sb-addproj" id="addProject" data-tip="New project" aria-label="New project"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25a1 1 0 0 1 1-1h3.2l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 7v4M6 9h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓</button></div>
     <ul class="sb-list" id="threadList"></ul>
-    <button class="gitind" id="gitInd" data-tip="Open Diffs"><svg><use href="#i-branch"/></svg><span id="gitText">no git</span></button>
+    <div class="file-exp" id="fileExplorer" hidden></div>
   </div>
   <div class="dpanel" data-panel="metrics" data-tone="side">
     <div id="metricsWidget" class="metrics" hidden></div>
@@ -124,7 +131,15 @@
     <!-- v1.2.1: first-launch bar for the CLIs picked on the installer's "Select Installed AI CLIs" page -->
     <div class="setup-bar" id="setupBar" role="status" hidden></div>
     <!-- v1.2.30: slim centered title header (active thread title + source / project tag) -->
-    <div class="chat-head" id="chatHead" aria-live="polite"><div class="ch-inner"><span class="ch-title" id="chatHeadTitle">New chat</span><span class="ch-tag" id="chatHeadTag" hidden></span></div></div>
+    <div class="chat-head" id="chatHead" aria-live="polite"><div class="ch-inner"><span class="ch-title" id="chatHeadTitle">New chat</span><span class="ch-tag" id="chatHeadTag" hidden></span></div><button type="button" class="ch-find-btn" id="btnChatFind" aria-label="Find in chat (Ctrl+F)" data-tip="Find in chat (Ctrl+F)"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg></button></div>
+    <!-- v1.3.0: floating in-thread Ctrl+F search bar -->
+    <div class="chat-find" id="chatFind" role="search" aria-label="Find in chat" hidden>
+      <input type="search" data-cf-input placeholder="Find in chat…" aria-label="Search messages in this thread">
+      <span class="cf-count" data-cf-count></span>
+      <button type="button" data-cf-prev aria-label="Previous match (Shift+Enter)" data-tip="Previous (Shift+Enter)" disabled>▲</button>
+      <button type="button" data-cf-next aria-label="Next match (Enter)" data-tip="Next (Enter)" disabled>▼</button>
+      <button type="button" data-cf-close aria-label="Close find bar (Esc)" data-tip="Close (Esc)">×</button>
+    </div>
     <div class="chat-scroll" id="chatScroll"><div class="chat" id="chatList"></div></div>
     <!-- v1.2.2 Side Preview Panel: images referenced in chat (zoom / fit, Explorer, default app) or a second thread
          ("Split into side pane"), docked on the right of the chat; drag its left edge to resize, × or Esc to close. -->
@@ -172,7 +187,7 @@
               <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
             </div>
           </div>
-          <button class="ico sm grammar-btn" id="btnFixGrammar" type="button" aria-label="Fix grammar" aria-busy="false" data-tip="Fix grammar (Alt+Shift+G)"><svg class="gb-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 11.5L5.2 4h1.6l2.7 7.5M3.5 9h5M10.2 10.6l1.4 1.4 2.8-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="gb-spin" aria-hidden="true"></span></button>
+          <button class="ico sm dictate-btn" id="btnDictate" type="button" aria-label="Dictate into chat box" aria-pressed="false" data-tip="Dictate into chat box (uses your Dictation Engine · click again to stop)"><svg class="db-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5v5M5.5 3.5v9M8 2v12M10.5 4.5v7M13 6v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="db-spin" aria-hidden="true"></span></button>
           <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
           <!-- v1.2.15: Stop this thread (Queen / Direct reply + its bees); shown only while the open thread is busy -->
           <button class="ico sm composer-stop" id="btnStop" type="button" aria-label="Stop this chat" data-tip="Stop — Queen Bee, the Direct reply and this chat's bees (queued messages wait)" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>
@@ -211,7 +226,7 @@
     <div class="git-act-bar" id="gitActBar" hidden></div>
     <div class="diffs">
       <div class="diff-files">
-        <div class="pane-head"><span id="diffBranch">—</span><label class="chk" data-tip="Show staged changes instead of unstaged"><input type="checkbox" id="diffStaged"><span class="lbl">staged</span></label><button class="btn ghost sm" id="diffRefresh" data-tip="Refresh the changed-file list"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button></div>
+        <div class="pane-head"><button type="button" class="gitind" id="gitInd" data-tip="Refresh"><svg><use href="#i-branch"/></svg><span id="gitText">no git</span></button><span id="diffBranch"></span><label class="chk" data-tip="Show staged changes instead of unstaged"><input type="checkbox" id="diffStaged"><span class="lbl">staged</span></label><button class="btn ghost sm" id="diffRefresh" aria-label="Refresh" data-tip="Refresh the changed-file list"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button></div>
         <ul id="diffFileList" class="file-list"></ul>
         <div class="diff-wts" id="diffWorktrees" hidden></div>
       </div>
@@ -235,6 +250,7 @@
   <!-- ARCADE -->
   <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>
   <section class="dpanel fill view" data-panel="scheduled" id="view-scheduled"></section>
+  <section class="dpanel fill view" data-panel="sketch" id="view-sketch"></section>
   <!-- DASHBOARD -->
   <div class="dpanel" data-panel="charts">
     <!-- v1.2 Live Usage: Expanded (stacked full-width bars) / Minimal (single pill tracks with markers + pace needles).

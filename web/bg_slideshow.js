@@ -15,7 +15,7 @@ export const TRANSITIONS = Object.freeze([["crossfade", "Crossfade"], ["kenburns
 export const BG_MODE_LABELS = Object.freeze([["none", "None"], ["pattern", "Pattern"], ["image", "Image"], ["slideshow", "Folder slideshow"]]);
 export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true });
 /** Dock panels with a background slot, in the order Settings lists them. */
-export const BG_PANELS = Object.freeze([["chat", "Chat"], ["threads", "Projects & Threads (sidebar)"], ["charts", "Live Usage"], ["models", "Model Controls"], ["protocol", "Protocol & Wave"], ["bees", "Bees"], ["plan", "Plan"], ["board", "Board & Graph"], ["diffs", "Diffs"], ["terminal", "CLI Terminal"], ["browser", "Browser"], ["scheduled", "Scheduled"], ["arcade", "Arcade"], ["metrics", "System Metrics"]]);
+export const BG_PANELS = Object.freeze([["chat", "Chat"], ["threads", "Projects & Threads (sidebar)"], ["charts", "Live Usage"], ["models", "Model Controls"], ["protocol", "Protocol & Wave"], ["bees", "Bees"], ["plan", "Plan"], ["board", "Board & Graph"], ["diffs", "Diffs"], ["terminal", "CLI Terminal"], ["browser", "Browser"], ["scheduled", "Scheduled"], ["arcade", "Arcade"], ["sketch", "Sketchpad"], ["metrics", "System Metrics"]]);
 export const BG_PANEL_IDS = Object.freeze(BG_PANELS.map(([id]) => id));
 const PANEL_ALIAS = { sidebar: "threads", usage: "charts" };
 export const bgPanelId = (id) => { const c = PANEL_ALIAS[id] || id; return BG_PANEL_IDS.includes(c) ? c : null; };

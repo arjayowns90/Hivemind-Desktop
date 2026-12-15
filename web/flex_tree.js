@@ -15,16 +15,16 @@
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
+export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
   threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", plan: "Plan", diffs: "Diffs", terminal: "CLI Terminal", browser: "Browser",
-  board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
+  board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", sketch: "Sketchpad", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
 /** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */
 export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
-export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
+export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
 
 /**
  * v1.2.1: a Commands-only tab stack sitting directly above a stack holding Chat (in a column split) is rendered
@@ -74,11 +74,20 @@ export const panelTitle = (id, threadTitle) => PANEL_TITLES[id] || (isChatPane(i
 const known = isPanelId;
 export const RAIL_KINDS = Object.freeze(["icon64", "slim40"]);
 
+/** Monotonic LIFO sequence stamp for docked-closed panes (last docked -> first restored). */
+let dockOrderSeq = 0;
+function nextDockOrder() {
+  const now = Date.now();
+  dockOrderSeq = Math.max(now, dockOrderSeq + 1);
+  return dockOrderSeq;
+}
+
 /** Copy the v2 flags of `src` onto `out` (only valid ones; tabs-only flags only for tabs). */
 function copyFlags(src, out) {
   if (src.closed === true) {
     out.closed = true;
     const b = Number(src.back); if (Number.isFinite(b) && b > 0 && b <= 100) out.back = Math.round(b * 1000) / 1000;
+    const d = Number(src.dockedAt); if (Number.isFinite(d) && d > 0) out.dockedAt = Math.floor(d);
   }
   if (out.type === "tabs") {
     if (src.collapsed === true) out.collapsed = true;
@@ -172,7 +181,11 @@ function normTree(node, seen) {
   if (!kids.length) return null;
   if (kids.length === 1) {
     const only = kids[0];
-    if (node.closed === true && !only.closed) { only.closed = true; if (Number.isFinite(node.back)) only.back = node.back; }
+    if (node.closed === true && !only.closed) {
+      only.closed = true;
+      if (Number.isFinite(node.back)) only.back = node.back;
+      if (Number.isFinite(node.dockedAt) && node.dockedAt > 0) only.dockedAt = node.dockedAt;
+    }
     return only;
   }
   return copyFlags(node, { type: node.type, sizes: scale100(sizes), children: kids });
@@ -392,7 +405,7 @@ function openPathIn(t, path) {
 function reopenChild(parent, i) {
   const c = parent.children[i];
   const back = Number(c.back);
-  delete c.closed; delete c.back;
+  delete c.closed; delete c.back; delete c.dockedAt;
   if (Number.isFinite(back) && back > 0) { parent.sizes[i] = back; parent.sizes = scale100(parent.sizes); }
 }
 
@@ -431,29 +444,29 @@ const stage = (panels, cmdPct = 7) => col([T(["commands"]), T(panels)], [cmdPct,
 const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
-    col([T(["threads"]), T(["metrics"])], [72, 28]),
-    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
-    // v1.2.1: taller 4-section Bees panel. v1.2.30: at 1440 x 900 Live Usage + Protocol fit in full, Model Controls as
-    // priority chips, Bees compact (web/dock_density.js) - zero inner scrollbars.
-    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [35, 18, 17, 30]),
+    col([T(["threads"]), T(["metrics"])], [76, 24]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
+    // v1.2.1: taller 4-section Bees panel. v1.3.0: snug right-sidebar default (Live Usage + Models + Protocol sized
+    // tightly to content, Bees gets flexible middle/remaining height, zero empty gaps, zero scrollbars).
+    col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 18, 17, 29]),
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
-    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
     col([row([T(["charts"]), T(["metrics", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
     T(["threads"]),
-    stage(["diffs", "chat", "plan", "browser", "board", "scheduled"]),
+    stage(["diffs", "chat", "plan", "browser", "board", "scheduled", "sketch"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["commands"]), T(["chat", "plan", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "threads"])], [18, 8, 74]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "plan", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "sketch", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
     T(["commands"]),
-    T(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]),
+    T(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
     T(["bees", "protocol", "charts", "models", "metrics", "threads"]),
   ], [7, 57, 36]),
 };
@@ -469,8 +482,9 @@ export const DEFAULT_ASPECT_PROFILES = Object.freeze({
 });
 
 // v3 (v1.2.22): saved v1 / v2 profiles gain the new "browser" panel ONCE on load;
-// v4 (v1.2.24): saved v1..v3 profiles gain the new "plan" (planned.md) panel ONCE on load.
-export const LAYOUT_VERSION = 4;
+// v4 (v1.2.24): saved v1..v3 profiles gain the new "plan" (planned.md) panel ONCE on load;
+// v5 (v1.2.34): saved v1..v4 profiles gain the new "sketch" (Sketchpad) panel ONCE on load.
+export const LAYOUT_VERSION = 5;
 export function defaultLayout() {
   return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
@@ -616,12 +630,14 @@ export function migrateLayout(stored) {
   if (typeof stored.autoSwitchByAspect === "boolean") out.autoSwitchByAspect = stored.autoSwitchByAspect;
   const preV3 = !(Number(stored.version) >= 3);
   const preV4 = !(Number(stored.version) >= 4);
+  const preV5 = !(Number(stored.version) >= 5);
   if (isObj(stored.profiles)) {
     for (const [n, t] of Object.entries(stored.profiles).slice(0, MAX_PROFILES)) {
       try {
         let tree = validateTree(t);
         if (preV3) tree = addMissingStagePanel(tree, "browser");
         if (preV4) tree = addMissingStagePanel(tree, "plan");
+        if (preV5) tree = addMissingStagePanel(tree, "sketch");
         out.profiles[cleanProfileName(n)] = tree;
       } catch { /* skip a broken profile */ }
     }
@@ -861,6 +877,7 @@ export function dockAt(tree, path, back) {
   const n = parent?.children?.[i];
   if (!n || n.closed) return tree;
   n.closed = true;
+  n.dockedAt = nextDockOrder();
   const b = Number.isFinite(back) && back > 0 ? back : parent.sizes[i];
   n.back = round(Math.min(100, Math.max(0.001, b)));
   if (!openStackCount(t)) return tree;
@@ -937,7 +954,7 @@ export function applyResize(tree, path, { sizes, close = [], rail = {} } = {}) {
     const c = n.children[Number(k)];
     if (c?.type === "tabs" && canRail(c)) { if (kind) c.rail = kind; else delete c.rail; }
   }
-  for (const i of close) { const c = n.children[i]; if (c && !c.closed) { c.closed = true; c.back = round(Math.max(0.001, n.sizes[i])); } }
+  for (const i of close) { const c = n.children[i]; if (c && !c.closed) { c.closed = true; c.dockedAt = nextDockOrder(); c.back = round(Math.max(0.001, n.sizes[i])); } }
   if (!openStackCount(t)) return tree;
   return normalizeTree(t);
 }
@@ -970,12 +987,14 @@ export const SIDEBAR_RAIL_PANELS = Object.freeze(["threads", "metrics"]);
 /** v1.2.30: shortest pane heights of the right-dock panels = their single-strip ultra-thin form (web/dock_density.js),
  *  title bar included: a splitter stops there, so the strip is never squeezed or clipped. */
 export const DENSITY_FLOOR_PX = Object.freeze({ charts: 42, models: 54, protocol: 50, bees: 50 });
+/** v1.2.34: System Metrics card minimum height (header + card, zero scrollbar). */
+export const METRICS_MIN_H_PX = 192;
 /** Smallest pane sizes (w, h in px): roughly one title bar high; list panes may be narrower. */
 export const DEFAULT_MIN_SIZES = Object.freeze(Object.fromEntries(PANEL_IDS.map((p) => [p, Object.freeze({
   // v1.2.18: the Projects & Threads sidebar (and the System Metrics card stacked under it) can be dragged down to a
   // 52 px icon rail (its <= 84 px container query shows centered icons only).
   w: SIDEBAR_RAIL_PANELS.includes(p) ? SIDEBAR_MIN_PX : RAIL_PANELS.includes(p) ? 120 : p === COMMANDS_PANEL ? 120 : 150,
-  h: p === COMMANDS_PANEL ? 40 : DENSITY_FLOOR_PX[p] ?? 60,
+  h: p === COMMANDS_PANEL ? 40 : p === "metrics" ? METRICS_MIN_H_PX : DENSITY_FLOOR_PX[p] ?? 60,
 })])));
 /** Smallest size of a node along `axis` ("w" | "h"): stacks take their largest panel minimum; a split adds them up
  *  along its own direction and takes the largest across it. Closed nodes need nothing. */

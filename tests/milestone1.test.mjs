@@ -497,7 +497,7 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
     assert.throws(() => normalizeSafety({ telemetryEnabled: true }), /always false/);
     assert.equal(normalizeSafety({ telemetryEnabled: false }).telemetryEnabled, false);
@@ -789,7 +789,17 @@ describe("account safety guards", () => {
       "model_updater.mjs": ["https://api.anthropic.com/v1/models?limit=100", "https://api.openai.com/v1/models"],
       // v1.2.30 live Claude / Fable usage: the same read-only Claude Code OAuth usage endpoint the Claude Code app uses
       // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
-      "claude_oauth_usage.mjs": ["https://api.anthropic.com/api/oauth/usage"] };
+      "claude_oauth_usage.mjs": ["https://api.anthropic.com/api/oauth/usage"],
+      // v1.2.34 Voice Engine: Edge Online TTS talks to wss://speech.platform.bing.com (wss, not matched here); the only
+      // http literal is the SSML xmlns namespace id (never fetched).
+      "edge_tts.mjs": ["http://www.w3.org/2001/10/synthesis"],
+      // v1.2.34 Chrome-style address bar: what the user types is searched in the built-in browser (never fetched by Node).
+      "browser_engine.mjs": ["https://www.google.com/search?q="],
+      // v1.2.34 one-click offline voice models (explicit click only): the sherpa-onnx runtime from the npm registry
+      // (sha512-pinned) and the official model archives from k2-fsa/sherpa-onnx GitHub releases (size-pinned).
+      "voice_models.mjs": ["https://registry.npmjs.org", "https://github.com/k2-fsa/sherpa-onnx/releases/download"],
+      // v1.3.0 app shell CSP connect-src allowlist for optional user-initiated OpenAI Realtime voice (never fetched here).
+      "local_open.mjs": ["https://api.openai.com;"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its
@@ -1469,7 +1479,7 @@ describe("privacy", () => {
     { why: "macOS user home path", re: /\/Users\/(?!<|\$|Shared\b)[A-Za-z0-9]/ },
     { why: "Linux home path", re: /\/home\/(?!user\b|<|\$)[a-z0-9]+\//i },
     { why: "absolute path on a private (non-system) drive", re: /\b[D-Z]:[\\/]+[A-Za-z0-9]/ },
-    { why: "GitHub owner other than the your-org placeholder", re: /github\.com[/:](?!your-org\/)[A-Za-z0-9-]+/i },
+    { why: "GitHub owner other than the your-org placeholder", re: /github\.com[/:](?!your-org\/|k2-fsa\/sherpa-onnx\/releases\/)[A-Za-z0-9-]+/i }, // v1.2.34: public sherpa-onnx model releases
     { why: "personal e-mail address", re: /[A-Za-z0-9._%+-]+@(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|proton|protonmail|aol)\.[a-z]{2,}/i },
   ];
   const dynamicTerms = () => {

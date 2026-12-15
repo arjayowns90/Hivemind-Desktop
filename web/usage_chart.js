@@ -65,6 +65,59 @@ export function weeklyShortAxisNeeded(plotWidthPx, fontSizePx = 10.5, measuredMa
   const fs = Number.isFinite(Number(fontSizePx)) && Number(fontSizePx) > 0 ? Number(fontSizePx) : 10.5;
   return w < Math.ceil(7 * (fs * 2.55 + AXIS_MIN_GAP_PX));
 }
+// ------------------------------------------------------------------ v1.2.34 zoom & pan (pure maths, unit-tested)
+// A view is { start, end } in % of the whole window (0 = its first minute, 100 = its reset). 1x = the full 0..100.
+export const USAGE_ZOOM_MAX = Object.freeze({ "7d": 14, "5h": 10 });
+export const FULL_VIEW = Object.freeze({ start: 0, end: 100 });
+export const viewZoom = (v) => 100 / Math.max(1e-6, v.end - v.start);
+export const isZoomed = (v) => viewZoom(v) > 1.001;
+/** Screen position (% of the plot) of a timeline value (% of the window). */
+export const viewPos = (v, value) => ((value - v.start) / (v.end - v.start)) * 100;
+/** The timeline value under `frac` (0..1) stays under it while the zoom changes by `factor` (clamped to 1..max). */
+export function zoomView(v, factor, frac, max) {
+  const z = clamp(viewZoom(v) * (Number(factor) > 0 ? Number(factor) : 1), 1, max);
+  if (z <= 1.001) return { ...FULL_VIEW };
+  const f = clamp(Number(frac) || 0, 0, 1); const span = 100 / z;
+  const start = clamp(v.start + f * (v.end - v.start) - f * span, 0, 100 - span);
+  return { start, end: start + span };
+}
+/** Drag the timeline: `frac` = pointer travel / plot width (right = earlier). Only the 0 and 100 ends stop it. */
+export function panView(v, frac) {
+  const span = v.end - v.start;
+  const start = clamp(v.start - (Number(frac) || 0) * span, 0, 100 - span);
+  return { start, end: start + span };
+}
+const TICK_STEPS = { "7d": [1440, 720, 360, 180, 120, 60], "5h": [60, 30, 15, 10, 5] }; // minutes
+const TICK_TOTAL = { "7d": 7 * 1440, "5h": 300 };
+export function tickLabel(win, min) {
+  if (win === "5h") { const h = Math.floor(min / 60); const m = Math.round(min % 60); return m ? `${h ? `${h}h ` : ""}${m}m` : `${h}h`; }
+  const d = Math.min(7, Math.floor(min / 1440) + 1); const h = Math.round((min - (d - 1) * 1440) / 60);
+  return `Day ${d} ${h}h`;
+}
+/**
+ * Axis of a zoomed view: the finest step whose labels fit `plotPx` without touching (label width `labelPx`).
+ * Returns { labels: [{ pos, text }], lines: [pos] } in % of the plot; labels cut by an edge are left out.
+ */
+export function usageTicks(win, v, plotPx, labelPx) {
+  const total = TICK_TOTAL[win]; const px = Math.max(1, Number(plotPx) || 1); const lbl = Math.max(1, Number(labelPx) || 1);
+  const pxPerMin = (px * viewZoom(v)) / total; const need = lbl + 8;
+  const fits = TICK_STEPS[win].filter((st) => st * pxPerMin >= need);
+  const step = fits.length ? fits[fits.length - 1] : TICK_STEPS[win][0];
+  const posOf = (min) => viewPos(v, (min / total) * 100);
+  const inside = (pos, w) => (pos / 100) * px - w / 2 >= -0.5 && (pos / 100) * px + w / 2 <= px + 0.5;
+  const out = { step, labels: [], lines: [] };
+  const daily = win === "7d" && step === 1440; // whole days: the label sits in the middle of its day, like at 1x
+  let last = -Infinity;
+  for (let m = 0; m <= total; m += step) {
+    const line = posOf(m); if (m > 0 && m < total && line > 0 && line < 100) out.lines.push(line);
+    if (daily && m === total) continue;
+    const pos = daily ? posOf(m + step / 2) : line; const x = (pos / 100) * px;
+    if (!inside(pos, lbl) || x - last < lbl + 4) continue;
+    out.labels.push({ pos, text: daily ? `Day ${m / 1440 + 1}` : tickLabel(win, m) }); last = x;
+  }
+  return out;
+}
+
 const usageOf = (p) => p?.usage || {};
 /**
  * v1.2.30: the providers drawn in BOTH charts (any weekly or 5-hour reading), so the Weekly and 5-Hour rows always line
@@ -89,6 +142,8 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   const chipsEl = q("#uChips"); const head = q("#uHead") || chipsEl?.parentElement || null;
   let mode = (() => { try { const m = storage?.getItem(USAGE_MODE_KEY); return USAGE_MODES.includes(m) ? m : DEFAULT_USAGE_MODE; } catch { return DEFAULT_USAGE_MODE; } })();
   let focus = null; let hovering = null;
+  const views = { "7d": { ...FULL_VIEW }, "5h": { ...FULL_VIEW } }; // v1.2.34 zoom state (outlives every re-render)
+  const CHART = { "7d": "#wkChart", "5h": "#fhChart" }; const LEGEND = { "7d": "#wkLegend", "5h": "#fhLegend" };
 
   const providers = () => (getProviders?.() || []);
   const rowsFor = () => usageRows(providers()); // v1.2.30: same rows in both windows (aligned bars)
@@ -118,11 +173,31 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   function barsHtml(win) {
     const w = WINDOWS[win]; const rows = rowsFor(win);
     if (!rows.length) return `<div class="hb-empty">No live readings yet — press Refresh, or run a worker to capture limits.</div>`;
+    if (isZoomed(views[win])) return zoomedHtml(win, rows);
     const grid = Array.from({ length: w.segments - 1 }, (_, i) => `<i style="left:${((i + 1) / w.segments) * 100}%"></i>`).join("");
     return `<div class="hb-plot"><div class="hb-grid">${grid}</div>${rows.map((p) => {
       const v = pct(usageOf(p)[w.pct]); const pace = paceOf(p, win); const c = esc(color(p.id));
       return `<div class="hb-row" data-u data-pid="${esc(p.id)}" data-win="${win}" style="--pc:${c}"><span class="hb-track"></span><span class="hb-fill" style="width:${v}%"></span>${pace != null ? `<span class="hb-pace" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pace}%"></span>` : ""}</div>`;
     }).join("")}<div class="hb-axis">${w.axis.map((a, i) => `<span style="left:${((i + 0.5) / w.segments) * 100}%">${a}</span>`).join("")}</div></div>`;
+  }
+  /** v1.2.34: the same rows drawn for the visible part of the timeline only (each row clips its bar to the plot). */
+  function zoomedHtml(win, rows) {
+    const w = WINDOWS[win]; const v = views[win]; const n = (x) => `${Math.round(x * 1000) / 1000}%`;
+    const box = q(CHART[win]); const plotPx = box.querySelector(".hb-plot")?.clientWidth || box.clientWidth || 300;
+    const axisEl = box.querySelector(".hb-axis");
+    const labelPx = (axisEl && measureMaxLabelPx(axisEl, win === "7d" ? ["Day 8 12h", "Day 4 23h"] : ["4h 45m"])) || (win === "7d" ? 58 : 42);
+    const t = usageTicks(win, v, plotPx, labelPx);
+    const zero = viewPos(v, 0); const reset = viewPos(v, 100);
+    return `<div class="hb-plot zoomed" data-no-hold data-no-drag><div class="hb-grid">${t.lines.map((x) => `<i style="left:${n(x)}"></i>`).join("")}</div>${rows.map((p) => {
+      const used = pct(usageOf(p)[w.pct]); const pace = paceOf(p, win); const at = pace == null ? null : viewPos(v, pace);
+      return `<div class="hb-row" data-u data-pid="${esc(p.id)}" data-win="${win}" style="--pc:${esc(color(p.id))}"><span class="hb-track"></span><span class="hb-fill" style="left:${n(zero)};width:${n(viewPos(v, used) - zero)}"></span>${at != null && at >= 0 && at <= 100 ? `<span class="hb-pace" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${n(at)}"></span>` : ""}</div>`;
+    }).join("")}${reset <= 100.01 ? `<i class="hb-end" style="left:${n(Math.min(100, reset))}" aria-hidden="true"></i>` : ""}<div class="hb-axis">${t.labels.map((l) => `<span style="left:${n(l.pos)}">${l.text}</span>`).join("")}</div></div>`;
+  }
+  const legendHtml = (win) => `<span class="u-key"><i class="u-key-pace"></i>pace</span>${isZoomed(views[win]) ? `<button type="button" class="u-zoom-1x" data-zoom-reset="${win}" aria-label="Reset zoom" data-tip="Back to the whole ${win === "7d" ? "week" : "5 hours"} (or double-click the chart)">1×</button>` : ""}`;
+  function drawChart(win) {
+    q(CHART[win]).innerHTML = barsHtml(win);
+    q(LEGEND[win]).innerHTML = legendHtml(win);
+    if (win === "7d") syncWeeklyAxis();
   }
   function trackHtml(win) {
     const w = WINDOWS[win]; const rows = rowsFor(win);
@@ -213,7 +288,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   function syncWeeklyAxis() {
     const plot = q("#wkChart")?.querySelector(".hb-plot");
     const axis = plot?.querySelector(".hb-axis");
-    if (!plot || !axis) return;
+    if (!plot || !axis || plot.classList.contains("zoomed")) return;
     const w = plot.clientWidth;
     if (!w) return;
     const fs = parseFloat(getComputedStyle(axis).fontSize) || 10.5;
@@ -228,16 +303,66 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   }
   if (typeof ResizeObserver === "function" && q("#wkChart")) {
     new ResizeObserver(() => syncWeeklyAxis()).observe(q("#wkChart"));
+    const lastW = {};
+    const ro = new ResizeObserver(() => { for (const win of Object.keys(CHART)) { const w = q(CHART[win]).clientWidth; if (w && w !== lastW[win] && isZoomed(views[win])) drawChart(win); lastW[win] = w; } });
+    for (const win of Object.keys(CHART)) ro.observe(q(CHART[win]));
   }
   root.closest?.(".dpanel")?.addEventListener("hmd-density", () => syncWeeklyAxis());
+
+  // ---------------------------------------------------------------- v1.2.34 wheel zoom + drag pan (Expanded charts)
+  const targets = { "7d": null, "5h": null }; let zoomRaf = 0;
+  const reducedMotion = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return true; } };
+  function setView(win, v) { views[win] = isZoomed(v) ? v : { ...FULL_VIEW }; drawChart(win); }
+  /** Ease the drawn view to its target (~120 ms); wheel notches that arrive meanwhile just move the target. */
+  function stepZoom() {
+    zoomRaf = 0; let more = false;
+    for (const win of Object.keys(targets)) {
+      const t = targets[win]; if (!t) continue;
+      const v = views[win]; const k = 0.35;
+      const next = { start: v.start + (t.start - v.start) * k, end: v.end + (t.end - v.end) * k };
+      if (reducedMotion() || Math.abs(next.start - t.start) + Math.abs(next.end - t.end) < 0.05) { targets[win] = null; setView(win, t); }
+      else { views[win] = next; drawChart(win); more = true; }
+    }
+    if (more) zoomRaf = requestAnimationFrame(stepZoom);
+  }
+  function zoomTo(win, v) { targets[win] = v; if (!zoomRaf) zoomRaf = requestAnimationFrame(stepZoom); }
+  const resetZoom = (win) => { for (const k of win ? [win] : Object.keys(CHART)) zoomTo(k, { ...FULL_VIEW }); };
+  for (const win of Object.keys(CHART)) {
+    const box = q(CHART[win]); if (!box?.addEventListener) continue;
+    const plotRect = () => box.querySelector(".hb-plot")?.getBoundingClientRect();
+    box.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || !e.target.closest?.(".hb-plot")) return; // Ctrl+wheel stays the panel zoom
+      e.preventDefault();
+      const r = plotRect(); if (!r?.width || !e.deltaY) return;
+      const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 300 : e.deltaY;
+      tip.hidden = true;
+      zoomTo(win, zoomView(targets[win] || views[win], Math.exp(-clamp(px, -300, 300) * 0.0025), (e.clientX - r.left) / r.width, USAGE_ZOOM_MAX[win]));
+    }, { passive: false });
+    let drag = null;
+    box.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !isZoomed(views[win]) || !e.target.closest?.(".hb-plot")) return;
+      e.preventDefault(); e.stopPropagation(); tip.hidden = true; // never starts a panel hold-move
+      targets[win] = null; drag = { id: e.pointerId, x: e.clientX, view: views[win], w: plotRect()?.width || 1 };
+      try { box.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      box.classList.add("panning");
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      e.stopPropagation(); // no tooltip while panning
+      setView(win, panView(drag.view, (e.clientX - drag.x) / drag.w));
+    });
+    const end = (e) => { if (!drag || e.pointerId !== drag.id) return; drag = null; box.classList.remove("panning"); };
+    box.addEventListener("pointerup", end); box.addEventListener("pointercancel", end); box.addEventListener("lostpointercapture", end);
+    box.addEventListener("dblclick", (e) => { if (isZoomed(views[win]) || targets[win]) { e.preventDefault(); e.stopPropagation(); resetZoom(win); } });
+  }
+  root.addEventListener("click", (e) => { const b = e.target.closest?.("[data-zoom-reset]"); if (b) resetZoom(b.dataset.zoomReset); });
 
   // ---------------------------------------------------------------- render
   function render() {
     if (chipsEl) chipsEl.innerHTML = chipsHtml();
     q("#wkChart").innerHTML = barsHtml("7d");
     q("#fhChart").innerHTML = barsHtml("5h");
-    q("#wkLegend").innerHTML = `<span class="u-key"><i class="u-key-pace"></i>pace</span>`;
-    q("#fhLegend").innerHTML = `<span class="u-key"><i class="u-key-pace"></i>pace</span>`;
+    for (const win of Object.keys(LEGEND)) q(LEGEND[win]).innerHTML = legendHtml(win);
     q("#uTrackWk").innerHTML = trackHtml("7d");
     q("#uTrackFh").innerHTML = trackHtml("5h");
     syncWeeklyAxis();
@@ -246,5 +371,5 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   }
 
   applyMode();
-  return { render, setMode, get mode() { return mode; } };
+  return { render, setMode, resetZoom, view: (win) => ({ ...views[win] }), get mode() { return mode; } };
 }

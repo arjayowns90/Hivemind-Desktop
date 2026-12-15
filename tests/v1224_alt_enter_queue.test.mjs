@@ -108,8 +108,10 @@ describe("v1.2.24 Alt+Enter in the chat box (real headless Chrome)", { skip: fin
     assert.deepEqual(queueTexts(tid), [], "the queue is empty");
     assert.ok(fake.stops.length > stops0, "the running Queen reply was stopped (Send-now semantics)");
     await page.waitFor(`document.querySelectorAll("#queueRow .qchip").length === 0`, 4000);
-    const toastText = await page.evaluate(`[...document.querySelectorAll(".toast, #toasts *")].map((t) => t.textContent).join(" | ")`);
-    assert.match(toastText, /Stopped the current reply — sending your message now|Sending now/, "the same toast as the chip's Send now");
+    // The live event empties the queue row a moment before the request's reply fills the note: wait for it.
+    await page.waitFor(`/sending your message now|Sending now/.test([...document.querySelectorAll(".toast, #toasts *, #chatStatusPill")].map((t) => t.textContent).join(" | "))`, 4000);
+    const toastText = await page.evaluate(`[...document.querySelectorAll(".toast, #toasts *, #chatStatusPill")].map((t) => t.textContent).join(" | ")`);
+    assert.match(toastText, /Stopped the current reply — sending your message now|Sending now/, "the same note as the chip's Send now (v1.2.34: in the status pill above the chat box)");
   });
 
   test("(2) two queued messages: Alt+Enter sends only the oldest", async () => {

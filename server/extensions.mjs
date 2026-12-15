@@ -16,7 +16,7 @@ export const PLUGIN_CSS_MAX = 512 * 1024;
 const SKILL_FILE_MAX = 256 * 1024;
 const PLUGIN_COPY_MAX_FILES = 400;
 const PLUGIN_COPY_MAX_BYTES = 8 * 1024 * 1024;
-export const GITHUB_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?$/;
+export const GITHUB_URL_RE = /^https:\/\/github\.com\/(?!\.+(?:\/|$))[A-Za-z0-9._-]+\/(?!\.+(?:\.git)?$)[A-Za-z0-9._-]+(?:\.git)?$/;
 export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const MCP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
@@ -119,13 +119,13 @@ function parseTomlValue(src) {
       return arr;
     }
     if (c === "{") {
-      i++; const obj = {};
+      i++; const obj = Object.create(null);
       for (;;) {
         ws(); if (src[i] === "}" || i >= src.length) { i++; break; }
         const km = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src.slice(i));
         if (!km) { i = src.length; break; }
         i += km[0].length;
-        obj[unquoteKey(km[1])] = val(); ws(); if (src[i] === ",") i++;
+        obj[safeTomlKey(unquoteKey(km[1]))] = val(); ws(); if (src[i] === ",") i++;
       }
       return obj;
     }
@@ -142,15 +142,20 @@ function unquoteKey(k) {
   if (k.startsWith("'")) return k.slice(1, -1);
   return k;
 }
+const FORBIDDEN_TOML_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+function safeTomlKey(k) {
+  if (FORBIDDEN_TOML_KEYS.has(k)) throw new Error(`forbidden TOML key: ${k}`);
+  return k;
+}
 function splitTomlKey(k) {
   const parts = []; const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g; let m;
-  while ((m = re.exec(k)) && m[0]) parts.push(unquoteKey(m[1]));
+  while ((m = re.exec(k)) && m[0]) parts.push(safeTomlKey(unquoteKey(m[1])));
   return parts;
 }
 
 /** Lightweight TOML reader: enough for `[mcp_servers.<name>]` / `[mcp_servers.<name>.env]` tables. */
 export function parseToml(text) {
-  const root = {}; let cur = root;
+  const root = Object.create(null); let cur = root;
   let src = String(text || "").replace(/^﻿/, "");
   while (src.length) {
     const nl = src.indexOf("\n"); const line = (nl < 0 ? src : src.slice(0, nl)).trim();
@@ -158,14 +163,14 @@ export function parseToml(text) {
     const tm = /^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$/.exec(line);
     if (tm) {
       cur = root;
-      for (const part of splitTomlKey(tm[1])) { if (!cur[part] || typeof cur[part] !== "object" || Array.isArray(cur[part])) cur[part] = {}; cur = cur[part]; }
+      for (const part of splitTomlKey(tm[1])) { if (!cur[part] || typeof cur[part] !== "object" || Array.isArray(cur[part])) cur[part] = Object.create(null); cur = cur[part]; }
       src = nl < 0 ? "" : src.slice(nl + 1); continue;
     }
     const km = /^\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src);
     if (!km) { src = nl < 0 ? "" : src.slice(nl + 1); continue; }
     const { value, rest } = parseTomlValue(src.slice(km[0].length));
     const keys = splitTomlKey(km[1]);
-    let tgt = cur; for (const k of keys.slice(0, -1)) { if (!tgt[k] || typeof tgt[k] !== "object") tgt[k] = {}; tgt = tgt[k]; }
+    let tgt = cur; for (const k of keys.slice(0, -1)) { if (!tgt[k] || typeof tgt[k] !== "object") tgt[k] = Object.create(null); tgt = tgt[k]; }
     tgt[keys[keys.length - 1]] = value;
     const after = rest.indexOf("\n"); src = after < 0 ? "" : rest.slice(after + 1);
   }
@@ -652,17 +657,22 @@ export function listPlugins({ dataDir, extensions = DEFAULT_EXTENSIONS } = {}) {
   return out;
 }
 
-function copyTreeSafe(src, dst, budget) {
-  let entries; try { entries = fs.readdirSync(src, { withFileTypes: true }); } catch { return; }
+function copyTreeSafe(src, dst, budget, rootReal) {
+  const srcReal = fs.realpathSync(src);
+  if (rootReal && !isInside(rootReal, srcReal)) throw new Error("plugin directory escapes the plugin folder");
+  let entries; try { entries = fs.readdirSync(srcReal, { withFileTypes: true }); } catch { return; }
   fs.mkdirSync(dst, { recursive: true });
   for (const e of entries) {
     if (e.name === ".git" || e.isSymbolicLink()) continue;
-    const s = path.join(src, e.name); const d = path.join(dst, e.name);
-    if (e.isDirectory()) copyTreeSafe(s, d, budget);
+    const s = path.join(srcReal, e.name); const d = path.join(dst, e.name);
+    let realS;
+    try { realS = fs.realpathSync(s); } catch { continue; }
+    if (rootReal && !isInside(rootReal, realS)) throw new Error("plugin file escapes the plugin folder");
+    if (e.isDirectory()) copyTreeSafe(realS, d, budget, rootReal);
     else if (e.isFile()) {
-      const size = fs.statSync(s).size;
+      const size = fs.statSync(realS).size;
       if (++budget.files > PLUGIN_COPY_MAX_FILES || (budget.bytes += size) > PLUGIN_COPY_MAX_BYTES) throw new Error("plugin is too large (max 400 files / 8 MB)");
-      fs.copyFileSync(s, d);
+      fs.copyFileSync(realS, d);
     }
   }
 }
@@ -674,7 +684,12 @@ export function installPluginFromDir(srcDir, dataDir) {
   const src = path.resolve(srcDir);
   let st; try { st = fs.statSync(src); } catch { throw new Error("plugin folder not found"); }
   if (!st.isDirectory()) throw new Error("path must be a folder containing hivemind-plugin.json");
-  const m = readManifest(src);
+  const srcReal = fs.realpathSync(src);
+  const manifestPath = path.join(srcReal, "hivemind-plugin.json");
+  let manifestReal;
+  try { manifestReal = fs.realpathSync(manifestPath); } catch { throw new Error("hivemind-plugin.json not found or not valid JSON"); }
+  if (!isInside(srcReal, manifestReal)) throw new Error("hivemind-plugin.json escapes the plugin folder");
+  const m = readManifest(srcReal);
   const root = pluginsDir(dataDir);
   const dest = path.join(root, m.id);
   if (!isInside(root, dest) || dest === root) throw new Error("invalid plugin id");
@@ -683,17 +698,25 @@ export function installPluginFromDir(srcDir, dataDir) {
   try {
     fs.writeFileSync(path.join(stage, "hivemind-plugin.json"), JSON.stringify(m, null, 2));
     if (m.cssFile) {
-      const css = path.resolve(src, m.cssFile);
-      if (!isInside(src, css)) throw new Error("cssFile escapes the plugin folder");
+      const css = path.resolve(srcReal, m.cssFile);
+      if (!isInside(srcReal, css)) throw new Error("cssFile escapes the plugin folder");
       let cs; try { cs = fs.lstatSync(css); } catch { throw new Error(`cssFile ${m.cssFile} not found`); }
       if (!cs.isFile() || cs.isSymbolicLink()) throw new Error("cssFile must be a regular file");
+      const cssReal = fs.realpathSync(css);
+      if (!isInside(srcReal, cssReal)) throw new Error("cssFile escapes the plugin folder");
       if (cs.size > PLUGIN_CSS_MAX) throw new Error("cssFile is larger than 512 KB");
       const out = path.join(stage, m.cssFile);
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.copyFileSync(css, out);
+      fs.copyFileSync(cssReal, out);
     }
-    const skillsSrc = path.resolve(src, m.skillsDir || "skills");
-    if (isInside(src, skillsSrc) && fs.existsSync(skillsSrc)) copyTreeSafe(skillsSrc, path.join(stage, "skills"), { files: 0, bytes: 0 });
+    const skillsSrc = path.resolve(srcReal, m.skillsDir || "skills");
+    if (isInside(srcReal, skillsSrc) && fs.existsSync(skillsSrc)) {
+      const sls = fs.lstatSync(skillsSrc);
+      if (sls.isSymbolicLink()) throw new Error("skillsDir escapes the plugin folder");
+      const skillsReal = fs.realpathSync(skillsSrc);
+      if (!isInside(srcReal, skillsReal)) throw new Error("skillsDir escapes the plugin folder");
+      copyTreeSafe(skillsReal, path.join(stage, "skills"), { files: 0, bytes: 0 }, srcReal);
+    }
     fs.rmSync(dest, { recursive: true, force: true });
     fs.renameSync(stage, dest);
   } catch (e) {
@@ -709,7 +732,7 @@ export async function installPluginFromGithub(url, dataDir, { gitImpl = null } =
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-plugin-"));
   const dir = path.join(tmpRoot, "repo");
   try {
-    const clone = gitImpl || ((u, d) => execHiddenAsync("git", ["clone", "--depth", "1", "--no-tags", "--single-branch", "--", u, d], { timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" } }));
+    const clone = gitImpl || ((u, d) => execHiddenAsync("git", ["clone", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null", "--depth", "1", "--no-tags", "--single-branch", "--", u, d], { timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" } }));
     const r = await clone(url.trim(), dir);
     if (!r?.ok) throw new Error(`git clone failed: ${String(r?.error || r?.stderr || "unknown error").split(/\r?\n/)[0].slice(0, 200)}`);
     return installPluginFromDir(dir, dataDir);
@@ -739,6 +762,44 @@ export function pluginCssFile(dataDir, id) {
   if (!st.isFile()) throw Object.assign(new Error("stylesheet not found"), { status: 404 });
   if (st.size > PLUGIN_CSS_MAX) throw Object.assign(new Error("stylesheet larger than 512 KB"), { status: 413 });
   return real;
+}
+
+/** Decode CSS backslash escapes (hex or single char) so obfuscated @import / url() cannot bypass sanitization. */
+function decodeCssEscapes(s) {
+  return String(s || "").replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?|\\([^\r\n\f])/g, (_, hex, ch) => {
+    if (ch !== undefined) return ch;
+    const cp = parseInt(hex, 16);
+    if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff) return "\ufffd";
+    try { return String.fromCodePoint(cp); } catch { return "\ufffd"; }
+  });
+}
+
+/**
+ * Sanitize plugin CSS: strip comments, strip all @import rules, and neutralize external url(...) / image-set(...)
+ * references (http:, https:, protocol-relative //, or CSS-escaped variants) so a UI plugin cannot exfiltrate data.
+ */
+export function sanitizePluginCss(raw) {
+  // 1. Remove comments (prevents comment-splitting like @im/*x*/port or u/*x*/rl)
+  let s = String(raw || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  // 2. Decode CSS escapes for identifier/function names (e.g. u\72 l -> url, @\69 mport -> @import)
+  s = decodeCssEscapes(s);
+  // 3. Strip @import rules completely
+  s = s.replace(/@import\b[^;\r\n]*(?:;|$)/gim, "");
+  // 4. Neutralize external url(...) references (http / https / protocol-relative / ftp / file / script schemes)
+  s = s.replace(/\burl\s*\(\s*([^)]*)\)/gi, (full, inner) => {
+    const val = String(inner || "").trim().replace(/^['"]|['"]$/g, "").trim();
+    if (/^(?:https?:|\/\/|ftp:|file:|javascript:|vbscript:)/i.test(val)) return "none";
+    return full;
+  });
+  // 5. Neutralize direct external string URLs inside image-set(...)
+  s = s.replace(/\bimage-set\s*\(([^)]*)\)/gi, (full, inner) => (/(?:https?:|\/\/)/i.test(inner) ? "none" : full));
+  return s;
+}
+
+/** Read and sanitize an installed plugin's CSS file. */
+export function loadPluginCss(dataDir, id) {
+  const file = pluginCssFile(dataDir, id);
+  return sanitizePluginCss(fs.readFileSync(file, "utf8"));
 }
 
 // ---------------------------------------------------------------- Cross-CLI bridges

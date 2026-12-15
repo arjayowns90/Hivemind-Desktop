@@ -68,16 +68,18 @@ export function parseNodeShim(text, shimPath) {
  */
 export function resolveDirectCommand(file, args = [], { platform = process.platform, readFile = (p) => fs.readFileSync(p, "utf8"), exists = fs.existsSync, nodePath = process.execPath, comspec = process.env.ComSpec } = {}) {
   const list = Array.isArray(args) ? args.map(String) : [];
-  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(String(file || ""))) return { file, args: list, direct: false, viaCmd: false };
+  const f = String(file || "");
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(f)) return { file, args: list, direct: false, viaCmd: false };
+  if (/[\r\n"%^&|<>!]/.test(f)) throw new Error("unsafe .cmd/.bat path (shell metacharacters not allowed)");
   let script = null;
   try {
-    const text = readFile(file);
-    if (typeof text === "string" && text.length <= SHIM_MAX_BYTES) script = parseNodeShim(text, file);
+    const text = readFile(f);
+    if (typeof text === "string" && text.length <= SHIM_MAX_BYTES) script = parseNodeShim(text, f);
   } catch { script = null; }
   if (script && exists(script)) return { file: nodePath, args: [script, ...list], direct: true, viaCmd: false };
   return {
     file: comspec || "cmd.exe",
-    args: ["/d", "/s", "/c", `"${[`"${file}"`, ...list.map(cmdQuote)].join(" ")}"`],
+    args: ["/d", "/s", "/c", `"${[`"${f}"`, ...list.map(cmdQuote)].join(" ")}"`],
     direct: false, viaCmd: true, windowsVerbatimArguments: true,
   };
 }

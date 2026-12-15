@@ -788,7 +788,8 @@ describe("v1.2.18 full-window image viewer: every chat image opens full-window (
     assert.match(APP, /function openLink\(kind, target, from = null\) \{\n  if \(!target\) return;\n  if \(kind === "web"\) openExternal\(target\);\n  else if \(kind === "image"\) openLightbox\(target, from\);\n  else if \(kind === "file"\) openExplorer\(target\);/);
     assert.equal((APP.match(/openLink\(link\.dataset\.linkKind, link\.dataset\.href, link\)/g) || []).length, 4, "main chat, split panes, side-pane transcript, keyboard");
     assert.doesNotMatch(APP, /openLink\(link\.dataset\.linkKind, link\.dataset\.href\)/);
-    assert.equal((APP.match(/sidePreview\.showImage\(/g) || []).length, 1, "only the Open in Side Panel menu action");
+    assert.equal((APP.match(/sidePreview\.showImage\(/g) || []).length, 2, "only the Open in Side Panel menu action + v1.3.0 Project File Explorer image preview");
+    assert.match(APP, /if \(isImageFilePath\(relPath\)\) \{\n\s+setTab\("chat"\);\n\s+sidePreview\.showImage\(relPath\);/);
     assert.match(APP, /openSidePanel: \(t\) => sidePreview\.showImage\(t\)/);
     const menu = read("web", "menu_items.js");
     for (const s of ['label: "Open in File Explorer"', 'label: "Open in Default app"', 'label: "Copy path"', 'label: "Open in Side Panel"']) assert.ok(between(menu, "export function imageMenu(", "export function webLinkMenu(").includes(s), s);
@@ -982,14 +983,14 @@ describe("v1.2.18 streamlined installer (src-tauri/nsis/installer.nsi)", () => {
 });
 
 describe("v1.2.18 release hygiene", () => {
-  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.0 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
+    assert.equal(pkg.version, "1.3.0");
     assert.match(pkg.scripts.test, /tests\/v1218_blue_lightning\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.18") > 0 && cl.indexOf("## v1.2.18") < cl.indexOf("## v1.2.17"));
     const entry = cl.slice(cl.indexOf("## v1.2.18"), cl.indexOf("## v1.2.17"));

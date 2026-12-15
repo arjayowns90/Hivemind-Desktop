@@ -24,10 +24,29 @@ export const ANNOTATE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path 
 
 export const SP_MIN = 260; export const SP_MAX_FRAC = 0.72; const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
 
-export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, onAnnotate, annotationFor, onAnnotateMode, onUserResize, storage = globalThis.localStorage } = {}) {
+const CODE_TOK_RE = /(\/\/.*$|#.*$)|("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`)|\b(const|let|var|function|return|async|await|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|new|class|extends|import|export|from|default|true|false|null|undefined|fn|pub|struct|enum|impl|match|use|def|elif|pass|None|True|False)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+/** Pure: lightweight, XSS-safe single-line syntax highlighter (single-pass tokenizing, HTML-escapes every slice). */
+export function highlightCodeLine(line, escFn) {
+  const s = String(line ?? "");
+  let out = "";
+  let last = 0;
+  CODE_TOK_RE.lastIndex = 0;
+  let m;
+  while ((m = CODE_TOK_RE.exec(s))) {
+    if (m.index > last) out += escFn(s.slice(last, m.index));
+    const cls = m[1] ? "sp-tok-cmt" : m[2] ? "sp-tok-str" : m[3] ? "sp-tok-kw" : "sp-tok-num";
+    out += `<span class="${cls}">${escFn(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) out += escFn(s.slice(last));
+  return out;
+}
+
+export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplorer, onDefault, onOpenThread, onImageMenu, onAnnotate, annotationFor, onAnnotateMode, onUserResize, onCopyText, onAttachFile, storage = globalThis.localStorage } = {}) {
   const $ = (s) => root.querySelector(s);
   const title = $("#spTitle"); const meta = $("#spMeta"); const tools = $("#spTools"); const body = $("#spBody"); const grip = $("#spGrip");
-  let mode = null; let target = null; let threadId = null; let zoom = "fit"; let unpin = null;
+  let mode = null; let target = null; let threadId = null; let codeState = null; let zoom = "fit"; let unpin = null;
   let annotator = null; let annoTool = "pen"; let annoColor = ANNO_COLORS[0]; // v1.2.18 Wave 3 (tool / ink kept across images)
   root.tabIndex = -1; // focusable (Ctrl+Z undo while annotating) but never a Tab stop / pane-drag exclusion
 
@@ -53,7 +72,7 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   function close() {
     root.hidden = true; host.classList.remove("sp-open");
     endAnnotation(); setAnnoMode(false);
-    mode = null; target = null; threadId = null; body.innerHTML = ""; tools.innerHTML = "";
+    mode = null; target = null; threadId = null; codeState = null; body.innerHTML = ""; tools.innerHTML = "";
   }
   function endAnnotation() {
     annotator?.destroy(); annotator = null;
@@ -141,7 +160,7 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   /** Show a read-only transcript of another thread ({ id, title, html }). */
   function showThread({ id, title: name, html }) {
     const same = mode === "thread" && threadId === id && !root.hidden;
-    const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40; const prevTop = body.scrollTop;
+    const prevTop = body.scrollTop;
     endAnnotation();
     mode = "thread"; threadId = id; target = null;
     title.textContent = name || "Thread"; title.dataset.tip = name || ""; meta.textContent = "side pane · read-only";
@@ -149,7 +168,27 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     body.innerHTML = `<div class="sp-thread chat">${html || '<div class="empty">No messages yet.</div>'}</div>`;
     setAnnoMode(false);
     unpin?.(); unpin = null;
-    if (same && !atBottom) body.scrollTop = prevTop; else unpin = pinToBottom(body); // live refresh keeps the reading position
+    if (same) body.scrollTop = prevTop; else unpin = pinToBottom(body); // a live refresh keeps the reading position (v1.2.34: also at the end)
+    show();
+  }
+
+  /** v1.3.0: Read-only in-app Code Viewer inside #sidePreview (line numbers, syntax tinting, Copy Path, Attach @file). */
+  function showCode({ path: absPath, relPath, name, text = "", size = 0 } = {}) {
+    endAnnotation();
+    unpin?.(); unpin = null;
+    mode = "code"; target = absPath || relPath || ""; threadId = null;
+    const displayPath = relPath || name || absPath || "file";
+    const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+    codeState = { path: absPath || displayPath, relPath: relPath || displayPath, text: String(text ?? "") };
+    title.textContent = name || nameOf(displayPath);
+    title.dataset.tip = absPath || displayPath;
+    const kb = size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`;
+    meta.textContent = `${lines.length} line${lines.length === 1 ? "" : "s"} · ${kb}`;
+    tools.innerHTML = `<button type="button" data-sp="copy-path" data-tip="Copy file path">⧉<span class="lbl"> Copy Path</span></button>`
+      + `<button type="button" data-sp="attach-file" data-tip="Insert @${esc(displayPath)} into the chat composer">+<span class="lbl"> Attach @file</span></button>`;
+    const rows = lines.slice(0, 6000).map((ln, idx) => `<div class="sp-code-line"><span class="sp-ln">${idx + 1}</span><span class="sp-lc">${highlightCodeLine(ln, esc) || " "}</span></div>`).join("");
+    body.innerHTML = `<div class="sp-code-wrap" role="region" aria-label="Code viewer">${rows}</div>`;
+    setAnnoMode(false);
     show();
   }
 
@@ -164,6 +203,8 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     else if (k === "explorer" && target) onExplorer?.(target);
     else if (k === "default" && target) onDefault?.(target);
     else if (k === "openthread" && threadId) onOpenThread?.(threadId);
+    else if (k === "copy-path" && codeState) onCopyText?.(codeState.path, "file path");
+    else if (k === "attach-file" && codeState) onAttachFile?.(codeState.relPath);
   });
   // v1.2.18 Wave 3: annotation tool bar, comment list and Ctrl+Z (undo) while the panel has focus
   body.addEventListener("click", (e) => {
@@ -219,7 +260,7 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   grip.addEventListener("dblclick", () => { setWidth(420); try { onUserResize?.(420); } catch { /* ignore */ } try { storage?.removeItem?.("hmd_sp_w"); } catch { /* storage blocked */ } });
 
   return {
-    showImage, showThread, close, annotateImage, resetAnnotation,
+    showImage, showThread, showCode, close, annotateImage, resetAnnotation,
     /** v1.2.18: the raw --sp-w value ("420px") so a temporary width can be put back exactly. */
     get width() { return host.style.getPropertyValue("--sp-w").trim(); },
     /** v1.2.18: a temporary width (not remembered in storage), clamped to SP_MIN .. SP_MAX_FRAC of the chat pane. */

@@ -24,6 +24,8 @@
 //! Start with Windows (HKCU Run value "HivemindDesktop"), per-window bounds in `<data dir>/window_state.json`
 //! (validated against the connected monitors), Mica / Acrylic backdrops (DWM) and native toast notifications.
 
+mod native_browser;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -40,12 +42,13 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const PREFERRED_PORT: u16 = 4789;
-const MIN_SPLASH: Duration = Duration::from_millis(1800);
+/// v1.3.0: no artificial splash hold — closes naturally the instant the backend + main window are ready.
+const MIN_SPLASH: Duration = Duration::ZERO;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(45);
-/// v1.2.7: after the backend + main window are ready the splash lingers this long (the honeycomb reveal plays behind it).
-const SPLASH_LINGER: Duration = Duration::from_millis(1600);
-/// Splash fade-out (splash.html `#stage.out` transition is .45 s) before the window is closed.
-const SPLASH_FADE: Duration = Duration::from_millis(480);
+/// v1.3.0: zero artificial linger once main is painted.
+const SPLASH_LINGER: Duration = Duration::ZERO;
+/// Splash fade-out before the window is closed.
+const SPLASH_FADE: Duration = Duration::from_millis(240);
 /// Marks the boot-created main window: app.js reports `main_painted` after its first real render (pop-outs never do).
 const REVEAL_INIT_JS: &str = "window.__HMD_REVEAL__ = 1;";
 /// v1.2.9 jigsaw: longest wait for app.js `main_painted` (app.js sends it after at most 5 s itself).
@@ -281,20 +284,28 @@ fn win_get_start_with_windows() -> bool {
     autostart::get()
 }
 
+const DARK_WINDOW_BG: tauri::window::Color = tauri::window::Color(13, 15, 19, 255);
+/// Keep wry's default disabled features and suppress video overlay plane glitches while keeping
+/// DirectComposition (`DCompPresenter`) enabled so Edge WebView2 158's GPU process stays at 0 crashes.
+pub(crate) const WEBVIEW_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-direct-composition-video-overlays";
+
 /// Window backdrop: "none" | "mica" | "acrylic" (DWMWA_SYSTEMBACKDROP_TYPE, Windows 11 22H2+). Ok(false) when the
 /// OS does not support it (Windows 10 / older builds) - never an error for a valid effect name.
 #[tauri::command]
-fn win_set_window_effect(window: tauri::WebviewWindow, effect: String) -> Result<bool, String> {
+fn win_set_window_effect(webview: tauri::Webview, effect: String) -> Result<bool, String> {
     let kind = match effect.as_str() {
         "none" => 1,    // DWMSBT_NONE
         "mica" => 2,    // DWMSBT_MAINWINDOW
         "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
         _ => return Err("unknown window effect (expected none, mica or acrylic)".into()),
     };
+    let window = webview.window();
     let applied = set_backdrop(&window, kind);
     if applied {
-        let color = if kind == 1 { None } else { Some(tauri::window::Color(0, 0, 0, 0)) };
+        let color = if kind == 1 { Some(DARK_WINDOW_BG) } else { Some(tauri::window::Color(0, 0, 0, 0)) };
         let _ = window.set_background_color(color);
+        let _ = webview.set_background_color(color);
     }
     Ok(applied)
 }
@@ -308,7 +319,7 @@ fn win_notify(app: AppHandle, title: String, body: String) -> Result<bool, Strin
     if show_toast(&app.config().identifier, &title, &body) {
         return Ok(true);
     }
-    if let Some(main) = app.get_webview_window("main") {
+    if let Some(main) = app.get_window("main") {
         let _ = main.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
     Ok(false)
@@ -319,7 +330,7 @@ fn win_notify(app: AppHandle, title: String, body: String) -> Result<bool, Strin
 /// behind the app). Pure Win32 COM - no extra crate, no PowerShell, no child process. Ok(None) = cancelled.
 /// Async + spawn_blocking: the modal dialog runs its own message loop on a dedicated STA thread, never the UI thread.
 #[tauri::command]
-async fn win_pick_folder(window: tauri::WebviewWindow, title: Option<String>) -> Result<Option<String>, String> {
+async fn win_pick_folder(window: tauri::Window, title: Option<String>) -> Result<Option<String>, String> {
     let title: String = title
         .as_deref()
         .unwrap_or("Select project folder")
@@ -414,6 +425,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
     let parsed = url.parse().map_err(|_| "invalid local URL".to_string())?;
     let clean_title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .additional_browser_args(WEBVIEW_ARGS)
         .on_navigation(move |u| is_app_url(u, port))
         .title(format!("{} - Hivemind Desktop", if clean_title.is_empty() { "Panel" } else { clean_title.as_str() }))
         .inner_size(760.0, 560.0)
@@ -425,6 +437,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .map_err(|e| e.to_string())?;
     grant_local_microphone(&win, port);
     install_alt_menu_guard(&win);
+    restore_resize_borders(&win);
     restore_window_state(&app, &win, 360.0, 240.0);
     let _ = win.show();
     let _ = win.set_focus();
@@ -527,6 +540,10 @@ fn health_ok(port: u16) -> bool {
 }
 
 fn log_path() -> PathBuf {
+    if let Some(dir) = data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("hivemind-desktop-server.log");
+    }
     std::env::temp_dir().join("hivemind-desktop-server.log")
 }
 
@@ -541,7 +558,8 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::
         .env("HIVEMIND_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
     if let Ok(exe) = std::env::current_exe() {
-        cmd.env("HIVEMIND_EXEC_HELPER", exe);
+        cmd.env("HIVEMIND_EXEC_HELPER", &exe);
+        cmd.env("HIVEMIND_APP_EXE", exe); // v1.2.34: what the one-click update starts again after the silent install
     }
     match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
         Some((out, err)) => cmd.stdout(out).stderr(err),
@@ -719,11 +737,20 @@ unsafe extern "system" fn alt_menu_subclass_proc(
     subclass_id: usize,
     _ref_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Foundation::{LPARAM, LRESULT};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SC_KEYMENU, WM_NCACTIVATE, WM_NCDESTROY, WM_SYSCOMMAND,
+    };
     if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 {
         return LRESULT(0);
+    }
+    // v1.3.0: frameless Tauri/tao windows keep WS_CAPTION for native resize & Aero Snap, so tao's
+    // default DefWindowProcW(WM_NCACTIVATE, wParam, 0) repaints the native titlebar strip for 1 frame
+    // on Alt+Tab focus transitions. Forwarding LPARAM(-1) lets tao update WindowEvent::Focused as
+    // normal while instructing DefWindowProcW NOT to repaint the non-client caption strip.
+    if msg == WM_NCACTIVATE && !IsIconic(hwnd).as_bool() {
+        return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
     }
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(alt_menu_subclass_proc), subclass_id);
@@ -733,12 +760,29 @@ unsafe extern "system" fn alt_menu_subclass_proc(
 
 #[cfg(windows)]
 fn install_alt_menu_guard(win: &WebviewWindow) {
+    let _ = win.set_background_color(Some(DARK_WINDOW_BG));
     let w = win.clone();
     let _ = win.run_on_main_thread(move || {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
         use windows::Win32::UI::Shell::SetWindowSubclass;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN,
+        };
         if let Ok(hwnd) = w.hwnd() {
-            // SAFETY: called on the UI thread that owns `hwnd`; subclass is removed on WM_NCDESTROY.
+            let dark: i32 = 1;
+            // SAFETY: called on the UI thread that owns `hwnd`; `dark` is a live stack i32 and
+            // the subclass is removed on WM_NCDESTROY.
             unsafe {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                if (style & WS_CLIPCHILDREN.0 as isize) == 0 {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
+                }
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
                 let _ = SetWindowSubclass(hwnd, Some(alt_menu_subclass_proc), ALT_MENU_SUBCLASS_ID, 0);
             }
         }
@@ -747,6 +791,12 @@ fn install_alt_menu_guard(win: &WebviewWindow) {
 
 #[cfg(not(windows))]
 fn install_alt_menu_guard(_win: &WebviewWindow) {}
+
+/// v1.2.34: with Tauri's multi-webview support compiled in, a frameless window no longer gets its resize borders at
+/// creation; switching `resizable` on (it already is) makes Tauri add them.
+fn restore_resize_borders(win: &WebviewWindow) {
+    let _ = win.set_resizable(true);
+}
 
 /// v1.2.16: explicitly (re-)register a window with the Windows taskbar + Alt+Tab through the shell's ITaskbarList.
 /// Windows 10 Explorer skips a window whose HSHELL_WINDOWCREATED arrived while it was DWM-cloaked, and a later
@@ -795,7 +845,7 @@ fn reannounce_uncloaked(hwnd: windows::Win32::Foundation::HWND) {
 }
 
 /// `main` must always be listed in the taskbar and Alt+Tab (never a skip-taskbar / tool window).
-fn ensure_taskbar_presence(main: &WebviewWindow) {
+fn ensure_taskbar_presence(main: &tauri::Window) {
     let _ = main.set_skip_taskbar(false);
     #[cfg(windows)]
     if let Ok(hwnd) = main.hwnd() {
@@ -805,7 +855,7 @@ fn ensure_taskbar_presence(main: &WebviewWindow) {
 }
 
 fn show_main(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window("main") {
+    if let Some(main) = app.get_window("main") {
         let _ = main.show();
         let _ = main.unminimize();
         ensure_taskbar_presence(&main);
@@ -814,7 +864,7 @@ fn show_main(app: &AppHandle) {
 }
 
 fn toggle_main(app: &AppHandle) {
-    let Some(main) = app.get_webview_window("main") else { return };
+    let Some(main) = app.get_window("main") else { return };
     let visible = main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false);
     if visible {
         save_window_states(app);
@@ -1109,7 +1159,8 @@ fn save_window_states(app: &AppHandle) {
 
 /// Moved / Resized: remember the normal bounds (ignored while minimized; maximized keeps the last normal bounds).
 fn record_window_state(window: &tauri::Window) {
-    if window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false) {
+    // a full-screen video must not become the remembered window size
+    if window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     let Some(shell) = window.try_state::<Shell>() else { return };
@@ -1276,7 +1327,7 @@ mod autostart {
 
 /// DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE); false when unsupported (Windows 10 / pre-22H2) or on error.
 #[cfg(windows)]
-fn set_backdrop(window: &WebviewWindow, kind: i32) -> bool {
+fn set_backdrop(window: &tauri::Window, kind: i32) -> bool {
     use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE};
     use windows::Win32::UI::Controls::MARGINS;
     let Ok(hwnd) = window.hwnd() else { return false };
@@ -1305,7 +1356,7 @@ fn set_backdrop(window: &WebviewWindow, kind: i32) -> bool {
 }
 
 #[cfg(not(windows))]
-fn set_backdrop(_window: &WebviewWindow, _kind: i32) -> bool {
+fn set_backdrop(_window: &tauri::Window, _kind: i32) -> bool {
     false
 }
 
@@ -1368,7 +1419,7 @@ fn reveal_trace(line: &str) {
 
 /// DWMWA_CLOAK on / off: a cloaked, shown window is composed by DWM (WebView2 keeps painting) but never displayed.
 #[cfg(windows)]
-fn set_cloak(win: &WebviewWindow, on: bool) -> bool {
+fn set_cloak(win: &tauri::Window, on: bool) -> bool {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
     let Ok(hwnd) = win.hwnd() else { return false };
     let value: i32 = i32::from(on); // BOOL
@@ -1376,13 +1427,13 @@ fn set_cloak(win: &WebviewWindow, on: bool) -> bool {
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value as *const i32 as *const _, std::mem::size_of::<i32>() as u32).is_ok() }
 }
 #[cfg(not(windows))]
-fn set_cloak(_win: &WebviewWindow, _on: bool) -> bool {
+fn set_cloak(_win: &tauri::Window, _on: bool) -> bool {
     false
 }
 
 /// DWMWA_CLOAKED (0 = visible to the user) - trace only.
 #[cfg(windows)]
-fn cloaked_state(win: &WebviewWindow) -> i32 {
+fn cloaked_state(win: &tauri::Window) -> i32 {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     let Ok(hwnd) = win.hwnd() else { return -1 };
     let mut value: u32 = 0;
@@ -1393,16 +1444,16 @@ fn cloaked_state(win: &WebviewWindow) -> i32 {
     }
 }
 #[cfg(not(windows))]
-fn cloaked_state(_win: &WebviewWindow) -> i32 {
+fn cloaked_state(_win: &tauri::Window) -> i32 {
     -1
 }
 
 /// ICoreWebView2::CapturePreview(PNG) of the live page into an in-memory IStream (SHCreateMemStream) -> PNG bytes.
 /// None on any error, an empty / non-PNG result or a timeout.
 #[cfg(windows)]
-fn capture_preview_png(win: &WebviewWindow, timeout: Duration) -> Option<Vec<u8>> {
+fn capture_preview_png(view: &tauri::Webview, timeout: Duration) -> Option<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
-    let queued = win.with_webview(move |wv| {
+    let queued = view.with_webview(move |wv| {
         use webview2_com::CapturePreviewCompletedHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
         use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
@@ -1452,19 +1503,20 @@ fn capture_preview_png(win: &WebviewWindow, timeout: Duration) -> Option<Vec<u8>
     rx.recv_timeout(timeout).ok().flatten().filter(|b| b.len() > 64 && b.starts_with(b"\x89PNG\r\n\x1a\n"))
 }
 #[cfg(not(windows))]
-fn capture_preview_png(_win: &WebviewWindow, _timeout: Duration) -> Option<Vec<u8>> {
+fn capture_preview_png(_view: &tauri::Webview, _timeout: Duration) -> Option<Vec<u8>> {
     None
 }
 
 /// The temporary transparent jigsaw window at the exact client bounds of `main` (physical px). Never topmost, so the
 /// always-on-top splash stays above it; created after `main` was shown, so it sits directly over `main`.
-fn spawn_reveal(app: &AppHandle, main: &WebviewWindow) -> Option<WebviewWindow> {
+fn spawn_reveal(app: &AppHandle, main: &tauri::Window) -> Option<WebviewWindow> {
     let pos = main.inner_position().ok()?;
     let size = main.inner_size().ok()?;
     if size.width < 64 || size.height < 64 {
         return None;
     }
     let win = WebviewWindowBuilder::new(app, "reveal", WebviewUrl::App("reveal.html".into()))
+        .additional_browser_args(WEBVIEW_ARGS)
         .title("Hivemind Desktop Reveal")
         .transparent(true)
         .decorations(false)
@@ -1524,7 +1576,7 @@ fn finish_reveal(app: &AppHandle) {
     if shell.revealed.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(main) = app.get_webview_window("main") {
+    if let Some(main) = app.get_window("main") {
         let _ = main.show();
         let uncloaked = set_cloak(&main, false);
         // v1.2.16: re-announce `main` to Explorer uncloaked (still hidden under the reveal window / splash).
@@ -1544,9 +1596,9 @@ fn finish_reveal(app: &AppHandle) {
 }
 
 /// Cloaked `main` is painted -> capture it and start the jigsaw. false = no reveal (the caller uncloaks at once).
-fn start_jigsaw(app: &AppHandle, main: &WebviewWindow) -> bool {
+fn start_jigsaw(app: &AppHandle, main: &tauri::Window) -> bool {
     let t = Instant::now();
-    let Some(png) = capture_preview_png(main, CAPTURE_TIMEOUT) else {
+    let Some(png) = app.get_webview("main").and_then(|view| capture_preview_png(&view, CAPTURE_TIMEOUT)) else {
         reveal_trace(&format!("CapturePreview failed / timed out after {} ms", t.elapsed().as_millis()));
         return false;
     };
@@ -1571,6 +1623,42 @@ fn fail(app: &AppHandle, msg: String) {
         let _ = splash.set_ignore_cursor_events(false);
         let _ = splash.show();
     }
+}
+
+/// True when launched as an automated test copy: opens strictly behind all other windows and never steals focus.
+fn test_background_mode() -> bool {
+    std::env::var("HMD_TEST_BACKGROUND").ok().as_deref() == Some("1")
+}
+
+#[cfg(windows)]
+fn show_window_background(window: &tauri::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    };
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(hwnd) = win.hwnd() {
+            // SAFETY: Win32 show without activation + push behind active windows.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    });
+}
+#[cfg(not(windows))]
+fn show_window_background(window: &tauri::Window) {
+    let _ = window.show();
+}
+
+fn boot_background(app: &AppHandle, main: &tauri::Window, painted_rx: mpsc::Receiver<bool>) {
+    // Automated test copy: show strictly behind other windows, no splash, no focus steal.
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
+    }
+    show_window_background(main);
+    let _ = painted_rx.recv_timeout(PAINT_TIMEOUT);
+    app.state::<Shell>().revealed.store(true, Ordering::SeqCst);
 }
 
 fn boot(app: AppHandle) {
@@ -1652,11 +1740,13 @@ fn boot(app: AppHandle) {
     if let Ok(mut g) = shell.painted.lock() {
         *g = Some(painted_tx);
     }
+    let bg_test = test_background_mode();
     let builder = match WebviewWindowBuilder::from_config(&app, &cfg) {
-        Ok(b) => b,
+        Ok(b) => if bg_test { b.focused(false) } else { b },
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     let main = match builder
+        .additional_browser_args(WEBVIEW_ARGS)
         .initialization_script(REVEAL_INIT_JS)
         .on_navigation(move |u| is_app_url(u, port))
         .on_page_load(move |_w, payload| {
@@ -1673,9 +1763,17 @@ fn boot(app: AppHandle) {
     };
     grant_local_microphone(&main, port);
     install_alt_menu_guard(&main);
+    restore_resize_borders(&main);
     restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
+    // From here on as a plain window: looking up a WebviewWindow finds nothing once the Browser page is a second webview.
+    let main = AsRef::<tauri::Webview>::as_ref(&main).window();
     shell.set("Opening Hivemind...", 0.96);
     let _ = rx.recv_timeout(Duration::from_secs(10));
+
+    if bg_test {
+        boot_background(&app, &main, painted_rx);
+        return;
+    }
 
     // v1.2.9 jigsaw: show `main` CLOAKED - WebView2 renders the real live DOM, DWM never displays it yet.
     let cloaked = set_cloak(&main, true);
@@ -1954,6 +2052,7 @@ pub fn run() {
     }
     let app = tauri::Builder::default()
         .manage(Shell::default())
+        .manage(native_browser::NativeBrowser::default())
         .invoke_handler(tauri::generate_handler![
             splash_status,
             main_painted,
@@ -1971,9 +2070,31 @@ pub fn run() {
             win_set_window_effect,
             win_notify,
             win_pick_folder,
-            win_set_tray_busy
+            win_set_tray_busy,
+            native_browser::browser_native_open,
+            native_browser::browser_native_switch,
+            native_browser::browser_native_close_tab,
+            native_browser::browser_native_bounds,
+            native_browser::browser_native_visible,
+            native_browser::browser_native_nav,
+            native_browser::browser_native_capture,
+            native_browser::browser_native_close,
+            native_browser::browser_native_download_action,
+            native_browser::browser_native_clear_data,
+            native_browser::browser_native_configure,
+            native_browser::browser_native_save_page,
+            native_browser::browser_native_view_source
         ])
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Moved(_) = event {
+                native_browser::notify_moved(window);
+            }
+            if let tauri::WindowEvent::Resized(_) = event {
+                native_browser::notify_resized(window);
+            }
+            if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
+                native_browser::notify_scale_changed(window);
+            }
             if tracked_window(window.label()) {
                 match event {
                     tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => record_window_state(window),
@@ -2016,7 +2137,11 @@ pub fn run() {
                 spawn_tray_spark_loop(handle.clone());
             }
             if let Some(splash) = app.get_webview_window("splash") {
-                fit_splash_to_monitor(&splash);
+                if test_background_mode() {
+                    let _ = splash.close();
+                } else {
+                    fit_splash_to_monitor(&splash);
+                }
             }
             std::thread::spawn(move || boot(handle));
             spawn_audio_session_branding();
@@ -2031,6 +2156,7 @@ pub fn run() {
             save_window_states(handle);
             kill_backend(handle);
             AUDIO_BRANDING_STOP.store(true, Ordering::SeqCst);
+            native_browser::close_page(handle);
             let shell = handle.state::<Shell>();
             shell.tray_spark_stop.store(true, Ordering::SeqCst);
             if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
@@ -2049,6 +2175,21 @@ mod tests {
 
     fn url(s: &str) -> tauri::Url {
         s.parse().expect("test URL parses")
+    }
+
+    #[test]
+    fn tauri_conf_windows_match_webview_args() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+        let wins = conf["app"]["windows"].as_array().expect("windows array");
+        assert!(wins.len() >= 2);
+        for w in wins {
+            assert_eq!(
+                w["additionalBrowserArgs"].as_str(),
+                Some(WEBVIEW_ARGS),
+                "every window sharing the default WebView2 data dir must pass identical additionalBrowserArgs (prevents 0x8007139F)"
+            );
+        }
     }
 
     #[test]

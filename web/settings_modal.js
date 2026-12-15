@@ -1,6 +1,7 @@
 // Settings modal (2-column snap layout): UI style switch + palettes, Account Safety Guards, Hardware & Anti-Lockup
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
+import { aboutUpdateHtml, wireAboutUpdate } from "./update_ui.js"; // v1.2.34
 import { api, apiDelete, apiPatch, apiPut, esc, longName, providerColor, toast } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
 import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
@@ -10,12 +11,13 @@ import { renderExtensions } from "./extensions_panel.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
+import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes } from "./voice_engines.js"; // v1.2.34
 
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"]];
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
@@ -85,55 +87,180 @@ export function coordinatorRoutingHtml(s = {}, catalog = null) {
     </div></div>`;
 }
 
-export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, pickFolder = null, onUpdateModels = () => {} }) {
+/** v1.2.34: uptime as "3h 05m" / "12m" / "40s". */
+export function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${h}h` : `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+/** v1.2.34 Settings › About: everything comes from GET /api/about (package.json read by the server, never hardcoded). */
+export function aboutHtml(info) {
+  if (!info) return `<div class="set-sec" data-about><h3>About</h3><p class="desc muted" data-about-msg>Loading app info…</p>${aboutUpdateHtml()}</div>`;
+  if (info.error) return `<div class="set-sec" data-about><h3>About</h3><p class="desc" data-about-msg>App info is unavailable right now (${esc(info.error)}).</p></div>`;
+  const r = info.runtime || {};
+  const row = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : "");
+  const shell = r.shell === "desktop" ? "Desktop app (Tauri shell)" : "Browser (local server)";
+  const storage = r.storage === "antigravity-sync" ? "Antigravity sync" : "Standalone (this computer)";
+  return `<div class="set-sec" data-about><h3>About</h3>
+    <div class="about-head"><b class="about-name">${esc(info.name || "Hivemind Desktop")}</b><span class="about-ver" data-about-version>v${esc(info.version || "?")}</span></div>
+    ${info.description ? `<p class="desc about-desc">${esc(info.description)}</p>` : ""}
+    <dl class="about-grid">${row("Version", info.version)}${row("License", info.license)}${row("Runs as", shell)}${row("Storage", storage)}${row("Node.js", r.node ? `v${r.node}` : "")}${row("Platform", [r.os, r.arch].filter(Boolean).join(" · "))}${row("CPU threads", r.cpus ? String(r.cpus) : "")}${row("Memory", r.memoryGb ? `${r.memoryGb} GB` : "")}${row("Server uptime", Number.isFinite(r.uptimeSec) ? fmtUptime(r.uptimeSec) : "")}</dl>
+    ${aboutUpdateHtml()}
+    <p class="desc muted">Runs locally on 127.0.0.1. Zero telemetry: nothing goes online here unless you check for updates.</p></div>`;
+}
+
+export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
+  let initialDraftJson = "";
+  let openerEl = null;
+  let loadedSections = new Set();
+  let deferApi = false;
+  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "appinfo"]);
+  let onVoiceModels = null;
+  let micTestStop = null;
+  let closingConfirm = false;
+
+  const isDirty = () => Boolean(draft) && JSON.stringify(draft) !== initialDraftJson;
+
+  function renderDeferredDom(id) {
+    const c = back.querySelector(`[data-content="${id}"]`);
+    if (!c) return;
+    if (id === "appinfo") {
+      c.innerHTML = aboutHtml(null);
+      wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate, skipInitialFetch: true });
+      return;
+    }
+    if (id === "extensions") return;
+    const prev = section;
+    const prevDefer = deferApi;
+    section = id;
+    deferApi = API_SECTIONS.has(id);
+    try { render(); } finally { deferApi = prevDefer; section = prev; }
+    if (!API_SECTIONS.has(id)) loadedSections.add(id);
+  }
+
+  function ensureSection(id) {
+    if (loadedSections.has(id)) return;
+    if (!back.querySelector(`[data-content="${id}"]`)) return;
+    loadedSections.add(id);
+    const prev = section;
+    const prevDefer = deferApi;
+    section = id;
+    deferApi = false;
+    try { render(); } finally { deferApi = prevDefer; section = prev; }
+  }
 
   let openOpts = {};
   function open(sec = "appearance", opts = {}) {
     section = sec; openOpts = opts || {};
+    const ae = document.activeElement;
+    openerEl = ae && ae !== document.body && !back.contains(ae) ? ae : null;
+    if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
+    micTestStop?.(); micTestStop = null;
+    loadedSections = new Set();
     const st = getState();
     const s = st.settings || {};
     draft = {
       style: s.style || "minimal", palette: s.palette || "obsidian",
       safety: { ...(s.safety || {}) }, localModel: s.localModel || "", cliOverrides: { ...(s.cliOverrides || {}) },
       council: { seats: [...(s.council?.seats || [])], quick: [...(s.council?.quick || [])] },
-      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ...(s.voice || {}) }, displayName: s.displayName || "",
+      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", ...(s.voice || {}) }, displayName: s.displayName || "",
       modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
-    back.innerHTML = `<div class="modal" role="dialog" aria-label="Settings">
+    initialDraftJson = JSON.stringify(draft);
+    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Settings">
       <nav class="set-nav"><h2>Settings</h2>${SECTIONS.map(([id, t]) => `<button data-sec="${id}">${t}</button>`).join("")}</nav>
-      <div class="set-body"><button class="set-close" aria-label="Close">×</button>${SECTIONS.map(([id]) => `<div data-content="${id}"></div>`).join("")}
+      <div class="set-body"><button class="set-close" aria-label="Close">×</button>${SECTIONS.map(([id, t]) => `<div data-content="${id}" data-lazy-sec="${id}"><div class="set-sec"><h3>${esc(t)}</h3><p class="desc muted">Open section to load…</p></div></div>`).join("")}
         <div class="set-actions"><span class="set-msg" data-msg></span><button class="btn" data-cancel>Close</button><button class="btn primary" data-save>Save changes</button></div></div></div>`;
     back.hidden = false;
-    back.querySelector(".set-close").onclick = close;
-    back.querySelector("[data-cancel]").onclick = close;
+    back.querySelector(".set-close").onclick = () => requestClose();
+    back.querySelector("[data-cancel]").onclick = () => requestClose();
     back.querySelector("[data-save]").onclick = save;
-    back.onmousedown = (e) => { if (e.target === back) close(); };
-    for (const [id] of SECTIONS) { section = id; render(); }
+    back.onmousedown = (e) => { if (e.target === back) requestClose(); };
+    // v1.3.0: render zero-API section DOM synchronously so controls exist in the scrollable sheet, while lazy-loading
+    // network API calls only for the active section (or when scrolled / clicked into view).
+    SECTIONS.forEach(([id]) => { if (id !== sec) renderDeferredDom(id); });
+    ensureSection(sec);
     const body = back.querySelector(".set-body");
     const mark = (id) => back.querySelectorAll("[data-sec]").forEach((b) => b.classList.toggle("on", b.dataset.sec === id));
-    back.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => { const el = back.querySelector(`[data-content="${b.dataset.sec}"]`); body.scrollTo({ top: el.offsetTop - 14, behavior: "smooth" }); mark(b.dataset.sec); }));
+    back.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => {
+      const id = b.dataset.sec;
+      ensureSection(id);
+      const el = back.querySelector(`[data-content="${id}"]`);
+      if (el) body.scrollTo({ top: el.offsetTop - 14, behavior: "smooth" });
+      mark(id);
+    }));
     body.addEventListener("scroll", () => {
       let cur = SECTIONS[0][0];
-      for (const [id] of SECTIONS) if (back.querySelector(`[data-content="${id}"]`).offsetTop - 40 <= body.scrollTop) cur = id;
+      const viewTop = body.scrollTop - 120;
+      const viewBottom = body.scrollTop + body.clientHeight + 160;
+      for (const [id] of SECTIONS) {
+        const el = back.querySelector(`[data-content="${id}"]`);
+        if (!el) continue;
+        if (el.offsetTop - 40 <= body.scrollTop) cur = id;
+        if (!loadedSections.has(id) && el.offsetTop <= viewBottom && el.offsetTop + el.offsetHeight >= viewTop) ensureSection(id);
+      }
       mark(cur);
     });
     mark(sec);
-    if (sec !== SECTIONS[0][0]) { const el = back.querySelector(`[data-content="${sec}"]`); body.scrollTop = el.offsetTop - 14; }
+    if (sec !== SECTIONS[0][0]) { const el = back.querySelector(`[data-content="${sec}"]`); if (el) body.scrollTop = el.offsetTop - 14; }
     // v1.2.30: "Background & slideshow settings…" opens straight on the global slideshow or that panel's row
     const bgEl = openOpts.bgFocus ? back.querySelector(openOpts.bgFocus === "global" ? "[data-bg-global]" : `[data-pbg-row="${CSS.escape(String(openOpts.bgFocus))}"]`) : null;
     if (bgEl) body.scrollTop = Math.max(0, bgEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 60);
+    try { back.querySelector(".set-close")?.focus({ preventScroll: true }); } catch { /* ignore */ }
   }
 
   let kbEditor = null;
   let liveSyncPanel = null;
-  function close() { kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null; back.hidden = true; back.innerHTML = ""; const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian"); }
+  function closeNow() {
+    if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
+    micTestStop?.(); micTestStop = null;
+    kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null;
+    loadedSections = new Set();
+    draft = null; initialDraftJson = "";
+    back.hidden = true; back.innerHTML = ""; back.onmousedown = null;
+    const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian");
+    if (openerEl && openerEl.isConnected && typeof openerEl.focus === "function") {
+      try { openerEl.focus({ preventScroll: true }); } catch { /* opener gone */ }
+    }
+    openerEl = null;
+  }
+  async function requestClose() {
+    if (closingConfirm) return false;
+    if (isDirty() && typeof confirmBox === "function") {
+      closingConfirm = true;
+      try {
+        const ok = await confirmBox({
+          title: "Discard unsaved settings?",
+          text: "You have unsaved changes in Settings. Discard them and close?",
+          ok: "Discard",
+          danger: true,
+          overlay: true,
+        });
+        if (!ok) return false;
+      } finally { closingConfirm = false; }
+    }
+    closeNow();
+    return true;
+  }
+  function close({ force = false } = {}) {
+    if (force) { closeNow(); return true; }
+    return requestClose();
+  }
 
   const num = (k, label, min, max, hint) => `<label class="field">${label}<input type="number" data-safety="${k}" min="${min}" max="${max}" step="1" value="${esc(draft.safety[k])}"><small>${hint}</small></label>`;
-  const rerender = (id) => { const prev = section; section = id; if (back.querySelector(`[data-content="${id}"]`)) render(); section = prev; };
+  const rerender = (id) => {
+    if (!back.querySelector(`[data-content="${id}"]`)) return;
+    const prev = section; const prevDefer = deferApi;
+    section = id; deferApi = API_SECTIONS.has(id) && !loadedSections.has(id);
+    try { render(); } finally { deferApi = prevDefer; section = prev; }
+  };
   const tog = (attr, checked, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${checked ? "checked" : ""}></label>`;
 
   function render() {
@@ -182,8 +309,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         c.querySelectorAll("[data-style]").forEach((b) => b.classList.toggle("on", b.dataset.style === draft.style));
         c.querySelectorAll("[data-pal]").forEach((b) => b.classList.toggle("on", b.dataset.pal === draft.palette));
       };
-      c.querySelectorAll("[data-style]").forEach((b) => (b.onclick = async () => { draft.style = b.dataset.style; sync(); applyStyle(draft.style, draft.palette); onStylePicked?.(draft.style); await persist({ style: draft.style }); }));
-      c.querySelectorAll("[data-pal]").forEach((b) => (b.onclick = async () => { draft.palette = b.dataset.pal; sync(); applyStyle(draft.style, draft.palette); await persist({ palette: draft.palette }); }));
+      c.querySelectorAll("[data-style]").forEach((b) => (b.onclick = async () => { draft.style = b.dataset.style; sync(); applyStyle(draft.style, draft.palette); onStylePicked?.(draft.style); await persist({ style: draft.style }); if (draft) { const snap = JSON.parse(initialDraftJson || "{}"); snap.style = draft.style; initialDraftJson = JSON.stringify(snap); } }));
+      c.querySelectorAll("[data-pal]").forEach((b) => (b.onclick = async () => { draft.palette = b.dataset.pal; sync(); applyStyle(draft.style, draft.palette); await persist({ palette: draft.palette }); if (draft) { const snap = JSON.parse(initialDraftJson || "{}"); snap.palette = draft.palette; initialDraftJson = JSON.stringify(snap); } }));
       sync();
       if (customizer) wireCustomizer(c);
       if (backgrounds) backgrounds.wireSettings(c, { focus: openOpts.bgFocus || null }); // v1.2.30
@@ -195,6 +322,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div style="display:grid;gap:8px;margin-bottom:12px">
           ${tog("data-llock", lay.locked, "🔒 Lock Layout", "Hides drag handles and fixes the splitters so nothing moves by accident (also on the top-bar padlock).")}
           ${tog("data-lauto", lay.autoSwitchByAspect, "Auto-switch by window aspect ratio", "Resizing the window or moving it to another monitor switches to the profile saved for that aspect bucket (200 ms debounce).")}
+          ${L.getTopBarAutoHide ? tog("data-ah-topbar", Boolean(L.getTopBarAutoHide()), "Auto-Hide HMD Top Bar", "Collapses the app top bar to a thin top-edge strip (instant greet on Chat, 0.2 s edge hold on Browser).") : ""}
+          ${L.getBrowserBarAutoHide ? tog("data-ah-browserbar", Boolean(L.getBrowserBarAutoHide()), "Auto-Hide Browser Bar", "Collapses the docked Browser bar edge(s) so pages go edge-to-edge (0.2 s edge hold to reveal).") : ""}
           <label class="field">Auto-switch damping margin <b class="rv" data-lmv>${o.autoSwitchMargin}%</b><input type="range" class="rng" data-lmargin min="${PROFILE_OPT_LIMITS.autoSwitchMargin[0]}" max="${PROFILE_OPT_LIMITS.autoSwitchMargin[1]}" step="1" value="${o.autoSwitchMargin}"><small>The window must cross a ratio boundary by this much before the profile flips (stops flip-flopping near a boundary).</small></label>
         </div>
         <div class="prof-list">${names.map((n) => `<div class="prof-row${n === lay.active ? " on" : ""}" data-prow="${esc(n)}"><span class="pn">${n === lay.active ? "● " : ""}${esc(n)}</span><span class="muted pk">${isBuiltinProfile(n) ? (lay.profiles[n] ? "built-in · edited" : "built-in") : "custom"}</span>
@@ -210,6 +339,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const again = () => { rerender("layout"); rerender("appearance"); };
       c.querySelector("[data-llock]").onchange = (e) => { L.setLocked(e.target.checked); again(); };
       c.querySelector("[data-lauto]").onchange = (e) => { L.setAuto(e.target.checked); again(); };
+      const ahTop = c.querySelector("[data-ah-topbar]");
+      if (ahTop) ahTop.onchange = (e) => { L.setTopBarAutoHide?.(e.target.checked); };
+      const ahBr = c.querySelector("[data-ah-browserbar]");
+      if (ahBr) ahBr.onchange = (e) => { L.setBrowserBarAutoHide?.(e.target.checked); };
       const mg = c.querySelector("[data-lmargin]"); mg.oninput = () => { c.querySelector("[data-lmv]").textContent = `${mg.value}%`; }; mg.onchange = () => { L.setMargin(Number(mg.value)); };
       const safe = (fn) => () => { try { fn(); again(); } catch (err) { toast(err.message, { error: true }); } };
       c.querySelectorAll("[data-puse]").forEach((b) => (b.onclick = safe(() => L.switchProfile(b.dataset.puse))));
@@ -246,7 +379,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-amove]").forEach((b) => (b.onclick = safe(() => { const [path, d] = JSON.parse(b.dataset.amove); L.moveChild(path, d); })));
       c.querySelector("[data-amirror]").onclick = safe(() => L.mirror());
       c.querySelector("[data-areset]").onclick = () => L.resetActive();
-      c.querySelector("[data-aeditor]").onclick = () => { close(); L.openEditor(); };
+      c.querySelector("[data-aeditor]").onclick = () => { closeNow(); L.openEditor(); };
       c.querySelector("[data-asnap]").onchange = (e) => { L.setOpts({ snapPct: Number(e.target.value) }); };
     } else if (section === "keybinds") {
       if (!keybinds) { c.innerHTML = ""; return; }
@@ -272,9 +405,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Extra folders scanned by Import Chats (besides each CLI's default folder). Picked on the installer's "Import Chats" page or set here. Read-only — Hivemind never writes to a CLI's own files. Leave empty to use only the default folder.</p>
           <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Absolute folder path · default: ${esc(hint)}</small></label>`).join("")}</div>
           <div class="key-row" style="margin-top:8px"><button type="button" class="btn" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
-      c.querySelector("[data-wtour]").onclick = () => { close(); tour?.replay(); };
-      liveSyncPanel?.destroy();
-      liveSyncPanel = mountLiveSyncPanel(c.querySelector("[data-ls-host]"), { api, apiPatch, toast, pickFolder, onChange: () => onSaved?.() });
+      c.querySelector("[data-wtour]").onclick = () => { closeNow(); tour?.replay(); };
+      if (!deferApi) {
+        liveSyncPanel?.destroy();
+        liveSyncPanel = mountLiveSyncPanel(c.querySelector("[data-ls-host]"), { api, apiPatch, toast, pickFolder, onChange: () => onSaved?.() });
+      }
       c.querySelector("[data-chatdirs-save]").onclick = async () => {
         const m = c.querySelector("[data-chatdirs-msg]");
         const dirs = Object.fromEntries([...c.querySelectorAll("[data-chatdir]")].map((i) => [i.dataset.chatdir, i.value.trim()]));
@@ -303,7 +438,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         } catch (err) { toast(err.message, { error: true }); }
       };
       c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
-      if (shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
+      if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {
       c.innerHTML = `<div class="set-sec"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
         <div class="grid2">
@@ -311,6 +446,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${num("localMaxConcurrent", "Local model concurrency", 1, 4, "1–4 · default 1 (protects VRAM / RAM)")}
           ${num("claudeMaxConcurrent", "Claude CLI max concurrent", 1, 10, "1–10 · default 3 on consumer login")}
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
+        </div>
+        <h4 class="set-sub" data-stall-guard>Hang watchdog</h4>
+        <p class="desc">Stops a run that has gone completely silent, so a stuck model never blocks the hive. 0 turns a watchdog off.</p>
+        <div class="grid2">
+          ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360 without any output")}
+          ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240 without any output")}
         </div>
         <div style="display:grid;gap:8px;margin-top:12px">
           <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -338,7 +479,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         </div></div>`;
       c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
       c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; }));
-      api("/api/hardware").then((hw) => {
+      if (!deferApi) api("/api/hardware").then((hw) => {
         const box = c.querySelector("[data-hw]"); if (!box) return;
         const sp = hw.specs || {}; const l = hw.live || {}; const f = (v, u = "%") => (v == null ? "n/a" : `${Math.round(v * 10) / 10}${u}`);
         box.innerHTML = [
@@ -372,7 +513,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const act = r.active ? ` · Active now: ${r.active.files.length} rule file(s), ${r.active.chars} chars${r.active.truncated ? " (capped)" : ""}` : "";
         c.querySelector("[data-rules-src]").innerHTML = src ? `Import sources (read-only): ${src}${esc(act)}` : esc(act);
       };
-      api("/api/rules/global").then((r) => { show(r); msg.textContent = ""; }).catch((e) => { msg.textContent = e.message; });
+      if (!deferApi) api("/api/rules/global").then((r) => { show(r); msg.textContent = ""; }).catch((e) => { msg.textContent = e.message; });
+      else msg.textContent = "";
       c.querySelector("[data-rules-save]").onclick = async () => {
         msg.textContent = "Saving…";
         try { const r = await apiPut("/api/rules/global", { text: ta.value }); show(r); msg.textContent = "Saved"; toast("User rules saved"); } catch (e) { msg.textContent = e.message; toast(e.message, { error: true }); }
@@ -391,7 +533,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       renderExtensions(c, { api, apiDelete, toast, onChanged: onExtensions });
     } else if (section === "council") {
       const ids = (provs?.providers || []).map((p) => p.id);
-      const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${providerColor(id)}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
+      const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${esc(providerColor(id))}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
       c.innerHTML = `<div class="set-sec"><h3>Review Council seats</h3><p class="desc">Models that independently score finished work (scorecards appear in the Board &amp; Graph inspector).</p><div class="seats">${ids.map((id) => seatToggle("seats", id)).join("")}</div></div>
         <div class="set-sec"><h3>Quick Decision seats</h3><p class="desc">Fast single-seat checks used for small changes.</p><div class="seats">${ids.map((id) => seatToggle("quick", id)).join("")}</div></div>`;
       for (const list of ["seats", "quick"]) c.querySelectorAll(`[data-${list}]`).forEach((i) => (i.onchange = () => {
@@ -446,25 +588,142 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
       c.innerHTML = `<div class="set-sec"><h3>Voice Agent</h3><p class="desc">Hold ${esc(draft.voice.pushToTalkKey || "Space")} in the chat to talk to Queen Bee, or click the mic for hands-free (auto-mutes after silence).</p>
-        <div class="grid2"><label class="field">Mode<select data-vmode><option value="realtime">OpenAI Realtime GPT Voice (your key)</option><option value="local">Free Local Voice (browser speech)</option></select><small>Without an OpenAI key, GPT Voice falls back to local voice automatically.</small></label>
+        <div class="grid2"><label class="field">Voice Engine<select data-vtts>${TTS_ENGINE_IDS.map((id) => `<option value="${id}">${esc(TTS_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vtts-hint></small></label>
+        <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
+        <label class="field">Edge Online voice<select data-vedge></select><small>Used by Edge Online (and by GPT Voice's no-key fallback).</small></label>
         <label class="field">Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used only in OpenAI Realtime mode.</small></label>
         <label class="field">Auto-mute after silence (seconds)<input type="number" min="5" max="300" step="1" data-vmute value="${esc(draft.voice.autoMuteSec)}"><small>5–300 · default 20 (hands-free mode)</small></label>
-        <label class="field">Push-to-talk key<select data-vkey>${PTT_KEYS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Works while the chat tab is open and no text field is focused.</small></label></div>
+        <label class="field">Push-to-talk key<select data-vkey>${PTT_KEYS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Works while the chat tab is open and no text field is focused.</small></label>
+        <label class="field">Microphone input<select data-vmic><option value="">System default</option></select><div class="vmic-test-row"><button type="button" class="btn sm" data-vmic-test>Test Mic</button><div class="vmic-meter" aria-label="Microphone level"><i data-vmic-bar></i></div></div><small data-vmic-hint>Choose which microphone dictation and voice use. Falls back to System default if unplugged.</small></label></div>
         <div style="display:grid;gap:8px;margin-top:12px">${tog("data-vptt", draft.voice.pushToTalk, "Push-to-Talk", "Hold the key to talk; release to send.")}</div></div>
+        <div class="set-sec"><h3>Offline Voice Models</h3><p class="desc">One-click downloads for the offline engines. Saved in your Hivemind app data folder (models), not in the installer. The runtime is shared by every offline engine and is fetched automatically the first time.</p>
+        <div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div>
         <div class="set-sec"><h3>API Keys (encrypted)</h3><p class="desc">Stored only on this computer, encrypted with Windows DPAPI (your user account). Never written to settings files, never logged, never sent to the browser.</p>
         <div class="grid2">${keyField("openai", "OpenAI API key", "for GPT Voice")}${keyField("anthropic", "Anthropic API key", "for Anthropic API key mode only")}</div></div>`;
-      const m = c.querySelector("[data-vmode]"); m.value = draft.voice.mode === "local" ? "local" : "realtime"; m.onchange = () => { draft.voice.mode = m.value; };
+      // v1.2.34 engine switchers + one-click offline models
+      let vmodels = []; let vready = {};
+      const fmtSize = (m) => fmtBytes(m.state === "installed" && m.diskBytes ? m.diskBytes : m.bytes);
+      const engineHint = (sel, info, kind) => {
+        const id = sel.value; const el = c.querySelector(`[data-v${kind}-hint]`); if (!el) return;
+        const mm = vmodels.find((x) => x.id === id);
+        if (!mm) { el.innerHTML = esc(info[id]?.detail || ""); return; }
+        if (vready[id]) { el.innerHTML = `${esc(info[id].detail)} · <span class="vm-badge ok">Ready</span>`; return; }
+        const busy = mm.state === "downloading" || mm.state === "extracting" || mm.state === "queued";
+        el.innerHTML = busy ? `<span class="vm-badge busy">${mm.state === "extracting" ? "Unpacking…" : `Downloading ${Math.round(mm.progress * 100)}%`}</span>`
+          : `<span class="vm-badge warn">Not downloaded</span> Falls back to Windows Built-in until you <button type="button" class="linklike" data-vmdl="${esc(id)}">download it (${fmtSize(mm)})</button>.`;
+        el.querySelector("[data-vmdl]")?.addEventListener("click", () => modelAction("download", id));
+      };
+      const tts = c.querySelector("[data-vtts]"); tts.value = TTS_ENGINE_IDS.includes(draft.voice.ttsEngine) ? draft.voice.ttsEngine : (draft.voice.mode === "local" ? "windows" : "gpt");
+      const stt = c.querySelector("[data-vstt]"); stt.value = STT_ENGINE_IDS.includes(draft.voice.sttEngine) ? draft.voice.sttEngine : "windows";
+      const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); };
+      tts.onchange = () => { draft.voice.ttsEngine = tts.value; draft.voice.mode = tts.value === "gpt" ? "realtime" : "local"; hints(); };
+      stt.onchange = () => { draft.voice.sttEngine = stt.value; hints(); };
+      const edge = c.querySelector("[data-vedge]");
+      const fillEdge = (list) => { const cur = draft.voice.edgeVoice || "en-US-EmmaMultilingualNeural"; const all = [...new Set([cur, ...(list || [])])]; edge.innerHTML = all.map((v) => `<option value="${esc(v)}">${esc(v.replace(/Neural$/, "").replace(/^(\w+-\w+)-/, "$1 · "))}</option>`).join(""); edge.value = cur; };
+      fillEdge([]); edge.onchange = () => { draft.voice.edgeVoice = edge.value; };
+      const renderModels = () => {
+        const box = c.querySelector("[data-vmodels]"); if (!box) return;
+        if (!vmodels.length) { box.innerHTML = `<div class="vm-empty">Offline models are unavailable.</div>`; return; }
+        box.innerHTML = vmodels.map((mm) => {
+          const busy = mm.state === "downloading" || mm.state === "extracting" || mm.state === "queued";
+          const badge = mm.state === "installed" ? `<span class="vm-badge ok">Installed</span>` : busy ? `<span class="vm-badge busy">${mm.state === "queued" ? "Queued" : mm.state === "extracting" ? "Unpacking…" : `Downloading ${Math.round(mm.progress * 100)}%`}</span>` : mm.state === "error" ? `<span class="vm-badge err" data-tip="${esc(mm.error || "")}">Failed</span>` : `<span class="vm-badge">Not downloaded</span>`;
+          const kind = mm.kind === "tts" ? "Voice" : mm.kind === "stt" ? "Dictation" : "Runtime";
+          const btn = !mm.supported ? `<span class="vm-note">Windows x64 only</span>` : busy ? `<button type="button" class="btn sm" data-vmrm="${esc(mm.id)}">Cancel</button>`
+            : mm.state === "installed" ? `<button type="button" class="btn sm" data-vmrm="${esc(mm.id)}">Remove</button>` : `<button type="button" class="btn sm primary" data-vmdl="${esc(mm.id)}">${mm.state === "error" ? "Retry" : "Download"}</button>`;
+          return `<div class="vm-row" data-vmrow="${esc(mm.id)}"><div class="vm-main"><b>${esc(mm.label)}</b> <span class="vm-kind">${kind}</span> ${badge}<small>${esc(mm.detail)} · ${fmtSize(mm)}${mm.state === "error" && mm.error ? ` · ${esc(mm.error)}` : ""}</small>${busy ? `<div class="vm-bar"><i style="width:${Math.round(mm.progress * 100)}%"></i></div>` : ""}</div>${btn}</div>`;
+        }).join("");
+        box.querySelectorAll("[data-vmdl]").forEach((b) => (b.onclick = () => modelAction("download", b.dataset.vmdl)));
+        box.querySelectorAll("[data-vmrm]").forEach((b) => (b.onclick = () => modelAction("remove", b.dataset.vmrm)));
+      };
+      const applyModels = (r) => {
+        if (Array.isArray(r?.models)) vmodels = r.models;
+        vready = r?.ready || Object.fromEntries(vmodels.filter((x) => x.kind !== "runtime").map((x) => [x.id, x.state === "installed" && vmodels.find((y) => y.id === "runtime")?.state === "installed"]));
+        renderModels(); hints();
+      };
+      async function modelAction(kind, id) {
+        try { applyModels(await api(`/api/voice/models/${kind}`, { id })); if (kind === "remove") onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
+      }
+      if (!deferApi) api("/api/voice/models").then(applyModels).catch(() => applyModels({ models: [] }));
+      if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
+      const onModels = (ev) => { if (!c.isConnected || !c.querySelector("[data-vmodels]")) { window.removeEventListener("hmd:voiceModels", onModels); if (onVoiceModels === onModels) onVoiceModels = null; return; } applyModels({ models: ev.detail?.models }); };
+      onVoiceModels = onModels;
+      window.addEventListener("hmd:voiceModels", onModels);
       const md = c.querySelector("[data-vmodel]"); md.value = draft.voice.realtimeModel || "gpt-realtime-mini"; md.onchange = () => { draft.voice.realtimeModel = md.value; };
       const k = c.querySelector("[data-vkey]"); k.value = draft.voice.pushToTalkKey || "Space"; k.onchange = () => { draft.voice.pushToTalkKey = k.value; };
       c.querySelector("[data-vmute]").oninput = (e) => { draft.voice.autoMuteSec = Number(e.target.value); };
       c.querySelector("[data-vptt]").onchange = (e) => { draft.voice.pushToTalk = e.target.checked; };
+      // v1.3.0: Voice Microphone selector + live AnalyserNode Test Mic level meter (clean track teardown on stop/close)
+      const micSel = c.querySelector("[data-vmic]");
+      const micTestBtn = c.querySelector("[data-vmic-test]");
+      const micBar = c.querySelector("[data-vmic-bar]");
+      const micHint = c.querySelector("[data-vmic-hint]");
+      const populateMics = async () => {
+        if (!micSel || !navigator.mediaDevices?.enumerateDevices) return;
+        try {
+          const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+          const cur = draft?.voice?.inputDeviceId || "";
+          const opts = [`<option value="">System default</option>`];
+          let found = !cur;
+          devs.forEach((d, idx) => {
+            if (!d.deviceId) return;
+            if (d.deviceId === cur) found = true;
+            opts.push(`<option value="${esc(d.deviceId)}"${d.deviceId === cur ? " selected" : ""}>${esc(d.label || `Microphone ${idx + 1}`)}</option>`);
+          });
+          if (cur && !found) opts.push(`<option value="${esc(cur)}" selected>Saved microphone (disconnected)</option>`);
+          micSel.innerHTML = opts.join("");
+          micSel.value = cur;
+        } catch { /* enumerateDevices unavailable */ }
+      };
+      if (!deferApi) populateMics();
+      if (micSel) micSel.onchange = () => { if (draft?.voice) draft.voice.inputDeviceId = micSel.value; };
+      let testStream = null; let testCtx = null; let testRaf = 0;
+      const stopMicTest = () => {
+        cancelAnimationFrame(testRaf); testRaf = 0;
+        if (testStream) { try { testStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ } testStream = null; }
+        if (testCtx) { try { testCtx.close(); } catch { /* ignore */ } testCtx = null; }
+        if (micBar) micBar.style.width = "0%";
+        if (micTestBtn) micTestBtn.textContent = "Test Mic";
+        if (micTestStop === stopMicTest) micTestStop = null;
+      };
+      if (micTestBtn) micTestBtn.onclick = async () => {
+        if (testStream) { stopMicTest(); return; }
+        if (!navigator.mediaDevices?.getUserMedia) { toast("Microphone test is not available here", { error: true }); return; }
+        const devId = draft?.voice?.inputDeviceId || "";
+        try {
+          try {
+            testStream = await navigator.mediaDevices.getUserMedia(devId ? { audio: { deviceId: { exact: devId } } } : { audio: true });
+          } catch (e) {
+            if (!devId) throw e;
+            testStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (micHint) micHint.textContent = "Saved mic unavailable — testing System default.";
+          }
+          populateMics(); // labels unlock after mic permission grant
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          testCtx = new Ctx();
+          const src = testCtx.createMediaStreamSource(testStream);
+          const an = testCtx.createAnalyser(); an.fftSize = 256;
+          src.connect(an);
+          const buf = new Uint8Array(an.fftSize);
+          micTestBtn.textContent = "Stop Test";
+          micTestStop = stopMicTest;
+          const tick = () => {
+            if (!testStream || !c.isConnected) { stopMicTest(); return; }
+            an.getByteTimeDomainData(buf);
+            let sum = 0; for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+            const pct = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320));
+            if (micBar) micBar.style.width = `${pct}%`;
+            testRaf = requestAnimationFrame(tick);
+          };
+          testRaf = requestAnimationFrame(tick);
+        } catch (e) { stopMicTest(); toast(`Mic test failed: ${e.message}`, { error: true }); }
+      };
       const badges = (st) => {
         for (const [prov, has] of [["openai", st.hasOpenAiKey], ["anthropic", st.hasAnthropicKey]]) {
           const b = c.querySelector(`[data-keybadge="${prov}"]`); if (!b) continue;
           b.textContent = has ? "Key saved (encrypted)" : "No key"; b.classList.toggle("ok", Boolean(has));
         }
       };
-      api("/api/voice/status").then(badges).catch(() => {});
+      if (!deferApi) api("/api/voice/status").then((st) => { badges(st); fillEdge(st.edgeVoices); }).catch(() => {});
       c.querySelectorAll("[data-keysave]").forEach((b) => (b.onclick = async () => {
         const prov = b.dataset.keysave; const inp = c.querySelector(`[data-key="${prov}"]`);
         const v = inp.value.trim(); inp.value = "";
@@ -474,6 +733,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-keyclear]").forEach((b) => (b.onclick = async () => {
         try { badges(await api("/api/voice/key", { provider: b.dataset.keyclear, clear: true })); toast("Key removed"); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
       }));
+    } else if (section === "appinfo") { // v1.2.34 About (last section)
+      c.innerHTML = aboutHtml(null);
+      api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });
     } else {
       const st = getState();
       c.innerHTML = `<div class="set-sec"><h3>Display name</h3><p class="desc">Shown on your chat messages (stays on this computer).</p><div class="grid2"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"></label></div></div>
@@ -487,7 +749,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
 
   // v1.2.5 opt-in GitHub Releases update check (OFF by default; one small request every 6 h at most, never downloads)
   function updatesHtml(u = {}) {
-    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Optional: check the project's GitHub Releases for a newer version (one small request at most every 6 hours). Nothing is ever downloaded or installed automatically — a subtle pill opens the release page in your browser.</p>
+    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Optional: check the project's GitHub Releases for a newer version (one small request at most every 6 hours). Nothing is ever downloaded or installed by itself — an <b>Update</b> button appears in the top bar, and one click installs it and restarts the app.</p>
       <div class="grid2">${tog("data-upd-check", Boolean(u.check), "Check GitHub for new releases", "Off by default")}
       <label class="field">GitHub repository<input type="text" data-upd-repo maxlength="140" placeholder="owner/repo" value="${esc(u.repo || "")}" spellcheck="false" autocomplete="off"><small>owner/repo of the Hivemind Desktop releases you install</small></label></div>
       <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><span class="set-msg" data-upd-msg></span></div></div>`;
@@ -553,6 +815,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="prov-colors">${PROVIDER_COLOR_KEYS.map((k) => `<label class="pcol"><input type="color" class="clr" data-pcolor="${k}" value="${esc(pc[k])}"><span>${esc(PROVIDER_COLOR_NAMES[k])}</span></label>`).join("")}<button type="button" class="btn sm" data-pcreset>Reset Defaults</button></div></div>
       <div class="set-sec"><h3>Custom Chat Icons</h3><p class="desc">Optional: replace a CLI's built-in badge (imported chats, thread groups, bee cards) with your own image. PNG / JPEG / WebP / SVG up to 128 KB, stored only in this computer's settings.</p>
         <div class="cli-icons" data-cliicons>${cliIconRowsHtml(ap)}</div><input type="file" data-clifile accept="${CLI_ICON_ACCEPT}" hidden></div>
+      <div class="set-sec" data-chat-backdrop-sec><h3>Chat Reading Backdrop</h3><p class="desc">A soft dark column behind the chat text, so it stays easy to read over bright wallpapers. It fades out on every edge and ends with the newest message.</p><div class="grid3">
+        <label class="toggle"><span>Chat reading backdrop<small>Off = text straight on the background.</small></span><input type="checkbox" class="sw" data-apbackdrop ${ap.chatBackdrop !== false ? "checked" : ""}></label>
+        ${rng("chatBackdropOpacity", "Darkness", 0, 100, "%", "0–100% · 55% default")}
+        ${rng("chatBackdropFeather", "Edge softness", 12, 80, "px", "12–80 px fade · 40 px default")}
+        ${rng("chatBackdropPad", "Extra width", 0, 40, "px", "0–40 px past the text · 10 px default")}</div></div>
       <div class="set-sec"><h3>Typography &amp; Density</h3><div class="grid3">
         <label class="field">Font family<select data-apsel="font">${Object.entries(FONT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>UI text (code stays monospace)</small></label>
         <label class="field">Density<select data-apsel="density">${Object.entries(DENSITY_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Pane headers & spacing</small></label>
@@ -591,9 +858,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-bgscope]").forEach((b) => b.classList.toggle("on", b.dataset.bgscope === (a.bgScope || "app")));
       const eb = c.querySelector('[data-apv="edgeBorderColor"]'); if (eb) eb.textContent = a.edgeBorderColor || "theme";
       c.querySelectorAll('[data-ap="bgDim"]').forEach((r) => { r.value = a.bgDim; });
+      c.querySelectorAll("[data-apbackdrop]").forEach((i) => { i.checked = a.chatBackdrop !== false; });
+      c.querySelectorAll('[data-ap^="chatBackdrop"]').forEach((r) => { r.disabled = a.chatBackdrop === false; });
       c.querySelectorAll('[data-apv="bgDim"], [data-apv2="bgDim"]').forEach((v) => { v.textContent = `${a.bgDim}%`; });
     };
     c.querySelectorAll("[data-bgscope]").forEach((b) => (b.onclick = () => { customizer.set({ bgScope: b.dataset.bgscope }); sync(); }));
+    c.querySelectorAll("[data-apbackdrop]").forEach((i) => (i.onchange = () => { customizer.set({ chatBackdrop: i.checked }); sync(); })); // v1.2.34
     c.querySelectorAll("[data-seasonpick]").forEach((b) => (b.onclick = () => { customizer.setSeason(b.dataset.seasonpick); sync(); }));
     c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => { const k = r.dataset.ap; c.querySelectorAll(`[data-apv="${k}"], [data-apv2="${k}"]`).forEach((v) => { v.textContent = `${r.value}${r.dataset.unit}`; }); customizer.set({ [k]: Number(r.value) }); c.querySelectorAll(`[data-ap="${k}"]`).forEach((o) => { if (o !== r) o.value = r.value; }); }));
     c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => { customizer.set({ [i.dataset.apc]: i.value }); sync(); }));
@@ -697,11 +967,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const msg = back.querySelector("[data-msg]");
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
-      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "" }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      initialDraftJson = JSON.stringify(draft);
       msg.textContent = "Saved"; msg.className = "set-msg ok";
       onSaved?.();
     } catch (e) { msg.textContent = e.message; msg.className = "set-msg err"; }
   }
 
-  return { open, close, get isOpen() { return !back.hidden && Boolean(back.querySelector(".modal:not(.small)")); } };
+  return { open, close, isDirty, get isOpen() { return !back.hidden && Boolean(back.querySelector(".modal:not(.small)")); } };
 }

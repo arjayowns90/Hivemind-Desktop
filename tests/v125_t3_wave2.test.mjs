@@ -99,9 +99,9 @@ describe("1. project click: select + switch chat, never dock / close / hide a pa
       { id: "t-old", projectId: "p1", updatedAt: 5 }, { id: "t-new", projectId: "p1", updatedAt: 9 }, { id: "t-arch", projectId: "p1", updatedAt: 99, archived: true },
       { id: "imported-1", projectId: null, importedFrom: "claude", updatedAt: 50 }, { id: "t-p2", projectId: "p2", updatedAt: 70 }] } };
     const noop = () => {};
-    const make = new Function("S", "api", "openThread", "renderSidebar", "renderChat", "renderQueue", "contextWidget", "loadGit", "loadPlanned", "toast", "dock", "switchDraft",
+    const make = new Function("S", "api", "openThread", "renderSidebar", "renderChat", "renderQueue", "contextWidget", "loadGit", "loadPlanned", "toast", "dock", "switchDraft", "localStorage",
       `${src}\nreturn { selectProject, latestThreadOf };`);
-    const fns = make(S, async (...a) => { calls.api.push(a); return {}; }, (id) => { calls.open.push(id); S.threadId = id; }, noop, noop, noop, { refreshSoon: noop }, noop, noop, (m) => { throw new Error(m); }, dock, noop);
+    const fns = make(S, async (...a) => { calls.api.push(a); return {}; }, (id) => { calls.open.push(id); S.threadId = id; }, noop, noop, noop, { refreshSoon: noop }, noop, noop, (m) => { throw new Error(m); }, dock, noop, { setItem: noop, removeItem: noop, getItem: () => null }); // v1.2.34: the new-chat state is remembered
     assert.equal(fns.latestThreadOf("p1").id, "t-new", "newest non-archived thread of the project");
     await fns.selectProject("p1"); // already active
     assert.deepEqual(calls.api, [], "no project switch request for the active project");
@@ -365,7 +365,8 @@ describe("4. chat power-user pack", () => {
     assert.equal((await s.req(`/api/threads/${th.id}/edit-resend`, { index: 0, text: "y" })).status, 409);
     release({ ok: true, text: reply("x"), steps: [] });
     const app = read("web", "app.js");
-    for (const s2 of ["data-edit-msg=", "data-edit-form=", "Save &amp; Resend", "/edit-resend`", "editResend: (index) => startEdit(index)", "role: m.role }, menuCtx)"]) assert.ok(app.includes(s2), s2);
+    for (const s2 of ["data-edit-msg=", "data-edit-form=", "Save &amp; Resend", "/edit-resend`", "editResend: (index) => startEdit(index)", "role: m.role,"]) assert.ok(app.includes(s2), s2);
+    assert.match(app, /messageMenu\(\{[^}]*role: m\.role[^}]*\}, menuCtx\)/);
   });
 
   test("full-text search: in-memory scan, snippets with match offsets, token-protected GET /api/search, Ctrl+K items", async (t) => {
@@ -495,6 +496,7 @@ describe("5. bonus fixes", () => {
     const s = await makeServer({
       providers: { fable: queenProv() }, startRun: () => ({ runId: "r", promise: Promise.resolve({ ok: true, text: reply("x") }) }),
       extra: {
+        allowCustomRepo: true,
         updateFetch: async () => ({ ok: true, status: 200, json: async () => ({ tag_name: "v9.9.9", html_url: `${gh}/your-org/hmd/releases/tag/v9.9.9` }) }),
         openLocal: async (cmd) => { opened.push(cmd); return { ok: true }; },
       },
@@ -509,8 +511,7 @@ describe("5. bonus fixes", () => {
     assert.deepEqual(s.app.store.getUpdateSettings(), { check: true, repo: "your-org/hmd" });
     await s.post("/api/updates/open", {});
     assert.equal(opened.length, 1); assert.ok(JSON.stringify(opened[0].args).includes("/your-org/hmd/releases/tag/v9.9.9"));
-    const app = read("web", "app.js");
-    assert.ok(app.includes("b.textContent = on ? `Update available (v${s.latest})` : \"\";"));
+    assert.match(read("web", "update_ui.js"), /`Update to v\$\{s\.latest\}`/); // v1.2.34: the pill is the one-click update button
     assert.match(read("web", "index.html"), /id="updatePill" hidden/);
     assert.match(read("web", "settings_modal.js"), /Check GitHub for new releases/);
   });
@@ -605,11 +606,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.33 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.3.0 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

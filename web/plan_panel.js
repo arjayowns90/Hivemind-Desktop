@@ -11,7 +11,7 @@ export function summarizePlan(data) {
   return { waves: waves.length, done, total, open, pct: total ? Math.round((done / total) * 100) : 0 };
 }
 
-export function createPlanPanel(root, { api, getProjectId, onData = () => {}, toast = () => {}, esc }) {
+export function createPlanPanel(root, { api, getProjectId, onData = () => {}, toast = () => {}, confirmBox = null, esc }) {
   let state = { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
   let mode = "list"; // "list" | "raw"
   let dirtyRaw = "";
@@ -134,6 +134,17 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
   }
 
   function enterRaw() { mode = "raw"; dirtyRaw = state.raw; rawBase = state.raw; rawProjectId = state.projectId; conflict = null; }
+  function isRawDirty() { return mode === "raw" && dirtyRaw !== rawBase; }
+  async function confirmLeaveRaw(targetLabel = "switch to Checklist") {
+    if (!isRawDirty()) return true;
+    if (typeof confirmBox !== "function") return true;
+    return Boolean(await confirmBox({
+      title: "Discard unsaved edits?",
+      text: `Your edits to planned.md have not been saved yet. Discard them and ${targetLabel}?`,
+      ok: "Discard",
+      danger: true,
+    }));
+  }
 
   function applyData(next, { saved = false } = {}) {
     const prevProject = state.projectId;
@@ -168,8 +179,16 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       if (mBtn) {
         const nextMode = mBtn.dataset.planMode;
         if (nextMode !== mode) {
-          if (nextMode === "raw") enterRaw(); else mode = nextMode;
-          render();
+          if (nextMode === "raw") {
+            enterRaw();
+            render();
+          } else {
+            if (!(await confirmLeaveRaw("switch to Checklist"))) return;
+            mode = nextMode;
+            dirtyRaw = state.raw;
+            conflict = null;
+            render();
+          }
         }
         return;
       }
@@ -199,6 +218,7 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
         return;
       }
       if (e.target.closest("[data-plan-cancel]")) {
+        if (!(await confirmLeaveRaw("leave the Markdown editor"))) return;
         mode = "list"; dirtyRaw = state.raw; conflict = null; render(); return;
       }
       if (e.target.closest("[data-plan-reload]")) {
@@ -291,5 +311,5 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
     });
   }
 
-  return { render: applyData, refresh, getState: () => state };
+  return { render: applyData, refresh, getState: () => state, isRawDirty };
 }

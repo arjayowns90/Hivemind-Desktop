@@ -52,7 +52,7 @@ describe("v1.2: Antigravity graphite default theme", () => {
 
 describe("v1.2: Commands strip (13th dockable panel)", () => {
   test("commands is a real panel docked right above Chat in every built-in profile", () => {
-    assert.equal(F.PANEL_IDS.length, 15); assert.equal(F.PANEL_TITLES.commands, "Commands"); // v1.2.18: Projects merged into Threads; v1.2.22: + Browser
+    assert.equal(F.PANEL_IDS.length, 16); assert.equal(F.PANEL_TITLES.commands, "Commands"); // v1.2.18: Projects merged into Threads; v1.2.22: + Browser; v1.2.34: + Sketchpad
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
       const cmd = F.findTabs(t, "commands"); const chat = F.findTabs(t, "chat");
@@ -67,11 +67,11 @@ describe("v1.2: Commands strip (13th dockable panel)", () => {
   test("v1.1 layouts migrate cleanly; re-opening Commands docks it above Chat", () => {
     const v11 = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["chat", "diffs"] }] };
     const m = F.migrateLayout({ active: "Mine", profiles: { Mine: v11 } });
-    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "diffs", "plan", "browser"], "v1.2.18: Projects -> Threads; v1.2.22: + Browser; v1.2.24: + Plan");
+    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "diffs", "sketch", "plan", "browser"], "v1.2.18: Projects -> Threads; v1.2.22: + Browser; v1.2.24: + Plan; v1.2.34: + Sketchpad");
     const r = F.applyLayoutOp(m, { kind: "add", panel: "commands" });
     assert.ok(r.changed);
     const f = F.findTabs(r.tree, "commands"); const parent = F.nodeAt(r.tree, f.path.slice(0, -1));
-    assert.equal(parent.type, "col"); assert.deepEqual(parent.children[f.index + 1].panels, ["chat", "diffs", "plan", "browser"]);
+    assert.equal(parent.type, "col"); assert.deepEqual(parent.children[f.index + 1].panels, ["chat", "diffs", "sketch", "plan", "browser"]);
     assert.ok(parent.sizes[f.index] < 10);
     assert.deepEqual(F.validateTree(r.tree), r.tree);
   });

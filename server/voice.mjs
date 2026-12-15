@@ -4,8 +4,19 @@
 //  - Voice tools are a fixed whitelist (send_to_queen, get_hive_status, set_protocol, switch_project). Each returns a
 //    short plain-English sentence that GPT Voice (or the local TTS fallback) reads back aloud.
 import { PROTOCOLS } from "./router.mjs";
-import { REALTIME_MODELS, migrateVoice } from "./state_store.mjs";
+import crypto from "node:crypto";
+import { REALTIME_MODELS, TTS_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
 import { redactSecrets } from "./keystore.mjs";
+import { edgeSynthesize, EDGE_VOICES } from "./edge_tts.mjs";
+import { OFFLINE_TTS, OFFLINE_STT, STREAMING_STT } from "./voice_models.mjs";
+import { pcmToWav, pcm16ToFloat } from "./sherpa_host.mjs";
+
+/** v1.2.34: one spoken sentence per /api/voice/tts call (the client streams sentence by sentence). */
+export const TTS_MAX_CHARS = 1200;
+/** v1.2.34: dictation audio is 16 kHz mono 16-bit PCM; one push may carry at most ~2 minutes. */
+export const STT_SAMPLE_RATE = 16000;
+export const STT_MAX_PUSH_BYTES = STT_SAMPLE_RATE * 2 * 120;
+export const STT_SESSION_TTL_MS = 60_000;
 
 export const OPENAI_REALTIME_SESSIONS_URL = "https://api.openai.com/v1/realtime/sessions"; // legacy (beta) fallback
 export const OPENAI_REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"; // GA, tried first
@@ -75,7 +86,7 @@ export function parseToolArgs(a) {
  */
 export const FULL_TILT_CONFIRM_TTL_MS = 60_000;
 
-export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS } = {}) {
+export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize } = {}) {
   const voiceSettings = () => migrateVoice(store.state.settings.voice);
   // Server-side confirmation gate for full_tilt: { expiresAt } after the user was asked, else null. A client cannot
   // skip the question by sending confirmed: true on the first turn - the server must have asked within the TTL.
@@ -83,13 +94,18 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
 
   async function status() {
     const v = voiceSettings(); const k = keystore.status();
-    return { mode: v.mode, realtimeModel: v.realtimeModel, autoMuteSec: v.autoMuteSec, pushToTalkKey: v.pushToTalkKey, pushToTalk: v.pushToTalk, hasOpenAiKey: k.hasOpenAiKey, hasAnthropicKey: k.hasAnthropicKey, toolNames: [...VOICE_TOOL_NAMES], realtimeModels: [...REALTIME_MODELS], keyProtector: keystore.protector };
+    return {
+      mode: v.mode, realtimeModel: v.realtimeModel, autoMuteSec: v.autoMuteSec, pushToTalkKey: v.pushToTalkKey, pushToTalk: v.pushToTalk, hasOpenAiKey: k.hasOpenAiKey, hasAnthropicKey: k.hasAnthropicKey, toolNames: [...VOICE_TOOL_NAMES], realtimeModels: [...REALTIME_MODELS], keyProtector: keystore.protector,
+      // v1.2.34 engine switchers + which offline engines are downloaded and ready
+      ttsEngine: v.ttsEngine, sttEngine: v.sttEngine, edgeVoice: v.edgeVoice, inputDeviceId: v.inputDeviceId || "", ttsEngines: [...TTS_ENGINES], sttEngines: [...STT_ENGINES], edgeVoices: [...EDGE_VOICES],
+      streamingStt: [...STREAMING_STT], modelsReady: models ? models.readyMap() : {},
+    };
   }
 
   async function updateSettings(body = {}) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw httpError(400, "voice settings must be an object");
     const patch = {};
-    for (const k of ["mode", "realtimeModel", "autoMuteSec", "pushToTalkKey", "pushToTalk"]) if (k in body) patch[k] = body[k];
+    for (const k of ["mode", "realtimeModel", "autoMuteSec", "pushToTalkKey", "pushToTalk", "ttsEngine", "sttEngine", "edgeVoice", "inputDeviceId", "voiceInputDeviceId"]) if (k in body) patch[k] = body[k];
     for (const k of Object.keys(body)) if (/key$/i.test(k) && k !== "pushToTalkKey") throw httpError(400, "API keys are saved with POST /api/voice/key, never in settings");
     store.updateSettings({ voice: patch });
     return status();
@@ -276,5 +292,73 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     return { ok: r.ok !== false, name, ...r };
   }
 
-  return { status, updateSettings, setKey, createSession, runTool };
+  // ---------------------------------------------------------------- v1.2.34 engines: TTS + dictation
+
+  /**
+   * Speak one sentence. engine: edge | kokoro | piper (windows + gpt are played by the browser itself).
+   * Returns { audio: Buffer, mime, engine }. Offline engine not downloaded -> 409 { needsDownload, fallback: "windows" }.
+   */
+  async function tts(body = {}) {
+    const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
+    if (!text) throw httpError(400, "text is required");
+    if (text.length > TTS_MAX_CHARS) throw httpError(400, `text too long (max ${TTS_MAX_CHARS} characters per sentence)`);
+    const v = voiceSettings();
+    const engine = body.engine ?? (v.ttsEngine === "gpt" ? "edge" : v.ttsEngine);
+    if (engine === "edge") {
+      try {
+        const r = await edgeSynth(text, { voice: typeof body.voice === "string" ? body.voice : v.edgeVoice });
+        return { audio: r.audio, mime: r.mime, engine };
+      } catch (e) { throw httpError(502, String(e?.message || e), { fallback: "windows" }); }
+    }
+    if (OFFLINE_TTS.includes(engine)) {
+      if (!models || !sherpa) throw httpError(409, "offline voices are not available in this build", { fallback: "windows" });
+      let setup;
+      try { setup = models.engineSetup(engine); } catch (e) { throw Object.assign(e, { fallback: "windows" }); }
+      const r = await sherpa.tts(setup, text, { speed: 1 });
+      return { audio: pcmToWav(r.samples, r.sampleRate), mime: "audio/wav", engine };
+    }
+    throw httpError(400, `voice engine ${engine} is played by the browser (use edge, kokoro or piper here)`);
+  }
+
+  // Dictation sessions: id -> { engine, lastAt }. Audio arrives as base64 16 kHz 16-bit PCM pushes.
+  const sttSessions = new Map();
+  function sweepSessions() {
+    for (const [id, s] of sttSessions) if (now() - s.lastAt > STT_SESSION_TTL_MS) { sttSessions.delete(id); sherpa?.streamDrop(id); }
+  }
+  /**
+   * POST /api/voice/stt { engine?, session?, pcm (base64), final }. Streaming engines return live { partial };
+   * final: true returns { text }. Push-to-talk engines (parakeet, whisper) send one final push.
+   */
+  async function stt(body = {}) {
+    sweepSessions();
+    const v = voiceSettings();
+    const engine = body.engine ?? v.sttEngine;
+    if (!OFFLINE_STT.includes(engine)) throw httpError(400, `dictation engine ${engine} runs in the browser (use parakeet, whisper, zipformer or moonshine here)`);
+    if (!models || !sherpa) throw httpError(409, "offline dictation is not available in this build", { fallback: "windows" });
+    let setup;
+    try { setup = models.engineSetup(engine); } catch (e) { throw Object.assign(e, { fallback: "windows" }); }
+    const b64 = typeof body.pcm === "string" ? body.pcm : "";
+    if (b64.length > Math.ceil(STT_MAX_PUSH_BYTES / 3) * 4) throw httpError(413, "audio too long");
+    const samples = pcm16ToFloat(Buffer.from(b64, "base64"));
+    const final = body.final === true;
+    let session = typeof body.session === "string" && /^[\w-]{8,64}$/.test(body.session) ? body.session : null;
+    if (!session && final) {
+      if (!samples.length) return { engine, text: "" };
+      const r = await sherpa.stt(setup, samples, STT_SAMPLE_RATE);
+      return { engine, text: r.text || "" };
+    }
+    if (!session) session = crypto.randomUUID();
+    const known = sttSessions.get(session);
+    if (known && known.engine !== engine) throw httpError(400, "session belongs to another engine");
+    sttSessions.set(session, { engine, lastAt: now() });
+    const r = await sherpa.streamPush(setup, session, samples, STT_SAMPLE_RATE, { final, rolling: STREAMING_STT.includes(engine) });
+    if (final) { sttSessions.delete(session); return { engine, session, text: r.text || "", partial: r.partial || "" }; }
+    return { engine, session, partial: r.partial || "" };
+  }
+
+  const modelStatus = () => ({ models: models ? models.status() : [], ready: models ? models.readyMap() : {} });
+  const modelDownload = (body = {}) => { if (!models) throw httpError(400, "offline models are not available in this build"); models.download(String(body.id || "")); return modelStatus(); };
+  const modelRemove = async (body = {}) => { if (!models) throw httpError(400, "offline models are not available in this build"); await models.remove(String(body.id || "")); return modelStatus(); };
+
+  return { status, updateSettings, setKey, createSession, runTool, tts, stt, modelStatus, modelDownload, modelRemove };
 }

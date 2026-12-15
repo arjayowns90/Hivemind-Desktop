@@ -608,10 +608,11 @@ describe("v1.2.29 UX polish (real headless Chrome 1440x900): compact ⏱ timer i
       // placeholder until the next frame. The scroll position, pinned against the real heights, then read 115 px "into
       // the room" (a 131 px gap) although the settled page is right (16 px).
       await page.evaluate(SETTLE_FRAMES);
-      // ---- auto stick-to-bottom on load pins the newest message just above the composer (the content end), not into the room
+      // ---- auto stick-to-bottom on load pins the content end at the rest point (v1.2.34: 40 % of a tall view above the composer), not into the room
       const pinned = await page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const msgs = document.querySelectorAll("#chatList .msg"); const m = msgs[msgs.length - 1].getBoundingClientRect();
-        return { gap: sc.getBoundingClientRect().bottom - m.bottom, room: sc.scrollHeight - sc.clientHeight - sc.scrollTop }; })()`);
-      assert.ok(pinned.gap >= 0 && pinned.gap <= 90, `auto-pin: newest message sits just above the composer (${Math.round(pinned.gap)}px)`);
+        return { gap: sc.getBoundingClientRect().bottom - m.bottom, room: sc.scrollHeight - sc.clientHeight - sc.scrollTop, view: sc.clientHeight }; })()`);
+      const restGap = pinned.view >= 560 ? Math.round(pinned.view * 0.4) : 16; // v1.2.34: rests 40 % of the view above the composer on tall views
+      assert.ok(pinned.gap >= restGap - 4 && pinned.gap <= restGap + 74, `auto-pin: newest message rests ${restGap}px above the composer (${Math.round(pinned.gap)}px)`);
       assert.ok(pinned.room >= 150, `... with the breathing room still below to scroll into (${Math.round(pinned.room)}px)`);
       // ---- chat breathing room: scroll to scrollHeight -> the newest message lands in the upper/middle of the chat
       const scroll = `(() => { const sc = document.getElementById("chatScroll"); sc.scrollTop = sc.scrollHeight; sc.dispatchEvent(new Event("scroll")); return true; })()`;
@@ -695,14 +696,14 @@ describe("v1.2.29 unit: pinToBottom tail / hold (chat bottom breathing room)", (
     pinToBottom(el, { raf: f.raf, tail: () => 360 });
     assert.equal(el.scrollTop, 3000 - 500 - 360);
     el.scrollHeight = 3400; f.frame(); assert.equal(el.scrollTop, 3400 - 500 - 360, "followed the growth");
-    f.frame(); assert.equal(f.size, 0, "stable -> done");
+    f.frame(); f.frame(); assert.equal(f.size, 0, "stable for two frames (v1.2.34) -> done");
     const g = fakeRaf(); const short = scroller(600); pinToBottom(short, { raf: g.raf, tail: 360 }); assert.equal(short.scrollTop, 0, "never negative");
   });
   test("hold: a reader already scrolled into the room is not pulled up; content growing past the view still follows", () => {
     const f = fakeRaf(); const el = scroller(3000); el.scrollTop = 2400; // 260 px below the content end (2140)
     pinToBottom(el, { raf: f.raf, tail: 360, hold: true });
     assert.equal(el.scrollTop, 2400, "stays in the breathing room");
-    f.frame(); assert.equal(el.scrollTop, 2400); assert.equal(f.size, 0, "settled without pulling the reader up");
+    f.frame(); f.frame(); assert.equal(el.scrollTop, 2400); assert.equal(f.size, 0, "settled without pulling the reader up");
     const g = fakeRaf(); const e2 = scroller(3000); e2.scrollTop = 2400;
     e2.scrollHeight = 3600; pinToBottom(e2, { raf: g.raf, tail: 360, hold: true });
     assert.equal(e2.scrollTop, 3600 - 500 - 360, "a long new reply scrolls into view");

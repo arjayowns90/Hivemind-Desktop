@@ -1,0 +1,328 @@
+// v1.3.0 built-in Browser tabs: the pure model behind the tab strip (no DOM; unit-tested in Node).
+//
+// A state is a plain frozen-by-convention object: every operation returns a NEW state, or the very same object when
+// nothing changed. Two rules always hold (arrange()): pinned tabs sit at the front and never belong to a group, and the
+// members of a group sit next to each other. Ids come from counters inside the state, so results are repeatable.
+//
+// Wave 3: soft tab cap raised to 60 while keeping active WebView2 live cap at 24 via automatic LRU eviction,
+// InPrivate tabs (`private: true`, never persisted or added to closed history), sleeping tabs (`sleeping: true`),
+// and full Chrome shortcut set (`Ctrl+H`, `Ctrl+D`, `Ctrl+J`, `Ctrl+P`, `Ctrl+S`, `Ctrl+U`, `Ctrl+F`, `Ctrl+Shift+N`).
+import { comboFromKeyEvent } from "./keybinds.js";
+import { DEFAULT_HOMEPAGE } from "./address_bar.js";
+
+export { DEFAULT_HOMEPAGE };
+export const BROWSER_TABS_KEY = "hmd_browser_tabs_v1";
+/** Soft tab strip cap (active live WebView2 pages are capped at MAX_LIVE_TABS via LRU eviction). */
+export const MAX_TABS = 60;
+/** Active WebView2 pages alive concurrently (matches MAX_LIVE_TABS in src-tauri/src/native_browser.rs). */
+export const MAX_LIVE_TABS = 24;
+export const MAX_CLOSED = 20;
+export const SLEEP_IDLE_MS = 15 * 60 * 1000;
+export const GROUP_COLORS = Object.freeze(["blue", "red", "yellow", "green", "pink", "purple", "cyan", "grey"]);
+export const GROUP_HEX = Object.freeze({ blue: "#8ab4f8", red: "#f28b82", yellow: "#fdd663", green: "#81c995", pink: "#ff8bcb", purple: "#c58af9", cyan: "#78d9ec", grey: "#bdc1c6" });
+
+const TITLE_MAX = 200; const GROUP_TITLE_MAX = 40; const URL_MAX = 8192; const ICON_MAX = 2048;
+const ID_RE = /^[a-z0-9_-]{1,32}$/;
+const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const webUrl = (v, max = URL_MAX) => (typeof v === "string" && v.length <= max && /^https?:\/\//i.test(v) ? v : "");
+const makeTab = (id, t = {}) => ({
+  id, url: webUrl(t.url), title: text(t.title, TITLE_MAX), favicon: webUrl(t.favicon, ICON_MAX), pinned: Boolean(t.pinned), groupId: t.groupId || null,
+  muted: Boolean(t.muted), private: Boolean(t.private), sleeping: false, lastActiveAt: Number(t.lastActiveAt) || 0,
+  playingAudio: false, loading: false, canGoBack: false, canGoForward: false, zoom: t.zoom >= 0.25 && t.zoom <= 5 ? Number(t.zoom) : 1,
+});
+
+// ------------------------------------------------------------------ state
+/** One tab (blank by default; pass { url: DEFAULT_HOMEPAGE } for a pre-filled homepage tab). */
+export function createTabsState({ url = "" } = {}) {
+  return { tabs: [makeTab("t1", { url })], groups: [], activeId: "t1", closed: [], seq: 2, gseq: 1 };
+}
+export const tabById = (s, id) => s.tabs.find((t) => t.id === id) || null;
+export const groupById = (s, id) => s.groups.find((g) => g.id === id) || null;
+export const activeTab = (s) => tabById(s, s.activeId);
+export const groupTabs = (s, groupId) => s.tabs.filter((t) => t.groupId === groupId);
+/** Tabs the strip shows: everything except the members of collapsed groups. */
+export const visibleTabs = (s) => s.tabs.filter((t) => !t.groupId || !groupById(s, t.groupId)?.collapsed);
+/** The id the next addTab() / duplicateTab() / reopenClosedTab() will use. */
+export const nextId = (s) => `t${s.seq}`;
+
+/** Pinned first, groups in one piece (at their first member), unknown and empty groups gone. */
+function arrange(s) {
+  const known = new Set(s.groups.map((g) => g.id));
+  const list = s.tabs.map((t) => (t.groupId && (t.pinned || !known.has(t.groupId)) ? { ...t, groupId: null } : t));
+  const tabs = list.filter((t) => t.pinned); const done = new Set();
+  for (const t of list) {
+    if (t.pinned || done.has(t.groupId)) continue;
+    if (!t.groupId) { tabs.push(t); continue; }
+    done.add(t.groupId); tabs.push(...list.filter((x) => x.groupId === t.groupId));
+  }
+  return { ...s, tabs, groups: s.groups.filter((g) => done.has(g.id)) };
+}
+
+/** A saved state (JSON text or object) -> a clean one. Private tabs, junk, and transient flags are dropped. */
+export function normalizeTabsState(raw) {
+  let o = raw; if (typeof o === "string") { try { o = JSON.parse(o); } catch { o = null; } }
+  if (!o || typeof o !== "object" || !Array.isArray(o.tabs)) return createTabsState();
+  const seen = new Set(); const ok = (id) => typeof id === "string" && ID_RE.test(id) && !seen.has(id) && Boolean(seen.add(id));
+  const groups = (Array.isArray(o.groups) ? o.groups : []).filter((g) => g && typeof g === "object" && ok(g.id)).slice(0, MAX_TABS)
+    .map((g) => ({ id: g.id, title: text(g.title, GROUP_TITLE_MAX), color: GROUP_COLORS.includes(g.color) ? g.color : "grey", collapsed: Boolean(g.collapsed) }));
+  seen.clear();
+  const tabs = o.tabs.filter((t) => t && typeof t === "object" && !t.private && ok(t.id)).slice(0, MAX_TABS).map((t) => makeTab(t.id, t));
+  if (!tabs.length) return { ...createTabsState(), closed: cleanClosed(o.closed) };
+  const after = (list, letter) => 1 + Math.max(0, ...list.map((x) => Number(new RegExp(`^${letter}(\\d{1,9})$`).exec(x.id)?.[1]) || 0));
+  const s = arrange({ tabs, groups, activeId: tabs.some((t) => t.id === o.activeId) ? o.activeId : tabs[0].id, closed: cleanClosed(o.closed), seq: after(tabs, "t"), gseq: after(groups, "g") });
+  return s;
+}
+const cleanClosed = (list) => (Array.isArray(list) ? list : []).filter((c) => webUrl(c?.url)).slice(-MAX_CLOSED)
+  .map((c) => ({ url: c.url, title: text(c.title, TITLE_MAX), pinned: Boolean(c.pinned), groupId: typeof c.groupId === "string" ? c.groupId : null }));
+
+/** JSON text for storage: what comes back after a restart (private tabs & transient flags are NEVER persisted). */
+export function serializeTabsState(s) {
+  const pubTabs = s.tabs.filter((t) => !t.private);
+  const pubIds = new Set(pubTabs.map((t) => t.id));
+  const pubGroupIds = new Set(pubTabs.map((t) => t.groupId).filter(Boolean));
+  const activeId = pubIds.has(s.activeId) ? s.activeId : (pubTabs[0]?.id || "t1");
+  return JSON.stringify({
+    v: 1, activeId, groups: s.groups.filter((g) => pubGroupIds.has(g.id)), closed: s.closed,
+    tabs: pubTabs.map(({ id, url, title, favicon, pinned, groupId, muted, zoom }) => ({ id, url, title, favicon, pinned, groupId, muted, zoom })),
+  });
+}
+
+// ------------------------------------------------------------------ tabs
+/** Change fields of one tab (page events: url, title, favicon, loading, sleeping, ...). */
+export function updateTab(s, id, patch) {
+  const t = tabById(s, id); if (!t) return s;
+  const next = { ...t };
+  for (const k of ["loading", "canGoBack", "canGoForward", "playingAudio", "muted", "sleeping"]) if (k in patch) next[k] = Boolean(patch[k]);
+  if ("url" in patch) next.url = webUrl(patch.url);
+  if ("title" in patch) next.title = text(patch.title, TITLE_MAX);
+  if ("favicon" in patch) next.favicon = webUrl(patch.favicon, ICON_MAX);
+  if ("zoom" in patch) next.zoom = patch.zoom >= 0.25 && patch.zoom <= 5 ? Number(patch.zoom) : 1;
+  if ("lastActiveAt" in patch && Number.isFinite(Number(patch.lastActiveAt))) next.lastActiveAt = Number(patch.lastActiveAt);
+  if (Object.keys(next).every((k) => next[k] === t[k])) return s;
+  return { ...s, tabs: s.tabs.map((x) => (x === t ? next : x)) };
+}
+
+/** Bring a tab to the front; a collapsed group it sits in opens; wakes a sleeping tab flag. */
+export function setActiveTab(s, id, now = 0) {
+  const t = tabById(s, id); if (!t) return s;
+  const g = t.groupId ? groupById(s, t.groupId) : null;
+  const stamp = now > 0 ? now : 0;
+  const needStamp = stamp > 0 && t.lastActiveAt !== stamp;
+  const needWake = Boolean(t.sleeping);
+  if (s.activeId === id && !g?.collapsed && !needStamp && !needWake) return s;
+  const tabs = needStamp || needWake ? s.tabs.map((x) => (x === t ? { ...x, sleeping: false, ...(needStamp ? { lastActiveAt: stamp } : {}) } : x)) : s.tabs;
+  return { ...s, tabs, activeId: id, groups: g?.collapsed ? s.groups.map((x) => (x === g ? { ...g, collapsed: false } : x)) : s.groups };
+}
+
+/**
+ * New tab at the end, or right after `afterId`. groupId: undefined = the group of `afterId`, null = none.
+ * Returns the same state when MAX_TABS are open.
+ */
+export function addTab(s, { url = "", title = "", afterId = null, groupId, pinned = false, activate = true, muted = false, zoom = 1, favicon = "", private: isPrivate = false, lastActiveAt = 0 } = {}) {
+  if (s.tabs.length >= MAX_TABS) return s;
+  const id = nextId(s); const from = afterId ? s.tabs.findIndex((t) => t.id === afterId) : -1;
+  const gid = pinned ? null : groupId === undefined ? (from >= 0 ? s.tabs[from].groupId : null) : groupById(s, groupId) ? groupId : null;
+  let at = from >= 0 ? from + 1 : s.tabs.length;
+  const members = (g) => s.tabs.reduce((a, t, i) => (t.groupId === g ? [...a, i] : a), []);
+  if (gid && (from < 0 || s.tabs[from].groupId !== gid)) at = members(gid).at(-1) + 1; // joins at the end of the group
+  else if (!gid && from >= 0 && s.tabs[from].groupId) at = members(s.tabs[from].groupId).at(-1) + 1; // never splits a group
+  const tabs = s.tabs.slice(); tabs.splice(at, 0, makeTab(id, { url, title, pinned, groupId: gid, muted, zoom, favicon, private: isPrivate, lastActiveAt }));
+  const next = arrange({ ...s, tabs, seq: s.seq + 1 });
+  return activate ? setActiveTab(next, id, lastActiveAt) : next;
+}
+/** A copy right after the tab (same group, pinned stays pinned), in front. */
+export function duplicateTab(s, id) {
+  const t = tabById(s, id); if (!t) return s;
+  return addTab(s, { url: t.url, title: t.title, favicon: t.favicon, pinned: t.pinned, muted: t.muted, zoom: t.zoom, private: t.private, afterId: id });
+}
+
+/** Close several tabs at once; private tabs are NEVER recorded in `closed`. */
+function closeMany(s, ids, prefer = null) {
+  const gone = new Set(ids.filter((id) => tabById(s, id))); if (!gone.size) return s;
+  const closed = [...s.closed, ...s.tabs.filter((t) => gone.has(t.id) && t.url && !t.private).map(({ url, title, pinned, groupId }) => ({ url, title, pinned, groupId }))].slice(-MAX_CLOSED);
+  const left = s.tabs.filter((t) => !gone.has(t.id));
+  if (!left.length) { const id = nextId(s); return { ...s, tabs: [makeTab(id)], groups: [], activeId: id, closed, seq: s.seq + 1 }; }
+  const next = arrange({ ...s, tabs: left, closed });
+  if (!gone.has(s.activeId)) return next;
+  const at = s.tabs.findIndex((t) => t.id === s.activeId); const home = s.tabs[at].groupId;
+  const near = [...s.tabs.slice(at + 1), ...s.tabs.slice(0, at).reverse()].filter((t) => !gone.has(t.id)); // right neighbour first, like Chrome
+  const shows = new Set(visibleTabs(next).map((t) => t.id));
+  const pick = (prefer && near.find((t) => t.id === prefer)) || (home && near.find((t) => t.groupId === home)) || near.find((t) => shows.has(t.id)) || near[0];
+  return setActiveTab(next, pick.id);
+}
+/** Close a tab. Closing the last one leaves one fresh blank tab. */
+export const closeTab = (s, id) => closeMany(s, [id]);
+/** Close everything except `keepId` and the pinned tabs. */
+export const closeOtherTabs = (s, keepId) => (tabById(s, keepId) ? closeMany(s, s.tabs.filter((t) => !t.pinned && t.id !== keepId).map((t) => t.id), keepId) : s);
+/** Close the unpinned tabs right of `fromId`. */
+export function closeTabsToRight(s, fromId) {
+  const at = s.tabs.findIndex((t) => t.id === fromId);
+  return at < 0 ? s : closeMany(s, s.tabs.slice(at + 1).filter((t) => !t.pinned).map((t) => t.id), fromId);
+}
+/** Bring back the tab closed last (into its group while that still exists). */
+export function reopenClosedTab(s) {
+  const last = s.closed.at(-1); if (!last || s.tabs.length >= MAX_TABS) return s;
+  return addTab({ ...s, closed: s.closed.slice(0, -1) }, { url: last.url, title: last.title, pinned: last.pinned, groupId: groupById(s, last.groupId) ? last.groupId : null });
+}
+
+/** Pin (to the end of the pinned block, out of its group) or unpin (first place after the pinned block). */
+export function togglePinTab(s, id) {
+  const t = tabById(s, id); if (!t) return s;
+  const rest = s.tabs.filter((x) => x !== t); const at = rest.filter((x) => x.pinned).length;
+  rest.splice(at, 0, { ...t, pinned: !t.pinned, groupId: null });
+  return arrange({ ...s, tabs: rest });
+}
+export const toggleMuteTab = (s, id) => updateTab(s, id, { muted: !tabById(s, id)?.muted });
+
+// ------------------------------------------------------------------ LRU discard & auto-sleep
+const isProtected = (t, activeId, downloadingIds, beeTabIds) =>
+  t.id === activeId || t.pinned || t.playingAudio || downloadingIds?.has?.(t.id) || beeTabIds?.has?.(t.id);
+
+/**
+ * Pick the oldest idle live background tab to discard when live WebView2 pages reach MAX_LIVE_TABS.
+ * Skips active, pinned, playingAudio, downloading, and bee-owned tabs.
+ */
+export function pickLruEvictTab(s, liveSet, { downloadingIds = new Set(), beeTabIds = new Set() } = {}) {
+  const live = liveSet instanceof Set ? liveSet : new Set(liveSet || []);
+  const candidates = s.tabs.filter((t) => live.has(t.id) && !isProtected(t, s.activeId, downloadingIds, beeTabIds));
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (a.lastActiveAt || 0) - (b.lastActiveAt || 0));
+  return candidates[0].id;
+}
+
+/**
+ * Pick live, non-sleeping background tabs idle longer than `idleMs` (default 15 min) for automatic TrySuspend sleep.
+ */
+export function pickIdleSleepTabs(s, liveSet, { now = Date.now(), idleMs = SLEEP_IDLE_MS, downloadingIds = new Set(), beeTabIds = new Set() } = {}) {
+  const live = liveSet instanceof Set ? liveSet : new Set(liveSet || []);
+  return s.tabs
+    .filter((t) => live.has(t.id) && !t.sleeping && !isProtected(t, s.activeId, downloadingIds, beeTabIds) && t.lastActiveAt > 0 && now - t.lastActiveAt >= idleMs)
+    .map((t) => t.id);
+}
+
+// ------------------------------------------------------------------ groups
+/** A new group from `tabIds` (pinned ones are unpinned), gathered at the first of them. Default colour: the first free one. */
+export function createGroup(s, tabIds, { title = "", color } = {}) {
+  const ids = new Set((tabIds || []).filter((id) => tabById(s, id))); if (!ids.size) return s;
+  const id = `g${s.gseq}`; const used = new Set(s.groups.map((g) => g.color));
+  const group = { id, title: text(title, GROUP_TITLE_MAX), color: GROUP_COLORS.includes(color) ? color : GROUP_COLORS.find((c) => !used.has(c)) || GROUP_COLORS[(s.gseq - 1) % GROUP_COLORS.length], collapsed: false };
+  // a tab taken out of the middle of another group must not split it: the new group goes behind that group
+  const first = s.tabs.findIndex((t) => ids.has(t.id)); const home = s.tabs[first].groupId;
+  const members = s.tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, pinned: false, groupId: id }));
+  const rest = s.tabs.filter((t) => !ids.has(t.id));
+  const before = s.tabs.slice(0, first).filter((t) => !ids.has(t.id)).length;
+  const homeEnd = home ? rest.reduce((a, t, i) => (t.groupId === home ? i + 1 : a), -1) : -1;
+  const splits = home && rest[before - 1]?.groupId === home && rest[before]?.groupId === home;
+  rest.splice(splits ? homeEnd : before, 0, ...members);
+  return arrange({ ...s, tabs: rest, groups: [...s.groups, group], gseq: s.gseq + 1 });
+}
+/** Rename, recolour, collapse. Collapsing the group in front moves on to the nearest tab that still shows. */
+export function updateGroup(s, groupId, patch = {}) {
+  const g = groupById(s, groupId); if (!g) return s;
+  const n = { ...g };
+  if ("title" in patch) n.title = text(patch.title, GROUP_TITLE_MAX);
+  if (GROUP_COLORS.includes(patch.color)) n.color = patch.color;
+  if ("collapsed" in patch) n.collapsed = Boolean(patch.collapsed);
+  if (Object.keys(n).every((k) => n[k] === g[k])) return s;
+  const next = { ...s, groups: s.groups.map((x) => (x === g ? n : x)) };
+  if (!n.collapsed || g.collapsed || activeTab(s)?.groupId !== groupId) return next;
+  const at = s.tabs.findIndex((t) => t.id === s.activeId); const shows = new Set(visibleTabs(next).map((t) => t.id));
+  const near = [...s.tabs.slice(at + 1), ...s.tabs.slice(0, at).reverse()].find((t) => shows.has(t.id));
+  return near ? { ...next, activeId: near.id } : next;
+}
+/** Move a tab to the end of a group (a pinned tab is unpinned). */
+export function addTabToGroup(s, tabId, groupId) {
+  const t = tabById(s, tabId); if (!t || !groupById(s, groupId) || t.groupId === groupId) return s;
+  const rest = s.tabs.filter((x) => x !== t);
+  const end = rest.reduce((a, x, i) => (x.groupId === groupId ? i + 1 : a), rest.length);
+  rest.splice(end, 0, { ...t, pinned: false, groupId });
+  const next = arrange({ ...s, tabs: rest });
+  return s.activeId === tabId ? setActiveTab(next, tabId) : next; // the tab in front never vanishes into a collapsed group
+}
+/** Take a tab out of its group; it lands right behind it. */
+export function removeTabFromGroup(s, tabId) {
+  const t = tabById(s, tabId); if (!t?.groupId) return s;
+  const rest = s.tabs.filter((x) => x !== t);
+  const end = rest.reduce((a, x, i) => (x.groupId === t.groupId ? i + 1 : a), s.tabs.indexOf(t));
+  rest.splice(end, 0, { ...t, groupId: null });
+  return arrange({ ...s, tabs: rest });
+}
+/** Dissolve a group; its tabs stay where they are. */
+export const ungroup = (s, groupId) => (groupById(s, groupId) ? arrange({ ...s, groups: s.groups.filter((g) => g.id !== groupId) }) : s);
+/** Close a group with all its tabs. */
+export const closeGroup = (s, groupId) => closeMany(s, groupTabs(s, groupId).map((t) => t.id));
+
+// ------------------------------------------------------------------ order
+/**
+ * Move a tab so that it ends up at `toIndex` (its place in the finished list). targetGroupId: a group id joins that
+ * group, null leaves any group, undefined decides by the new neighbours. Pinned and unpinned tabs never mix.
+ */
+export function moveTab(s, fromId, toIndex, { targetGroupId } = {}) {
+  const t = tabById(s, fromId); if (!t) return s;
+  const rest = s.tabs.filter((x) => x !== t); const pins = rest.filter((x) => x.pinned).length;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+  let at = t.pinned ? clamp(toIndex, 0, pins) : clamp(toIndex, pins, rest.length); let gid = null;
+  if (!t.pinned) {
+    const left = rest[at - 1]?.groupId || null; const right = rest[at]?.groupId || null;
+    const span = (g) => { const i = rest.findIndex((x) => x.groupId === g); return i < 0 ? null : [i, rest.findLastIndex((x) => x.groupId === g) + 1]; };
+    if (targetGroupId === undefined) gid = left && left === right ? left : t.groupId && (left === t.groupId || right === t.groupId || !span(t.groupId)) ? t.groupId : null;
+    else gid = groupById(s, targetGroupId) ? targetGroupId : null;
+    if (gid) { const r = span(gid); if (r) at = clamp(at, ...r); else if (left && left === right) at = span(left)[1]; }
+    else if (left && left === right) { const r = span(left); at = at - r[0] < r[1] - at ? r[0] : r[1]; } // not into the middle of a group
+  }
+  rest.splice(at, 0, { ...t, groupId: gid });
+  if (gid === t.groupId && rest.every((x, i) => x.id === s.tabs[i].id)) return s;
+  const next = arrange({ ...s, tabs: rest });
+  return s.activeId === fromId ? setActiveTab(next, fromId) : next;
+}
+/**
+ * Where a dragged tab lands. `items` are the strip's pills from left to right, without the dragged tab:
+ * { kind: "tab" | "group", id, left, right }. Returns { index, targetGroupId, x } for moveTab(); x = the drop mark.
+ */
+export function dropTarget(s, fromId, items, x) {
+  const rest = s.tabs.filter((t) => t.id !== fromId); const list = items.filter((it) => it.kind === "group" || it.id !== fromId);
+  let k = list.findIndex((it) => x < (it.left + it.right) / 2); if (k < 0) k = list.length;
+  const prev = list[k - 1] || null; const next = list[k] || null;
+  const groupOf = (it) => (it?.kind === "tab" ? tabById(s, it.id)?.groupId || null : null);
+  const mark = prev ? prev.right : next ? next.left : 0;
+  if (!prev) return { index: 0, targetGroupId: null, x: mark };
+  if (prev.kind === "group") {
+    const first = rest.findIndex((t) => t.groupId === prev.id);
+    if (groupById(s, prev.id)?.collapsed) return { index: rest.findLastIndex((t) => t.groupId === prev.id) + 1, targetGroupId: null, x: mark };
+    if (first >= 0) return { index: first, targetGroupId: prev.id, x: mark };
+    const before = list[k - 2]; // the dragged tab is the only member: it stays in its group here
+    return { index: !before ? 0 : before.kind === "tab" ? rest.findIndex((t) => t.id === before.id) + 1 : rest.findLastIndex((t) => t.groupId === before.id) + 1, targetGroupId: prev.id, x: mark };
+  }
+  const g = groupOf(prev); const stays = g && (groupOf(next) === g || x <= prev.right); // past the group's last tab = out of it
+  return { index: rest.findIndex((t) => t.id === prev.id) + 1, targetGroupId: stays ? g : null, x: mark };
+}
+
+/** The next (dir > 0) or previous tab that shows, around the ends. */
+export function nextTabId(s, dir = 1) {
+  const ids = visibleTabs(s).map((t) => t.id); if (!ids.length) return s.activeId;
+  const at = ids.indexOf(s.activeId);
+  return at < 0 ? ids[dir > 0 ? 0 : ids.length - 1] : ids[(at + (dir > 0 ? 1 : -1) + ids.length) % ids.length];
+}
+/** Ctrl+1..8 = the nth tab that shows, Ctrl+9 = the last one. null = there is none. */
+export function tabIdByIndex(s, n) {
+  const list = visibleTabs(s);
+  return (n === 9 ? list.at(-1) : n >= 1 && n <= 8 ? list[n - 1] : null)?.id ?? null;
+}
+
+// ------------------------------------------------------------------ shortcuts
+/** Keys in Settings › Keybinds spelling -> action. Ctrl+Tab and Ctrl+Alt+1..6 are Hivemind's own and not in here. */
+export const BROWSER_SHORTCUTS = Object.freeze({
+  "Ctrl+T": "new_tab", "Ctrl+W": "close_tab", "Ctrl+Shift+T": "reopen_tab", "Ctrl+Shift+N": "new_private_tab",
+  "Ctrl+L": "focus_url", "Ctrl+R": "reload", F5: "reload",
+  "Ctrl+H": "history", "Ctrl+D": "bookmark", "Ctrl+J": "downloads",
+  "Ctrl+P": "print", "Ctrl+S": "save_page", "Ctrl+U": "view_source", "Ctrl+F": "find",
+  "Alt+Left": "back", "Alt+Right": "forward", "Ctrl+PageUp": "prev_tab", "Ctrl+PageDown": "next_tab", F12: "devtools",
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`Ctrl+${n}`, `tab_${n}`])),
+});
+const has = (combos, c) => (typeof combos?.has === "function" ? combos.has(c) : Array.isArray(combos) && combos.includes(c));
+/** The browser action of a keydown, or null. A combination in `blockedCombos` (Hivemind's keybinds) is never taken. */
+export function browserShortcutFromEvent(e, blockedCombos) {
+  if (!e || e.isComposing || e.getModifierState?.("AltGraph")) return null;
+  const combo = comboFromKeyEvent(e);
+  return combo && Object.hasOwn(BROWSER_SHORTCUTS, combo) && !has(blockedCombos, combo) ? BROWSER_SHORTCUTS[combo] : null;
+}

@@ -51,7 +51,7 @@ describe("validateBrowserUrl: strict http(s)-only policy + self-SSRF guard", () 
       "about:blank", "blob:https://x.com/1", "ws://example.com", "wss://example.com", "view-source:https://x.com", "ftp://x.com", "mailto:a@b.c", "chrome-extension://abc/x.html"]) {
       blocked400(() => validateBrowserUrl(u), /only http/);
     }
-    for (const u of ["", "   ", "http://", "https://exa mple.com", "http://u:p@example.com", `https://x.com/${"a".repeat(3000)}`]) blocked400(() => validateBrowserUrl(u));
+    for (const u of ["", "   ", "http://", "https://exa mple.com", "http://u:p@example.com", `https://x.com/${"a".repeat(9000)}`]) blocked400(() => validateBrowserUrl(u));
     blocked400(() => validateBrowserUrl(42));
   });
   test("blocks Hivemind's own API port on every loopback spelling (and only that port)", () => {
@@ -168,15 +168,15 @@ describe("detectBrowseIntent: explicit 'open / browse / preview / inspect <url>'
 // ====================================================================================== dock + layout migration
 describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain it exactly once", () => {
   test("panel registry + every built-in profile", () => {
-    assert.equal(F.PANEL_IDS.length, 15); assert.ok(F.PANEL_IDS.includes("browser"));
+    assert.equal(F.PANEL_IDS.length, 16); assert.ok(F.PANEL_IDS.includes("browser"));
     assert.equal(F.PANEL_TITLES.browser, "Browser");
-    assert.deepEqual(F.STAGE_PANELS, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"]);
+    assert.deepEqual(F.STAGE_PANELS, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
       assert.ok(F.findTabs(t, "browser").node.panels.includes("chat"), `${n}: Browser shares the Chat stage stack`);
       assert.deepEqual(F.validateTree(t), t);
     }
-    assert.equal(F.LAYOUT_VERSION, 4); assert.equal(F.defaultLayout().version, 4);
+    assert.equal(F.LAYOUT_VERSION, 5); assert.equal(F.defaultLayout().version, 5);
   });
   test("a saved v2 layout without 'browser' gains it in the stage stack next to the Terminal; nothing else moves", () => {
     const mine = { type: "row", sizes: [20, 50, 30], children: [
@@ -185,30 +185,30 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
       { type: "col", sizes: [50, 50], children: [{ type: "tabs", panels: ["charts", "models"], closed: true, back: 30 }, { type: "tabs", panels: ["bees", "protocol", "metrics"] }] },
     ] };
     const m = F.migrateLayout({ version: 2, active: "Mine", profiles: { Mine: mine } });
-    assert.equal(m.version, 4); assert.equal(m.active, "Mine");
+    assert.equal(m.version, 5); assert.equal(m.active, "Mine");
     const t = m.profiles.Mine;
     const stage = F.findTabs(t, "browser").node;
-    assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "plan", "browser", "board", "arcade", "scheduled"]);
+    assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "sketch", "plan", "browser", "board", "arcade", "scheduled"]);
     assert.equal(stage.active, "board", "the visible tab is unchanged");
     const before = F.validateTree(mine);
-    assert.deepEqual(F.listPanels(t).filter((p) => p !== "browser" && p !== "plan"), F.listPanels(before), "every other pane kept in order");
+    assert.deepEqual(F.listPanels(t).filter((p) => p !== "browser" && p !== "plan" && p !== "sketch"), F.listPanels(before), "every other pane kept in order");
     assert.deepEqual(t.sizes, before.sizes); assert.equal(t.children[0].rail, "icon64"); assert.equal(t.children[2].children[0].closed, true);
     assert.doesNotThrow(() => F.normalizeLayout(m), "the migrated layout passes the server's strict validation");
   });
   test("v1 layouts (no version), stacks without Terminal, and no stage stack at all", () => {
     const v11 = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["chat", "diffs"] }] };
-    assert.deepEqual(F.listPanels(F.migrateLayout({ profiles: { A: v11 } }).profiles.A), ["threads", "chat", "diffs", "plan", "browser"]);
+    assert.deepEqual(F.listPanels(F.migrateLayout({ profiles: { A: v11 } }).profiles.A), ["threads", "chat", "diffs", "sketch", "plan", "browser"]);
     const noTerm = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["terminal"] }, { type: "tabs", panels: ["diffs", "chat", "board"] }] };
-    assert.deepEqual(F.findTabs(F.migrateLayout({ version: 2, profiles: { B: noTerm } }).profiles.B, "browser").node.panels, ["diffs", "chat", "board", "plan", "browser"], "joins the Chat stack, after Board");
+    assert.deepEqual(F.findTabs(F.migrateLayout({ version: 2, profiles: { B: noTerm } }).profiles.B, "browser").node.panels, ["diffs", "chat", "board", "sketch", "plan", "browser"], "joins the Chat stack, after Board");
     assert.deepEqual(F.listPanels(F.addMissingStagePanel({ type: "tabs", active: "bees", panels: ["bees"] })), ["bees", "browser"]);
     assert.deepEqual(F.addMissingStagePanel(F.builtinTree("Coding Focus")), F.builtinTree("Coding Focus"), "no-op when already present");
   });
   test("v3 layouts keep Browser closed; v4 layouts are never re-migrated", () => {
     const closedByUser = { type: "tabs", panels: ["chat", "diffs", "terminal"] };
-    assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "plan"]);
+    assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "sketch", "plan"]);
     const once = F.migrateLayout({ version: 2, profiles: { C: closedByUser } });
     const saved = F.normalizeLayout(once);
-    assert.equal(saved.version, 4);
+    assert.equal(saved.version, 5);
     const removed = { ...saved, profiles: { C: F.removePanel(saved.profiles.C, "browser") } };
     assert.equal(F.hasPanel(F.migrateLayout(removed).profiles.C, "browser"), false);
   });
@@ -224,7 +224,7 @@ describe("UI wiring: tab, panel, toolbar, hold-safety, link menu, server routes"
     assert.ok(html.indexOf('data-tab="terminal"') < html.indexOf('data-tab="browser"') && html.indexOf('data-tab="browser"') < html.indexOf('data-tab="board"'));
   });
   test("toolbar, idle state, canvas + stream only while visible", () => {
-    for (const must of ['data-br="back"', 'data-br="forward"', 'data-br="reload"', 'class="br-url"', 'placeholder="Enter URL (e.g. https://example.com or http://localhost:3000)…"', 'data-br="capture"', "📷", "To Chat", 'data-br="annotate"', "✏", "Annotate",
+    for (const must of ['data-br="back"', 'data-br="forward"', 'data-br="reload"', 'class="br-url"', 'placeholder="Search Google or type a URL..."', 'data-br="capture"', "📷", "To Chat", 'data-br="annotate"', "✏", "Annotate",
       'data-br="external"', 'data-br="stop"', 'class="br-idle"', 'class="br-canvas" tabindex="0"', "isolated profile", "ResizeObserver", "/api/browser/stream", "/api/browser/input", "/api/browser/viewport", "setPointerCapture", "{ passive: false }"]) assert.ok(panel.includes(must), must);
     assert.deepEqual(QUICK_LAUNCH, ["localhost:3000", "localhost:5173", "github.com"]);
     assert.match(app, /import \{ createBrowserPanel \} from "\.\/browser_panel\.js"/);
@@ -486,14 +486,16 @@ describe("v1.2.22 real headless Chrome: engine + /api/browser/* + agent browsing
     const ui = await page.evaluate(`(() => { const v = document.querySelector("#view-browser"); return {
       tabOn: document.querySelector('#tabs .tab[data-tab="browser"]').classList.contains("on"),
       bar: !!v.querySelector(".br-bar"), btns: [...v.querySelectorAll(".br-bar [data-br]")].map((b) => b.dataset.br),
+      moreBtns: [...v.querySelectorAll(".br-more-pop [data-br]")].map((b) => b.dataset.br),
       backDisabled: v.querySelector('[data-br="back"]').disabled, captureDisabled: v.querySelector('[data-br="capture"]').disabled,
       placeholder: v.querySelector(".br-url").placeholder, idle: !v.querySelector(".br-idle").hidden,
       chips: [...v.querySelectorAll(".br-chip")].map((c) => c.textContent), canvas: !!v.querySelector("canvas.br-canvas[tabindex='0']"),
       note: v.querySelector(".br-note").textContent }; })()`);
     assert.equal(ui.tabOn, true); assert.equal(ui.bar, true);
-    assert.deepEqual(ui.btns, ["back", "forward", "reload", "go", "capture", "annotate", "external", "stop"]);
+    assert.deepEqual(ui.btns, ["back", "forward", "reload", "annotate", "more", "stop"]);
+    for (const k of ["capture", "bookmark", "private", "history", "downloads", "settings", "external"]) assert.ok(ui.moreBtns.includes(k), `overflow menu has ${k}`);
     assert.equal(ui.backDisabled, true); assert.equal(ui.captureDisabled, true);
-    assert.equal(ui.placeholder, "Enter URL (e.g. https://example.com or http://localhost:3000)…");
+    assert.equal(ui.placeholder, "Search Google or type a URL...");
     assert.equal(ui.idle, true); assert.deepEqual(ui.chips, ["localhost:3000", "localhost:5173", "github.com"]); assert.equal(ui.canvas, true);
     assert.match(ui.note, /isolated profile/);
     // the stream is open only while the panel shows
@@ -506,8 +508,8 @@ describe("v1.2.22 real headless Chrome: engine + /api/browser/* + agent browsing
     assert.equal(after.idle, true); assert.equal(after.url, `http://127.0.0.1:${sitePort}/`); assert.equal(after.capture, false); assert.equal(after.stop, false);
     // the viewport followed the stage size (debounced ResizeObserver)
     await waitFor(() => demo.app.browserEngine.status().viewport.width !== 1000, { what: "viewport synced to the stage" });
-    // 📷 To Chat attaches a screenshot chip to the composer
-    await page.evaluate(`document.querySelector('#view-browser [data-br="capture"]').click(), true`);
+    // 📷 To Chat (inside ••• menu) attaches a screenshot chip to the composer
+    await page.evaluate(`document.querySelector('#view-browser [data-br="more"]').click(); document.querySelector('#view-browser [data-br="capture"]').click(); true`);
     await page.waitFor(`[...document.querySelectorAll("#attachments .chip, .attachments .chip, .chip")].some((c) => /browser-127-0-0-1/.test(c.textContent))`, 15000);
     // hiding the panel closes the stream
     await page.evaluate(`document.querySelector('#tabs .tab[data-tab="chat"]').click(), true`);

@@ -8,7 +8,10 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
   cliIcons: Object.freeze({}), // v1.2.4: custom chat icons per CLI (data:image URLs, validated by the server too)
+  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10, // v1.2.34: feathered reading column behind the chat text
 });
+/** v1.2.34: reading column darkness 0..1 for --chat-scrim-a (null = off). */
+export const chatBackdropAlpha = (a) => (a && a.chatBackdrop !== false && Number(a.chatBackdropOpacity) > 0 ? Math.min(100, Number(a.chatBackdropOpacity)) / 100 : null);
 export const PATTERN_LABELS = Object.freeze({
   none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic",
   circuit: "Circuit", grid: "Blueprint Grid", diagonal: "Diagonal Lines", honeyfine: "Fine Honeycomb", waves: "Waves", stars: "Starfield",
@@ -49,10 +52,14 @@ export function applyAppearance(input, doc = document) {
   b.dataset.winEffect = a.windowEffect || "none";
   b.classList.toggle("edge-borders", Boolean(a.edgeBorders));
   if (a.edgeBorderColor) root.setProperty("--edge-border", a.edgeBorderColor); else root.removeProperty("--edge-border");
+  const scrim = chatBackdropAlpha(a); // v1.2.34 feathered reading column (live; sized by chat_backdrop.js)
+  b.classList.toggle("chat-backdrop", scrim != null);
+  if (scrim != null) root.setProperty("--chat-scrim-a", String(scrim)); else root.removeProperty("--chat-scrim-a");
   // the image is a CSS variable so the "Chat only" scope can paint it behind the chat pane instead of the whole app
   if (hasImage) root.setProperty("--bg-img", `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")`); else root.removeProperty("--bg-img");
   const bg = doc.getElementById("appBg");
   if (bg) bg.style.backgroundImage = "";
   setProviderColors(a.providerColors);
+  doc.defaultView?.dispatchEvent?.(new Event("hmd:appearance")); // chat_backdrop.js re-measures (edge softness / width)
   return a;
 }

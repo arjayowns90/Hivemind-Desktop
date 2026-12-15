@@ -28,7 +28,7 @@ export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", 
 export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
 /** Defaults of earlier versions: a stored value equal to one of these follows the current default instead. */
 export const LEGACY_DIVIDER_DEFAULTS = Object.freeze(["#262a33"]);
-export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120] });
+export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120], chatBackdropOpacity: [0, 100], chatBackdropFeather: [12, 80], chatBackdropPad: [0, 40] });
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
@@ -36,6 +36,8 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
   // v1.2.4: optional custom chat icons per CLI (key -> data:image/...;base64 URL, <= 128 KB each)
   cliIcons: Object.freeze({}),
+  // v1.2.34: feathered dark reading column behind the chat text (darkness %, edge softness px, extra width px)
+  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10,
 });
 
 // ------------------------------------------------------------------ v1.2.4 custom CLI chat icons
@@ -108,6 +110,7 @@ export function normalizeAppearance(patch, cur = DEFAULT_APPEARANCE) {
   oneOf("surface", SURFACES); oneOf("pattern", PATTERNS); oneOf("font", FONTS); oneOf("density", DENSITIES); oneOf("season", SEASON_MODES);
   oneOf("bgScope", BG_SCOPES); oneOf("windowEffect", WINDOW_EFFECTS);
   if ("edgeBorders" in patch) { if (typeof patch.edgeBorders !== "boolean") throw new Error("appearance.edgeBorders must be true or false"); out.edgeBorders = patch.edgeBorders; }
+  if ("chatBackdrop" in patch) { if (typeof patch.chatBackdrop !== "boolean") throw new Error("appearance.chatBackdrop must be true or false"); out.chatBackdrop = patch.chatBackdrop; }
   if ("edgeBorderColor" in patch) {
     const v = patch.edgeBorderColor;
     if (v !== "" && v !== null && (typeof v !== "string" || !HEX.test(v))) throw new Error("appearance.edgeBorderColor must be a #rrggbb color (or empty for the theme color)");

@@ -79,7 +79,7 @@ export function groupThreadsByOrigin(threads) {
   return { native, groups };
 }
 
-export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, setDirectModel = async () => {}, attach, applyExtensions, openSlash, toast, shortName = (p) => p, onRelayChange = () => {} }) {
+export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, setDirectModel = async () => {}, attach, applyExtensions, openSlash, openSketch = null, toast, shortName = (p) => p, onRelayChange = () => {} }) {
   const pop = $("#composerMenu"), composer = $("#composer");
   const flags = { webSearch: false, deepResearch: false };
   // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
@@ -324,7 +324,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     button("/ Slash commands & Skills", () => { close(); openSlash(); });
     button("🔌 Plugins & MCP", plugins, "›");
     for (const [key,label] of Object.entries(research)) button(label, () => { flags[key] = !flags[key]; showFlags(); close(); }, flags[key] ? "✓" : "");
-    button("🎨 Sketch", () => { close(); openSketchpad(attach); });
+    button("🎨 Sketch", () => { close(); if (openSketch) openSketch(); else openSketchpad(attach); });
     const drive = S.ext?.mcpServers?.some(m => m.enabled && /gdrive|google[\s_/-]*drive|drive\.google/i.test([m.name,m.url,m.command,...(m.args || [])].join(" ")));
     button("☁ Google Drive", () => drive ? insert("[context: Search Google Drive for relevant files]") : (close(), settings.open("extensions")), drive ? "" : "Set up");
     const image = button("🖼 Create image", () => image.dataset.ready ? insert("Create an image of") : (close(), settings.open("voice")), "Set up");

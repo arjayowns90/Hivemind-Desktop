@@ -129,7 +129,7 @@ export async function fixGrammar({
   }
 
   // Pick cheapest eligible signed-in seat (local -> budget -> worker pool); never SAVE, never exhausted, never queenOnly.
-  const pick = pickForTask("summarize", { ...routerState, activeCount: 0 });
+  let pick = pickForTask("summarize", { ...routerState, activeCount: 0 });
   if (!pick.ok || !pick.provider) {
     const isProto = pick.blocked === "protocol";
     return {
@@ -142,6 +142,8 @@ export async function fixGrammar({
   }
 
   // Anti-lockup hardware guards (RAM / GPU / VRAM) apply before launching any process or local request.
+  // If a local model is held back only by GPU / VRAM load (e.g. a game running), spill cleanly to the next eligible
+  // non-SAVE cloud seat rather than failing Fix grammar outright.
   if (hardware?.check) {
     const guard = await hardware.check(safety, {
       isLocal: pick.provider.tier === "local",
@@ -149,7 +151,21 @@ export async function fixGrammar({
       heavyActive,
     });
     if (!guard.ok) {
-      return { ok: false, status: 503, error: guard.reason || "Blocked by hardware guard." };
+      if (pick.provider.tier === "local" && (guard.guard === "maxGpuPct" || guard.guard === "maxVramPct")) {
+        const localIds = Object.values(routerState?.providers || {}).filter((p) => p?.tier === "local").map((p) => p.id);
+        const cloudPick = pickForTask("summarize", { ...routerState, activeCount: 0 }, { exclude: localIds });
+        if (cloudPick.ok && cloudPick.provider) {
+          const cloudGuard = await hardware.check(safety, { isLocal: false, isHeavy: false, heavyActive });
+          if (!cloudGuard.ok) {
+            return { ok: false, status: 503, error: cloudGuard.reason || "Blocked by hardware guard." };
+          }
+          pick = cloudPick;
+        } else {
+          return { ok: false, status: 503, error: guard.reason || "Blocked by hardware guard." };
+        }
+      } else {
+        return { ok: false, status: 503, error: guard.reason || "Blocked by hardware guard." };
+      }
     }
   }
 

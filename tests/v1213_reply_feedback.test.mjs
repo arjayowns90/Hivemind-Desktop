@@ -130,7 +130,7 @@ describe("v1.2.13 static: reply path + indicator wiring", () => {
     assert.match(app, /on\("message", \(m\) => \{ if \(insertLiveMessage\(S\.st\?\.messages, m\)\) whenIdle\("live", \(\) => \{ if \(m\.threadId === S\.threadId\) renderChat\(\); else renderChatPanes\(\); \}\); refreshSoon\(\); \}\);/);
     assert.doesNotMatch(app, /\["approval", "message",/);
     assert.match(app, /if \(d\.role !== "queen" && d\.threadId === S\.threadId\)/);
-    assert.match(read("server", "orchestrator.mjs"), /this\.emit\("worker_event", \{ workerId, threadId, providerId: provider\.id, role, event:/);
+    assert.match(read("server", "orchestrator.mjs"), /this\.emit\("worker_event", \{ workerId, threadId, providerId: provider\.id, (?:model: [^,]+, )?role, event:/);
   });
   test("indicator: timer + activity are separate text nodes; markdown results are remembered", () => {
     assert.match(app, /<div class="typing" data-typing role="status">/);

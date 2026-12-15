@@ -218,10 +218,10 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
   test("user turn: no avatar / name header; tiles above the bubble; replies: steps on top, footer below", () => {
     // v1.2.5 Wave 2: the bubble is followed by the hover tools row (edited mark + Edit & Resend)
     // v1.2.18 Wave 4: a routed message carries its "⚡ Routed to ..." pill above the tiles
-    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${md(msgText(m))}${att.chips}</div><div class="msg-user-tools">'));
+    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${memoMsgMd(m, msgText(m))}${att.chips}</div><div class="msg-user-tools">'));
     assert.ok(!app.includes('<div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div>'), "no Y-You avatar");
-    assert.ok(app.includes('<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${md(m.text)}</div>${msgFootHtml(mi, m, badge)}</div>'));
-    assert.match(app, /const msgFootHtml = \(mi, m, badge\) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg=/);
+    assert.ok(app.includes('<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${stepChecklistHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>'));
+    assert.match(app, /const msgFootHtml = \(mi, m, badge(?:, \{ canRegen = false \} = \{\})?\) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg=/);
     assert.match(read("web", "render_utils.js"), /closest\?\.\("\[data-copymsg\]"\)/);
     assert.match(css, /\.chat \.msg\.user \{ align-items: flex-end;/);
     assert.match(css, /\.chat \.msg-steps > summary \.ms-caret \{ order: 2;/, "'Worked for 2m ›' caret after the text");
@@ -246,16 +246,16 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
     assert.equal(relTime(Date.UTC(2026, 11, 11, 10, 47), o), "10:47");
     assert.equal(relTime(now - 7 * 86_400_000, o), "7d ago");
     assert.equal(relTime(0, o), "");
-    assert.match(footTimeHtml(now - 7 * 86_400_000, o), /^<span class="msg-time" data-tip="[^"]+">7d ago<\/span>$/);
+    assert.match(footTimeHtml(now - 7 * 86_400_000, o), /^<span class="msg-time" data-at="\d+" data-tip="[^"]+">7d ago<\/span>$/);
   });
 });
 
 describe("v1.2.5 release", () => {
-  test("version 1.2.33 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
+  test("version 1.3.0 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.ok(pkg.scripts.test.includes("tests/v125_ux_polish.test.mjs"));
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.5$/m);

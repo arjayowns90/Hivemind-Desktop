@@ -12,6 +12,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import net from "node:net";
+import dns from "node:dns";
 import { fileURLToPath } from "node:url";
 
 // v1.2.18: .bmp and .svg too (chat image links open in the full-window viewer; SVG is served with a sandbox CSP)
@@ -24,6 +26,7 @@ export const BLOCKED_EXTENSIONS = Object.freeze([
   ".msp", ".mst", ".cpl", ".msc", ".jar", ".psm1", ".psd1", ".ps1xml", ".wsh", ".ws", ".scf", ".url", ".application",
   ".appref-ms", ".settingcontent-ms", ".gadget", ".inf", ".chm", ".dll", ".sys", ".vb", ".appx", ".msix", ".appxbundle", ".msixbundle",
   ".py", ".pyw", ".pyz", ".sh", ".wsc", ".sct", ".xll", ".library-ms", ".search-ms", ".diagcab", ".theme", ".themepack", ".website",
+  ".xlsm", ".docm", ".pptm", ".iso", ".img", ".vhd", ".vhdx", ".appinstaller", ".jnlp", ".ps2", ".psc1", ".msh", ".command", ".app", ".pkg", ".desktop", ".appimage",
 ]);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -47,6 +50,12 @@ export function effectiveExtension(p) {
   return path.extname(String(p || "").replace(/[. ]+$/, "")).toLowerCase();
 }
 export const isBlockedExtension = (p) => BLOCKED_EXTENSIONS.includes(effectiveExtension(p));
+/** True when either the link path itself or its realpathSync target has a blocked extension (catches symlinks). */
+export function isBlockedTarget(abs) {
+  if (isBlockedExtension(abs)) return true;
+  const real = realOrNull(abs);
+  return Boolean(real && isBlockedExtension(real));
+}
 export const imageTypeFor = (p) => IMAGE_TYPES[effectiveExtension(p)] || null;
 
 /**
@@ -143,10 +152,8 @@ export const VIZ_EXTENSIONS = Object.freeze([".html", ".htm"]);
 // opaque origin with scripts sandboxed - no same-origin API access, forms, popups or navigation escape.
 export const VIZ_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts";
 
-// The app shell (index.html) only ever frames its own origin: a visualization iframe can never be navigated to a
-// network page. frame-src governs frames only - inline scripts / styles, blob: / data: URLs, fetch, EventSource and
-// WebSockets in the main app are unaffected.
-export const SHELL_CSP = "frame-src 'self'";
+// v1.3.0 hardened app shell CSP: no inline scripts, no external images, no plugins/objects, no base-uri hijacking.
+export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'";
 
 /** Folders a visualization may live in: <home>/.codex/visualizations, <home>/.gemini/antigravity/brain + project folders. */
 export function vizRoots({ homeDir, projectPaths = [] } = {}) {
@@ -202,6 +209,182 @@ export function resolveVizFile(raw, { roots = [], maxBytes = VIZ_MAX_BYTES, plat
   if (!st.isFile()) throw httpError(404, "visualization file not found");
   if (st.size > maxBytes) throw httpError(413, `visualization is larger than ${Math.round(maxBytes / 1024)} KB`);
   return real;
+}
+
+/**
+ * v1.3.0 file-read containment for /api/file/content and /api/file/preview.
+ * Verifies realpathSync containment inside active/known project folders OR attachmentsDir,
+ * and rejects any path flagged by sensitiveCheck (wrapping sensitiveFolderReason).
+ * Returns the canonical real path on disk, or throws { status: 403 | 404 }.
+ */
+export function assertContainedReadableFile(abs, { allowedRoots = [], attachmentsDir = null, sensitiveCheck = null, platform = process.platform } = {}) {
+  const resolvedAbs = path.resolve(String(abs || ""));
+  const attLex = attachmentsDir ? path.resolve(attachmentsDir) : null;
+  const attReal = attLex ? realOrNull(attLex) : null;
+  if (attLex && (inside(resolvedAbs, attLex, platform) || (attReal && inside(resolvedAbs, attReal, platform)))) {
+    const real = realOrNull(resolvedAbs);
+    if (!real) throw httpError(404, "file or folder not found");
+    if (!attReal || !inside(real, attReal, platform)) throw httpError(403, "path resolves outside attachments folder");
+    return real;
+  }
+  const okRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
+    .filter((r) => typeof r === "string" && r.trim())
+    .map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) }))
+    .filter((r) => r.real);
+  if (!okRoots.some((r) => inside(resolvedAbs, r.lexical, platform) || inside(resolvedAbs, r.real, platform))) {
+    throw httpError(403, "path is outside allowed project folders");
+  }
+  if (typeof sensitiveCheck === "function") {
+    if (sensitiveCheck(resolvedAbs) || sensitiveCheck(path.dirname(resolvedAbs))) {
+      throw httpError(403, "access to sensitive path is forbidden");
+    }
+  }
+  const real = realOrNull(resolvedAbs);
+  if (!real) {
+    // Check nearest existing ancestor so a symlinked directory escaping the project still returns 403.
+    let d = path.dirname(resolvedAbs);
+    for (;;) {
+      const dr = realOrNull(d);
+      if (dr) {
+        if (!okRoots.some((r) => inside(dr, r.real, platform))) throw httpError(403, "path resolves outside allowed project folders");
+        if (typeof sensitiveCheck === "function" && sensitiveCheck(dr)) throw httpError(403, "access to sensitive path is forbidden");
+        break;
+      }
+      const up = path.dirname(d);
+      if (up === d) break;
+      d = up;
+    }
+    throw httpError(404, "file or folder not found");
+  }
+  if (!okRoots.some((r) => inside(real, r.real, platform))) {
+    throw httpError(403, "path resolves outside allowed project folders");
+  }
+  if (typeof sensitiveCheck === "function") {
+    if (sensitiveCheck(real) || sensitiveCheck(path.dirname(real))) {
+      throw httpError(403, "access to sensitive path is forbidden");
+    }
+  }
+  return real;
+}
+
+// ---------------------------------------------------------------- v1.3.0 safe favicon proxy (SSRF-hardened)
+export const FAVICON_MAX_BYTES = 64 * 1024;
+const FAVICON_MAX_REDIRECTS = 5;
+const FAVICON_ALLOWED_MIMES = new Set([
+  "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+  "image/x-icon", "image/vnd.microsoft.icon", "image/bmp", "image/avif",
+]);
+
+/** True when an IPv4 or IPv6 literal is loopback, private, link-local, metadata, multicast or unspecified. */
+export function isPrivateOrLoopbackIp(ip) {
+  let s = String(ip || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s) return true;
+  if (s.startsWith("::ffff:")) s = s.slice(7);
+  const v = net.isIP(s);
+  if (v === 4) {
+    const o = s.split(".").map(Number);
+    if (o[0] === 0 || o[0] === 10 || o[0] === 127) return true;
+    if (o[0] === 169 && o[1] === 254) return true;
+    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
+    if (o[0] === 192 && o[1] === 168) return true;
+    if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return true; // CGNAT
+    if (o[0] >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (v === 6) {
+    if (s === "::" || s === "::1") return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(s)) return true; // link-local fe80::/10
+    if (/^f[cd][0-9a-f]{2}:/i.test(s)) return true; // unique-local fc00::/7
+    if (/^ff[0-9a-f]{2}:/i.test(s)) return true; // multicast
+    if (/^0+:0*:0*:0*:0*:0*:0*:0*[01]$/.test(s)) return true;
+    return false;
+  }
+  return true;
+}
+
+/** Validate a favicon URL (http/https only, no credentials, public non-private/loopback host + DNS IPs). */
+export async function validateFaviconUrl(raw, { lookupImpl = dns.promises.lookup } = {}) {
+  const href = validateWebUrl(raw);
+  const u = new URL(href);
+  if (u.username || u.password) throw httpError(400, "credentials in favicon url are not allowed");
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw httpError(403, "loopback and local hosts are not allowed");
+  }
+  const bare = host.replace(/^\[|\]$/g, "");
+  if (net.isIP(bare)) {
+    if (isPrivateOrLoopbackIp(bare)) throw httpError(403, "private or loopback IP is not allowed");
+    return u.toString();
+  }
+  let records;
+  try { records = await lookupImpl(bare, { all: true }); } catch { throw httpError(502, "could not resolve favicon host"); }
+  if (!Array.isArray(records) || !records.length) throw httpError(502, "could not resolve favicon host");
+  for (const rec of records) {
+    if (isPrivateOrLoopbackIp(rec?.address)) throw httpError(403, "favicon host resolves to a private or loopback IP");
+  }
+  return u.toString();
+}
+
+/** Fetch an external favicon safely: validates initial URL + every redirect hop, raster image only, max 64 KB. */
+export async function fetchSafeFavicon(raw, { fetchImpl = globalThis.fetch, lookupImpl = dns.promises.lookup, timeoutMs = 5000 } = {}) {
+  let cur = await validateFaviconUrl(raw, { lookupImpl });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    for (let hop = 0; hop <= FAVICON_MAX_REDIRECTS; hop++) {
+      const res = await fetchImpl(cur, {
+        signal: ac.signal,
+        redirect: "manual",
+        headers: { accept: "image/png,image/x-icon,image/webp,image/jpeg,image/gif,*/*;q=0.1", "user-agent": "HivemindDesktop-favicon" },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        const loc = res.headers?.get?.("location");
+        if (!loc) throw httpError(502, "favicon redirect missing location");
+        let next;
+        try { next = new URL(loc, cur).toString(); } catch { throw httpError(400, "invalid favicon redirect"); }
+        cur = await validateFaviconUrl(next, { lookupImpl });
+        continue;
+      }
+      if (!res.ok) throw httpError(502, `favicon upstream HTTP ${res.status}`);
+      const rawCt = String(res.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (!FAVICON_ALLOWED_MIMES.has(rawCt)) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        throw httpError(415, "favicon is not a supported image type");
+      }
+      const cl = Number(res.headers?.get?.("content-length"));
+      if (Number.isFinite(cl) && cl > FAVICON_MAX_BYTES) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        throw httpError(413, "favicon exceeds 64 KB limit");
+      }
+      const chunks = [];
+      let total = 0;
+      if (res.body && typeof res.body.getReader === "function") {
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > FAVICON_MAX_BYTES) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            throw httpError(413, "favicon exceeds 64 KB limit");
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > FAVICON_MAX_BYTES) throw httpError(413, "favicon exceeds 64 KB limit");
+        chunks.push(buf);
+      }
+      return { contentType: rawCt, body: Buffer.concat(chunks) };
+    }
+    throw httpError(502, "too many favicon redirects");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

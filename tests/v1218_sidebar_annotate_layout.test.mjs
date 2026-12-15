@@ -33,7 +33,7 @@ describe("v1.2.18 sidebar narrow / icon-rail markup + CSS", () => {
     assert.match(APP, /<li class="sidebar-divider" role="separator" aria-label="Imported chats" data-tip="Imported chats"><span class="sd-lbl">Imported chats<\/span><\/li>/);
     assert.match(APP, /data-tip="\$\{esc\(p\.name\)\} \(\$\{threads\.length\} chat/, "project rows: name + chat count tooltip");
     assert.match(APP, /<span class="thr-ico" aria-hidden="true"><\/span>/, "thread rows carry the icon-rail dot");
-    assert.match(APP, /\$\("#gitInd"\)\.dataset\.tip = /, "git footer tooltip names the branch");
+    assert.match(APP, /\$\("#gitInd"\)\.dataset\.tip = /, "git pill tooltip names the branch");
   });
   test("CSS: a named 'sb' size container, clipped pills, the 150 px and 84 px container queries (vertical panes only)", () => {
     assert.match(CSS, /\.dpanel\[data-panel="threads"\] \{ container-type: inline-size; container-name: sb;/);
@@ -45,7 +45,6 @@ describe("v1.2.18 sidebar narrow / icon-rail markup + CSS", () => {
     assert.match(q150, /#threadTop \.sb-new \.lbl \{ display: none; \}/); assert.match(q150, /#addThread \{ padding: 0; width: 28px; flex: 1 1 0;/);
     assert.match(q84, /#threadTop \{ flex-direction: column; align-items: center; gap: 5px; \}/);
     assert.match(q84, /\.thread-group button \.tg-lbl \{ display: none; \}/);
-    assert.match(q84, /#gitText \{ display: none; \}/);
     for (const q of [q150, q84]) assert.ok(q.split("\n").filter((l) => l.includes("{") && !l.startsWith("@")).every((l) => l.includes('.dock-pane:not([data-orient="horizontal"])')), "horizontal strips untouched");
   });
   test("the left sidebar (Threads + Metrics) drags down to a 52 px icon rail", () => {
@@ -156,7 +155,7 @@ describe("v1.2.18 real headless Chrome: narrow sidebar, icon rail, Annotate focu
       const top = [...document.querySelectorAll("#threadTop > button")].map(box);
       const div = document.querySelector("#threadList li.sidebar-divider");
       return { panel: { l: panel.left, r: panel.right, w: panel.width, cx }, cq: pEl.scrollWidth <= pEl.clientWidth, groups, folders, threads, top,
-        div: { lbl: vis(div.querySelector(".sd-lbl")), b: box(div) }, gitText: vis(document.getElementById("gitText")), git: box(document.querySelector("#gitInd svg")), gitInd: box(document.getElementById("gitInd")), list: document.getElementById("threadList").scrollWidth <= document.getElementById("threadList").clientWidth }; })()`);
+        div: { lbl: vis(div.querySelector(".sd-lbl")), b: box(div) }, list: document.getElementById("threadList").scrollWidth <= document.getElementById("threadList").clientWidth }; })()`);
     assert.ok(s.panel.w <= 84, `icon-rail container ${s.panel.w}`);
     const inside = (b, what) => assert.ok(b.l >= s.panel.l - 0.5 && b.r <= s.panel.r + 0.5, `${what} inside the rail (${b.l}-${b.r} vs ${s.panel.l}-${s.panel.r})`);
     const centered = (b, what) => assert.ok(Math.abs(b.c - s.panel.cx) <= 1.5, `${what} centered (${b.c} vs ${s.panel.cx})`);
@@ -172,7 +171,6 @@ describe("v1.2.18 real headless Chrome: narrow sidebar, icon rail, Annotate focu
     assert.equal(s.div.lbl, false, "divider label hidden"); assert.ok(s.div.b.w <= 26, "thin divider bar"); centered(s.div.b, "divider bar");
     assert.ok(s.top.length === 3);
     for (let i = 0; i < s.top.length; i++) { inside(s.top[i], `top button ${i}`); centered(s.top[i], `top button ${i}`); if (i) assert.ok(s.top[i].t >= s.top[i - 1].b - 0.5, "stacked without overlap"); }
-    assert.equal(s.gitText, false, "branch text hidden"); centered(s.git, "git icon"); inside(s.git, "git icon");
     assert.equal(s.list, true, "no horizontal overflow in the list"); assert.equal(s.cq, true, "no horizontal overflow in the panel");
     await restore();
     const back = await sizes(); assert.equal(back.temp, false); assert.ok(back.left > 150, `restored ${back.left}`);

@@ -209,7 +209,14 @@ export function createScheduledPanel(root, deps) {
       case "toggle": return t && act(() => deps.api(`/api/scheduled/${t.id}`, { enabled: !t.enabled }), t.enabled ? "Task paused" : "Task enabled");
       case "run": return t && act(() => deps.api(`/api/scheduled/${t.id}/run`, {}), "Run started");
       case "edit": return t && openEditor(draftFromTask(t));
-      case "delete": if (t && confirm(`Delete scheduled task “${t.title}”?`)) act(async () => { await deps.apiDelete(`/api/scheduled/${t.id}`); P.sel = null; P.mode = "empty"; }, "Task deleted"); return undefined;
+      case "delete":
+        if (!t) return undefined;
+        Promise.resolve(deps.confirmBox
+          ? deps.confirmBox({ title: "Delete scheduled task?", text: `Delete scheduled task “${t.title}”?`, ok: "Delete", danger: true })
+          : false).then((ok) => {
+          if (ok) act(async () => { await deps.apiDelete(`/api/scheduled/${t.id}`); P.sel = null; P.mode = "empty"; }, "Task deleted");
+        });
+        return undefined;
       default: return undefined;
     }
   });

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { execHiddenAsync } from "./subprocess.mjs";
+import { URL_MAX, isPrivateBare, searchUrl, resolveAddressInput } from "../web/address_bar.js"; // shared with the native browser view
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const httpErr = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -18,7 +19,7 @@ export const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 export const SNAPSHOT_TEXT_MAX = 12 * 1024;
 export const SNAPSHOT_LINKS_MAX = 40;
 export const CONSOLE_ERRORS_MAX = 20;
-export const URL_MAX = 2048;
+export { URL_MAX, searchUrl, resolveAddressInput };
 export const SCREENCAST = Object.freeze({ format: "jpeg", quality: 78, everyNthFrame: 1 });
 
 /** Every place a Chromium browser usually lives (Windows / macOS / Linux), in preference order. */
@@ -66,7 +67,6 @@ export function isLoopbackHost(hostname) {
   if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || LOOPBACK_V4.test(h) || LOOPBACK_V6.has(h)) return true;
   return /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(h) || /^\[::ffff:127\./.test(h);
 }
-const isPrivateBare = (host) => /^(?:localhost|[\w-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|\[[0-9a-f:.]+\])$/i.test(host);
 const effectivePort = (u) => Number(u.port || (u.protocol === "https:" ? 443 : 80));
 
 /**
@@ -98,6 +98,9 @@ export function validateBrowserUrl(rawUrl, { blockedPort = null } = {}) {
   }
   return u.href;
 }
+
+/** The site itself could not be reached (a wrong or missing host), as opposed to an HTTP / certificate error or no internet. */
+const UNREACHABLE_RE = /ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|ICANN_NAME_COLLISION|DNS_[A-Z_]+|ADDRESS_(?:UNREACHABLE|INVALID)|CONNECTION_(?:REFUSED|RESET|CLOSED|FAILED|TIMED_OUT)|TIMED_OUT|EMPTY_RESPONSE)/;
 
 /** CDP Fetch interception patterns for Hivemind's own port (defence in depth: redirects / fetch() / sub-resources). */
 export function blockedRequestPatterns(port) {
@@ -197,6 +200,27 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
   const getBlockedPort = () => { const v = typeof blockedPort === "function" ? blockedPort() : blockedPort; const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
   const resolveExe = () => (browserPath !== undefined ? (browserPath ? findBrowser(browserPath) : null) : findBrowser());
 
+  const live = new Set(); // v1.2.34: every Chrome this engine started that has not exited yet (close() clears `proc` early)
+  /**
+   * Last resort on process exit, where nothing can be awaited: start a detached taskkill per Chrome tree still alive (the
+   * process is created synchronously and outlives us). Never blocks.
+   */
+  const killOnExit = () => {
+    for (const p of live) {
+      if (p.exitCode != null || p.signalCode != null) continue;
+      try {
+        if (process.platform === "win32") spawn("taskkill", ["/PID", String(p.pid), "/T", "/F"], { windowsHide: true, detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+        else p.kill("SIGKILL");
+      } catch { /* already gone */ }
+    }
+    live.clear();
+  };
+  const track = (child) => {
+    if (!child?.pid) return;
+    if (!live.size) process.on("exit", killOnExit);
+    live.add(child);
+    child.once("exit", () => { live.delete(child); if (!live.size) process.removeListener("exit", killOnExit); });
+  };
   let proc = null; let ws = null; let sessionId = null; let targetId = null; let mainFrameId = null;
   let launching = null; let closing = null; let msgId = 0;
   const pending = new Map();
@@ -244,6 +268,15 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
     t.unref?.();
     const done = () => { clearTimeout(t); resolve(); };
     loadWaiters.push(done);
+  });
+
+  /** v1.2.34: wait until the page of this navigation (here: Chrome's own error page) replaced the old one. */
+  let committedLoader = null; let commitWaiters = [];
+  const waitForCommit = (loaderId, ms) => new Promise((resolve) => {
+    if (!loaderId || committedLoader === loaderId) { resolve(); return; }
+    const w = { loaderId, done: () => { clearTimeout(t); commitWaiters = commitWaiters.filter((x) => x !== w); resolve(); } };
+    const t = setTimeout(() => w.done(), ms); t.unref?.();
+    commitWaiters.push(w);
   });
 
   async function refreshHistory() {
@@ -301,6 +334,8 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
           mainFrameId = params.frame.id;
           st.url = params.frame.url === "about:blank" ? "" : params.frame.url + (params.frame.urlFragment || "");
           st.consoleErrors = []; st.error = null;
+          committedLoader = params.frame.loaderId || null;
+          for (const w of commitWaiters.filter((x) => x.loaderId === committedLoader)) w.done();
           refreshHistory();
         }
         break;
@@ -330,6 +365,7 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
     screencasting = false; lastFrame = null; sessionId = null; targetId = null; mainFrameId = null;
     for (const [, p] of pending) p.reject(httpErr("the built-in browser closed", 409));
     pending.clear(); settleLoad();
+    committedLoader = null; for (const w of [...commitWaiters]) w.done();
   }
 
   let dyingKill = null; // v1.2.26 audit R3: kill of a Chrome whose DevTools socket dropped (awaited before a relaunch)
@@ -358,7 +394,7 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
       `--window-size=${width},${height}`, "--force-device-scale-factor=1", "about:blank",
     ];
     const child = spawnImpl(exe, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-    proc = child;
+    proc = child; track(child);
     const wsUrl = await new Promise((resolve, reject) => {
       let buf = "";
       const t = setTimeout(() => reject(httpErr("the built-in browser did not start in time", 504)), launchTimeoutMs);
@@ -445,24 +481,52 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
     emitState();
   }
 
-  async function navigate(rawUrl, { waitMs = loadTimeoutMs } = {}) {
-    const url = validateBrowserUrl(rawUrl, { blockedPort: getBlockedPort() });
-    await ensureRunning();
+  let navSeq = 0;
+  /** One navigation attempt. Returns the network error text, or null once the page was reached (and waited for). */
+  async function openUrl(url, waitMs) {
     st.error = null; st.loading = true; emitState();
     const r = await S("Page.navigate", { url });
     if (r.errorText) {
-      st.loading = false; st.error = `${r.errorText} — could not load ${url}`; settleLoad(); emitState();
-      return status();
+      // Chrome still swaps in its error page: let that finish first, or it aborts the retry and wipes the error message
+      await waitForCommit(r.loaderId, 1500);
+      st.loading = false; settleLoad();
+      return r.errorText;
     }
     if (!r.loaderId) st.loading = false; // same-document (#hash) navigation
     await waitForLoad(waitMs);
     await refreshHistory();
+    return null;
+  }
+
+  /**
+   * Open what the user typed (v1.2.34: resolved like Chrome's address bar, see resolveAddressInput). A domain typed without
+   * a scheme that cannot be reached is retried as www.<domain>, then searched on Google.
+   */
+  async function navigate(rawUrl, { waitMs = loadTimeoutMs, ctrlEnter = false } = {}) {
+    const target = resolveAddressInput(rawUrl, { ctrlEnter });
+    const check = (u) => (u === "about:blank" ? u : validateBrowserUrl(u, { blockedPort: getBlockedPort() }));
+    const first = check(target.url);
+    const urls = [first];
+    if (target.retryWithWww) urls.push(check(target.url.replace("://", "://www.")));
+    if (target.fallbackSearchUrl) urls.push(check(target.fallbackSearchUrl));
+    const seq = ++navSeq;
+    await ensureRunning();
+    let firstError = null;
+    for (const url of urls) {
+      if (seq !== navSeq) return status(); // a newer navigation took over: never pull the page back
+      const err = await openUrl(url, waitMs);
+      if (!err) return status();
+      firstError ||= err;
+      if (!UNREACHABLE_RE.test(err)) break;
+    }
+    if (seq === navSeq) { st.error = `${firstError} — could not load ${first}`; emitState(); }
     return status();
   }
 
   async function nav(action) {
     if (!["back", "forward", "reload", "stop"].includes(action)) throw httpErr("action must be back, forward, reload or stop");
     if (!st.running) throw httpErr("the built-in browser is not running — open a URL first", 409);
+    navSeq++; // Stop / Back also cancels a pending www. / search retry
     if (action === "reload") { st.loading = true; emitState(); await S("Page.reload", { ignoreCache: false }); await waitForLoad(loadTimeoutMs); }
     else if (action === "stop") { await S("Page.stopLoading"); st.loading = false; settleLoad(); }
     else {
@@ -552,7 +616,7 @@ export function createBrowserEngine({ dataDir, blockedPort = null, browserPath =
   }
 
   return {
-    profileDir, status, navigate, nav, setViewport, dispatchInput, screenshot, snapshot, subscribe, close,
+    profileDir, status, navigate, nav, setViewport, dispatchInput, screenshot, snapshot, subscribe, close, killOnExit,
     get pid() { return proc?.pid ?? null; },
     get process() { return proc; },
   };

@@ -4,6 +4,8 @@
 // plus an inline confirmation in the Diffs panel (the HTTP endpoints also require { confirm: true }). Never `--force`,
 // never a shell string: argv arrays only, strictly validated branch / remote / message inputs, and every git / gh
 // process goes through execHiddenAsync (zero console flash on Windows 10).
+import fs from "node:fs";
+import path from "node:path";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { git, repoRoot, headCommit, safeRelPath, isSafeRef, resolveBaseBranch, parseNameStatusZ } from "./checkpoints.mjs";
 
@@ -145,10 +147,100 @@ export async function commit(projectPath, { message, stageAll = false, paths = n
   }
   const staged = await git(["diff", "--cached", "--quiet"], { cwd: root });
   if (staged.code === 0) throw fail("nothing staged to commit — tick 'Stage all' or stage files first", 409);
-  const c = await git(["commit", "-m", msg], { cwd: root });
+  const c = await git(["commit", "-m", msg], { cwd: root, disableFsmonitor: false });
   if (!c.ok) throw fail(`git commit failed: ${errText(c, "unknown error")}`, 500);
   const head = await headCommit(root);
   return { ok: true, commit: head, branch: await currentBranch(root), summary: c.stdout.split(/\r?\n/)[0] || "" };
+}
+
+function validatePaths(paths) {
+  if (!Array.isArray(paths) || !paths.length || paths.length > 200) throw fail("paths must be a non-empty list of 1–200 repo-relative file paths");
+  const clean = [];
+  for (const p of paths) {
+    if (typeof p !== "string" || !p || p.startsWith("-") || !safeRelPath(p)) throw fail(`invalid file path: ${String(p).slice(0, 80)}`);
+    clean.push(p);
+  }
+  return [...new Set(clean)];
+}
+
+/** v1.3.0: Stage specific repo-relative paths (`git add -A -- <paths>`). */
+export async function stageFiles(projectPath, { paths } = {}) {
+  const clean = validatePaths(paths);
+  const root = await needRoot(projectPath);
+  for (let i = 0; i < clean.length; i += 100) {
+    const r = await git(["add", "-A", "--", ...clean.slice(i, i + 100)], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+    if (!r.ok) throw fail(`git stage failed: ${errText(r, "unknown error")}`, 500);
+  }
+  return { ok: true, staged: clean };
+}
+
+/** v1.3.0: Unstage specific repo-relative paths (`git reset HEAD -- <paths>`, or `git rm --cached` on unborn HEAD). */
+export async function unstageFiles(projectPath, { paths } = {}) {
+  const clean = validatePaths(paths);
+  const root = await needRoot(projectPath);
+  const hasHead = Boolean(await headCommit(root));
+  for (let i = 0; i < clean.length; i += 100) {
+    const batch = clean.slice(i, i + 100);
+    const args = hasHead ? ["reset", "HEAD", "--", ...batch] : ["rm", "--cached", "--quiet", "--", ...batch];
+    const r = await git(args, { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+    if (!r.ok) throw fail(`git unstage failed: ${errText(r, "unknown error")}`, 500);
+  }
+  return { ok: true, unstaged: clean };
+}
+
+/** v1.3.0: Discard unstaged changes / remove untracked files for specific repo-relative paths (strict realpath containment). */
+export async function revertFiles(projectPath, { paths } = {}) {
+  const clean = validatePaths(paths);
+  const root = await needRoot(projectPath);
+  const realRoot = fs.realpathSync(root);
+  const hasHead = Boolean(await headCommit(root));
+  const reverted = [];
+  for (const rel of clean) {
+    const st = await git(["status", "--porcelain=v1", "-z", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+    const entry = st.ok ? st.stdout.split("\0").filter(Boolean)[0] || "" : "";
+    const code = entry.slice(0, 2);
+    if (code === "??") {
+      const target = path.resolve(realRoot, rel);
+      const relCheck = path.relative(realRoot, target);
+      if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) throw fail(`path escapes repository root: ${rel}`, 403);
+      if (fs.existsSync(target)) {
+        const lstat = fs.lstatSync(target);
+        const parentReal = fs.realpathSync(path.dirname(target));
+        const pRel = path.relative(realRoot, parentReal);
+        if (pRel.startsWith("..") || path.isAbsolute(pRel)) throw fail(`path escapes repository root: ${rel}`, 403);
+        if (!lstat.isSymbolicLink()) {
+          const tReal = fs.realpathSync(target);
+          const tRel = path.relative(realRoot, tReal);
+          if (!tRel || tRel.startsWith("..") || path.isAbsolute(tRel)) throw fail(`path escapes repository root: ${rel}`, 403);
+        }
+        fs.rmSync(target, { recursive: false, force: true });
+      }
+      reverted.push(rel);
+      continue;
+    }
+    if (code.startsWith("A") && !hasHead) {
+      await git(["rm", "--cached", "--quiet", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+      reverted.push(rel);
+      continue;
+    }
+    if (code.startsWith("A")) {
+      // Newly staged file not in HEAD: unstage first, then remove working-tree copy inside repo
+      const ur = await git(["reset", "HEAD", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+      if (!ur.ok) throw fail(`git revert failed: ${errText(ur, "unknown error")}`, 500);
+      const target = path.resolve(realRoot, rel);
+      if (fs.existsSync(target)) {
+        const parentReal = fs.realpathSync(path.dirname(target));
+        const pRel = path.relative(realRoot, parentReal);
+        if (!pRel.startsWith("..") && !path.isAbsolute(pRel)) fs.rmSync(target, { recursive: false, force: true });
+      }
+      reverted.push(rel);
+      continue;
+    }
+    const r = await git(["checkout", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+    if (!r.ok) throw fail(`git revert failed: ${errText(r, "unknown error")}`, 500);
+    reverted.push(rel);
+  }
+  return { ok: true, reverted };
 }
 
 /** `git push -u <remote> <current branch>` — never --force. */
@@ -157,7 +249,7 @@ export async function push(projectPath, { remote = "origin" } = {}) {
   const branch = await currentBranch(root);
   if (!branch) throw fail("cannot push a detached HEAD — check out a branch first", 409);
   const args = pushArgs(remote, branch);
-  const r = await git(args, { cwd: root, timeout: 180_000 });
+  const r = await git(args, { cwd: root, timeout: 180_000, disableFsmonitor: false });
   if (!r.ok) throw fail(`git push failed: ${errText(r, "unknown error")}`, 502);
   return { ok: true, remote, branch, output: `${r.stdout}${r.stderr}`.trim().slice(-2000) };
 }

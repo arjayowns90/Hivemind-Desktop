@@ -76,12 +76,14 @@ describe("v1.2.13 unit: isResizing / onResizeEnd — deferred work runs once, af
 describe("v1.2.13 unit: pinToBottom — stick-to-bottom settles while content-visibility heights grow", () => {
   const scroller = (h0) => Object.assign(new EventTarget(), { scrollHeight: h0, clientHeight: 500, scrollTop: 0, isConnected: true });
   test("re-pins while the height grows, stops once stable", () => {
-    const f = fakeRaf(); const el = scroller(3000);
+    const f = fakeRaf(); const el = scroller(3000); let top = 0;
+    // like a real scroller: scrollTop stops at scrollHeight - clientHeight
+    Object.defineProperty(el, "scrollTop", { get: () => top, set(v) { top = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight)); } });
     pinToBottom(el, { raf: f.raf });
-    assert.equal(el.scrollTop, 3000);
-    el.scrollHeight = 3400; f.frame(); assert.equal(el.scrollTop, 3400, "followed the growth");
-    el.scrollHeight = 3520; f.frame(); assert.equal(el.scrollTop, 3520);
-    f.frame(); assert.equal(f.size, 0, "stable -> done");
+    assert.equal(el.scrollTop, 2500);
+    el.scrollHeight = 3400; f.frame(); assert.equal(el.scrollTop, 2900, "followed the growth");
+    el.scrollHeight = 3520; f.frame(); assert.equal(el.scrollTop, 3020);
+    f.frame(); f.frame(); assert.equal(f.size, 0, "stable for two frames (v1.2.34) -> done");
   });
   test("a wheel / press by the user cancels it; the frame cap bounds it", () => {
     const f = fakeRaf(); const el = scroller(1000);
@@ -205,9 +207,9 @@ describe("v1.2.13 real headless Chrome: rAF-coalesced dividers, deferred backgro
   const turnOffset = (turn) => page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const el = document.querySelector('#chatList [data-mi="${turn * 2}"]'); return { off: Math.round(el.getBoundingClientRect().top - sc.getBoundingClientRect().top), top: Math.round(sc.scrollTop), max: Math.round(sc.scrollHeight - sc.clientHeight) }; })()`);
 
   test("1000-message chat renders with content-visibility: auto, opens pinned to the very bottom, latest turn active", async () => {
-    const r = await page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const m = document.querySelector("#chatList .msg"); return { n: document.querySelectorAll("#chatList [data-mi]").length, cv: getComputedStyle(m).contentVisibility, cis: getComputedStyle(m).containIntrinsicHeight, gap: sc.scrollHeight - (parseFloat(getComputedStyle(document.getElementById("chatList")).paddingBottom) - 16) - sc.scrollTop - sc.clientHeight, last: !!document.querySelector('#chatList [data-mi="999"]').getBoundingClientRect().height }; })()`);
+    const r = await page.evaluate(`(() => { const sc = document.getElementById("chatScroll"); const m = document.querySelector("#chatList .msg"); return { n: document.querySelectorAll("#chatList [data-mi]").length, cv: getComputedStyle(m).contentVisibility, cis: getComputedStyle(m).containIntrinsicHeight, gap: sc.scrollHeight - (parseFloat(getComputedStyle(document.getElementById("chatList")).paddingBottom) - (sc.clientHeight >= 560 ? Math.round(sc.clientHeight * 0.4) : 16)) - sc.scrollTop - sc.clientHeight, last: !!document.querySelector('#chatList [data-mi="999"]').getBoundingClientRect().height }; })()`);
     assert.equal(r.n, 1000); assert.equal(r.cv, "auto"); assert.match(r.cis, /auto 120px/);
-    assert.ok(Math.abs(r.gap) <= 2, `opened at the bottom: the content end, above the v1.2.29 breathing room (gap ${r.gap}px)`); assert.ok(r.last, "last message laid out");
+    assert.ok(Math.abs(r.gap) <= 2, `opened at the v1.2.34 rest position: the content end 40 % of the view above the composer (gap ${r.gap}px)`); assert.ok(r.last, "last message laid out");
     const s = await page.evaluate("window.__hmd.turnScrubber()");
     assert.equal(s.visible, true); assert.equal(s.turns, 500); assert.equal(s.active, 499, "latest turn active at the bottom");
   });
@@ -309,12 +311,12 @@ describe("v1.2.13 real headless Chrome: rAF-coalesced dividers, deferred backgro
 });
 
 describe("v1.2.13 release hygiene", () => {
-  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test", () => {
+  test("version 1.3.0 everywhere + CHANGELOG entry + suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
+    assert.equal(pkg.version, "1.3.0");
     assert.match(pkg.scripts.test, /tests\/v1213_perf_optimization\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.13/m);
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0, "still zero npm dependencies");
   });

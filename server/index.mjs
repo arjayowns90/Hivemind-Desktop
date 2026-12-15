@@ -7,12 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP } from "./local_open.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
+import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
-import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout } from "./telemetry.mjs";
+import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout, USAGE_CACHE_FILE } from "./telemetry.mjs";
 import { claudeCredentialCandidates, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
 import { listSlideFolder, resolveSlideFile, allowedSlideFolders, sameFolder, bgImageKey, savePanelImage, clearPanelImage, findPanelImage } from "./backgrounds.mjs";
 import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
@@ -24,22 +25,28 @@ import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
+import { createModelManager } from "./voice_models.mjs";
+import { createSherpaHost } from "./sherpa_host.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
 import { createUpdateChecker, parseRepo } from "./updater.mjs";
+import { createUpdateInstaller } from "./update_installer.mjs";
 import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO } from "./model_updater.mjs";
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
-import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId } from "./checkpoints.mjs";
+import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
-import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE } from "./extensions.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
+import { createBrowserStore } from "./browser_store.mjs";
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
+import { quickLaunchView, launchPlan } from "./quick_launch.mjs"; // v1.2.34
+import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -126,20 +133,28 @@ function readBody(req, limit = MAX_BODY) {
   });
 }
 
+/** Strict loopback + Tauri shell origin check for /api/* CSRF & DNS-rebinding defense. */
+export function isAllowedOrigin(origin, port) {
+  if (typeof origin !== "string" || !origin) return false;
+  const o = origin.trim().toLowerCase();
+  return o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}` || o === `http://[::1]:${port}` || o === "tauri://localhost";
+}
+
 /**
  * Run a read-only git command in a project folder. Zero-flash: git is never spawned for a folder that does not exist
  * or is not inside a git work tree (pure fs check), so idle non-git projects cost nothing on the 20 s UI poll.
  * Returns { ok, stdout, error, noGit?, spawned }.
  */
-export function runGit(args, cwd, { maxBuffer = 20 * 1024 * 1024, execImpl = execHidden, findRoot = findGitRoot } = {}) {
+export function runGit(args, cwd, { maxBuffer = 20 * 1024 * 1024, execImpl = execHidden, findRoot = findGitRoot, env = null } = {}) {
   return new Promise((resolve) => {
     if (!cwd || !fs.existsSync(cwd) || !findRoot(cwd)) return resolve({ ok: false, noGit: true, spawned: false, stdout: "", error: "not a git repository" });
-    execImpl("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true, timeout: 15_000, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
+    const fullEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(env || {}) };
+    execImpl("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], { cwd, env: fullEnv, windowsHide: true, timeout: 15_000, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
       resolve({ ok: !err, spawned: true, stdout: stdout || "", error: err ? String(stderr || err.message).trim().slice(0, 400) : null });
     });
   });
 }
-const git = (args, cwd) => runGit(args, cwd);
+const git = (args, cwd, opts) => runGit(args, cwd, opts);
 
 /** Parse planned.md into waves: [{ title, done, total }] (headings with at least one checkbox item). */
 export function parsePlannedWaves(text) {
@@ -189,6 +204,9 @@ export async function startServer({
   guardOptions = {},
   keystoreOptions = {},
   voiceFetch = undefined,
+  voiceModelOptions = {}, // v1.2.34 { modelsDir, fetchImpl, extractImpl, platform, arch } (tests inject offline fakes)
+  sherpaHost = undefined, // v1.2.34 injectable offline voice worker host (tests)
+  edgeSynth = undefined, // v1.2.34 injectable Edge Online synthesizer (tests never hit the network)
   requireAuth = undefined,
   accessToken = undefined,
   homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
@@ -199,6 +217,10 @@ export async function startServer({
   startScheduler = true, // v1.2.1: tests drive scheduler.tick() by hand
   openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
   updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
+  allowCustomRepo = false, // v1.3.0: lock updates.repo to DEFAULT_REPO unless explicitly enabled for unit tests
+  updateInstallOptions = {}, // v1.2.34 one-click update: { fetchImpl, spawnImpl, tmpDir, platform, env, ... } (tests)
+  faviconOptions = {}, // v1.3.0: injectable { fetchImpl, lookupImpl } for /api/browser/favicon (tests)
+  requestExit = null, // v1.2.34: how the update helper ends this server when no desktop window does it
   modelUpdaterOptions = {}, // v1.2.28 "Update Models": { fetchImpl, codexCachePath, repo, timeoutMs } (tests)
   ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
   liveSyncOptions = {}, // v1.2.8: Live Folder Sync overrides ({ pollMs, startDelayMs, watch, debounceMs }); false = off (tests)
@@ -305,9 +327,11 @@ export async function startServer({
   // read lazily here; before its first reading this is null.
   const authFailedClis = new Set();
   const telemetrySignal = () => {
-    try { const t = telemetry.peek(); return t ? { ...(t.providers || {}), agy: t.agy || null } : null; } catch { return null; }
+    // v1.2.34: a cached last-known window (usage_bars_cache.json) is display-only and never proves a sign-in
+    const liveOnly = (u) => (u?.cached ? { ...u, weeklyPct: u.weeklyCached ? null : u.weeklyPct, fiveHPct: u.fiveHCached ? null : u.fiveHPct } : u);
+    try { const t = telemetry.peek(); return t ? { ...Object.fromEntries(Object.entries(t.providers || {}).map(([id, u]) => [id, liveOnly(u)])), agy: t.agy || null } : null; } catch { return null; }
   };
-  const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed }));
+  const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed, hmdPort: boundPort }));
   const getDiscovery = async ({ force = false } = {}) => {
     if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
     if (discInflight) return discInflight;
@@ -326,7 +350,8 @@ export async function startServer({
     getProviders: async () => (await getDiscovery()).providers,
     getAgyPath: async () => (await getDiscovery()).clis?.agy?.path || null,
     // Desktop's own claude.exe rate-limit events are kept in its data folder (standalone accuracy, no Antigravity).
-    paths: { ownClaudeRl: path.join(dataDir, "claude_rate_limits.json"), ownFableRl: path.join(dataDir, "fable_rate_limits.json"), ...telemetryPaths },
+    // v1.2.34: last-known usage bar readings (all providers) survive restarts and failed probes
+    paths: { ownClaudeRl: path.join(dataDir, "claude_rate_limits.json"), ownFableRl: path.join(dataDir, "fable_rate_limits.json"), usageCache: path.join(dataDir, USAGE_CACHE_FILE), ...telemetryPaths },
     agyRunner,
     // v1.2.30 live Claude / Fable usage via Claude Code's OAuth usage endpoint (read-only, 5 s timeout, token never
     // logged). Off under the test runner unless a test injects its own fetch (tests never touch the network).
@@ -409,12 +434,15 @@ export async function startServer({
 
   // ---- automatic quota-reset wake-up ----
   let resetTimer = null;
+  let closed = false;
   const scheduleResetWake = async () => {
+    if (closed) return;
     try {
       clearTimeout(resetTimer);
       const delay = nextResetDelayMs(await getRouterState());
-      if (delay == null) return;
+      if (delay == null || closed) return;
       resetTimer = setTimeout(async () => {
+        if (closed) return;
         try {
           await telemetry.get({ force: true });
           broadcast("quota_reset", { at: Date.now() });
@@ -431,10 +459,15 @@ export async function startServer({
   const orchestratorEmit = (type, data) => {
     if (type === "worker_event" && data?.event?.type === "rate_limit" && (providerRunner(data.providerId) === "claude" || ["claude", "fable"].includes(data.providerId))) {
       try {
-        if (telemetry.recordRateLimit(data.providerId, data.event.info, disc?.providers?.[data.providerId]?.model || "")) broadcast("telemetry_rate_limit", { providerId: data.providerId, info: data.event.info });
+        const actualModel = typeof data.model === "string" && data.model ? data.model : (disc?.providers?.[data.providerId]?.model || "");
+        if (telemetry.recordRateLimit(data.providerId, data.event.info, actualModel)) {
+          broadcast("telemetry_rate_limit", { providerId: data.providerId, model: actualModel, info: data.event.info });
+          scheduleResetWake();
+        }
       } catch { /* never derail a run */ }
     }
     broadcast(type, data);
+    if (type === "quota_paused") scheduleResetWake();
     // v1.2.8 Live Folder Sync: a thread whose sync was held back by the active-turn guard syncs as soon as it is idle.
     if (type === "queen_busy" && data?.busy === false && data.threadId) { try { liveSync?.turnFinished(data.threadId); } catch { /* not started yet */ } }
   };
@@ -457,10 +490,14 @@ export async function startServer({
     if (typeof runners.configureMcp !== "function") return null;
     try { return runners.configureMcp(writeClaudeMcpConfig({ homeDir, dataDir, extensions: store.getExtensions() })); } catch { return runners.configureMcp({ mcpConfig: null, disallow: [] }); }
   };
+  runners.configureMcp?.({ dataDir });
   refreshClaudeMcp();
   const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
   // v1.2.5 opt-in GitHub Releases update check (6 h cache, short timeout, never downloads or runs anything).
-  const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
+  const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), allowCustomRepo, ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
+  // v1.2.34 one-click update: downloads + installs only on the user's click (POST /api/updates/install).
+  const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => broadcast("update_progress", p), requestExit, ...updateInstallOptions });
+  const updateView = (st) => ({ ...st, install: updateInstaller.progress() });
 
   // ---- v1.2.28 one-click "Update Models" (network only on a click; never at boot, never on a timer)
   const codexModelsCachePath = () => {
@@ -522,6 +559,7 @@ export async function startServer({
   const orchestrator = new Orchestrator({
     worktrees, checkpoints, generateImage,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
+    endNow: (reason) => endNow(reason), // v1.2.34: "end now" typed in chat = the END NOW button
     onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive }),
@@ -533,6 +571,7 @@ export async function startServer({
     getRules: async ({ project } = {}) => loadRulesText(skillsFor(project?.path || null).rules),
     // v1.2.2 Context meter: enabled skills / rules / MCP servers for the thread's project.
     getContextInputs: async ({ project } = {}) => { const c = skillsFor(project?.path || null); return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers }; },
+    getCachedProviders: () => disc?.providers || null,
     resolveSkill: async (name, { project } = {}) => {
       const sk = findSkillForSlash(skillsFor(project?.path || null).skills, name);
       const body = sk ? loadSkillBody(sk) : null;
@@ -588,10 +627,11 @@ export async function startServer({
     if (shared !== "end_now") return;
     const active = runners.listRuns ? runners.listRuns().length : 0;
     const queued = orchestrator.workerSlots().queued;
-    if (!active && !queued && !terminal.session?.running) return;
+    const busyThreads = orchestrator.busyThreadIds ? orchestrator.busyThreadIds().length : 0;
+    if (!active && !queued && !busyThreads && !terminal.session?.running) return;
     syncKilling = true;
     try {
-      const cancelledQueued = orchestrator.cancelQueued("antigravity end_now");
+      const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("antigravity end_now") : orchestrator.cancelQueued("antigravity end_now");
       let killed = [];
       try { killed = await runners.killAll(); } catch { /* best effort */ }
       let terminalStopped = false;
@@ -652,8 +692,22 @@ export async function startServer({
 
   const providersPayload = async ({ force = false } = {}) => {
     const d = await getDiscovery({ force });
-    const t = await telemetry.get({ force });
-    const rs = await getRouterState();
+    // v1.2.34: before the first live usage read, answer at once with the cached last-known bars; the live read runs in
+    // the background and a "telemetry" broadcast makes the UI re-fetch the fresh numbers.
+    const seed = !force && !telemetry.hasLive ? telemetry.peek() : null;
+    let t; let rs;
+    if (seed) {
+      t = seed;
+      telemetry.ensureFresh({ maxAgeMs: telemetryMaxAgeMs }).then((fresh) => broadcast("telemetry", fresh), () => { /* next request retries */ });
+      rs = buildRouterState({
+        providers: d.providers, telemetry: seed.providers, priorities: store.state.priorities,
+        enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
+        safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
+      });
+    } else {
+      t = await telemetry.get({ force });
+      rs = await getRouterState();
+    }
     if (force) planCache = null;
     const plans = providerPlans(rs.providers);
     return {
@@ -673,8 +727,16 @@ export async function startServer({
     };
   };
 
+  // v1.2.34 offline voice models live in <dataDir>/models (never in the app folder), run by one hidden worker.
+  const voiceModelsDir = voiceModelOptions.modelsDir || path.join(dataDir, "models");
+  const sherpa = sherpaHost || createSherpaHost({ runtimeDir: () => path.join(voiceModelsDir, "runtime") });
+  const voiceModels = createModelManager({
+    ...voiceModelOptions, modelsDir: voiceModelsDir,
+    emit: (models) => broadcast("voiceModels", { models }),
+    beforeRemove: () => sherpa.stop(), // Windows keeps loaded DLLs / model files locked
+  });
   const voice = createVoiceService({
-    store, keystore, orchestrator, endNow, emit: broadcast,
+    store, keystore, orchestrator, endNow, emit: broadcast, models: voiceModels, sherpa, ...(edgeSynth ? { edgeSynth } : {}),
     getUsage: async () => (await providersPayload()).providers.map((p) => ({ id: p.id, weeklyPct: p.usage?.weeklyPct ?? null, fiveHPct: p.usage?.fiveHPct ?? null })),
     getHardware: () => hardwareSnapshot(),
     onSecretsChanged: async (name) => {
@@ -691,9 +753,12 @@ export async function startServer({
     return proj ? proj.path : null;
   };
 
+  const uiMemory = createUiMemory(dataDir); // v1.2.34 Full State Memory (hmd_* interface state, survives a port change)
+
   // ---- v1.2.2 smart chat links: open in browser / Explorer / default app (argv only, never a shell)
   // launchDesktop (subprocess.mjs) only starts explorer.exe / rundll32.exe / open / xdg-open, never a shell.
   const launchOpen = openLocal || ((cmd) => new Promise((resolve) => {
+    if (process.env.NODE_TEST_CONTEXT) return resolve({ ok: false, error: "desktop launch disabled under tests" });
     try {
       launchDesktop(cmd.file, cmd.args, { verbatim: cmd.verbatim }, (err) => {
         // explorer.exe exits with code 1 even on success: only a missing launcher is an error.
@@ -710,6 +775,12 @@ export async function startServer({
   // v1.2.7 visualizations: allowed folders (CLI viz folders + the user's own project folders & extraFolders) and per-file viz tokens
   // v1.2.26 audit: extra folders are re-checked on use (a credential folder / the dataDir persisted by an older build is ignored)
   const safeExtraFolders = (pr) => (Array.isArray(pr?.extraFolders) ? pr.extraFolders : []).filter((f) => typeof f === "string" && f && !sensitiveFolderReason(f, { dataDir, extra: true }));
+  const allowedReadableRoots = () => store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean);
+  const containReadable = (abs) => assertContainedReadableFile(abs, {
+    allowedRoots: allowedReadableRoots(),
+    attachmentsDir: path.join(dataDir, "attachments"),
+    sensitiveCheck: (x) => Boolean(sensitiveFolderReason(x, { dataDir, home: homeDir })),
+  });
   const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
   const vizToken = (vp) => (token ? crypto.createHmac("sha256", token).update(`viz:${String(vp ?? "")}`).digest("hex").slice(0, 40) : "");
   const runOpen = async (res, cmd, extra) => {
@@ -761,9 +832,9 @@ export async function startServer({
       }
       if (m === "POST" && r[2] === "merge") {
         const body = await readBody(req, 16 * 1024); needConfirm(body);
-        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "" });
-        if (out.merged && store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeMergedAt: Date.now() }); } catch { /* record optional */ } }
-        broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged });
+        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true });
+        if (out.merged && store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeMergedAt: Date.now(), ...(out.cleanedUp ? { worktreeRemovedAt: Date.now() } : {}) }); } catch { /* record optional */ } }
+        broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged, cleanedUp: Boolean(out.cleanedUp) });
         return send(res, 200, out);
       }
       if (m === "DELETE" && !r[2]) {
@@ -803,6 +874,24 @@ export async function startServer({
         return send(res, 200, { branch: d.branch, base: d.base, title: d.title, body: d.body, commits: d.commits.length });
       }
       if (m === "POST" && rest === "draft-message") { await readBody(req, 1024); return send(res, 200, await gitOps.draftFromRepo(dir)); }
+      if (m === "POST" && rest === "stage") {
+        const body = await readBody(req, 64 * 1024);
+        const out = await gitOps.stageFiles(dir, { paths: body.paths });
+        broadcast("git", { projectId: pr.id, action: "stage", paths: out.staged });
+        return send(res, 200, out);
+      }
+      if (m === "POST" && rest === "unstage") {
+        const body = await readBody(req, 64 * 1024);
+        const out = await gitOps.unstageFiles(dir, { paths: body.paths });
+        broadcast("git", { projectId: pr.id, action: "unstage", paths: out.unstaged });
+        return send(res, 200, out);
+      }
+      if (m === "POST" && rest === "revert") {
+        const body = await readBody(req, 64 * 1024); needConfirm(body);
+        const out = await gitOps.revertFiles(dir, { paths: body.paths });
+        broadcast("git", { projectId: pr.id, action: "revert", paths: out.reverted });
+        return send(res, 200, out);
+      }
       if (m === "POST" && rest === "commit") {
         const body = await readBody(req, 64 * 1024); needConfirm(body);
         const out = await gitOps.commit(dir, { message: body.message, stageAll: body.stageAll === true, paths: Array.isArray(body.paths) ? body.paths : null });
@@ -879,6 +968,7 @@ export async function startServer({
   // ---- v1.2.22 Built-In Interactive Browser (lazy: no Chrome process until the first navigate)
   const { autoBrowse = true, ...browserEngineOpts } = browserOptions || {};
   const browserEngine = createBrowserEngine({ dataDir, blockedPort: () => boundPort, ...browserEngineOpts });
+  const browserStore = createBrowserStore({ dataDir });
   const browserStreams = new Set();
   const saveBrowserShot = (shot) => {
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(shot?.dataUrl || ""));
@@ -1024,6 +1114,17 @@ export async function startServer({
       const url = new URL(req.url, `http://${req.headers.host}`);
       const p = url.pathname;
       const m = req.method;
+      // v1.3.0 CSRF / cross-origin wall on /api/*: strict Origin and Sec-Fetch-Site validation.
+      if (p.startsWith("/api/")) {
+        if ("origin" in req.headers && !isAllowedOrigin(req.headers.origin, boundPort)) {
+          return send(res, 403, { error: "forbidden origin" });
+        }
+        const sfs = req.headers["sec-fetch-site"];
+        if (sfs !== undefined) {
+          const v = String(sfs).trim().toLowerCase();
+          if (v !== "same-origin" && v !== "none") return send(res, 403, { error: "forbidden cross-site request" });
+        }
+      }
       if ((m === "POST" || m === "PATCH" || m === "PUT") && !/^application\/json/i.test(String(req.headers["content-type"] || ""))) {
         return send(res, 415, { error: "content-type must be application/json" });
       }
@@ -1039,6 +1140,9 @@ export async function startServer({
       if (token && p.startsWith("/api/") && !vizScoped && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
         res.setHeader("www-authenticate", "X-Hivemind-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
+      }
+      if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
+        return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(process.env.HIVEMIND_PARENT_PID) > 0 ? "desktop" : "browser" }));
       }
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
@@ -1170,7 +1274,7 @@ export async function startServer({
         const body = await readBody(req, 64 * 1024);
         const abort = new AbortController();
         const onClose = () => { if (!res.writableEnded) abort.abort(); };
-        req.on("close", onClose);
+        req.on("aborted", onClose);
         res.on("close", onClose);
         try {
           const rs = await getRouterState();
@@ -1190,7 +1294,7 @@ export async function startServer({
           if (!result.ok) return send(res, result.status || 400, { error: result.error });
           return send(res, 200, { ok: true, text: result.text, changed: result.changed, providerId: result.providerId, model: result.model });
         } finally {
-          req.off("close", onClose);
+          req.off("aborted", onClose);
           res.off("close", onClose);
         }
       }
@@ -1337,6 +1441,24 @@ export async function startServer({
           return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsKey ? { needsKey: true } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
         }
       }
+      // ---- v1.2.34 voice / dictation engines + one-click offline models
+      if (m === "POST" && p === "/api/voice/tts") {
+        const body = await readBody(req, 16 * 1024);
+        let r;
+        try { r = await voice.tts(body); } catch (e) {
+          return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsDownload ? { needsDownload: e.needsDownload } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
+        }
+        res.writeHead(200, { "content-type": r.mime, "content-length": r.audio.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "x-voice-engine": r.engine });
+        return res.end(r.audio);
+      }
+      if (m === "POST" && p === "/api/voice/stt") {
+        try { return send(res, 200, await voice.stt(await readBody(req, 6 * 1024 * 1024))); } catch (e) {
+          return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsDownload ? { needsDownload: e.needsDownload } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
+        }
+      }
+      if (m === "GET" && p === "/api/voice/models") return send(res, 200, voice.modelStatus());
+      if (m === "POST" && p === "/api/voice/models/download") return send(res, 200, voice.modelDownload(await readBody(req, 1024)));
+      if (m === "POST" && p === "/api/voice/models/remove") return send(res, 200, await voice.modelRemove(await readBody(req, 1024)));
       if (m === "POST" && p === "/api/voice/tool") {
         return send(res, 200, await voice.runTool(await readBody(req, 64 * 1024)));
       }
@@ -1364,10 +1486,12 @@ export async function startServer({
         return send(res, 200, { query: q, results: store.searchMessages(q, { limit }) });
       }
       // ---- v1.2.5 opt-in GitHub Releases update check
-      if (m === "GET" && p === "/api/updates/check") return send(res, 200, await updates.check({ force: url.searchParams.get("force") === "1" }));
+      if (m === "GET" && (p === "/api/updates" || p === "/api/updates/check")) return send(res, 200, updateView(await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" })));
+      if (m === "POST" && p === "/api/updates/install") { await readBody(req, 1024); return send(res, 202, updateInstaller.install()); }
+      if (m === "POST" && p === "/api/updates/cancel") { await readBody(req, 1024); return send(res, 200, updateInstaller.cancel()); }
       if (m === "POST" && p === "/api/updates/settings") {
         const body = await readBody(req, 4 * 1024);
-        const s = store.setUpdateSettings(body);
+        const s = store.setUpdateSettings(body, { allowCustomRepo });
         return send(res, 200, { settings: s, status: s.check ? await updates.check({ force: true }) : updates.status() });
       }
       if (m === "POST" && p === "/api/updates/open") {
@@ -1425,26 +1549,65 @@ export async function startServer({
       if (m === "POST" && p === "/api/open/default") {
         const body = await readBody(req, 16 * 1024);
         const abs = resolveLink(body.path, body.projectId);
-        if (isBlockedExtension(abs)) return send(res, 403, { error: `blocked: ${effectiveExtension(abs)} files are never opened from chat (executables and scripts)` });
+        if (isBlockedTarget(abs)) return send(res, 403, { error: `blocked: ${effectiveExtension(abs)} files are never opened from chat (executables and scripts)` });
         const st = statTarget(abs);
         if (!st.isFile && !st.isDir) return send(res, 400, { error: "not a file or folder" });
         return runOpen(res, openCommand("default", abs, { isDir: st.isDir }), { path: abs });
       }
+      // ---- v1.2.34 Full State Memory: the interface's own storage, mirrored to <dataDir>/ui_memory.json
+      if (p === "/api/ui-memory" && m === "GET") return send(res, 200, uiMemory.read());
+      if (p === "/api/ui-memory" && m === "POST") {
+        const body = await readBody(req, 8 * 1024 * 1024);
+        return send(res, 200, uiMemory.write(body?.values, body?.at));
+      }
+      // ---- v1.2.34 Quick Launch bar
+      if (p === "/api/quick-launch" && m === "GET") return send(res, 200, quickLaunchView(store.getQuickLaunch()));
+      if (p === "/api/quick-launch" && m === "PATCH") { // bar options: { dock, autoHide, order }
+        const body = await readBody(req, 64 * 1024);
+        store.updateQuickLaunch(body);
+        return send(res, 200, quickLaunchView(store.getQuickLaunch()));
+      }
+      if (p === "/api/quick-launch" && m === "POST") { // add, or update in place by id / latestKey. Never opens anything.
+        const body = await readBody(req, 16 * 1024);
+        const { approved, ...raw } = body && typeof body === "object" ? body : {}; // approval only comes from a click
+        const r = store.addQuickLaunch(raw, { baseDir: linkBaseDir(null) });
+        return send(res, r.updated || r.skipped ? 200 : 201, { ok: true, ...r, ...quickLaunchView(store.getQuickLaunch()) });
+      }
+      const qlMatch = /^\/api\/quick-launch\/(ql_[\w-]{1,40})(\/launch)?$/.exec(p);
+      if (qlMatch && m === "DELETE" && !qlMatch[2]) {
+        store.removeQuickLaunch(qlMatch[1]);
+        return send(res, 200, { ok: true, ...quickLaunchView(store.getQuickLaunch()) });
+      }
+      if (qlMatch && m === "POST" && qlMatch[2]) {
+        // STRICT: only the user's own click in the bar sends { click: true }. No bee, Queen turn or timer calls this.
+        const body = await readBody(req, 4 * 1024);
+        if (body?.click !== true) return send(res, 428, { error: "shortcuts only open from a click in the Quick Launch bar" });
+        const item = store.getQuickLaunch().items.find((x) => x.id === qlMatch[1]);
+        if (!item) return send(res, 404, { error: "shortcut not found" });
+        let plan;
+        try { plan = launchPlan(item, { confirm: body.confirm === true }); } catch (e) {
+          if (e.needsConfirm) return send(res, 428, { error: e.message, needsConfirm: true, resolved: e.resolved });
+          throw e;
+        }
+        if (plan.kind === "program" && item.addedBy === "queen" && !item.approved) store.approveQuickLaunch(item.id);
+        return runOpen(res, plan.command, { kind: plan.kind, resolved: plan.resolved });
+      }
       if (m === "GET" && p === "/api/file/preview") {
         const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
-        const type = imageTypeFor(abs);
+        const real = containReadable(abs);
+        const type = imageTypeFor(real);
         if (!type) return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp, .gif, .bmp and .svg images can be previewed" });
-        const st = statTarget(abs);
+        const st = statTarget(real);
         if (!st.isFile) return send(res, 404, { error: "image not found" });
         if (st.size > PREVIEW_MAX_BYTES) return send(res, 413, { error: "image is larger than 20 MB" });
         const head = Buffer.alloc(16);
-        const fd = fs.openSync(abs, "r");
+        const fd = fs.openSync(real, "r");
         try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
-        if (!sniffImage(head, effectiveExtension(abs))) return send(res, 415, { error: "file content is not a valid image" });
+        if (!sniffImage(head, effectiveExtension(real))) return send(res, 415, { error: "file content is not a valid image" });
         // v1.2.18: an SVG never runs script or loads anything, even when its preview URL is opened directly
         const svgCsp = type === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
         res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp });
-        return fs.createReadStream(abs).pipe(res);
+        return fs.createReadStream(real).pipe(res);
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
       if (m === "GET" && p === "/api/file/viz") {
@@ -1470,10 +1633,11 @@ export async function startServer({
       }
       if (m === "GET" && p === "/api/file/content") {
         const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
-        const st = statTarget(abs);
+        const real = containReadable(abs);
+        const st = statTarget(real);
         if (!st.isFile) return send(res, 400, { error: "not a file" });
         if (st.size > CONTENT_MAX_BYTES) return send(res, 413, { error: "file is larger than 256 KB" });
-        const buf = fs.readFileSync(abs);
+        const buf = fs.readFileSync(real);
         if (buf.length > CONTENT_MAX_BYTES) return send(res, 413, { error: "file is larger than 256 KB" });
         if (looksBinary(buf)) return send(res, 415, { error: "binary file (only text files can be copied)" });
         return send(res, 200, { path: abs, name: path.basename(abs), size: buf.length, text: buf.toString("utf8").replace(/^\uFEFF/, "") });
@@ -1745,13 +1909,38 @@ export async function startServer({
       if (m === "GET" && p === "/api/git/diff") {
         const cwd = projectCwd(url);
         if (!cwd) return send(res, 400, { error: "no project selected" });
-        const args = ["diff", ...(url.searchParams.get("staged") === "1" ? ["--cached"] : []), "--no-color"];
+        const args = ["diff", ...(url.searchParams.get("staged") === "1" ? ["--cached"] : []), "--no-color", "--no-ext-diff"];
         const file = url.searchParams.get("path");
-        if (file) args.push("--", file);
-        const r = await git(args, cwd);
+        if (file != null && file !== "") {
+          if (!safeRelPath(file)) return send(res, 400, { error: "invalid file path" });
+          args.push("--", file);
+        }
+        const r = await git(args, cwd, file ? { env: { GIT_LITERAL_PATHSPECS: "1" } } : undefined);
         if (r.noGit) return send(res, 200, { diff: "", noGit: true });
         if (!r.ok) return send(res, 500, { error: r.error });
         return send(res, 200, { diff: r.stdout });
+      }
+      if (m === "POST" && (p === "/api/git/stage" || p === "/api/git/unstage" || p === "/api/git/revert")) {
+        try {
+          const body = await readBody(req, 64 * 1024);
+          const pid = typeof body.projectId === "string" && body.projectId ? body.projectId : (url.searchParams.get("projectId") || store.state.activeProjectId);
+          const pr = pid ? store.getProject(pid) : null;
+          const dir = projectFolder(pr);
+          if (p === "/api/git/stage") {
+            const out = await gitOps.stageFiles(dir, { paths: body.paths });
+            broadcast("git", { projectId: pr.id, action: "stage", paths: out.staged });
+            return send(res, 200, out);
+          }
+          if (p === "/api/git/unstage") {
+            const out = await gitOps.unstageFiles(dir, { paths: body.paths });
+            broadcast("git", { projectId: pr.id, action: "unstage", paths: out.unstaged });
+            return send(res, 200, out);
+          }
+          needConfirm(body);
+          const out = await gitOps.revertFiles(dir, { paths: body.paths });
+          broadcast("git", { projectId: pr.id, action: "revert", paths: out.reverted });
+          return send(res, 200, out);
+        } catch (e) { return sendGitError(res, e); }
       }
       // ---- v1.2.15 Global User Rules (<dataDir>/rules.md) + one-click import from Antigravity / Claude Code / Codex
       if (m === "GET" && p === "/api/rules/global") {
@@ -1825,9 +2014,9 @@ export async function startServer({
         return send(res, 200, { ok: true, id, ...extSnapshot() });
       }
       if (m === "GET" && (pm = p.match(/^\/api\/extensions\/plugins\/([^/]+)\/style\.css$/))) {
-        let file;
-        try { file = pluginCssFile(dataDir, decodeURIComponent(pm[1])); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
-        const css = fs.readFileSync(file);
+        let cssText;
+        try { cssText = loadPluginCss(dataDir, decodeURIComponent(pm[1])); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        const css = Buffer.from(cssText, "utf8");
         res.writeHead(200, { "content-type": "text/css; charset=utf-8", "content-length": css.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
         return res.end(css);
       }
@@ -1929,6 +2118,11 @@ export async function startServer({
       // ---- v1.2.22 Built-In Interactive Browser
       if (p.startsWith("/api/browser/")) {
         const r = p.slice("/api/browser/".length);
+        if (m === "GET" && r === "favicon") {
+          const fav = await fetchSafeFavicon(url.searchParams.get("url"), faviconOptions);
+          res.writeHead(200, { "content-type": fav.contentType, "content-length": fav.body.length, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'" });
+          return res.end(fav.body);
+        }
         if (m === "GET" && r === "status") return send(res, 200, browserEngine.status());
         if (m === "GET" && r === "stream") {
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-content-type-options": "nosniff" });
@@ -1945,7 +2139,7 @@ export async function startServer({
         }
         if (m !== "POST") return send(res, 404, { error: "not found" });
         const body = await readBody(req, 16 * 1024);
-        if (r === "navigate") return send(res, 200, await browserEngine.navigate(body.url));
+        if (r === "navigate") return send(res, 200, await browserEngine.navigate(body.url, { ctrlEnter: Boolean(body.ctrlEnter) }));
         if (r === "nav") return send(res, 200, await browserEngine.nav(body.action));
         if (r === "viewport") return send(res, 200, await browserEngine.setViewport(body.width, body.height));
         if (r === "input") return send(res, 200, await browserEngine.dispatchInput(body));
@@ -1957,6 +2151,109 @@ export async function startServer({
           return send(res, 200, out);
         }
         if (r === "close") return send(res, 200, await browserEngine.close());
+        return send(res, 404, { error: "not found" });
+      }
+      // ---- v1.3.0 Persistent Browser Data (History, Bookmarks, Downloads, Settings)
+      if (p.startsWith("/api/browser-data/")) {
+        const r = p.slice("/api/browser-data/".length);
+        if (r === "history") {
+          if (m === "GET") return send(res, 200, browserStore.getHistory({ q: url.searchParams.get("q") || "", limit: url.searchParams.get("limit") || 200 }));
+          if (m === "POST") {
+            const body = await readBody(req, 32 * 1024);
+            if (body?.private === true) return send(res, 200, { skipped: true });
+            const item = browserStore.recordHistory(body, { isPrivate: false });
+            return send(res, 200, { item });
+          }
+          if (m === "DELETE") {
+            const body = await readBody(req, 16 * 1024).catch(() => ({}));
+            const id = url.searchParams.get("id") || body?.id || null;
+            const sinceRaw = url.searchParams.get("sinceMs") ?? body?.sinceMs;
+            const sinceMs = sinceRaw !== null && sinceRaw !== undefined && sinceRaw !== "" ? Number(sinceRaw) : null;
+            return send(res, 200, browserStore.deleteHistory({ id, sinceMs, all: Boolean(body?.all) || (!id && sinceMs === null) }));
+          }
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "bookmarks") {
+          if (m === "GET") return send(res, 200, browserStore.getBookmarks());
+          if (m === "POST") {
+            const body = await readBody(req, 32 * 1024);
+            return send(res, 200, { bookmark: browserStore.addBookmark(body) });
+          }
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "bookmarks/import" && m === "POST") {
+          const body = await readBody(req, 4 * 1024 * 1024);
+          return send(res, 200, browserStore.importBookmarks(body?.content));
+        }
+        if (r.startsWith("bookmarks/")) {
+          const id = decodeURIComponent(r.slice("bookmarks/".length));
+          if (!id || id.includes("/")) return send(res, 400, { error: "invalid bookmark id" });
+          if (m === "PATCH") {
+            const body = await readBody(req, 32 * 1024);
+            return send(res, 200, { bookmark: browserStore.updateBookmark(id, body) });
+          }
+          if (m === "DELETE") return send(res, 200, browserStore.deleteBookmark(id));
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "downloads") {
+          if (m === "GET") return send(res, 200, browserStore.getDownloads());
+          if (m === "POST") {
+            const body = await readBody(req, 32 * 1024);
+            if (body?.private === true) return send(res, 200, { skipped: true });
+            return send(res, 200, { item: browserStore.recordDownload(body, { isPrivate: false }) });
+          }
+          if (m === "DELETE") {
+            const body = await readBody(req, 16 * 1024).catch(() => ({}));
+            const id = url.searchParams.get("id") || body?.id || null;
+            const sinceRaw = url.searchParams.get("sinceMs") ?? body?.sinceMs;
+            const sinceMs = sinceRaw !== null && sinceRaw !== undefined && sinceRaw !== "" ? Number(sinceRaw) : null;
+            return send(res, 200, browserStore.deleteDownloads({ id, sinceMs, all: Boolean(body?.all) || (!id && sinceMs === null) }));
+          }
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "downloads/open" && m === "POST") {
+          const body = await readBody(req, 16 * 1024);
+          const rawPath = String(body?.path || "").trim();
+          const mode = body?.mode === "reveal" ? "reveal" : "open";
+          if (!rawPath || !path.isAbsolute(rawPath)) return send(res, 400, { error: "absolute file path required" });
+          const resolved = path.resolve(rawPath);
+          if (!fs.existsSync(resolved)) return send(res, 404, { error: "downloaded file no longer exists on disk" });
+          if (mode === "open" && isBlockedTarget(resolved)) {
+            return send(res, 403, { error: "executable downloads cannot be auto-launched; use Show in folder instead" });
+          }
+          const cmd = openCommand(mode === "reveal" ? "explorer" : "default", resolved);
+          const launched = await launchOpen(cmd);
+          return send(res, launched?.ok === false ? 500 : 200, { ok: launched?.ok !== false, mode, path: resolved });
+        }
+        if (r === "settings") {
+          if (m === "GET") return send(res, 200, browserStore.getSettings());
+          if (m === "PATCH" || m === "POST") {
+            const body = await readBody(req, 64 * 1024);
+            return send(res, 200, browserStore.updateSettings(body));
+          }
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "save-mhtml" && m === "POST") {
+          const body = await readBody(req, 16 * 1024 * 1024);
+          const mhtml = typeof body?.mhtml === "string" ? body.mhtml : "";
+          if (!mhtml) return send(res, 400, { error: "mhtml snapshot is empty" });
+          const rawName = String(body?.name || "page").replace(/[^\w .-]/g, "_").trim().slice(0, 80) || "page";
+          const fileName = rawName.toLowerCase().endsWith(".mhtml") ? rawName : `${rawName}.mhtml`;
+          const cfgDir = browserStore.getSettings().settings.downloadsDir;
+          const outDir = cfgDir && fs.existsSync(cfgDir) && fs.statSync(cfgDir).isDirectory() ? cfgDir : path.join(dataDir, "saved-pages");
+          fs.mkdirSync(outDir, { recursive: true });
+          const dest = path.join(outDir, fileName);
+          fs.writeFileSync(dest, mhtml, "utf8");
+          if (body?.private !== true) {
+            browserStore.recordDownload({ name: fileName, url: body?.url || "", path: dest, state: "done", receivedBytes: Buffer.byteLength(mhtml), totalBytes: Buffer.byteLength(mhtml) }, { isPrivate: false });
+          }
+          return send(res, 200, { ok: true, name: fileName, path: dest });
+        }
+        if (r === "image-fetch" && m === "POST") {
+          const body = await readBody(req, 16 * 1024);
+          const img = await fetchSafeFavicon(body?.url, { ...faviconOptions, maxBytes: 8 * 1024 * 1024 });
+          return send(res, 200, { ok: true, contentType: img.contentType, dataUrl: `data:${img.contentType};base64,${img.body.toString("base64")}` });
+        }
         return send(res, 404, { error: "not found" });
       }
       if (m === "GET" && p === "/api/events") {
@@ -1977,8 +2274,8 @@ export async function startServer({
         return fs.readFile(full, "utf8", (err, html) => {
           if (err) return send(res, 404, { error: "not found" });
           let out = html;
-          try { out = injectBootstrap(html, uiBootstrap(store.state.settings)); } catch { /* serve the plain page */ }
-          res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": SHELL_CSP });
+          try { out = injectBootstrap(html, { ...uiBootstrap(store.state.settings), memAt: uiMemory.at(), quickLaunch: { dock: store.getQuickLaunch().dock, autoHide: store.getQuickLaunch().autoHide } }); } catch { /* serve the plain page */ }
+          res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": SHELL_CSP });
           res.end(m === "HEAD" ? undefined : out);
         });
       }
@@ -2003,19 +2300,25 @@ export async function startServer({
   boundPort = server.address().port;
   liveSync?.start();
   workTimers?.start(); // v1.2.29: a timer that came due while HMD was closed / the PC slept fires right now
+  // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
+  if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
+    scheduleResetWake();
+  }
   const url = `http://${host}:${boundPort}`;
 
-  let closed = false;
   const close = async () => {
     if (closed) return; closed = true;
     clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
+    try { voiceModels.close(); await sherpa.stop(); } catch { /* best effort: v1.2.34 never leave the hidden voice worker running */ }
+    try { updateInstaller.cancel(); } catch { /* no download running */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
     if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
+    try { store.flush?.(); } catch { /* best effort: flush any pending debounced state.json write */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
     try { await browserEngine.close(); } catch { /* best effort: v1.2.22 never leak a headless Chrome */ }
@@ -2025,21 +2328,26 @@ export async function startServer({
     server.closeAllConnections?.();
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, secretsReady, endNow, getDiscovery, broadcast, syncTick, liveSync, browserEngine, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, browserEngine, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
-  const app = await startServer();
+  let shutdown = null;
+  const app = await startServer({ requireAuth: true, requestExit: () => shutdown?.("update") });
   console.log(`Hivemind Desktop server listening on ${app.url}${app.requireAuth ? " (access token required)" : ""}`);
+  if (!process.env.HIVEMIND_PARENT_PID && app.accessToken) {
+    console.log(`Open in browser: ${app.url}/#token=${app.accessToken}`);
+  }
   let stopping = false;
-  const shutdown = async (sig) => {
+  shutdown = async (sig) => {
     if (stopping) return; stopping = true;
     console.log(`\n${sig}: stopping active runs, terminal and metrics helper, then closing server...`);
     const force = setTimeout(() => process.exit(1), 10_000); // never hang on shutdown
     force.unref();
     try { app.metrics.close(); } catch { /* ignore */ }
-    try { await realRunners.killAll(); } catch { /* ignore */ }
+    try { await Promise.race([realRunners.killAll(), new Promise((r) => setTimeout(r, 3000).unref?.())]); } catch { /* ignore */ }
+    try { app.store.flush?.(); } catch { /* ignore */ }
     try { await app.close(); } catch { /* ignore */ }
     process.exit(0);
   };
@@ -2055,7 +2363,8 @@ if (isMain) {
   }
   // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).
   process.on("exit", () => {
+    try { app.store.flush?.(); } catch { /* ignore */ }
     try { app.metrics.close(); } catch { /* ignore */ }
-    try { const pid = app.browserEngine.pid; if (pid) process.kill(pid); } catch { /* already gone */ } // v1.2.22: no zombie Chrome
+    app.browserEngine.killOnExit(); // v1.2.22: no zombie Chrome (v1.2.34: the whole process tree)
   });
 }

@@ -94,8 +94,9 @@ Local-first · 127.0.0.1 only · zero telemetry · zero npm dependencies · offi
   and new replies show up automatically, without clicking Import. Hivemind only reads the CLI's files and never changes
   them. Your pins, renamed titles, projects and replies you added in Hivemind are kept. Turn it on or off, and pick
   the folders it watches, in **Settings → Window, Tray & Startup** or the **↓ Import** window.
-- **⬆ In-place updates.** Running a newer installer upgrades over the old version without an uninstall step and
-  never touches your data.
+- **⬆ One-click updates.** With the update check on, an **Update to vX.Y.Z** button downloads the new release,
+  installs it silently and reopens the app (Windows). Running a newer installer yourself still upgrades in place.
+  Neither touches your data.
 - **🛡 Account Safety & anti-lockup guards.** Claude concurrency cap and cooldown, a parallel-worker cap,
   RAM / GPU / VRAM thresholds, staggered worker starts, and optional official API-key billing.
 
@@ -215,7 +216,7 @@ You remain responsible for following each AI vendor's Terms of Service.
 |---|---|
 | [Tutorial](docs/TUTORIAL.md) | Install & setup pages, Quick Tour, chat & shortcuts, usage & protocols, docking & edge tabs, customizer, extensions, import & export, voice, Quick Search, keybinds & tray |
 | [FAQ](docs/FAQ.md) | Account safety, SmartScreen, Node.js 22+, privacy & security, anti-lockup guards, chat import, tray & startup, custom splash sound |
-| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.2.33 |
+| [CHANGELOG](CHANGELOG.md) | What changed in each release, v1.1.0 through v1.3.0 |
 | [LICENSE](LICENSE) | MIT |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Tauri / Rust crates, WebView2, and the vendor CLI notice |
 

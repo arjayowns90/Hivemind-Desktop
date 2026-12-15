@@ -1,0 +1,97 @@
+// v1.2.34 airspace: spots every part of Hivemind's own UI that has to be ABOVE the native Browser page.
+//
+// The page is a native child window, so nothing in this document can be drawn over it. One watcher looks at what is
+// really open (instead of a hook in every dialog, menu and drag), so an overlay added later is covered too:
+//   drag      a divider, pane, card or shortcut is being dragged
+//   modal     a dialog, Quick Search, the tour, an enlarged picture or the Layout Editor is open
+//   menu      a menu or popover reaches over the page
+//   autohide  an auto-hidden column is slid out (or the Browser sits in one that is tucked away)
+//   notice    a tooltip, card or anything else reaches over the page
+// Short messages (toast, layout undo) would freeze a page you are typing in, so they move to the top bar instead.
+// The watcher only runs while a native page is open in a visible panel: start() / stop().
+
+const DRAG_BODY = ".dock-dragging, .dock-resizing, .dock-resize-x, .dock-resize-y";
+const DRAG = ".dock-ghost, .mcard-ghost, .ql-drop, .br-dock-drop";
+const MODAL = "#modalBack, .qs-back, .qt-root, #lightbox, dialog[open], .le-bar";
+const MENU = ".ctx-menu, .menu, .slash-pop, .composer-menu, .context-pop, .br-drawer, .br-pop, .br-more-pop, .br-find, .br-omnibox, [role='menu'], [role='listbox']";
+const NOTICE = ".upd-card, .ts-card, .lens-pill";
+const DODGE = "#toast, .dock-undo";
+export const DODGE_CLASS = "over-page";
+export const REASONS = Object.freeze(["drag", "modal", "menu", "autohide", "notice"]);
+const MIN_GAP_MS = 50;
+
+export const overlaps = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+const isShown = (el) => !el.hidden && (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
+
+/** The reasons that apply right now, as a Set. Also moves toasts out of the page's way. */
+export function scanAirspace(stage, { modalsOnly = false } = {}) {
+  const doc = stage.ownerDocument; const out = new Set(); const box = stage.getBoundingClientRect();
+  const open = (sel) => [...doc.querySelectorAll(sel)].filter((el) => !stage.contains(el) && !el.contains(stage) && isShown(el));
+  const over = (el) => overlaps(el.getBoundingClientRect(), box);
+  if (open(MODAL).length) out.add("modal");
+  if (modalsOnly) return out;
+  const brBarResizing = (doc.body.dataset.brMidResizing === "1" || doc.body.dataset.brEdgeResizing === "1") && !doc.body.classList.contains("dock-dragging");
+  if ((!brBarResizing && doc.body.matches(DRAG_BODY)) || open(DRAG).length) out.add("drag");
+  if (open(MENU).some(over)) out.add("menu");
+  const own = stage.closest(".ah-cell");
+  const pushDock = doc.body.dataset.tab === "browser";
+  const blockingAh = (c) => {
+    if (c === own || c.contains(stage)) return false;
+    if (c.classList.contains("ah-push")) return false;
+    if (pushDock && c.classList.contains("dock-cell")) return false;
+    return true;
+  };
+  if ((own && !own.classList.contains("ah-open")) || [...doc.querySelectorAll(".ah-cell.ah-open")].some(blockingAh)) out.add("autohide");
+  for (const el of doc.querySelectorAll(DODGE)) {
+    if (!isShown(el)) el.classList.remove(DODGE_CLASS); else if (over(el)) el.classList.add(DODGE_CLASS);
+  }
+  if (open(NOTICE).some(over)) out.add("notice");
+  if (!out.size && box.width > 0 && box.height > 0) { // anything else on top: look at a 4 x 4 grid of points (a divider's wide grab zone is fine)
+    for (let i = 0; i < 16; i++) {
+      const el = doc.elementFromPoint(box.left + box.width * (0.04 + 0.92 * ((i % 4) / 3)), box.top + box.height * (0.04 + 0.92 * (Math.floor(i / 4) / 3)));
+      if (el && !stage.contains(el) && !el.contains(stage) && !el.closest(`${DODGE}, #tooltip, .dock-splitter, .br-edge-splitter, .br-mid-split`)) { out.add("notice"); break; }
+    }
+  }
+  return out;
+}
+
+/** onReason(reason, active) for every change; onLayout() after every look (the stage may have moved). */
+export function createAirspace(stage, { onReason, onLayout = () => {}, isFullscreen = () => false }) {
+  const doc = stage.ownerDocument; const win = doc.defaultView;
+  let on = false; let raf = 0; let timer = 0; let poll = 0; let last = 0; let now = new Set();
+  function look() {
+    raf = 0; if (!on) return;
+    last = performance.now();
+    const next = scanAirspace(stage, { modalsOnly: Boolean(isFullscreen()) });
+    for (const r of REASONS) if (next.has(r) !== now.has(r)) onReason(r, next.has(r));
+    now = next; onLayout();
+  }
+  function soon() {
+    if (!on || raf || timer) return;
+    const wait = MIN_GAP_MS - (performance.now() - last);
+    if (wait <= 0) raf = win.requestAnimationFrame(look);
+    else timer = setTimeout(() => { timer = 0; raf = win.requestAnimationFrame(look); }, wait);
+  }
+  const mo = new MutationObserver(soon); const ro = new ResizeObserver(soon);
+  const EVENTS = ["transitionend", "animationend", "scroll"];
+  return {
+    get reasons() { return [...now]; }, look, soon,
+    start() {
+      if (on) return; on = true;
+      mo.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden", "style", "open"] });
+      ro.observe(stage); win.addEventListener("resize", soon);
+      for (const t of EVENTS) doc.addEventListener(t, soon, true);
+      poll = setInterval(soon, 500); // a stage that only moved fires none of the above
+      look();
+    },
+    stop() {
+      if (!on) return; on = false;
+      mo.disconnect(); ro.disconnect(); win.removeEventListener("resize", soon);
+      for (const t of EVENTS) doc.removeEventListener(t, soon, true);
+      clearInterval(poll); clearTimeout(timer); win.cancelAnimationFrame(raf); timer = 0; raf = 0;
+      for (const el of doc.querySelectorAll(`.${DODGE_CLASS}`)) el.classList.remove(DODGE_CLASS);
+      for (const r of now) onReason(r, false);
+      now = new Set();
+    },
+  };
+}

@@ -131,7 +131,7 @@ describe("v1.2.31 tight two-row composer drag geometry (headless Chrome)", { ski
 
     // Reload and confirm the tight two-row height survives
     await page.evaluate(`location.reload(), true`);
-    await page.waitFor(`!!document.querySelector("#composerBox") && !!document.querySelector("#btnModel")`, 10_000);
+    await page.waitFor(`!!window.__hmd && !!document.querySelector("#composerBox") && !!document.querySelector("#btnModel")`, 10_000); // the markup is static: wait for app.js too
     await waitTwoFrames(page);
     const reloaded = await measure();
     assert.equal(reloaded.multi, true, "tight two-row survives reload");

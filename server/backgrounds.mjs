@@ -18,7 +18,7 @@ export const BG_TRANSITIONS = Object.freeze(["crossfade", "kenburns", "slide", "
 export const BG_ORDERS = Object.freeze(["shuffle", "sequential"]);
 export const PANEL_BG_MODES = Object.freeze(["global", "none", "image", "slideshow"]);
 /** Every dock panel that can carry its own background ("sidebar" / "usage" are accepted aliases). */
-export const BG_PANEL_IDS = Object.freeze(["chat", "threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal", "browser", "scheduled", "arcade", "metrics"]);
+export const BG_PANEL_IDS = Object.freeze(["chat", "threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal", "browser", "scheduled", "arcade", "sketch", "metrics"]);
 export const BG_PANEL_ALIASES = Object.freeze({ sidebar: "threads", usage: "charts" });
 export const SLIDE_EXTS = Object.freeze([".png", ".jpg", ".jpeg", ".webp", ".avif"]);
 export const SLIDE_MIME = Object.freeze({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".avif": "image/avif" });

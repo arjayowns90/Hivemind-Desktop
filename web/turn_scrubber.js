@@ -113,6 +113,31 @@ export function activeTurnAt(tops, y) {
 export const scrubberFits = ({ paneW, gap, turns }) => turns >= 2 && paneW >= MIN_PANE_W && gap >= MIN_GAP_PX;
 
 /**
+ * Pure: compute horizontal translateX shift (CSS px) for #turnScrubber when an auto-hide sidebar opens over the chat
+ * pane, so the turn-history dots smoothly glide inward right beside the opening sidebar and back to 0 when closed or
+ * pinned (Auto-Hide OFF). Handles both left and right auto-hide sidebars without overlapping or clipping.
+ */
+export function scrubberAutoHideShift({
+  leftOpen = false, leftOverlayRight = null,
+  rightOpen = false, rightOverlayLeft = null,
+  railLeft = 0, railWidth = 20, hostWidth = 0, pad = 10,
+} = {}) {
+  const w = Math.max(railWidth, Number(hostWidth) || 0);
+  const railRight = railLeft + railWidth;
+  if (leftOpen && Number.isFinite(leftOverlayRight) && leftOverlayRight > railLeft - 8) {
+    const need = Math.round(leftOverlayRight - railLeft + pad);
+    const maxShift = Math.max(0, Math.round(w - railRight - 8));
+    return Math.max(0, Math.min(maxShift, need));
+  }
+  if (rightOpen && Number.isFinite(rightOverlayLeft) && rightOverlayLeft < railRight + 8) {
+    const need = Math.round(railRight + pad - rightOverlayLeft);
+    const maxShift = Math.max(0, Math.round(railLeft - 8));
+    return -Math.max(0, Math.min(maxShift, need));
+  }
+  return 0;
+}
+
+/**
  * createTurnScrubber({ host, scroller, list, getMessages(), textOf(m), threadKey() }) -> { update(), jumpTo(turn), state(), destroy() }
  * host = the positioned chat pane (#view-chat), scroller = #chatScroll, list = #chatList. Nothing runs synchronously
  * except building the (hidden) rail element; all reads happen in requestAnimationFrame.
@@ -123,6 +148,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   const doc = host.ownerDocument; const win = doc.defaultView;
   const raf = (fn) => (win.requestAnimationFrame ? win.requestAnimationFrame(fn) : win.setTimeout(fn, 16));
   const rail = doc.createElement("nav");
+  if (!doc.getElementById("turnScrubber")) rail.id = "turnScrubber";
   rail.className = "turn-scrubber"; rail.hidden = true;
   rail.setAttribute("aria-label", "Chat turns"); rail.setAttribute("data-no-drag", ""); rail.setAttribute("data-no-hold", ""); rail.tabIndex = 0;
   rail.innerHTML = `<div class="ts-track"></div><div class="ts-card" role="tooltip" hidden><div class="ts-title"></div><div class="ts-snip"></div><div class="ts-foot"><span class="ts-count"></span><span class="ts-time"></span></div></div>`;
@@ -152,13 +178,57 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     return activeTurnAt(tops, scroller.scrollTop + Math.min(120, scroller.clientHeight * 0.3));
   }
 
+  let lastBaseLeft = 0;
+  let lastHostW = 0;
+
+  function syncAutoHideShift() {
+    if (destroyed) return;
+    const dock = doc.getElementById("dock");
+    const openLeft = dock?.querySelector('.dock-cell.ah-cell[data-ah="left"].ah-open') || null;
+    const openRight = dock?.querySelector('.dock-cell.ah-cell[data-ah="right"].ah-open') || null;
+    if (!openLeft && !openRight) {
+      rail.style.removeProperty("--ts-ah-shift");
+      delete rail.dataset.ahShift;
+      return;
+    }
+    const hr = host.getBoundingClientRect();
+    const zoom = (hr.width && host.offsetWidth ? hr.width / host.offsetWidth : 1) || 1;
+    const hostWidth = lastHostW || (hr.width / zoom);
+    let leftOverlayRight = null;
+    if (openLeft) {
+      const cr = openLeft.getBoundingClientRect();
+      const sz = parseFloat(openLeft.style.getPropertyValue("--ah-size")) || 0;
+      if (sz > 0) leftOverlayRight = (cr.left - hr.left) / zoom + sz;
+    }
+    let rightOverlayLeft = null;
+    if (openRight) {
+      const cr = openRight.getBoundingClientRect();
+      const sz = parseFloat(openRight.style.getPropertyValue("--ah-size")) || 0;
+      if (sz > 0) rightOverlayLeft = (cr.right - hr.left) / zoom - sz;
+    }
+    const shift = scrubberAutoHideShift({
+      leftOpen: Boolean(openLeft), leftOverlayRight,
+      rightOpen: Boolean(openRight), rightOverlayLeft,
+      railLeft: lastBaseLeft, railWidth: 20, hostWidth,
+    });
+    if (shift) {
+      rail.style.setProperty("--ts-ah-shift", `${shift}px`);
+      rail.dataset.ahShift = shift > 0 ? "right" : "left";
+    } else {
+      rail.style.removeProperty("--ts-ah-shift");
+      delete rail.dataset.ahShift;
+    }
+  }
+
   function frame() {
     if (destroyed) return;
     const sr = scroller.getBoundingClientRect(); const lr = list.getBoundingClientRect(); const hr = host.getBoundingClientRect();
-    const gap = lr.left - sr.left;
-    if (!scrubberFits({ paneW: sr.width, gap, turns: turns.length }) || sr.height < 120) { if (!rail.hidden) { rail.hidden = true; hideCard(); } return; }
+    const zoom = (hr.width && host.offsetWidth ? hr.width / host.offsetWidth : 1) || 1;
+    const paneW = sr.width / zoom;
+    const gap = (lr.left - sr.left) / zoom;
+    if (!scrubberFits({ paneW, gap, turns: turns.length }) || sr.height / zoom < 120) { if (!rail.hidden) { rail.hidden = true; hideCard(); } return; }
     const nextActive = computeActive();
-    const maxMarks = Math.max(4, Math.min(MAX_MARKS, Math.floor((sr.height - 60) / MARK_STEP_TICK)));
+    const maxMarks = Math.max(4, Math.min(MAX_MARKS, Math.floor((sr.height / zoom - 60) / MARK_STEP_TICK)));
     // the marks never move under the pointer, except once an explicit jump has landed (the rail re-centers on it)
     const landed = jumpTarget >= 0 && nextActive === jumpTarget;
     if (landed) jumpTarget = -1;
@@ -167,10 +237,13 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     active = nextActive;
     // geometry: centered in the scroller's height, horizontally centered in the left gap (max 30 px from the edge)
     const railH = layout.marks.reduce((h, m) => h + (m.kind === "dot" ? MARK_STEP_DOT : MARK_STEP_TICK), 0) + (layout.capTop ? 14 : 0);
-    const left = Math.round(sr.left - hr.left + Math.min(30, gap / 2) - 10);
-    const top = Math.round(sr.top - hr.top + Math.max(12, (sr.height - railH) / 2));
+    const left = Math.round((sr.left - hr.left) / zoom + Math.min(30, gap / 2) - 10);
+    const top = Math.round((sr.top - hr.top) / zoom + Math.max(12, (sr.height / zoom - railH) / 2));
+    lastBaseLeft = left;
+    lastHostW = hr.width / zoom;
     rail.style.left = `${left}px`; rail.style.top = `${top}px`; rail.style.height = `${railH}px`;
-    rail.style.setProperty("--ts-card-max", `${Math.max(180, Math.min(CARD_W, Math.round(lr.right - sr.left - left - 40)))}px`);
+    rail.style.setProperty("--ts-card-max", `${Math.max(180, Math.min(CARD_W, Math.round((lr.right - sr.left) / zoom - left - 40)))}px`);
+    syncAutoHideShift();
     const am = markIndexOf(layout.marks, active);
     const html = [];
     if (layout.capTop) html.push(`<button type="button" tabindex="-1" class="ts-cap" data-ts-cap aria-label="Jump to the first turn">^</button>`);
@@ -277,6 +350,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   rail.addEventListener("pointerdown", (e) => {
     stop(e); if (e.button !== 0) return;
     e.preventDefault();
+    rail.dataset.scrubbing = "1";
     if (e.target.closest("[data-ts-cap]")) { scrubbing = { cap: true }; return; }
     scrubbing = { id: e.pointerId };
     try { rail.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
@@ -289,6 +363,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     const i = nearestMark(e.clientY); if (i >= 0 && i !== hover) showCard(i);
   });
   const endScrub = (e, commit) => {
+    delete rail.dataset.scrubbing;
     const s = scrubbing; scrubbing = null; if (!s) return;
     try { rail.releasePointerCapture?.(e.pointerId); } catch { /* not captured */ }
     if (!commit) return;
@@ -319,6 +394,8 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   const offIdle = typeof onIdle === "function" ? onIdle(() => { if (staleTops) { staleTops = false; scheduleMeasure(); } }) : null;
   ro?.observe(host); ro?.observe(scroller); ro?.observe(list);
   win.addEventListener("resize", scheduleMeasure);
+  const onAutoHide = () => syncAutoHideShift();
+  doc.addEventListener("hmd-autohide", onAutoHide);
 
   /** Re-read the messages (after every chat render); cheap when nothing changed. */
   function update() {
@@ -336,6 +413,6 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   return {
     update, jumpTo, el: rail,
     state: () => ({ visible: !rail.hidden, turns: turns.length, active, marks: layout.marks.map((m) => ({ ...m })), capTop: layout.capTop, hover }),
-    destroy() { destroyed = true; cancelSettle(); if (typeof offIdle === "function") offIdle(); ro?.disconnect(); scroller.removeEventListener("scroll", onScroll); win.removeEventListener("resize", scheduleMeasure); rail.remove(); },
+    destroy() { destroyed = true; delete rail.dataset.scrubbing; cancelSettle(); if (typeof offIdle === "function") offIdle(); ro?.disconnect(); scroller.removeEventListener("scroll", onScroll); win.removeEventListener("resize", scheduleMeasure); doc.removeEventListener("hmd-autohide", onAutoHide); rail.remove(); },
   };
 }

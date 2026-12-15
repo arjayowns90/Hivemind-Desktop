@@ -88,7 +88,7 @@ describe("full-monitor click-through splash", () => {
     assert.match(body, /splash\.set_position\(PhysicalPosition::new\(pos\.x, pos\.y\)\)/);
     assert.match(body, /splash\.set_size\(PhysicalSize::new\(size\.width, size\.height\)\)/);
     assert.ok(!LIB.includes("fit_splash_to_work_area"), "old work-area clamp removed");
-    assert.match(LIB, /if let Some\(splash\) = app\.get_webview_window\("splash"\) \{\n\s+fit_splash_to_monitor\(&splash\);\n\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/, "runs at startup before boot");
+    assert.match(LIB, /if let Some\(splash\) = app\.get_webview_window\("splash"\) \{\n\s+(?:if test_background_mode\(\) \{\n\s+let _ = splash\.close\(\);\n\s+\} else \{\n\s+)?fit_splash_to_monitor\(&splash\);\n(?:\s+\}\n)?\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/, "runs at startup before boot");
   });
 
   test("click-through on startup, clickable again in fail() for the Quit button", () => {
@@ -130,14 +130,14 @@ describe("full-monitor click-through splash", () => {
 });
 
 describe("v1.2.17 release hygiene", () => {
-  test("version 1.2.33 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.0 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
+    assert.equal(pkg.version, "1.3.0");
     assert.match(pkg.scripts.test, /tests\/v1217_group_fullsplash\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.17") > 0 && cl.indexOf("## v1.2.17") < cl.indexOf("## v1.2.16"));
     const entry = cl.slice(cl.indexOf("## v1.2.17"), cl.indexOf("## v1.2.16"));

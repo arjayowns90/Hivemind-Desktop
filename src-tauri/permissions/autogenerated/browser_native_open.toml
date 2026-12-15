@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-native-open"
+description = "Enables the browser_native_open command without any pre-configured scope."
+commands.allow = ["browser_native_open"]
+
+[[permission]]
+identifier = "deny-browser-native-open"
+description = "Denies the browser_native_open command without any pre-configured scope."
+commands.deny = ["browser_native_open"]

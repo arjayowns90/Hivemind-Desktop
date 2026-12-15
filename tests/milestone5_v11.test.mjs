@@ -96,15 +96,15 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(lib, /\*g = Some\(\(port, token\.clone\(\)\)\)/, "endpoint remembered at boot");
     assert.match(lib, /generate_handler!\[[^\]]*win_open_popout[^\]]*\]/);
     const caps = JSON.parse(read("src-tauri", "capabilities", "default.json"));
-    assert.ok(caps.windows.includes("popout-*"), "pop-out windows get the window-control capability");
+    assert.ok(caps.webviews.includes("popout-*"), "pop-out windows get the window-control capability");
     const app = read("web", "app.js");
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.2.33 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+  test("version 1.3.0 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -271,7 +271,7 @@ describe("TASK 4: FlexLayout tree model", () => {
   const minimal = F.builtinTree("Minimalist Gen 1");
 
   test("14 dockable panels (v1.2 adds Commands, v1.2.1 Scheduled, v1.2.18 merges Projects into Threads, v1.2.22 Browser); every built-in profile is valid and contains all 14", () => {
-    assert.deepEqual([...F.PANEL_IDS], ["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "charts", "models", "protocol", "bees", "commands"]);
+    assert.deepEqual([...F.PANEL_IDS], ["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "charts", "models", "protocol", "bees", "commands"]);
     assert.deepEqual([...F.BUILTIN_PROFILE_NAMES], ["Minimalist Gen 1", "Command Center Gen 2", "Coding Focus", "Monitoring", "Compact Dock"]);
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
@@ -283,7 +283,7 @@ describe("TASK 4: FlexLayout tree model", () => {
   test("default Minimalist Gen 1 = the Mock 1 v2 3-column layout (+ v1.2 Commands strip above Chat)", () => {
     assert.equal(minimal.type, "row"); assert.deepEqual(minimal.sizes, [14, 46, 40]);
     assert.deepEqual(F.listPanels(minimal.children[0]), ["threads", "metrics"]);
-    assert.deepEqual(minimal.children[1], { type: "col", sizes: [7, 93], children: [{ type: "tabs", active: "commands", panels: ["commands"] }, { type: "tabs", active: "chat", panels: ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"] }] });
+    assert.deepEqual(minimal.children[1], { type: "col", sizes: [7, 93], children: [{ type: "tabs", active: "commands", panels: ["commands"] }, { type: "tabs", active: "chat", panels: ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"] }] });
     assert.deepEqual(F.listPanels(minimal.children[2]), ["charts", "models", "protocol", "bees"]);
     assert.deepEqual(F.visiblePanels(minimal), ["threads", "metrics", "commands", "chat", "charts", "models", "protocol", "bees"]);
   });
@@ -314,7 +314,7 @@ describe("TASK 4: FlexLayout tree model", () => {
     const fl = F.splitDrop(cd, "terminal", "chat", "bottom");
     assert.equal(fl.type, "col"); assert.equal(fl.children.length, 4, "col flattening"); assert.deepEqual(fl.children[2], { type: "tabs", active: "terminal", panels: ["terminal"] }); assert.equal(fl.sizes[1], fl.sizes[2]);
     const b = F.splitDrop(minimal, "diffs", "chat", "bottom");
-    assert.equal(b.children[1].type, "col"); assert.deepEqual(F.listPanels(b.children[1]), ["commands", "chat", "plan", "terminal", "browser", "board", "arcade", "scheduled", "diffs"]);
+    assert.equal(b.children[1].type, "col"); assert.deepEqual(F.listPanels(b.children[1]), ["commands", "chat", "plan", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "diffs"]);
     const lft = F.splitDrop(minimal, "bees", "threads", "left");
     assert.equal(lft.children[0].type, "col"); assert.equal(lft.children[0].children[0].type, "row", "threads wrapped in a row inside the left column"); assert.deepEqual(F.listPanels(lft.children[0].children[0]), ["bees", "threads"]);
     const edge = F.splitDrop(minimal, "terminal", F.ROOT_TARGET, "bottom");
@@ -428,7 +428,7 @@ const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {
   test("defaults", () => {
-    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", cliIcons: {} });
+    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", cliIcons: {}, chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10 });
     assert.deepEqual([...PROVIDER_COLOR_KEYS], ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
   });
   test("valid patches merge; colors are lower-cased; providerColors replace (empty = Reset Defaults)", () => {

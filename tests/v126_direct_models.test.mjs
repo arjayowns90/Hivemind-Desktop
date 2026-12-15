@@ -450,6 +450,9 @@ describe("3. Direct model chat: exact CLI + model + effort, zero Queen calls, fu
 
   test("switching back to 👑 Queen Bee: Queen runs fresh with the recent history (sees the direct replies), then resumes again", async () => {
     const o = makeOrch({ respond: (c) => (c.providerId === "fable" ? okRun(reply("Queen here"), { sessionId: "queen-sess-2" }) : okRun("SECRET-DIRECT-FACT 42", { sessionId: "sess-claude-1" })) });
+    // v1.3.0 Wave 2 enforces the SAVE lock on Fast Coordinator's default claude slot (spilling routine turns to codex);
+    // this test verifies Deep Queen (fable) session handoff & resume directly.
+    o.store.updateSettings({ fastCoordinatorEnabled: false });
     const tid = o.thread(null);
     o.store.setCliSession(tid, "claude", "queen-sess-1"); // the Queen already had a native session on this thread
     o.store.addMessage(tid, { role: "queen", text: "earlier queen reply", meta: { providerId: "fable" } });
@@ -551,6 +554,7 @@ describe("3b. v1.2.6 sign-off: read-only generic CLIs, scheduled runs, no-effort
 
   test("scheduled runs on a pinned thread always take the Hive path (Queen + SAVE lock), never the direct model", async () => {
     const o = makeOrch({ respond: queenOrWorker });
+    o.store.updateSettings({ fastCoordinatorEnabled: false });
     const tid = o.thread(SONNET); // claude seat is SAVE
     o.store.setPermission(tid, "turbo");
     const r = await o.send(tid, "nightly task", { scheduled: true });
@@ -706,13 +710,13 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.2.33 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.3.0 everywhere; CHANGELOG v1.2.6; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.6$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v126_direct_models\.test\.mjs/);

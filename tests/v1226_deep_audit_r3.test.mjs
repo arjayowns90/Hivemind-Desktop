@@ -802,7 +802,7 @@ describe("R3-10. races: Chrome kill awaited before relaunch, Stop hold kept for 
     clearInterval(iv);
     assert.equal(r.pid, 999_999);
     if (isWin) assert.ok(ticks >= 1, `timers kept firing while taskkill ran (${ticks})`);
-    assert.match(read("server", "index.mjs"), /process\.on\("exit", \(\) => \{[\s\S]{0,300}process\.kill\(pid\)/, "only the exit hook kills synchronously");
+    assert.match(read("server", "index.mjs"), /process\.on\("exit", \(\) => \{[\s\S]{0,300}browserEngine\.killOnExit\(\)/, "the exit hook kills what is left (v1.2.34: the whole Chrome tree, without blocking)");
   });
 });
 

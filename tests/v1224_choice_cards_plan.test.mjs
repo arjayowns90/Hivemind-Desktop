@@ -140,14 +140,14 @@ describe("v1.2.24 unit: planned.md atomic helpers & LAYOUT_VERSION 4", () => {
   });
 
   test("LAYOUT_VERSION 4 adds 'plan' to PANEL_IDS / STAGE_PANELS and migrates v1..v3 trees once", () => {
-    assert.equal(F.LAYOUT_VERSION, 4);
-    assert.equal(F.PANEL_IDS.length, 15);
+    assert.equal(F.LAYOUT_VERSION, 5);
+    assert.equal(F.PANEL_IDS.length, 16);
     assert.ok(F.PANEL_IDS.includes("plan"));
     assert.ok(F.STAGE_PANELS.includes("plan"));
     assert.equal(F.PANEL_TITLES.plan, "Plan");
     const v3Saved = { version: 3, active: "Custom", profiles: { Custom: { type: "tabs", panels: ["chat", "diffs", "browser"] } } };
     const migrated = F.migrateLayout(v3Saved);
-    assert.equal(migrated.version, 4);
+    assert.equal(migrated.version, 5);
     assert.ok(F.hasPanel(migrated.profiles.Custom, "plan"), "v3 saved layout gains plan once");
     const v4Closed = { version: 4, active: "Custom", profiles: { Custom: { type: "tabs", panels: ["chat", "diffs", "browser"] } } };
     assert.ok(!F.hasPanel(F.migrateLayout(v4Closed).profiles.Custom, "plan"), "v4 layout with plan closed keeps it closed");
@@ -255,12 +255,12 @@ describe("v1.2.24 version, changelog, sparking tray wiring & privacy", () => {
     assert.match(read("src-tauri", "capabilities", "default.json"), /"allow-win-set-tray-busy"/);
     assert.match(read("web", "app.js"), /shellInvoke\("win_set_tray_busy", \{ busy, detail \}\)/);
   });
-  test("version 1.2.33 everywhere + CHANGELOG entry + zero personal paths", () => {
+  test("version 1.3.0 everywhere + CHANGELOG entry + zero personal paths", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
     assert.match(read("CHANGELOG.md"), /## v1\.2\.29/);
     assert.match(pkg.scripts.test, /tests\/v1224_choice_cards_plan\.test\.mjs/);
     assert.doesNotMatch(read("tests", "v1224_choice_cards_plan.test.mjs"), /[A-Z]:\\\\Users\\\\|\/Users\/|\/home\//);

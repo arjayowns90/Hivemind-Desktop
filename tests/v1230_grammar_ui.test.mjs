@@ -78,7 +78,16 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
     demo = await startDemo({
       port: 0,
       names: { user: "Demo", projects: ["acme-web-app"] },
-      serverOptions: { requireAuth: true, runners: fake.runners },
+      serverOptions: {
+        requireAuth: true,
+        runners: fake.runners,
+        hardwareOptions: {
+          probe: async () => ({ cpuModel: "Test CPU", cpuCores: 8, totalRamGb: 32, gpuModel: "Test GPU", vramTotalGb: 16, platform: "win32", detectedAt: Date.now() }),
+          gpuLiveProbe: async () => ({ gpuPct: 10, vramUsed: 2 * 1024 ** 3 }),
+          freemem: () => 16 * 1024 ** 3,
+          totalmem: () => 32 * 1024 ** 3,
+        },
+      },
     });
     ({ store } = demo.app);
     for (const w of store.state.workers) if (["working", "queued", "starting"].includes(w.status)) store.upsertWorker({ id: w.id, status: "done", endedAt: Date.now() });
@@ -116,15 +125,15 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
 
   const readComposer = () => page.evaluate(`(() => {
     const c = document.getElementById("composer");
-    const b = document.getElementById("btnFixGrammar");
     const u = document.getElementById("spellUndo");
     const t = document.getElementById("toast");
     return {
       value: c.value,
       selStart: c.selectionStart,
       selEnd: c.selectionEnd,
-      busy: b.classList.contains("busy"),
-      ariaBusy: b.getAttribute("aria-busy"),
+      busy: c.dataset.grammarBusy === "1",
+      hasDictateBtn: Boolean(document.getElementById("btnDictate")),
+      hasOldGrammarBtn: Boolean(document.getElementById("btnFixGrammar")),
       undoVisible: !u.hidden,
       undoText: u.textContent || "",
       toastVisible: !t.hidden,
@@ -133,13 +142,33 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
     };
   })()`);
 
-  test("button triggers Fix grammar, shows Undo hint, ONE Ctrl+Z restores original, nothing sent", async () => {
+  async function clickContextFixGrammar() {
+    await page.evaluate(`(() => {
+      const c = document.getElementById("composer");
+      const r = c.getBoundingClientRect();
+      c.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 12 }));
+      return true;
+    })()`);
+    await page.waitFor(`Array.from(document.querySelectorAll(".cmenu button, .ctx-menu button, [role='menuitem']")).some(b => /grammar/i.test(b.textContent || ""))`, 4000);
+    await page.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll(".cmenu button, .ctx-menu button, [role='menuitem']")).find(b => /grammar/i.test(b.textContent || ""));
+      if (!btn) throw new Error("Fix grammar menu item not found");
+      btn.click();
+      return true;
+    })()`);
+  }
+
+  test("right-click menu triggers Fix grammar (chat box slot now holds Dictate), shows Undo hint, ONE Ctrl+Z restores original, nothing sent", async () => {
     fake.starts.length = 0;
     fake.setMode("auto", "Please receive the report soon.");
     const msgCountBefore = store.getMessages(tid).length;
 
     await setComposerText("Please recieve teh report soon");
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
+    const pre = await readComposer();
+    assert.equal(pre.hasDictateBtn, true, "#btnDictate occupies the chat-box slot");
+    assert.equal(pre.hasOldGrammarBtn, false, "#btnFixGrammar moved out of the chat box into right-click menu");
+
+    await clickContextFixGrammar();
     await page.waitFor(`document.getElementById("composer").value === "Please receive the report soon."`, 8000);
 
     const afterFix = await readComposer();
@@ -178,20 +207,22 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
     fake.setMode("hold");
 
     await setComposerText("We recieve teh logs");
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
-    await page.waitFor(`document.getElementById("btnFixGrammar").classList.contains("busy")`, 5000);
+    await clickContextFixGrammar();
+    await page.waitFor(`document.getElementById("composer").dataset.grammarBusy === "1"`, 5000);
+    for (let i = 0; i < 100 && fake.starts.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(fake.starts.length >= 1, "grammar run started on backend");
 
     const mid = await readComposer();
     assert.equal(mid.busy, true);
-    assert.equal(mid.ariaBusy, "true");
 
-    // Click again to cancel
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
-    await page.waitFor(`!document.getElementById("btnFixGrammar").classList.contains("busy")`, 5000);
+    // Trigger again via right-click Cancel grammar fix (or shortcut) to cancel
+    await clickContextFixGrammar();
+    await page.waitFor(`document.getElementById("composer").dataset.grammarBusy !== "1"`, 5000);
 
     const afterCancel = await readComposer();
     assert.equal(afterCancel.busy, false);
     assert.equal(afterCancel.value, "We recieve teh logs", "text left untouched on cancel");
+    for (let i = 0; i < 100 && fake.stops.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
     assert.ok(fake.stops.length >= 1, "backend stopRun called on client abort");
   });
 
@@ -203,7 +234,7 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
     const end = start + "teh second".length;
 
     await setComposerText(full, start, end);
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
+    await clickContextFixGrammar();
     await page.waitFor(`document.getElementById("composer").value === "Keep teh first, fix the second, keep teh third."`, 8000);
 
     assert.equal(fake.starts.length, 1);
@@ -217,15 +248,17 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
     fake.starts.length = 0;
     fake.setMode("hold");
     await setComposerText("Teh initial draft");
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
-    await page.waitFor(`document.getElementById("btnFixGrammar").classList.contains("busy")`, 5000);
+    await clickContextFixGrammar();
+    await page.waitFor(`document.getElementById("composer").dataset.grammarBusy === "1"`, 5000);
+    for (let i = 0; i < 100 && fake.starts.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(fake.starts.length >= 1, "grammar run started on backend");
 
     // User edits the composer while waiting
     await setComposerText("Teh initial draft with my new thought");
     const runId = fake.starts[0].runId;
     fake.resolveHeld(runId, { ok: true, code: 0, stopped: false, text: "The initial draft.", steps: [] });
 
-    await page.waitFor(`!document.getElementById("btnFixGrammar").classList.contains("busy")`, 5000);
+    await page.waitFor(`document.getElementById("composer").dataset.grammarBusy !== "1"`, 5000);
     const st = await readComposer();
     assert.equal(st.value, "Teh initial draft with my new thought", "edited text was NOT overwritten");
     assert.match(st.toastText, /discarded/i);
@@ -234,14 +267,14 @@ describe("Fix grammar UI: button, shortcut, busy/cancel, Ctrl+Z, selection, race
   test("unchanged reply shows 'No changes needed' and failure shows plain error without touching text", async () => {
     fake.setMode("unchanged");
     await setComposerText("Already clean.");
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
+    await clickContextFixGrammar();
     await page.waitFor(`document.getElementById("toast").textContent.includes("No changes needed")`, 8000);
     let st = await readComposer();
     assert.equal(st.value, "Already clean.");
 
     fake.setMode("fail");
     await setComposerText("Still broken teh text");
-    await page.evaluate(`document.getElementById("btnFixGrammar").click()`);
+    await clickContextFixGrammar();
     await page.waitFor(`document.getElementById("toast").classList.contains("err")`, 8000);
     st = await readComposer();
     assert.equal(st.value, "Still broken teh text", "failure leaves text untouched");

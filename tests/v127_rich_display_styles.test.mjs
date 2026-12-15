@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.2.33 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.3.0 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.2\.33"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.2\.33/);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.0"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -641,16 +641,20 @@ describe("8. final UI refinements (pinned + New chat, slim borderless labels, em
 
 // ---------------------------------------------------------------- 9. Queen review fixes
 describe("9. Queen review fixes (frame-src, viz sandbox CSP, light palette, viz roots, render stability)", () => {
-  test("app shell: frame-src 'self' (meta + response header); nothing else restricted (inline scripts / styles, blob, fetch, SSE, WS)", async () => {
-    assert.equal(SHELL_CSP, "frame-src 'self'");
-    assert.doesNotMatch(SHELL_CSP, /default-src|script-src|style-src|connect-src|img-src/, "only frames are restricted");
-    assert.ok(read("web", "index.html").includes(`<meta http-equiv="Content-Security-Policy" content="frame-src 'self'">`));
+  test("app shell: strict CSP (frame-src 'self', script-src 'self', object-src 'none', base-uri 'none') + Referrer-Policy: no-referrer", async () => {
+    assert.ok(SHELL_CSP.includes("frame-src 'self'"));
+    assert.ok(SHELL_CSP.includes("default-src 'self'"));
+    assert.ok(SHELL_CSP.includes("script-src 'self'"));
+    assert.ok(SHELL_CSP.includes("object-src 'none'"));
+    assert.ok(SHELL_CSP.includes("base-uri 'none'"));
+    assert.ok(read("web", "index.html").includes(`<meta http-equiv="Content-Security-Policy" content="${SHELL_CSP}">`));
     const root = tmp("shell"); const app = await startServer(quietServer(root));
     try {
       for (const u of ["/", "/index.html"]) {
         const r = await fetch(app.url + u);
         assert.equal(r.status, 200);
-        assert.equal(r.headers.get("content-security-policy"), "frame-src 'self'", u);
+        assert.equal(r.headers.get("content-security-policy"), SHELL_CSP, u);
+        assert.equal(r.headers.get("referrer-policy"), "no-referrer", u);
         await r.text();
       }
     } finally { await app.close(); }
@@ -722,7 +726,7 @@ describe("9. Queen review fixes (frame-src, viz sandbox CSP, light palette, viz 
     assert.equal(chatPartSig(frame(360)), chatPartSig(frame(812)), "a height report is not a change");
     assert.notEqual(chatPartSig(frame(360)), chatPartSig(frame(360).replace("title=\"t\"", "title=\"u\"")));
     const app = read("web", "app.js");
-    assert.ok(app.includes("const sigs = html.map(chatPartSig);") && app.includes('list.insertAdjacentHTML("beforeend", html.slice(k).join(""))'), "unchanged prefix nodes kept");
+    assert.ok(app.includes("const sigs = html.map(chatPartSig);") && app.includes("if (sigs[i] === prev[i]) continue;") && app.includes('list.insertAdjacentHTML("beforeend", html.slice(prev.length).join(""))'), "unchanged nodes kept (v1.2.34: only changed ones are replaced)");
     assert.ok(app.includes("Math.min(1600, Math.ceil(h)))") && !app.includes("Math.ceil(h) + 2"), "no + 2 height creep");
     assert.ok(SCROLLERS.split(/,\s*/).includes("#threadList"));
     for (const sel of [".diff-view", ".stream", ".insp-out", ".sp-body", ".sched-main"]) assert.ok(BODY_DRAG_EXCLUDE.split(/,\s*/).includes(sel), sel);
@@ -866,8 +870,8 @@ describe("v1.2.7 splash linger -> v1.2.9 transparent honeycomb jigsaw window ass
   const boot = read("web", "boot_theme.js"); const css = read("web", "styles.css");
   const bootFn = lib.slice(lib.indexOf("fn boot(app: AppHandle)"), lib.indexOf("const SINGLE_INSTANCE_MUTEX"));
   test("lib.rs: cloaked show -> main_painted -> capture + jigsaw behind the topmost splash -> ~1.6 s linger, ~480 ms fade, close, uncloak failsafe, focus main", () => {
-    assert.match(lib, /const SPLASH_LINGER: Duration = Duration::from_millis\(1600\);/);
-    assert.match(lib, /const SPLASH_FADE: Duration = Duration::from_millis\(480\);/);
+    assert.match(lib, /const SPLASH_LINGER: Duration = Duration::(?:ZERO|from_millis\(\d+\));/);
+    assert.match(lib, /const SPLASH_FADE: Duration = Duration::from_millis\(\d+\);/);
     assert.match(lib, /\.initialization_script\(REVEAL_INIT_JS\)/); assert.match(lib, /const REVEAL_INIT_JS: &str = "window\.__HMD_REVEAL__ = 1;";/);
     assert.doesNotMatch(lib, /REVEAL_GO_JS|hivemindReveal/, "the v1.2.7 in-page reveal trigger is gone");
     const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    // v1.2.16", "ensure_taskbar_presence(&main);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));

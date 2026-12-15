@@ -244,7 +244,7 @@ describe("v1.2.30 (d) expired weekly -> 0 % red bar + Claude Code OAuth usage", 
     const fable = { source: "claude-cli", weeklyPct: 97, weeklyResetsAt: now - 60_000, weeklyAt: now - 8 * 864e5, fiveHPct: 12, fiveHResetsAt: now + 3.6e6, fiveHAt: now - 1000, at: now - 1000 };
     assert.equal(normalizeReading(fable, now).weeklyPct, 0);
     const t = buildTelemetry({ providers, readings: { fable, claude: { ...fable, weeklyPct: 40, weeklyResetsAt: now + 864e5 } }, nowMs: now });
-    assert.equal(t.providers.fable.weeklyPct, 0); assert.equal(t.providers.fable.weeklyResetPassed, true); assert.equal(t.providers.fable.weeklyResetsAt, null);
+    assert.equal(t.providers.fable.weeklyPct, 0); assert.equal(t.providers.fable.weeklyResetPassed, true); assert.equal(t.providers.fable.weeklyResetsAt, now - 60_000 + 7 * 864e5, "v1.2.34: the passed weekly reset rolls forward one week");
     assert.equal(t.providers.claude.weeklyResetPassed, false);
     const rows = usageRows(Object.keys(providers).map((id) => ({ id, usage: t.providers[id] })).concat([{ id: "qwen", usage: null }]));
     assert.deepEqual(rows.map((p) => p.id), ["claude", "fable"], "only providers with readings, the same rows in both charts");

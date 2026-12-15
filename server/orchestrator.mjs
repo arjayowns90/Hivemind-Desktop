@@ -11,9 +11,11 @@ import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
-import { pushCheckpoint, patchCheckpoint } from "./checkpoints.mjs";
+import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
 import { createStreamScrubber } from "./keystore.mjs";
-import { detectChatStartIntent, detectChoiceStartIntent, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
+import { detectChatStartIntent, detectChoiceStartIntent, detectProtocolChange, detectChoiceProtocolChange, permissionTargetProtocol, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
+import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
+import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -32,8 +34,103 @@ export const MESSAGE_QUEUE_MAX = 20;
  */
 export const RESUME_FAILURE_RE = /no conversation found|session[^\n]{0,40}not found|not found[^\n]{0,40}session|could not (?:find|resume|load)[^\n]{0,40}(?:session|conversation|thread)|unknown (?:session|thread)|no such (?:session|thread)|thread[^\n]{0,20}not found|invalid session/i;
 export function looksLikeResumeFailure(res) {
-  if (!res || res.ok || res.stopped) return false;
+  if (!res || res.ok || res.stopped || res.stalled) return false; // v1.2.34: a stalled run is not a bad session id
   return !String(res.text || "").trim() || RESUME_FAILURE_RE.test(`${res.stderr || ""}\n${res.error || ""}\n${res.text || ""}`);
+}
+
+/** v1.3.0: live rate-limit / quota / stall / transient spawn error detection for automatic mid-wave failover. */
+const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
+const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|spawn\s+\S+\s+failed|failed\s+to\s+spawn|local\s+model\s+HTTP\s+(?:429|500|502|503|504))\b/i;
+
+export function isRetryableWorkerFailure(res) {
+  if (!res || res.ok || res.stopped || res.userStopped || res.blocked) return false;
+  if (res.stalled === true) return true;
+  if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return true;
+  const hay = `${res.error || ""}\n${res.stderr || ""}\n${String(res.text || "").slice(-1000)}`;
+  return RETRYABLE_RATE_LIMIT_RE.test(hay) || RETRYABLE_SPAWN_RE.test(hay);
+}
+
+/** v1.3.0: accumulate token & cost usage across retries, failovers, and steer relaunches (never overwrite attempt 1). */
+export function sumUsage(a, b) {
+  if (!a) return b ? { ...b } : null;
+  if (!b) return { ...a };
+  const n = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+  const hasCost = (a.costUsd != null && Number.isFinite(Number(a.costUsd))) || (b.costUsd != null && Number.isFinite(Number(b.costUsd)));
+  const costUsd = hasCost ? Math.round(((Number(a.costUsd) || 0) + (Number(b.costUsd) || 0)) * 1e6) / 1e6 : null;
+  const ctx = n(b.contextTokens) || n(a.contextTokens);
+  return {
+    inputTokens: n(a.inputTokens) + n(b.inputTokens),
+    outputTokens: n(a.outputTokens) + n(b.outputTokens),
+    cacheReadTokens: n(a.cacheReadTokens) + n(b.cacheReadTokens),
+    cacheWriteTokens: n(a.cacheWriteTokens) + n(b.cacheWriteTokens),
+    ...(costUsd != null ? { costUsd } : {}),
+    ...(ctx ? { contextTokens: ctx } : {}),
+  };
+}
+
+const TEST_SUMMARY_LINE_RE = /(?:^|\s)(?:ℹ\s*(?:tests|suites|pass|fail|cancelled|skipped)\s+\d+|Tests?:\s+\d+|Test Suites?:\s+\d+|test result:\s+(?:ok|FAILED)\b|\d+\s+(?:passed|failed|passing|failing)\b|\d+\/\d+\s+(?:pass(?:ed|ing)?|files? OK|modules? TDZ-clean)|(?:PASS|FAIL)\s+\S)/i;
+
+/** v1.3.0: extract compact test/check summary lines from worker output for proof-backed Queen sign-off. */
+export function extractTestSummary(text, maxLines = 6, maxChars = 420) {
+  const lines = String(text || "").split(/\r?\n/);
+  const picked = [];
+  const seen = new Set();
+  for (let i = lines.length - 1; i >= 0 && picked.length < maxLines; i--) {
+    const clean = lines[i].replace(/\x1b\[[0-9;]*m/g, "").trim();
+    if (!clean || clean.length > 200 || !TEST_SUMMARY_LINE_RE.test(clean)) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    picked.push(clean);
+  }
+  picked.reverse();
+  const joined = picked.join("\n");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+}
+
+/** v1.3.0: Map backed by StateStore.quotaPaused so paused waves survive restarts cleanly. */
+function createPersistedQuotaMap(store) {
+  const map = new Map();
+  const initial = store?.getQuotaPaused?.();
+  if (initial && typeof initial === "object") {
+    for (const [k, v] of Object.entries(initial)) map.set(k, v);
+  }
+  const sync = () => {
+    try { store?.setQuotaPaused?.(Object.fromEntries(map.entries())); } catch { /* locked disk: keep in-memory */ }
+  };
+  const origSet = map.set.bind(map);
+  const origDel = map.delete.bind(map);
+  const origClr = map.clear.bind(map);
+  map.set = (k, v) => { const r = origSet(k, v); sync(); return r; };
+  map.delete = (k) => { const had = origDel(k); if (had) sync(); return had; };
+  map.clear = () => { if (map.size) { origClr(); sync(); } };
+  return map;
+}
+
+const projectWriteKey = (project) => {
+  if (!project?.path) return null;
+  const norm = path.resolve(String(project.path)).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+};
+
+/**
+ * v1.2.34: headless agy cannot ask for shell approval. A read-only run that calls run_command is auto-denied, aborts its
+ * turn and returns an empty reply, so every read-only agy prompt (Queen, Fast Coordinator, Scout, Direct) starts with this.
+ */
+export const AGY_READONLY_NOTE = "You are running in read-only headless mode without shell approval — NEVER call `run_command` (it aborts the turn); use ONLY file-read/search tools (`read_file`/`view_file`, `grep_search`, `find_by_name`, `list_dir`).";
+
+/** v1.2.34: did agy abort this run because a tool needed an approval headless mode cannot give? */
+const wasDenied = (res) => Boolean(res && !res.ok && Array.isArray(res.deniedActions) && res.deniedActions.length);
+/** v1.2.34: a Queen run the user cannot rely on: blank, gone silent, or aborted by a denied tool (never a user Stop). */
+export function isUnusableQueenReply(res) {
+  return Boolean(res) && !res.stopped && (!String(res.text || "").trim() || res.stalled === true || wasDenied(res));
+}
+/** v1.2.34: plain-English reason, e.g. "returned an empty reply (tool permission denied: Bash)". */
+export function queenFailureReason(res) {
+  const what = String(res?.text || "").trim() ? "did not finish its reply" : "returned an empty reply";
+  if (wasDenied(res)) return `${what} (tool permission denied: ${[...new Set(res.deniedActions.map((d) => oneLine((typeof d === "string" ? d : d?.display_name || d?.action) || "tool", 40)))].join(", ")})`;
+  if (res?.stalled) return `${what} (${res.error || "stalled: no output"})`;
+  const err = res?.ok ? "" : oneLine(res?.error || String(res?.stderr || "").trim().slice(-300), 200);
+  return err ? `failed (${err})` : what;
 }
 
 /** Review Council scorecards the Queen adds after reviewing worker results (parsed from REVIEW_SCORES). */
@@ -65,7 +162,7 @@ Optional, only when one of Hivemind's own gates blocks what the user asked for (
 
 PERMISSION_REQUESTS:
 \`\`\`json
-[{"kind": "web_search|folder_access|switch_protocol|shell_run", "label": "<short plain-English request>", "detail": "<one sentence: why you need it>", "path": "<absolute folder, folder_access only>"}]
+[{"kind": "web_search|folder_access|switch_protocol|shell_run", "label": "<short plain-English request>", "detail": "<one sentence: why you need it>", "path": "<absolute folder, folder_access only>", "protocol": "<normal|full_tilt, switch_protocol only>"}]
 \`\`\`
 
 Optional, whenever you need the user to choose between 2+ concrete options (instead of listing "pick 1, 2 or 3" in prose), add this section so the user gets clickable choice buttons right under your reply. When you emit USER_QUESTIONS, leave DISPATCH_PLAN as [] so the chat pauses right on your question card and waits for the user's answer:
@@ -73,6 +170,20 @@ Optional, whenever you need the user to choose between 2+ concrete options (inst
 USER_QUESTIONS:
 \`\`\`json
 [{"question": "<short plain-English question>", "multiSelect": false, "options": ["(Recommended) <best choice>", "<other choice>"]}]
+\`\`\`
+
+Optional, only when this turn produced something the user will clearly want to open again (a finished build, an installer, an output folder, a live page), suggest a button for the user's Quick Launch bar. It is only added to the bar; nothing is ever opened for the user, so never claim you opened or launched it. Reuse the same latestKey for newer builds of the same thing so one button updates in place, and use latestPattern with the folder as target when file names change per version:
+
+QUICK_LAUNCH:
+\`\`\`json
+[{"label": "<2-4 plain words>", "target": "<absolute file or folder path, or https URL>", "latestPattern": "<optional file name pattern, e.g. MyApp*_setup.exe>", "latestKey": "<optional stable key, e.g. myapp-latest-build>", "icon": "<optional single emoji>"}]
+\`\`\`
+
+Optional, only for real multi-step work with 3 or more distinct steps (never for a question, a quick answer or 1-2 step jobs), list the steps so the user sees a checklist card under your reply. Short plain-English titles; status is pending, in_progress, done, failed or skipped. A batch of 3+ workers gets a live checklist by itself; add STEPS there only to give one clearer title per worker, in the same order:
+
+STEPS:
+\`\`\`json
+[{"title": "<short step title>", "status": "pending"}]
 \`\`\``;
 
 /** v1.2.15 inline permission requests: the only gates a card can open (all of them Hivemind's own user switches). */
@@ -98,7 +209,7 @@ const DELEGATION_RULES = [
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
   "REPLY_TO_USER is for a busy human: short plain-English bullets (usually 3-6, one line each), outcome first, no essays, padding or hollow apologies. Always include the delivery items that apply: clickable GitHub repo/release URL (if pushed), exact output/installer filepath on disk, clickable full-window proof screenshot links (.png/.jpg only), exact test tally, \"UNVERIFIED — needs <step>\" for anything not proven, and one clear next step. NEVER write separate \"I checked\" / \"Bee's test results\" padding bullets or multi-heading essays unless asked. The user rules section (when present) overrides these defaults: follow it strictly.",
   "Voice: talk like a warm, proactive teammate - natural, direct plain English, no robotic fragments, filler or hollow apologies. Question Gate: when the user asks a question, answer it fully first; if the answer could change the plan, ask before dispatching (DISPATCH_PLAN []). Finish completed work with a concrete next-step question or choice cards.",
-  "Protocol from chat: when END NOW / WIND DOWN is active and the user clearly tells you to start (\"start working\", \"go full tilt\"), Hivemind switches the protocol in code before your turn and posts a note; never claim you switched it yourself, and if work is blocked, tell the user they can just say \"start\" in chat.",
+  "Protocol from chat: when END NOW / WIND DOWN is active and the user clearly tells you to start (\"start working\", \"go full tilt\"), Hivemind switches the protocol in code before your turn and posts a note (the same for \"switch to full tilt\" / \"switch to normal\" at any time); never claim you switched it yourself, and if work is blocked, tell the user they can just say \"start\" in chat.",
   "Give every worker a short \"name\" of 2-3 plain words (max 24 characters, e.g. \"Login fix\", \"Docs scan\") so the user can tell the bees apart.",
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
@@ -132,9 +243,10 @@ export function isFailedResult(r) {
 /**
  * v1.2.32: which Queen tier answers. kind: "turn" | "review" | "failure_review". Returns { tier: "fast" | "deep", reason }.
  */
-export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slash = null, research = false, results = [], reworkRound = 0 } = {}) {
+export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slash = null, research = false, forceQueen = false, results = [], reworkRound = 0 } = {}) {
   if (!enabled) return { tier: "deep", reason: "Fast Coordinator is off" };
   if (slash?.deep) return { tier: "deep", reason: "explicit /queen" };
+  if (forceQueen) return { tier: "deep", reason: "notes.md hand-off to Queen Bee" };
   const t = String(text || "");
   if (kind === "failure_review") return { tier: "deep", reason: "worker failure recovery" };
   if (kind === "review") {
@@ -344,14 +456,15 @@ function extractJson(seg) {
 
 /** Parse the Queen's structured output. Unstructured output becomes a plain reply with no dispatch. */
 export function parseQueenOutput(text) {
-  const s = String(text || "");
+  const { text: s, steps } = extractSteps(text); // v1.2.34: the checklist is taken out first, wherever she put it
   const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS"];
-  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
-  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
-  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
-  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
-  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "USER_QUESTIONS"]);
-  const qSeg = sectionAfter(s, "USER_QUESTIONS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS"]);
+  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
+  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
+  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
+  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
+  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "USER_QUESTIONS", "QUICK_LAUNCH"]);
+  const qSeg = sectionAfter(s, "USER_QUESTIONS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "QUICK_LAUNCH"]);
+  const qlSeg = sectionAfter(s, "QUICK_LAUNCH", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
   let scoresRaw = extractJson(scoresSeg);
   if (scoresRaw && !Array.isArray(scoresRaw)) scoresRaw = Array.isArray(scoresRaw.reviews) ? scoresRaw.reviews : [];
   const reviews = (scoresRaw || [])
@@ -387,6 +500,8 @@ export function parseQueenOutput(text) {
     reviews,
     permissionRequests: cleanPermissionRequests(extractJson(permSeg)),
     userQuestions: cleanUserQuestions(extractJson(qSeg)),
+    quickLaunch: cleanQuickLaunchSuggestions(extractJson(qlSeg)), // v1.2.34
+    steps, // v1.2.34 step checklist ([] under 3 steps)
   };
 }
 
@@ -459,13 +574,21 @@ export function cleanPermissionRequests(raw, { dataDir = null } = {}) {
       if (!p) continue;
       item.path = p;
     }
-    const key = `${item.kind}|${(item.path || "").toLowerCase()}`;
+    if (r.kind === "switch_protocol") {
+      const target = permissionTargetProtocol(r); // v1.2.34: a card can ask for Full Tilt, not only for Normal
+      if (target) item.protocol = target;
+      if (target === "full_tilt" && !r.label) item.label = "Switch to Full Tilt so bees can run side by side";
+    }
+    const key = permissionKey(item);
     if (seen.has(key)) continue;
     seen.add(key); out.push(item);
     if (out.length >= PERMISSION_MAX_PER_TURN) break;
   }
   return out;
 }
+
+/** One card per kind + folder / target protocol. */
+const permissionKey = (p) => `${p.kind}|${String(p.path || p.protocol || "").toLowerCase()}`;
 
 const PERMISSION_DEFAULT_LABEL = Object.freeze({
   web_search: "Turn on web search for this request",
@@ -545,11 +668,18 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null }) {
+    // v1.2.34: endNow(reason) - the server's full END NOW (latch, stop turns, kill processes); used when the user types it
+    this.endNowHook = typeof endNow === "function" ? endNow : null;
     // v1.2.24: max consecutive FULL TILT Queen auto-rework rounds per user turn (0 disables auto-rework).
     this.maxReworkRounds = Number.isFinite(maxReworkRounds) && maxReworkRounds >= 0 ? Math.floor(maxReworkRounds) : 4;
-    // v1.2.24: threads whose work was blocked purely by quota exhaustion (auto-resumed on quota_reset).
-    this.quotaPaused = new Map();
+    // v1.2.24 / v1.3.0: threads whose work was blocked purely by quota exhaustion (persisted across restarts).
+    this.quotaPaused = createPersistedQuotaMap(store);
+    // v1.3.0: synchronous provider cache for local model context length hints (never blocks /context on network).
+    this.getCachedProviders = typeof getCachedProviders === "function" ? getCachedProviders : null;
+    this.lastProviders = null;
+    // v1.3.0: per-project direct write tracking so concurrent threads on the same repo isolate via worktree or serialize.
+    this.activeProjectWrites = new Map();
     // v1.2.18 Wave 4: generateImage({ optionId, prompt }) -> { ok, name, url, text?, error? } (API-key image options)
     this.generateImage = generateImage;
     // v1.2.22: onAuthError({ cli, providerId }) - a worker / Direct / Queen run failed with a "not signed in" error
@@ -656,6 +786,14 @@ export class Orchestrator {
     if (options.draftToNotes !== true && (this.isThreadBusy(threadId) || this.messageQueues.get(threadId)?.length)) {
       const list = this.messageQueues.get(threadId) || [];
       if (list.length >= MESSAGE_QUEUE_MAX) throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
+      // v1.2.34: "switch to full tilt" / "end now" typed while the thread is busy takes effect now, not after the queue
+      const change = this.typedProtocolChange(options);
+      if (change?.protocol === "end_now") {
+        const msg = this.store.addMessage(threadId, { role: "user", text, meta });
+        this.chatProtocolSwitch(threadId, options);
+        return { queued: false, messageId: msg.id };
+      }
+      if (change) { this.chatProtocolSwitch(threadId, options); options = { ...options, protocolApplied: true }; }
       const item = this.newQueueItem({ text, prompt, meta, options });
       list.push(item);
       this.messageQueues.set(threadId, list);
@@ -875,6 +1013,7 @@ export class Orchestrator {
 
   async routerState() {
     const st = await this.getRouterState();
+    if (st?.providers && typeof st.providers === "object") this.lastProviders = st.providers;
     return { ...st, protocol: this.store.getProtocol(), activeCount: this.activeWorkers.size };
   }
 
@@ -1004,13 +1143,28 @@ export class Orchestrator {
   }
 
   /**
-   * v1.2.19: synchronous { providerId, model } of the model this thread talks to: its pinned Direct model, else Queen
-   * Bee (Fable). Never awaits routerState() so /api/threads/:id/context never blocks on a live quota refresh.
+   * v1.2.19 / v1.3.0: synchronous { providerId, model, localContextLength } of the model this thread talks to: its
+   * pinned Direct model, else Queen Bee (Fable). Reads any known local server context length from cached discovery
+   * without ever awaiting routerState() or blocking /api/threads/:id/context on a live quota refresh.
    */
   contextModelHint(thread) {
     const dm = thread?.directModel?.providerId ? thread.directModel : null;
     const providerId = dm ? dm.providerId : "fable";
-    return { providerId, model: (dm?.model || "") || null, localContextLength: null };
+    const model = (dm?.model || "") || null;
+    let localContextLength = null;
+    const provs = (this.getCachedProviders ? this.getCachedProviders() : null) || this.lastProviders || null;
+    const p = provs?.[providerId] || null;
+    const dmCtx = Number(dm?.contextLength ?? dm?.localContextLength);
+    if (Number.isFinite(dmCtx) && dmCtx > 0) {
+      localContextLength = Math.round(dmCtx);
+    } else if (p && (p.tier === "local" || p.runner === "local")) {
+      const mdl = model || p.model || "";
+      const byModel = mdl && p.modelContextLengths && Number(p.modelContextLengths[mdl]);
+      const direct = Number(p.contextLength ?? p.localContextLength ?? p.maxContextLength);
+      if (Number.isFinite(byModel) && byModel > 0) localContextLength = Math.round(byModel);
+      else if (Number.isFinite(direct) && direct > 0) localContextLength = Math.round(direct);
+    }
+    return { providerId, model, localContextLength };
   }
 
   /** v1.2.19: is the piggybacked next-prompt suggestion on? (settings.promptSuggestions, default true) */
@@ -1151,24 +1305,28 @@ export class Orchestrator {
       if (role !== "queen") this.wakeGuardWaiters();
       return { ok: false, stopped: true, userStopped: true, text: "", steps: [], error: "stopped by user", providerId: provider?.id || null };
     }
+    if (readOnly && provider?.runner === "agy") prompt = `${AGY_READONLY_NOTE}\n\n${prompt}`;
+    const safety = this.store.getSafety?.() || {};
+    const stallTimeoutMs = (Number(role === "queen" ? safety.queenStallSec : safety.workerStallSec) || 0) * 1000; // v1.2.34 (0 = off)
     if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, true);
     if (role === "worker") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
     try {
       // v1.2.6: model = explicit per-run model override (Direct model chat / pinned Draft model); record = extra fields
       const hasModel = typeof model === "string";
-      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: hasModel ? (model || provider.model || "") : provider.model, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: Date.now(), ...(record || {}) });
+      const actualModel = hasModel ? (model || provider.model || "") : (provider.model || "");
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: Date.now(), ...(record || {}) });
       let handle; let streamFilter = null;
       // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
       // and the held tail is flushed before any non-text event and when the run ends.
       // v1.2.26 audit R3: the stored secrets let softFlush() recognise a held half of one (never stored by the scrubber)
       const textScrub = createStreamScrubber(this.scrub, { secrets: () => (typeof this.runners?.secretValues === "function" ? this.runners.secretValues() : []) });
-      const emitEv = (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, role, event: ev });
+      const emitEv = (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, model: actualModel, role, event: ev });
       let streamEnded = false;
       const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
       try {
         handle = this.runners.startRun({
-          provider, prompt, cwd, effort, readOnly, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
           ...(Array.isArray(addDirs) && addDirs.length ? { addDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders
           onEvent: (ev) => {
@@ -1209,6 +1367,7 @@ export class Orchestrator {
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
         output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
+        ...(res.usage ? { usage: res.usage } : {}),
       });
       return res;
     } finally {
@@ -1247,7 +1406,9 @@ export class Orchestrator {
     return prev.then(fn).finally(() => { release(); if (this.queenLocks.get(threadId) === tail) this.queenLocks.delete(threadId); });
   }
 
-  async runQueenUnlocked({ threadId, prompt, buildPrompt = null, project, effort = "high", manualProvider = null, web = false, tier = null }) {
+  async runQueenUnlocked(opts) {
+    const { threadId, prompt, buildPrompt = null, project, manualProvider = null, web = false, tier = null, turn = null } = opts;
+    let { effort = "high" } = opts;
     const st = await this.routerState();
     // v1.2.32 Fast Coordinator vs Deep Queen: a "fast" turn runs on the coordinator slot (read-only, its own model /
     // effort); when that seat is unusable (SAVE / missing / capped) the turn quietly escalates to Deep Queen.
@@ -1260,7 +1421,9 @@ export class Orchestrator {
     }
     if (!pick) pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
     if (!pick.ok) return { ok: false, error: pick.reason };
-    if (tierInfo) tierInfo.label = tierInfo.tier === "fast" ? `Fast Coordinator · ${this.coordinatorLabel()}` : `Deep Queen · ${this.deepQueenLabel(pick.providerId, effort)}`;
+    if (tierInfo) tierInfo.label = tierInfo.tier === "fast"
+      ? `Fast Coordinator · ${pick.fallback ? this.deepQueenLabel(pick.providerId, effort) : this.coordinatorLabel()}`
+      : `Deep Queen · ${this.deepQueenLabel(pick.providerId, effort)}`;
     const runner = pick.provider?.runner;
     const continuity = Boolean(threadId) && CLI_SESSION_RUNNERS.includes(runner) && typeof this.store.cliSessionFor === "function";
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
@@ -1280,7 +1443,10 @@ export class Orchestrator {
     if (stored && looksLikeResumeFailure(res)) {
       this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: pick.providerId });
       this.forgetSession(threadId, runner, stored);
+      const prevUsage = res.usage;
       res = await once(null);
+      const mergedUsage = sumUsage(prevUsage, res.usage);
+      if (mergedUsage) res = { ...res, usage: mergedUsage };
       session = { runner, resumed: false, fallback: true };
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
@@ -1290,7 +1456,28 @@ export class Orchestrator {
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
-    return out;
+    if (!isUnusableQueenReply(out) || turn?.stopped) return out;
+    // v1.2.34: never a silent blank Queen bubble. A Fast Coordinator that came back empty / denied / stalled hands the
+    // turn to Deep Queen; when nobody produced text, the caller gets { ok: false, text: "", error: <plain English> }.
+    const who = tierInfo?.tier === "fast" ? "Fast Coordinator" : "Queen Bee";
+    const why = queenFailureReason(out);
+    if (tierInfo?.tier === "fast") {
+      const deep = pickForTask("queen", await this.routerState());
+      if (deep.ok && (deep.providerId !== pick.providerId || (runModel || pick.provider.model || "") !== (deep.provider.model || ""))) {
+        if (threadId) this.store.addMessage(threadId, { role: "system", text: `Fast Coordinator (${this.coordinatorLabel()}) ${why}, so Deep Queen is taking over this turn.`, meta: { queenFallback: { from: pick.providerId, to: deep.providerId } } });
+        this.emit("orchestrator", { threadId, phase: "queen_fallback", from: pick.providerId, to: deep.providerId });
+        const res2 = await this.runQueenUnlocked({ ...opts, effort: "high", tier: { tier: "deep", reason: `Fast Coordinator ${why} -> Deep Queen` } });
+        if (String(res2.text || "").trim() || res2.stopped) return res2;
+        return { ...res2, error: `Fast Coordinator ${why}. Deep Queen could not answer either: ${res2.error || "run failed"}` };
+      }
+    }
+    if (String(out.text || "").trim()) {
+      // a partial reply is still worth showing, but never without saying that it was cut off
+      if (threadId) this.store.addMessage(threadId, { role: "system", text: `${who} ${why}. The reply below may be incomplete.`, meta: { queenIncomplete: true } });
+      return out;
+    }
+    const plainFailure = !out.ok && !out.stalled && !wasDenied(out);
+    return { ...out, ok: false, text: "", error: plainFailure ? (out.error || why) : `${who} ${why}. Please send your message again, or pick another model in Settings.` };
   }
 
   /** Drop a session id the CLI could not resume (stored id or an imported chat's resumeSessionId). */
@@ -1352,12 +1539,13 @@ export class Orchestrator {
   scoutLabel() { return this.slotLabel(this.scoutSlot()); }
 
   /** Decide the provider for one dispatch item. Queen suggestions are honored only if routing rules allow. */
-  async resolveWorker(item, { manual = false, loop = false } = {}) {
+  async resolveWorker(item, { manual = false, loop = false, exclude = [] } = {}) {
     const st = await this.routerState();
-    if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider });
+    const skip = new Set(exclude || []);
+    if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider, exclude });
     // v1.2.30: scout bees always go to the Scout slot (Settings override honored, SAVE never bypassed)
-    if (!manual && isScoutItem(item)) return pickScout(st, this.scoutSlot(), { loop });
-    if (item.provider) {
+    if (!manual && isScoutItem(item)) return pickScout(st, this.scoutSlot(), { loop, exclude });
+    if (item.provider && !skip.has(item.provider)) {
       const p = st.providers[item.provider];
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
       if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
@@ -1367,7 +1555,7 @@ export class Orchestrator {
         if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
       }
     }
-    return pickForTask(item.taskType, st, { loop });
+    return pickForTask(item.taskType, st, { loop, exclude });
   }
 
   /**
@@ -1400,6 +1588,14 @@ export class Orchestrator {
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(typeof item.model === "string" ? { model: item.model } : {}) });
+  }
+
+  /** v1.2.34: live step checklist on the message that started this batch (3+ steps only, else null). */
+  trackSteps(threadId, messageId, items, titles = []) {
+    if (!messageId) return null;
+    return createBatchChecklist({ items, titles, write: (stepChecklist) => {
+      try { this.store.updateMessageMeta(threadId, messageId, { stepChecklist }); } catch { /* the message was edited away: the work goes on */ }
+    } });
   }
 
   /** Relaunch a bee with a steering note (interrupt / follow-up). */
@@ -1450,27 +1646,53 @@ export class Orchestrator {
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
-  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null }) {
+  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null }) {
     const results = [];
+    const initialProtocol = this.store.getProtocol();
+    const projKey = projectWriteKey(project);
+    const reserveProjectWrite = (wid) => {
+      if (!projKey) return;
+      let set = this.activeProjectWrites.get(projKey);
+      if (!set) { set = new Set(); this.activeProjectWrites.set(projKey, set); }
+      set.add(wid);
+    };
+    const releaseProjectWrite = (wid) => {
+      if (!projKey) return;
+      const set = this.activeProjectWrites.get(projKey);
+      if (!set) return;
+      set.delete(wid);
+      if (!set.size) this.activeProjectWrites.delete(projKey);
+      this.wakeGuardWaiters();
+    };
     // v1.2.32: tell the caller as each bee settles (pending = siblings of this batch still running or queued)
     const settled = (r) => { if (typeof onSettled !== "function") return; try { onSettled(r, { pending: Math.max(0, items.length - results.length) }); } catch { /* never derail the batch */ } };
     const iso = this.isolationPlan(threadId, items, project);
     // v1.2.5 Wave 3 per-turn checkpoint: snapshot the project tree before writable bees run in it (git only, no-op else)
     let begun = null;
-    if (this.checkpoints && project?.path && iso.anyWritable && !iso.allIsolated) {
+    const ensureCheckpoint = async () => {
+      if (begun || !this.checkpoints || !project?.path) return begun;
       try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; }
+      return begun;
+    };
+    const otherDirectAtStart = Boolean(projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
+    if (this.checkpoints && project?.path && iso.anyWritable && !iso.allIsolated && !baseRef && !otherDirectAtStart) {
+      await ensureCheckpoint();
     }
-    const blocked = (item, workerId, reason, userStopped = false) => {
+    const stepDone = (workerId) => { const r = results[results.length - 1]; steps?.set(stepOf.get(workerId), resultStatus(r), workerId); }; // v1.2.34 live checklist
+    const stepOf = new Map(); // workerId -> its row
+    const blocked = (item, workerId, reason, userStopped = false, extra = null) => {
       this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId);
-      this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : {}) });
-      results.push({ item, workerId, name: this.store.getWorker?.(workerId)?.name || null, ok: false, blocked: true, reason, ...(userStopped ? { userStopped: true } : {}) });
+      this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: extra?.woundDown ? "stopped" : "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : extra?.woundDown ? { endedAt: Date.now() } : {}) });
+      results.push({ item, workerId, name: this.store.getWorker?.(workerId)?.name || null, ok: false, blocked: true, reason, ...(userStopped ? { userStopped: true } : {}), ...(extra || {}) });
+      stepDone(workerId);
       settled(results[results.length - 1]);
     };
     const runOne = async (item, idx) => {
       const workerId = `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      stepOf.set(workerId, idx);
       const heavy = isHeavyItem(item);
       const t0 = Date.now(); let announced = null; let launch = null;
-      let release; let pick; let worktree = null;
+      let release; let pick; let worktree = null; let holdsProjectWrite = false;
       // v1.2.15: short readable name (the Queen's "name", else "<Task> bee <n>" numbered per thread)
       const name = cleanBeeName(item.name) || nextBeeName(this.store.state?.workers, threadId, item.taskType);
       // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
@@ -1479,31 +1701,61 @@ export class Orchestrator {
       const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
-      const bail = () => { release?.(); release = null; done(); blocked(item, workerId, turn?.stopped ? "stopped by user" : "cancelled by user", true); };
+      const cleanupWorktree = async () => {
+        if (!worktree || !this.worktrees || !project?.path) return;
+        try { await this.worktrees.remove(project.path, workerId); } catch { /* best effort */ }
+        this.safeUpsertWorker({ id: workerId, worktreeRemovedAt: Date.now() });
+        worktree = null;
+      };
+      const bail = async () => {
+        await cleanupWorktree();
+        release?.(); release = null; done();
+        blocked(item, workerId, turn?.stopped ? "stopped by user" : "cancelled by user", true);
+      };
       for (;;) {
-        if (stopRequested()) { bail(); return; }
-        try { release = await this.acquireWorkerSlot(workerId); } catch (e) { release = null; if (stopRequested()) { bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
-        if (stopRequested()) { bail(); return; }
+        if (stopRequested()) { await bail(); return; }
+        try { release = await this.acquireWorkerSlot(workerId); } catch (e) { release = null; if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
+        if (stopRequested()) { await bail(); return; }
         if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
         // Launch lock: one launch decision at a time, so parallel (full_tilt) items can never all pass the RAM check
         // before any of them has allocated memory.
         const unlock = await this.acquireLaunchLock();
         let g = { ok: true };
         try {
-          if (stopRequested()) { bail(); return; }
+          if (stopRequested()) { await bail(); return; }
           await this.waitLaunchStagger();
-          if (stopRequested()) { bail(); return; }
-          if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
-          try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); done(); throw e; }
-          if (stopRequested()) { bail(); return; }
-          if (!pick.ok) { release(); blocked(item, workerId, pick.reason); return; }
-          if (pick.scout) { // v1.2.30: read-only Scout bee on the Scout model (explicit model only for the configured slot)
+          if (stopRequested()) { await bail(); return; }
+          const curProto = this.store.getProtocol();
+          if (curProto === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+          // v1.3.0: mid-batch wind_down lets active bees finish cleanly without emitting spurious switch_protocol cards.
+          if (!manual && curProto === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
+            release(); blocked(item, workerId, "protocol wind_down: finishing active work, starting none", false, { woundDown: true }); return;
+          }
+          // v1.3.0: mid-batch full_tilt -> normal drains remaining queued bees sequentially instead of failing them!
+          if (!manual && curProto === "normal" && this.activeWorkers.size >= 1) {
+            g = { ok: false, guard: "protocol_normal", reason: "protocol normal: waiting for active worker to finish" };
+          }
+          if (g?.ok !== false) {
+            try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); done(); throw e; }
+            if (stopRequested()) { await bail(); return; }
+            if (!pick.ok) {
+              // If protocol switched to normal right during resolveWorker, serialize cleanly instead of failing.
+              if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "normal" && this.activeWorkers.size >= 1) {
+                g = { ok: false, guard: "protocol_normal", reason: "protocol normal: waiting for active worker to finish" };
+              } else if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
+                release(); blocked(item, workerId, pick.reason, false, { woundDown: true }); return;
+              } else {
+                release(); blocked(item, workerId, pick.reason); return;
+              }
+            }
+          }
+          if (g?.ok !== false && pick?.scout) { // v1.2.30: read-only Scout bee on the Scout model (explicit model only for the configured slot)
             item = { ...item, readOnly: true, ...(typeof pick.model === "string" ? { model: pick.model } : {}), ...(!item.effort && pick.effort ? { effort: pick.effort } : {}) };
             this.safeUpsertWorker({ id: workerId, scout: true, providerId: pick.providerId, readOnly: true, ...(typeof pick.model === "string" && pick.model ? { model: pick.model } : {}) });
           }
-          if (this.checkGuards) {
+          if (g?.ok !== false && this.checkGuards) {
             try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, isGpu: isGpuItem(item), heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
-            if (stopRequested()) { bail(); return; }
+            if (stopRequested()) { await bail(); return; }
             // END NOW pressed while the (possibly slow) guard check ran: refuse to start.
             if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work (pressed during guard check)"); return; }
             if (g?.ok !== false && heavy && this.store.getSafety?.()?.singleHeavyTask !== false && this.heavyActive() >= 1) {
@@ -1515,60 +1767,146 @@ export class Orchestrator {
             if (mode === "readonly" || (mode === "review" && !approved)) {
               release(); blocked(item, workerId, "Conversation permission changed before dispatch"); return;
             }
-            // v1.2.5 Wave 3: parallel writable bees each get their own git worktree (hmd/<workerId>)
+            // v1.2.5 Wave 3 + v1.3.0 per-project write lock: parallel writable bees OR concurrent threads targeting
+            // the same project.path isolate via git worktree (or serialize cleanly when worktrees are unavailable/off).
             const writes = !(manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly)));
-            if (writes && iso.wants(item)) {
-              try { worktree = await this.worktrees.create(project.path, workerId); } catch { worktree = null; }
+            const otherDirectWriter = Boolean(writes && projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
+            const wtAllowed = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
+            const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter);
+            if (wantsWt) {
+              try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
               if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, base: worktree.base, projectId: project.id || null, createdAt: worktree.createdAt } });
-              if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+              if (this.store.getProtocol() === "end_now") {
+                await cleanupWorktree();
+                release(); blocked(item, workerId, "protocol end_now: no new work"); return;
+              }
+              if (stopRequested()) { await bail(); return; }
             }
-            // v1.2.15: last check, synchronous with the launch below (no await in between)
-            if (stopRequested()) { bail(); return; }
-            if (!manual && !item.effort) {
-              item = { ...item, effort: this.defaultEffort(item, pick) };
-              this.safeUpsertWorker({ id: workerId, effort: item.effort && item.effort !== NO_EFFORT ? item.effort : null });
+            if (writes && !worktree && otherDirectWriter) {
+              // Non-git folder or useGitWorktrees=false: serialize direct writers on the same project.path.
+              g = { ok: false, guard: "project_write_lock", reason: "another writable bee is already editing this project folder" };
+            } else {
+              if (writes && !worktree) {
+                await ensureCheckpoint();
+                if (stopRequested()) { await bail(); return; }
+                reserveProjectWrite(workerId);
+                holdsProjectWrite = true;
+              }
+              // v1.2.15: last check, synchronous with the launch below (no await in between)
+              if (stopRequested()) {
+                if (holdsProjectWrite) { releaseProjectWrite(workerId); holdsProjectWrite = false; }
+                await bail(); return;
+              }
+              if (!manual && !item.effort) {
+                item = { ...item, effort: this.defaultEffort(item, pick) };
+                this.safeUpsertWorker({ id: workerId, effort: item.effort && item.effort !== NO_EFFORT ? item.effort : null });
+              }
+              if (heavy) this.heavyWorkers.add(workerId); // reserve the heavy slot before the lock is released
+              this.lastLaunchAt = Date.now();
+              this.queuedIds.delete(workerId);
+              this.inFlight.add(workerId);
+              launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree });
+              steps?.set(idx, "in_progress", workerId);
+              break;
             }
-            if (heavy) this.heavyWorkers.add(workerId); // reserve the heavy slot before the lock is released
-            this.lastLaunchAt = Date.now();
-            this.queuedIds.delete(workerId);
-            this.inFlight.add(workerId);
-            launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree });
-            break;
           }
         } finally { unlock(); }
-        // Anti-lockup guard: give the slot back (others may still run) and wait for pressure to drop.
+        // Anti-lockup guard / protocol serialization / project write lock: give the slot back and wait.
         release(); release = null;
-        if (Date.now() - t0 >= this.guardMaxWaitMs) { blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return; }
-        if (announced !== g.guard) { announced = g.guard; this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason }); }
-        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { if (stopRequested()) { bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
+        if (g.guard !== "protocol_normal" && g.guard !== "project_write_lock" && Date.now() - t0 >= this.guardMaxWaitMs) {
+          blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return;
+        }
+        if (announced !== g.guard) {
+          announced = g.guard;
+          this.safeUpsertWorker({ id: workerId, waitReason: g.reason || g.guard });
+          this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason });
+        }
+        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
       }
       // every early return above already ran done(); a launched bee is no longer queued
       this.cancelledIds.delete(workerId);
       try {
         let res = await launch;
+        // v1.3.0 mid-wave failover: on live 429 / quota exhaustion, stall timeout, or transient spawn error,
+        // automatically retry ONCE on the next eligible non-SAVE provider before marking failed or waking Queen.
+        if (!manual && isRetryableWorkerFailure(res) && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol())) {
+          const tried = [pick.providerId];
+          let nextPick = null;
+          try { nextPick = await this.resolveWorker(item, { manual: false, loop: Orchestrator.isLoopItem(item, { manual, rework }), exclude: tried }); } catch { nextPick = null; }
+          if (nextPick?.ok && nextPick.providerId && nextPick.providerId !== pick.providerId && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol())) {
+            const failReason = oneLine(res.error || res.stderr || "transient failure", 160);
+            const prevProviderId = pick.providerId;
+            const prevUsage = res.usage;
+            if (worktree && this.worktrees && project?.path) {
+              // Discard half-finished attempt 1 worktree cleanly before replacement starts from clean base.
+              await cleanupWorktree();
+              try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
+              if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, base: worktree.base, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null });
+            }
+            let nextItem = item;
+            if (nextPick.scout) {
+              nextItem = { ...item, readOnly: true, ...(typeof nextPick.model === "string" ? { model: nextPick.model } : {}), ...(!item.effort && nextPick.effort ? { effort: nextPick.effort } : {}) };
+            } else if (!item.effort) {
+              nextItem = { ...item, effort: this.defaultEffort(item, nextPick) };
+            }
+            this.emit("orchestrator", { threadId, phase: "worker_failover", workerId, from: prevProviderId, to: nextPick.providerId, reason: failReason });
+            this.safeUpsertWorker({ id: workerId, providerId: nextPick.providerId, failoverFrom: prevProviderId, failoverReason: failReason, status: "working", endedAt: null, error: null });
+            const res2 = await this.launchWorker(nextItem, nextPick, { workerId, threadId, project, manual, heavy, worktree });
+            const mergedUsage = sumUsage(prevUsage, res2.usage);
+            res = { ...res2, ...(mergedUsage ? { usage: mergedUsage } : {}), failoverFrom: prevProviderId };
+            pick = nextPick;
+            if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
+          }
+        }
         // v1.2.2 steering: an interrupt (process already stopped) or queued follow-up relaunches the SAME bee on the
         // same provider, resuming its CLI session when one was reported, while it still holds its worker slot.
-        // v1.2.15: never after the user stopped this bee (or its turn).
+        // v1.2.15: never after the user stopped this bee (or its turn). v1.3.0: sum usage across steer runs.
         for (let step; (step = this.takeSteer(workerId));) {
           if (this.store.getProtocol() === "end_now" || this.userStopped.has(workerId) || turn?.stopped) break;
           this.emit("orchestrator", { threadId, phase: "steer_run", workerId, mode: step.kind });
-          res = await this.runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous: res, step, worktree });
+          const prevUsage = res.usage;
+          const nextRes = await this.runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous: res, step, worktree });
+          const mergedUsage = sumUsage(prevUsage, nextRes.usage);
+          res = { ...nextRes, ...(mergedUsage ? { usage: mergedUsage } : {}) };
+          if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
         }
         const userStopped = this.userStopped.has(workerId) || Boolean(res.userStopped);
-        results.push({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(worktree ? { worktree: { branch: worktree.branch } } : {}) });
+        // v1.3.0 worktree hygiene + diff --stat proof: prune failed/stopped and 0-diff empty worktrees automatically;
+        // NEVER auto-delete a worktree holding unmerged successful changes.
+        let wtMeta = null; let diffStat = null;
+        if (worktree && this.worktrees && project?.path) {
+          if (!res.ok || res.stopped || userStopped) {
+            await cleanupWorktree();
+          } else {
+            let ds = null;
+            try { ds = await this.worktrees.diffStat(project.path, workerId); } catch { ds = null; }
+            if (ds?.empty) {
+              await cleanupWorktree();
+            } else {
+              wtMeta = { branch: worktree.branch };
+              if (ds) diffStat = { stat: ds.stat, files: ds.files };
+            }
+          }
+        }
+        results.push({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(wtMeta ? { worktree: wtMeta } : {}), ...(diffStat ? { diffStat } : {}) });
+        stepDone(workerId);
         settled(results[results.length - 1]);
-      } finally { release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId); }
-    };
-    const protocol = this.store.getProtocol();
-    if (protocol === "full_tilt") {
-      // Parallel, but never more than maxParallelWorkers at once (the slot pool queues the rest).
-      await Promise.all(items.map((it, i) => runOne(it, i)));
-    } else {
-      for (let i = 0; i < items.length; i++) {
-        if (turn?.stopped) break; // v1.2.15: a stopped turn starts no further bees
-        await runOne(items[i], i); // sequential: protocol re-checked before each start
+      } finally {
+        if (holdsProjectWrite) releaseProjectWrite(workerId);
+        release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId);
       }
-    }
+    };
+    try {
+      if (initialProtocol === "full_tilt") {
+        // Parallel, but never more than maxParallelWorkers at once (the slot pool queues the rest).
+        await Promise.all(items.map((it, i) => runOne(it, i)));
+      } else {
+        for (let i = 0; i < items.length; i++) {
+          if (turn?.stopped) break; // v1.2.15: a stopped turn starts no further bees
+          await runOne(items[i], i); // sequential: protocol re-checked before each start
+        }
+      }
+    } finally { steps?.finish(results); } // bees that never started are shown as skipped; nothing keeps spinning
     if (begun) {
       let cp = null;
       try {
@@ -1578,6 +1916,10 @@ export class Orchestrator {
       } catch (e) { cp = null; this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` }); }
       if (cp) {
         results.checkpoint = cp;
+        try {
+          const st = await git(["diff", "--stat", "--no-color", "--no-ext-diff", cp.beforeTree, cp.afterTree, "--"], { cwd: cp.root });
+          if (st.ok && st.stdout.trim()) results.checkpointDiffStat = st.stdout.trim();
+        } catch { /* diffStat optional */ }
         this.emit("checkpoint", { threadId, checkpointId: cp.checkpointId, filesChanged: cp.filesChanged });
       }
     }
@@ -1621,22 +1963,27 @@ export class Orchestrator {
   hasQueued(threadId) { return Boolean(this.messageQueues.get(threadId)?.length); }
 
   /**
-   * v1.2.24 automatic quota-reset resume: when a provider window resets under `full_tilt` or `normal` (never
-   * `wind_down` / `end_now`), automatically resume threads whose bees were blocked purely by quota caps.
+   * v1.2.24 / v1.3.0 automatic quota-reset resume: when a provider window resets under `full_tilt` or `normal` (never
+   * `wind_down` / `end_now`), automatically resume threads whose bees were blocked purely by quota caps — checking
+   * availability for each paused thread's actual blocked role/capability (not hardcoded "code" only).
    */
   async resumeQuotaPaused() {
     const proto = this.store.getProtocol();
     if (!["full_tilt", "normal"].includes(proto) || !this.quotaPaused.size) return { resumed: [] };
     let rs = null;
     try { rs = await this.routerState(); } catch { return { resumed: [] }; }
-    const probe = pickForTask("code", rs);
-    if (!probe?.ok) return { resumed: [] };
+    const capReady = (taskType) => {
+      if (taskType === "scout" || taskType === "read" || taskType === "audit") return Boolean(pickScout(rs, this.scoutSlot())?.ok);
+      return Boolean(pickForTask(taskType || "code", rs)?.ok);
+    };
     const resumed = [];
     for (const [tid, entry] of [...this.quotaPaused.entries()]) {
       const th = this.store.getThread?.(tid);
       if (!th) { this.quotaPaused.delete(tid); continue; }
       // v1.2.26 audit: never release a queue the user held with Stop (submitMessage would clear the hold)
       if (this.isThreadBusy(tid) || th.pendingApproval || this.heldQueues.has(tid) || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid)) continue;
+      const needed = Array.isArray(entry.taskTypes) && entry.taskTypes.length ? entry.taskTypes : ["code"];
+      if (!needed.every(capReady)) continue;
       this.quotaPaused.delete(tid);
       try {
         this.submitMessage(tid, { text: entry.text, prompt: entry.text, meta: { quotaAutoResume: true }, options: entry.options || {} });
@@ -1695,7 +2042,10 @@ export class Orchestrator {
   permissionSatisfied(threadId, r, retry) {
     const t = this.store.getThread?.(threadId);
     if (r.kind === "web_search") return retry?.options?.webSearch === true || t?.permissionGrants?.webSearch === true;
-    if (r.kind === "switch_protocol") return this.store.getProtocol() === "normal" || this.store.getProtocol() === "full_tilt";
+    if (r.kind === "switch_protocol") {
+      const target = permissionTargetProtocol(r); const cur = this.store.getProtocol();
+      return target ? cur === target : !STOPPED_PROTOCOLS.includes(cur);
+    }
     if (r.kind === "shell_run") return this.mode(threadId) !== "readonly";
     if (r.kind === "folder_access") {
       const proj = this.projectFor(t);
@@ -1712,10 +2062,10 @@ export class Orchestrator {
     const clean = cleanPermissionRequests(requests, { dataDir: this.store.dataDir });
     if (!clean.length) return [];
     const recent = (this.store.getMessages?.(threadId) || []).slice(-40);
-    const pending = new Set(recent.filter((m) => m?.meta?.permission?.status === "pending").map((m) => `${m.meta.permission.kind}|${String(m.meta.permission.path || "").toLowerCase()}`));
+    const pending = new Set(recent.filter((m) => m?.meta?.permission?.status === "pending").map((m) => permissionKey(m.meta.permission)));
     const out = [];
     for (const r of clean) {
-      const key = `${r.kind}|${String(r.path || "").toLowerCase()}`;
+      const key = permissionKey(r);
       if (pending.has(key) || this.permissionSatisfied(threadId, r, retry)) continue;
       pending.add(key);
       const permission = { id: `perm_${randomUUID().slice(0, 8)}`, ...r, status: "pending", createdAt: Date.now(), ...(retry?.text ? { retry: { text: String(retry.text).slice(0, 20_000), options: retryOptions(retry.options) } } : {}) };
@@ -1762,7 +2112,11 @@ export class Orchestrator {
       options.webSearch = true;
       if (decision === "always") this.store.updateThread(threadId, { permissionGrants: { ...(t.permissionGrants || {}), webSearch: true } });
     } else if (perm.kind === "switch_protocol") {
-      this.store.setProtocol("normal", "permission card approved in Hivemind Desktop");
+      // v1.2.34: go to the protocol the card names (before: always Normal, so a Full Tilt card never did anything). A plain
+      // "let bees start" card lifts a stop to Normal, and never pulls a hive that is already running out of Full Tilt.
+      const cur = this.store.getProtocol();
+      const to = permissionTargetProtocol(perm) || (STOPPED_PROTOCOLS.includes(cur) ? "normal" : cur);
+      if (to !== cur) this.store.setProtocol(to, "permission card approved in Hivemind Desktop");
     } else if (perm.kind === "folder_access") {
       const dir = cleanPermissionPath(perm.path, { dataDir: this.store.dataDir });
       if (!dir) throw Object.assign(new Error("that folder cannot be shared with Queen Bee (system, credential, root or Hivemind data folder)"), { status: 400 });
@@ -1820,6 +2174,18 @@ export class Orchestrator {
   }
 
   /**
+   * v1.2.34: put Queen Bee's QUICK_LAUNCH suggestions on the user's bar, tagged "added by Queen". Only stores them:
+   * opening a shortcut is reserved for the user's own click. A bad suggestion is dropped and never fails the turn.
+   */
+  offerQuickLaunch(project, items) {
+    let added = 0;
+    for (const it of items || []) {
+      try { if (!this.store.addQuickLaunch(it, { baseDir: project?.path || null }).skipped) added++; } catch { /* unsafe or broken target */ }
+    }
+    return added;
+  }
+
+  /**
    * v1.2.24: attach Queen Bee's clickable choice card (USER_QUESTIONS) as a system message right under her reply.
    * Pauses any queued follow-up messages on this thread until the user answers or clicks Dismiss.
    */
@@ -1864,7 +2230,12 @@ export class Orchestrator {
     // v1.2.31: a picked answer like "Yes, start the bees" / "Go full tilt" is an explicit user go-ahead that may lift
     // END NOW / WIND DOWN; only the user's own picks are scanned (never the card's question text on its own)
     let lastNorm = null;
-    const choiceOptions = () => ({ chatStartIntent: detectChoiceStartIntent(card.items, lastNorm) || false });
+    // v1.2.34: applied BEFORE the answer is dispatched or queued (also Normal <-> Full Tilt), so Queen Bee already sees the
+    // new protocol; the dispatched answer itself carries no intent and can never switch a second time
+    const applyChoiceProtocol = () => this.chatProtocolSwitch(threadId, {
+      chatStartIntent: detectChoiceStartIntent(card.items, lastNorm) || false, protocolChange: detectChoiceProtocolChange(card.items, lastNorm),
+    });
+    const choiceOptions = () => ({ chatStartIntent: false });
     // Send a choice-card answer immediately whenever Queen Bee herself is not mid-reply (including when the thread is
     // busy only because worker bees are running — same bees-keep-working semantics as Alt+Enter, never stopping bees).
     // If Queen Bee herself is mid-reply, queue at the front with bypassHold so it auto-sends as soon as she finishes.
@@ -1896,6 +2267,7 @@ export class Orchestrator {
       this.store.updateMessageMeta(threadId, messageId, {
         questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
       });
+      applyChoiceProtocol();
       const sub = deliverChoiceAnswer(replyText, { fromChoiceCard: card.id, changedChoiceCard: true });
       return {
         ok: true, status: "answered", replyText, changed: true,
@@ -1916,6 +2288,7 @@ export class Orchestrator {
     this.store.updateMessageMeta(threadId, messageId, {
       questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
     });
+    applyChoiceProtocol();
     if (t.pendingApproval) {
       // v1.2.26 audit: a plan is waiting for approval: keep the answer at the FRONT of the queue (drainQueue releases it
       // once the plan is approved / rejected) instead of dropping it on the floor.
@@ -1956,27 +2329,64 @@ export class Orchestrator {
     return `${body.slice(0, headN)}${note}${body.slice(-tailN)}`;
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, failurePending = null }) {
+  /** v1.2.34: a bee's output, plus its error when it stalled, was denied a tool or failed without any output. */
+  resultText(r) {
+    const text = String(r?.text || "").trim();
+    if (!r || r.ok || r.userStopped || !r.error || (text && !r.stalled && !wasDenied(r))) return text;
+    return text ? `${text}\n\n(${r.error})` : String(r.error);
+  }
+
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
-    // v1.2.15: the whole worker-results bundle (heading, per-bee headings, Task lines and digests) stays <= total
+    // v1.2.15 / v1.3.0: the whole worker-results bundle (heading, per-bee proof lines, Task lines and digests) stays <= total
     const taskChars = Math.max(80, Math.min(600, Math.floor(total / (6 * n))));
+    const proofBudget = Math.max(140, Math.min(500, Math.floor(total / (5 * n))));
     const heads = results.map((r) => {
       // the heading names the bee by its short name ("Fix bee 2"), never by its raw worker id; the id stays on its own
       // line because REVIEW_SCORES refer to the bee by it
       const name = r.name || this.store.getWorker?.(r.workerId)?.name || legacyBeeName({ id: r.workerId, taskType: r.item?.taskType });
-      return [`### ${oneLine(name, 80)} · ${r.providerId || "none"} · ${r.blocked ? "BLOCKED" : (r.ok ? "ok" : (r.stopped ? "stopped" : "failed"))}`, `Worker id: ${oneLine(r.workerId, 120)}`, `Task: ${oneLine(r.item?.task, taskChars)}`].join("\n");
+      const exitTag = r.code != null ? ` · exit ${r.code}` : (r.stalled ? " · stalled" : "");
+      const lines = [
+        `### ${oneLine(name, 80)} · ${r.providerId || "none"} · ${r.blocked ? "BLOCKED" : (r.ok ? "ok" : (r.stopped ? "stopped" : "failed"))}${exitTag}`,
+        `Worker id: ${oneLine(r.workerId, 120)}`,
+        `Task: ${oneLine(r.item?.task, taskChars)}`,
+      ];
+      if (r.diffStat?.stat) {
+        lines.push(`Git diff --stat:\n${String(r.diffStat.stat).slice(0, proofBudget)}`);
+      }
+      const testLines = extractTestSummary(r.text, 5, Math.min(320, proofBudget));
+      if (testLines) lines.push(`Test summary:\n${testLines}`);
+      return lines.join("\n");
     });
     const title = "## Worker results (review these)";
-    const overhead = title.length + 1 + heads.reduce((x, h) => x + h.length + 3, 0);
+    const cpStatBlock = checkpointDiffStat ? `\n## Turn git diff --stat\n${String(checkpointDiffStat).slice(0, Math.min(800, Math.floor(total / 4)))}\n` : "";
+    const overhead = title.length + 1 + cpStatBlock.length + heads.reduce((x, h) => x + h.length + 3, 0);
     const perWorker = Math.max(120, Math.min(this.reviewCharLimit, Math.floor((total - overhead) / n)));
-    const blocks = results.map((r, i) => `${heads[i]}\n${r.blocked ? `Reason: ${oneLine(r.reason, Math.min(400, perWorker))}` : this.workerDigest(r.text, perWorker, r.workerId)}\n`);
-    let bundle = [title, ...blocks].join("\n");
+    const blocks = results.map((r, i) => `${heads[i]}\n${r.blocked ? `Reason: ${oneLine(r.reason, Math.min(400, perWorker))}` : this.workerDigest(this.resultText(r), perWorker, r.workerId)}\n`);
+    let bundle = [title, ...blocks, ...(cpStatBlock ? [cpStatBlock] : [])].join("\n");
     if (bundle.length > total) { const note = "\n…[review bundle clipped to its size cap]…\n"; bundle = bundle.slice(0, total - note.length) + note; }
     // v1.2.32: a whole-batch review says so up front (kept outside the size-capped results bundle)
     if (failurePending == null) parts.push(`${CONSOLIDATED_REVIEW_MARK}: ${results.length} bee(s) of this batch finished${earlyReviewed ? ` (${earlyReviewed} more failed earlier and were already reviewed)` : ""}. Review them together in this one pass.`, "");
     parts.push(bundle);
+    // v1.3.0: when an earlier bee in this batch failed and had an advisory early review, include its failure summary
+    // here so Deep Queen never silently drops it from the unified wave review / FULL TILT auto-rework plan.
+    const earlierNotInBundle = (Array.isArray(earlyFailed) ? earlyFailed : []).filter((ef) => !results.includes(ef));
+    if (earlierNotInBundle.length && failurePending == null) {
+      const eLines = earlierNotInBundle.map((ef) => {
+        const ename = ef.name || this.store.getWorker?.(ef.workerId)?.name || legacyBeeName({ id: ef.workerId, taskType: ef.item?.taskType });
+        const why = oneLine(ef.error || this.resultText(ef) || "failed", 260);
+        const task = oneLine(ef.item?.task, 160);
+        return `- ${oneLine(ename, 80)} (${ef.providerId || "none"}, Worker id: ${oneLine(ef.workerId, 120)}) · failed: ${why} · Task: ${task}`;
+      });
+      parts.push(
+        "## Earlier failed bee(s) in this batch",
+        ...eLines,
+        autoRework ? "Include fixes for any unresolved earlier failed bee(s) above in your unified DISPATCH_PLAN for this FULL TILT auto-rework round." : "",
+        "",
+      );
+    }
     if (userStopped > 0) parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
     if (failurePending != null) {
       // v1.2.32: early failure review while the rest of the batch still runs
@@ -2051,8 +2461,11 @@ export class Orchestrator {
     const project = this.projectFor(thread);
     this.applyOps(project, plan.plannedOps, threadId);
     if (!plan.items.length) return { ok: true, dispatched: 0 };
-    const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true, turn });
-    return this.finish(threadId, project, results, plan.userText, plan.context, plan.research, turn);
+    const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true, turn, steps: this.trackSteps(threadId, plan.stepMessageId, plan.items, plan.stepTitles) });
+    const planBrief = plan.workerBrief || "";
+    const planWeb = plan.web === true;
+    const withBrief = (items) => (planBrief || planWeb ? items.map((it) => ({ ...it, ...(planBrief ? { brief: planBrief } : {}), ...(planWeb ? { web: true } : {}) })) : items);
+    return this.finish(threadId, project, results, plan.userText, plan.context, plan.research, turn, { text: plan.userText, options: planWeb ? { webSearch: true } : {}, withBrief });
   }
 
   /**
@@ -2091,22 +2504,40 @@ export class Orchestrator {
    * Resend routes) or a user's explicit choice-card / plan confirmation (options.chatStartIntent) can lift END NOW /
    * WIND DOWN. Scheduled runs, quota auto-resume, work timers, permission retries and Queen auto-rework never carry
    * either, so autonomous work still respects the stop protocols strictly.
+   * v1.2.34: an order that names a protocol ("switch to full tilt", "normal mode", "wind down", "end now") also works
+   * while work is already allowed, so Normal <-> Full Tilt switches from chat and from choice cards (protocolChange).
    * Returns { from, to } when the protocol was switched, else null.
    */
   chatProtocolSwitch(threadId, options = {}, { note = "per your message" } = {}) {
     if (options.scheduled === true || options.autonomous === true) return null;
     const from = this.store.getProtocol();
-    if (!STOPPED_PROTOCOLS.includes(from)) return null;
-    let intent = null;
-    if (options.chatStartIntent && typeof options.chatStartIntent === "object") intent = options.chatStartIntent;
-    else if (options.chatStartIntent === undefined && typeof options.chatText === "string") intent = detectChatStartIntent(options.chatText);
-    if (!intent) return null;
-    const to = chatStartTarget(intent, this.store.getLastRunProtocol?.());
-    try { this.store.setProtocol(to, `switched from chat: ${oneLine(intent.phrase || "user asked to start", 60)}`); }
-    catch { if (this.store.getProtocol() !== to) return null; } // the switch is in effect even if the save failed
+    const stopped = STOPPED_PROTOCOLS.includes(from);
+    let intent = null; // "start working"-style go-aheads only matter while work is stopped
+    if (stopped && options.chatStartIntent && typeof options.chatStartIntent === "object") intent = options.chatStartIntent;
+    else if (stopped && options.chatStartIntent === undefined && typeof options.chatText === "string") intent = detectChatStartIntent(options.chatText);
+    let change = null; // an order that names a protocol works from every protocol
+    if (options.protocolChange !== undefined) change = options.protocolChange;
+    else if (stopped || options.protocolApplied !== true) change = this.typedProtocolChange(options);
+    const to = intent?.protocol || change?.protocol || (intent ? chatStartTarget(intent, this.store.getLastRunProtocol?.()) : null);
+    if (!to || to === from) return null;
+    const reason = `switched from chat: ${oneLine((intent || change).phrase || "user asked to start", 60)}`;
+    if (to === "end_now" && this.endNowHook) {
+      // the hook latches END NOW and stops every turn synchronously, then kills the processes and saves
+      Promise.resolve(this.endNowHook(reason)).catch((e) => this.emit("error", { threadId, error: `END NOW: ${String(e?.message || e)}` }));
+    } else {
+      if (to === "end_now") { this.store.latchProtocol?.(to); this.stopAllTurns(); Promise.resolve(this.runners.killAll?.()).catch(() => {}); }
+      try { this.store.setProtocol(to, reason); }
+      catch { if (this.store.getProtocol() !== to) return null; } // the switch is in effect even if the save failed
+    }
     this.store.addMessage(threadId, { role: "system", text: `Switched protocol to ${PROTOCOL_LABELS[to]} ${note}.`, meta: { protocolSwitch: { from, to, source: "chat" } } });
     this.emit("orchestrator", { threadId, phase: "protocol_switch", from, to });
     return { from, to };
+  }
+
+  /** v1.2.34: the protocol change a message the USER typed orders by name, or null (autonomous text never counts). */
+  typedProtocolChange(options = {}) {
+    if (options.scheduled === true || options.autonomous === true || options.chatStartIntent !== undefined || typeof options.chatText !== "string") return null;
+    return detectProtocolChange(options.chatText);
   }
 
   /**
@@ -2147,7 +2578,7 @@ export class Orchestrator {
     if (thread.pendingApproval) throw new Error("Resolve the pending plan first");
     if (options.draftToNotes === true) return this.draftToNotes(threadId, text);
     // v1.2.31: "start working" / "go full tilt" typed by the user lifts END NOW / WIND DOWN before this turn runs
-    this.chatProtocolSwitch(threadId, options);
+    if (this.chatProtocolSwitch(threadId, options)?.to === "end_now") return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
     // v1.2.15: "Always allow" on a web-search permission card keeps web access on for this thread
     if (thread.permissionGrants?.webSearch === true && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
     const originalText = text;
@@ -2240,7 +2671,7 @@ export class Orchestrator {
     let results = [];
     let deferredQuestions = [];
     // v1.2.32: Fast Coordinator for routine turns, Deep Queen for complex / explicit ones
-    const turnTier = chooseQueenTier({ kind: "turn", text: slash.text, enabled: this.fastCoordinatorOn(), slash, research: options.deepResearch === true });
+    const turnTier = chooseQueenTier({ kind: "turn", text: slash.text, enabled: this.fastCoordinatorOn(), slash, research: options.deepResearch === true, forceQueen: options.forceQueen === true });
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
       const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
@@ -2252,7 +2683,7 @@ export class Orchestrator {
         return { ok: false, error: q.error, messageId: msg.id, readOnly: true };
       }
       const parsed = parseQueenOutput(q.text);
-      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
       if (parsed.dispatch.length && this.store.getProtocol() === "end_now") blockedBy.push({ kind: "switch_protocol", label: "Switch END NOW back to Normal so the planned bees can start", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but END NOW blocks all new work.` });
@@ -2279,7 +2710,8 @@ export class Orchestrator {
         return { ok: false, error: q.error, messageId: msg.id };
       }
       const parsed = parseQueenOutput(q.text);
-      this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
       this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
       // v1.2.24: never bury a question card above dispatched workers — only show it right away when no workers are
@@ -2300,8 +2732,8 @@ export class Orchestrator {
       if (options.deepResearch) parsed.plannedOps = null;
       if (turn?.stopped) return this.stoppedTurn(threadId);
       if (this.mode(threadId) === "review" && (items.length || parsed.plannedOps?.ops?.length)) {
-        return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider),
-          context, research: options.deepResearch === true, userText: slash.text, summary: parsed.reply || "Review the proposed work." });
+        return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider), stepMessageId: queenMsg?.id || null, stepTitles: parsed.steps,
+          context, research: options.deepResearch === true, userText: slash.text, workerBrief, web, summary: parsed.reply || "Review the proposed work." });
       }
       if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
       if (!parsed.dispatch.length) {
@@ -2309,11 +2741,11 @@ export class Orchestrator {
         return { ok: true, dispatched: 0 };
       }
       const wake = this.failureWake({ threadId, project, userText: slash.text, context: ctxFor, turn });
-      results = await this.runWorkers({ threadId, items, project, turn, onSettled: wake.onSettled });
+      results = await this.runWorkers({ threadId, items, project, turn, onSettled: wake.onSettled, steps: this.trackSteps(threadId, queenMsg?.id, items, parsed.steps) });
       results.earlyReviews = wake.reviews;
     }
 
-    return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions });
+    return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions, withBrief });
   }
 
   // ------------------------------------------------ v1.2.6 Direct model chat (per-thread pinned CLI + model)
@@ -2499,7 +2931,10 @@ export class Orchestrator {
         if (stored && looksLikeResumeFailure(res)) {
           this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: provider.id, direct: true });
           this.forgetSession(threadId, key, stored);
+          const prevUsage = res.usage;
           res = await once(null);
+          const mergedUsage = sumUsage(prevUsage, res.usage);
+          if (mergedUsage) res = { ...res, usage: mergedUsage };
           session = { runner, resumed: false, fallback: true };
         }
         const durationMs = Date.now() - t1;
@@ -2567,7 +3002,7 @@ export class Orchestrator {
   /** Post one bee's result as a worker message; returns its message id. */
   postWorkerResult(threadId, r) {
     const name = r.name || this.store.getWorker?.(r.workerId)?.name || null;
-    const text = r.blocked ? `Blocked: ${r.reason}` : (r.text || (r.userStopped ? "Stopped by you." : r.error) || "");
+    const text = r.blocked ? `Blocked: ${r.reason}` : (this.resultText(r) || (r.userStopped ? "Stopped by you." : r.error) || "");
     const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}) }, usage: r.usage });
     if (wm?.id) r.workerMessageId = wm.id;
     return wm?.id || null;
@@ -2606,6 +3041,7 @@ export class Orchestrator {
       return;
     }
     const parsed = parseQueenOutput(rv.text);
+    result.earlyFailureDispatch = parsed.dispatch;
     this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv) }, usage: rv.usage });
     this.recordReviews([result], parsed, rv.providerId);
   }
@@ -2644,18 +3080,22 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
       return { ok: false, dispatched: results.length, reviewed: false, reason: "stopped" };
     }
-    const reviewable = results.filter((r) => !r.userStopped && !r.earlyReviewed);
-    const earlyReviewed = results.filter((r) => r.earlyReviewed).length;
-    const userStoppedCount = results.length - reviewable.length - earlyReviewed;
-    // v1.2.15: bees WIND DOWN / END NOW kept from starting -> a one-click "switch back to Normal" card
-    const protoBlocked = results.filter((r) => r.blocked && /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i.test(String(r.reason || "")));
+    const allUnstopped = results.filter((r) => !r.userStopped);
+    const earlyFailed = allUnstopped.filter((r) => r.earlyReviewed);
+    const reviewable = allUnstopped.filter((r) => !r.earlyReviewed);
+    const earlyReviewed = earlyFailed.length;
+    const userStoppedCount = results.length - allUnstopped.length;
+    const canAutoRework = this.store.getProtocol() === "full_tilt" && !research && this.mode(threadId) === "turbo" && reworkRound < this.maxReworkRounds;
+    // v1.2.15 / v1.3.0: bees WIND DOWN / END NOW kept from starting -> a one-click "switch back to Normal" card,
+    // EXCEPT unstarted bees wound down cleanly mid-batch when the user switched to Wind Down on purpose.
+    const protoBlocked = results.filter((r) => r.blocked && !r.woundDown && /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i.test(String(r.reason || "")));
     if (protoBlocked.length && retry) this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.` }], retry);
-    if (results.length && !reviewable.length && earlyReviewed) {
+    if (results.length && !reviewable.length && earlyReviewed && !canAutoRework) {
       cpNote(); // v1.2.32: every remaining bee was already covered by its failure review (or stopped by the user)
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "early_reviewed" });
       return { ok: true, dispatched: results.length, reviewed: false, reason: "early_reviewed" };
     }
-    if (results.length && !reviewable.length) {
+    if (results.length && !allUnstopped.length) {
       const m = this.store.addMessage(threadId, { role: "system", text: `You stopped ${results.length === 1 ? "the bee" : `all ${results.length} bees`} of this turn, so Queen Bee did not review it.`, meta: { stoppedByUser: true, ...cpMeta } });
       this.linkCheckpoint(threadId, cp, m);
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
@@ -2668,16 +3108,25 @@ export class Orchestrator {
       let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
       return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkers.size });
     };
-    // v1.2.24: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, remember this thread
-    // so scheduleResetWake() can automatically resume it when the quota window resets.
+    // v1.2.24 / v1.3.0: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, persist this
+    // thread (with its blocked taskTypes) so scheduleResetWake() can automatically resume it even across restarts.
     const quotaBlocked = results.filter((r) => r.blocked && /\b(?:quota|cap|98%|85%|rate[- ]?limit|exhausted|maxed|no eligible|all .* save)\b/i.test(String(r.reason || "")));
     if (quotaBlocked.length && quotaBlocked.length === results.length && ["full_tilt", "normal"].includes(this.store.getProtocol()) && userText) {
-      this.quotaPaused.set(threadId, { text: retry?.text || userText, options: retryOptions(retry?.options), at: Date.now(), reason: oneLine(quotaBlocked[0].reason, 160) });
-      this.emit("quota_paused", { threadId, reason: oneLine(quotaBlocked[0].reason, 160) });
+      const taskTypes = [...new Set(quotaBlocked.map((r) => (isScoutItem(r.item) ? "scout" : (r.item?.taskType || "code"))))];
+      this.quotaPaused.set(threadId, { text: retry?.text || userText, options: retryOptions(retry?.options), at: Date.now(), reason: oneLine(quotaBlocked[0].reason, 160), taskTypes });
+      this.emit("quota_paused", { threadId, reason: oneLine(quotaBlocked[0].reason, 160), taskTypes });
     }
-    const canAutoRework = this.store.getProtocol() === "full_tilt" && !research && this.mode(threadId) === "turbo" && reworkRound < this.maxReworkRounds;
-    const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: reviewable, reworkRound });
-    const rv = await this.runQueen({ threadId, turn, project, tier: reviewTier, buildPrompt: async ({ resuming }) => this.reviewPrompt({ context: await ctxBuild({ resuming }), userText, results: reviewable, userStopped: userStoppedCount, autoRework: canAutoRework, reworkRound, earlyReviewed }) });
+    // v1.3.0: always evaluate tier over ALL unstopped results (including earlyReviewed failures!) so finish() never
+    // silently downgrades to Fast Coordinator when an earlier bee in the batch failed.
+    const reviewTargets = reviewable.length ? reviewable : earlyFailed;
+    const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: allUnstopped, reworkRound });
+    const rv = await this.runQueen({
+      threadId, turn, project, tier: reviewTier,
+      buildPrompt: async ({ resuming }) => this.reviewPrompt({
+        context: await ctxBuild({ resuming }), userText, results: reviewTargets, userStopped: userStoppedCount,
+        autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
+      }),
+    });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
       if (!turn?.stopped) { const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta }); this.linkCheckpoint(threadId, cp, m); } else cpNote();
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
@@ -2687,9 +3136,10 @@ export class Orchestrator {
     if (rv.text) {
       const parsed = parseQueenOutput(rv.text);
       const willAutoRework = canAutoRework && !turn?.stopped && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
-      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
+      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
-      this.recordReviews(reviewable, parsed, rv.providerId);
+      this.recordReviews(reviewTargets, parsed, rv.providerId);
+      if (!research && this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, retry);
       const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
       if (qToShow.length && !willAutoRework) this.offerQuestions(threadId, qToShow);
@@ -2698,9 +3148,24 @@ export class Orchestrator {
         this.applyOps(project, parsed.plannedOps, threadId);
       }
       if (willAutoRework) {
-        const nextItems = parsed.dispatch.map((it) => ({ ...it, loop: true }));
+        // v1.3.0: preserve user rules, active /skill body, extensions summary, and web:true across every rework round!
+        const applyBrief = typeof retry?.withBrief === "function"
+          ? retry.withBrief
+          : (items) => (retry?.options?.webSearch || retry?.options?.deepResearch ? items.map((it) => ({ ...it, web: true })) : items);
+        // v1.3.0: Round 2 rework composition — if Round 1 left an unmerged worktree with changes, commit its snapshot
+        // and base Round 2's worktree off Round 1's branch so Round 1's changes are preserved instead of discarded.
+        let reworkBaseRef = null;
+        const unmergedWts = results.filter((r) => r.ok && r.worktree?.branch);
+        if (unmergedWts.length && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false) {
+          const baseWorker = unmergedWts[unmergedWts.length - 1];
+          try {
+            const snap = await this.worktrees.commitSnapshot(project.path, baseWorker.workerId, `Hivemind round ${reworkRound + 1} snapshot (${baseWorker.workerId})`);
+            reworkBaseRef = snap?.branch || baseWorker.worktree.branch;
+          } catch { reworkBaseRef = baseWorker.worktree.branch; }
+        }
+        const nextItems = applyBrief(parsed.dispatch).map((it) => ({ ...it, loop: true, ...(reworkBaseRef && it.readOnly !== true ? { worktree: true } : {}) }));
         const wake = this.failureWake({ threadId, project, userText, context, turn });
-        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn, onSettled: wake.onSettled });
+        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn, onSettled: wake.onSettled, steps: this.trackSteps(threadId, reviewMsg?.id, nextItems, parsed.steps), baseRef: reworkBaseRef });
         nextResults.earlyReviews = wake.reviews;
         return this.finish(threadId, project, nextResults, userText, context, research, turn, retry, reworkRound + 1);
       }
@@ -2712,6 +3177,9 @@ export class Orchestrator {
     return { ok: true, dispatched: results.length, reviewed: Boolean(rv.text) };
   }
 }
+
+/** v1.2.34: the checklist the Queen listed herself (a batch of 3+ bees replaces it with the live one). */
+const stepsMeta = (parsed) => (parsed.steps.length ? { stepChecklist: { live: false, steps: parsed.steps } } : {});
 
 /** v1.2.15: the message options a permission retry may carry (never draft / scheduled / internal flags). */
 function retryOptions(o) {

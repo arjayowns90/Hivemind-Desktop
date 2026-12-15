@@ -502,7 +502,7 @@ describe("v1.2.15 short bee names", { timeout: 60_000 }, () => {
     const tid = o.thread(); await o.send(tid, "go");
     assert.deepEqual(["T1", "T2", "T3", "T4"].map((t) => o.worker(t).name), ["Login fix", "Fix bee 1", "Fix bee 2", "Research bee 1"]);
     const rp = o.calls.find(isReview).prompt;
-    assert.match(rp, /### Fix bee 1 · claude · ok\nWorker id: w_\S+\nTask: T2/); assert.match(rp, /### Login fix · claude · ok\nWorker id: w_\S+\nTask: T1/);
+    assert.match(rp, /### Fix bee 1 · claude · ok(?: · exit \d+)?\nWorker id: w_\S+\nTask: T2/); assert.match(rp, /### Login fix · claude · ok(?: · exit \d+)?\nWorker id: w_\S+\nTask: T1/);
     assert.match(rp, /"workerId": "<the Worker id line of that bee above>"/, "REVIEW_SCORES still refer to bees by id");
     assert.doesNotMatch(rp, /### w_/, "review headings never use the raw worker id");
     const md = threadToMarkdown(o.store.getThread(tid), o.store.getMessages(tid));

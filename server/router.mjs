@@ -34,10 +34,12 @@ export const DEFAULT_COORDINATOR_MODEL = Object.freeze({ providerId: "claude", m
 export const DEFAULT_TASK_MODELS = Object.freeze({ scout: DEFAULT_SCOUT_MODEL, coordinator: DEFAULT_COORDINATOR_MODEL });
 
 /**
- * v1.2.32: pick the seat for a Fast Coordinator (read-only Queen) turn. A slot model that lives on the Queen seat's own
- * CLI (e.g. Claude Code Sonnet 5.5 while Deep Queen is Claude Code Fable) runs on that read-only Queen seat with the
- * fast model, so both tiers share one native session; any other seat must be installed, enabled, not on SAVE and not
- * exhausted. Never gated by the protocol (the coordinator is read-only, like the Queen). { ok: false } -> Deep Queen.
+ * v1.2.32 / v1.3.0: pick the seat for a Fast Coordinator (read-only Queen) turn. Checks the configured slot's own
+ * eligibility, SAVE lock and cap (including the 85 % Claude 5h worker reserve for non-Fable models like Sonnet) FIRST
+ * — never short-circuiting onto `providers.fable` to bypass SAVE or the 15 % Queen reserve. If the slot is healthy and
+ * lives on the Queen seat's own CLI, runs on that read-only Queen seat with the fast model; if the slot is on SAVE,
+ * unavailable or at its cap, spills cleanly to the next eligible non-SAVE review-capable seat (with its own model)
+ * instead of bypassing SAVE via `fable`. Never gated by protocol (read-only). { ok: false } -> Deep Queen.
  */
 export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
   const cfg = slot && typeof slot === "object" && typeof slot.providerId === "string" ? slot : DEFAULT_COORDINATOR_MODEL;
@@ -47,14 +49,39 @@ export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
   let p = providers[cfg.providerId];
   if (cfg.providerId === "local") p = rankCandidates(state, Object.values(providers).filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
   if (!p) return { ok: false, reason: `fast coordinator: ${cfg.providerId} not configured` };
-  const queen = providers.fable;
-  if (model && queen && queen.id !== p.id && queen.runner && queen.runner === p.runner && eligible(queen) && queen.prio !== "save" && !isExhausted(queen, "head", state)) {
-    return { ok: true, providerId: queen.id, provider: queen, model, effort, coordinator: true, reason: `fast coordinator -> ${model} on the Queen seat (${queen.runner})` };
+
+  // Non-Fable coordinator models (e.g. Sonnet) respect the 85% Claude 5h worker reserve so Deep Queen Fable keeps 15%.
+  const role = p.queenOnly || /fable/i.test(model) ? "head" : "worker";
+  const slotBlockedReason = !eligible(p)
+    ? `fast coordinator: ${p.id} unavailable`
+    : p.prio === "save"
+      ? `fast coordinator: ${p.id} on SAVE`
+      : isExhausted(p, role, state)
+        ? `fast coordinator: ${p.id} at its cap`
+        : null;
+
+  if (!slotBlockedReason) {
+    const queen = providers.fable;
+    if (model && queen && queen.id !== p.id && queen.runner && queen.runner === p.runner && eligible(queen) && queen.prio !== "save" && !isExhausted(queen, role, state)) {
+      return { ok: true, providerId: queen.id, provider: queen, model, effort, coordinator: true, reason: `fast coordinator -> ${model} on the Queen seat (${queen.runner})` };
+    }
+    return { ok: true, providerId: p.id, provider: p, model, effort, coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
   }
-  if (!eligible(p)) return { ok: false, reason: `fast coordinator: ${p.id} unavailable` };
-  if (p.prio === "save") return { ok: false, reason: `fast coordinator: ${p.id} on SAVE` };
-  if (isExhausted(p, "head", state)) return { ok: false, reason: `fast coordinator: ${p.id} at its cap` };
-  return { ok: true, providerId: p.id, provider: p, model, effort, coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
+
+  // Configured slot is SAVE / unavailable / capped -> spill cleanly to the next eligible non-SAVE review-capable seat.
+  const fallbacks = Object.values(providers).filter((x) => x && x.id !== p.id && !x.queenOnly && (x.capabilities || []).includes("review"));
+  const fb = pickFrom(state, fallbacks, "worker", "fast coordinator spillover");
+  if (fb) {
+    return {
+      ...fb,
+      model: "",
+      effort: fb.provider?.effort || "medium",
+      coordinator: true,
+      fallback: true,
+      reason: `${slotBlockedReason} -> ${fb.reason}`,
+    };
+  }
+  return { ok: false, reason: slotBlockedReason };
 }
 
 /** Is this dispatch item a read-only scout job (role "scout" or taskType scout / read / audit)? */
@@ -351,13 +378,34 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
 
 /**
  * Milliseconds until the next quota reset worth waking for (+ buffer). null if none known.
- * By default only considers providers currently exhausted for worker routing.
+ * Skips SAVE, disabled, unavailable/uninstalled, and local providers. By default only considers
+ * providers currently exhausted for their role, using the reset time of the capped window(s).
  */
 export function nextResetDelayMs(state, { nowMs = Date.now(), bufferMs = 120_000, onlyExhausted = true } = {}) {
   let best = null;
   for (const p of Object.values(state.providers || {})) {
-    if (onlyExhausted && !isExhausted(p, "worker", state)) continue;
-    for (const t of [p.fiveHResetsAt, p.weeklyResetsAt]) {
+    if (!eligible(p)) continue;
+    if ((p.prio || "normal") === "save") continue;
+    if (p.tier === "local") continue;
+    const role = p.queenOnly ? "head" : "worker";
+    if (onlyExhausted && !isExhausted(p, role, state)) continue;
+    let times;
+    if (onlyExhausted) {
+      const weeklyCapped = p.weeklyPct != null && p.weeklyPct >= HARD_CAP;
+      const fiveHCap = p.quotaGroup === "claude" && role === "worker" && !p.queenOnly ? CLAUDE_WORKER_5H_CAP : HARD_CAP;
+      const fiveHCapped = (p.fiveHPct != null && p.fiveHPct >= fiveHCap)
+        || (p.quotaGroup === "claude" && sameQuota(state, p, "claude").some((o) => o.fiveHPct != null && o.fiveHPct >= fiveHCap));
+      if (weeklyCapped && !fiveHCapped) times = [p.weeklyResetsAt];
+      else if (fiveHCapped && !weeklyCapped) times = [p.fiveHResetsAt];
+      else if (weeklyCapped && fiveHCapped) {
+        // Both windows capped: provider only unblocks once the later of the two resets (if both known).
+        const valid = [p.fiveHResetsAt, p.weeklyResetsAt].filter((t) => t && t > nowMs);
+        times = valid.length ? [Math.max(...valid)] : [];
+      } else times = [p.fiveHResetsAt, p.weeklyResetsAt];
+    } else {
+      times = [p.fiveHResetsAt, p.weeklyResetsAt];
+    }
+    for (const t of times) {
       if (t && t > nowMs && (best == null || t < best)) best = t;
     }
   }

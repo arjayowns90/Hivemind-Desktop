@@ -4,8 +4,83 @@
 // name, wave badge, worker hexes) on a balanced grid with pan / zoom / fit-all; clicking a hive switches project.
 import { esc, providerColor, longName, fmtElapsed } from "./api.js";
 import { beeDisplayName } from "./bees_panel.js"; // v1.2.15: readable bee names, never the raw id
+import { cssZoom } from "./hold_move.js"; // v1.3.0: accurate pointer/wheel coords under UI scale != 100%
 
 const TWO_PI = Math.PI * 2;
+
+/** Pure: convert viewport pointer coords into canvas CSS-px (or world-space in All Hives) accounting for CSS zoom. */
+export function canvasPointerToWorld({ clientX, clientY, rect, zoom = 1, mode = "project", view = { k: 1, x: 0, y: 0 } } = {}) {
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const sx = (clientX - (rect?.left || 0)) / z;
+  const sy = (clientY - (rect?.top || 0)) / z;
+  return mode === "all" ? { x: (sx - (view?.x || 0)) / (view?.k || 1), y: (sy - (view?.y || 0)) / (view?.k || 1) } : { x: sx, y: sy };
+}
+
+/** Pure: contrast-checked canvas palette for dark vs light themes. */
+export function boardThemePalette(light = false) {
+  if (light) {
+    return {
+      grid: "rgba(15,23,42,0.08)",
+      edgeIdle: "rgba(15,23,42,0.16)",
+      edgeWorking: "rgba(37,99,235,0.55)",
+      queenFill: "rgba(239,68,68,0.14)",
+      queenFillBusy: "rgba(239,68,68,0.22)",
+      queenTitle: "#991b1b",
+      queenSub: "#475569",
+      queenSubBusy: "#92400e",
+      hexFill: "rgba(255,255,255,0.95)",
+      hexHoverFill: "rgba(241,245,249,0.98)",
+      hexHoverStroke: "#1e293b",
+      workerName: "#1e293b",
+      workerSub: "#475569",
+      emptyText: "#475569",
+      haloIdleFill: "rgba(15,23,42,0.025)",
+      haloIdleStroke: "rgba(15,23,42,0.16)",
+      haloHotStroke: "rgba(15,23,42,0.36)",
+      haloActiveStroke: "rgba(217,119,6,0.92)",
+      hiveTitle: "#1e293b",
+      hiveTitleActive: "#b45309",
+      badgeIdleBg: "rgba(15,23,42,0.07)",
+      badgeIdleText: "#475569",
+      badgeBusyBg: "rgba(245,158,11,0.18)",
+      badgeBusyText: "#92400e",
+      badgeAwaitBg: "rgba(239,68,68,0.16)",
+      badgeAwaitText: "#991b1b",
+      progTrack: "rgba(15,23,42,0.12)",
+      hiveEdgeIdle: "rgba(15,23,42,0.14)",
+    };
+  }
+  return {
+    grid: "rgba(255,255,255,0.035)",
+    edgeIdle: "rgba(255,255,255,0.08)",
+    edgeWorking: "rgba(96,165,250,0.45)",
+    queenFill: "rgba(239,68,68,0.16)",
+    queenFillBusy: "rgba(239,68,68,0.2)",
+    queenTitle: "#fecaca",
+    queenSub: "#9ca3af",
+    queenSubBusy: "#fde68a",
+    hexFill: "rgba(17,19,23,0.92)",
+    hexHoverFill: "rgba(255,255,255,0.09)",
+    hexHoverStroke: "#fff",
+    workerName: "#e5e7eb",
+    workerSub: "#9ca3af",
+    emptyText: "#6b7280",
+    haloIdleFill: "rgba(255,255,255,0.018)",
+    haloIdleStroke: "rgba(255,255,255,0.1)",
+    haloHotStroke: "rgba(255,255,255,0.28)",
+    haloActiveStroke: "rgba(245,185,66,0.9)",
+    hiveTitle: "#e5e7eb",
+    hiveTitleActive: "#fcd34d",
+    badgeIdleBg: "rgba(255,255,255,0.05)",
+    badgeIdleText: "#9ca3af",
+    badgeBusyBg: "rgba(245,185,66,0.16)",
+    badgeBusyText: "#fde68a",
+    badgeAwaitBg: "rgba(248,113,113,0.16)",
+    badgeAwaitText: "#fca5a5",
+    progTrack: "rgba(255,255,255,0.08)",
+    hiveEdgeIdle: "rgba(255,255,255,0.07)",
+  };
+}
 
 function hex(ctx, cx, cy, r) {
   ctx.beginPath();
@@ -181,16 +256,17 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    const pal = boardThemePalette(document.body?.dataset?.palette === "light");
     // faint background honeycomb
-    ctx.strokeStyle = "rgba(255,255,255,0.035)"; ctx.lineWidth = 1;
+    ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
     const br = 26, bx = br * Math.sqrt(3), by = br * 1.5;
     for (let y = -br, row = 0; y < h + br; y += by, row++) for (let x = (row % 2) * bx / 2 - bx; x < w + bx; x += bx) { hex(ctx, x, y, br); ctx.stroke(); }
-    if (mode === "all") { drawHives(ctx, t, dpr, w, h); return; }
+    if (mode === "all") { drawHives(ctx, t, dpr, w, h, pal); return; }
     const Q = nodes.queen;
     // edges + pulses
     for (const n of nodes) {
       const working = n.w.status === "working";
-      ctx.strokeStyle = working ? "rgba(96,165,250,0.45)" : "rgba(255,255,255,0.08)";
+      ctx.strokeStyle = working ? pal.edgeWorking : pal.edgeIdle;
       ctx.lineWidth = working ? 1.5 : 1;
       ctx.beginPath(); ctx.moveTo(Q.x, Q.y); ctx.lineTo(n.x, n.y); ctx.stroke();
       if (working) {
@@ -204,26 +280,26 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
     }
     // queen hub
     const pulse = 1 + Math.sin(t / 500) * 0.04;
-    hex(ctx, Q.x, Q.y, Q.r * pulse); ctx.fillStyle = "rgba(239,68,68,0.16)"; ctx.fill();
+    hex(ctx, Q.x, Q.y, Q.r * pulse); ctx.fillStyle = pal.queenFill; ctx.fill();
     ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = "#fecaca"; ctx.font = "600 11px Segoe UI, system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText("Queen Bee", Q.x, Q.y - 5); ctx.fillStyle = "#9ca3af"; ctx.font = "10px Segoe UI, system-ui"; ctx.fillText("Fable · High", Q.x, Q.y + 9);
+    ctx.fillStyle = pal.queenTitle; ctx.font = "600 11px Segoe UI, system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("Queen Bee", Q.x, Q.y - 5); ctx.fillStyle = pal.queenSub; ctx.font = "10px Segoe UI, system-ui"; ctx.fillText("Fable · High", Q.x, Q.y + 9);
     for (const n of nodes) {
       const col = n.w.status === "working" ? "#60a5fa" : n.w.status === "done" ? "#34d399" : "#6b7280";
       hex(ctx, n.x, n.y, n.r);
-      ctx.fillStyle = n === hover || n.w.id === selected ? "rgba(255,255,255,0.09)" : "rgba(17,19,23,0.92)"; ctx.fill();
+      ctx.fillStyle = n === hover || n.w.id === selected ? pal.hexHoverFill : pal.hexFill; ctx.fill();
       ctx.strokeStyle = col; ctx.lineWidth = n.w.id === selected ? 2.4 : 1.4; ctx.stroke();
       ctx.fillStyle = providerColor(n.w.providerId); ctx.beginPath(); ctx.arc(n.x, n.y - n.r * 0.42, 3, 0, TWO_PI); ctx.fill();
-      ctx.fillStyle = "#e5e7eb"; ctx.font = "600 10px Segoe UI, system-ui";
+      ctx.fillStyle = pal.workerName; ctx.font = "600 10px Segoe UI, system-ui";
       const name = String(beeDisplayName(n.w)).replace(/^worker-/, ""); ctx.fillText(name.length > 12 ? name.slice(0, 11) + "…" : name, n.x, n.y + 2);
-      ctx.fillStyle = "#9ca3af"; ctx.font = "9.5px Segoe UI, system-ui"; ctx.fillText(longName(n.w.providerId || "").split(" ").pop(), n.x, n.y + 14);
+      ctx.fillStyle = pal.workerSub; ctx.font = "9.5px Segoe UI, system-ui"; ctx.fillText(longName(n.w.providerId || "").split(" ").pop(), n.x, n.y + 14);
     }
-    if (!nodes.length) { ctx.fillStyle = "#6b7280"; ctx.font = "12px Segoe UI, system-ui"; ctx.fillText("No workers yet — dispatch work from Chat", w / 2, Q.y + Q.r + 24); }
+    if (!nodes.length) { ctx.fillStyle = pal.emptyText; ctx.font = "12px Segoe UI, system-ui"; ctx.fillText("No workers yet — dispatch work from Chat", w / 2, Q.y + Q.r + 24); }
   }
 
-  function drawHives(ctx, t, dpr, w, h) {
+  function drawHives(ctx, t, dpr, w, h, pal) {
     if (!clusters.length) {
-      ctx.fillStyle = "#6b7280"; ctx.font = "12px Segoe UI, system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = pal.emptyText; ctx.font = "12px Segoe UI, system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText("No projects yet — add one to see its hive", w / 2, h / 2); return;
     }
     ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
@@ -231,12 +307,12 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
     for (const c of clusters) {
       const hv = c.hive; const busy = hv.working > 0; const hot = c === hoverHive;
       ctx.save();
-      if (!busy) ctx.globalAlpha = hv.active || hot ? 0.82 : 0.55; // idle hives rest, dimmed
+      if (!busy) ctx.globalAlpha = hv.active || hot ? 0.88 : 0.65; // idle hives rest, dimmed
       // hive halo
       const glow = busy ? 0.55 + Math.sin(t / 420 + c.x * 0.01) * 0.25 : 0;
-      hex(ctx, c.x, c.y, c.reach); ctx.fillStyle = busy ? `rgba(245,185,66,${0.05 + glow * 0.05})` : "rgba(255,255,255,0.018)"; ctx.fill();
+      hex(ctx, c.x, c.y, c.reach); ctx.fillStyle = busy ? `rgba(245,185,66,${0.05 + glow * 0.05})` : pal.haloIdleFill; ctx.fill();
       if (busy) { ctx.shadowColor = "rgba(245,185,66,0.85)"; ctx.shadowBlur = 16 + glow * 14; }
-      ctx.strokeStyle = hv.active ? "rgba(245,185,66,0.9)" : busy ? `rgba(245,185,66,${0.35 + glow * 0.4})` : hot ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.1)";
+      ctx.strokeStyle = hv.active ? pal.haloActiveStroke : busy ? `rgba(245,185,66,${0.35 + glow * 0.4})` : hot ? pal.haloHotStroke : pal.haloIdleStroke;
       ctx.lineWidth = hv.active ? 2 : 1.2; ctx.stroke(); ctx.shadowBlur = 0;
       // waiting on the user: a subtle rotating alert ring
       if (hv.awaiting) {
@@ -251,7 +327,7 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
       // edges + golden sparks to working bees
       for (const n of c.workers) {
         const working = n.w.status === "working";
-        ctx.strokeStyle = working ? "rgba(245,185,66,0.5)" : "rgba(255,255,255,0.07)"; ctx.lineWidth = working ? 1.4 : 1;
+        ctx.strokeStyle = working ? "rgba(245,185,66,0.5)" : pal.hiveEdgeIdle; ctx.lineWidth = working ? 1.4 : 1;
         ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(n.x, n.y); ctx.stroke();
         if (working) for (let k = 0; k < 2; k++) {
           const p = ((t / 1300) + k / 2 + n.x * 0.002) % 1;
@@ -265,32 +341,32 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
       // worker hexes (fill tinted by provider / model colour, stroke by status)
       for (const n of c.workers) {
         const col = n.w.status === "working" ? "#60a5fa" : n.w.status === "done" ? "#34d399" : n.w.status === "queued" || n.w.status === "starting" ? "#fbbf24" : "#6b7280";
-        hex(ctx, n.x, n.y, n.r); ctx.fillStyle = "rgba(17,19,23,0.92)"; ctx.fill();
+        hex(ctx, n.x, n.y, n.r); ctx.fillStyle = pal.hexFill; ctx.fill();
         ctx.save(); ctx.globalAlpha *= 0.22; ctx.fillStyle = providerColor(n.w.providerId); ctx.fill(); ctx.restore();
-        ctx.strokeStyle = n === hover ? "#fff" : col; ctx.lineWidth = n.w.status === "working" ? 1.8 : 1.2; ctx.stroke();
+        ctx.strokeStyle = n === hover ? pal.hexHoverStroke : col; ctx.lineWidth = n.w.status === "working" ? 1.8 : 1.2; ctx.stroke();
         ctx.fillStyle = providerColor(n.w.providerId); ctx.beginPath(); ctx.arc(n.x, n.y - n.r * 0.4, 2.6, 0, TWO_PI); ctx.fill();
-        ctx.fillStyle = "#d1d5db"; ctx.font = "600 8.5px Segoe UI, system-ui";
+        ctx.fillStyle = pal.workerName; ctx.font = "600 8.5px Segoe UI, system-ui";
         const name = String(beeDisplayName(n.w)).replace(/^worker-/, ""); ctx.fillText(name.length > 10 ? name.slice(0, 9) + "…" : name, n.x, n.y + 4);
       }
       // Queen hex
       const pulse = busy ? 1 + Math.sin(t / 450) * 0.05 : 1;
-      hex(ctx, c.x, c.y, c.qr * pulse); ctx.fillStyle = busy ? "rgba(239,68,68,0.2)" : "rgba(239,68,68,0.1)"; ctx.fill();
+      hex(ctx, c.x, c.y, c.qr * pulse); ctx.fillStyle = busy ? pal.queenFillBusy : pal.queenFill; ctx.fill();
       ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = "#fecaca"; ctx.font = "600 10px Segoe UI, system-ui"; ctx.fillText("Queen", c.x, c.y - 4);
-      ctx.fillStyle = busy ? "#fde68a" : "#9ca3af"; ctx.font = "9px Segoe UI, system-ui"; ctx.fillText(busy ? `${hv.working} working` : "resting", c.x, c.y + 8);
+      ctx.fillStyle = pal.queenTitle; ctx.font = "600 10px Segoe UI, system-ui"; ctx.fillText("Queen", c.x, c.y - 4);
+      ctx.fillStyle = busy ? pal.queenSubBusy : pal.queenSub; ctx.font = "9px Segoe UI, system-ui"; ctx.fillText(busy ? `${hv.working} working` : "resting", c.x, c.y + 8);
       // header: project name + status
       const top = c.y - c.reach - 16;
-      ctx.font = "700 13px Segoe UI, system-ui"; ctx.fillStyle = hv.active ? "#fcd34d" : "#e5e7eb";
+      ctx.font = "700 13px Segoe UI, system-ui"; ctx.fillStyle = hv.active ? pal.hiveTitleActive : pal.hiveTitle;
       const title = hv.name.length > 26 ? hv.name.slice(0, 25) + "…" : hv.name; ctx.fillText(title, c.x, top);
       // wave badge / progress under the cluster
       const by2 = c.y + c.reach + 16;
       const label = hv.wave ? `${hv.wave.title.length > 28 ? hv.wave.title.slice(0, 27) + "…" : hv.wave.title} · ${hv.wave.done}/${hv.wave.total}` : busy ? `${hv.working} working${hv.queued ? ` · ${hv.queued} queued` : ""}` : hv.awaiting ? "waiting on you" : `idle · ${hv.total} bee${hv.total === 1 ? "" : "s"}`;
       ctx.font = "600 10px Segoe UI, system-ui"; const tw = ctx.measureText(label).width + 16;
-      ctx.fillStyle = hv.awaiting ? "rgba(248,113,113,0.16)" : busy ? "rgba(245,185,66,0.16)" : "rgba(255,255,255,0.05)";
+      ctx.fillStyle = hv.awaiting ? pal.badgeAwaitBg : busy ? pal.badgeBusyBg : pal.badgeIdleBg;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(c.x - tw / 2, by2 - 9, tw, 18, 9) : ctx.rect(c.x - tw / 2, by2 - 9, tw, 18); ctx.fill();
-      ctx.fillStyle = hv.awaiting ? "#fca5a5" : busy ? "#fde68a" : "#9ca3af"; ctx.fillText(label, c.x, by2);
+      ctx.fillStyle = hv.awaiting ? pal.badgeAwaitText : busy ? pal.badgeBusyText : pal.badgeIdleText; ctx.fillText(label, c.x, by2);
       if (hv.wave && hv.wave.total > 0) {
-        const bw = Math.max(60, tw - 10); ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(c.x - bw / 2, by2 + 12, bw, 3);
+        const bw = Math.max(60, tw - 10); ctx.fillStyle = pal.progTrack; ctx.fillRect(c.x - bw / 2, by2 + 12, bw, 3);
         ctx.fillStyle = "#f5b942"; ctx.fillRect(c.x - bw / 2, by2 + 12, bw * Math.min(1, hv.wave.done / hv.wave.total), 3);
       }
       ctx.restore();
@@ -298,7 +374,7 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  const toWorld = (e) => { const r = canvas.getBoundingClientRect(); const sx = e.clientX - r.left, sy = e.clientY - r.top; return mode === "all" ? { x: (sx - view.x) / view.k, y: (sy - view.y) / view.k } : { x: sx, y: sy }; };
+  const toWorld = (e) => canvasPointerToWorld({ clientX: e.clientX, clientY: e.clientY, rect: canvas.getBoundingClientRect(), zoom: cssZoom(canvas), mode, view });
   const hit = (e) => {
     const { x, y } = toWorld(e);
     const list = mode === "all" ? clusters.flatMap((c) => c.workers) : nodes;
@@ -320,7 +396,13 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
     return true;
   }
   canvas.addEventListener("mousemove", (e) => {
-    if (drag) { view.x = drag.vx + (e.clientX - drag.x); view.y = drag.vy + (e.clientY - drag.y); if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) { drag.moved = true; userView = true; } return; }
+    if (drag) {
+      const z = cssZoom(canvas) || 1;
+      view.x = drag.vx + (e.clientX - drag.x) / z;
+      view.y = drag.vy + (e.clientY - drag.y) / z;
+      if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) { drag.moved = true; userView = true; }
+      return;
+    }
     hover = hit(e); hoverHive = hover ? null : hitHive(e); canvas.style.cursor = hover || hoverHive ? "pointer" : mode === "all" ? "grab" : "default";
   });
   canvas.addEventListener("mousedown", (e) => { if (mode === "all" && e.button === 0) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; });
@@ -339,7 +421,8 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
   canvas.addEventListener("wheel", (e) => {
     if (mode !== "all") return;
     e.preventDefault();
-    const r = canvas.getBoundingClientRect(); const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const r = canvas.getBoundingClientRect(); const z = cssZoom(canvas) || 1;
+    const sx = (e.clientX - r.left) / z, sy = (e.clientY - r.top) / z;
     const k = Math.max(0.25, Math.min(3, view.k * Math.exp(-e.deltaY * 0.0015)));
     view = { k, x: sx - ((sx - view.x) / view.k) * k, y: sy - ((sy - view.y) / view.k) * k }; userView = true;
   }, { passive: false });

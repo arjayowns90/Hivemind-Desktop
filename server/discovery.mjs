@@ -356,11 +356,21 @@ async function fetchJson(url, { timeoutMs = 800, fetchImpl = globalThis.fetch } 
   }
 }
 
+/** Extract a positive integer context length reported by a local server model object, or null. */
+function localModelCtxOf(m) {
+  if (!m || typeof m !== "object") return null;
+  for (const k of ["loaded_context_length", "context_length", "max_context_length", "max_model_len", "contextLength", "num_ctx"]) {
+    const n = Number(m[k]);
+    if (Number.isFinite(n) && n >= 256) return Math.round(n);
+  }
+  return null;
+}
+
 /** Probe one local model endpoint. Never throws, never waits longer than timeoutMs. */
-export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl } = {}) {
+export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl, hmdPort = process.env.HIVEMIND_PORT } = {}) {
   const base = String(ep.baseUrl || "").replace(/\/+$/, "");
-  const out = { id: ep.id, kind: ep.kind, baseUrl: base, reachable: false, models: [], modelSizes: {}, tier: "local", costPerMTok: 0 };
-  if (!isLocalUrl(base)) return { ...out, error: "only loopback/local URLs are allowed" };
+  const out = { id: ep.id, kind: ep.kind, baseUrl: base, reachable: false, models: [], modelSizes: {}, modelContextLengths: {}, tier: "local", costPerMTok: 0 };
+  if (!isLocalUrl(base, { hmdPort })) return { ...out, error: "only loopback/local URLs are allowed" };
   try {
     if (ep.kind === "ollama") {
       const j = await fetchJson(`${base}/api/tags`, { timeoutMs, fetchImpl });
@@ -369,10 +379,18 @@ export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl } = {}
         if (!name) continue;
         out.models.push(name);
         if (Number.isFinite(m.size) && m.size > 0) out.modelSizes[name] = m.size;
+        const ctx = localModelCtxOf(m) ?? localModelCtxOf(m?.details);
+        if (ctx) out.modelContextLengths[name] = ctx;
       }
     } else {
       const j = await fetchJson(`${base}/v1/models`, { timeoutMs, fetchImpl });
-      out.models = (j?.data || []).map((m) => m.id).filter(Boolean);
+      for (const m of j?.data || []) {
+        const id = m?.id;
+        if (!id) continue;
+        out.models.push(id);
+        const ctx = localModelCtxOf(m);
+        if (ctx) out.modelContextLengths[id] = ctx;
+      }
     }
     out.reachable = true;
   } catch (e) {
@@ -393,17 +411,23 @@ function ipv4Octets(host) {
 /**
  * Only loopback or private-LAN model servers: exactly localhost / 127.0.0.1 / ::1, or a literal private IPv4
  * (10.x.x.x, 192.168.x.x, 172.16-31.x.x). Hostnames that merely start with those digits (10.example.com) are refused.
+ * v1.3.0: excludes Hivemind Desktop's own listening port (`hmdPort` / HIVEMIND_PORT) on loopback to prevent self-probing.
  */
-export function isLocalUrl(u) {
+export function isLocalUrl(u, { hmdPort = process.env.HIVEMIND_PORT } = {}) {
   let url;
   try { url = new URL(u); } catch { return false; }
   if (!/^https?:$/.test(url.protocol)) return false;
   if (url.username || url.password) return false;
   const host = url.hostname.toLowerCase();
-  if (host === "localhost" || host === "[::1]" || host === "::1") return true;
   const o = ipv4Octets(host);
+  const isLoopback = host === "localhost" || host === "[::1]" || host === "::1" || Boolean(o && o[0] === 127 && o[1] === 0 && o[2] === 0 && o[3] === 1);
+  if (isLoopback) {
+    const blocked = Number(hmdPort);
+    const port = url.port ? Number(url.port) : (url.protocol === "https:" ? 443 : 80);
+    if (Number.isInteger(blocked) && blocked > 0 && port === blocked) return false;
+    return true;
+  }
   if (!o) return false;
-  if (o[0] === 127) return o[1] === 0 && o[2] === 0 && o[3] === 1;
   return o[0] === 10 || (o[0] === 192 && o[1] === 168) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31);
 }
 
@@ -442,7 +466,7 @@ export function pickLocalModel(models = [], { preferred = "", sizes = {} } = {})
   return { model: best, source: "auto", ...(want ? { missing: want } : {}) };
 }
 
-export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetchImpl, includeDefaults = true } = {}) {
+export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetchImpl, includeDefaults = true, hmdPort = process.env.HIVEMIND_PORT } = {}) {
   const list = [...(includeDefaults ? DEFAULT_LOCAL_ENDPOINTS : [])];
   for (const ep of endpoints) {
     if (!ep?.baseUrl) continue;
@@ -451,7 +475,7 @@ export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetch
     const norm = { id, kind: ep.kind === "ollama" ? "ollama" : "openai", baseUrl: ep.baseUrl };
     if (i >= 0) list[i] = norm; else list.push(norm);
   }
-  const res = await Promise.all(list.map((ep) => probeLocalEndpoint(ep, { timeoutMs, fetchImpl })));
+  const res = await Promise.all(list.map((ep) => probeLocalEndpoint(ep, { timeoutMs, fetchImpl, hmdPort })));
   return Object.fromEntries(res.map((r) => [r.id, r]));
 }
 
@@ -582,17 +606,21 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
       const l = local[id];
       const available = Boolean(l?.reachable);
       const pick = choose(l);
-      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: available ? "reachable" : (l?.error || "offline") };
+      const ctxMap = l?.modelContextLengths && typeof l.modelContextLengths === "object" ? l.modelContextLengths : {};
+      const ctxLen = (pick.model && ctxMap[pick.model]) || (Number(l?.contextLength) > 0 ? Math.round(Number(l.contextLength)) : null);
+      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), discovery: available ? "reachable" : (l?.error || "offline") };
     }
   }
   for (const [lid, l] of Object.entries(local)) {
     if (providers[lid]) continue;
     const id = lid.startsWith("local:") ? lid : `local:${lid}`;
     const pick = choose(l);
+    const ctxMap = l?.modelContextLengths && typeof l.modelContextLengths === "object" ? l.modelContextLengths : {};
+    const ctxLen = (pick.model && ctxMap[pick.model]) || (Number(l?.contextLength) > 0 ? Math.round(Number(l.contextLength)) : null);
     providers[id] = {
       id, label: `${lid} (local)`, short: lid, local: l.kind, runner: "local", tier: "local", quotaGroup: "local",
       capabilities: [...PROVIDER_CATALOG.ollama.capabilities], defaultPrio: "burn", effort: "medium",
-      available: l.reachable, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, discovery: l.reachable ? "reachable" : (l.error || "offline"),
+      available: l.reachable, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), discovery: l.reachable ? "reachable" : (l.error || "offline"),
     };
   }
   return providers;
@@ -604,13 +632,13 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * hasStoredKey: boolean only (Hivemind's key store has an OpenAI / Anthropic key) - never the key itself.
  * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
     for (const v of verified) clis[v.cli] = v;
   }
-  const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl });
+  const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl, hmdPort });
   const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists, telemetry, authFailedClis });
   return { at: Date.now(), clis, local, providers };
 }

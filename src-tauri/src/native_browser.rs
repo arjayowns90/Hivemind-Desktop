@@ -1,0 +1,2544 @@
+//! Native built-in Browser: real WebView2 pages docked inside the main window (`Window::add_child`).
+//!
+//! v1.3.0: every tab is its own child webview (label `browser-tab-<id>`); only the active one is ever shown. All normal
+//! tabs share one persistent profile folder (`<data dir>/browser-profile-native`), so a sign-in counts in every tab,
+//! survives a restart and never mixes with Hivemind's own storage or the user's everyday browser. Private tabs use
+//! `incognito(true)` so nothing is written to history or persistent profile storage.
+//!
+//! Security:
+//! - `capabilities/default.json` is scoped by WEBVIEW label (never naming `browser-tab-*` or `browser-popup-*`).
+//! - Every command checks `only_host(&webview)?` (main webview only).
+//! - `validate_native_browser_url` guards top-level navigations, sub-frame navigations (`add_FrameNavigationStarting`),
+//!   and tracked guarded popups (`browser-popup-<n>` via `NewWindowResponse::Create`).
+//! - `add_WebResourceRequested` blocks every sub-resource request to loopback `hmd_port` while allowing all other
+//!   `localhost` dev ports (`localhost:3000`, `5173`, etc.).
+//! - Single native download handler (`ICoreWebView2_4::add_DownloadStarting`) with dangerous-extension confirmation,
+//!   custom folder enforcement, and live Pause / Resume / Cancel tracking.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl, WebviewWindowBuilder};
+
+use crate::{capture_preview_png, data_dir, Shell};
+
+/// Every tab's webview label starts with this; no capability ever names it.
+const TAB_PREFIX: &str = "browser-tab-";
+/// Every controlled popup window label starts with this; no capability ever names it.
+const POPUP_PREFIX: &str = "browser-popup-";
+/// The tab used by callers that name none.
+const DEFAULT_TAB: &str = "default";
+const TAB_ID_MAX: usize = 32;
+/// Most tabs with a live WebView2 page at the same time (UI soft cap is 60 with LRU eviction).
+const MAX_LIVE_TABS: usize = 24;
+const HOST: &str = "main";
+const EVENT: &str = "browser-native-event";
+const PROFILE_DIR: &str = "browser-profile-native";
+const URL_MAX: usize = 8192;
+/// A stage smaller than this (logical px) hides the page instead of squeezing it.
+const MIN_SIDE: f64 = 10.0;
+/// Longest wait for the start-up jigsaw to finish before the first page is created.
+const REVEAL_WAIT: Duration = Duration::from_secs(15);
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(4000);
+const CDP_TIMEOUT: Duration = Duration::from_millis(8000);
+/// WebView2 captures the NEXT painted frame, and a page at rest paints none (measured: 1.5 s instead of ~45 ms). This
+/// invisible quarter-second fade makes it paint without touching the page's content.
+const PAINT_NUDGE_JS: &str = "try { document.documentElement.animate([{ opacity: 0.999 }, { opacity: 1 }], { duration: 250 }); } catch {}";
+/// v1.3.0: injected into browser tabs only:
+///  1. On youtube.com top-level documents: lifts YouTube's Theater Mode bottom reserve so video fills 100% of pane
+///     height (supports both `ytd-watch-flexy` and `ytd-watch-grid`, uses `var(--ytd-masthead-height, 56px)`, and
+///     re-applies on `yt-navigate-finish`).
+///  2. On all pages: forwards Ctrl+Shift+Wheel & Ctrl+Shift+0 to Rust for real optical camera-lens zoom (never reflows!).
+///  3. Wave 7: Universal webpage top-bar & sidebar drag-to-dock engine (`page_dock_init.js`, top-level document only).
+const BROWSER_UX_INIT_JS: &str = concat!(
+    r#"(function(){
+  if (window.__hmdBrowserUx) return; window.__hmdBrowserUx = 1;
+  try {
+    if (window === window.top && /(^|\.)youtube\.com$/i.test(location.hostname)) {
+      const addStyle = () => {
+        if (document.getElementById('hmd-theater-full')) return;
+        const s = document.createElement('style'); s.id = 'hmd-theater-full';
+        s.textContent = 'ytd-watch-flexy[theater]:not([fullscreen]) #full-bleed-container.ytd-watch-flexy, ytd-watch-flexy[full-bleed-player]:not([fullscreen]) #full-bleed-container.ytd-watch-flexy, ytd-watch-flexy[theater]:not([fullscreen]) #player-full-bleed-container.ytd-watch-flexy, ytd-watch-grid[theater]:not([fullscreen]) #full-bleed-container.ytd-watch-grid, ytd-watch-grid[full-bleed-player]:not([fullscreen]) #full-bleed-container.ytd-watch-grid, ytd-watch-grid[theater]:not([fullscreen]) #player-full-bleed-container.ytd-watch-grid { max-height: calc(100vh - var(--ytd-masthead-height, 56px)) !important; height: calc(100vh - var(--ytd-masthead-height, 56px)) !important; }';
+        (document.head || document.documentElement).appendChild(s);
+      };
+      if (document.head || document.documentElement) addStyle();
+      document.addEventListener('DOMContentLoaded', addStyle, { once: true });
+      window.addEventListener('yt-navigate-finish', addStyle);
+    }
+  } catch {}
+  const post = (m) => { try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage(m); } catch {} };
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.deltaY !== 0) {
+      e.preventDefault(); e.stopPropagation();
+      post(e.deltaY < 0 ? 'hmd_lens:in' : 'hmd_lens:out');
+    }
+  }, { capture: true, passive: false });
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === '0' || e.code === 'Digit0')) {
+      e.preventDefault(); e.stopPropagation();
+      post('hmd_lens:reset');
+    }
+  }, true);
+})();"#,
+    "\n",
+    include_str!("page_dock_init.js")
+);
+
+/// Executable / script / archive-mount extensions that require explicit user confirmation before downloading.
+const DANGEROUS_DOWNLOAD_EXTS: &[&str] = &[
+    ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".hta", ".lnk", ".scr", ".pif", ".com", ".cpl", ".reg",
+    ".jar", ".xlsm", ".docm", ".iso", ".img", ".vhd", ".vhdx", ".appinstaller", ".jnlp",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackingLevel {
+    #[default]
+    None,
+    Basic,
+    Balanced,
+    Strict,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopupPolicyMode {
+    #[default]
+    SigninOnly,
+    Allow,
+    Block,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PendingCreateOpts {
+    muted: bool,
+    private: bool,
+}
+
+/// What the UI asked for. Only the active tab's page ever shows, and only while `wanted` and not `tiny`.
+pub struct NativeBrowser {
+    wanted: AtomicBool,
+    tiny: AtomicBool,
+    /// The tab in front (it may have no page yet).
+    active_tab: Mutex<Option<String>>,
+    /// Tabs with a live page, or with one being created.
+    open_tabs: Mutex<Vec<String>>,
+    /// Controlled popup windows created via `on_new_window` (`browser-popup-<n>`).
+    popup_labels: Mutex<Vec<String>>,
+    popup_seq: AtomicU64,
+    download_seq: AtomicU64,
+    /// Last docked stage bounds (never overwritten by monitor fullscreen).
+    last_bounds: Mutex<Option<Place>>,
+    /// Saved bounds from before monitor fullscreen started.
+    pre_fs_bounds: Mutex<Option<Place>>,
+    /// v1.3.0: tab currently driving monitor fullscreen (if any) + whether `main` was maximized before fullscreen.
+    fullscreen_tab: Mutex<Option<String>>,
+    was_maximized: AtomicBool,
+    /// v1.3.0: per-tab camera-lens optical scale (1.0 ..= 3.0) for Ctrl+Shift+Scroll.
+    lens_scales: Mutex<HashMap<String, f64>>,
+    /// One creation at a time (two quick clicks on Go must not build two webviews).
+    opening: Mutex<()>,
+    /// Options for the currently serialized `create()` call (held while `opening` lock is acquired).
+    pending_opts: Mutex<PendingCreateOpts>,
+    /// Runtime browser settings synced from the UI/server.
+    tracking_level: Mutex<TrackingLevel>,
+    popup_mode: Mutex<PopupPolicyMode>,
+    downloads_dir: Mutex<Option<String>>,
+    ask_download_confirm: AtomicBool,
+    /// Wave 7: universal webpage top-bar & sidebar drag-to-dock grips (default: true).
+    page_bar_docking: AtomicBool,
+    /// origin -> (permission_kind -> "allow" | "deny" | "default")
+    site_permissions: Mutex<HashMap<String, HashMap<String, String>>>,
+}
+
+impl Default for NativeBrowser {
+    fn default() -> Self {
+        Self {
+            wanted: AtomicBool::new(false),
+            tiny: AtomicBool::new(false),
+            active_tab: Mutex::new(None),
+            open_tabs: Mutex::new(Vec::new()),
+            popup_labels: Mutex::new(Vec::new()),
+            popup_seq: AtomicU64::new(0),
+            download_seq: AtomicU64::new(0),
+            last_bounds: Mutex::new(None),
+            pre_fs_bounds: Mutex::new(None),
+            fullscreen_tab: Mutex::new(None),
+            was_maximized: AtomicBool::new(false),
+            lens_scales: Mutex::new(HashMap::new()),
+            opening: Mutex::new(()),
+            pending_opts: Mutex::new(PendingCreateOpts::default()),
+            tracking_level: Mutex::new(TrackingLevel::default()),
+            popup_mode: Mutex::new(PopupPolicyMode::default()),
+            downloads_dir: Mutex::new(None),
+            ask_download_confirm: AtomicBool::new(false),
+            page_bar_docking: AtomicBool::new(true),
+            site_permissions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ pure rules
+
+/// 1 to 32 of `a-z 0-9 _ -`, or nothing for the default tab.
+fn validate_tab_id(raw: Option<&str>) -> Result<String, String> {
+    let id = raw.unwrap_or(DEFAULT_TAB);
+    let ok = (1..=TAB_ID_MAX).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    if ok {
+        Ok(id.to_string())
+    } else {
+        Err("that is not a valid tab id".into())
+    }
+}
+
+fn tab_label(tab_id: &str) -> Result<String, String> {
+    validate_tab_id(Some(tab_id)).map(|id| format!("{TAB_PREFIX}{id}"))
+}
+
+fn parse_tracking_level(raw: &str) -> Option<TrackingLevel> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => Some(TrackingLevel::None),
+        "basic" => Some(TrackingLevel::Basic),
+        "balanced" => Some(TrackingLevel::Balanced),
+        "strict" => Some(TrackingLevel::Strict),
+        _ => None,
+    }
+}
+
+fn parse_popup_mode(raw: &str) -> Option<PopupPolicyMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "signin_only" | "signin" | "default" => Some(PopupPolicyMode::SigninOnly),
+        "allow" => Some(PopupPolicyMode::Allow),
+        "block" => Some(PopupPolicyMode::Block),
+        _ => None,
+    }
+}
+
+/// True when a file name ends in a dangerous executable / script / disc-image extension.
+pub fn is_dangerous_download(name: &str) -> bool {
+    let cleaned = name.trim().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    DANGEROUS_DOWNLOAD_EXTS.iter().any(|ext| cleaned.ends_with(ext))
+}
+
+/// Strip directory components and unsafe characters from a suggested download file name.
+fn sanitize_download_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "download".to_string()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+/// Resolve a safe destination path inside `custom_dir` (auto-deduping `name (1).ext` when present).
+fn resolve_download_path(custom_dir: Option<&str>, default_path: &str) -> Option<PathBuf> {
+    let dir_str = custom_dir?.trim();
+    if dir_str.is_empty() {
+        return None;
+    }
+    let dir = Path::new(dir_str);
+    if !dir.is_dir() {
+        return None;
+    }
+    let file_name = sanitize_download_filename(default_path);
+    let candidate = dir.join(&file_name);
+    if !candidate.exists() {
+        return Some(candidate);
+    }
+    let stem = Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
+    let ext = Path::new(&file_name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for i in 1..=999 {
+        let next = dir.join(format!("{stem} ({i}){ext}"));
+        if !next.exists() {
+            return Some(next);
+        }
+    }
+    Some(candidate)
+}
+
+/// The browser shortcut a key press in the page stands for: (action, the same keys in Settings > Keybinds spelling).
+/// Exact modifiers only, so Hivemind's own keys (Ctrl+Tab, Ctrl+Alt+1..6, Ctrl+K, ...) and AltGr typing never match.
+fn chrome_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<(&'static str, String)> {
+    const TABS: [&str; 9] = ["tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9"];
+    let hit = |action, combo: &str| Some((action, combo.to_string()));
+    match (ctrl, shift, alt) {
+        (true, false, false) => match vk {
+            0x54 => hit("new_tab", "Ctrl+T"),
+            0x57 => hit("close_tab", "Ctrl+W"),
+            0x4C => hit("focus_url", "Ctrl+L"),
+            0x52 => hit("reload", "Ctrl+R"),
+            0x48 => hit("history", "Ctrl+H"),
+            0x44 => hit("bookmark", "Ctrl+D"),
+            0x4A => hit("downloads", "Ctrl+J"),
+            0x50 => hit("print", "Ctrl+P"),
+            0x53 => hit("save_page", "Ctrl+S"),
+            0x55 => hit("view_source", "Ctrl+U"),
+            0x46 => hit("find", "Ctrl+F"),
+            0x21 => hit("prev_tab", "Ctrl+PageUp"),
+            0x22 => hit("next_tab", "Ctrl+PageDown"),
+            0x31..=0x39 => hit(TABS[(vk - 0x31) as usize], &format!("Ctrl+{}", vk - 0x30)),
+            0x61..=0x69 => hit(TABS[(vk - 0x61) as usize], &format!("Ctrl+{}", vk - 0x60)), // number pad
+            _ => None,
+        },
+        (true, true, false) => match vk {
+            0x54 => hit("reopen_tab", "Ctrl+Shift+T"),
+            0x4E => hit("new_private_tab", "Ctrl+Shift+N"),
+            _ => None,
+        },
+        (false, false, true) => match vk {
+            0x25 => hit("back", "Alt+Left"),
+            0x27 => hit("forward", "Alt+Right"),
+            _ => None,
+        },
+        (false, false, false) => match vk {
+            0x74 => hit("reload", "F5"),
+            0x7B => hit("devtools", "F12"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn chrome_shortcut_action(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
+    chrome_shortcut(vk, ctrl, shift, alt).map(|(action, _)| action)
+}
+
+/// True for every spelling of this machine's own loopback interface (the URL parser already turned `127.1`, `0x7f.1`
+/// and friends into dotted form).
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    let v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    if let Ok(ip) = h.parse::<Ipv4Addr>() {
+        return v4(ip);
+    }
+    match h.trim_start_matches('[').trim_end_matches(']').parse::<Ipv6Addr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(v4),
+        Err(_) => false,
+    }
+}
+
+/// The one gate for everything the native page may open: http(s) and about:blank only, no credentials in the address,
+/// and never Hivemind Desktop's own local server.
+pub fn validate_native_browser_url(raw: &str, hmd_port: u16) -> Result<Url, String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > URL_MAX || s.chars().any(char::is_control) {
+        return Err("that does not look like a valid web address".into());
+    }
+    let url: Url = s.parse().map_err(|_| "that does not look like a valid web address".to_string())?;
+    match url.scheme() {
+        "http" | "https" => {}
+        "about" if url.as_str() == "about:blank" => return Ok(url),
+        other => return Err(format!("only http:// and https:// pages can be opened in the built-in browser (not {other}:)")),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("addresses with an embedded user name or password are not allowed".into());
+    }
+    if url.port_or_known_default() == Some(hmd_port) && url.host_str().is_some_and(is_loopback_host) {
+        return Err("blocked: the built-in browser can never open Hivemind Desktop's own local server".into());
+    }
+    Ok(url)
+}
+
+/// True when a sub-resource request (`fetch`, `img`, `script`, `ws`, etc.) targets Hivemind Desktop's own local server.
+/// Allows all other `localhost` dev ports (`localhost:3000`, `5173`, etc.) and normal web / `blob:` / `data:` resources.
+pub fn is_blocked_subresource_url(raw: &str, hmd_port: u16) -> bool {
+    let Ok(url) = raw.trim().parse::<Url>() else { return false };
+    match url.scheme() {
+        "http" | "https" | "ws" | "wss" => url.port_or_known_default() == Some(hmd_port) && url.host_str().is_some_and(is_loopback_host),
+        _ => false,
+    }
+}
+
+/// A site icon the UI may load itself: http(s) only, and never from our own server.
+fn favicon_url(raw: &str, hmd_port: u16) -> Option<String> {
+    validate_native_browser_url(raw, hmd_port).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string())
+}
+
+#[derive(Debug, PartialEq)]
+enum Popup {
+    /// Unsafe address or blocked by popup policy: nothing opens.
+    Deny,
+    /// A controlled, tracked pop-up window (`browser-popup-<n>`) keeping `window.opener` for sign-in flows.
+    Window,
+    /// A plain "open in a new tab" link: the UI opens a real tab for it.
+    NewTab(Url),
+}
+
+/// Sign-in pages that report back to the page that opened them through `window.opener`.
+fn is_sign_in_page(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = url.path();
+    matches!(host.as_str(), "accounts.google.com" | "login.microsoftonline.com" | "login.live.com" | "appleid.apple.com")
+        || (host == "github.com" && path.starts_with("/login"))
+        || path.contains("/oauth2/")
+        || path.contains("/oauth/")
+}
+
+/// `sized` = the page asked for a window of its own size or position (window.open with features).
+fn popup_policy(raw: &str, sized: bool, hmd_port: u16, mode: PopupPolicyMode) -> Popup {
+    if raw.is_empty() || raw == "about:blank" {
+        return match mode {
+            PopupPolicyMode::Block => Popup::Deny,
+            PopupPolicyMode::SigninOnly | PopupPolicyMode::Allow => Popup::Window,
+        };
+    }
+    match validate_native_browser_url(raw, hmd_port) {
+        Err(_) => Popup::Deny,
+        Ok(url) if is_sign_in_page(&url) => Popup::Window,
+        Ok(_url) if sized => match mode {
+            PopupPolicyMode::Block => Popup::Deny,
+            PopupPolicyMode::SigninOnly | PopupPolicyMode::Allow => Popup::Window,
+        },
+        Ok(url) => Popup::NewTab(url),
+    }
+}
+
+/// A cleaned-up place for the page (logical px): finite, at least 1x1; `tiny` = too small to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    tiny: bool,
+}
+
+fn clean_bounds(x: f64, y: f64, width: f64, height: f64) -> Place {
+    let pos = |v: f64| if v.is_finite() { v.clamp(-32_000.0, 32_000.0) } else { 0.0 };
+    let side = |v: f64| if v.is_finite() { v.clamp(1.0, 32_000.0) } else { 1.0 };
+    let (w, h) = (side(width), side(height));
+    Place { x: pos(x), y: pos(y), w, h, tiny: w < MIN_SIDE || h < MIN_SIDE }
+}
+
+/// Unified zoom clamp (25% ..= 500%, matching browser_tabs.js).
+fn clean_zoom(z: f64) -> f64 {
+    if z.is_finite() {
+        z.clamp(0.25, 5.0)
+    } else {
+        1.0
+    }
+}
+
+/// Camera-lens optical scale (Ctrl+Shift+Scroll): 1.0x ..= 3.0x.
+fn clean_lens_scale(v: f64) -> f64 {
+    if v.is_finite() {
+        (v.clamp(1.0, 3.0) * 100.0).round() / 100.0
+    } else {
+        1.0
+    }
+}
+
+fn step_lens_scale(cur: f64, cmd: &str) -> Option<f64> {
+    let base = clean_lens_scale(cur);
+    match cmd {
+        "hmd_lens:in" => Some(clean_lens_scale(base + 0.15)),
+        "hmd_lens:out" => Some(clean_lens_scale(base - 0.15)),
+        "hmd_lens:reset" => Some(1.0),
+        _ => None,
+    }
+}
+
+fn origin_of(raw: &str) -> Option<String> {
+    let u: Url = raw.trim().parse().ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(u.origin().ascii_serialization())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let at = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
+        let n = (at(0) << 16) | (at(1) << 8) | at(2);
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------------------------ helpers
+
+/// Only Hivemind's own page may drive the browser (second lock behind the capability file).
+fn only_host(caller: &Webview) -> Result<(), String> {
+    if caller.label() == HOST {
+        Ok(())
+    } else {
+        Err("only the main window can use the built-in browser".into())
+    }
+}
+
+fn own_port(app: &AppHandle) -> Result<u16, String> {
+    app.state::<Shell>().endpoint.lock().ok().and_then(|g| g.as_ref().map(|e| e.0)).ok_or_else(|| "local server not ready".to_string())
+}
+
+fn active_tab(app: &AppHandle) -> Option<String> {
+    app.state::<NativeBrowser>().active_tab.lock().ok().and_then(|g| g.clone())
+}
+
+/// Make `id` the tab in front; returns the one before it.
+fn set_active(app: &AppHandle, id: Option<&str>) -> Option<String> {
+    let st = app.state::<NativeBrowser>();
+    let mut slot = st.active_tab.lock().ok()?;
+    std::mem::replace(&mut *slot, id.map(str::to_string))
+}
+
+fn is_open(app: &AppHandle, id: &str) -> bool {
+    app.state::<NativeBrowser>().open_tabs.lock().is_ok_and(|t| t.iter().any(|x| x == id))
+}
+
+/// Reserve a place for a tab's page (false = it already has one).
+fn reserve(tabs: &mut Vec<String>, id: &str) -> Result<bool, String> {
+    if tabs.iter().any(|x| x == id) {
+        return Ok(false);
+    }
+    if tabs.len() >= MAX_LIVE_TABS {
+        return Err(format!("at most {MAX_LIVE_TABS} tabs can be open at once"));
+    }
+    tabs.push(id.to_string());
+    Ok(true)
+}
+
+fn forget(app: &AppHandle, id: &str) {
+    if let Ok(mut tabs) = app.state::<NativeBrowser>().open_tabs.lock() {
+        tabs.retain(|x| x != id);
+    }
+}
+
+fn tab_view(app: &AppHandle, id: &str) -> Option<Webview> {
+    tab_label(id).ok().and_then(|label| app.get_webview(&label))
+}
+
+/// The page of `tab_id`, or of the active tab when none is named.
+fn page(app: &AppHandle, tab_id: Option<&str>) -> Result<Webview, String> {
+    let id = match tab_id {
+        Some(id) => Some(validate_tab_id(Some(id))?),
+        None => active_tab(app),
+    };
+    id.and_then(|id| tab_view(app, &id)).ok_or_else(|| "no page is open".to_string())
+}
+
+/// Hide the page of a tab that is no longer in front.
+fn hide_tab(app: &AppHandle, id: Option<String>) {
+    if let Some(view) = id.and_then(|id| tab_view(app, &id)) {
+        let _ = view.hide();
+    }
+}
+
+/// Send one page event to Hivemind's own page, marked with the tab it came from.
+fn emit(app: &AppHandle, tab_id: &str, mut payload: Value) {
+    payload["tabId"] = json!(tab_id);
+    let _ = app.emit_to(HOST, EVENT, payload);
+}
+
+/// Show or hide the active tab's page to match what the UI wants and whether there is room for it.
+fn apply_visible(app: &AppHandle, view: &Webview) -> Result<(), String> {
+    let st = app.state::<NativeBrowser>();
+    let on = st.wanted.load(Ordering::SeqCst) && !st.tiny.load(Ordering::SeqCst);
+    let done = if on { view.show() } else { view.hide() };
+    done.map_err(|e| e.to_string())
+}
+
+/// Remember where the docked stage goes (never called with monitor fullscreen rects).
+fn note_bounds(app: &AppHandle, p: Place) {
+    let st = app.state::<NativeBrowser>();
+    st.tiny.store(p.tiny, Ordering::SeqCst);
+    if let Ok(mut last) = st.last_bounds.lock() {
+        *last = Some(p);
+    };
+}
+
+fn place_rect(app: &AppHandle, view: &Webview, p: Place, save: bool) -> Result<(), String> {
+    if save {
+        note_bounds(app, p);
+    } else {
+        app.state::<NativeBrowser>().tiny.store(p.tiny, Ordering::SeqCst);
+    }
+    view.set_bounds(Rect { position: LogicalPosition::new(p.x, p.y).into(), size: LogicalSize::new(p.w, p.h).into() }).map_err(|e| e.to_string())?;
+    apply_visible(app, view)
+}
+
+fn place(app: &AppHandle, view: &Webview, p: Place) -> Result<(), String> {
+    place_rect(app, view, p, true)
+}
+
+#[cfg(windows)]
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2DownloadStartingEventArgs,
+};
+
+#[cfg(windows)]
+struct ActiveDownload {
+    op: ICoreWebView2DownloadOperation,
+    args: Option<ICoreWebView2DownloadStartingEventArgs>,
+    deferral: Option<ICoreWebView2Deferral>,
+    tab_id: String,
+    name: String,
+    url: String,
+    path: String,
+}
+
+#[cfg(windows)]
+std::thread_local! {
+    /// Active & pending-confirmation WebView2 downloads owned strictly by the Windows UI STA thread.
+    static ACTIVE_DOWNLOADS: std::cell::RefCell<HashMap<String, ActiveDownload>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Run `f` with the page's WebView2 objects on the UI thread.
+#[cfg(windows)]
+fn with_core(view: &Webview, f: impl FnOnce(&ICoreWebView2Controller, &ICoreWebView2) + Send + 'static) -> Result<(), String> {
+    view.with_webview(move |wv| {
+        let controller = wv.controller();
+        // SAFETY: COM call on the UI thread that owns this controller.
+        if let Ok(core) = unsafe { controller.CoreWebView2() } {
+            f(&controller, &core);
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Apply tracking prevention level on a single `ICoreWebView2` profile.
+#[cfg(windows)]
+unsafe fn apply_tracking_level_core(core: &ICoreWebView2, level: TrackingLevel) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile3, ICoreWebView2_13, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    };
+    use windows::core::Interface;
+    if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+        if let Ok(profile) = core13.Profile() {
+            if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
+                let _ = match level {
+                    TrackingLevel::None => profile3.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE),
+                    TrackingLevel::Basic => profile3.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC),
+                    TrackingLevel::Balanced => profile3.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED),
+                    TrackingLevel::Strict => profile3.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT),
+                };
+            }
+        }
+    }
+}
+
+/// Attach sub-frame navigation guard + sub-resource loopback isolation + single native download handler.
+/// Applied to EVERY `browser-tab-*` AND every controlled `browser-popup-*`.
+#[cfg(windows)]
+unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, id: &str, port: u16) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    };
+    use webview2_com::{DownloadStartingEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
+    use windows::core::{w, HSTRING, Interface, PWSTR};
+
+    let mut token = 0i64;
+
+    // 1. Sub-frame navigation guard: cancel any iframe navigation that fails validate_native_browser_url.
+    let frame_nav = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut uri = PWSTR::null();
+        args.Uri(&mut uri)?;
+        let raw = webview2_com::take_pwstr(uri);
+        if validate_native_browser_url(&raw, port).is_err() {
+            args.SetCancel(true)?;
+        }
+        Ok(())
+    }));
+    let _ = core.add_FrameNavigationStarting(&frame_nav, &mut token);
+
+    // 2. Sub-resource isolation: block fetch/XHR/img/script/ws targeting loopback hmd_port (allow other localhost ports).
+    let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    let res_req = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
+        let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+        let Ok(req) = args.Request() else { return Ok(()) };
+        let mut uri = PWSTR::null();
+        req.Uri(&mut uri)?;
+        let raw = webview2_com::take_pwstr(uri);
+        if is_blocked_subresource_url(&raw, port) {
+            if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
+                if let Ok(env) = core2.Environment() {
+                    if let Ok(resp) = env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain")) {
+                        let _ = args.SetResponse(&resp);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }));
+    let _ = core.add_WebResourceRequested(&res_req, &mut token);
+
+    // 3. Single native download handler (`ICoreWebView2_4::add_DownloadStarting`).
+    if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
+        let (dl_app, dl_tab) = (app.clone(), id.to_string());
+        let dl_handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let Ok(op) = args.DownloadOperation() else { return Ok(()) };
+            // Suppress Edge's floating download popup so Hivemind's Downloads drawer owns the UX.
+            let _ = args.SetHandled(true);
+
+            let mut uri_p = PWSTR::null();
+            let dl_url = op.Uri(&mut uri_p).map(|_| webview2_com::take_pwstr(uri_p)).unwrap_or_default();
+            let mut path_p = PWSTR::null();
+            let mut result_path = args.ResultFilePath(&mut path_p).map(|_| webview2_com::take_pwstr(path_p)).unwrap_or_default();
+
+            let (custom_dir, ask_confirm, dl_id) = {
+                let st = dl_app.state::<NativeBrowser>();
+                let dir = st.downloads_dir.lock().ok().and_then(|g| g.clone());
+                let ask = st.ask_download_confirm.load(Ordering::SeqCst);
+                let seq = st.download_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                (dir, ask, format!("dl-{seq}"))
+            };
+
+            if let Some(dest) = resolve_download_path(custom_dir.as_deref(), &result_path) {
+                let dest_str = dest.to_string_lossy().into_owned();
+                if args.SetResultFilePath(&HSTRING::from(dest_str.as_str())).is_ok() {
+                    result_path = dest_str;
+                }
+            }
+
+            let name = sanitize_download_filename(&result_path);
+            let mut total = 0i64;
+            let _ = op.TotalBytesToReceive(&mut total);
+            let dangerous = is_dangerous_download(&name);
+
+            if dangerous || ask_confirm {
+                if let Ok(deferral) = args.GetDeferral() {
+                    ACTIVE_DOWNLOADS.with(|map| {
+                        map.borrow_mut().insert(
+                            dl_id.clone(),
+                            ActiveDownload {
+                                op,
+                                args: Some(args),
+                                deferral: Some(deferral),
+                                tab_id: dl_tab.clone(),
+                                name: name.clone(),
+                                url: dl_url.clone(),
+                                path: result_path.clone(),
+                            },
+                        );
+                    });
+                    emit(
+                        &dl_app,
+                        &dl_tab,
+                        json!({
+                            "kind": "download_confirm",
+                            "id": dl_id,
+                            "name": name,
+                            "url": dl_url,
+                            "path": result_path,
+                            "totalBytes": total.max(0),
+                            "dangerous": dangerous
+                        }),
+                    );
+                    return Ok(());
+                }
+                // Deferral unavailable: fail closed on dangerous downloads.
+                let _ = args.SetCancel(true);
+                return Ok(());
+            }
+
+            wire_download_operation(
+                &dl_app,
+                &op,
+                DownloadMeta { tab_id: &dl_tab, dl_id: &dl_id, name: &name, url: &dl_url, path: &result_path, total_bytes: total.max(0) },
+            );
+            ACTIVE_DOWNLOADS.with(|map| {
+                map.borrow_mut().insert(
+                    dl_id,
+                    ActiveDownload { op, args: None, deferral: None, tab_id: dl_tab.clone(), name, url: dl_url, path: result_path },
+                );
+            });
+            Ok(())
+        }));
+        let _ = core4.add_DownloadStarting(&dl_handler, &mut token);
+    }
+}
+
+#[cfg(windows)]
+struct DownloadMeta<'a> {
+    tab_id: &'a str,
+    dl_id: &'a str,
+    name: &'a str,
+    url: &'a str,
+    path: &'a str,
+    total_bytes: i64,
+}
+
+#[cfg(windows)]
+unsafe fn wire_download_operation(app: &AppHandle, op: &ICoreWebView2DownloadOperation, meta: DownloadMeta<'_>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+    };
+    use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler};
+
+    let (tab_id, dl_id, name, url, path, total_bytes) = (meta.tab_id, meta.dl_id, meta.name, meta.url, meta.path, meta.total_bytes);
+
+    emit(
+        app,
+        tab_id,
+        json!({
+            "kind": "download",
+            "id": dl_id,
+            "state": "started",
+            "name": name,
+            "url": url,
+            "path": path,
+            "receivedBytes": 0,
+            "totalBytes": total_bytes
+        }),
+    );
+
+    let mut tok = 0i64;
+    let (p_app, p_tab, p_id, p_name, p_url, p_path) = (
+        app.clone(),
+        tab_id.to_string(),
+        dl_id.to_string(),
+        name.to_string(),
+        url.to_string(),
+        path.to_string(),
+    );
+    let progress = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+        let Some(op) = op else { return Ok(()) };
+        let (mut recv, mut tot) = (0i64, 0i64);
+        let _ = op.BytesReceived(&mut recv);
+        let _ = op.TotalBytesToReceive(&mut tot);
+        emit(
+            &p_app,
+            &p_tab,
+            json!({
+                "kind": "download",
+                "id": p_id,
+                "state": "progress",
+                "name": p_name,
+                "url": p_url,
+                "path": p_path,
+                "receivedBytes": recv.max(0),
+                "totalBytes": tot.max(0)
+            }),
+        );
+        Ok(())
+    }));
+    let _ = op.add_BytesReceivedChanged(&progress, &mut tok);
+
+    let (s_app, s_tab, s_id, s_name, s_url, s_path) = (
+        app.clone(),
+        tab_id.to_string(),
+        dl_id.to_string(),
+        name.to_string(),
+        url.to_string(),
+        path.to_string(),
+    );
+    let state_h = StateChangedEventHandler::create(Box::new(move |op, _| {
+        let Some(op) = op else { return Ok(()) };
+        let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        let _ = op.State(&mut st);
+        let (mut recv, mut tot) = (0i64, 0i64);
+        let _ = op.BytesReceived(&mut recv);
+        let _ = op.TotalBytesToReceive(&mut tot);
+        let label = match st {
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => "done",
+            COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => "failed",
+            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => "progress",
+            _ => "progress",
+        };
+        if matches!(st, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED | COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+            ACTIVE_DOWNLOADS.with(|map| {
+                map.borrow_mut().remove(&s_id);
+            });
+        }
+        emit(
+            &s_app,
+            &s_tab,
+            json!({
+                "kind": "download",
+                "id": s_id,
+                "state": label,
+                "name": s_name,
+                "url": s_url,
+                "path": s_path,
+                "receivedBytes": recv.max(0),
+                "totalBytes": tot.max(0)
+            }),
+        );
+        Ok(())
+    }));
+    let _ = op.add_StateChanged(&state_h, &mut tok);
+}
+
+#[cfg(windows)]
+fn permission_kind_name(kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+    };
+    match kind {
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+        _ => "other",
+    }
+}
+
+/// Address + Back / Forward state as a `nav` event.
+#[cfg(windows)]
+fn nav_event(core: &ICoreWebView2) -> Value {
+    use windows::core::{BOOL, PWSTR};
+    let (mut back, mut fwd, mut src) = (BOOL::default(), BOOL::default(), PWSTR::null());
+    // SAFETY: live out-parameters; take_pwstr frees the string WebView2 allocated.
+    let url = unsafe {
+        let _ = core.CanGoBack(&mut back);
+        let _ = core.CanGoForward(&mut fwd);
+        core.Source(&mut src).map(|_| webview2_com::take_pwstr(src)).unwrap_or_default()
+    };
+    json!({ "kind": "nav", "url": url, "canGoBack": back.as_bool(), "canGoForward": fwd.as_bool() })
+}
+
+/// Call a WebView2 DevTools Protocol method synchronously with timeout and return parsed JSON reply.
+#[cfg(windows)]
+fn call_cdp(view: &Webview, method: &'static str, params_json: String, timeout: Duration) -> Result<Value, String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::HSTRING;
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    with_core(view, move |_, core| {
+        let failed = tx.clone();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, reply| {
+            let res = hr
+                .map_err(|e| e.to_string())
+                .and_then(|_| serde_json::from_str::<Value>(&reply).map_err(|e| e.to_string()));
+            let _ = tx.send(res);
+            Ok(())
+        }));
+        let m = HSTRING::from(method);
+        let p = HSTRING::from(params_json.as_str());
+        // SAFETY: COM call on the UI thread that owns this webview.
+        if let Err(e) = unsafe { core.CallDevToolsProtocolMethod(&m, &p, &handler) } {
+            let _ = failed.send(Err(e.to_string()));
+        }
+    })?;
+    rx.recv_timeout(timeout).map_err(|_| "browser page did not answer in time".to_string())?
+}
+
+/// The quick picture that stands in for the page under a menu or dialog (JPEG data URL: smaller and faster than a PNG).
+#[cfg(windows)]
+fn quick_still(view: &Webview, timeout: Duration) -> Option<String> {
+    let val = call_cdp(view, "Page.captureScreenshot", r#"{"format":"jpeg","quality":82,"optimizeForSpeed":true}"#.into(), timeout).ok()?;
+    val["data"].as_str().filter(|d| !d.is_empty()).map(|d| format!("data:image/jpeg;base64,{d}"))
+}
+#[cfg(not(windows))]
+fn quick_still(_view: &Webview, _timeout: Duration) -> Option<String> {
+    None
+}
+
+/// Guard a newly created controlled popup window (`browser-popup-<n>`).
+#[cfg(windows)]
+fn guard_popup_webview(app: &AppHandle, win: &tauri::WebviewWindow, opener_id: &str, port: u16) {
+    let app_c = app.clone();
+    let id_c = opener_id.to_string();
+    let level = app.state::<NativeBrowser>().tracking_level.lock().map(|g| *g).unwrap_or_default();
+    let _ = win.with_webview(move |wv| {
+        // SAFETY: COM call on the UI thread that owns this popup controller.
+        unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                apply_tracking_level_core(&core, level);
+                attach_security_and_downloads(&app_c, &core, &id_c, port);
+            }
+        }
+    });
+}
+#[cfg(not(windows))]
+fn guard_popup_webview(_app: &AppHandle, _win: &tauri::WebviewWindow, _opener_id: &str, _port: u16) {}
+
+/// Page events Tauri has no hook for: in-page navigation, Back / Forward state, addresses that cannot be reached,
+/// zoom from the keyboard, full-screen video, sound & mute, site icon, custom context menu, permissions, security
+/// guards, single native download handler, and browser keyboard shortcuts.
+#[cfg(windows)]
+fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_muted: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Environment9, ICoreWebView2_11, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_8,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE, COREWEBVIEW2_KEY_EVENT_KIND,
+        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+    };
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+        CustomItemSelectedEventHandler, FaviconChangedEventHandler, HistoryChangedEventHandler,
+        IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler, NavigationCompletedEventHandler,
+        PermissionRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+        ZoomFactorChangedEventHandler,
+    };
+    use windows::core::{w, Interface, BOOL, PWSTR};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+
+    let (app, id) = (app.clone(), id.to_string());
+    let tracking = app.state::<NativeBrowser>().tracking_level.lock().map(|g| *g).unwrap_or_default();
+    let _ = with_core(view, move |controller, core| {
+        let mut token = 0i64;
+        let send = {
+            let (app, id) = (app.clone(), id.clone());
+            move |payload: Value| emit(&app, &id, payload)
+        };
+        let (on_source, on_history, on_done, on_zoom, on_full) = (send.clone(), send.clone(), send.clone(), send.clone(), send.clone());
+        let (on_audio, on_muted, on_icon, on_key) = (send.clone(), send.clone(), send.clone(), send);
+        // SAFETY: event registration on the UI thread; the handlers live as long as the webview that owns them.
+        unsafe {
+            // F12 and the page's own menu may open the developer tools (release builds switch them off by default).
+            if let Ok(s) = core.Settings() {
+                let _ = s.SetAreDevToolsEnabled(true);
+            }
+            apply_tracking_level_core(core, tracking);
+            attach_security_and_downloads(&app, core, &id, port);
+
+            let source = SourceChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    on_source(nav_event(&core));
+                }
+                Ok(())
+            }));
+            let _ = core.add_SourceChanged(&source, &mut token);
+            let history = HistoryChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    on_history(nav_event(&core));
+                }
+                Ok(())
+            }));
+            let _ = core.add_HistoryChanged(&history, &mut token);
+            let (done_app, done_id) = (app.clone(), id.clone());
+            let done = NavigationCompletedEventHandler::create(Box::new(move |core, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut ok = BOOL::default();
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                args.IsSuccess(&mut ok)?;
+                args.WebErrorStatus(&mut status)?;
+                // Reset per-tab optical lens scale on navigation complete so new pages always start at 1.0x.
+                let was_zoomed = done_app
+                    .state::<NativeBrowser>()
+                    .lens_scales
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| m.remove(&done_id))
+                    .is_some_and(|s| (s - 1.0).abs() > 0.001);
+                if was_zoomed {
+                    if let Some(c) = core {
+                        apply_lens_scale(&c, 1.0);
+                    }
+                    emit(&done_app, &done_id, json!({ "kind": "lens", "scale": 1.0 }));
+                }
+                let unreachable = [
+                    COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+                    COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+                    COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+                    COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+                    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+                    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+                ]
+                .contains(&status);
+                on_done(json!({ "kind": "done", "ok": ok.as_bool(), "unreachable": !ok.as_bool() && unreachable }));
+                Ok(())
+            }));
+            let _ = core.add_NavigationCompleted(&done, &mut token);
+            let zoom = ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                if let Some(c) = controller {
+                    let mut z = 1.0f64;
+                    c.ZoomFactor(&mut z)?;
+                    on_zoom(json!({ "kind": "zoom", "zoom": z }));
+                }
+                Ok(())
+            }));
+            let _ = controller.add_ZoomFactorChanged(&zoom, &mut token);
+            let (fs_app, fs_id) = (app.clone(), id.clone());
+            let full = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(c) = core {
+                    let mut on = BOOL::default();
+                    c.ContainsFullScreenElement(&mut on)?;
+                    let active = on.as_bool();
+                    set_page_fullscreen(&fs_app, &fs_id, active);
+                    on_full(json!({ "kind": "fullscreen", "on": active }));
+                }
+                Ok(())
+            }));
+            let _ = core.add_ContainsFullScreenElementChanged(&full, &mut token);
+            let (lens_app, lens_id) = (app.clone(), id.clone());
+            let web_msg = WebMessageReceivedEventHandler::create(Box::new(move |core, args| {
+                let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+                let mut raw = PWSTR::null();
+                if args.TryGetWebMessageAsString(&mut raw).is_err() {
+                    return Ok(());
+                }
+                let msg = webview2_com::take_pwstr(raw);
+                // Wave 7/8: strictly validated webpage bar dock-state sync for cross-layer single-tab deduplication
+                if let Some(rest) = msg.strip_prefix("hmd_page_dock:") {
+                    if rest.len() <= 256 {
+                        if let Ok(v) = serde_json::from_str::<Value>(rest) {
+                            if let Some(edges) = v.get("edges").and_then(Value::as_object) {
+                                let top = edges.get("top").and_then(Value::as_bool).unwrap_or(false);
+                                let left = edges.get("left").and_then(Value::as_bool).unwrap_or(false);
+                                let right = edges.get("right").and_then(Value::as_bool).unwrap_or(false);
+                                let changed = v
+                                    .get("changedEdge")
+                                    .and_then(Value::as_str)
+                                    .filter(|e| matches!(*e, "top" | "left" | "right"));
+                                let docked = v.get("docked").and_then(Value::as_bool);
+                                emit(
+                                    &lens_app,
+                                    &lens_id,
+                                    json!({
+                                        "kind": "page_dock",
+                                        "edges": { "top": top, "left": left, "right": right },
+                                        "changedEdge": changed,
+                                        "docked": docked,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                // Hardware modifier check: pages can NEVER trigger camera-lens zoom unless user physically holds Ctrl+Shift.
+                if GetKeyState(i32::from(VK_CONTROL.0)) >= 0 || GetKeyState(i32::from(VK_SHIFT.0)) >= 0 {
+                    return Ok(());
+                }
+                let next = {
+                    let st = lens_app.state::<NativeBrowser>();
+                    let Ok(mut map) = st.lens_scales.lock() else { return Ok(()) };
+                    let cur = map.get(&lens_id).copied().unwrap_or(1.0);
+                    let Some(n) = step_lens_scale(cur, &msg) else { return Ok(()) };
+                    map.insert(lens_id.clone(), n);
+                    n
+                };
+                apply_lens_scale(&core, next);
+                emit(&lens_app, &lens_id, json!({ "kind": "lens", "scale": next }));
+                Ok(())
+            }));
+            let _ = core.add_WebMessageReceived(&web_msg, &mut token);
+            if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+                if initial_muted {
+                    let _ = core8.SetIsMuted(true);
+                }
+                let audio = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |core, _| {
+                    if let Some(core8) = core.and_then(|c| c.cast::<ICoreWebView2_8>().ok()) {
+                        let mut on = BOOL::default();
+                        core8.IsDocumentPlayingAudio(&mut on)?;
+                        on_audio(json!({ "kind": "audio", "playing": on.as_bool() }));
+                    }
+                    Ok(())
+                }));
+                let _ = core8.add_IsDocumentPlayingAudioChanged(&audio, &mut token);
+                let muted_h = IsMutedChangedEventHandler::create(Box::new(move |core, _| {
+                    if let Some(core8) = core.and_then(|c| c.cast::<ICoreWebView2_8>().ok()) {
+                        let mut on = BOOL::default();
+                        core8.IsMuted(&mut on)?;
+                        on_muted(json!({ "kind": "muted", "muted": on.as_bool() }));
+                    }
+                    Ok(())
+                }));
+                let _ = core8.add_IsMutedChanged(&muted_h, &mut token);
+            }
+            // Site permissions hook (`add_PermissionRequested`).
+            let (perm_app, perm_id) = (app.clone(), id.clone());
+            let perm_h = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                let _ = args.PermissionKind(&mut kind);
+                let mut uri_p = PWSTR::null();
+                let uri = args.Uri(&mut uri_p).map(|_| webview2_com::take_pwstr(uri_p)).unwrap_or_default();
+                let kind_name = permission_kind_name(kind);
+                if let Some(origin) = origin_of(&uri) {
+                    let decision = perm_app
+                        .state::<NativeBrowser>()
+                        .site_permissions
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&origin).and_then(|k| k.get(kind_name)).cloned());
+                    match decision.as_deref() {
+                        Some("allow") => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                        }
+                        Some("deny") => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        }
+                        _ => {
+                            emit(&perm_app, &perm_id, json!({ "kind": "permission_request", "origin": origin, "permission": kind_name }));
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let _ = core.add_PermissionRequested(&perm_h, &mut token);
+
+            // Custom page context menu (`ICoreWebView2_11::add_ContextMenuRequested`).
+            if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
+                let (ctx_app, ctx_id) = (app.clone(), id.clone());
+                let ctx_h = ContextMenuRequestedEventHandler::create(Box::new(move |core, args| {
+                    let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+                    let Ok(items) = args.MenuItems() else { return Ok(()) };
+                    let Ok(target) = args.ContextMenuTarget() else { return Ok(()) };
+                    let Ok(core2) = core.cast::<ICoreWebView2_2>() else { return Ok(()) };
+                    let Ok(env) = core2.Environment() else { return Ok(()) };
+                    let Ok(env9) = env.cast::<ICoreWebView2Environment9>() else { return Ok(()) };
+
+                    let mut count = 0u32;
+                    let _ = items.Count(&mut count);
+                    let mut insert_at = count;
+                    let mut added_sep = false;
+                    let mut add_sep = |items: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuItemCollection, at: &mut u32| {
+                        if !added_sep {
+                            if let Ok(sep) = env9.CreateContextMenuItem(w!(""), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR) {
+                                if items.InsertValueAtIndex(*at, &sep).is_ok() {
+                                    *at += 1;
+                                    added_sep = true;
+                                }
+                            }
+                        }
+                    };
+
+                    let mut has_link = BOOL::default();
+                    let _ = target.HasLinkUri(&mut has_link);
+                    if has_link.as_bool() {
+                        let mut lp = PWSTR::null();
+                        let link = target.LinkUri(&mut lp).map(|_| webview2_com::take_pwstr(lp)).unwrap_or_default();
+                        if validate_native_browser_url(&link, port).is_ok() {
+                            add_sep(&items, &mut insert_at);
+                            if let Ok(mi) = env9.CreateContextMenuItem(w!("Open link in new tab"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) {
+                                let (a, tid, u) = (ctx_app.clone(), ctx_id.clone(), link.clone());
+                                let mut t2 = 0i64;
+                                let sel = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                    emit(&a, &tid, json!({ "kind": "new_tab", "url": u, "fromTabId": tid }));
+                                    Ok(())
+                                }));
+                                let _ = mi.add_CustomItemSelected(&sel, &mut t2);
+                                if items.InsertValueAtIndex(insert_at, &mi).is_ok() {
+                                    insert_at += 1;
+                                }
+                            }
+                            if let Ok(mi) = env9.CreateContextMenuItem(w!("Copy link address"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) {
+                                let (a, tid, u) = (ctx_app.clone(), ctx_id.clone(), link);
+                                let mut t2 = 0i64;
+                                let sel = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                    emit(&a, &tid, json!({ "kind": "copy_text", "text": u }));
+                                    Ok(())
+                                }));
+                                let _ = mi.add_CustomItemSelected(&sel, &mut t2);
+                                if items.InsertValueAtIndex(insert_at, &mi).is_ok() {
+                                    insert_at += 1;
+                                }
+                            }
+                        }
+                    }
+
+                    let mut tkind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+                    let _ = target.Kind(&mut tkind);
+                    let mut has_src = BOOL::default();
+                    let _ = target.HasSourceUri(&mut has_src);
+                    if tkind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE && has_src.as_bool() {
+                        let mut sp = PWSTR::null();
+                        let src = target.SourceUri(&mut sp).map(|_| webview2_com::take_pwstr(sp)).unwrap_or_default();
+                        if validate_native_browser_url(&src, port).is_ok() {
+                            add_sep(&items, &mut insert_at);
+                            for (label, act) in [(w!("Send image to Chat"), "chat"), (w!("Annotate image"), "annotate")] {
+                                if let Ok(mi) = env9.CreateContextMenuItem(label, None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) {
+                                    let (a, tid, u) = (ctx_app.clone(), ctx_id.clone(), src.clone());
+                                    let mut t2 = 0i64;
+                                    let sel = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                        emit(&a, &tid, json!({ "kind": "context_image", "action": act, "url": u }));
+                                        Ok(())
+                                    }));
+                                    let _ = mi.add_CustomItemSelected(&sel, &mut t2);
+                                    if items.InsertValueAtIndex(insert_at, &mi).is_ok() {
+                                        insert_at += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    add_sep(&items, &mut insert_at);
+                    if let Ok(mi) = env9.CreateContextMenuItem(w!("Inspect"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) {
+                        let c_dev = core.clone();
+                        let mut t2 = 0i64;
+                        let sel = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                            let _ = c_dev.OpenDevToolsWindow();
+                            Ok(())
+                        }));
+                        let _ = mi.add_CustomItemSelected(&sel, &mut t2);
+                        let _ = items.InsertValueAtIndex(insert_at, &mi);
+                    }
+                    Ok(())
+                }));
+                let _ = core11.add_ContextMenuRequested(&ctx_h, &mut token);
+            }
+
+            if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+                let icon = FaviconChangedEventHandler::create(Box::new(move |core, _| {
+                    if let Some(core15) = core.and_then(|c| c.cast::<ICoreWebView2_15>().ok()) {
+                        let mut uri = PWSTR::null();
+                        core15.FaviconUri(&mut uri)?;
+                        if let Some(url) = favicon_url(&webview2_com::take_pwstr(uri), port) {
+                            on_icon(json!({ "kind": "favicon", "url": url }));
+                        }
+                    }
+                    Ok(())
+                }));
+                let _ = core15.add_FaviconChanged(&icon, &mut token);
+            }
+            let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let down = |key: VIRTUAL_KEY| GetKeyState(i32::from(key.0)) < 0;
+                if down(VK_LWIN) || down(VK_RWIN) {
+                    return Ok(());
+                }
+                let Some((action, combo)) = chrome_shortcut(vk, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)) else { return Ok(()) };
+                args.SetHandled(true)?;
+                let mut key = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut key)?;
+                if !key.WasKeyDown.as_bool() {
+                    // holding Ctrl+W down closes one tab, not all of them
+                    on_key(json!({ "kind": "shortcut", "action": action, "combo": combo }));
+                }
+                Ok(())
+            }));
+            let _ = controller.add_AcceleratorKeyPressed(&keys, &mut token);
+        }
+    });
+}
+#[cfg(not(windows))]
+fn watch_page(_app: &AppHandle, _view: &Webview, _id: &str, _port: u16, _initial_muted: bool) {}
+
+/// Build one tab's page (never called on the UI thread: creating a webview there would deadlock).
+fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<Webview, String> {
+    let window = app.get_window(HOST).ok_or_else(|| "the main window is gone".to_string())?;
+    let profile = data_dir().ok_or_else(|| "no data folder".to_string())?.join(PROFILE_DIR);
+    std::fs::create_dir_all(&profile).map_err(|e| format!("browser profile folder: {e}"))?;
+    let opts = app.state::<NativeBrowser>().pending_opts.lock().map(|g| *g).unwrap_or_default();
+    let dock_on = app.state::<NativeBrowser>().page_bar_docking.load(Ordering::SeqCst);
+    let init_js = if dock_on {
+        BROWSER_UX_INIT_JS.to_string()
+    } else {
+        format!("window.__hmdPageDockEnabled=false;\n{BROWSER_UX_INIT_JS}")
+    };
+    let (popup_app, popup_id) = (app.clone(), id.to_string());
+    let (load_id, title_id) = (id.to_string(), id.to_string());
+    let is_private = opts.private;
+    let builder = WebviewBuilder::new(tab_label(id)?, WebviewUrl::External(url))
+        .data_directory(profile)
+        .additional_browser_args(crate::WEBVIEW_ARGS)
+        .incognito(is_private)
+        .initialization_script(&init_js)
+        .zoom_hotkeys_enabled(true)
+        .focused(false) // a page an AI model opened never takes the keyboard from the chat box
+        .disable_drag_drop_handler() // the page gets normal web drag and drop (file uploads)
+        .on_navigation(move |u| validate_native_browser_url(u.as_str(), port).is_ok())
+        .on_new_window(move |u, features| match popup_policy(
+            u.as_str(),
+            features.size().is_some() || features.position().is_some(),
+            port,
+            popup_app.state::<NativeBrowser>().popup_mode.lock().map(|g| *g).unwrap_or_default(),
+        ) {
+                Popup::Window => {
+                    let seq = popup_app.state::<NativeBrowser>().popup_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    let label = format!("{POPUP_PREFIX}{seq}");
+                    let blank: Url = "about:blank".parse().expect("about:blank parses");
+                    let title = if u.as_str() == "about:blank" { "Sign in - Hivemind Browser" } else { u.as_str() };
+                    let p_builder = WebviewWindowBuilder::new(&popup_app, &label, WebviewUrl::External(blank))
+                        .additional_browser_args(crate::WEBVIEW_ARGS)
+                        .window_features(features)
+                        .incognito(is_private)
+                        .title(title)
+                        .on_navigation(move |nav_u| validate_native_browser_url(nav_u.as_str(), port).is_ok())
+                        .on_document_title_changed(|win, t| {
+                            let _ = win.set_title(&t);
+                        });
+                    match p_builder.build() {
+                        Ok(pop_win) => {
+                            if let Ok(mut list) = popup_app.state::<NativeBrowser>().popup_labels.lock() {
+                                list.push(label.clone());
+                            }
+                            let rm_app = popup_app.clone();
+                            let rm_label = label;
+                            pop_win.on_window_event(move |ev| {
+                                if matches!(ev, tauri::WindowEvent::Destroyed) {
+                                    if let Ok(mut list) = rm_app.state::<NativeBrowser>().popup_labels.lock() {
+                                        list.retain(|x| x != &rm_label);
+                                    }
+                                }
+                            });
+                            guard_popup_webview(&popup_app, &pop_win, &popup_id, port);
+                            NewWindowResponse::Create { window: pop_win }
+                        }
+                        Err(_) => NewWindowResponse::Deny,
+                    }
+                }
+                Popup::Deny => NewWindowResponse::Deny,
+                Popup::NewTab(u) => {
+                    emit(&popup_app, &popup_id, json!({ "kind": "new_tab", "url": u.as_str(), "fromTabId": popup_id }));
+                    NewWindowResponse::Deny
+                }
+            })
+        .on_page_load(move |view, p| {
+            let loading = p.event() == PageLoadEvent::Started;
+            if loading {
+                emit(view.app_handle(), &load_id, json!({ "kind": "audio", "playing": false }));
+            }
+            emit(view.app_handle(), &load_id, json!({ "kind": "load", "url": p.url().as_str(), "loading": loading }));
+        })
+        .on_document_title_changed(move |view, title| emit(view.app_handle(), &title_id, json!({ "kind": "title", "title": title })));
+    let view = window
+        .add_child(builder, LogicalPosition::new(p.x, p.y), LogicalSize::new(p.w, p.h))
+        .map_err(|e| format!("could not start the built-in browser: {e}"))?;
+    if !app.state::<NativeBrowser>().wanted.load(Ordering::SeqCst) {
+        let _ = view.hide();
+    }
+    watch_page(app, &view, id, port, opts.muted);
+    raise_resize_borders(&window);
+    Ok(view)
+}
+
+// ------------------------------------------------------------------------------------------------ window upkeep
+
+/// A frameless window is resized through a thin strip window Tauri puts above its webview. A webview added later lands
+/// on top of that strip, so the strip goes back to the top here (otherwise the edge next to the page cannot be dragged).
+#[cfg(windows)]
+fn raise_resize_borders(window: &tauri::Window) {
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        let Ok(hwnd) = win.hwnd() else { return };
+        // SAFETY: plain child lookup and z-order change inside our own window, on its own thread.
+        unsafe {
+            if let Ok(strip) = FindWindowExW(Some(hwnd), None, w!("TAURI_DRAG_RESIZE_BORDERS"), None) {
+                let _ = SetWindowPos(strip, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    });
+}
+#[cfg(not(windows))]
+fn raise_resize_borders(_window: &tauri::Window) {}
+
+#[cfg(windows)]
+fn apply_lens_scale(core: &ICoreWebView2, scale: f64) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::{w, HSTRING};
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let args = HSTRING::from(format!("{{\"pageScaleFactor\":{:.2}}}", clean_lens_scale(scale)));
+    // SAFETY: COM call on the UI thread that owns this core webview.
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(w!("Emulation.setPageScaleFactor"), &args, &handler);
+    }
+}
+
+/// Logical size of the whole host window (for monitor fullscreen video).
+fn full_window_place(window: &tauri::Window) -> Option<Place> {
+    let size = window.inner_size().ok()?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.25);
+    Some(clean_bounds(0.0, 0.0, f64::from(size.width) / scale, f64::from(size.height) / scale))
+}
+
+/// Real monitor fullscreen for HTML5 video inside a browser tab (stores `pre_fs_bounds` separately so `last_bounds`
+/// is NEVER overwritten with the fullscreen monitor rect).
+fn set_page_fullscreen(app: &AppHandle, tab_id: &str, on: bool) {
+    let Some(st) = app.try_state::<NativeBrowser>() else { return };
+    let Some(window) = app.get_window(HOST) else { return };
+    if on {
+        let prev = st.fullscreen_tab.lock().ok().and_then(|mut g| g.replace(tab_id.to_string()));
+        if prev.is_none() {
+            // Snapshot pre-fullscreen docked bounds once before entering monitor fullscreen.
+            if let Ok(mut pre) = st.pre_fs_bounds.lock() {
+                *pre = st.last_bounds.lock().ok().and_then(|g| *g);
+            }
+            let max = window.is_maximized().unwrap_or(false);
+            st.was_maximized.store(max, Ordering::SeqCst);
+            let _ = window.set_fullscreen(true);
+        }
+        if let (Some(view), Some(full)) = (tab_view(app, tab_id), full_window_place(&window)) {
+            let _ = place_rect(app, &view, full, false);
+        }
+        return;
+    }
+    let cleared = st
+        .fullscreen_tab
+        .lock()
+        .ok()
+        .map(|mut g| {
+            if g.as_deref() == Some(tab_id) {
+                *g = None;
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !cleared {
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    if st.was_maximized.swap(false, Ordering::SeqCst) {
+        let _ = window.maximize();
+    }
+    raise_resize_borders(&window);
+    let saved = st
+        .pre_fs_bounds
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .or_else(|| st.last_bounds.lock().ok().and_then(|g| *g));
+    if let (Some(view), Some(saved)) = (tab_view(app, tab_id), saved) {
+        let _ = place(app, &view, saved);
+    }
+}
+
+/// Exit HTML5 fullscreen on `tab_id` if it is currently fullscreened (prevents stuck fullscreen on tab switch/close/modal).
+fn exit_fullscreen_if_tab(app: &AppHandle, tab_id: &str) {
+    let is_fs = app
+        .try_state::<NativeBrowser>()
+        .and_then(|st| st.fullscreen_tab.lock().ok().map(|g| g.as_deref() == Some(tab_id)))
+        .unwrap_or(false);
+    if !is_fs {
+        return;
+    }
+    if let Some(view) = tab_view(app, tab_id) {
+        let _ = view.eval("try { if (document.fullscreenElement) document.exitFullscreen(); } catch {}");
+    }
+    set_page_fullscreen(app, tab_id, false);
+}
+
+/// Keep a fullscreen browser tab locked 1:1 to the monitor when `main` enters/changes fullscreen size.
+pub fn notify_resized(window: &tauri::Window) {
+    if window.label() != HOST {
+        return;
+    }
+    let app = window.app_handle();
+    let fs_id = app.try_state::<NativeBrowser>().and_then(|st| st.fullscreen_tab.lock().ok().and_then(|g| g.clone()));
+    if let (Some(id), Some(full)) = (fs_id, full_window_place(window)) {
+        if let Some(view) = tab_view(app, &id) {
+            let _ = place_rect(app, &view, full, false);
+        }
+    }
+}
+
+/// Monitor DPI changed: re-apply the active tab's bounds at the new scale factor and tell the UI to re-measure.
+pub fn notify_scale_changed(window: &tauri::Window) {
+    if window.label() != HOST {
+        return;
+    }
+    let app = window.app_handle();
+    let scale = window.scale_factor().unwrap_or(1.0);
+    if let Some(st) = app.try_state::<NativeBrowser>() {
+        let fs_id = st.fullscreen_tab.lock().ok().and_then(|g| g.clone());
+        if let (Some(id), Some(full)) = (fs_id, full_window_place(window)) {
+            if let Some(view) = tab_view(app, &id) {
+                let _ = place_rect(app, &view, full, false);
+            }
+        } else if let (Some(id), Some(saved)) = (active_tab(app), st.last_bounds.lock().ok().and_then(|g| *g)) {
+            if let Some(view) = tab_view(app, &id) {
+                let _ = place_rect(app, &view, saved, false);
+            }
+        }
+    }
+    if let Some(id) = active_tab(app) {
+        emit(app, &id, json!({ "kind": "dpi", "scale": scale }));
+    }
+}
+
+/// The window moved: tell its webviews, so drop-down lists and autofill open in the right place. (Tauri only does this
+/// itself in builds without multi-webview support.)
+#[cfg(windows)]
+pub fn notify_moved(window: &tauri::Window) {
+    for view in window.webviews() {
+        let _ = view.with_webview(|wv| {
+            // SAFETY: COM call on the UI thread that owns this controller.
+            let _ = unsafe { wv.controller().NotifyParentWindowPositionChanged() };
+        });
+    }
+}
+#[cfg(not(windows))]
+pub fn notify_moved(_window: &tauri::Window) {}
+
+/// Close every tab's page and every tracked popup window (also on app exit).
+pub fn close_page(app: &AppHandle) {
+    if let Some(fs_id) = app.try_state::<NativeBrowser>().and_then(|st| st.fullscreen_tab.lock().ok().and_then(|g| g.clone())) {
+        set_page_fullscreen(app, &fs_id, false);
+    }
+    let popups: Vec<String> = app
+        .try_state::<NativeBrowser>()
+        .and_then(|st| st.popup_labels.lock().ok().map(|mut g| std::mem::take(&mut *g)))
+        .unwrap_or_default();
+    for label in popups {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.close();
+        }
+    }
+    for (label, win) in app.webview_windows() {
+        if label.starts_with(POPUP_PREFIX) {
+            let _ = win.close();
+        }
+    }
+    if let Some(st) = app.try_state::<NativeBrowser>() {
+        st.wanted.store(false, Ordering::SeqCst);
+        if let Ok(mut tabs) = st.open_tabs.lock() {
+            tabs.clear();
+        }
+        if let Ok(mut scales) = st.lens_scales.lock() {
+            scales.clear();
+        }
+        if let Ok(mut pre) = st.pre_fs_bounds.lock() {
+            *pre = None;
+        }
+        set_active(app, None);
+    }
+    for (label, view) in app.webviews() {
+        if label.starts_with(TAB_PREFIX) {
+            let _ = view.close();
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ commands
+
+/// Open an address in a tab and bring that tab to the front, creating its page on first use.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn browser_native_open(
+    webview: Webview,
+    tab_id: Option<String>,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    muted: Option<bool>,
+    private: Option<bool>,
+    visible: Option<bool>,
+) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let id = validate_tab_id(tab_id.as_deref())?;
+    let port = own_port(&app)?;
+    let url = validate_native_browser_url(&url, port)?;
+    let at = clean_bounds(x, y, width, height);
+    let initial_muted = muted.unwrap_or(false);
+    let is_private = private.unwrap_or(false);
+    let show_now = visible.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        // never while the splash / jigsaw still covers a cloaked main window
+        let t = Instant::now();
+        while !app.state::<Shell>().revealed.load(Ordering::SeqCst) {
+            if t.elapsed() > REVEAL_WAIT {
+                return Err("the window is still starting".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let st = app.state::<NativeBrowser>();
+        let _one = st.opening.lock().map_err(|_| "the built-in browser is not available".to_string())?;
+        {
+            let mut tabs = st.open_tabs.lock().map_err(|_| "the built-in browser is not available".to_string())?;
+            reserve(&mut tabs, &id)?;
+        }
+        let before = set_active(&app, Some(&id)).filter(|b| *b != id);
+        if let Some(ref b) = before {
+            exit_fullscreen_if_tab(&app, b);
+        }
+        hide_tab(&app, before);
+        note_bounds(&app, at);
+        st.wanted.store(show_now, Ordering::SeqCst);
+        if let Ok(mut opts) = st.pending_opts.lock() {
+            *opts = PendingCreateOpts { muted: initial_muted, private: is_private };
+        }
+        let view = match tab_view(&app, &id) {
+            Some(view) => {
+                view.navigate(url).map_err(|e| e.to_string())?;
+                view
+            }
+            None => create(&app, &id, url, port, at).inspect_err(|_| forget(&app, &id))?,
+        };
+        // the user may have closed or left this tab, or moved the panel, while its page was being built
+        if !is_open(&app, &id) {
+            let _ = view.close();
+            return Err("the tab was closed".to_string());
+        }
+        if active_tab(&app).as_deref() != Some(id.as_str()) {
+            return view.hide().map_err(|e| e.to_string());
+        }
+        let latest = st.last_bounds.lock().ok().and_then(|g| *g).unwrap_or(at);
+        place(&app, &view, latest)
+    })
+    .await
+    .map_err(|e| format!("built-in browser: {e}"))?
+}
+
+/// Bring a tab to the front. False = it has no page yet (a restored tab): nothing shows until the UI opens its address.
+#[tauri::command]
+pub fn browser_native_switch(webview: Webview, tab_id: String, x: f64, y: f64, width: f64, height: f64) -> Result<bool, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    let id = validate_tab_id(Some(&tab_id))?;
+    let before = set_active(app, Some(&id)).filter(|b| *b != id);
+    if let Some(ref b) = before {
+        exit_fullscreen_if_tab(app, b);
+    }
+    hide_tab(app, before);
+    let at = clean_bounds(x, y, width, height);
+    note_bounds(app, at);
+    match tab_view(app, &id) {
+        Some(view) => {
+            // Wake suspended tab if it was sleeping via TrySuspend.
+            #[cfg(windows)]
+            {
+                let (wake_app, wake_id) = (app.clone(), id.clone());
+                let _ = with_core(&view, move |_, core| {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+                    use windows::core::{Interface, BOOL};
+                    if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                        let mut suspended = BOOL::default();
+                        // SAFETY: COM calls on the UI thread that owns this webview.
+                        unsafe {
+                            if core3.IsSuspended(&mut suspended).is_ok() && suspended.as_bool() {
+                                let _ = core3.Resume();
+                                emit(&wake_app, &wake_id, json!({ "kind": "sleeping", "sleeping": false }));
+                            }
+                        }
+                    }
+                });
+            }
+            place(app, &view, at).map(|()| true)
+        }
+        None => {
+            app.state::<NativeBrowser>().wanted.store(false, Ordering::SeqCst);
+            Ok(false)
+        }
+    }
+}
+
+/// Close one tab's page for good.
+#[tauri::command]
+pub fn browser_native_close_tab(webview: Webview, tab_id: String) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    let id = validate_tab_id(Some(&tab_id))?;
+    exit_fullscreen_if_tab(app, &id);
+    if let Ok(mut scales) = app.state::<NativeBrowser>().lens_scales.lock() {
+        scales.remove(&id);
+    }
+    forget(app, &id);
+    if active_tab(app).as_deref() == Some(id.as_str()) {
+        set_active(app, None);
+        app.state::<NativeBrowser>().wanted.store(false, Ordering::SeqCst);
+    }
+    match tab_view(app, &id) {
+        Some(view) => view.close().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub fn browser_native_bounds(webview: Webview, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    let at = clean_bounds(x, y, width, height);
+    let in_fs = app.state::<NativeBrowser>().fullscreen_tab.lock().ok().is_some_and(|g| g.is_some());
+    if in_fs {
+        return Ok(());
+    }
+    note_bounds(app, at);
+    place(app, &page(app, None)?, at)
+}
+
+/// Show / hide without touching the page: video position, forms and sign-ins stay as they are.
+/// Hiding while fullscreen exits fullscreen cleanly so HMD modals are never covered or stuck.
+#[tauri::command]
+pub fn browser_native_visible(webview: Webview, visible: bool) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    if !visible {
+        if let Some(fs_id) = app.state::<NativeBrowser>().fullscreen_tab.lock().ok().and_then(|g| g.clone()) {
+            exit_fullscreen_if_tab(app, &fs_id);
+        }
+    }
+    app.state::<NativeBrowser>().wanted.store(visible, Ordering::SeqCst);
+    apply_visible(app, &page(app, None)?)
+}
+
+/// Drive one tab's page (the active one when no tab is named).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn browser_native_nav(
+    webview: Webview,
+    tab_id: Option<String>,
+    action: String,
+    url: Option<String>,
+    zoom: Option<f64>,
+    muted: Option<bool>,
+    query: Option<String>,
+    back: Option<bool>,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    if action == "focus_host" {
+        return webview.set_focus().map_err(|e| e.to_string()); // the keyboard goes back to Hivemind (its address bar)
+    }
+    let resolved_id = match tab_id.as_deref() {
+        Some(id) => validate_tab_id(Some(id))?,
+        None => active_tab(app).unwrap_or_else(|| DEFAULT_TAB.to_string()),
+    };
+    let view = page(app, tab_id.as_deref())?;
+    match action.as_str() {
+        "go" => {
+            let u = validate_native_browser_url(url.as_deref().unwrap_or(""), own_port(app)?)?;
+            view.navigate(u).map_err(|e| e.to_string())
+        }
+        #[cfg(windows)]
+        "back" => with_core(&view, |_, core| {
+            // SAFETY: native COM navigation on the UI thread that owns this webview.
+            let _ = unsafe { core.GoBack() };
+        }),
+        #[cfg(not(windows))]
+        "back" => view.eval("history.back()").map_err(|e| e.to_string()),
+        #[cfg(windows)]
+        "forward" => with_core(&view, |_, core| {
+            // SAFETY: native COM navigation on the UI thread that owns this webview.
+            let _ = unsafe { core.GoForward() };
+        }),
+        #[cfg(not(windows))]
+        "forward" => view.eval("history.forward()").map_err(|e| e.to_string()),
+        "reload" => view.reload().map_err(|e| e.to_string()),
+        #[cfg(windows)]
+        "stop" => with_core(&view, |_, core| {
+            // SAFETY: native COM stop on the UI thread that owns this webview.
+            let _ = unsafe { core.Stop() };
+        }),
+        #[cfg(not(windows))]
+        "stop" => view.eval("window.stop()").map_err(|e| e.to_string()),
+        "focus" => view.set_focus().map_err(|e| e.to_string()),
+        "exit_fullscreen" => {
+            exit_fullscreen_if_tab(app, &resolved_id);
+            Ok(())
+        }
+        "zoom" => view.set_zoom(clean_zoom(zoom.unwrap_or(1.0))).map_err(|e| e.to_string()),
+        #[cfg(windows)]
+        "devtools" => with_core(&view, |_, core| {
+            // SAFETY: COM call on the UI thread that owns this webview.
+            let _ = unsafe { core.OpenDevToolsWindow() };
+        }),
+        #[cfg(windows)]
+        "mute" => with_core(&view, move |_, core| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+            use windows::core::Interface;
+            if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+                // SAFETY: COM call on the UI thread that owns this webview.
+                let _ = unsafe { core8.SetIsMuted(muted.unwrap_or(true)) };
+            }
+        }),
+        #[cfg(windows)]
+        "sleep" => {
+            let _ = view.hide();
+            let (sl_app, sl_id) = (app.clone(), resolved_id);
+            with_core(&view, move |_, core| {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+                use webview2_com::TrySuspendCompletedHandler;
+                use windows::core::Interface;
+                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                    let handler = TrySuspendCompletedHandler::create(Box::new(move |hr, ok| {
+                        if hr.is_ok() && ok {
+                            emit(&sl_app, &sl_id, json!({ "kind": "sleeping", "sleeping": true }));
+                        }
+                        Ok(())
+                    }));
+                    // SAFETY: COM call on the UI thread that owns this webview.
+                    let _ = unsafe { core3.TrySuspend(&handler) };
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        "sleep" => {
+            let _ = view.hide();
+            emit(app, &resolved_id, json!({ "kind": "sleeping", "sleeping": true }));
+            Ok(())
+        }
+        #[cfg(windows)]
+        "print" => with_core(&view, |_, core| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_16, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER};
+            use windows::core::Interface;
+            if let Ok(core16) = core.cast::<ICoreWebView2_16>() {
+                // SAFETY: COM call on the UI thread that owns this webview.
+                let _ = unsafe { core16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) };
+            }
+        }),
+        #[cfg(not(windows))]
+        "print" => view.eval("try { window.print(); } catch {}").map_err(|e| e.to_string()),
+        "pip" => view
+            .eval("try { if (document.pictureInPictureElement) { document.exitPictureInPicture(); } else { const v = [...document.querySelectorAll('video')].find((x) => x.readyState >= 2 && !x.disablePictureInPicture) || document.querySelector('video'); if (v && v.requestPictureInPicture) v.requestPictureInPicture(); } } catch {}")
+            .map_err(|e| e.to_string()),
+        "find" => {
+            let q = query.unwrap_or_default();
+            if q.is_empty() {
+                view.eval("try { window.getSelection()?.removeAllRanges(); } catch {}").map_err(|e| e.to_string())
+            } else {
+                let q_json = serde_json::to_string(&q).unwrap_or_else(|_| "\"\"".into());
+                let rev = if back.unwrap_or(false) { "true" } else { "false" };
+                view.eval(format!("try {{ window.find({q_json}, false, {rev}, true, false, true, false); }} catch {{}}"))
+                    .map_err(|e| e.to_string())
+            }
+        }
+        "restore_page_bars" => view
+            .eval("try { window.__hmdPageDock && window.__hmdPageDock.restoreAll(); } catch {}")
+            .map_err(|e| e.to_string()),
+        "restore_page_bar" => {
+            let edge = query.as_deref().unwrap_or("");
+            if !matches!(edge, "top" | "left" | "right") {
+                return Err("invalid page dock edge".into());
+            }
+            view.eval(format!("try {{ window.__hmdPageDock && window.__hmdPageDock.restoreEdge(\"{edge}\"); }} catch {{}}"))
+                .map_err(|e| e.to_string())
+        }
+        "suppress_page_pulls" => {
+            let raw = query.unwrap_or_default();
+            let mut t = false;
+            let mut l = false;
+            let mut r = false;
+            for part in raw.split(',') {
+                match part.trim() {
+                    "top" => t = true,
+                    "left" => l = true,
+                    "right" => r = true,
+                    _ => {}
+                }
+            }
+            view.eval(format!(
+                "try {{ window.__hmdPageDock && window.__hmdPageDock.setSuppressedPulls({{top:{t},left:{l},right:{r}}}); }} catch {{}}"
+            ))
+            .map_err(|e| e.to_string())
+        }
+        "page_bar_docking" => {
+            let on = enabled.unwrap_or(true);
+            view.eval(format!("try {{ window.__hmdPageDock && window.__hmdPageDock.setEnabled({on}); }} catch {{}}"))
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("unknown browser action".into()),
+    }
+}
+
+/// Live control of an active or pending-confirmation WebView2 download (`pause` | `resume` | `cancel` | `approve` | `reject`).
+#[tauri::command]
+pub fn browser_native_download_action(webview: Webview, id: String, action: String) -> Result<(), String> {
+    only_host(&webview)?;
+    if id.is_empty() || id.len() > 64 {
+        return Err("invalid download id".into());
+    }
+    if !matches!(action.as_str(), "pause" | "resume" | "cancel" | "approve" | "reject") {
+        return Err("unknown download action".into());
+    }
+    #[cfg(windows)]
+    {
+        let app = webview.app_handle().clone();
+        let window = app.get_window(HOST).ok_or_else(|| "the main window is gone".to_string())?;
+        window
+            .run_on_main_thread(move || {
+                ACTIVE_DOWNLOADS.with(|map| {
+                    let mut m = map.borrow_mut();
+                    match action.as_str() {
+                        "approve" => {
+                            if let Some(entry) = m.get_mut(&id) {
+                                let mut total = 0i64;
+                                // SAFETY: COM calls on UI STA thread owning the download operation.
+                                unsafe {
+                                    let _ = entry.op.TotalBytesToReceive(&mut total);
+                                    wire_download_operation(
+                                        &app,
+                                        &entry.op,
+                                        DownloadMeta {
+                                            tab_id: &entry.tab_id,
+                                            dl_id: &id,
+                                            name: &entry.name,
+                                            url: &entry.url,
+                                            path: &entry.path,
+                                            total_bytes: total.max(0),
+                                        },
+                                    );
+                                    entry.args.take();
+                                    if let Some(def) = entry.deferral.take() {
+                                        let _ = def.Complete();
+                                    }
+                                }
+                            }
+                        }
+                        "reject" => {
+                            if let Some(mut entry) = m.remove(&id) {
+                                // SAFETY: COM calls on UI STA thread owning the download operation.
+                                unsafe {
+                                    if let Some(args) = entry.args.take() {
+                                        let _ = args.SetCancel(true);
+                                    }
+                                    if let Some(def) = entry.deferral.take() {
+                                        let _ = def.Complete();
+                                    }
+                                }
+                                emit(&app, &entry.tab_id, json!({ "kind": "download", "id": id, "state": "canceled", "name": entry.name, "url": entry.url }));
+                            }
+                        }
+                        "pause" => {
+                            if let Some(entry) = m.get(&id) {
+                                // SAFETY: COM call on UI STA thread owning the download operation.
+                                let _ = unsafe { entry.op.Pause() };
+                                emit(&app, &entry.tab_id, json!({ "kind": "download", "id": id, "state": "paused", "name": entry.name, "url": entry.url }));
+                            }
+                        }
+                        "resume" => {
+                            if let Some(entry) = m.get(&id) {
+                                // SAFETY: COM call on UI STA thread owning the download operation.
+                                let _ = unsafe { entry.op.Resume() };
+                                emit(&app, &entry.tab_id, json!({ "kind": "download", "id": id, "state": "resumed", "name": entry.name, "url": entry.url }));
+                            }
+                        }
+                        "cancel" => {
+                            if let Some(entry) = m.remove(&id) {
+                                // SAFETY: COM call on UI STA thread owning the download operation.
+                                let _ = unsafe { entry.op.Cancel() };
+                                emit(&app, &entry.tab_id, json!({ "kind": "download", "id": id, "state": "canceled", "name": entry.name, "url": entry.url }));
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Sync browser runtime configuration (tracking prevention, downloads folder, ask-confirm, popup policy, site permissions)
+/// from the UI into Rust and live-apply tracking prevention across all open `browser-tab-*` webviews.
+#[tauri::command]
+pub fn browser_native_configure(
+    webview: Webview,
+    tracking_prevention: Option<String>,
+    downloads_dir: Option<String>,
+    ask_download_confirm: Option<bool>,
+    popup_policy: Option<String>,
+    page_bar_docking: Option<bool>,
+    site_permissions: Option<HashMap<String, HashMap<String, String>>>,
+) -> Result<(), String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    let st = app.state::<NativeBrowser>();
+    let mut new_tracking: Option<TrackingLevel> = None;
+    if let Some(ref raw) = tracking_prevention {
+        let lvl = parse_tracking_level(raw).ok_or_else(|| "invalid tracking prevention level".to_string())?;
+        if let Ok(mut g) = st.tracking_level.lock() {
+            *g = lvl;
+        }
+        new_tracking = Some(lvl);
+    }
+    if let Some(ref raw) = popup_policy {
+        let mode = parse_popup_mode(raw).ok_or_else(|| "invalid popup policy".to_string())?;
+        if let Ok(mut g) = st.popup_mode.lock() {
+            *g = mode;
+        }
+    }
+    if let Some(dir) = downloads_dir {
+        let cleaned = dir.trim().to_string();
+        if let Ok(mut g) = st.downloads_dir.lock() {
+            *g = if cleaned.is_empty() { None } else { Some(cleaned) };
+        }
+    }
+    if let Some(ask) = ask_download_confirm {
+        st.ask_download_confirm.store(ask, Ordering::SeqCst);
+    }
+    if let Some(dock) = page_bar_docking {
+        st.page_bar_docking.store(dock, Ordering::SeqCst);
+        let js = format!("try {{ window.__hmdPageDock && window.__hmdPageDock.setEnabled({dock}); }} catch {{}}");
+        for (label, view) in app.webviews() {
+            if label.starts_with(TAB_PREFIX) {
+                let _ = view.eval(&js);
+            }
+        }
+    }
+    if let Some(perms) = site_permissions {
+        if let Ok(mut g) = st.site_permissions.lock() {
+            *g = perms;
+        }
+    }
+    #[cfg(windows)]
+    if let Some(lvl) = new_tracking {
+        for (label, view) in app.webviews() {
+            if label.starts_with(TAB_PREFIX) {
+                let _ = with_core(&view, move |_, core| {
+                    // SAFETY: COM call on UI thread owning this tab webview.
+                    unsafe { apply_tracking_level_core(core, lvl) };
+                });
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = new_tracking;
+    Ok(())
+}
+
+/// Clear browsing data ONLY on the isolated `browser-profile-native` WebView2 profile (never touches HMD's UI storage!).
+#[tauri::command]
+pub async fn browser_native_clear_data(webview: Webview, kinds: Vec<String>, since_ms: Option<f64>) -> Result<bool, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile2, ICoreWebView2_13, COREWEBVIEW2_BROWSING_DATA_KINDS,
+            COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE, COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY,
+            COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE, COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES,
+            COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY,
+        };
+        use webview2_com::ClearBrowsingDataCompletedHandler;
+        use windows::core::Interface;
+
+        let mut mask = 0i32;
+        for k in &kinds {
+            match k.as_str() {
+                "cache" => mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE.0,
+                "cookies" => mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES.0,
+                "storage" => mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE.0,
+                "history" => mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0,
+                "downloads" => mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY.0,
+                _ => {}
+            }
+        }
+        if mask == 0 {
+            return Ok(false);
+        }
+        // Only ever clear through a `browser-tab-*` webview (which owns `browser-profile-native`), NEVER `main`.
+        let tab_wv = app.webviews().into_iter().find(|(l, _)| l.starts_with(TAB_PREFIX)).map(|(_, v)| v);
+        let Some(view) = tab_wv else {
+            return Ok(false);
+        };
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let start_sec = match since_ms {
+            Some(ms) if ms.is_finite() && ms > 0.0 => (ms / 1000.0).min(now_sec),
+            _ => 0.0,
+        };
+        let end_sec = now_sec + 3600.0;
+        tauri::async_runtime::spawn_blocking(move || {
+            let (tx, rx) = std::sync::mpsc::channel::<Result<bool, String>>();
+            with_core(&view, move |_, core| {
+                let fail = tx.clone();
+                // SAFETY: COM calls on UI thread owning `browser-profile-native` webview.
+                let res = unsafe {
+                    core.cast::<ICoreWebView2_13>()
+                        .and_then(|c13| c13.Profile())
+                        .and_then(|p| p.cast::<ICoreWebView2Profile2>())
+                        .and_then(|p2| {
+                            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |hr| {
+                                let _ = tx.send(hr.map(|_| true).map_err(|e| e.to_string()));
+                                Ok(())
+                            }));
+                            p2.ClearBrowsingDataInTimeRange(COREWEBVIEW2_BROWSING_DATA_KINDS(mask), start_sec, end_sec, &handler)
+                        })
+                };
+                if let Err(e) = res {
+                    let _ = fail.send(Err(e.to_string()));
+                }
+            })?;
+            rx.recv_timeout(CDP_TIMEOUT).map_err(|_| "clearing browsing data timed out".to_string())?
+        })
+        .await
+        .map_err(|e| format!("built-in browser: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, kinds, since_ms);
+        Ok(false)
+    }
+}
+
+/// Capture an MHTML snapshot of the active tab (`Ctrl+S` -> Save Page via CDP `Page.captureSnapshot`).
+#[tauri::command]
+pub async fn browser_native_save_page(webview: Webview, tab_id: Option<String>) -> Result<String, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let view = page(&app, tab_id.as_deref())?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let val = call_cdp(&view, "Page.captureSnapshot", r#"{"format":"mhtml"}"#.into(), CDP_TIMEOUT)?;
+            val["data"].as_str().map(str::to_string).ok_or_else(|| "could not snapshot page".to_string())
+        })
+        .await
+        .map_err(|e| format!("built-in browser: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        Err("save page requires Windows WebView2".into())
+    }
+}
+
+/// Fetch raw HTML document source of the active tab (`Ctrl+U` -> View Source via CDP `Page.getResourceContent`).
+#[tauri::command]
+pub async fn browser_native_view_source(webview: Webview, tab_id: Option<String>) -> Result<String, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let view = page(&app, tab_id.as_deref())?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let tree = call_cdp(&view, "Page.getResourceTree", "{}".into(), CDP_TIMEOUT)?;
+            let frame_id = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(|| "no main frame".to_string())?;
+            let url = tree["frameTree"]["frame"]["url"].as_str().ok_or_else(|| "no frame url".to_string())?;
+            let params = json!({ "frameId": frame_id, "url": url }).to_string();
+            let res = call_cdp(&view, "Page.getResourceContent", params, CDP_TIMEOUT)?;
+            res["content"].as_str().map(str::to_string).ok_or_else(|| "could not read page source".to_string())
+        })
+        .await
+        .map_err(|e| format!("built-in browser: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        Err("view source requires Windows WebView2".into())
+    }
+}
+
+/// Data URL of the page as it looks right now: a PNG for "To Chat" and "Annotate", or with `quick` the fast JPEG still
+/// shown under menus and dialogs.
+#[tauri::command]
+pub async fn browser_native_capture(webview: Webview, tab_id: Option<String>, quick: Option<bool>) -> Result<String, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let view = page(&app, tab_id.as_deref())?;
+    let shown = {
+        let st = app.state::<NativeBrowser>();
+        let in_front = tab_id.is_none() || tab_id == active_tab(&app);
+        in_front && st.wanted.load(Ordering::SeqCst) && !st.tiny.load(Ordering::SeqCst)
+    };
+    if !shown {
+        return Err("the page is not visible right now".into()); // a hidden page never paints: the capture would hang
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if quick == Some(true) {
+            return quick_still(&view, CAPTURE_TIMEOUT).ok_or_else(|| "could not capture the page".to_string());
+        }
+        let _ = view.eval(PAINT_NUDGE_JS);
+        capture_preview_png(&view, CAPTURE_TIMEOUT)
+            .map(|png| format!("data:image/png;base64,{}", base64(&png)))
+            .ok_or_else(|| "could not capture the page".to_string())
+    })
+    .await
+    .map_err(|e| format!("built-in browser: {e}"))?
+}
+
+#[tauri::command]
+pub fn browser_native_close(webview: Webview) -> Result<(), String> {
+    only_host(&webview)?;
+    close_page(webview.app_handle());
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ unit tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PORT: u16 = 4789;
+
+    #[test]
+    fn url_guard_allows_web_pages_and_local_dev_servers() {
+        for ok in [
+            "https://www.google.com/search?q=youtube",
+            "http://example.com",
+            "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+            "about:blank",
+            "  https://example.com/  ",
+            "http://localhost:3000",
+            "http://127.0.0.1:5173/app",
+            "http://[::1]:8080/",
+            "https://example.com:4789/", // the same port on somebody else's host is fine
+        ] {
+            assert!(validate_native_browser_url(ok, PORT).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn url_guard_rejects_every_other_scheme() {
+        for bad in [
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            " javascript:alert(1)",
+            "data:text/html,<b>x</b>",
+            "blob:https://example.com/1",
+            "chrome://settings",
+            "edge://settings",
+            "tauri://localhost/index.html",
+            "ipc://localhost/win_close",
+            "view-source:https://example.com",
+            "about:config",
+            "about:blank#x",
+            "ftp://example.com/",
+            "ms-settings:privacy",
+            "",
+            "   ",
+            "youtube",
+            "java\nscript:alert(1)",
+            "https://user:pw@example.com/",
+            "https://127.0.0.1@example.com/",
+        ] {
+            assert!(validate_native_browser_url(bad, PORT).is_err(), "{bad:?} must be refused");
+        }
+        assert!(validate_native_browser_url(&format!("https://example.com/{}", "a".repeat(URL_MAX)), PORT).is_err(), "too long");
+    }
+
+    #[test]
+    fn url_guard_never_opens_our_own_server() {
+        for bad in [
+            "http://127.0.0.1:4789/",
+            "http://localhost:4789/#token=x",
+            "http://LOCALHOST:4789",
+            "http://localhost.:4789/",
+            "http://app.localhost:4789/",
+            "http://[::1]:4789/",
+            "http://[::]:4789/",
+            "http://[::ffff:127.0.0.1]:4789/",
+            "http://0.0.0.0:4789/",
+            "http://127.1:4789/",
+            "http://127.9.9.9:4789/",
+            "http://2130706433:4789/", // 127.0.0.1 as one number
+            "http://0x7f.1:4789/",
+            "https://127.0.0.1:4789/",
+        ] {
+            assert!(validate_native_browser_url(bad, PORT).is_err(), "{bad} must be refused");
+        }
+        assert!(validate_native_browser_url("http://localhost/", 80).is_err(), "default port counts too");
+        assert!(validate_native_browser_url("http://localhost:4789/", 50123).is_ok(), "only the port in use is ours");
+    }
+
+    #[test]
+    fn subresource_guard_blocks_only_loopback_hmd_port() {
+        for blocked in [
+            "http://127.0.0.1:4789/api/state",
+            "http://localhost:4789/api/events",
+            "http://sub.localhost:4789/api/run",
+            "http://[::1]:4789/api/health",
+            "ws://127.0.0.1:4789/ws",
+            "https://127.0.0.1:4789/api/state",
+            "http://0.0.0.0:4789/x",
+        ] {
+            assert!(is_blocked_subresource_url(blocked, PORT), "{blocked} must be blocked");
+        }
+        for allowed in [
+            "http://localhost:3000/api/items",
+            "http://127.0.0.1:5173/main.js",
+            "http://[::1]:8080/style.css",
+            "https://example.com:4789/asset.png",
+            "data:image/png;base64,AA==",
+            "blob:https://example.com/123",
+        ] {
+            assert!(!is_blocked_subresource_url(allowed, PORT), "{allowed} must be allowed");
+        }
+    }
+
+    #[test]
+    fn popups_keep_sign_in_working_and_never_open_unsafe_pages() {
+        let new_tab = |u: &str| Popup::NewTab(u.parse().unwrap());
+        let def = PopupPolicyMode::SigninOnly;
+        assert_eq!(popup_policy("https://accounts.google.com/o/oauth2/auth", false, PORT, def), Popup::Window);
+        assert_eq!(popup_policy(concat!("https://github.com", "/login/oauth/authorize?client_id=1"), false, PORT, def), Popup::Window);
+        assert_eq!(popup_policy("about:blank", false, PORT, def), Popup::Window);
+        assert_eq!(popup_policy("https://pay.example.com/checkout", true, PORT, def), Popup::Window);
+        assert_eq!(popup_policy("https://example.com/docs", false, PORT, def), new_tab("https://example.com/docs"));
+        assert_eq!(popup_policy("https://github.com/your-org/app", false, PORT, def), new_tab("https://github.com/your-org/app"));
+        for bad in ["javascript:alert(1)", "file:///C:/x", "data:text/html,x", "http://127.0.0.1:4789/", "http://localhost:4789/oauth/x"] {
+            assert_eq!(popup_policy(bad, true, PORT, def), Popup::Deny, "{bad}");
+        }
+        // PopupPolicyMode::Block denies sized non-signin popups & blank popups while still allowing explicit OAuth sign-in
+        assert_eq!(popup_policy("https://ads.example.com/pop", true, PORT, PopupPolicyMode::Block), Popup::Deny);
+        assert_eq!(popup_policy("about:blank", false, PORT, PopupPolicyMode::Block), Popup::Deny);
+        assert_eq!(popup_policy("https://accounts.google.com/o/oauth2/auth", true, PORT, PopupPolicyMode::Block), Popup::Window);
+    }
+
+    #[test]
+    fn download_blocklist_and_filename_sanitization() {
+        for bad in [
+            "setup.exe", "SETUP.EXE", "installer.msi", "run.bat", "script.cmd", "hack.ps1", "macro.vbs",
+            "payload.js", "drop.hta", "link.lnk", "screen.scr", "old.pif", "tool.com", "panel.cpl",
+            "keys.reg", "app.jar", "sheet.xlsm", "doc.docm", "disc.iso", "raw.img", "vm.vhd", "vm.vhdx",
+            "pkg.appinstaller", "web.jnlp", "sneaky.exe.  ",
+        ] {
+            assert!(is_dangerous_download(bad), "{bad} must be flagged dangerous");
+        }
+        for safe in ["report.pdf", "photo.png", "archive.zip", "notes.txt", "data.json", "movie.mp4"] {
+            assert!(!is_dangerous_download(safe), "{safe} must be safe");
+        }
+        assert_eq!(sanitize_download_filename(r"C:\Temp\folder\my report.pdf"), "my report.pdf");
+        assert_eq!(sanitize_download_filename("../../evil:name*?.txt"), "evilname.txt");
+        assert_eq!(sanitize_download_filename("..."), "download");
+    }
+
+    #[test]
+    fn tracking_prevention_and_popup_policy_parsers() {
+        assert_eq!(parse_tracking_level("none"), Some(TrackingLevel::None));
+        assert_eq!(parse_tracking_level("BASIC"), Some(TrackingLevel::Basic));
+        assert_eq!(parse_tracking_level("Balanced"), Some(TrackingLevel::Balanced));
+        assert_eq!(parse_tracking_level("strict"), Some(TrackingLevel::Strict));
+        assert_eq!(parse_tracking_level("invalid"), None);
+        assert_eq!(parse_popup_mode("signin_only"), Some(PopupPolicyMode::SigninOnly));
+        assert_eq!(parse_popup_mode("allow"), Some(PopupPolicyMode::Allow));
+        assert_eq!(parse_popup_mode("block"), Some(PopupPolicyMode::Block));
+        assert_eq!(parse_popup_mode("evil"), None);
+    }
+
+    #[test]
+    fn tab_ids_are_strict_and_never_reach_another_webview() {
+        assert_eq!(validate_tab_id(None).unwrap(), "default");
+        for ok in ["a", "t1-x_9", "default", &"z".repeat(TAB_ID_MAX)] {
+            assert_eq!(tab_label(ok).unwrap(), format!("browser-tab-{ok}"));
+        }
+        for bad in ["", "A", "a b", "a/b", "../main", "a*", "a:b", "\u{e9}", "a\n", &"z".repeat(TAB_ID_MAX + 1)] {
+            assert!(validate_tab_id(Some(bad)).is_err() && tab_label(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn live_tabs_are_capped() {
+        let mut tabs = Vec::new();
+        for i in 0..MAX_LIVE_TABS {
+            assert_eq!(reserve(&mut tabs, &format!("t{i}")), Ok(true));
+        }
+        assert_eq!(reserve(&mut tabs, "t3"), Ok(false), "a tab that is already open is never refused");
+        assert!(reserve(&mut tabs, "one-more").is_err());
+        assert_eq!(tabs.len(), MAX_LIVE_TABS);
+    }
+
+    #[test]
+    fn browser_shortcuts_match_exactly() {
+        let k = |ch: char| ch as u32;
+        for (vk, ctrl, shift, alt, want, combo) in [
+            (k('T'), true, false, false, "new_tab", "Ctrl+T"),
+            (k('W'), true, false, false, "close_tab", "Ctrl+W"),
+            (k('T'), true, true, false, "reopen_tab", "Ctrl+Shift+T"),
+            (k('N'), true, true, false, "new_private_tab", "Ctrl+Shift+N"),
+            (k('L'), true, false, false, "focus_url", "Ctrl+L"),
+            (k('R'), true, false, false, "reload", "Ctrl+R"),
+            (k('H'), true, false, false, "history", "Ctrl+H"),
+            (k('D'), true, false, false, "bookmark", "Ctrl+D"),
+            (k('J'), true, false, false, "downloads", "Ctrl+J"),
+            (k('P'), true, false, false, "print", "Ctrl+P"),
+            (k('S'), true, false, false, "save_page", "Ctrl+S"),
+            (k('U'), true, false, false, "view_source", "Ctrl+U"),
+            (k('F'), true, false, false, "find", "Ctrl+F"),
+            (0x74, false, false, false, "reload", "F5"),
+            (0x25, false, false, true, "back", "Alt+Left"),
+            (0x27, false, false, true, "forward", "Alt+Right"),
+            (0x21, true, false, false, "prev_tab", "Ctrl+PageUp"),
+            (0x22, true, false, false, "next_tab", "Ctrl+PageDown"),
+            (0x7B, false, false, false, "devtools", "F12"),
+            (0x69, true, false, false, "tab_9", "Ctrl+9"),
+        ] {
+            assert_eq!(chrome_shortcut(vk, ctrl, shift, alt), Some((want, combo.to_string())), "{combo}");
+        }
+        for n in 1..=9u32 {
+            assert_eq!(chrome_shortcut_action(0x30 + n, true, false, false), Some(format!("tab_{n}").as_str()));
+        }
+    }
+
+    #[test]
+    fn hivemind_shortcuts_and_typing_are_left_alone() {
+        let k = |ch: char| ch as u32;
+        for (vk, ctrl, shift, alt, name) in [
+            (0x09, true, false, false, "Ctrl+Tab"),
+            (0x09, true, true, false, "Ctrl+Shift+Tab"),
+            (k('K'), true, false, false, "Ctrl+K"),
+            (k('L'), false, false, true, "Alt+L"),
+            (0xBC, true, false, false, "Ctrl+,"),
+            (k('L'), true, true, true, "Ctrl+Alt+Shift+L"),
+            (k('W'), true, true, false, "Ctrl+Shift+W"),
+            (k('T'), true, false, true, "Ctrl+Alt+T"),
+            (k('T'), false, false, false, "T"),
+            (k('0'), true, false, false, "Ctrl+0"),
+            (k('C'), true, false, false, "Ctrl+C"),
+            (0x25, false, false, false, "Left"),
+            (0x25, true, false, true, "Ctrl+Alt+Left"),
+            (0x73, false, false, true, "Alt+F4"),
+            (0x74, true, false, false, "Ctrl+F5"),
+        ] {
+            assert_eq!(chrome_shortcut_action(vk, ctrl, shift, alt), None, "{name}");
+        }
+        for n in 1..=9u32 {
+            assert_eq!(chrome_shortcut_action(0x30 + n, true, false, true), None, "Ctrl+Alt+{n}");
+        }
+    }
+
+    #[test]
+    fn site_icons_pass_the_same_gate_as_pages() {
+        assert_eq!(favicon_url("https://example.com/favicon.ico", PORT).as_deref(), Some("https://example.com/favicon.ico"));
+        for bad in ["", "about:blank", "data:image/png;base64,AA==", "file:///C:/x.ico", "http://127.0.0.1:4789/api/state"] {
+            assert_eq!(favicon_url(bad, PORT), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn bounds_and_zoom_are_clamped() {
+        let p = |x, y, w, h, tiny| Place { x, y, w, h, tiny };
+        assert_eq!(clean_bounds(10.5, 20.0, 800.0, 600.0), p(10.5, 20.0, 800.0, 600.0, false));
+        assert_eq!(clean_bounds(0.0, 0.0, 0.0, -5.0), p(0.0, 0.0, 1.0, 1.0, true));
+        assert_eq!(clean_bounds(f64::NAN, f64::INFINITY, f64::NAN, 400.0), p(0.0, 0.0, 1.0, 400.0, true));
+        assert!(clean_bounds(0.0, 0.0, 9.9, 400.0).tiny && !clean_bounds(0.0, 0.0, 10.0, 10.0).tiny);
+        assert_eq!([0.1, 0.25, 1.25, 5.0, 9.0, f64::NAN].map(clean_zoom), [0.25, 0.25, 1.25, 5.0, 5.0, 1.0]);
+        assert_eq!(step_lens_scale(1.0, "hmd_lens:in"), Some(1.15));
+        assert_eq!(step_lens_scale(1.0, "hmd_lens:out"), Some(1.0));
+        assert_eq!(step_lens_scale(2.95, "hmd_lens:in"), Some(3.0));
+        assert_eq!(step_lens_scale(2.2, "hmd_lens:reset"), Some(1.0));
+        assert_eq!(step_lens_scale(1.5, "evil"), None);
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_vectors() {
+        for (raw, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(raw.as_bytes()), enc);
+        }
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn page_dock_init_is_embedded_and_enabled_by_default() {
+        assert!(BROWSER_UX_INIT_JS.contains("window.__hmdPageDock"));
+        assert!(BROWSER_UX_INIT_JS.contains("window !== window.top"));
+        assert!(BROWSER_UX_INIT_JS.contains("attachShadow"));
+        assert!(BROWSER_UX_INIT_JS.contains("__hmd_page_dock_v1"));
+        assert!(NativeBrowser::default().page_bar_docking.load(Ordering::SeqCst));
+    }
+}

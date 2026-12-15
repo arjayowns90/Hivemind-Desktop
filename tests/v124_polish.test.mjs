@@ -272,7 +272,7 @@ describe("v1.2.4 Add project: New Project placeholder + win_pick_folder", () => 
 
   test("win_pick_folder: Rust IFileOpenDialog (pick folders, file system, must exist), owned by the window; wired in build.rs + capability", () => {
     const lib = read("src-tauri", "src", "lib.rs");
-    assert.match(lib, /#\[tauri::command\]\s+async fn win_pick_folder\(window: tauri::WebviewWindow/);
+    assert.match(lib, /#\[tauri::command\]\s+async fn win_pick_folder\(window: tauri::Window/);
     assert.match(lib, /CoCreateInstance\(&FileOpenDialog/);
     assert.match(lib, /FOS_PICKFOLDERS \| FOS_FORCEFILESYSTEM \| FOS_PATHMUSTEXIST/);
     assert.match(lib, /dlg\.Show\(parent\)/);
@@ -355,11 +355,11 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.match(runners, /reapTree: true/, "v1.2.24: every bee run gets kernel kill-on-close Job Object reaping");
   });
 
-  test("version 1.2.33 everywhere; zero npm dependencies; this suite is part of npm test", () => {
+  test("version 1.3.0 everywhere; zero npm dependencies; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v124_polish.test.mjs"));
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.4$/m);

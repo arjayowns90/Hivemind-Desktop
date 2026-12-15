@@ -2,6 +2,154 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.0
+
+**Security & Verification**
+- **New:** Ed25519 signature verification and mandatory SHA-256 verification for one-click updates, plus strict `script-src 'self'` CSP, auth + `Origin`/`Sec-Fetch-Site` enforcement on local API routes, hardened file-read containment (`realpathSync` + sensitive-folder blocking), and shell/command-injection guards across git, voice, and updater flows.
+
+**Hive Orchestration & Reliability**
+- **New:** atomic state persistence with crash recovery, stricter Queen/worker dispatch & retry guarantees, clean cancellation/hang recovery, bounded event/history retention, and end-to-end hive reliability safeguards.
+
+**Built-in Browser: full Chrome parity, stability & security**
+- **New:** **Universal Webpage Top-Bar & Sidebar Drag-to-Dock (2cord Style)** — drag the subtle gold grip line along any webpage's top bar, left sidebar, or right sidebar toward the edge (past 50% or double-click) to smoothly dock it shut and reclaim full edge-to-edge screen space (including YouTube masthead, mini-guide/persistent guide, and watch-page recommendations, automatically growing Theater Mode taller). A sleek centered edge pull-tab clicks or drags back open, persists per website, stays hidden in fullscreen/print inside a closed Shadow DOM, and can be toggled or restored in one click from `•••` or Browser Settings.
+- **Fixed:** Browser bar and top-bar tooltips now render as crisp 1-line slimline pills cleanly clear of both the toolbar buttons and the live WebView2 stage (zero stale-position frame and zero whole-window flicker), `.br-stage`/`.br-canvas` use dark theme background (`var(--bg, #0d0f13)`) instead of flashing white/transparent, and WebView2 still-image handoff waits a real painted frame before clearing.
+- **Fixed:** Auto-hidden HMD Top Bar and Browser Bar now reserve a slim `6px` in-flow rail with a visible center gold handle clear of Windows 11's `HTTOP` resize edge and WebView2 bounds (plus tolerant top-edge hold + instant click & right-click), so HMD's top bar always opens reliably on the Browser tab.
+- **New:** **Unified Single-Row 50/50 Dockable Browser Bar** — Tabs (left 50%) and Address/Controls (right 50%) share one sleek `36px` row split by a draggable gold divider (`18%`–`82%`, double-click resets 50/50) with a draggable edge-to-stage border splitter that resizes or collapses past its minimum floor.
+- **New:** **4-Edge Dockable Tabs & Address Strips** — drag either strip's `⋮⋮` handle (or pick Top / Left / Right / Bottom in `•••` or right-click) to dock Tabs and Address independently to any edge, including vertical tab lists and compact vertical address rails with zero horizontal scrollbars.
+- **New:** **Clean Toolbar + `•••` Overflow Menu** — always-shown controls trimmed to Back/Forward/Reload, Address box (Enter submits), Zoom (`− 100% +`), Annotate, `•••` (with a live badge dot for active/confirm downloads), and Stop (`■`); all secondary tools (`To Chat`, `Bookmark`, `Bookmarks Bar`, `Home`, `History`, `Downloads`, `Find`, `Private Tab`, `PiP`, `DevTools`, `Print`, `Save Page`, `View Source`, `Open in Desktop Browser`, `Layout`, `Settings`) live cleanly inside `•••` with full WebView2 airspace protection.
+- **New:** **Independent Auto-Hide for HMD Top Bar & Browser Bar** — toggle each independently in Settings › Layout, right-click menus, or `•••`; HMD Top Bar greets instantly on Chat/non-Browser views and enforces the `0.2s` top-edge hold on Browser, Browser Bar hides edge-to-edge on any docked edge with `0.2s` reveal, and both stack cleanly without overlap or flicker when auto-hidden on top together.
+- **Changed:** Default Built-in Browser homepage and new-tab URL is now **`https://www.google.com`** (customizable in Browser Settings).
+- **New:** bookmarks bar & bookmark star, browsing history & download shelf, in-page find (`Ctrl+F`), per-site zoom & permission controls, reader/hardened navigation guards, and crash/recovery polish alongside multi-tab Chrome parity.
+
+**Sidebar Polish, UI Fixes & Tier 2 Power-User Features**
+- **Fixed:** Turn-history dots (`#turnScrubber`) now have a pointer safe-zone (plus scrubbing/tooltip guard) so reaching for the bubbles never pops open a closed Auto-Hide sidebar under your cursor, while still gliding smoothly inward whenever the sidebar opens from above or below (with zero shift when pinned).
+- **Fixed:** Sidebar widget panes (`Live Usage`, `Model Controls`, `Protocol & Wave`, `System Metrics`) never show scrollbars; `CPU / GPU / VRAM / RAM` pills stay on a single crisp row across valid widths, and `Minimalist Gen 1` uses snug default sidebar proportions.
+- **Fixed:** `Projects & Threads` pill shapes stay consistent across normal sidebar widths and only switch to compact icon-rail styling when shrunk narrow.
+- **Fixed:** Sketchpad Light/Dark toggle preserves 100% of strokes (vector layer with bounded undo history), and composer `+ › Sketch` opens the dockable Sketchpad tab.
+- **Fixed:** Unsaved-edits prompts guard switching Plan Markdown → Checklist and closing dirty Settings; native `confirm()` dialogs replaced with in-app confirmations; light-theme contrast fixed on toasts, menus, dock overlays, and Honeycomb graph; Honeycomb pointer/wheel math now respects UI scale; Settings lazy-loads section data and cleans up voice listeners; Voice push-to-talk stays blocked over modals and non-Chat panes; chat markdown rendering is memoized and notification tracking is bounded.
+- **New:** **Project File Explorer + In-App Code Viewer** (`Chats | Files` toggle in Projects & Threads) with tree browsing, filename filter, line numbers, lightweight syntax highlighting, Copy Path, and one-click **Attach `@file` to Chat** (strictly confined to the active project).
+- **New:** **Per-file Git Stage / Unstage / Revert** buttons directly in Diffs (with confirmation before discarding changes and strict path validation).
+- **New:** **Chat In-Thread `Ctrl+F` Search** (scoped to the Chat pane so Browser `Ctrl+F` is untouched) with safe match highlighting and navigation, plus **Regenerate reply** in message footers and the message right-click menu.
+- **New:** **Voice Mic Selector + Test Mic** live level meter in Settings › Voice (with automatic fallback if a saved mic is unplugged) and **resumable voice model downloads** using HTTP `Range` requests with full hash verification.
+
+**Built-in Browser: tabs, pinned tabs, tab groups**
+- **New:** a tab strip above the address bar. Every tab is a real page that keeps its video, forms and scroll position
+  while you work in another one, and all tabs share the same sign-ins. Up to 24 tabs.
+- **New:** links that ask for a new tab open in one, right beside the page they came from. Sign-in pop-ups still open
+  as their own small window.
+- **New:** pin a tab to keep it as a small icon on the left. Pinned tabs have no `×` and are never closed by **Close
+  other tabs**, **Close tabs to the right**, a middle-click or **Ctrl+W**.
+- **New:** colour-coded tab groups in 8 colours. Click a group's label to fold or unfold its tabs; right-click it to
+  rename it, change its colour, add a tab, ungroup or close it.
+- **New:** drag tabs to reorder them, also into and out of groups. Right-click a tab to duplicate, mute, pin, group or
+  close it, or to reopen the tab you closed last.
+- **New:** tabs show the site's icon, a loading ring, and a speaker while they play sound (click it to mute).
+- **New:** your tabs, pins and groups come back after a restart. A restored tab loads only when you click it.
+- **New:** Chrome's shortcuts work in the panel and inside pages: **Ctrl+T**, **Ctrl+W**, **Ctrl+Shift+T**, **Ctrl+L**,
+  **Ctrl+R** / **F5**, **Alt+Left** / **Alt+Right**, **Ctrl+1** to **Ctrl+9**, **Ctrl+PageUp** / **Ctrl+PageDown** and
+  **F12**. Any of these you use in Settings › Keybinds stays with Hivemind.
+- **New:** **Automatic Full-Height Theater** on YouTube (lifts the 169 px bottom reserve so Theater Mode fills 100% of
+  the browser pane height without shrinking on zoom), **real monitor Fullscreen** for embedded videos (cleanly restores
+  window size and resize borders on `Esc` or tab switch), and **App-Wide Camera-Lens Zoom (`Ctrl + Shift + Scroll`**,
+  `Ctrl + Shift + 0` to reset) across both Hivemind Desktop and the Built-in Browser.
+- **Changed:** the startup splash screen now closes naturally as soon as Hivemind finishes loading (no artificial hold).
+
+**Panels**
+- **Changed:** the git branch and change count (`main · 18`) moved from the bottom of Projects & Threads into the Diffs
+  panel header. Click it to refresh. The red count on the Diffs tab in the top bar is unchanged.
+- **New:** a **Sketchpad** tab in the top bar: draw with pen, highlighter or eraser on a light or dark board and attach
+  the result to your next chat message.
+- **Changed:** System Metrics can't be dragged shorter than its card, so it never cuts off a row or shows a scrollbar.
+
+**Everything stays where you left it**
+- **New:** the app remembers its full state between restarts and reloads: window size, position and maximized state;
+  the open project, chat and tab; every panel's size, docking, collapsed and pop-out layout; UI scale and per-panel
+  zoom; each chat's scroll spot, composer height and unsent draft (with its attachments); open project and import
+  groups; the finished-bees list and its filter; the usage view; the browser's last page; Quick Launch; Auto-hide.
+- **Fixed:** this memory no longer disappears when the app has to start on a different local port. It is also kept in
+  `ui_memory.json` in the app's data folder.
+- **New:** a chat opened for the first time rests with its newest message 40% of the way up the view. After that it
+  reopens at the exact spot you left.
+
+**Chat**
+- **Changed:** the chat never scrolls by itself when a reply arrives. A `▾ new messages ▾` pill appears just above the
+  chat box instead; click it to jump to the first line of the newest message. It goes away once you scroll there.
+- **New:** "Sending message" and queued notes show in a small pill above the chat box and never cover what you type.
+- **New:** a soft dark reading column behind the chat text keeps it easy to read over bright wallpapers. It fades out on
+  every edge and ends with the newest message. Switch, darkness, edge softness and width are in Settings › Appearance.
+- **New:** work with 3 or more steps shows a live checklist card in the chat. Each step flips from waiting to running to
+  done (or failed) as the bees start and finish, and the card stays in the chat history. Short replies never get one.
+
+**One-click updates (Windows)**
+- **New:** when a newer release is out, an **Update to vX.Y.Z** button appears in the top bar and in Settings › About.
+  One click downloads it with a progress bar you can cancel, installs it without any setup window and opens Hivemind
+  again on the new version.
+- **New:** Settings › About has a **Check for updates** button.
+- **Safety:** nothing is downloaded or installed without your click. Only the setup file of your configured GitHub
+  repository is accepted, and its size, file type and checksum (when GitHub lists one) are checked before it runs. If
+  bees are still working, you are asked first. If anything fails, the current version stays as it is.
+
+**Quick Launch bar**
+- **New:** a bar of one-click shortcuts to your apps, files, folders and web pages, under the whole chat pane by
+  default. Drag it or right-click it to move it to any of 8 positions. `+` adds a shortcut.
+- **New:** a shortcut can have a "latest file" pattern, so it always opens the newest matching file.
+- **New:** Queen can suggest a shortcut for something she built. It is tagged **added by Queen** and is easy to remove;
+  one you removed is not added again.
+- **Safety:** only your own click ever launches a shortcut. Queen and the bees can't launch anything, and a program
+  Queen added asks you to confirm the first time.
+
+**Auto-hide**
+- **New:** right-click the left sidebar, any edge-docked panel or the Quick Launch bar and pick **Auto-hide**. It
+  shrinks to a thin strip at the edge and slides out over the workspace when you hover, without moving anything. It
+  stays open while you type, drag or have a menu open in it.
+- **New:** while the Browser is in front, a hidden panel slides out only after you hold the pointer at the very edge for
+  a moment, so reaching for a page's own buttons never opens it by accident.
+
+**Live Usage**
+- **New:** zoom the charts with the mouse wheel (up to 14x Weekly, 10x 5-Hour) and drag to pan. Double-click or press
+  the small `1×` button to zoom back out. Day and hour marks get finer as you zoom.
+- **New:** the last known bars are saved, so they show at once after a restart and stay up when a provider's usage
+  check fails.
+- **Fixed:** a Codex account no longer sticks at 100% when the reading has no reset time.
+- **Fixed:** after a weekly reset passes, the bar drops to 0% and the reset time moves on to the next week.
+
+**Voice & dictation**
+- **New:** separate Voice Engine and Dictation Engine switchers in Settings › Voice: GPT Voice, the Windows voice,
+  Edge Online voices, and offline engines with one-click Download / Remove.
+- **New:** spoken replies start with the first finished sentence instead of waiting for the whole reply.
+- **New:** an engine that is missing or fails falls back to the Windows voice or Windows dictation and says so.
+- **New:** the chat box microphone uses the chosen Dictation Engine, with live text on engines that support it.
+
+**Reliability**
+- **New:** a hang watchdog stops a Queen or worker run that has gone completely silent, frees its slot and tells you
+  why. Set both times in Settings › Account Safety Guards (0 = off).
+- **Fixed:** Antigravity (`agy`) runs with a denied tool no longer come back as an empty reply. The Deep Queen answers
+  instead, or you get one plain notice.
+- **Fixed:** switching between Normal, Full Tilt, Wind Down and End Now works from any state, whether you type it, pick
+  a choice card or allow a permission card. Queen's own text never switches a running protocol.
+- **Changed:** the active protocol button is lit in its own colour (gold, blue, orange or red) and the others are
+  muted, so the current mode is easy to see.
+
+**Built-in Browser: real pages (desktop app)**
+- **New:** the Browser panel now holds a real page instead of a live picture of one. Video plays smoothly with sound,
+  text is sharp, and drop-down lists, the clipboard, drag and drop, file downloads and full screen work as usual.
+- **New:** sites open like in any browser, including the Google sign-in page. Sign-ins are kept in the panel's own
+  profile between restarts, apart from your everyday browser.
+- **New:** zoom buttons and a developer tools button (also **F12**). **To Chat** and **Annotate** use the page you see.
+- **New:** sign-in pop-ups open as their own small window.
+- **Changed:** while a menu, dialog or drag is in front of the page, a still picture of it stands in. The page itself
+  keeps its place, video and forms.
+- **Safety:** pages can't use any of the app's own functions and can't open Hivemind's local server. Only `http` and
+  `https` addresses open. AI models don't see this page; they browse in their own hidden browser.
+- **Note:** the live picture is still used in pop-out windows, in a plain browser tab, and if the real page can't
+  start. You can also switch back to it on the panel's start page.
+
+**Browser panel & Settings**
+- **New:** the address bar works like Chrome's: type a site or a search. **Ctrl+Enter** adds `www.` and `.com`, and a
+  site that does not open is retried with `www.` and then searched.
+- **Fixed:** closing the browser panel or the app no longer leaves a hidden browser running.
+- **New:** Settings › About shows the version, license and runtime details.
+
 ## v1.2.33
 
 **No more `spawn ENAMETOOLONG` with Gemini 4 Neon / Google Claude**

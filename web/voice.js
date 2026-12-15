@@ -7,8 +7,14 @@
 //    Voice are executed by POST /api/voice/tool and answered with function_call_output so GPT Voice speaks the result.
 //  - Free local fallback: SpeechRecognition / webkitSpeechRecognition on push-to-talk -> send_to_queen -> the Queen's
 //    reply is read back with speechSynthesis (mute toggle on the voice bar).
-import { api, $, toast } from "./api.js";
+//  - v1.2.34 Voice Engine switcher (Edge Online / Kokoro / Piper / Windows Built-in / GPT Voice): local-mode replies are
+//    spoken sentence by sentence (createSentenceStreamer) so speech starts on the first finished sentence.
+//  - v1.2.34 Dictation Engine switcher (Parakeet / Whisper / Zipformer / Moonshine / Windows Built-in) drives the chat-box
+//    mic: offline engines capture 16 kHz PCM and POST it to /api/voice/stt (live partial words for streaming engines).
+//    An offline engine that is not downloaded falls back to the Windows engine with a clear inline notice.
+import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
+import { createSentenceStreamer, planTts, planStt, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
 
 export const VOICE_STATUS = Object.freeze({
   ready: "Ready", listening: "Listening...", thinking: "Thinking...", speaking: "Speaking", muted: "Auto-Muted",
@@ -29,14 +35,31 @@ const MIN_HOLD_MS = 250;
 const MIC_IDLE_RELEASE_MS = 30_000; // release the mic (Windows mic indicator off) after 30 s idle
 const REALTIME_RETRY_MS = 120_000; // after a failed GPT Voice connect, use Free Local Voice for 2 min before retrying
 
-export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {} } = {}) {
+/** Pure: audio getUserMedia constraints for a selected inputDeviceId (or default mic when empty). */
+export function audioConstraintsFor(deviceId = "") {
+  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const id = String(deviceId || "").trim();
+  return { audio: id ? { ...base, deviceId: { exact: id } } : base };
+}
+
+/** Pure: should Voice push-to-talk be blocked right now? Blocks over ANY modal/lightbox/dialog/menu or non-Chat pane. */
+export function isVoicePttBlocked({
+  chatVisible = true, modalOpen = false, lightboxOpen = false, quickSearchOpen = false,
+  dialogOpen = false, menuOpen = false, activePaneId = null,
+} = {}) {
+  if (!chatVisible || modalOpen || lightboxOpen || quickSearchOpen || dialogOpen || menuOpen) return true;
+  if (activePaneId && activePaneId !== "chat") return true;
+  return false;
+}
+
+export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, composer = null } = {}) {
   const bar = $("#voiceBar"); const box = $("#composerBox"); const textEl = $("#voiceText"); const stateEl = $("#voiceState"); const timerEl = $("#voiceTimer");
   const waveEl = bar.querySelector(".vb-wave");
-  const micBtn = $("#btnVoice"); const chatMicBtn = $("#btnChatVoice"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear"); const closeBtn = $("#voiceClose");
+  const micBtn = $("#btnVoice"); const chatMicBtn = $("#btnChatVoice"); const dictateBtn = $("#btnDictate"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear"); const closeBtn = $("#voiceClose");
   waveEl.innerHTML = Array.from({ length: BARS }, (_, i) => `<i style="--i:${i}"></i>`).join("");
   const bars = [...waveEl.children];
 
-  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false };
+  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", sttEngine: "windows", inputDeviceId: "", modelsReady: {} };
   let state = "ready"; let held = false; let heldAt = 0; let handsFree = false;
   let ttsMuted = localStorage.getItem("hmd_voice_tts_muted") === "1";
   let stream = null; let audioCtx = null; let analyser = null; let sourceNode = null; let raf = 0; let lastLoud = 0; let idleTimer = 0;
@@ -47,7 +70,17 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   let barOpenAt = 0; let barTimer = 0;
 
   // ------------------------------------------------------------ status + labels
-  const modeLabel = () => (cfg.mode === "local" ? "Local Voice" : "GPT Voice");
+  // v1.2.34: the idle label names the engine that will really speak / listen (GPT Voice, else the local voice engine).
+  const modeLabel = () => (effectiveMode() === "realtime" ? "GPT Voice" : `${TTS_ENGINE_INFO[ttsPlan().engine]?.label || "Local Voice"} · ${STT_ENGINE_INFO[sttPlan().engine]?.label || "Local Voice"} dictation`);
+  const ttsPlan = () => planTts(cfg.ttsEngine, { ready: cfg.modelsReady || {}, hasSpeechSynthesis: Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance) });
+  const sttPlan = () => planStt(cfg.sttEngine, { ready: cfg.modelsReady || {}, hasSpeechRecognition: Boolean(SR) });
+  /** v1.2.34 inline notice in the voice bar (plus a toast once per message so it is not missed when the bar closes). */
+  const shownNotices = new Set();
+  function inlineNotice(msg) {
+    if (!msg) return;
+    textEl.textContent = msg; bar.dataset.notice = "1"; setTimeout(() => { delete bar.dataset.notice; }, 4000);
+    if (!shownNotices.has(msg)) { shownNotices.add(msg); toast(msg, { ms: 5000 }); }
+  }
   const idleText = () => `Hold ${KEY_LABEL(cfg.pushToTalkKey)} · ${modeLabel()}`;
   function setStatus(st, text) {
     state = st;
@@ -83,8 +116,11 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
   async function refresh() {
     const before = `${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}`;
+    const prevMic = cfg.inputDeviceId || "";
     try { cfg = { ...cfg, ...(await api("/api/voice/status")) }; } catch { /* server offline: keep defaults */ }
+    shownNotices.clear(); // a new engine / download state may change what the notices say
     if (`${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}` !== before) realtimeFailedAt = 0; // new key / model: retry GPT Voice
+    if ((cfg.inputDeviceId || "") !== prevMic && state === "ready" && !held && !handsFree && !compDict) releaseMic();
     if (state === "ready" || state === "needsKey") setStatus("ready");
     renderMute();
   }
@@ -93,7 +129,15 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   async function getMic() {
     if (stream && stream.getAudioTracks().some((t) => t.readyState === "live")) return stream;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access is not available here");
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const devId = cfg.inputDeviceId || "";
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(audioConstraintsFor(devId));
+    } catch (e) {
+      if (!devId) throw e;
+      // Graceful fallback when the saved microphone was unplugged or unavailable
+      stream = await navigator.mediaDevices.getUserMedia(audioConstraintsFor(""));
+      toast("Saved microphone unavailable — using System default", { ms: 2600 });
+    }
     return stream;
   }
   function drawBars(levels) {
@@ -255,7 +299,11 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   // ------------------------------------------------------------ free local fallback
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   function startLocal() {
+    const plan = sttPlan();
+    if (plan.notice) inlineNotice(plan.notice);
+    if (plan.engine && plan.engine !== "windows") { startDictation(plan); return; }
     if (!SR) { toast("Speech recognition is not available in this browser", { error: true }); setStatus("ready"); return; }
+    stopSpeaking();
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     transcript = "";
     rec = new SR();
@@ -288,16 +336,133 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       if (text) submitLocal(text); else if (state === "listening") setStatus("ready");
     };
     try { rec.start(); } catch (e) { toast(`Local voice: ${e.message}`, { error: true }); setStatus("ready"); return; }
-    setStatus("listening", "Listening…");
+    setStatus("listening", plan.notice || "Listening…"); // v1.2.34: the fallback notice stays inline until words arrive
     getMic().then((s) => { if (state === "listening" && rec) startMeter(s); else if (!pc) releaseMic(); }).catch(() => { /* meter is optional */ });
   }
   function stopLocal(silent = false) {
+    if (dict) { stopMeter(); stopDictation(silent); releaseMic(); return; } // v1.2.34: audio is already captured
     stopMeter();
     releaseMic(); // the meter's getUserMedia stream is released too (SpeechRecognition owns its own capture)
     if (!rec) return;
     if (silent) { transcript = ""; const r = rec; rec = null; try { r.abort(); } catch { /* ignore */ } return; }
     try { rec.stop(); } catch { /* ignore */ }
   }
+  // ------------------------------------------------------------ v1.2.34 offline / engine dictation
+  let dict = null; // { engine, streaming, session, src, node, bufs, len, sent, chain, heard, lastVoice, startedAt }
+  const DICT_FLUSH_SAMPLES = 16000 * 0.3; // streaming engines: push every ~300 ms of audio
+  const DICT_MAX_SAMPLES = 16000 * 110; // push-to-talk engines: one upload of at most ~110 s
+  const HANDS_FREE_GAP_MS = 900; // hands-free: this much silence after speech ends an utterance
+  const newSession = () => (crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random().toString(36).slice(2)}`);
+  async function sttPush(d, final) {
+    const take = d.bufs.splice(0); const n = take.reduce((a, b) => a + b.length, 0); d.len = 0;
+    const pcm = new Float32Array(n); let o = 0; for (const b of take) { pcm.set(b, o); o += b.length; }
+    const body = { engine: d.engine, pcm: floatToPcm16Base64(pcm), final };
+    if (d.streaming) body.session = d.session;
+    return api("/api/voice/stt", body);
+  }
+  /** Queue one push (pushes run strictly in order). Resolves with the server reply (or null on error). */
+  function dictFlush(d, final) {
+    d.chain = d.chain.then(async () => {
+      if (dict !== d && !final) return null;
+      try {
+        const r = await sttPush(d, final);
+        if (!final && r?.partial && dict === d && state === "listening") { textEl.textContent = r.partial.slice(-160); lastLoud = performance.now(); }
+        return r;
+      } catch (e) {
+        if (e.data?.needsDownload || e.status === 409) { cfg.modelsReady = { ...cfg.modelsReady, [d.engine]: false }; inlineNotice(`${STT_ENGINE_INFO[d.engine].label} is not downloaded - switch to Windows dictation or download it in Settings › Voice.`); }
+        else toast(`Dictation: ${e.message}`, { error: true });
+        return null;
+      }
+    });
+    return d.chain;
+  }
+  async function startDictation(plan) {
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    stopSpeaking();
+    const d = { engine: plan.engine, streaming: plan.streaming, session: newSession(), bufs: [], len: 0, chain: Promise.resolve(), heard: false, lastVoice: 0, startedAt: performance.now() };
+    dict = d;
+    setStatus("listening", `Listening… (${STT_ENGINE_INFO[d.engine].label})`);
+    let s;
+    try { s = await getMic(); } catch (e) { if (dict === d) dict = null; toast(`Dictation: ${e.message}`, { error: true }); setStatus("ready"); return; }
+    if (dict !== d) return; // stopped while the mic permission prompt was open
+    if (!held && !handsFree) { dict = null; setStatus("ready"); return; } // released before the mic opened
+    try {
+      audioCtx = audioCtx && audioCtx.state !== "closed" ? audioCtx : new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+      d.src = audioCtx.createMediaStreamSource(s);
+      d.node = audioCtx.createScriptProcessor(4096, 1, 1);
+      d.node.onaudioprocess = (ev) => {
+        if (dict !== d) return;
+        // Hands-free: never transcribe Queen Bee's own spoken reply (or talk over her answer while she thinks).
+        if (handsFree && (state === "speaking" || state === "thinking")) { d.heard = false; return; }
+        const f = downsample(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate, 16000);
+        d.bufs.push(f); d.len += f.length;
+        const now = performance.now();
+        if (rms(f) > 0.02) { d.heard = true; d.lastVoice = now; }
+        if (d.streaming && d.len >= DICT_FLUSH_SAMPLES) dictFlush(d, false);
+        if (!d.streaming && d.len >= DICT_MAX_SAMPLES && !handsFree) { held = false; end(); syncBar(); return; }
+        // Hands-free: a pause after speech ends the utterance; keep listening for the next one.
+        if (handsFree && d.heard && now - d.lastVoice > HANDS_FREE_GAP_MS) finishUtterance(d, true);
+      };
+      d.src.connect(d.node); d.node.connect(audioCtx.destination); // the processor only runs while connected (it outputs silence)
+    } catch (e) { dict = null; toast(`Dictation: ${e.message}`, { error: true }); setStatus("ready"); return; }
+    startMeter(s);
+  }
+  function detachDictation(d) {
+    try { d.node && (d.node.onaudioprocess = null); } catch { /* ignore */ }
+    try { d.src?.disconnect(); } catch { /* ignore */ }
+    try { d.node?.disconnect(); } catch { /* ignore */ }
+  }
+  /** Send the final push for the current utterance and hand the text to Queen Bee. keepListening: hands-free. */
+  async function finishUtterance(d, keepListening) {
+    const segment = { ...d, bufs: d.bufs.splice(0), len: 0 };
+    d.len = 0; d.heard = false; d.session = newSession();
+    if (!keepListening) { detachDictation(d); if (dict === d) dict = null; }
+    if (!segment.bufs.length && !segment.streaming) { if (!keepListening) setStatus("ready"); return; }
+    if (!keepListening) setStatus("thinking", "Transcribing…");
+    const r = await (d.chain = d.chain.then(async () => { try { return await sttPush(segment, true); } catch (e) { toast(`Dictation: ${e.message}`, { error: true }); return null; } }));
+    const text = String(r?.text || "").trim();
+    if (text) submitLocal(text);
+    else if (!keepListening && state !== "speaking") setStatus("ready");
+  }
+  function stopDictation(silent = false) {
+    const d = dict; if (!d) return;
+    dict = null;
+    detachDictation(d);
+    if (silent) { if (d.streaming) api("/api/voice/stt", { engine: d.engine, session: d.session, pcm: "", final: true }).catch(() => {}); return; }
+    finishUtterance(d, false);
+  }
+
+  // ------------------------------------------------------------ v1.2.34 spoken replies (sentence streaming)
+  let streamer = null; let curAudio = null; let curUtter = null;
+  function stopSpeaking() {
+    const st = streamer; streamer = null; st?.cancel();
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    if (curAudio) { try { curAudio.pause(); curAudio.src = ""; } catch { /* ignore */ } curAudio = null; }
+    curUtter = null;
+  }
+  function speakWindows(text) {
+    return new Promise((resolve, reject) => {
+      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { reject(new Error("no Windows voice")); return; }
+      const u = new SpeechSynthesisUtterance(text); curUtter = u;
+      u.onend = () => resolve(); u.onerror = (e) => (e.error === "interrupted" || e.error === "canceled" ? resolve() : reject(new Error(e.error || "speech failed")));
+      window.speechSynthesis.speak(u);
+    });
+  }
+  function playUrl(url) {
+    return new Promise((resolve, reject) => {
+      const a = new Audio(url); curAudio = a;
+      a.onended = () => { if (curAudio === a) curAudio = null; resolve(); };
+      a.onerror = () => { if (curAudio === a) curAudio = null; reject(new Error("audio playback failed")); };
+      a.play().catch(reject);
+    });
+  }
+  async function synthServer(text, engine) {
+    const res = await fetch("/api/voice/tts", { method: "POST", headers: { ...(authToken() ? { "x-hivemind-token": authToken() } : {}), "content-type": "application/json" }, body: JSON.stringify({ text, engine }) });
+    if (!res.ok) { let j = null; try { j = await res.json(); } catch { j = null; } throw Object.assign(new Error(j?.error || `HTTP ${res.status}`), { status: res.status, data: j }); }
+    return { kind: "url", url: URL.createObjectURL(await res.blob()) };
+  }
+
   async function submitLocal(text) {
     if (!text || localBusy) return;
     localBusy = true;
@@ -309,13 +474,35 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     } catch (e) { toast(e.message, { error: true }); setStatus("ready"); }
     finally { localBusy = false; }
   }
+  /** Speak a reply with the chosen Voice Engine, sentence by sentence (speechSynthesis for the Windows engine). */
   function speak(text) {
-    if (ttsMuted || !window.speechSynthesis || !window.SpeechSynthesisUtterance) { setStatus(handsFree ? "listening" : "ready", text.slice(0, 160)); return; }
-    const u = new SpeechSynthesisUtterance(text);
-    u.onend = () => { if (state === "speaking") setStatus(handsFree ? "listening" : "ready"); };
-    u.onerror = u.onend;
+    stopSpeaking();
+    const idle = () => setStatus(handsFree ? "listening" : "ready");
+    if (ttsMuted) { setStatus(handsFree ? "listening" : "ready", text.slice(0, 160)); return; }
+    const plan = ttsPlan();
+    if (plan.notice) inlineNotice(plan.notice);
+    if (!plan.engine) { setStatus(handsFree ? "listening" : "ready", text.slice(0, 160)); return; }
+    let engine = plan.engine;
+    const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
     setStatus("speaking", text.split("\n")[0].slice(0, 160));
-    window.speechSynthesis.speak(u);
+    const st = createSentenceStreamer({
+      prefetch: 1,
+      synth: (sentence) => (engine === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engine)),
+      play: (clip) => (clip.kind === "windows" ? speakWindows(clip.text) : playUrl(clip.url)),
+      dispose: (clip) => { if (clip?.kind === "url") URL.revokeObjectURL(clip.url); },
+      onSentence: (sentence) => { if (streamer === st && state === "speaking") textEl.textContent = sentence.slice(0, 160); },
+      onError: (e) => {
+        const next = nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
+        if (!next) { toast(`Voice: ${e.message}`, { error: true }); return "stop"; }
+        if (e.data?.needsDownload) cfg.modelsReady = { ...cfg.modelsReady, [engine]: false };
+        inlineNotice(`${TTS_ENGINE_INFO[engine].label} could not speak (${e.message}) - using the Windows voice.`);
+        engine = next;
+        return "retry";
+      },
+      onDone: () => { if (streamer === st) { streamer = null; if (state === "speaking") idle(); } },
+    });
+    streamer = st;
+    st.speakAll(text);
   }
 
   // ------------------------------------------------------------ push-to-talk / toggle
@@ -358,11 +545,13 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (handsFree) toggle();
     else if (held) { held = false; end(); }
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    stopSpeaking();
     if (audioOut || state === "speaking") { sendEvent({ type: "response.cancel" }); sendEvent({ type: "output_audio_buffer.clear" }); audioOut = false; }
     if (state !== "ready") setStatus("ready"); else syncBar();
     try { document.getElementById("composer")?.focus(); } catch { /* ignore */ }
   }
   function toggle() {
+    if (compDict) stopComposeDictate({ cancel: true });
     if (handsFree) {
       handsFree = false;
       if (effectiveMode() === "realtime") { if (micTrack) micTrack.enabled = false; stopMeter(); setTurnDetection(null); setStatus("ready"); scheduleIdleRelease(); }
@@ -392,20 +581,164 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   window.addEventListener("blur", () => { if (held) { held = false; end(); } });
 
+  // ------------------------------------------------------------ v1.2.34 chat-box Dictate button (#btnDictate)
+  // Transcribes speech straight into #composer using the chosen Dictation Engine (Parakeet / Whisper / Zipformer /
+  // Moonshine / Windows built-in) without opening the voice bar or auto-sending.
+  let compDict = null;
+  const composerEl = () => composer || document.getElementById("composer");
+  function syncDictateBtn() {
+    if (!dictateBtn) return;
+    const active = Boolean(compDict && !compDict.busy);
+    const busy = Boolean(compDict && compDict.busy);
+    const eng = STT_ENGINE_INFO[cfg.sttEngine]?.label || "Dictation";
+    dictateBtn.classList.toggle("on", active);
+    dictateBtn.classList.toggle("busy", busy);
+    dictateBtn.setAttribute("aria-pressed", String(active || busy));
+    dictateBtn.dataset.tip = busy
+      ? `Transcribing (${eng})…`
+      : active
+        ? `Dictating (${eng}) — click to stop & insert`
+        : `Dictate into chat box (${eng} · Settings › Voice)`;
+  }
+  function applyDictatedText(d, spoken, { final = false } = {}) {
+    const ta = composerEl(); if (!ta) return;
+    const clean = String(spoken || "").trim();
+    const joinLeft = d.prefix && clean && !/[\s\n]$/.test(d.prefix) ? " " : "";
+    const joinRight = d.suffix && clean && !/^[\s\n]/.test(d.suffix) ? " " : "";
+    const next = d.prefix + joinLeft + clean + joinRight + d.suffix;
+    ta.value = next;
+    const caret = (d.prefix + joinLeft + clean).length;
+    try { ta.setSelectionRange(caret, caret); } catch { /* ignore */ }
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    if (final) { try { ta.focus(); } catch { /* ignore */ } }
+  }
+  async function startComposeDictate() {
+    if (voiceBarOpen({ state, held, handsFree })) close();
+    const ta = composerEl(); if (!ta) return;
+    const plan = sttPlan();
+    if (plan.notice) toast(plan.notice, { ms: 3400 });
+    const selStart = Number.isInteger(ta.selectionStart) ? ta.selectionStart : ta.value.length;
+    const selEnd = Number.isInteger(ta.selectionEnd) ? ta.selectionEnd : ta.value.length;
+    const d = {
+      mode: plan.engine && plan.engine !== "windows" ? "offline" : "windows",
+      engine: plan.engine || "windows",
+      streaming: Boolean(plan.streaming),
+      session: newSession(),
+      bufs: [], len: 0, chain: Promise.resolve(),
+      prefix: ta.value.slice(0, selStart),
+      suffix: ta.value.slice(selEnd),
+      liveText: "", finalText: "", busy: false, sr: null,
+    };
+    compDict = d;
+    syncDictateBtn();
+
+    if (d.mode === "windows") {
+      if (!SR) { compDict = null; syncDictateBtn(); toast("Speech recognition is not available in this browser — pick an offline Dictation Engine in Settings › Voice.", { error: true }); return; }
+      const r = new SR();
+      d.sr = r;
+      r.lang = navigator.language || "en-US"; r.interimResults = true; r.continuous = true;
+      r.onresult = (e) => {
+        if (compDict !== d) return;
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript;
+          if (e.results[i].isFinal) d.finalText += (d.finalText ? " " : "") + t.trim();
+          else interim += t;
+        }
+        d.liveText = [d.finalText, interim.trim()].filter(Boolean).join(" ");
+        applyDictatedText(d, d.liveText);
+      };
+      r.onerror = (e) => {
+        if (compDict !== d) return;
+        if (e.error !== "no-speech" && e.error !== "aborted") toast(`Dictation: ${e.error}`, { error: true });
+        stopComposeDictate({ cancel: true });
+      };
+      r.onend = () => {
+        if (compDict !== d) return;
+        const txt = d.liveText || d.finalText;
+        compDict = null; syncDictateBtn();
+        if (txt) applyDictatedText(d, txt, { final: true });
+      };
+      try { r.start(); } catch (e) { compDict = null; syncDictateBtn(); toast(`Dictation: ${e.message}`, { error: true }); }
+      return;
+    }
+
+    let s;
+    try { s = await getMic(); } catch (e) { if (compDict === d) { compDict = null; syncDictateBtn(); } toast(`Dictation: ${e.message}`, { error: true }); return; }
+    if (compDict !== d) { releaseMic(); return; }
+    try {
+      audioCtx = audioCtx && audioCtx.state !== "closed" ? audioCtx : new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+      d.src = audioCtx.createMediaStreamSource(s);
+      d.node = audioCtx.createScriptProcessor(4096, 1, 1);
+      d.node.onaudioprocess = (ev) => {
+        if (compDict !== d || d.busy) return;
+        const f = downsample(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate, 16000);
+        d.bufs.push(f); d.len += f.length;
+        if (d.streaming && d.len >= DICT_FLUSH_SAMPLES) {
+          d.chain = d.chain.then(async () => {
+            if (compDict !== d || d.busy) return;
+            try {
+              const r = await sttPush(d, false);
+              if (r?.partial && compDict === d) { d.liveText = r.partial; applyDictatedText(d, d.liveText); }
+            } catch { /* handled on finalize */ }
+          });
+        }
+        if (!d.streaming && d.len >= DICT_MAX_SAMPLES) stopComposeDictate();
+      };
+      d.src.connect(d.node); d.node.connect(audioCtx.destination);
+    } catch (e) { compDict = null; releaseMic(); syncDictateBtn(); toast(`Dictation: ${e.message}`, { error: true }); }
+  }
+  async function stopComposeDictate({ cancel = false } = {}) {
+    const d = compDict; if (!d) return;
+    if (d.mode === "windows") {
+      compDict = null; syncDictateBtn();
+      try { if (cancel) d.sr?.abort(); else d.sr?.stop(); } catch { /* ignore */ }
+      if (!cancel && (d.liveText || d.finalText)) applyDictatedText(d, d.liveText || d.finalText, { final: true });
+      return;
+    }
+    detachDictation(d);
+    releaseMic();
+    if (cancel) {
+      compDict = null; syncDictateBtn();
+      if (d.streaming) api("/api/voice/stt", { engine: d.engine, session: d.session, pcm: "", final: true }).catch(() => {});
+      return;
+    }
+    d.busy = true; syncDictateBtn();
+    const r = await (d.chain = d.chain.then(async () => {
+      try { return await sttPush(d, true); }
+      catch (e) {
+        if (e.data?.needsDownload || e.status === 409) { cfg.modelsReady = { ...cfg.modelsReady, [d.engine]: false }; toast(`${STT_ENGINE_INFO[d.engine].label} is not downloaded — open Settings › Voice to download it.`, { error: true, ms: 4000 }); }
+        else toast(`Dictation: ${e.message}`, { error: true });
+        return null;
+      }
+    }));
+    if (compDict === d) { compDict = null; syncDictateBtn(); }
+    const text = String(r?.text || d.liveText || "").trim();
+    if (text) applyDictatedText(d, text, { final: true });
+  }
+  function toggleDictate() { if (compDict) stopComposeDictate(); else startComposeDictate(); }
+  if (dictateBtn) {
+    dictateBtn.addEventListener("mousedown", (e) => { e.preventDefault(); });
+    dictateBtn.onclick = (e) => { e.preventDefault(); toggleDictate(); };
+  }
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && compDict) { e.preventDefault(); stopComposeDictate({ cancel: true }); } });
+
   chatMicBtn.onclick = (e) => { e.preventDefault(); if (voiceBarOpen({ state, held, handsFree })) close(); else toggle(); };
   closeBtn.onclick = (e) => { e.stopPropagation(); close(); };
   gearBtn.onclick = (e) => { e.stopPropagation(); openSettings(); };
   muteBtn.onclick = (e) => {
     e.stopPropagation(); ttsMuted = !ttsMuted; localStorage.setItem("hmd_voice_tts_muted", ttsMuted ? "1" : "0");
-    if (ttsMuted) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } if (state === "speaking") setStatus("ready"); }
+    if (ttsMuted) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } stopSpeaking(); if (state === "speaking") setStatus("ready"); }
     renderMute();
   };
   // Leaving / reloading the page: stop every mic track and close the audio graph for good.
   window.addEventListener("pagehide", () => {
+    if (compDict) stopComposeDictate({ cancel: true });
     teardownRealtime(); releaseMic();
     if (audioCtx && audioCtx.state !== "closed") { audioCtx.close().catch(() => {}); audioCtx = null; }
   });
-  setStatus("ready"); renderMute();
+  setStatus("ready"); renderMute(); syncDictateBtn();
 
-  return { refresh, toggle, close, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

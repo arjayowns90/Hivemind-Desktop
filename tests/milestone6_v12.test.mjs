@@ -327,7 +327,7 @@ describe("2b. MCP manager: discovery + strict secret masking", () => {
     assert.equal(by["hmd:custom1"].editable, true); assert.equal(by["antigravity:ag-search"].editable, false);
     noSecrets(JSON.stringify(list), "discoverMcpServers");
     assert.ok(!JSON.stringify(list).includes("not-returned"), "nothing but mcpServers is taken from the Claude Code user config");
-    assert.deepEqual(X.parseToml('[mcp_servers."a.b"]\nargs = [\n "x", # c\n "y",\n]\nt = { k = "v", n = 2 }\n').mcp_servers["a.b"], { args: ["x", "y"], t: { k: "v", n: 2 } });
+    assert.deepEqual(JSON.parse(JSON.stringify(X.parseToml('[mcp_servers."a.b"]\nargs = [\n "x", # c\n "y",\n]\nt = { k = "v", n = 2 }\n').mcp_servers["a.b"])), { args: ["x", "y"], t: { k: "v", n: 2 } });
     assert.ok(X.maskServer({ url: "http://127.0.0.1:1/x?api_key=abc&q=1" }).url.includes(`api_key=${X.MASK}`));
     // Queen Bee audit cases: credentialed DB URLs in args, --header "Authorization: Bearer ...", and ?key=<secret>
     const pgMasked = X.maskServer({ command: "npx", args: ["-y", "pg-mcp", "postgresql://admin:s3cr3tPass@db.internal:5432/app"] });
@@ -513,7 +513,7 @@ describe("2d. Cross-CLI bridges", () => {
     assert.ok(toml.startsWith(codexBefore.trimEnd()));
     const parsed = X.parseToml(toml);
     assert.equal(parsed.model, "gpt"); assert.equal(parsed.mcp_servers["cx-tool"].env.CX_SECRET, SECRETS[2]);
-    assert.deepEqual(parsed.mcp_servers.custom1, { command: "node", args: ["srv.js"] });
+    assert.deepEqual(JSON.parse(JSON.stringify(parsed.mcp_servers.custom1)), { command: "node", args: ["srv.js"] });
     assert.ok(fs.readdirSync(path.join(home, ".codex")).some((f) => /^config\.toml\..*\.bak$/.test(f)));
     // never a masked placeholder anywhere on disk
     const all = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else all.push(p); } };
@@ -691,11 +691,11 @@ describe("4. Qwen cyan + version 1.2.15", () => {
   test("qwen is cyan #06b6d4 everywhere (distinct from codex #10b981)", () => {
     for (const map of [DEFAULT_PROVIDER_COLORS, WEB_COLORS, PROVIDER_COLORS]) { assert.equal(map.qwen, "#06b6d4"); assert.equal(map.codex, "#10b981"); }
   });
-  test("version 1.2.33 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
+  test("version 1.3.0 in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.2.33");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.2.33");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.2\.33"$/m);
+    assert.equal(pkg.version, "1.3.0");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
     assert.match(pkg.scripts.test, /tests\/milestone6_v12\.test\.mjs/);
     assert.ok(!Object.keys(pkg).includes("dependencies") && !Object.keys(pkg).includes("devDependencies"), "zero npm dependencies");
   });

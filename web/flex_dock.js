@@ -15,6 +15,7 @@ import {
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
 import { canBodyDrag, onScrollbar, clearResizeCursor, cssZoom } from "./hold_move.js";
+import { chevronSvg } from "./browser_bar_layout.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
@@ -372,7 +373,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
         const crossLen = row ? br.height : br.width;
         const order = prev ? run : [...run].reverse(); // the docked pane next to the open one comes back first
         const sp = prev && next ? kids[kids.indexOf(next) - 1] : null;
-        items.push({ dir: node.type, pos, cross, crossLen, sp, entries: order.map((i) => ({ path: [...path, i], name: listPanels(node.children[i]).map(titleFor).join(" + ") })) });
+        const side = row
+          ? (!prev && next ? "left" : prev && !next ? "right" : "mid-v")
+          : (!prev && next ? "top" : prev && !next ? "bottom" : "mid-h");
+        items.push({ dir: node.type, side, pos, cross, crossLen, sp, entries: order.map((i) => ({ path: [...path, i], name: listPanels(node.children[i]).map(titleFor).join(" + "), dockedAt: Number(node.children[i].dockedAt) || 0 })) });
       };
       let run = []; let prev = null;
       node.children.forEach((c, i) => {
@@ -383,15 +387,24 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
     for (const it of mergeEdgeTabs(items)) {
       const row = it.dir === "row";
+      // Strict LIFO restore order: last-docked panel comes back FIRST (fallback to natural order when unstamped)
+      const entries = [...it.entries].sort((a, b) => (b.dockedAt || 0) - (a.dockedAt || 0));
+      const count = entries.length;
+      const side = it.side || (row ? "left" : "top");
       const len = Math.max(12, Math.min(EDGE_TAB.h, it.crossLen - 8));
+      const thick = count >= 3 ? 16 : count === 2 ? 14 : 11;
       const b = document.createElement("button");
       b.type = "button"; b.className = "dock-edge-tab"; b.dataset.dir = row ? "v" : "h";
-      b.dataset.paths = JSON.stringify(it.entries.map((e) => e.path));
-      const label = edgeTabLabel(it.entries.map((e) => e.name));
+      b.dataset.side = side;
+      b.dataset.paths = JSON.stringify(entries.map((e) => e.path));
+      const label = edgeTabLabel(entries.map((e) => e.name));
       b.title = label; b.setAttribute("aria-label", label);
-      if (it.entries.length > 1) b.dataset.count = String(it.entries.length);
-      const w = row ? EDGE_TAB.w : len; const h = row ? len : EDGE_TAB.w;
-      const left = row ? it.pos - w / 2 : it.cross - w / 2; const top = row ? it.cross - h / 2 : it.pos - h / 2;
+      if (count > 1) b.dataset.count = String(count);
+      const arrowSide = side === "mid-v" ? "left" : side === "mid-h" ? "top" : side;
+      b.innerHTML = chevronSvg(count, arrowSide);
+      const w = row ? thick : len; const h = row ? len : thick;
+      const left = row ? (side === "left" ? 0 : side === "right" ? rr.width - w : it.pos - w / 2) : it.cross - w / 2;
+      const top = row ? it.cross - h / 2 : (side === "top" ? 0 : side === "bottom" ? rr.height - h : it.pos - h / 2);
       Object.assign(b.style, { left: `${Math.round(Math.max(0, Math.min(rr.width - w, left)))}px`, top: `${Math.round(Math.max(0, Math.min(rr.height - h, top)))}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
       if (it.sp) edgeSplitters.set(b, it.sp);
       edgeLayer.appendChild(b);
@@ -736,7 +749,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const len = (el) => { const r = el.getBoundingClientRect(); return (dir === "row" ? r.width : r.height) / z; };
     const kids = cells.map((c) => {
       const idx = JSON.parse(c.dataset.idx); const tn = node?.children[idx[idx.length - 1]];
-      const px = len(c); const f = c.dataset.fixed;
+      const px = len(c); const f = c.dataset.ah ? "collapsed" : c.dataset.fixed; // v1.2.34: an auto-hidden column keeps its saved share
       return {
         px, idx, node: tn, fixed: f === "collapsed", rigid: f === "rigid", canRail: dir === "row" && canRail(tn), rail: dir === "row" && tn?.rail ? tn.rail : null,
         min: f === "collapsed" || f === "rigid" ? px : Math.max(1, tn ? minAlong(tn, axis, opts.minSizes) : MIN_PANE_PX[dir]), closable: true,

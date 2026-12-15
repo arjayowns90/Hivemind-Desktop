@@ -1,5 +1,6 @@
 // Pure rendering helpers shared by the UI and the unit tests (no DOM access at import time).
 import { esc } from "./api.js";
+import { stepCardSig } from "./step_checklist.js";
 import { cleanUserText, hasImportWrappers, extractVisualizations, hasVizMarkers } from "./import_text.js";
 
 export { extractVisualizations };
@@ -465,7 +466,8 @@ export function relTime(at, { now = Date.now(), locale = undefined, timeZone = u
 /** <span class="msg-time"> for the reply footer (full date + time on hover). */
 export function footTimeHtml(at, opts) {
   const s = relTime(at, opts);
-  return s ? `<span class="msg-time" data-tip="${esc(formatMsgTimeFull(at, opts))}">${esc(s)}</span>` : "";
+  const ts = Number(at);
+  return s ? `<span class="msg-time"${Number.isFinite(ts) && ts > 0 ? ` data-at="${ts}"` : ""} data-tip="${esc(formatMsgTimeFull(at, opts))}">${esc(s)}</span>` : "";
 }
 
 /**
@@ -632,9 +634,12 @@ export function fileChangesHtml(list) {
   return `<div class="fc-card"${more}><div class="fc-head">${esc(fileChangesTitle(items))}</div><ul class="fc-list">${rows}</ul><button type="button" class="fc-foot" data-fc-toggle${more ? "" : " disabled"}><span>View changes</span>${counts(tA, tR)}</button></div>`;
 }
 
-/** v1.2.7: signature of one rendered chat node - its markup minus the live-measured viz iframe heights, so a height
- *  report never counts as a change (renderChat keeps unchanged nodes and their loaded iframes). */
-export const chatPartSig = (part) => String(part ?? "").replace(/(<iframe class="viz-frame"[^>]*?) style="height:\d+px"/g, "$1");
+/** v1.2.7 / v1.2.34: signature of one rendered chat node - ignores live-measured viz iframe heights and ticking
+ *  relative footer timestamps ("1m ago" -> "2m ago"), so a minute tick or settings refresh never tears down & rebuilds
+ *  unchanged message DOM nodes (which collapsed content-visibility heights and yanked scrollTop). */
+export const chatPartSig = (part) => stepCardSig(part)
+  .replace(/(<iframe class="viz-frame"[^>]*?) style="height:\d+px"/g, "$1")
+  .replace(/(<span class="msg-time"[^>]*>)[^<]*(<\/span>)/g, "$1$2");
 
 /**
  * v1.2.13: scroll `el` to its bottom and keep it pinned there for a few animation frames while message heights settle
@@ -645,23 +650,24 @@ export const chatPartSig = (part) => String(part ?? "").replace(/(<iframe class=
  * Antigravity-style bottom padding): the pin lands with the newest message just above the composer, and the user can
  * still scroll further down into that room. `hold` keeps a user who already scrolled into the room where they are.
  */
-export function pinToBottom(el, { frames = 8, raf = globalThis.requestAnimationFrame?.bind(globalThis), tail = 0, hold = false } = {}) {
+export function pinToBottom(el, { frames = 24, raf = globalThis.requestAnimationFrame?.bind(globalThis), tail = 0, hold = false } = {}) {
   if (!el) return () => {};
   const STOP = ["wheel", "pointerdown", "keydown", "touchstart"];
-  let n = 0; let lastH = -1; let stopped = false;
+  let n = 0; let lastH = -1; let stable = 0; let stopped = false;
   const room = () => Math.max(0, Number(typeof tail === "function" ? tail() : tail) || 0);
   const gap = () => el.scrollHeight - room() - el.scrollTop - el.clientHeight; // > 0: the content end is below the view
   const cancel = () => { if (stopped) return; stopped = true; for (const k of STOP) el.removeEventListener?.(k, cancel); };
   const pin = () => {
     if (stopped || el.isConnected === false) { cancel(); return; }
-    if (n && el.scrollHeight === lastH && gap() >= 60) { cancel(); return; } // scrolled away
+    const sameH = el.scrollHeight === lastH;
     lastH = el.scrollHeight;
     const r = room();
     if (!r) el.scrollTop = lastH;
     else { const t = Math.max(0, lastH - el.clientHeight - r); if (!(hold && el.scrollTop > t)) el.scrollTop = t; }
-    if (++n >= frames || !raf) { cancel(); return; }
-    // with a tail, a forced pin (no hold) also corrects an overshoot into the room (estimated heights above that shrank)
-    raf(() => { const g = gap(); if (el.scrollHeight !== lastH || g > 1 || (!hold && room() && g < -1)) pin(); else cancel(); });
+    const g = gap();
+    if (sameH && (Math.abs(g) <= 2 || (hold && g < 0))) stable++; else stable = 0;
+    if (++n >= frames || stable >= 2 || !raf) { cancel(); return; }
+    raf(pin);
   };
   for (const k of STOP) el.addEventListener?.(k, cancel, { passive: true });
   pin();
