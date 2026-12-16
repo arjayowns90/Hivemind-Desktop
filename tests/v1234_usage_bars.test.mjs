@@ -5,9 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  readCodexRateLimits, normalizeReading, rollWeeklyReset, buildTelemetry, fillFromCache,
+  readCodexRateLimits, readClaudeRateLimits, mergeClaudeReadings, normalizeReading, rollWeeklyReset, buildTelemetry, fillFromCache,
   loadUsageCache, updateUsageCache, saveUsageCache, createTelemetry, USAGE_CACHE_FILE, weeklyPacePct,
 } from "../server/telemetry.mjs";
+import { parseCodexOauthUsage, fetchCodexOauthUsage } from "../server/codex_oauth_usage.mjs";
+import { paceOf } from "../web/usage_chart.js";
 
 const H = 3.6e6; const WEEK = 168 * H;
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "hm-v1234-"));
@@ -181,5 +183,111 @@ describe("v1.2.34 last-known usage bar cache", () => {
     assert.match(src, /!telemetry\.hasLive \? telemetry\.peek\(\)/);
     const app = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
     assert.match(app, /u\.weeklyPacePct \?\? elapsedPace\(u\.weeklyResetsAt/);
+  });
+});
+
+describe("Claude / Fable mixed-timestamp & monotonic window protection + live Codex OAuth usage", () => {
+  test("expired 13-digit ms file never beats unexpired 10-digit sec file (Fable 12% beats last week's 68%)", () => {
+    const d = tmpDir();
+    const expiredMsFile = path.join(d, "shared-fable.json");
+    const activeSecFile = path.join(d, "own-fable.json");
+    fs.writeFileSync(expiredMsFile, JSON.stringify({
+      at: now - 30 * H,
+      model: "claude-fable-5-2",
+      rate_limits: { seven_day: { used_percentage: 68, resets_at: sec(now - 24 * H), at: now - 30 * H } },
+    }));
+    fs.writeFileSync(activeSecFile, JSON.stringify({
+      at: sec(now - 6 * H),
+      model: "claude-fable-5-2",
+      rate_limits: { seven_day: { used_percentage: 12, resets_at: sec(now + 120 * H), at: sec(now - 6 * H) } },
+    }));
+    const a = readClaudeRateLimits(expiredMsFile, "fable");
+    const b = readClaudeRateLimits(activeSecFile, "fable");
+    const merged = mergeClaudeReadings(a, b, now);
+    assert.equal(merged.weeklyPct, 12, "active week 12% wins over expired last-week 68%");
+    assert.equal(merged.weeklyResetsAt, sec(now + 120 * H) * 1000);
+    const norm = normalizeReading(merged, now);
+    assert.equal(norm.weeklyPct, 12, "never zeroed to 0%");
+    assert.equal(norm.weeklyExpired, undefined);
+  });
+
+  test("within the same active reset window, bars never drop backward to claim more quota left than reality", () => {
+    const reset = now + 96 * H;
+    const higher = { source: "claude-cli", weeklyPct: 14, weeklyResetsAt: reset, weeklyAt: now - 2 * H, at: now - 2 * H };
+    const lower = { source: "claude-cli", weeklyPct: 11, weeklyResetsAt: reset, weeklyAt: now - H, at: now - H };
+    assert.equal(mergeClaudeReadings(higher, lower, now).weeklyPct, 14, "merge keeps higher used % in same window");
+    assert.equal(mergeClaudeReadings(lower, higher, now).weeklyPct, 14, "order-independent high-water mark");
+    // Cache also refuses to drop backward in the same active reset window or accept an expired overwrite
+    const cache = { providers: { fable: { source: "claude-cli", weeklyPct: 12, weeklyResetsAt: reset, weeklyAt: now - H, fiveHPct: null, fiveHResetsAt: null, fiveHAt: 0, at: now - H } }, meta: {} };
+    const providers = { fable: { label: "Fable", tier: "flagship", available: true } };
+    updateUsageCache(cache, { fable: { source: "claude-cli", weeklyPct: 68, weeklyResetsAt: now - 24 * H, weeklyAt: now, at: now } }, providers, now);
+    assert.equal(cache.providers.fable.weeklyPct, 12, "expired reading cannot overwrite unexpired cache");
+    assert.equal(cache.providers.fable.weeklyResetsAt, reset);
+    updateUsageCache(cache, { fable: { source: "claude-cli", weeklyPct: 8, weeklyResetsAt: reset, weeklyAt: now, at: now } }, providers, now);
+    assert.equal(cache.providers.fable.weeklyPct, 12, "lower reading in same window cannot lower cache");
+    const filled = fillFromCache({ source: "claude-cli", weeklyPct: 8, weeklyResetsAt: reset, weeklyAt: now, at: now }, cache.providers.fable, now);
+    assert.equal(filled.weeklyPct, 12, "fillFromCache preserves monotonic high-water mark");
+  });
+
+  test("live Codex OAuth usage parses wham/usage and overrides stale 100% local override on a new reset window", async () => {
+    const parsed = parseCodexOauthUsage({
+      plan_type: "plus",
+      rate_limit: {
+        primary_window: { used_percent: 0, limit_window_seconds: 18000, reset_after_seconds: 18000, reset_at: sec(now + 5 * H) },
+        secondary_window: { used_percent: 0, limit_window_seconds: 604800, reset_after_seconds: 604800, reset_at: sec(now + WEEK) },
+      },
+    }, now);
+    assert.equal(parsed.source, "codex-oauth");
+    assert.equal(parsed.weeklyPct, 0);
+    assert.equal(parsed.fiveHPct, 0);
+    assert.equal(parsed.weeklyResetsAt, sec(now + WEEK) * 1000);
+
+    const d = tmpDir();
+    const authPath = path.join(d, "auth.json");
+    fs.writeFileSync(authPath, JSON.stringify({ tokens: { access_token: "test-tok", account_id: "acct-1234" } }));
+    const staleOv = writeOv(d, { at: now - 24 * H, rate_limits: { secondary: { used_percentage: 100, resets_at: sec(now + 18 * H) } } });
+    const cacheFile = path.join(d, USAGE_CACHE_FILE);
+    // Pre-seed stale 100% cache from the old cycle (resets in 18h)
+    saveUsageCache(cacheFile, {
+      providers: { codex: { source: "codex-cli", weeklyPct: 100, weeklyResetsAt: sec(now + 18 * H) * 1000, weeklyAt: now - 24 * H, fiveHPct: 97, fiveHResetsAt: now - H, fiveHAt: now - 24 * H, at: now - 24 * H } },
+      meta: {},
+    }, now - 24 * H);
+
+    const fakeFetch = async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        rate_limit: {
+          primary_window: { used_percent: 0, reset_at: sec(now + 5 * H) },
+          secondary_window: { used_percent: 0, reset_at: sec(now + WEEK) },
+        },
+      }),
+    });
+    const res = await fetchCodexOauthUsage({ authPath, fetchImpl: fakeFetch, now: () => now });
+    assert.equal(res.ok, true);
+    assert.equal(res.codex.weeklyPct, 0);
+
+    const tel = createTelemetry({
+      getProviders: async () => ({ codex: { label: "Codex", tier: "flagship", available: true } }),
+      getAgyPath: () => null,
+      agyRunner: async () => ({ ok: false, error: "none" }),
+      paths: { claudeRl: path.join(d, "no"), fableRl: path.join(d, "no"), codexRl: staleOv, codexSessions: path.join(d, "no"), usageCache: cacheFile },
+      codexOauthUsage: { authPath, fetchImpl: fakeFetch },
+      now: () => now,
+    });
+    const snap = await tel.get({ force: true });
+    assert.equal(snap.providers.codex.source, "codex-oauth");
+    assert.equal(snap.providers.codex.weeklyPct, 0, "fresh reset window from live Codex OAuth replaces stale 100%");
+    assert.equal(snap.providers.codex.fiveHPct, 0);
+    assert.equal(loadUsageCache(cacheFile).providers.codex.weeklyPct, 0, "cache updated cleanly to the new cycle");
+  });
+
+  test("unstarted 0% window without reset timestamp parks pace line at 0% until activated", () => {
+    const idle = { id: "gclaude", usage: { weeklyPct: 0, weeklyResetsAt: null, weeklyPacePct: null, fiveHPct: 0, fiveHResetsAt: null, fiveHPacePct: null } };
+    assert.equal(paceOf(idle, "7d", now), 0, "7d pace tick sits at 0% before window starts");
+    assert.equal(paceOf(idle, "5h", now), 0, "5h pace tick sits at 0% before window starts");
+    const noData = { id: "gclaude", usage: { weeklyPct: null, weeklyResetsAt: null, weeklyPacePct: null } };
+    assert.equal(paceOf(noData, "7d", now), null, "missing reading still shows no pace tick");
+    const active = { id: "gclaude", usage: { weeklyPct: 10, weeklyResetsAt: now + 84 * H, weeklyPacePct: null } };
+    assert.equal(Math.round(paceOf(active, "7d", now)), 50, "active window computes elapsed pace normally");
   });
 });

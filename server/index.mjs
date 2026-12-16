@@ -15,6 +15,7 @@ import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout, USAGE_CACHE_FILE } from "./telemetry.mjs";
 import { claudeCredentialCandidates, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
+import { codexCredentialCandidates } from "./codex_oauth_usage.mjs";
 import { listSlideFolder, resolveSlideFile, allowedSlideFolders, sameFolder, bgImageKey, savePanelImage, clearPanelImage, findPanelImage } from "./backgrounds.mjs";
 import { buildRouterState, nextResetDelayMs, PROTOCOLS, slashCommandTable } from "./router.mjs";
 import * as realRunners from "./runners.mjs";
@@ -211,6 +212,7 @@ export async function startServer({
   accessToken = undefined,
   homeDir = os.homedir(), // v1.2: root for skills / rules / MCP configs / bridges / CLI chat import (tests inject a temp folder)
   claudeUsageFetch = undefined, // v1.2.30 injectable fetch for the live Claude Code OAuth usage read (tests never hit the network)
+  codexUsageFetch = undefined, // v1.3.2 injectable fetch for the live Codex OAuth usage read (tests never hit the network)
   pluginGitClone = null, // v1.2: injectable `git clone` for GitHub plugin installs (tests)
   schedulerClock = Date.now, // v1.2.1: injectable clock for the background scheduler (tests)
   schedulerStaggerMs = undefined, // v1.2.2: gap between missed scheduled tasks fired in the same tick (tests inject 0..50)
@@ -363,6 +365,12 @@ export async function startServer({
       credsPaths: claudeCredentialCandidates(homeDir === os.homedir() ? {} : { env: {}, home: homeDir }),
       keychain: homeDir === os.homedir() && process.platform === "darwin" ? () => readMacKeychainCreds() : null,
       fetchImpl: claudeUsageFetch || globalThis.fetch,
+    },
+    codexOauthUsage: (process.env.NODE_TEST_CONTEXT && !codexUsageFetch) ? null : (planPaths.codexAuthPath !== undefined) ? {
+      authPath: planPaths.codexAuthPath || null, fetchImpl: codexUsageFetch || globalThis.fetch,
+    } : (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir()) ? null : {
+      authPaths: codexCredentialCandidates(homeDir === os.homedir() ? {} : { env: {}, home: homeDir }),
+      fetchImpl: codexUsageFetch || globalThis.fetch,
     },
   });
 

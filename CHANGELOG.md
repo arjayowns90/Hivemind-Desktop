@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.2
+
+**Live Usage Bar Accuracy & Pace Markers**
+- **Fixed:** Claude & Fable rate-limit timestamps now normalize mixed Unix seconds and milliseconds cleanly, unexpired weekly/5h windows always beat expired files from previous weeks, and active windows enforce monotonic high-water memory so bars never drop backward or report more remaining quota than you actually have.
+- **New:** Live read-only Codex / ChatGPT Plus usage check (zero token burn via `~/.codex/auth.json` and the same read-only endpoint the Codex app uses), replacing stale local session/override files immediately on new reset cycles.
+- **Fixed:** Unstarted `0%` usage windows without an active reset countdown (such as Google Claude before your first prompt of the cycle) now park their pace marker cleanly at `0%` until the window activates.
+
 ## v1.3.1
 
 **Built-in Browser, Live Video & Floating Menus**

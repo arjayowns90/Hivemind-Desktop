@@ -4101,8 +4101,8 @@ function renderModels() {
     if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}</div>`;
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${esc(col)}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
     return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col, u.weeklyPct)}<div class="mc-bars">
-      <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct ?? elapsedPace(u.weeklyResetsAt, 168 * 3.6e6))}<span class="v">${fmtPct(u.weeklyPct)}</span></div>
-      <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct ?? elapsedPace(u.fiveHResetsAt, 5 * 3.6e6))}<span class="v">${fmtPct(u.fiveHPct)}</span></div></div></div>`;
+      <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct ?? elapsedPace(u.weeklyResetsAt, 168 * 3.6e6) ?? (u.weeklyPct === 0 && !u.weeklyResetsAt ? 0 : null))}<span class="v">${fmtPct(u.weeklyPct)}</span></div>
+      <div class="mc-row"><span>5h</span>${bar(u.fiveHPct, u.fiveHPacePct ?? elapsedPace(u.fiveHResetsAt, 5 * 3.6e6) ?? (u.fiveHPct === 0 && !u.fiveHResetsAt ? 0 : null))}<span class="v">${fmtPct(u.fiveHPct)}</span></div></div></div>`;
   };
   const both = quota.length > 0 && unmetered.length > 0;
   let html = "";

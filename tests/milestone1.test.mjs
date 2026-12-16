@@ -790,6 +790,9 @@ describe("account safety guards", () => {
       // v1.2.30 live Claude / Fable usage: the same read-only Claude Code OAuth usage endpoint the Claude Code app uses
       // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
       "claude_oauth_usage.mjs": ["https://api.anthropic.com/api/oauth/usage"],
+      // v1.3.2 live Codex / GPT Plus usage: the same read-only ChatGPT wham/usage OAuth endpoint the Codex app uses
+      // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
+      "codex_oauth_usage.mjs": ["https://chatgpt.com/backend-api/wham/usage"],
       // v1.2.34 Voice Engine: Edge Online TTS talks to wss://speech.platform.bing.com (wss, not matched here); the only
       // http literal is the SSML xmlns namespace id (never fetched).
       "edge_tts.mjs": ["http://www.w3.org/2001/10/synthesis"],

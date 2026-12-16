@@ -129,7 +129,15 @@ export function usageRows(providers) {
 /** v1.2.30: a weekly window that already reset (no post-reset reading yet). The bar is drawn as a plain 0 % bar (no
  * badge or pill over the track); only the hover tooltip mentions the reset. */
 export const weeklyResetPassed = (p) => Boolean(usageOf(p).weeklyResetPassed);
-const paceOf = (p, win) => { const u = usageOf(p); const w = WINDOWS[win]; return u[w.pace] != null ? pct(u[w.pace]) : elapsedPace(u[w.reset], w.ms); };
+export function paceOf(p, win, now = Date.now()) {
+  const u = usageOf(p); const w = WINDOWS[win];
+  if (!w) return null;
+  if (u[w.pace] != null) return pct(u[w.pace]);
+  const el = elapsedPace(u[w.reset], w.ms, now);
+  if (el != null) return el;
+  // Unstarted 0% window (e.g. Google Claude before its first prompt in the cycle): park pace line at 0% until active.
+  return u[w.pct] != null && Number(u[w.pct]) === 0 && !u[w.reset] ? 0 : null;
+}
 
 /**
  * createUsage(root, { getProviders, color, shortName, longName, storage })

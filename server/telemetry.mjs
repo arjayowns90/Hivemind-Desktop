@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
 import { createOauthUsageCache } from "./claude_oauth_usage.mjs";
+import { createCodexOauthUsageCache } from "./codex_oauth_usage.mjs";
 
 const RENAME_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
@@ -178,16 +179,17 @@ export function readClaudeRateLimits(filePath, expectBucket = "claude") {
   const weeklyPct = validPct(rl.seven_day?.used_percentage);
   const fiveHPct = validPct(rl.five_hour?.used_percentage);
   if (weeklyPct == null && fiveHPct == null) return null;
-  const at = Number(j.at) || 0;
+  // Normalize BOTH 10-digit Unix seconds and 13-digit ms so Desktop + CLI files compare on the same scale.
+  const at = toMs(j.at) || 0;
   return {
     source: "claude-cli",
     model,
     weeklyPct,
-    weeklyResetsAt: rl.seven_day?.resets_at ? Number(rl.seven_day.resets_at) * 1000 : null,
-    weeklyAt: weeklyPct != null ? (Number(rl.seven_day?.at) || at) : 0,
+    weeklyResetsAt: toMs(rl.seven_day?.resets_at),
+    weeklyAt: weeklyPct != null ? (toMs(rl.seven_day?.at) || at) : 0,
     fiveHPct,
-    fiveHResetsAt: rl.five_hour?.resets_at ? Number(rl.five_hour.resets_at) * 1000 : null,
-    fiveHAt: fiveHPct != null ? (Number(rl.five_hour?.at) || at) : 0,
+    fiveHResetsAt: toMs(rl.five_hour?.resets_at),
+    fiveHAt: fiveHPct != null ? (toMs(rl.five_hour?.at) || at) : 0,
     at,
   };
 }
@@ -325,17 +327,80 @@ export function collectRawReadings(readings = {}) {
 }
 
 const USAGE_WINDOWS = [["weekly", ["weeklyPct", "weeklyResetsAt", "weeklyAt"]], ["fiveH", ["fiveHPct", "fiveHResetsAt", "fiveHAt"]]];
+const SAME_RESET_TOL_MS = 120_000;
+const AUTHORITATIVE_LIVE_SOURCES = new Set(["claude-oauth", "codex-oauth", "agy"]);
+
+const sameResetWindow = (a, b) => Boolean(a && b && Math.abs(a - b) <= SAME_RESET_TOL_MS);
+const isUnexpiredReset = (r, nowMs) => Boolean(r && r > nowMs);
 
 /**
- * v1.2.34: fill every window a live reading lacks from the last-known (cached) reading of the same provider, so a
- * failed / slow probe never blanks a bar. Filled windows are flagged weeklyCached / fiveHCached (internal only).
+ * Pick the truthful window value between an existing/cached reading `a` and a candidate reading `b`:
+ *  1. An unexpired window (`resetsAt > nowMs`) ALWAYS beats an expired one (`resetsAt <= nowMs`).
+ *  2. A brand-new future reset cycle (`b.resetsAt > a.resetsAt + 2m`) takes over cleanly (e.g. after reset).
+ *  3. Inside the SAME active reset window, usage is monotonic: keep `Math.max(a.pct, b.pct)` so a stale file or
+ *     cached probe can NEVER drop a bar backward and claim you have more quota remaining than you actually do.
  */
-export function fillFromCache(live, cached) {
+function pickWindowValue(a, b, nowMs, { preferLiveNewCycle = false, bSource = "" } = {}) {
+  const aOk = validPct(a?.pct) != null;
+  const bOk = validPct(b?.pct) != null;
+  if (!aOk && !bOk) return null;
+  if (!aOk) return { pct: b.pct, resetsAt: b.resetsAt ?? null, at: toMs(b.at) || 0, fromB: true };
+  if (!bOk) return { pct: a.pct, resetsAt: a.resetsAt ?? null, at: toMs(a.at) || 0, fromB: false };
+  const aR = toMs(a.resetsAt); const bR = toMs(b.resetsAt);
+  const aAt = toMs(a.at) || 0; const bAt = toMs(b.at) || 0;
+  const aLive = isUnexpiredReset(aR, nowMs); const bLive = isUnexpiredReset(bR, nowMs);
+  const aExp = Boolean(aR && aR <= nowMs); const bExp = Boolean(bR && bR <= nowMs);
+  if (bLive && aExp) return { pct: b.pct, resetsAt: bR, at: bAt, fromB: true };
+  if (aLive && bExp) return { pct: a.pct, resetsAt: aR, at: aAt, fromB: false };
+  if (bLive && aLive) {
+    if (bR > aR + SAME_RESET_TOL_MS && (!preferLiveNewCycle || AUTHORITATIVE_LIVE_SOURCES.has(bSource) || bAt >= aAt)) {
+      return { pct: b.pct, resetsAt: bR, at: bAt, fromB: true };
+    }
+    if (aR > bR + SAME_RESET_TOL_MS) {
+      return { pct: a.pct, resetsAt: aR, at: aAt, fromB: false };
+    }
+    // Same active reset window: never drop below the higher recorded used %!
+    if (b.pct > a.pct) return { pct: b.pct, resetsAt: bR ?? aR, at: Math.max(aAt, bAt), fromB: true };
+    if (a.pct > b.pct) return { pct: a.pct, resetsAt: aR ?? bR, at: Math.max(aAt, bAt), fromB: false };
+    return { pct: b.pct, resetsAt: bR ?? aR, at: Math.max(aAt, bAt), fromB: bAt >= aAt };
+  }
+  // Neither has an active reset (or one lacks resetsAt): fresher normalized ms timestamp wins; ties keep higher %.
+  if (bAt > aAt) return { pct: b.pct, resetsAt: bR ?? aR, at: bAt, fromB: true };
+  if (aAt > bAt) return { pct: a.pct, resetsAt: aR ?? bR, at: aAt, fromB: false };
+  return b.pct >= a.pct
+    ? { pct: b.pct, resetsAt: bR ?? aR, at: bAt, fromB: true }
+    : { pct: a.pct, resetsAt: aR ?? bR, at: aAt, fromB: false };
+}
+
+/**
+ * v1.2.34 / v1.3.2: fill every window a live reading lacks (or where live has an expired/lower stale reading inside
+ * the same active reset window) from the last-known (cached) reading of the same provider.
+ */
+export function fillFromCache(live, cached, nowMs = Date.now()) {
   if (!cached) return live || null;
-  const out = live ? { ...live } : { source: cached.source || "cache", at: cached.at || 0 };
+  if (!live) {
+    const out = { source: cached.source || "cache", at: cached.at || 0 };
+    for (const [win, [pK, rK, aK]] of USAGE_WINDOWS) {
+      if (validPct(cached[pK]) == null) continue;
+      Object.assign(out, { [pK]: cached[pK], [rK]: cached[rK] ?? null, [aK]: cached[aK] || cached.at || 0, [`${win}Cached`]: true });
+    }
+    return out;
+  }
+  const out = { ...live };
   for (const [win, [pK, rK, aK]] of USAGE_WINDOWS) {
-    if (out[pK] != null || validPct(cached[pK]) == null) continue;
-    Object.assign(out, { [pK]: cached[pK], [rK]: cached[rK] ?? null, [aK]: cached[aK] || cached.at || 0, [`${win}Cached`]: true });
+    if (validPct(cached[pK]) == null) continue;
+    if (validPct(out[pK]) == null) {
+      Object.assign(out, { [pK]: cached[pK], [rK]: cached[rK] ?? null, [aK]: cached[aK] || cached.at || 0, [`${win}Cached`]: true });
+      continue;
+    }
+    // Live has a reading too: protect against expired files or backward drops inside the SAME active window.
+    const liveR = toMs(out[rK]); const cacheR = toMs(cached[rK]);
+    const cacheActive = isUnexpiredReset(cacheR, nowMs);
+    const liveExpired = Boolean(liveR && liveR <= nowMs);
+    const sameActive = cacheActive && isUnexpiredReset(liveR, nowMs) && sameResetWindow(liveR, cacheR);
+    if ((cacheActive && liveExpired) || (sameActive && cached[pK] > out[pK])) {
+      Object.assign(out, { [pK]: cached[pK], [rK]: cacheR, [aK]: toMs(cached[aK]) || toMs(cached.at) || 0, [`${win}Cached`]: true });
+    }
   }
   return out;
 }
@@ -349,7 +414,7 @@ export function buildTelemetry({ providers = {}, readings = {}, nowMs = Date.now
 
   const out = {};
   for (const [id, p] of Object.entries(providers)) {
-    const r = normalizeReading(cache ? fillFromCache(raw[id], cache[id]) : raw[id], nowMs);
+    const r = normalizeReading(cache ? fillFromCache(raw[id], cache[id], nowMs) : raw[id], nowMs);
     const isLocal = p.tier === "local";
     const weeklyPct = r?.weeklyPct ?? null;
     const wPace = weeklyPacePct(r?.weeklyResetsAt, nowMs);
@@ -506,14 +571,27 @@ export function recordClaudeRateLimit(filePath, info, { model = "", nowMs = Date
   return out;
 }
 
-/** Per-window merge of two Claude readings: the fresher window reading wins. */
-export function mergeClaudeReadings(a, b) {
+/** Per-window merge of two Claude readings: unexpired beats expired, same active window keeps high-water %, else fresher ms wins. */
+export function mergeClaudeReadings(a, b, nowMs = Date.now()) {
   if (!a) return b || null;
   if (!b) return a;
   const out = { ...a };
-  if (b.weeklyPct != null && (a.weeklyPct == null || (b.weeklyAt || 0) > (a.weeklyAt || 0))) Object.assign(out, { weeklyPct: b.weeklyPct, weeklyResetsAt: b.weeklyResetsAt, weeklyAt: b.weeklyAt });
-  if (b.fiveHPct != null && (a.fiveHPct == null || (b.fiveHAt || 0) > (a.fiveHAt || 0))) Object.assign(out, { fiveHPct: b.fiveHPct, fiveHResetsAt: b.fiveHResetsAt, fiveHAt: b.fiveHAt });
-  out.at = Math.max(a.at || 0, b.at || 0);
+  const w = pickWindowValue(
+    { pct: a.weeklyPct, resetsAt: a.weeklyResetsAt, at: a.weeklyAt || a.at },
+    { pct: b.weeklyPct, resetsAt: b.weeklyResetsAt, at: b.weeklyAt || b.at },
+    nowMs,
+    { bSource: b.source || "" },
+  );
+  if (w) Object.assign(out, { weeklyPct: w.pct, weeklyResetsAt: w.resetsAt, weeklyAt: w.at });
+  const f = pickWindowValue(
+    { pct: a.fiveHPct, resetsAt: a.fiveHResetsAt, at: a.fiveHAt || a.at },
+    { pct: b.fiveHPct, resetsAt: b.fiveHResetsAt, at: b.fiveHAt || b.at },
+    nowMs,
+    { bSource: b.source || "" },
+  );
+  if (f) Object.assign(out, { fiveHPct: f.pct, fiveHResetsAt: f.resetsAt, fiveHAt: f.at });
+  if (b.source === "claude-oauth" && ((w?.fromB) || (f?.fromB))) out.source = "claude-oauth";
+  out.at = Math.max(toMs(a.at) || 0, toMs(b.at) || 0);
   return out;
 }
 
@@ -552,10 +630,10 @@ export function loadUsageCache(filePath) {
 }
 
 /**
- * Per-window merge of fresh LIVE raw readings into the cache (a window the live read lacks keeps its last-known value).
- * Returns true when anything changed. Local (free) providers are never cached.
+ * Per-window merge of fresh LIVE raw readings into the cache (never overwrites an unexpired window with an expired one,
+ * and never lowers used % inside the same active reset window). Returns true when anything changed.
  */
-export function updateUsageCache(cache, raw = {}, providers = {}) {
+export function updateUsageCache(cache, raw = {}, providers = {}, nowMs = Date.now()) {
   let changed = false;
   for (const [id, r] of Object.entries(raw)) {
     if (!ID_RE.test(id) || !r || providers[id]?.tier === "local") continue;
@@ -563,10 +641,16 @@ export function updateUsageCache(cache, raw = {}, providers = {}) {
     const next = { ...(prev || {}) };
     for (const [, [pK, rK, aK]] of USAGE_WINDOWS) {
       if (validPct(r[pK]) == null) continue;
-      Object.assign(next, { [pK]: r[pK], [rK]: r[rK] ?? null, [aK]: r[aK] || r.at || 0 });
+      const picked = pickWindowValue(
+        prev ? { pct: prev[pK], resetsAt: prev[rK], at: prev[aK] || prev.at } : null,
+        { pct: r[pK], resetsAt: r[rK], at: r[aK] || r.at },
+        nowMs,
+        { preferLiveNewCycle: true, bSource: r.source || "" },
+      );
+      if (picked) Object.assign(next, { [pK]: picked.pct, [rK]: picked.resetsAt ?? null, [aK]: picked.at || 0 });
     }
     if (next.weeklyPct == null && next.fiveHPct == null) continue;
-    next.source = r.source || next.source || "cache"; next.at = Math.max(Number(r.at) || 0, Number(prev?.at) || 0);
+    next.source = r.source || next.source || "cache"; next.at = Math.max(toMs(r.at) || 0, toMs(prev?.at) || 0);
     const clean = Object.fromEntries(CACHE_KEYS.map((k) => [k, next[k] ?? null]));
     if (JSON.stringify(clean) !== JSON.stringify(prev)) { cache.providers[id] = clean; changed = true; }
     const p = providers[id];
@@ -602,13 +686,15 @@ export function withTimeout(promise, ms, fallback) {
   return Promise.race([Promise.resolve(promise).catch(() => fallback()), t]).finally(() => clearTimeout(timer));
 }
 
-export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = AGY_USAGE_TTL_MS, agyRunner, now = () => Date.now(), probeTimeoutMs = PROBE_TIMEOUT_MS, oauthUsage = null } = {}) {
+export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = AGY_USAGE_TTL_MS, agyRunner, now = () => Date.now(), probeTimeoutMs = PROBE_TIMEOUT_MS, oauthUsage = null, codexOauthUsage = null } = {}) {
   const P = { ...DEFAULT_PATHS, ...paths };
   // the user's real browser-usage file is never read under the test runner unless a test points at its own copy
   if (process.env.NODE_TEST_CONTEXT && !paths.browserUsage) P.browserUsage = null;
   const agy = createAgyUsageCache({ getAgyPath, ttlMs, runner: agyRunner });
   // v1.2.30 live Claude / Fable usage (Claude Code OAuth usage endpoint); null = off (tests, injected homes)
   const oauth = oauthUsage && (oauthUsage.credsPath || oauthUsage.credsPaths?.length || oauthUsage.keychain) ? createOauthUsageCache({ ...oauthUsage, now }) : null;
+  // v1.3.2 live Codex / GPT Plus usage (ChatGPT wham/usage OAuth endpoint); null = off (tests, injected homes)
+  const codexOauth = codexOauthUsage && (codexOauthUsage.authPath || codexOauthUsage.authPaths?.length) ? createCodexOauthUsageCache({ ...codexOauthUsage, now }) : null;
   let last = null; let lastAt = 0; let refreshing = null; let refreshCount = 0;
   // v1.2.34: last-known readings (all providers) persisted to <dataDir>/usage_bars_cache.json; null path = off
   const cachePath = P.usageCache || null;
@@ -617,22 +703,24 @@ export function createTelemetry({ getProviders, getAgyPath, paths = {}, ttlMs = 
     ? { ...buildTelemetry({ providers: Object.fromEntries(Object.keys(cache.providers).map((id) => [id, cache.meta[id] || { label: id, tier: "flagship", available: true }])), readings: {}, nowMs: now(), cache: cache.providers }), agy: null, cached: true }
     : null);
   const get = async ({ force = false } = {}) => {
-    const [providers, agyReading, live] = await Promise.all([
+    const [providers, agyReading, live, codexLive] = await Promise.all([
       getProviders(),
       withTimeout(agy.get({ force }), probeTimeoutMs, () => ({ ...(agy.peek() || { buckets: {}, providers: {} }), ok: Boolean(agy.peek()?.ok), error: "agy usage timed out", cached: true })),
       oauth ? withTimeout(oauth.get({ force }), probeTimeoutMs, () => null) : null,
+      codexOauth ? withTimeout(codexOauth.get({ force }), probeTimeoutMs, () => null) : null,
     ]);
     const nowMs = now();
     const okLive = live?.ok ? live : null; // an error / changed shape / offline falls back to the rate-limit files
+    const okCodexLive = codexLive?.ok && codexLive.codex ? codexLive.codex : null;
     const readings = {
       agy: P.browserUsage ? fillFromBrowser(agyReading, readBrowserUsage(P.browserUsage)) : agyReading,
-      claude: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.claudeRl, "claude"), P.ownClaudeRl ? readClaudeRateLimits(P.ownClaudeRl, "claude") : null), okLive?.claude || null),
-      fable: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.fableRl, "fable"), P.ownFableRl ? readClaudeRateLimits(P.ownFableRl, "fable") : null), okLive?.fable || null),
-      codex: readCodexRateLimits({ sessionsDir: P.codexSessions, overridePath: P.codexRl, nowMs }),
+      claude: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.claudeRl, "claude"), P.ownClaudeRl ? readClaudeRateLimits(P.ownClaudeRl, "claude") : null, nowMs), okLive?.claude || null, nowMs),
+      fable: mergeClaudeReadings(mergeClaudeReadings(readClaudeRateLimits(P.fableRl, "fable"), P.ownFableRl ? readClaudeRateLimits(P.ownFableRl, "fable") : null, nowMs), okLive?.fable || null, nowMs),
+      codex: okCodexLive || readCodexRateLimits({ sessionsDir: P.codexSessions, overridePath: P.codexRl, nowMs }),
     };
     last = buildTelemetry({ providers, readings, nowMs, cache: cachePath ? cache.providers : null });
     lastAt = nowMs;
-    if (cachePath && updateUsageCache(cache, collectRawReadings(readings), providers)) saveUsageCache(cachePath, cache, nowMs);
+    if (cachePath && updateUsageCache(cache, collectRawReadings(readings), providers, nowMs)) saveUsageCache(cachePath, cache, nowMs);
     return last;
   };
   const isStale = (maxAgeMs = TELEMETRY_MAX_AGE_MS) => !last || now() - lastAt > maxAgeMs;
