@@ -28,6 +28,7 @@ import { createChatSearch, shouldHandleChatFind } from "./chat_search.js"; // v1
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_panel.js";
+import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
@@ -79,6 +80,7 @@ const shellIpc = window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__
 const IN_SHELL = Boolean(shellIpc);
 const OVERLAY_MENU_SUPPORTED = () => IN_SHELL && Boolean(window.__TAURI_INTERNALS__?.metadata || window.__hmdTestOverlayMenu);
 const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
+let beeLiveCtl = null; // v1.3.10 live bee-card line controller (renderBees can run during module evaluation)
 
 // ------------------------------------------------------------------ v1.2.9 honeycomb jigsaw handoff (main_painted)
 // The boot-created desktop window (window.__HMD_REVEAL__ comes from the shell's initialization script) is shown
@@ -4281,8 +4283,10 @@ function renderBees() {
     if (nf) { nf.focus({ preventScroll: true }); try { nf.setSelectionRange(sel[0], sel[1]); } catch { /* type=search without selection */ } }
   }
   if (changed && finTop) { const fin = root.querySelector('.bz-sec[data-sec="finished"]'); if (fin) fin.scrollTop = finTop; } // a rebuild keeps the reading spot
+  beeLive().apply(beeSections(S.st?.workers || []).buzzing.map((w) => w.id)); // v1.3.10: refill live lines, forget finished bees
   syncTrayBusy();
 }
+function beeLive() { return beeLiveCtl || (beeLiveCtl = createBeeLiveStatus({ root: $("#bees") })); } // v1.3.10: created on first use
 $("#bees").addEventListener("input", (e) => {
   if (!e.target.matches("[data-bz-filter]")) return;
   beesFinishedFilter = e.target.value; beesFinishedShown = FINISHED_PAGE; saveBeesView(); renderBees();
@@ -4484,6 +4488,7 @@ function connect() {
   });
   on("worker_event", (d) => {
     const ev = d?.event; if (!ev || !d.workerId) return;
+    if (d.role !== "queen") beeLive().push(d); // v1.3.10 live line on the running bee card (one write per frame)
     if (ev.type === "text" || ev.type === "tool") {
       const add = ev.type === "text" ? ev.text : `\n▸ ${ev.name} ${ev.detail || ""}\n`;
       S.live.set(d.workerId, ((S.live.get(d.workerId) || "") + add).slice(-4000));

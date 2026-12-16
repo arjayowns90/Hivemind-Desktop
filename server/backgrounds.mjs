@@ -38,7 +38,15 @@ export const SLIDE_MAX_RECURSIVE = 2_000;
 export const SCOPED_BG_MAX = 500;
 const SCOPE_ID_RE = /^[\w-]{1,80}$/;
 export const SLIDE_MAX_BYTES = 40 * 1024 * 1024;
-export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true });
+export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true, animation: "none", animationSec: 32 });
+/** v1.3.10 image animation ids (same list as BG_ANIMATIONS in web/bg_slideshow.js) and the pan cycle clamp (seconds). */
+export const BG_ANIMATION_IDS = Object.freeze(["none", "pan_zoom", "pan_lr", "pan_rl", "pan_tb", "pan_bt", "pan_diag_lr", "pan_diag_rl", "zoom_in", "zoom_out"]);
+export const BG_ANIM_SEC_RANGE = Object.freeze([8, 120]);
+/** A finite number clamped to 8..120 s (rounded); throws on anything that is not a number. */
+export function clampAnimSec(v, label = "animationSec") {
+  if (typeof v !== "number" || !Number.isFinite(v)) fail(`${label} must be a number of seconds`);
+  return Math.min(BG_ANIM_SEC_RANGE[1], Math.max(BG_ANIM_SEC_RANGE[0], Math.round(v)));
+}
 
 const isObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 const intIn = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -191,6 +199,8 @@ export function normalizeSlideshow(patch, cur = DEFAULT_SLIDESHOW, { checkFolder
   if ("order" in patch) { if (!BG_ORDERS.includes(patch.order)) fail(`bgSlideshow.order must be one of ${BG_ORDERS.join(", ")}`); out.order = patch.order; }
   if ("paused" in patch) { if (typeof patch.paused !== "boolean") fail("bgSlideshow.paused must be true or false"); out.paused = patch.paused; }
   if ("includeSubfolders" in patch) { if (typeof patch.includeSubfolders !== "boolean") fail("bgSlideshow.includeSubfolders must be true or false"); out.includeSubfolders = patch.includeSubfolders; }
+  if ("animation" in patch) { if (!BG_ANIMATION_IDS.includes(patch.animation)) fail(`bgSlideshow.animation must be one of ${BG_ANIMATION_IDS.join(", ")}`); out.animation = patch.animation; }
+  if ("animationSec" in patch) out.animationSec = clampAnimSec(patch.animationSec, "bgSlideshow.animationSec");
   for (const k of Object.keys(out)) if (!(k in DEFAULT_SLIDESHOW)) delete out[k];
   return out;
 }
@@ -214,6 +224,9 @@ export function normalizePanelBackground(v, cur = null, { checkFolder = canonica
   pick("opacity", (x) => intIn(x, [5, 100]), "panel opacity must be an integer from 5 to 100");
   pick("blur", (x) => intIn(x, [0, 24]), "panel blur must be an integer from 0 to 24");
   pick("includeSubfolders", (x) => typeof x === "boolean", "includeSubfolders must be true or false");
+  // v1.3.10 null / absent animation = follow the default (Pan & Zoom for sidebars, the global animation elsewhere)
+  pick("animation", (x) => BG_ANIMATION_IDS.includes(x), `background animation must be one of ${BG_ANIMATION_IDS.join(", ")}`);
+  { const x = "animationSec" in v ? v.animationSec : base.animationSec; if (x !== undefined && x !== null) out.animationSec = clampAnimSec(x); }
   if (mode === "image" && !out.imagePath) fail("set a panel image by uploading one first");
   if (mode === "slideshow" && !out.folder) fail("a panel slideshow needs a folder");
   return out;
@@ -273,6 +286,14 @@ export function normalizeBgMode(v) {
   return v;
 }
 
+/** Lenient load: a bad saved animation / animationSec is dropped (the entry itself is kept). */
+const cleanAnim = (v) => {
+  if (!isObj(v)) return v;
+  const o = { ...v };
+  if ("animation" in o && !BG_ANIMATION_IDS.includes(o.animation)) delete o.animation;
+  if ("animationSec" in o && (typeof o.animationSec !== "number" || !Number.isFinite(o.animationSec))) delete o.animationSec;
+  return o;
+};
 /** Lenient load (state file): bad fields fall back to defaults; folders are NOT checked on disk. */
 export function migrateBackgrounds(settings = {}) {
   const lenient = { checkFolder: () => {} };
@@ -280,15 +301,15 @@ export function migrateBackgrounds(settings = {}) {
   if (isObj(settings.bgSlideshow)) for (const [k, v] of Object.entries(settings.bgSlideshow)) { try { out.bgSlideshow = normalizeSlideshow({ [k]: v }, out.bgSlideshow, lenient); } catch { /* keep default */ } }
   if (isObj(settings.panelBackgrounds)) for (const [k, v] of Object.entries(settings.panelBackgrounds)) {
     const id = bgPanelId(k); if (!id) continue;
-    try { const e = normalizePanelBackground(v, v, lenient); if (e) out.panelBackgrounds[id] = e; } catch { /* drop it */ }
+    try { const c = cleanAnim(v); const e = normalizePanelBackground(c, c, lenient); if (e) out.panelBackgrounds[id] = e; } catch { /* drop it */ }
   }
   if (isObj(settings.zoneBackgrounds)) for (const [k, v] of Object.entries(settings.zoneBackgrounds)) {
     const id = bgZoneId(k); if (!id) continue;
-    try { const e = normalizePanelBackground(v, v, lenient); if (e) out.zoneBackgrounds[id] = e; } catch { /* drop it */ }
+    try { const c = cleanAnim(v); const e = normalizePanelBackground(c, c, lenient); if (e) out.zoneBackgrounds[id] = e; } catch { /* drop it */ }
   }
   for (const k of ["projectBackgrounds", "threadBackgrounds"]) if (isObj(settings[k])) for (const [id, v] of Object.entries(settings[k])) {
     if (!SCOPE_ID_RE.test(id) || Object.keys(out[k]).length >= SCOPED_BG_MAX) continue;
-    try { const e = normalizePanelBackground(v, v, lenient); if (e) out[k][id] = e; } catch { /* drop it */ }
+    try { const c = cleanAnim(v); const e = normalizePanelBackground(c, c, lenient); if (e) out[k][id] = e; } catch { /* drop it */ }
   }
   return out;
 }

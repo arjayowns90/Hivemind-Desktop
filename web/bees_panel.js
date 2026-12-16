@@ -216,7 +216,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working${w.stopping ? " stopping" : ""}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
-        <div class="bz-role">${esc(firstLine(w.task))}</div>${worktreeHtml(w)}</div>
+        <div class="bz-role">${esc(firstLine(w.task))}</div><div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">Working…</div>${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 

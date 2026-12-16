@@ -2,6 +2,14 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.10
+
+**Background Panning, Chat Shading Fix, Faster Dispatch, Live Bee Status & Automatic Skill Guards**
+- **Added:** Smooth background panning & zoom animation options in Settings (10 animation styles + pan speed slider), with slow **Pan & Zoom** enabled by default for Left and Right Sidebar zone backgrounds and zero GPU/compositor churn.
+- **Added:** Live single-line **"currently doing…"** status on active Bees cards in the Right Sidebar (e.g. *Reading `bg_slideshow.js`*, *Editing `styles.css`*, *Running tests*) with basename-only privacy and zero layout jump.
+- **Improved:** Fast Coordinator now skips pre-reading code files on straightforward coding/UI requests so files are only read once by the worker bee; and whenever you flag a mistake, regression, side effect, or quick workaround, Hivemind Desktop automatically escalates to Deep Queen and enforces **Proper-Fix & Guard Mode** (root-cause fix + sibling checks + permanent automated regression/guard test).
+- **Fixed:** Chat reading backdrop shading now waits for real text messages (ignoring thinking/bee/status rows) and ends cleanly at the last line of real text instead of stretching below it.
+
 ## v1.3.9
 
 **Faster Workers & Coordinator, Zone Backgrounds & Inline Question Answers**

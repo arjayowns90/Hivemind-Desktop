@@ -1162,6 +1162,10 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .bz-pill { flex: none; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 16px; white-space: nowrap; color: var(--bc); border: 1px solid color-mix(in srgb, var(--bc) 50%, transparent); background: color-mix(in srgb, var(--bc) 13%, transparent); }
 .bz-role { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
 .bz-wait { color: #fbbf24; }
+/* v1.3.10 live "currently doing…" line: running bee cards only, height reserved from the first frame (text swaps never
+   move the card); textContent-only updates, no transition / will-change / backdrop-filter */
+.bz-live { display: block; flex: none; height: 15px; min-height: 15px; line-height: 15px; font-size: 11px; color: var(--text-2); opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bz-card:not(.working) .bz-live { display: none; }
 .bz-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 .bz-card.working:not(.bz-queen) .bz-right, .bz-card.queued .bz-right { flex-direction: row; align-items: center; gap: 8px; }
 .bz-time { font-family: var(--mono); font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -2936,7 +2940,8 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec[data-sec="buzzing"] .bz-list { gap: 4px; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) { padding: 3px 8px; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-role,
-.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-eff { display: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-eff,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-live { display: none; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin) .bz-sprite { width: 20px; height: 20px; }
 /* ultrathin chips: one strip for every model - the BURN / NORMAL / SAVE pill becomes a clickable colour dot (tooltip +
    click-to-cycle unchanged) and the % lives on in the always-visible LIVE USAGE header pills */
@@ -3069,6 +3074,31 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
 @media (prefers-reduced-motion: reduce) { .bgs-host::before, .bgs-host::after { transition-duration: 0s !important; transform: none !important; } }
 .app-bg .bgs-global { position: absolute; inset: 0; z-index: 0; }
 .app-bg::after { z-index: 1; }
+/* v1.3.10 image animation (data-bgs-anim + --bgs-anim-s): a slow endless back-and-forth glide (alternate, ease-in-out,
+   never a hard jump). background-size: cover + background-position 0% -> 100% sweeps the overflowing axis edge to edge
+   with no blank margin; zooms use the separate `scale` property so they never cancel the Slide / Ken Burns `transform`.
+   Static rules only (no hover, no will-change toggling, no backdrop-filter); paused while hidden / paused; off for reduced motion. */
+@keyframes bgs-pan-zoom { from { background-position: 0% 50%; scale: 1; } to { background-position: 100% 50%; scale: 1.08; } }
+@keyframes bgs-pan-lr { from { background-position: 0% 50%; } to { background-position: 100% 50%; } }
+@keyframes bgs-pan-rl { from { background-position: 100% 50%; } to { background-position: 0% 50%; } }
+@keyframes bgs-pan-tb { from { background-position: 50% 0%; } to { background-position: 50% 100%; } }
+@keyframes bgs-pan-bt { from { background-position: 50% 100%; } to { background-position: 50% 0%; } }
+@keyframes bgs-pan-diag-lr { from { background-position: 0% 0%; } to { background-position: 100% 100%; } }
+@keyframes bgs-pan-diag-rl { from { background-position: 100% 0%; } to { background-position: 0% 100%; } }
+@keyframes bgs-zoom-in { from { scale: 1; } to { scale: 1.12; } }
+@keyframes bgs-zoom-out { from { scale: 1.12; } to { scale: 1; } }
+.bgs-host[data-bgs-anim="pan_zoom"]::before, .bgs-host[data-bgs-anim="pan_zoom"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_zoom"] { animation: bgs-pan-zoom var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_lr"]::before, .bgs-host[data-bgs-anim="pan_lr"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_lr"] { animation: bgs-pan-lr var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_rl"]::before, .bgs-host[data-bgs-anim="pan_rl"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_rl"] { animation: bgs-pan-rl var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_tb"]::before, .bgs-host[data-bgs-anim="pan_tb"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_tb"] { animation: bgs-pan-tb var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_bt"]::before, .bgs-host[data-bgs-anim="pan_bt"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_bt"] { animation: bgs-pan-bt var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_diag_lr"]::before, .bgs-host[data-bgs-anim="pan_diag_lr"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_diag_lr"] { animation: bgs-pan-diag-lr var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_diag_rl"]::before, .bgs-host[data-bgs-anim="pan_diag_rl"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="pan_diag_rl"] { animation: bgs-pan-diag-rl var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="zoom_in"]::before, .bgs-host[data-bgs-anim="zoom_in"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="zoom_in"] { animation: bgs-zoom-in var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="zoom_out"]::before, .bgs-host[data-bgs-anim="zoom_out"]::after, body[data-surface="image"] .app-bg[data-bgs-anim="zoom_out"] { animation: bgs-zoom-out var(--bgs-anim-s, 32s) ease-in-out infinite alternate; }
+.bgs-host[data-bgs-anim="pan_zoom"], .bgs-host[data-bgs-anim="zoom_in"], .bgs-host[data-bgs-anim="zoom_out"] { clip-path: inset(0); } /* a scaled layer never spills out or adds scrollbars */
+.bgs-host[data-bgs-suspended="true"]::before, .bgs-host[data-bgs-suspended="true"]::after, .app-bg[data-bgs-suspended="true"] { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .bgs-host::before, .bgs-host::after, .app-bg { animation: none !important; scale: none !important; } }
 /* per-panel / per-project / per-chat: opaque base blocks .app-bg completely; .pbg-veil applies dimming, panel opacity and blur over this pane's background only */
 body .dock-pane:has(> .dock-body[data-pbg]),
 body.win-effect-live .dock-pane:has(> .dock-body[data-pbg]) { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
@@ -3123,6 +3153,8 @@ body .dock-pane.zbg-host[data-zbg="none"], body .dock-pane.zbg-host[data-zbg="no
 /* Settings › Global Background & Folder Slideshow + Per-Panel Backgrounds */
 .bgs-sec .bgs-folder .key-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
 .bgs-sec .grid3 { margin-top: 8px; grid-template-columns: 1.5fr 1fr 1fr; }
+.bgs-sec .grid3.bgs-anim-row { grid-template-columns: 1.5fr 2fr; }
+.pbg-acts > select.pbg-anim { height: 24px; max-width: 180px; min-width: 0; padding: 0 4px; font-size: 11.5px; }
 .bgs-hang { flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .bgs-hang .swatch { padding: 3px 8px; min-width: 0; }
 .bgs-custom { width: 86px; height: 26px; }

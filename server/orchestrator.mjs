@@ -215,6 +215,7 @@ const DELEGATION_RULES = [
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
   "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, heavy (build / test / \"heavy\": true) items wait while CPU > maxCpuPct, and only local models and real GPU jobs (\"gpu\": true: Unreal / UE5 cooks, Blender, local LLM inference, CUDA / PyTorch training, ComfyUI / Stable Diffusion, NVENC encodes) wait while GPU or VRAM is above maxGpuPct / maxVramPct, so a game using the GPU never pauses coding / build / test bees. Only one heavy item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
   "Speed & focus: for small or medium scoped fixes and features (1-8 files), dispatch ONE coding bee directly without a scout so files are only read once; instruct workers to batch parallel reads/edits and run ONLY targeted tests for changed files (never the full test suite or headless-browser screenshot scripts unless the user explicitly asked). On routine build / bump / push / ship turns after tests already passed, dispatch ONE build-and-ship bee directly and tell it NOT to re-run already-passed test suites.",
+  "Professional fix standard: always instruct coding bees to fix the true root cause cleanly (never a quick band-aid, hack or short-term workaround) and add a fast targeted regression or guard test for every bug fix so the mistake cannot return.",
 ];
 
 /** v1.3.9 worker speed & focus rules injected into coding / fix / build / test worker prompts. */
@@ -223,15 +224,44 @@ export const WORKER_SPEED_RULES = [
   `## ${WORKER_SPEED_MARK} (finish fast, zero wasted turns)`,
   "- Batch independent file reads, searches and edits in parallel tool calls instead of reading one file per turn.",
   "- Stay strictly scoped to the requested change: read only the directly relevant files and keep edits minimal.",
+  "- Fix the real root cause cleanly — NEVER apply a quick band-aid, hack or short-term workaround. Every bug fix must include a fast targeted regression/guard test so the exact mistake can never silently return.",
   "- Write fast millisecond unit/API/DOM tests; NEVER launch headless Chrome, Playwright, or screenshot scripts unless the task explicitly asks for visual proof.",
   "- Run ONLY targeted tests covering the files you changed (plus quick syntax/TDZ/guard checks) — NEVER run the full repo test suite or unrelated suites unless explicitly requested.",
   "- NEVER call sleep/schedule timers or poll loops to wait on your own commands — run commands normally with an adequate timeout.",
   "- On release / bump / build / push tasks: NEVER re-run test suites that already passed in the prior step; run only the bump, build, sign/verify, commit, push and release publish steps cleanly.",
 ].join("\n");
 
+/**
+ * v1.3.10 automatic engineering-skill activation: detects when the user flags a mistake, regression, side effect or
+ * messy workaround so Hivemind Desktop automatically escalates to Deep Queen and enforces root-cause diagnosis,
+ * sibling checks, and a permanent automated guard/regression test without the user having to ask for it.
+ */
+export const CORRECTION_RE = /\b(?:(?:that'?s|this is|made a|big|bad) (?:a )?mistake|really bad|still (?:broken|bugg\w*|glitch\w*|freez\w*|failing)|you broke|broke (?:it|the|my|this)|broken again|(?:came|is|it'?s|brought) back|happening again|quick[- ]?fix|band[- ]?aid|short[- ]?term fix|half[- ]?measure|hacky?|workaround|messy fix|proper (?:fix|solution|way)|didn'?t ask for|never asked for|side effect|roll(?:ed)? back|undo that)\b/i;
+export function isCorrectionTurn(text) {
+  return CORRECTION_RE.test(String(text || ""));
+}
+export const PROPER_FIX_GUARD_MARK = "AUTOMATIC PROPER-FIX & GUARD MODE";
+export const PROPER_FIX_GUARD_RULES = [
+  `## ${PROPER_FIX_GUARD_MARK} (triggered automatically because the user flagged a mistake, regression or hack)`,
+  "- **Fix it the professional way — ZERO band-aids, workarounds or symptom patches.**",
+  "- **Trace to the true root cause first** (`root-cause-tracing` / `systematic-debugging`): find the first point where state, layout, or logic went wrong instead of patching downstream.",
+  "- **Fix the broader class of bug & check siblings** (`root-cause-principles` / `stop-whack-a-mole`): identify the underlying invariant and fix same-mechanism sibling spots in this codebase.",
+  "- **Add a permanent automated guard / regression test** (`tdd-regression-guard` / `architectural-fitness-guards`): write a fast deterministic test that fails if this class of mistake is ever reintroduced. Prefer a permanent guard test over adding prose to rules.md.",
+  "- **Capture durable lessons only when architectural** (`lessons-learned` / `adr-negative-constraints`): update project design docs only if this uncovered a broad architectural constraint that future sessions must never repeat.",
+].join("\n");
+
 /** v1.2.32 smart small-task batching (Queen delegation rule). */
 export const BATCHING_RULE_MARK = "BATCH SMALL TWEAKS";
 export const BATCHING_RULE = `${BATCHING_RULE_MARK}: bundle 2-4 small related tweaks in the same area (tiny UI, CSS, copy or test adjustments) into ONE combined worker bee with a short numbered checklist, instead of spawning a separate tiny bee for each (every bee pays full startup, context and test-run overhead). Split work into parallel bees only for genuinely large, independent workstreams (e.g. under Full Tilt).`;
+/**
+ * v1.3.10 Fast Coordinator no-pre-read rule: straightforward coding / UI work goes straight to ONE coding bee so files are
+ * read once (by the bee). Lives in the shared Queen context builder's Delegation rules (every fresh session, Fast
+ * Coordinator and Deep Queen alike); resumed sessions already hold it in their history, like the full SCOUT FIRST rule
+ * (no resumed one-liner: the resumed delta header must stay under its 900-byte cap).
+ */
+export const NO_PREREAD_MARK = "NO PRE-READ";
+export const NO_PREREAD_EXCEPTIONS = Object.freeze(["answering a code question from the user", "diagnosing an unknown root cause", "reading attached screenshots"]);
+export const NO_PREREAD_RULE = `${NO_PREREAD_MARK} (Fast Coordinator): on straightforward coding / UI fixes or features, do NOT read code files yourself first - dispatch the coding bee immediately (pass on the file names, paths and details the user gave) so files are only read once, by the bee. Reading first is still allowed only for: (a) ${NO_PREREAD_EXCEPTIONS[0]} (Question Gate: answer it first), (b) ${NO_PREREAD_EXCEPTIONS[1]}, (c) ${NO_PREREAD_EXCEPTIONS[2]}. Bulky reads in those cases still follow the scout delegation rule.`;
 /** v1.2.32 single consolidated batch review (code-enforced; told to the Queen so she reviews the batch as a whole). */
 export const CONSOLIDATED_REVIEW_MARK = "CONSOLIDATED BATCH REVIEW";
 export const CONSOLIDATED_REVIEW_RULE = `${CONSOLIDATED_REVIEW_MARK}: Hivemind waits until every bee of a batch has finished and then asks you for ONE review of the whole batch; a bee that fails or hits a hard block wakes you early so the problem is never delayed.`;
@@ -270,6 +300,7 @@ export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slas
   }
   if (research) return { tier: "deep", reason: "deep research" };
   if (slash?.effort === "xhigh") return { tier: "deep", reason: "extra effort requested" };
+  if (isCorrectionTurn(t)) return { tier: "deep", reason: "user flagged mistake / regression — proper root-cause fix & guard" };
   if (DEEP_QUEEN_RE.test(t)) return { tier: "deep", reason: "complex planning / debugging / sign-off" };
   const listLines = t.split(/\r?\n/).filter((l) => /^\s*(?:[-*•]|\d+[.)])\s+/.test(l)).length;
   if (t.length > 700 || listLines >= 6) return { tier: "deep", reason: "long multi-part request" };
@@ -425,7 +456,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
-  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`);
+  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`, `- ${NO_PREREAD_RULE}`);
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
@@ -2630,9 +2661,11 @@ export class Orchestrator {
     try { rules = (await this.getRules?.({ project })) || null; } catch { rules = null; }
     if (rules && !String(rules.text || "").trim()) rules = null;
     const rulesBlock = rules ? `## User rules (follow them - writing style, honesty, safety)\n${clipText(rules.text, WORKER_RULES_CHARS)}` : "";
+    const correctionMode = isCorrectionTurn(slash.text);
     const workerBrief = [
       options.deepResearch === true ? "Research only. Compare multiple angles and synthesize findings without editing files." : "",
       options.webSearch === true ? "Use web search where available. Cite the sources you verify." : "",
+      correctionMode ? PROPER_FIX_GUARD_RULES : "",
       skill?.body ? `## Skill /${skill.slug} (follow these instructions)\n${skill.body}` : "",
       extSummary.length ? `## Skills & rules\n${extSummary.join("\n")}` : "",
       rulesBlock,
@@ -2701,9 +2734,10 @@ export class Orchestrator {
     let deferredQuestions = [];
     // v1.2.32: Fast Coordinator for routine turns, Deep Queen for complex / explicit ones
     const turnTier = chooseQueenTier({ kind: "turn", text: slash.text, enabled: this.fastCoordinatorOn(), slash, research: options.deepResearch === true, forceQueen: options.forceQueen === true });
+    const correctionTail = correctionMode ? `\n\n${PROPER_FIX_GUARD_RULES}` : "";
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {
@@ -2729,7 +2763,7 @@ export class Orchestrator {
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
       results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, turn });
     } else {
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       const context = lastContext || await ctxFor();

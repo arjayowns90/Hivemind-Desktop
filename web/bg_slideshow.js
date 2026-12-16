@@ -8,6 +8,9 @@
 //  - Main Chat: settings.threadBackgrounds[threadId] (this chat) > settings.projectBackgrounds[projectId] (every chat of
 //    that project) > zoneBackgrounds.main_chat > the global background.
 //  - Two layers per host (::before / ::after) swap with Crossfade, Ken Burns zoom, Slide, Blur dissolve or Instant.
+//  - v1.3.10 Image animation (BG_ANIMATIONS): a slow, endless back-and-forth pan / zoom of the image inside its host
+//    (background-position + the CSS `scale` property, so it never fights the Slide / Ken Burns `transform`). Sidebar
+//    zones default to "pan_zoom"; every other target follows the global animation (default "none").
 //  - Zero work while hidden: every timer stops on document.hidden (minimised / background window) and resumes on show.
 // Pure helpers (top of file) are exported for Node tests; the DOM parts only run in the browser.
 import { edgeSideOf } from "./auto_hide.js";
@@ -15,7 +18,24 @@ import { edgeSideOf } from "./auto_hide.js";
 export const HANG_PRESETS = Object.freeze([[15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"], [900, "15m"], [1800, "30m"], [3600, "1h"]]);
 export const TRANSITIONS = Object.freeze([["crossfade", "Crossfade"], ["kenburns", "Ken Burns zoom"], ["slide", "Slide"], ["blur", "Blur dissolve"], ["instant", "Instant"]]);
 export const BG_MODE_LABELS = Object.freeze([["none", "None"], ["pattern", "Pattern"], ["image", "Image"], ["slideshow", "Folder slideshow"]]);
-export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true });
+export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true, animation: "none", animationSec: 32 });
+/** v1.3.10 Image animations (id, label). Each one glides back and forth (alternate, ease-in-out) without a hard jump. */
+export const BG_ANIMATIONS = Object.freeze([["none", "None (static)"], ["pan_zoom", "Pan & Zoom (Left ↔ Right)"], ["pan_lr", "Pan Left → Right"], ["pan_rl", "Pan Right → Left"], ["pan_tb", "Pan Top → Bottom"], ["pan_bt", "Pan Bottom → Top"], ["pan_diag_lr", "Pan Diagonal ↘"], ["pan_diag_rl", "Pan Diagonal ↙"], ["zoom_in", "Slow Zoom In"], ["zoom_out", "Slow Zoom Out"]]);
+export const BG_ANIMATION_IDS = Object.freeze(BG_ANIMATIONS.map(([id]) => id));
+/** Pan cycle length in seconds: default and clamp range. */
+export const BG_ANIM_SEC_DEFAULT = 32;
+export const BG_ANIM_SEC_RANGE = Object.freeze([8, 120]);
+/** Zones whose image / slideshow pans by default (narrow columns would otherwise only ever show the image centre). */
+export const BG_ANIM_ZONE_DEFAULTS = Object.freeze({ left_sidebar: "pan_zoom", right_sidebar: "pan_zoom" });
+/** A valid animation id, or `fallback`. */
+export const bgAnimId = (v, fallback = "none") => (BG_ANIMATION_IDS.includes(v) ? v : fallback);
+/** Pan cycle seconds clamped to 8..120 (default 32). */
+export function bgAnimSec(v) {
+  const n = Math.round(Number(v));
+  if (v == null || v === "" || !Number.isFinite(n)) return BG_ANIM_SEC_DEFAULT;
+  return Math.min(BG_ANIM_SEC_RANGE[1], Math.max(BG_ANIM_SEC_RANGE[0], n));
+}
+export const bgAnimLabel = (id) => (BG_ANIMATIONS.find(([k]) => k === id) || BG_ANIMATIONS[0])[1];
 /** v1.3.x Whole-zone background targets, in the order Settings lists them (Global is the section above). */
 export const BG_ZONES = Object.freeze([["left_sidebar", "Left Sidebar"], ["right_sidebar", "Right Sidebar"], ["main_chat", "Main Chat"]]);
 export const BG_ZONE_IDS = Object.freeze(BG_ZONES.map(([id]) => id));
@@ -47,10 +67,14 @@ export function effectiveZoneBg(zoneId, settings = {}) {
   if (!o || !o.mode || o.mode === "global") return { source: "global" };
   return entryBg("zone", o, settings, id);
 }
+/** The animation a target uses when its entry has none saved: sidebar zones pan & zoom, the rest follow the global one. */
+export const defaultAnimationFor = (ownerId, settings = {}) => (Object.hasOwn(BG_ANIM_ZONE_DEFAULTS, ownerId) ? BG_ANIM_ZONE_DEFAULTS[ownerId] : bgAnimId(slideshowOf(settings).animation));
 /** One override entry with the global slideshow fields filled in. */
 function entryBg(source, o, settings, ownerId) {
   const g = slideshowOf(settings);
-  return { source, ownerId, mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 100, blur: o.blur ?? 0 };
+  return { source, ownerId, mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 100, blur: o.blur ?? 0,
+    animation: BG_ANIMATION_IDS.includes(o.animation) ? o.animation : defaultAnimationFor(source === "zone" ? ownerId : null, settings),
+    animationSec: bgAnimSec(o.animationSec ?? g.animationSec) };
 }
 const scopedEntry = (settings, map, id) => { const o = id && isObj(settings?.[map]) && Object.hasOwn(settings[map], id) ? settings[map][id] : null; return o && o.mode && o.mode !== "global" ? o : null; };
 
@@ -132,10 +156,21 @@ export function zoneOfPanel(panelId, root) {
  * createSlideHost(el, { loadList(folder), withToken, now }) -> { setImage(url, opts), setSlideshow(cfg), next(), prev(),
  * setPaused(b), suspend(b), clear(), status() }. The host element gets data-bgs-a / data-bgs-b ("in" | "out" | "wait")
  * and CSS variables --bgs-a / --bgs-b / --bgs-ms / --bgs-hold / --bgs-op / --bgs-blur.
+ * v1.3.10 image animation: data-bgs-anim (a BG_ANIMATIONS id, absent for "none") + --bgs-anim-s (cycle seconds), and
+ * data-bgs-suspended="true" while hidden or paused (CSS pauses the animation: zero work while nobody can see it).
+ * setAnimation(id, sec) changes it live without reloading or restarting the slideshow.
  */
 export function createSlideHost(el, { loadList, withToken = (u) => u, onChange = () => {} } = {}) {
   let front = "a"; let timer = null; let cfg = null; let list = []; let order = []; let pos = -1; let suspended = false; let paused = false; let seq = 0; let mode = "off";
+  let anim = "none"; let animSec = BG_ANIM_SEC_DEFAULT;
   const set = (k, v) => { if (v == null) el.style.removeProperty(k); else el.style.setProperty(k, v); };
+  const syncSuspended = () => { if (mode !== "off" && (suspended || (mode === "slideshow" && paused))) el.dataset.bgsSuspended = "true"; else delete el.dataset.bgsSuspended; };
+  function applyAnim(id = anim, sec = animSec) {
+    anim = bgAnimId(id); animSec = bgAnimSec(sec);
+    if (mode !== "off" && anim !== "none") { el.dataset.bgsAnim = anim; set("--bgs-anim-s", `${animSec}s`); }
+    else { delete el.dataset.bgsAnim; set("--bgs-anim-s", null); }
+    syncSuspended();
+  }
   const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
   function show(url, tr = cfg?.transition || "crossfade", ms = cfg?.transitionMs ?? 1200) {
     const back = front === "a" ? "b" : "a";
@@ -173,6 +208,7 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
       const same = mode === "slideshow" && cfg && cfg.folder === next.folder && (cfg.includeSubfolders !== false) === (next.includeSubfolders !== false);
       cfg = { ...DEFAULT_SLIDESHOW, ...next }; mode = "slideshow"; paused = Boolean(cfg.paused);
       set("--bgs-op", next.opacity != null ? String(next.opacity / 100) : null); set("--bgs-blur", next.blur ? `${next.blur}px` : null);
+      applyAnim(next.animation, next.animationSec);
       if (same && list.length) { arm(); onChange(); return; }
       stop(); seq++;
       try { list = (await loadList(cfg.folder, cfg.includeSubfolders !== false)) || []; } catch { list = []; }
@@ -180,20 +216,22 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
       order = cfg.order === "shuffle" ? shuffledOrder(list.length) : list.map((_, i) => i); pos = -1;
       if (list.length) await step(1); else onChange();
     },
-    setImage(url, { opacity = null, blur = 0 } = {}) {
+    setImage(url, { opacity = null, blur = 0, animation = "none", animationSec = BG_ANIM_SEC_DEFAULT } = {}) {
       stop(); seq++; mode = "image"; list = []; cfg = { ...DEFAULT_SLIDESHOW, transition: "crossfade", transitionMs: 400 };
       set("--bgs-op", opacity != null ? String(opacity / 100) : null); set("--bgs-blur", blur ? `${blur}px` : null);
+      applyAnim(animation, animationSec);
       show(url, "crossfade", 400);
     },
     next: () => step(1), prev: () => step(-1),
-    setPaused(b) { paused = Boolean(b); if (cfg) cfg.paused = paused; arm(); onChange(); },
-    suspend(b) { suspended = Boolean(b); if (suspended) stop(); else arm(); },
+    setPaused(b) { paused = Boolean(b); if (cfg) cfg.paused = paused; syncSuspended(); arm(); onChange(); },
+    suspend(b) { suspended = Boolean(b); syncSuspended(); if (suspended) stop(); else arm(); },
+    setAnimation(id, sec = animSec) { applyAnim(id, sec); },
     clear() {
       stop(); seq++; mode = "off"; list = []; cfg = null;
-      el.classList.remove("bgs-host"); delete el.dataset.bgsA; delete el.dataset.bgsB; delete el.dataset.bgsTr;
-      for (const k of ["--bgs-a", "--bgs-b", "--bgs-ms", "--bgs-hold", "--bgs-op", "--bgs-blur"]) set(k, null);
+      el.classList.remove("bgs-host"); delete el.dataset.bgsA; delete el.dataset.bgsB; delete el.dataset.bgsTr; delete el.dataset.bgsAnim; delete el.dataset.bgsSuspended;
+      for (const k of ["--bgs-a", "--bgs-b", "--bgs-ms", "--bgs-hold", "--bgs-op", "--bgs-blur", "--bgs-anim-s"]) set(k, null);
     },
-    status: () => ({ mode, count: list.length, index: list.length ? order[pos] ?? 0 : -1, position: pos, paused, name: list.length && pos >= 0 ? list[order[pos]] : "" }),
+    status: () => ({ mode, animation: mode === "off" ? "none" : anim, animationSec: animSec, count: list.length, index: list.length ? order[pos] ?? 0 : -1, position: pos, paused, name: list.length && pos >= 0 ? list[order[pos]] : "" }),
     get element() { return el; },
   };
 }
@@ -239,6 +277,17 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     if (!global || global.element !== h) global = createSlideHost(h, { loadList, withToken, onChange: notify });
     global.setSlideshow(g);
   }
+  /** v1.3.10 global animation: the slideshow host, or #appBg itself for the single global image (CSS only animates it on body[data-surface="image"]). */
+  function applyGlobalAnim(s) {
+    const g = slideshowOf(s); const id = bgAnimId(g.animation); const sec = bgAnimSec(g.animationSec);
+    if (s.bgMode === "slideshow" && g.folder) global?.setAnimation(id, sec);
+    const bg = doc.getElementById?.("appBg"); if (!bg?.dataset) return;
+    const on = s.bgMode !== "slideshow" && id !== "none";
+    if (on) { bg.dataset.bgsAnim = id; bg.style?.setProperty("--bgs-anim-s", `${sec}s`); }
+    else { delete bg.dataset.bgsAnim; delete bg.dataset.bgsSuspended; bg.style?.removeProperty("--bgs-anim-s"); }
+  }
+  /** Settings minus the animation fields: changing only the animation never reloads / restarts a slideshow. */
+  const noAnim = (o) => { if (!isObj(o)) return o; const { animation, animationSec, ...rest } = o; return rest; };
   // Main Chat hosts (.dock-body of a chat pane): data-pbg + .pbg-veil. Sidebar zone hosts: .zbg-host + .zbg-layer.
   const clearHost = (h, layer = null) => {
     if (!h) return;
@@ -278,10 +327,10 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     for (const k of [...panels.keys()]) if (!keys.has(k)) drop(k);
     for (const { key: id, kind, zone, host, e } of want) {
       const cur = panels.get(id);
-      const key = JSON.stringify(e);
+      const key = JSON.stringify(noAnim(e));
       if (cur && (cur.host !== host || !host || !host.isConnected || (cur.layer && cur.layer.parentElement !== host))) drop(id);
       if (!host) continue;
-      if (panels.get(id)?.key === key) continue;
+      if (panels.get(id)?.key === key) { if (e.mode !== "none") panels.get(id).player.setAnimation(e.animation, e.animationSec); continue; }
       let entry = panels.get(id);
       if (!entry) {
         const layer = kind === "zone" ? makeLayer(host) : null;
@@ -293,15 +342,16 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       if (e.mode === "none") { entry.player.clear(); if (kind === "chat") host.querySelector?.(":scope > .pbg-veil")?.remove(); }
       else {
         if (kind === "chat") ensureVeil(host);
-        if (e.mode === "image") entry.player.setImage(withToken(entryImageUrl(id, e)), { opacity: e.opacity, blur: e.blur });
+        if (e.mode === "image") entry.player.setImage(withToken(entryImageUrl(id, e)), { opacity: e.opacity, blur: e.blur, animation: e.animation, animationSec: e.animationSec });
         else entry.player.setSlideshow(e);
       }
     }
   }
   function apply(settings = getSettings()) {
     const s = settings || {};
-    const sig = JSON.stringify([s.bgMode, s.bgSlideshow]);
+    const sig = JSON.stringify([s.bgMode, noAnim(s.bgSlideshow)]);
     if (sig !== lastSig) { lastSig = sig; applyGlobal(s); }
+    applyGlobalAnim(s);
     applyPanels(s);
   }
   /** Re-attach zone / chat layers after the dock re-renders (columns rebuilt, panels moved, tabs switched). */
@@ -312,7 +362,10 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-active"] });
   }
   // 0 % CPU / GPU in the background: stop every timer while the window is hidden / minimised
-  doc.addEventListener?.("visibilitychange", () => { const h = doc.hidden; global?.suspend(h); for (const p of panels.values()) p.player.suspend(h); });
+  doc.addEventListener?.("visibilitychange", () => {
+    const h = doc.hidden; global?.suspend(h); for (const p of panels.values()) p.player.suspend(h);
+    const bg = doc.getElementById?.("appBg"); if (bg?.dataset) { if (h && bg.dataset.bgsAnim) bg.dataset.bgsSuspended = "true"; else delete bg.dataset.bgsSuspended; }
+  });
 
   async function save(patch) {
     const s = await api("/api/settings", patch);
@@ -349,6 +402,13 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       if (mode === "global") { await save({ zoneBackgrounds: { [id]: null } }); toast(`${zoneLabel(id)} follows the global background`); }
       else await save({ zoneBackgrounds: { [id]: { mode } } });
     } catch (e) { toast(e.message, { error: true }); }
+  }
+  /** v1.3.10 save one zone's animation ("" / null = follow the default: Pan & Zoom for sidebars, the global one for Main Chat). */
+  async function setZoneAnimation(zoneId, animation) {
+    const id = bgZoneId(zoneId); if (!id) return;
+    if (effectiveZoneBg(id, getSettings() || {}).source !== "zone") { toast(`Set a ${zoneLabel(id)} image or folder first`, { error: true }); return; }
+    const v = BG_ANIMATION_IDS.includes(animation) ? animation : null;
+    try { await save({ zoneBackgrounds: { [id]: { animation: v } } }); } catch (e) { toast(e.message, { error: true }); }
   }
   async function setGlobal(patch) { try { await save(patch); } catch (e) { toast(e.message, { error: true }); } }
 
@@ -432,11 +492,21 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     const a = getAppearance() || {};
     return a.surface === "image" && a.bgImage ? "image" : a.surface === "pattern" ? "pattern" : "none";
   }
+  /** v1.3.10 the compact per-zone animation <select>: sidebars show their effective animation (Pan & Zoom by default),
+   *  Main Chat also offers "Follow global" (= no animation saved on the zone). Disabled until the zone has an image / slideshow. */
+  function zoneAnimSelectHtml(id, s) {
+    const e = effectiveZoneBg(id, s); const on = e.source === "zone" && e.mode !== "none";
+    const saved = isObj(s.zoneBackgrounds?.[id]) && BG_ANIMATION_IDS.includes(s.zoneBackgrounds[id].animation) ? s.zoneBackgrounds[id].animation : "";
+    const follow = !Object.hasOwn(BG_ANIM_ZONE_DEFAULTS, id);
+    const sel = follow ? saved : saved || BG_ANIM_ZONE_DEFAULTS[id];
+    const opts = (follow ? [["", `Follow global (${bgAnimLabel(bgAnimId(slideshowOf(s).animation))})`]] : []).concat(BG_ANIMATIONS);
+    return `<select class="pbg-anim" data-zbg-anim="${id}" aria-label="${esc(zoneLabel(id))} image animation" title="${on ? "Image animation" : "Set an image or folder first"}"${on ? "" : " disabled"}>${opts.map(([k, l]) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  }
   function zoneRowsHtml(s) {
     return BG_ZONES.map(([id, label]) => {
       const e = effectiveZoneBg(id, s); const on = e.source === "zone";
       return `<div class="pbg-row${on ? " on" : ""}" data-zbg-row="${id}"><span class="pbg-name">${esc(label)}</span><span class="pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(zoneBgSummary(id, s))}</span>
-        <span class="pbg-acts"><button type="button" class="btn sm" data-zbg-img="${id}">Image…</button><button type="button" class="btn sm" data-zbg-folder="${id}">Folder…</button><button type="button" class="btn sm ghost" data-zbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}"${on ? "" : " disabled"} title="Back to the global background">Reset</button></span></div>`;
+        <span class="pbg-acts">${zoneAnimSelectHtml(id, s)}<button type="button" class="btn sm" data-zbg-img="${id}">Image…</button><button type="button" class="btn sm" data-zbg-folder="${id}">Folder…</button><button type="button" class="btn sm ghost" data-zbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}"${on ? "" : " disabled"} title="Back to the global background">Reset</button></span></div>`;
     }).join("");
   }
   function projectRowsHtml(s) {
@@ -458,6 +528,10 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         <label class="field">Hang time <b class="rv" data-bgs-hangv>${fmtHang(g.intervalSec)}</b><span class="swatches bgs-hang">${HANG_PRESETS.map(([v, l]) => `<button type="button" class="swatch${v === g.intervalSec ? " on" : ""}" data-bgs-hang="${v}">${l}</button>`).join("")}<input type="number" class="bgs-custom" data-bgs-custom min="5" max="86400" step="1" value="${preset ? "" : g.intervalSec}" placeholder="custom s" aria-label="Custom hang time in seconds"></span></label>
         <label class="field">Transition<select data-bgs-trans>${TRANSITIONS.map(([k, l]) => `<option value="${k}"${k === g.transition ? " selected" : ""}>${l}</option>`).join("")}</select><small>How one image hands over to the next</small></label>
         <label class="field">Transition speed <b class="rv" data-bgs-msv>${(g.transitionMs / 1000).toFixed(1)}s</b><input type="range" class="rng" data-bgs-ms min="0" max="5000" step="100" value="${g.transitionMs}"><small>0–5 s</small></label>
+      </div>
+      <div class="grid3 bgs-anim-row">
+        <label class="field">Image animation<select data-bgs-anim>${BG_ANIMATIONS.map(([k, l]) => `<option value="${k}"${k === bgAnimId(g.animation) ? " selected" : ""}>${esc(l)}</option>`).join("")}</select><small>Slow pan / zoom of the single image or slideshow (Main Chat, projects and chats follow it)</small></label>
+        <label class="field">Pan speed <b class="rv" data-bgs-animv>${bgAnimSec(g.animationSec)}s</b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90" step="1" value="${Math.min(90, Math.max(10, bgAnimSec(g.animationSec)))}"><small>One sweep, 10–90 s</small></label>
       </div>
       <div class="bgs-ctl"><span class="swatches">${[["shuffle", "Shuffle"], ["sequential", "In order"]].map(([k, l]) => `<button type="button" class="swatch${k === g.order ? " on" : ""}" data-bgs-order="${k}">${l}</button>`).join("")}</span>
         <label class="chk bgs-sub"><input type="checkbox" data-bgs-sub${g.includeSubfolders !== false ? " checked" : ""}> Include subfolders</label>
@@ -517,6 +591,9 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     q("[data-bgs-next]")?.addEventListener("click", () => global?.next());
     q("[data-bgs-pause]")?.addEventListener("click", () => saveShow({ paused: !slideshowOf(getSettings()).paused }));
     q("[data-bgs-sub]")?.addEventListener("change", (e) => saveShow({ includeSubfolders: Boolean(e.target.checked) }));
+    q("[data-bgs-anim]")?.addEventListener("change", async (e) => { await saveShow({ animation: bgAnimId(e.target.value) }); redrawPanels(); });
+    q("[data-bgs-anim-sec]")?.addEventListener("input", (e) => { const v = q("[data-bgs-animv]"); if (v) v.textContent = `${bgAnimSec(e.target.value)}s`; });
+    q("[data-bgs-anim-sec]")?.addEventListener("change", (e) => saveShow({ animationSec: bgAnimSec(e.target.value) }));
     // browser (no native picker): a small inline path box under the row
     const askInline = (row) => new Promise((resolve) => {
       if (!row) return resolve(null);
@@ -535,6 +612,11 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         await setZoneFolder(b.dataset.zbgFolder, typed);
       } else if (b.dataset.zbgNone) await setZoneMode(b.dataset.zbgNone, "none");
       else if (b.dataset.zbgReset) await setZoneMode(b.dataset.zbgReset, "global");
+      redrawPanels();
+    });
+    q("[data-zbg-list]")?.addEventListener("change", async (e) => {
+      const sel = e.target.closest?.("select[data-zbg-anim]"); if (!sel) return;
+      await setZoneAnimation(sel.dataset.zbgAnim, sel.value);
       redrawPanels();
     });
     const projName = (id) => { try { return (getProjects() || []).find((p) => p.id === id)?.name || ""; } catch { return ""; } };
@@ -558,5 +640,5 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     return { redraw: () => { redrawPanels(); markGlobal(); } };
   }
 
-  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
+  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneAnimation, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
 }

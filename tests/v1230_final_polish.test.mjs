@@ -131,7 +131,7 @@ describe("v1.2.30 (b) folder slideshow validation + per-panel backgrounds", () =
   });
   test("settings validation: slideshow + zone overrides, aliases, reset to global, lenient migration", () => {
     const g = normalizeSlideshow({ folder, intervalSec: 300, transition: "kenburns", transitionMs: 900, order: "sequential", paused: true });
-    assert.deepEqual(g, { folder, intervalSec: 300, transition: "kenburns", transitionMs: 900, order: "sequential", paused: true, includeSubfolders: true });
+    assert.deepEqual(g, { folder, intervalSec: 300, transition: "kenburns", transitionMs: 900, order: "sequential", paused: true, includeSubfolders: true, animation: "none", animationSec: 32 }); // v1.3.10 animation defaults
     assert.throws(() => normalizeSlideshow({ folder: path.join(root, "nope") }), /not found/);
     assert.throws(() => normalizeSlideshow({ intervalSec: 2 }), /intervalSec/);
     assert.throws(() => normalizeSlideshow({ transition: "spin" }), /transition/);

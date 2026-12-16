@@ -2,9 +2,35 @@
 // the bottom of the newest message. It is one element behind #chatList inside the chat scroller, so it scrolls with the
 // text; it is never part of the list itself (the chat's smart re-render counts those children).
 // The size comes from the real message children only: the list's tall bottom padding (the 40 % rest room) never counts.
+// v1.3.10: only READING messages count (isReadingMessage). Status rows ("Queen Bee is thinking", live / finished bee
+// cards, diff / undo pill rows, permission + choice rows, the approval card) and a reply that has no text yet never
+// start or stretch the column, so it never hangs as an empty dark box below the newest real text.
 
-/** px the fade may run past the newest message's bottom edge (the text stays on the full tint, the fade ends just below). */
-export const BACKDROP_TAIL_PX = 28;
+/** px the fade may run past the newest message's bottom edge. The fade is centred on that edge (half in, half out),
+ *  like the side fades, so the column ends right at the text instead of hanging below it. */
+export const BACKDROP_TAIL_PX = 12;
+
+/** Chat rows that are status / activity, never reading text (main #chatList and split-pane .cp-list). */
+export const BACKDROP_STATUS_ROWS = ["empty", "typing", "cp-row", "perm-row", "choice-row", "msg-omitted", "approval-card"];
+const has = (el, sel) => Boolean(el?.querySelector?.(sel));
+
+/**
+ * True only for a laid-out chat message that already shows real text (or an image / chart). Status rows, worker
+ * (bee) cards, the thinking indicator and a reply whose body is still empty (or holds only its "Worked for…" steps bar / tool-step checklist card)
+ * return false. Works on the main chat (.msg) and the split-out chat panes / side preview (.sp-msg).
+ */
+export function isReadingMessage(el) {
+  const c = el?.classList;
+  if (!c || !(el.offsetHeight > 0) || !(c.contains("msg") || c.contains("sp-msg"))) return false;
+  if (BACKDROP_STATUS_ROWS.some((k) => c.contains(k))) return false;
+  if (el.hasAttribute?.("data-typing") || has(el, ".wcard, [data-typing]")) return false;
+  if (c.contains("editing")) return true; // the user's own message open in the Edit & Resend box
+  if (has(el, ".att-tiles img, .msg-body img, .msg-body figure, .msg-body video, .msg-body canvas")) return true; // image tiles / inline charts (never a footer icon)
+  const body = el.querySelector?.(".msg-body"); if (!body) return false;
+  let text = body.textContent || "";
+  for (const s of body.querySelectorAll?.(".msg-steps, .msg-worked, .step-card") || []) text = text.replace(s.textContent || "", "");
+  return text.trim().length > 0;
+}
 
 /**
  * Box + fade zones for the reading column, in the scroller's own px. `first` / `last` = { top, bottom } of the first and
@@ -24,7 +50,7 @@ export function backdropBox({ first, last, textL, textR, width, feather = 40, wi
   const fadeL = outL * 2;
   const fadeR = outR * 2;
   const up = Math.min(first.top, feather);
-  const tail = Math.min(BACKDROP_TAIL_PX, Math.round(feather * 0.75));
+  const tail = Math.min(BACKDROP_TAIL_PX, Math.round(feather / 2));
   const top = Math.round(first.top - up);
   const left = Math.round(edgeL - outL);
   const right = Math.round(edgeR + outR);
@@ -33,7 +59,7 @@ export function backdropBox({ first, last, textL, textR, width, feather = 40, wi
     width: Math.max(0, right - left),
     height: Math.round(last.bottom + tail) - top,
     fadeL: Math.round(fadeL), fadeR: Math.round(fadeR),
-    fadeT: Math.round(Math.min(feather, up)), fadeB: Math.min(feather, tail + 8),
+    fadeT: Math.round(Math.min(feather, up)), fadeB: Math.min(feather, tail * 2),
   };
 }
 
@@ -46,7 +72,7 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
   const measure = () => {
     raf = 0;
     const o = options() || {};
-    const kids = o.on === false ? [] : [...list.children].filter((c) => !c.classList.contains("empty") && c.offsetHeight > 0);
+    const kids = o.on === false ? [] : [...list.children].filter(isReadingMessage);
     const a = kids[0]; const z = kids[kids.length - 1];
     if (z !== watched) { if (watched) ro?.unobserve(watched); watched = z || null; if (z) ro?.observe(z); } // a reply that grows while it streams
     let box = null;
