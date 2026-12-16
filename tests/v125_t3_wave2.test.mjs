@@ -463,7 +463,7 @@ describe("5. bonus fixes", () => {
     assert.equal(safeReleaseUrl(`${gh}/someone-else/x/releases`, "your-org/hmd"), null);
   });
 
-  test("updater: opt-in, disabled under tests without an injected fetch, 6 h cache, never auto-downloads", async () => {
+  test("updater: ON by default, opt-out disables checks, disabled under tests without an injected fetch, 6 h cache, never auto-downloads", async () => {
     let fetches = 0; let now = 1_000_000;
     const gh = ["https://github", "com"].join(".");
     const fetchImpl = async (url, opts) => {
@@ -473,7 +473,7 @@ describe("5. bonus fixes", () => {
     };
     let settings = { check: false, repo: "your-org/hmd" };
     const u = createUpdateChecker({ currentVersion: "1.2.5", getSettings: () => settings, fetchImpl, now: () => now, env: {} });
-    assert.equal((await u.check()).enabled, false); assert.equal(fetches, 0, "OFF by default: no request at all");
+    assert.equal((await u.check()).enabled, false); assert.equal(fetches, 0, "when disabled: no request at all");
     settings = { check: true, repo: "your-org/hmd" };
     const s1 = await u.check();
     assert.deepEqual([s1.enabled, s1.updateAvailable, s1.latest, s1.url], [true, true, "1.3.0", `${gh}/your-org/hmd/releases/tag/v1.3.0`]);
@@ -488,6 +488,8 @@ describe("5. bonus fixes", () => {
     const f = await failing.check(); assert.equal(f.updateAvailable, false); assert.match(f.error, /offline/);
     const src = read("server", "updater.mjs");
     assert.doesNotMatch(src, /child_process|(?<!\.)\b(?:spawn|exec|execFile)\(|writeFile|createWriteStream/, "the checker never downloads or runs anything");
+    assert.match(src, /DEFAULT_UPDATE_SETTINGS\s*=\s*Object\.freeze\(\{\s*check:\s*true/, "automatic updates are ON by default");
+    assert.doesNotMatch(src, /DEFAULT_REPO\s*=\s*"your-org\//, "DEFAULT_REPO must point to the real official release repository, not a placeholder");
   });
 
   test("HTTP: /api/updates/check + settings + open (release page through the desktop launcher only)", async (t) => {
@@ -502,9 +504,11 @@ describe("5. bonus fixes", () => {
       },
     });
     t.after(() => s.close());
-    assert.equal((await s.get("/api/updates/check")).enabled, false, "opt-in");
     assert.equal((await s.req("/api/updates/check", undefined, { token: null })).status, 401);
     assert.equal((await s.req("/api/updates/open", {})).status, 409, "nothing to open before a check");
+    assert.equal(s.app.store.getUpdateSettings().check, true, "automatic updates ON by default");
+    assert.equal((await s.post("/api/updates/settings", { check: false })).status.enabled, false, "can disable automatic updates");
+    assert.equal((await s.get("/api/updates/check")).enabled, false, "disabled stays off");
     assert.equal((await s.req("/api/updates/settings", { repo: "bad repo!" })).status, 400);
     const r = await s.post("/api/updates/settings", { check: true, repo: "your-org/hmd" });
     assert.deepEqual([r.settings.check, r.status.updateAvailable, r.status.latest], [true, true, "9.9.9"]);
@@ -513,7 +517,9 @@ describe("5. bonus fixes", () => {
     assert.equal(opened.length, 1); assert.ok(JSON.stringify(opened[0].args).includes("/your-org/hmd/releases/tag/v9.9.9"));
     assert.match(read("web", "update_ui.js"), /`Update to v\$\{s\.latest\}`/); // v1.2.34: the pill is the one-click update button
     assert.match(read("web", "index.html"), /id="updatePill" hidden/);
-    assert.match(read("web", "settings_modal.js"), /Check GitHub for new releases/);
+    const sm = read("web", "settings_modal.js");
+    assert.match(sm, /Disable automatic updates/);
+    assert.doesNotMatch(sm, /data-upd-repo|GitHub repository/, "users must never have to type a GitHub repo address in Settings");
   });
 
   test("Review Council scorecards: Queen REVIEW_SCORES land on worker records (derived verdict when unscored)", async (t) => {
@@ -606,11 +612,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.3.2 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.3.3 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.2");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.2");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.2"$/m);
+    assert.equal(pkg.version, "1.3.3");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.3");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.3"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

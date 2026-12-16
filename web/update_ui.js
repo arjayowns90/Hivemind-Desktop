@@ -86,8 +86,8 @@ export function aboutUpdateHtml() {
 export function updateStatusLine(s) {
   if (!s) return "";
   if (s.error) return `Check failed: ${s.error}`;
-  if (!s.repo) return "Set the GitHub repository first (Settings › Profile, Data & Sync)";
-  if (!s.enabled) return s.reason || "Update check is off";
+  if (!s.repo) return "Update source unavailable";
+  if (!s.enabled) return s.reason || "Automatic updates are disabled";
   if (s.updateAvailable) return s.assetUrl ? `v${s.latest} is available` : `v${s.latest} is available, but it has no Windows installer`;
   return s.latest ? `Up to date (v${s.current})` : "";
 }

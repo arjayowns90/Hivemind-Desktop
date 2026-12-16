@@ -1,17 +1,17 @@
-// v1.2.5 opt-in GitHub Releases update check. One small GET to the public GitHub API (releases/latest of the repository
-// configured in Settings or HIVEMIND_UPDATE_REPO), a short timeout and a 6-hour cache. This module never downloads or
-// runs anything: it only reports the newer version and its official Windows setup asset. v1.2.34: the user's click on
-// "Update to vX.Y.Z" hands that asset to update_installer.mjs.
-// Disabled under `node --test` (unless a fetch is injected) and whenever the user has not opted in.
+// GitHub Releases update check. One small GET to the public GitHub API (releases/latest of the official repository),
+// a short timeout and a 6-hour cache. Automatic update checks are ON by default and can be disabled in Settings.
+// This module never downloads or runs anything: it only reports the newer version and its official Windows setup asset.
+// v1.2.34: the user's click on "Update to vX.Y.Z" hands that asset to update_installer.mjs.
+// Disabled under `node --test` (unless a fetch is injected) and whenever the user disables automatic updates.
 
 export const UPDATE_CACHE_MS = 6 * 60 * 60 * 1000;
 export const UPDATE_TIMEOUT_MS = 4000;
 /** The only two hosts the update check ever touches (public GitHub API + the release page in the user's browser). */
 export const GITHUB_API = "https://api.github.com";
 export const GITHUB_WEB = "https://github.com";
-/** Official default repository for release updates (locked unless allowCustomRepo: true in tests). */
-export const DEFAULT_REPO = "your-org/Hivemind-Desktop";
-export const DEFAULT_UPDATE_SETTINGS = Object.freeze({ check: false, repo: "" });
+/** Official repository for Hivemind Desktop release updates (locked unless allowCustomRepo: true in tests). */
+export const DEFAULT_REPO = "arjayowns90/Hivemind-Desktop";
+export const DEFAULT_UPDATE_SETTINGS = Object.freeze({ check: true, repo: "" });
 export const RELEASE_NOTES_MAX = 8000;
 /** owner/repo (GitHub naming rules, no URL parts). */
 export const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
@@ -164,12 +164,12 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
     let s = DEFAULT_UPDATE_SETTINGS;
     try { s = { ...DEFAULT_UPDATE_SETTINGS, ...(getSettings() || {}) }; } catch { /* defaults */ }
     const repo = allowCustomRepo
-      ? (parseRepo(env.HIVEMIND_UPDATE_REPO) || parseRepo(s.repo))
+      ? (parseRepo(env.HIVEMIND_UPDATE_REPO) || parseRepo(s.repo) || DEFAULT_REPO)
       : (parseRepo(env.HIVEMIND_UPDATE_REPO) || DEFAULT_REPO);
     const off = env.HIVEMIND_NO_UPDATE_CHECK === "1";
     const on = Boolean(s.check) || (manualRepo !== null && manualRepo === repo);
     const enabled = on && !off && !underTest && typeof doFetch === "function";
-    const reason = underTest ? "disabled under tests" : off ? "disabled by HIVEMIND_NO_UPDATE_CHECK" : !on ? "update check is off (Settings › Profile, Data & Sync)" : !repo ? "no GitHub repository configured" : null;
+    const reason = underTest ? "disabled under tests" : off ? "disabled by HIVEMIND_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile, Data & Sync)" : !repo ? "update source unavailable" : null;
     return { enabled: enabled && Boolean(repo), configured: Boolean(repo), repo: repo || null, current: String(currentVersion || ""), reason };
   };
   const status = () => {

@@ -16,6 +16,7 @@ import { applyPlannedOps, StateStore, normalizeSafety, DEFAULT_SAFETY, renameWit
 import { parseQueenOutput, buildQueenContext, Orchestrator } from "../server/orchestrator.mjs";
 import * as runners from "../server/runners.mjs";
 import { startServer } from "../server/index.mjs";
+import { DEFAULT_REPO } from "../server/updater.mjs";
 
 // Deterministic hardware for test servers: plenty of free RAM, no GPU probes (anti-lockup guards never block here).
 const TEST_HARDWARE = Object.freeze({ probe: async () => ({ cpuModel: "Test CPU", cpuCores: 8, totalRamGb: 64, gpuModel: null, vramTotalGb: null }), freemem: () => 48 * 1024 ** 3, totalmem: () => 64 * 1024 ** 3, gpuLiveProbe: async () => null });
@@ -790,7 +791,7 @@ describe("account safety guards", () => {
       // v1.2.30 live Claude / Fable usage: the same read-only Claude Code OAuth usage endpoint the Claude Code app uses
       // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
       "claude_oauth_usage.mjs": ["https://api.anthropic.com/api/oauth/usage"],
-      // v1.3.2 live Codex / GPT Plus usage: the same read-only ChatGPT wham/usage OAuth endpoint the Codex app uses
+      // v1.3.3 live Codex / GPT Plus usage: the same read-only ChatGPT wham/usage OAuth endpoint the Codex app uses
       // (5 s timeout, no tokens spent; off under the test runner unless a test injects a mock fetch).
       "codex_oauth_usage.mjs": ["https://chatgpt.com/backend-api/wham/usage"],
       // v1.2.34 Voice Engine: Edge Online TTS talks to wss://speech.platform.bing.com (wss, not matched here); the only
@@ -1526,8 +1527,13 @@ describe("privacy", () => {
     assert.ok(rel.filter((r) => r.startsWith("docs/") && r.endsWith(".md")).length >= 2, "privacy scan covers every docs/**/*.md");
     const hits = [];
     for (const f of files) {
+      const relPath = path.relative(ROOT, f).replace(/\\/g, "/");
       const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
-      lines.forEach((l, i) => { for (const r of rules) if (r.re.test(l)) hits.push(`${path.relative(ROOT, f)}:${i + 1}: ${r.why}`); });
+      lines.forEach((l, i) => {
+        // server/updater.mjs embeds the app's own public official GitHub Releases slug (DEFAULT_REPO).
+        const line = relPath === "server/updater.mjs" ? l.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop") : l;
+        for (const r of rules) if (r.re.test(line)) hits.push(`${relPath}:${i + 1}: ${r.why}`);
+      });
     }
     assert.deepEqual(hits, []);
   });

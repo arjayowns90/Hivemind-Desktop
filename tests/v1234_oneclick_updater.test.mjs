@@ -379,12 +379,13 @@ describe("real server + headless Chrome", { skip: BROWSER ? false : "no Chrome /
   });
   after(async () => { gate?.(); await page?.close(); await demo?.close(); await rmDirRetry(demo?.dataDir); });
 
-  test("HTTP: token needed, 409 before a check", async () => {
+  test("HTTP: token needed, 409 before a check, ON by default, disable stops automatic checks", async () => {
     assert.equal((await fetch(`${demo.url}/api/updates/install`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
     assert.equal((await call("/api/updates/install", {})).status, 409);
     assert.equal((await call("/api/updates/cancel", {})).status, 409);
-    assert.equal((await (await call("/api/updates")).json()).enabled, false, "opt-in");
+    assert.equal(demo.app.store.getUpdateSettings().check, true, "automatic updates ON by default");
     demo.app.store.setUpdateSettings({ check: false, repo: REPO });
+    assert.equal((await (await call("/api/updates")).json()).enabled, false, "disabled stops automatic check");
   });
 
   test("Settings › About: 'Check for updates' finds it; the same button shows there and in the top bar", async () => {

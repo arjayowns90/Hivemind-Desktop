@@ -748,28 +748,34 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     }
   }
 
-  // v1.2.5 opt-in GitHub Releases update check (OFF by default; one small request every 6 h at most, never downloads)
+  // v1.3.3 automatic updates ON by default (single opt-out toggle; official repo built in, zero manual setup)
   function updatesHtml(u = {}) {
-    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Optional: check the project's GitHub Releases for a newer version (one small request at most every 6 hours). Nothing is ever downloaded or installed by itself — an <b>Update</b> button appears in the top bar, and one click installs it and restarts the app.</p>
-      <div class="grid2">${tog("data-upd-check", Boolean(u.check), "Check GitHub for new releases", "Off by default")}
-      <label class="field">GitHub repository<input type="text" data-upd-repo maxlength="140" placeholder="owner/repo" value="${esc(u.repo || "")}" spellcheck="false" autocomplete="off"><small>owner/repo of the Hivemind Desktop releases you install</small></label></div>
-      <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><span class="set-msg" data-upd-msg></span></div></div>`;
+    const disabled = u?.check === false;
+    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks automatically for newer Hivemind Desktop releases (at most once every 6 hours). Nothing is downloaded or installed by itself — an <b>Update</b> button appears in the top bar, and one click installs it and restarts the app.</p>
+      <div class="grid2">${tog("data-upd-disable", disabled, "Disable automatic updates", "Automatic update checks are on by default")}</div>
+      <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button><span class="set-msg" data-upd-msg></span></div></div>`;
   }
   function wireUpdates(c) {
     const box = c.querySelector("[data-updates]"); if (!box) return;
     const msg = box.querySelector("[data-upd-msg]");
+    const go = box.querySelector("[data-upd-go]");
     const show = (s) => {
       onUpdateStatus(s);
+      if (go) {
+        const text = s?.enabled && s?.updateAvailable && s?.latest ? `Update to v${s.latest}` : "";
+        go.hidden = !text;
+        go.textContent = text;
+      }
       msg.classList.toggle("err", Boolean(s?.error));
-      msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Update check is off") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
+      msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Automatic updates are disabled") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
     };
     const save = async (patch) => {
       try { const r = await api("/api/updates/settings", patch); const st = getState(); if (st?.settings) st.settings.updates = r.settings; show(r.status); }
       catch (e) { msg.classList.add("err"); msg.textContent = e.message; }
     };
-    box.querySelector("[data-upd-check]").onchange = (e) => save({ check: e.target.checked });
-    box.querySelector("[data-upd-repo]").onchange = (e) => save({ repo: e.target.value.trim() });
-    box.querySelector("[data-upd-now]").onclick = async () => { msg.textContent = "Checking…"; try { show(await api("/api/updates/check?force=1")); } catch (e) { msg.classList.add("err"); msg.textContent = e.message; } };
+    if (go) go.onclick = () => onInstallUpdate();
+    box.querySelector("[data-upd-disable]").onchange = (e) => save({ check: !e.target.checked });
+    box.querySelector("[data-upd-now]").onclick = async () => { msg.classList.remove("err"); msg.textContent = "Checking…"; try { show(await api("/api/updates/check?force=1&manual=1")); } catch (e) { msg.classList.add("err"); msg.textContent = e.message; } };
   }
 
   function panelRows() {

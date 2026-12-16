@@ -167,9 +167,9 @@ describe("v1.2.30 wiring, version, changelog", () => {
     assert.match(app, /data-all-finished[^\n]*beesFinishedShown = Infinity/);
     assert.match(app, /finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter/);
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.2");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.2");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.2"$/m);
+    assert.equal(pkg.version, "1.3.3");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.3");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.3"$/m);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.30$/m);
     assert.ok(pkg.scripts.test.includes("tests/v1230_bee_history_pagination.test.mjs"));
   });

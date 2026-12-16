@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.3
+
+**Automatic Updates Out of the Box**
+- **Fixed:** Automatic update checks are now ON by default and point directly to the official Hivemind Desktop release repository out of the box (fixing `"Check failed: no published release yet"`).
+- **Changed:** Replaced the opt-in toggle and manual GitHub repository text box in Settings → Profile, Data & Sync with a single **"Disable automatic updates"** opt-out switch, plus a **"Check now"** button that works on demand even when automatic checks are disabled.
+
 ## v1.3.2
 
 **Live Usage Bar Accuracy & Pace Markers**
