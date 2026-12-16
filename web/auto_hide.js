@@ -281,7 +281,7 @@ export function edgeSideOf(cell, root) {
 const panelsIn = (cell) => [...cell.querySelectorAll(".dock-tab[data-panel]")].map((t) => t.dataset.panel)
   .concat([...cell.querySelectorAll(".dock-pane[data-active]")].map((p) => p.dataset.active));
 
-export function createAutoHide(root, { storage = globalThis.localStorage, isMenuOpen, isHeld, isBrowserMode = () => false, beforeOpen = null, afterClose = null, titleOf = (id) => id, isLocked = () => false, onLayout = () => {}, keep = ["chat"] } = {}) {
+export function createAutoHide(root, { storage = globalThis.localStorage, isMenuOpen, isHeld, isBrowserMode = () => false, beforeOpen = null, afterClose = null, titleOf = (id) => id, isLocked = () => false, onLayout = () => {}, syncFlex = null, keep = ["chat"] } = {}) {
   let wanted = readAutoHide(storage);
   let units = []; let openAnchor = null;
   const save = () => { try { if (wanted.length) storage.setItem(AUTO_HIDE_KEY, JSON.stringify(wanted)); else storage.removeItem(AUTO_HIDE_KEY); } catch { /* storage blocked */ } };
@@ -332,10 +332,12 @@ export function createAutoHide(root, { storage = globalThis.localStorage, isMenu
     for (const u of units) {
       u.reveal.destroy(); u.strip.remove(); u.bgClip?.remove();
       u.cell.classList.remove("ah-cell"); delete u.cell.dataset.ah; u.cell.style.removeProperty("--ah-size"); u.panel?.classList.remove("ah-panel");
+      if (u.origFlex) u.cell.style.flex = u.origFlex;
       for (const k of ["--ah-bg-x", "--ah-bg-y", "--ah-bg-w", "--ah-bg-h", "--ah-slide-img"]) u.panel?.style.removeProperty(k);
       u.line?.classList.remove("ah-line"); u.grow?.classList.remove("ah-grow");
     }
     units = [];
+    syncFlex?.();
     syncOpenState();
   }
   const syncSlideImg = (panel) => {
@@ -346,15 +348,27 @@ export function createAutoHide(root, { storage = globalThis.localStorage, isMenu
     const v = g.style.getPropertyValue(active).trim();
     if (v) panel.style.setProperty("--ah-slide-img", v);
   };
+  /** Exact column share before tucking: real measured share when visible, or flex-grow share if layout hasn't painted yet. */
+  function measureShare(cell, side) {
+    const parent = cell.parentElement;
+    const total = along(parent, side);
+    const cur = along(cell, side);
+    if (total > STRIP_PX * 4 && cur > STRIP_PX + 2) return cur / total;
+    const sibs = cellsOf(parent);
+    const g = parseFloat(cell.style.flexGrow) || 0;
+    const sum = sibs.reduce((a, c) => a + (parseFloat(c.style.flexGrow) || 0), 0);
+    if (g > 0 && sum > 0) return g / sum;
+    return cur / Math.max(1, total);
+  }
   /** Re-tuck after every dock render (the dock rebuilds its columns each time). */
   function apply() {
     const wasOpen = openAnchor; clear();
     if (!wanted.length) return;
     const found = [];
-    for (const id of wanted) { const e = edgeCell(id); if (e && !found.some((f) => f.cell === e.cell)) found.push({ ...e, id }); }
-    for (const f of found) f.share = along(f.cell, f.side) / Math.max(1, along(f.cell.parentElement, f.side)); // measured before anything is tucked
+    for (const id of wanted) { const e = edgeCell(id); if (e && !found.some((f) => f.cell === e.cell)) found.push({ ...e, id, origFlex: e.cell.style.flex }); }
+    for (const f of found) f.share = measureShare(f.cell, f.side); // measured before anything is tucked
     for (const f of found) {
-      const { cell, side, id } = f; const box = cell.parentElement; const panel = cell.firstElementChild;
+      const { cell, side, id, origFlex } = f; const box = cell.parentElement; const panel = cell.firstElementChild;
       const kids = [...box.children]; const i = kids.indexOf(cell);
       const line = side === "left" || side === "top" ? kids[i + 1] : kids[i - 1];
       const strip = makeStrip(root.ownerDocument, side, titleOf(id));
@@ -363,7 +377,7 @@ export function createAutoHide(root, { storage = globalThis.localStorage, isMenu
       panel.prepend(bgClip);
       cell.classList.add("ah-cell"); cell.dataset.ah = side; panel.classList.add("ah-panel"); cell.prepend(strip);
       if (line?.classList.contains("dock-splitter")) line.classList.add("ah-line");
-      const unit = { ...f, panel, strip, bgClip, line, grow: null, sizePx: 200 };
+      const unit = { ...f, origFlex, panel, strip, bgClip, line, grow: null, sizePx: 200 };
       unit.reveal = createReveal({
         host: cell, panel, side, getReach: () => unit.sizePx * z(cell), isBrowserMode, beforeOpen, afterClose, isMenuOpen, isHeld, startOpen: wasOpen === id,
         onChange: (on) => { if (on) syncSlideImg(panel); openAnchor = on ? id : openAnchor === id ? null : openAnchor; syncOpenState(); },
@@ -384,7 +398,7 @@ export function createAutoHide(root, { storage = globalThis.localStorage, isMenu
     const bgEl = doc.getElementById("appBg");
     const bgR = bgEl ? bgEl.getBoundingClientRect() : { left: 0, top: 0, width: doc.documentElement.clientWidth || 1440, height: doc.documentElement.clientHeight || 900 };
     for (const u of units) {
-      const total = along(u.cell.parentElement, u.side); const min = u.side === "left" || u.side === "right" ? 180 : 90;
+      const total = along(u.cell.parentElement, u.side); const min = u.side === "left" || u.side === "right" ? 48 : 36;
       const px = Math.round(Math.min(total * 0.9, Math.max(min, u.share * total)));
       u.sizePx = px;
       u.cell.style.setProperty("--ah-size", `${px}px`);

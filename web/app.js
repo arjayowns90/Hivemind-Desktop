@@ -4489,6 +4489,7 @@ function connect() {
     }
   });
   on("update_progress", (d) => { if (!POPOUT) updateUi.progress(d); }); // v1.2.34 one-click update
+  on("update_status", (d) => { if (!POPOUT) renderUpdatePill(d); }); // v1.3.5 live SSE push when a new release lands
   on("planned", () => loadPlanned());
   // v1.2.29 Start / Stop Work timers: live strip updates + a toast and desktop notification when one fires
   on("workTimers", (d) => workTimersUi.setView(d));
@@ -4779,6 +4780,7 @@ if (!POPOUT) {
     isBrowserMode: () => browserPanel.isActive(),
     titleOf: (id) => PANEL_TITLES[id] || chatPaneTitle(id),
     keep: ["chat"],
+    syncFlex: () => dock.syncCellFlex(),
     onLayout: afterLayoutShift,
   });
   $("#dock").addEventListener("hmd-autohide", () => afterLayoutShift());
@@ -4984,8 +4986,12 @@ async function checkUpdates({ force = false } = {}) {
   setInterval(() => { if (!document.hidden) refreshProviders(); }, 60_000);
   bus.emit("ready", true);
   loadQueue();
-  // v1.2.5: never blocks startup; the server answers from its 6 h cache (and does nothing unless the user opted in)
-  if (!POPOUT) { setTimeout(() => checkUpdates(), 5000); setInterval(() => checkUpdates(), 6 * 60 * 60 * 1000); }
+  // v1.3.5: never blocks startup; checks every 5 min (ETag 304 = 0 quota), on focus, and receives live SSE update_status pushes
+  if (!POPOUT) {
+    setTimeout(() => checkUpdates(), 5000);
+    setInterval(() => checkUpdates(), 5 * 60 * 1000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdates(); });
+  }
   // v1.2.3 Wave 3: first launch -> Welcome card (never in demo / screenshot runs or popped-out panel windows).
   if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
     markTourCompleted(); // shown exactly once, even if the app is closed mid-tour

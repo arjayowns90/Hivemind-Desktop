@@ -522,6 +522,79 @@ describe("5. bonus fixes", () => {
     assert.doesNotMatch(sm, /data-upd-repo|GitHub repository/, "users must never have to type a GitHub repo address in Settings");
   });
 
+  test("v1.3.5 updater: 5-minute ETag/304 conditional checks and live SSE update_status push", async (t) => {
+    assert.equal(UPDATE_CACHE_MS, 5 * 60 * 1000);
+    let now = 1_000_000;
+    const seenHeaders = [];
+    let stage = 0;
+    const gh = ["https://github", "com"].join(".");
+    const u = createUpdateChecker({
+      currentVersion: "1.3.4",
+      getSettings: () => ({ check: true, repo: "your-org/hmd" }),
+      now: () => now,
+      env: {},
+      fetchImpl: async (_url, opts) => {
+        seenHeaders.push(opts.headers);
+        if (stage === 0) {
+          stage = 1;
+          return { ok: true, status: 200, headers: new Headers({ etag: '"e1"' }), json: async () => ({ tag_name: "v1.3.4", html_url: `${gh}/your-org/hmd/releases/tag/v1.3.4` }) };
+        }
+        if (stage === 1) {
+          stage = 2;
+          return { ok: false, status: 304, headers: new Headers({ etag: '"e1"' }), json: async () => { throw new Error("no body"); } };
+        }
+        return { ok: true, status: 200, headers: new Headers({ etag: '"e2"' }), json: async () => ({ tag_name: "v1.3.5", html_url: `${gh}/your-org/hmd/releases/tag/v1.3.5` }) };
+      },
+    });
+    const r0 = await u.check();
+    assert.equal(r0.updateAvailable, false);
+    now += UPDATE_CACHE_MS + 1;
+    const r1 = await u.check();
+    assert.equal(seenHeaders[1]["if-none-match"], '"e1"', "sends ETag on refresh");
+    assert.equal(r1.latest, "1.3.4", "304 Not Modified preserves cached result");
+    assert.equal(r1.error, null, "304 is not an error");
+    now += UPDATE_CACHE_MS + 1;
+    const r2 = await u.check();
+    assert.equal(r2.updateAvailable, true);
+    assert.equal(r2.latest, "1.3.5");
+
+    // Live SSE push when server background poll detects a new release
+    let releaseVersion = "v1.3.4";
+    const s = await makeServer({
+      providers: { fable: queenProv() }, startRun: () => ({ runId: "r", promise: Promise.resolve({ ok: true, text: reply("x") }) }),
+      extra: {
+        allowCustomRepo: true,
+        updatePollMs: 40,
+        updateFetch: async () => ({ ok: true, status: 200, json: async () => ({ tag_name: releaseVersion, html_url: `${gh}/your-org/hmd/releases/tag/${releaseVersion}` }) }),
+      },
+    });
+    t.after(() => s.close());
+    const ac = new AbortController();
+    t.after(() => ac.abort());
+    const sse = await fetch(`${s.app.url}/api/events`, { headers: { "x-hivemind-token": s.app.accessToken }, signal: ac.signal });
+    const reader = sse.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let pushed = null;
+    releaseVersion = "v9.9.9";
+    const deadline = Date.now() + 2500;
+    while (!pushed && Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const m = /event: update_status\ndata: ([^\n]+)\n/.exec(buf);
+      if (m) {
+        const raw = JSON.parse(m[1]);
+        const j = raw?.data ?? raw;
+        if (j.updateAvailable && j.latest === "9.9.9") pushed = j;
+        else buf = buf.slice(m.index + m[0].length);
+      }
+    }
+    ac.abort();
+    assert.ok(pushed && pushed.updateAvailable && pushed.latest === "9.9.9", "server pushed update_status over SSE automatically");
+    assert.match(read("web", "app.js"), /on\("update_status"/);
+  });
+
   test("Review Council scorecards: Queen REVIEW_SCORES land on worker records (derived verdict when unscored)", async (t) => {
     assert.deepEqual(parseQueenOutput('REPLY_TO_USER:\nok\nDISPATCH_PLAN:\n[]\nREVIEW_SCORES:\n```json\n[{"workerId":"w1","score":8,"verdict":"Approve","notes":"solid"}]\n```').reviews, [{ workerId: "w1", score: 8, verdict: "approve", notes: "solid" }]);
     assert.equal(parseQueenOutput("REPLY_TO_USER:\nok\nREVIEW_SCORES:\n[]").reply, "ok", "the reply stops at REVIEW_SCORES");
@@ -612,11 +685,11 @@ describe("5. bonus fixes", () => {
 
 // ================================================================================== 6. hard constraints
 describe("6. hard constraints", () => {
-  test("version 1.3.4 everywhere, zero dependencies, suite wired into npm test", () => {
+  test("version 1.3.5 everywhere, zero dependencies, suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.4");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.4");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.4"$/m);
+    assert.equal(pkg.version, "1.3.5");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.5");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.5"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v125_t3_wave2.test.mjs"));
   });

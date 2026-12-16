@@ -293,4 +293,28 @@ describe("v1.2.34 real headless Chrome: Quick Launch bar + Auto-hide", { skip: B
     assert.equal(met.ovY, "hidden", `metrics overflowY: ${JSON.stringify(met)}`);
     assert.deepEqual(page.errors, []);
   });
+  test("v1.3.5: dragging another divider while a sidebar is auto-hidden never collapses it to an 8px/1px line on disable", async () => {
+    // 1. Measure exact Left sidebar width before auto-hide
+    const before = await rect('#dock .dock-pane[data-active="threads"]');
+    assert.ok(before.w > 100, `before width ${before.w}`);
+    // 2. Enable Auto-hide on Left sidebar
+    await page.evaluate(`window.__hmd.autoHide.toggle("threads", true); true`); await sleep(200);
+    // 3. Drag the divider between Center and Right sidebar while Left is auto-hidden
+    const sp = await page.evaluate(`(() => {
+      const split = document.querySelector('#dock > .dock-split.row');
+      const lines = [...split.children].filter((c) => c.classList.contains('dock-splitter') && !c.classList.contains('ah-line'));
+      const r = lines[0]?.getBoundingClientRect();
+      return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    })()`);
+    assert.ok(sp, "visible center/right splitter");
+    await page.mouse("mousePressed", sp.x, sp.y);
+    await page.mouse("mouseMoved", sp.x - 40, sp.y);
+    await page.mouse("mouseReleased", sp.x - 40, sp.y, { buttons: 0 });
+    await sleep(250);
+    // 4. Disable Auto-hide on Left sidebar -> MUST restore exact pre-auto-hide width (NOT 8px/1px!)
+    await page.evaluate(`window.__hmd.autoHide.toggle("threads", false); true`); await sleep(250);
+    const after = await rect('#dock .dock-pane[data-active="threads"]');
+    assert.ok(Math.abs(after.w - before.w) < 6, `left sidebar restored cleanly: before=${before.w} after=${after.w}`);
+    assert.deepEqual(page.errors, []);
+  });
 });

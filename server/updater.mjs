@@ -1,10 +1,11 @@
-// GitHub Releases update check. One small GET to the public GitHub API (releases/latest of the official repository),
-// a short timeout and a 6-hour cache. Automatic update checks are ON by default and can be disabled in Settings.
+// GitHub Releases update check. One tiny conditional GET (ETag / If-None-Match) to the public GitHub API
+// (releases/latest of the official repository), a short timeout and a 5-minute cache (304 Not Modified costs 0
+// GitHub rate-limit quota). Automatic update checks are ON by default and can be disabled in Settings.
 // This module never downloads or runs anything: it only reports the newer version and its official Windows setup asset.
 // v1.2.34: the user's click on "Update to vX.Y.Z" hands that asset to update_installer.mjs.
 // Disabled under `node --test` (unless a fetch is injected) and whenever the user disables automatic updates.
 
-export const UPDATE_CACHE_MS = 6 * 60 * 60 * 1000;
+export const UPDATE_CACHE_MS = 5 * 60 * 1000;
 export const UPDATE_TIMEOUT_MS = 4000;
 /** The only two hosts the update check ever touches (public GitHub API + the release page in the user's browser). */
 export const GITHUB_API = "https://api.github.com";
@@ -192,10 +193,18 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
       const t = setTimeout(() => ac.abort(), timeoutMs);
       t.unref?.();
       try {
+        const prevSameRepo = cache && cache.repo === b.repo && !cache.error ? cache : null;
+        const headers = { accept: "application/vnd.github+json", "user-agent": "HivemindDesktop-update-check" };
+        if (prevSameRepo?.etag) headers["if-none-match"] = prevSameRepo.etag;
         const res = await doFetch(new URL(`/repos/${b.repo}/releases/latest`, GITHUB_API).toString(), {
-          signal: ac.signal, headers: { accept: "application/vnd.github+json", "user-agent": "HivemindDesktop-update-check" },
+          signal: ac.signal, headers,
         });
+        if (res.status === 304 && prevSameRepo) {
+          if (seq === newestSeq) cache = { ...prevSameRepo, checkedAt: now() };
+          return status();
+        }
         if (!res.ok) throw new Error(res.status === 404 ? "no published release yet" : `GitHub HTTP ${res.status}`);
+        const etag = typeof res.headers?.get === "function" ? (res.headers.get("etag") || null) : null;
         const j = await res.json();
         const tag = String(j?.tag_name || j?.name || "").trim();
         if (!tag) throw new Error("release has no version tag");
@@ -220,7 +229,7 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
             }
           } catch { /* installer will still verify .sig and fail closed if checksum is missing */ }
         }
-        if (seq === newestSeq) cache = { repo: b.repo, latest, url, asset, notes: typeof j.body === "string" ? j.body.slice(0, RELEASE_NOTES_MAX) : "", updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
+        if (seq === newestSeq) cache = { repo: b.repo, etag, latest, url, asset, notes: typeof j.body === "string" ? j.body.slice(0, RELEASE_NOTES_MAX) : "", updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
       } catch (e) {
         if (seq === newestSeq) cache = { repo: b.repo, latest: null, url: null, updateAvailable: false, checkedAt: now(), error: e?.name === "AbortError" ? "timed out" : String(e?.message || e).slice(0, 200) };
       } finally { clearTimeout(t); }

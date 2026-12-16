@@ -751,9 +751,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const len = (el) => { const r = el.getBoundingClientRect(); return (dir === "row" ? r.width : r.height) / z; };
     const kids = cells.map((c) => {
       const idx = JSON.parse(c.dataset.idx); const tn = node?.children[idx[idx.length - 1]];
-      const px = len(c); const f = c.dataset.ah ? "collapsed" : c.dataset.fixed; // v1.2.34: an auto-hidden column keeps its saved share
+      const px = len(c); const ah = Boolean(c.dataset.ah); const f = ah ? "collapsed" : c.dataset.fixed; // v1.2.34: an auto-hidden column keeps its saved share
       return {
-        px, idx, node: tn, fixed: f === "collapsed", rigid: f === "rigid", canRail: dir === "row" && canRail(tn), rail: dir === "row" && tn?.rail ? tn.rail : null,
+        px, idx, node: tn, ah, fixed: f === "collapsed", rigid: f === "rigid", canRail: dir === "row" && canRail(tn), rail: dir === "row" && tn?.rail ? tn.rail : null,
         min: f === "collapsed" || f === "rigid" ? px : Math.max(1, tn ? minAlong(tn, axis, opts.minSizes) : MIN_PANE_PX[dir]), closable: true,
       };
     });
@@ -782,6 +782,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     let raf = 0; let last = null; let moved = 0; let pend = null;
     const paint = (plan) => {
       cells.forEach((c, j) => {
+        if (kids[j].ah) return; // v1.3.5: CSS holds auto-hidden strips at 8 px; never clobber their saved inline flex!
         const pane = c.firstElementChild;
         if (plan.closed[j]) { c.style.flex = "0 0 0px"; c.classList.add("closing"); }
         else { c.style.flex = `0 0 ${plan.px[j]}px`; c.classList.remove("closing"); }
@@ -877,7 +878,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!ok) { cells.forEach((c, j) => { c.style.flex = saved[j]; c.classList.remove("closing"); }); return; }
     if (!structural) { // keep the DOM: back to share-based flex so the panes follow the window again
       const n = nodeAtPath(path);
-      cells.forEach((c, j) => { if (!kids[j].fixed && !kids[j].rigid && !kids[j].rail && n) c.style.flex = `${kids[j].idx.reduce((a, x) => a + n.sizes[x], 0)} 1 0px`; });
+      cells.forEach((c, j) => {
+        if (kids[j].ah) {
+          c.style.flex = !c.dataset.px && !kids[j].rigid && !kids[j].rail && n ? `${kids[j].idx.reduce((a, x) => a + n.sizes[x], 0)} 1 0px` : saved[j];
+        } else if (!kids[j].fixed && !kids[j].rigid && !kids[j].rail && n) {
+          c.style.flex = `${kids[j].idx.reduce((a, x) => a + n.sizes[x], 0)} 1 0px`;
+        }
+      });
       redrawEdges();
     }
   }
@@ -900,7 +907,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       case "equalize": {
         const sp = ctx.splitter; if (!sp) return false;
         const box = sp.parentElement; const i = Number(sp.dataset.index);
-        const sizes = [...box.children].filter((c) => c.classList.contains("dock-cell")).map((c) => parseFloat(c.style.flexGrow) || 1);
+        const node = nodeAtPath(JSON.parse(box.dataset.path));
+        const sizes = [...box.children].filter((c) => c.classList.contains("dock-cell")).map((c) => {
+          const idx = JSON.parse(c.dataset.idx || "[]");
+          return node && idx.length ? idx.reduce((a, j) => a + (node.sizes[j] || 0), 0) : (parseFloat(c.style.flexGrow) || 1);
+        });
         const avg = (sizes[i - 1] + sizes[i]) / 2; sizes[i - 1] = avg; sizes[i] = avg;
         return apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes: cellSizes(box, sizes) });
       }
@@ -953,9 +964,27 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     };
   }
 
+  /** v1.3.5: re-apply each rendered cell's inline flex straight from the layout tree (used when disabling auto-hide). */
+  function syncCellFlex() {
+    for (const box of root.querySelectorAll(".dock-split")) {
+      let path; try { path = JSON.parse(box.dataset.path || "[]"); } catch { continue; }
+      const node = nodeAtPath(path); if (!node || node.type === "tabs") continue;
+      for (const cell of [...box.children].filter((c) => c.classList.contains("dock-cell"))) {
+        if (cell.dataset.temp) continue;
+        let idx; try { idx = JSON.parse(cell.dataset.idx || "[]"); } catch { continue; }
+        const ch = node.children[idx[idx.length - 1]]; if (!ch) continue;
+        if (ch.type === "tabs" && ch.collapsed && !fixedTree) cell.style.flex = `0 0 ${COLLAPSED_PX}px`;
+        else if (node.type === "row" && ch.type === "tabs" && ch.rail && canRail(ch)) cell.style.flex = `0 0 ${railPx(ch.rail)}px`;
+        else if (node.type === "col" && isRigidNode(ch) && !fixedTree && cell.dataset.fixed === "rigid") cell.style.flex = `0 0 ${ch.px || COMMANDS_BOX_PX}px`;
+        else if (ch.px) cell.style.flex = `0 1 ${ch.px}px`;
+        else cell.style.flex = `${idx.reduce((a, j) => a + (node.sizes[j] || 0), 0)} 1 0px`;
+      }
+    }
+  }
   const paneNode = (id) => findTabs(tree, id)?.node || null;
   return {
     render,
+    syncCellFlex,
     get tree() { return tree; },
     isVisible: (id) => visible.has(id),
     visiblePanels: () => [...visible],

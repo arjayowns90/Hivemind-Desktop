@@ -751,7 +751,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   // v1.3.3 automatic updates ON by default (single opt-out toggle; official repo built in, zero manual setup)
   function updatesHtml(u = {}) {
     const disabled = u?.check === false;
-    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks automatically for newer Hivemind Desktop releases (at most once every 6 hours). Nothing is downloaded or installed by itself — an <b>Update</b> button appears in the top bar, and one click installs it and restarts the app.</p>
+    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks automatically in the background every 5 minutes for newer Hivemind Desktop releases. Nothing is downloaded or installed by itself — an <b>Update</b> button appears in the top bar automatically, and one click installs it and restarts the app.</p>
       <div class="grid2">${tog("data-upd-disable", disabled, "Disable automatic updates", "Automatic update checks are on by default")}</div>
       <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button><span class="set-msg" data-upd-msg></span></div></div>`;
   }

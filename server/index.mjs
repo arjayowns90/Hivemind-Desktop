@@ -30,7 +30,7 @@ import { createModelManager } from "./voice_models.mjs";
 import { createSherpaHost } from "./sherpa_host.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
-import { createUpdateChecker, parseRepo } from "./updater.mjs";
+import { createUpdateChecker, parseRepo, UPDATE_CACHE_MS } from "./updater.mjs";
 import { createUpdateInstaller } from "./update_installer.mjs";
 import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO } from "./model_updater.mjs";
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
@@ -220,6 +220,7 @@ export async function startServer({
   openLocal = null, // v1.2.2: injectable launcher for /api/open/* ({ file, args, verbatim } -> Promise); tests record calls
   updateFetch = null, // v1.2.5: injectable fetch for the GitHub Releases update check (tests)
   allowCustomRepo = false, // v1.3.0: lock updates.repo to DEFAULT_REPO unless explicitly enabled for unit tests
+  updatePollMs = null, // v1.3.5: override periodic update check interval in tests (production uses UPDATE_CACHE_MS)
   updateInstallOptions = {}, // v1.2.34 one-click update: { fetchImpl, spawnImpl, tmpDir, platform, env, ... } (tests)
   faviconOptions = {}, // v1.3.0: injectable { fetchImpl, lookupImpl } for /api/browser/favicon (tests)
   requestExit = null, // v1.2.34: how the update helper ends this server when no desktop window does it
@@ -501,11 +502,33 @@ export async function startServer({
   runners.configureMcp?.({ dataDir });
   refreshClaudeMcp();
   const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
-  // v1.2.5 opt-in GitHub Releases update check (6 h cache, short timeout, never downloads or runs anything).
+  // v1.3.5: periodic conditional GitHub Releases check (5 min cache, ETag 304 = 0 quota) + live SSE push to all windows.
   const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), allowCustomRepo, ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
   // v1.2.34 one-click update: downloads + installs only on the user's click (POST /api/updates/install).
   const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => broadcast("update_progress", p), requestExit, ...updateInstallOptions });
   const updateView = (st) => ({ ...st, install: updateInstaller.progress() });
+  let lastBroadcastUpdateKey = "";
+  const pushUpdateStatus = (st) => {
+    if (!st) return;
+    const view = updateView(st);
+    const key = `${view.enabled}|${view.updateAvailable}|${view.latest || ""}|${view.assetUrl || ""}`;
+    if (key !== lastBroadcastUpdateKey) {
+      lastBroadcastUpdateKey = key;
+      broadcast("update_status", view);
+    }
+    return view;
+  };
+  const pollIntervalMs = Number.isFinite(updatePollMs) && updatePollMs > 0
+    ? updatePollMs
+    : (!process.env.NODE_TEST_CONTEXT ? UPDATE_CACHE_MS : 0);
+  let updatePollTimer = null;
+  if (pollIntervalMs > 0) {
+    updatePollTimer = setInterval(() => {
+      if (closed || store.getUpdateSettings().check === false) return;
+      updates.check({ force: true }).then((st) => { if (!closed) pushUpdateStatus(st); }).catch(() => {});
+    }, pollIntervalMs);
+    updatePollTimer.unref?.();
+  }
 
   // ---- v1.2.28 one-click "Update Models" (network only on a click; never at boot, never on a timer)
   const codexModelsCachePath = () => {
@@ -1493,14 +1516,19 @@ export async function startServer({
         const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 30));
         return send(res, 200, { query: q, results: store.searchMessages(q, { limit }) });
       }
-      // ---- v1.2.5 opt-in GitHub Releases update check
-      if (m === "GET" && (p === "/api/updates" || p === "/api/updates/check")) return send(res, 200, updateView(await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" })));
+      // ---- GitHub Releases update check (5 min ETag cache + live SSE push)
+      if (m === "GET" && (p === "/api/updates" || p === "/api/updates/check")) {
+        const st = await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" });
+        return send(res, 200, pushUpdateStatus(st));
+      }
       if (m === "POST" && p === "/api/updates/install") { await readBody(req, 1024); return send(res, 202, updateInstaller.install()); }
       if (m === "POST" && p === "/api/updates/cancel") { await readBody(req, 1024); return send(res, 200, updateInstaller.cancel()); }
       if (m === "POST" && p === "/api/updates/settings") {
         const body = await readBody(req, 4 * 1024);
         const s = store.setUpdateSettings(body, { allowCustomRepo });
-        return send(res, 200, { settings: s, status: s.check ? await updates.check({ force: true }) : updates.status() });
+        const st = s.check ? await updates.check({ force: true }) : updates.status();
+        pushUpdateStatus(st);
+        return send(res, 200, { settings: s, status: st });
       }
       if (m === "POST" && p === "/api/updates/open") {
         await readBody(req, 1024);
@@ -2267,6 +2295,8 @@ export async function startServer({
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
+        const curUpd = updates.status();
+        if (curUpd.updateAvailable) res.write(`event: update_status\ndata: ${JSON.stringify({ type: "update_status", at: Date.now(), data: updateView(curUpd) })}\n\n`);
         clients.add(res);
         req.on("close", () => clients.delete(res));
         return;
@@ -2316,7 +2346,7 @@ export async function startServer({
 
   const close = async () => {
     if (closed) return; closed = true;
-    clearInterval(heartbeat); clearTimeout(resetTimer); unsubRuns(); scheduler.stop();
+    clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
     try { voiceModels.close(); await sherpa.stop(); } catch { /* best effort: v1.2.34 never leave the hidden voice worker running */ }

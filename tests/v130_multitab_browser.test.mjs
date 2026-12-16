@@ -212,7 +212,7 @@ describe("browser tabs: markup", () => {
     const html = read("web", "index.html"); const css = read("web", "styles.css"); const part = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a)));
     assert.ok(!part('data-panel="threads"', 'data-panel="metrics"').includes("gitInd")); assert.match(part('id="view-diffs"', "</section>"), /<div class="pane-head"><button type="button" class="gitind" id="gitInd"/); assert.equal(html.match(/id="gitInd"/g).length, 1);
     assert.match(part('id="tabs"', "</nav>"), /data-tab="diffs"[\s\S]*?<span class="badge" id="diffBadge" hidden>/); assert.ok(!/overflow-x:\s*(auto|scroll)/.test(css)); assert.match(css, /\.br-tabs \{[^}]*height: 32px/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.3.4"); assert.ok(read("package.json").includes("tests/v130_multitab_browser.test.mjs")); assert.match(read("CHANGELOG.md"), /^## v1\.3\.0$/m); assert.ok(!/^## v1\.2\.34$/m.test(read("CHANGELOG.md")));
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.5"); assert.ok(read("package.json").includes("tests/v130_multitab_browser.test.mjs")); assert.match(read("CHANGELOG.md"), /^## v1\.3\.0$/m); assert.ok(!/^## v1\.2\.34$/m.test(read("CHANGELOG.md")));
   });
 });
 

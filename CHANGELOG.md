@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.5
+
+**Auto-Hide Sidebar Sizing & Live Update Push**
+- **Fixed:** Auto-hidden sidebars now preserve their exact size when auto-hide is enabled, never get clobbered to an 8px/1px sliver when other dividers are dragged, and restore straight back to their exact pre-auto-hide width when you disable auto-hide.
+- **New:** Automatic update checks now run every 5 minutes using zero-quota conditional GitHub ETag requests (`304 Not Modified`), check when returning to the window, and push live `update_status` events to all open windows so the top-bar **Update** button pops up automatically with zero manual checking.
+
 ## v1.3.4
 
 **Built-in Browser Ctrl+Middle-Click & Top-Bar Tab Switching**
