@@ -305,17 +305,25 @@ export function createAutoHide(root, { storage = globalThis.localStorage, isMenu
     const body = doc?.body;
     const leftUnit = units.find((u) => u.side === "left" && u.reveal.isOpen) || null;
     const rightUnit = units.find((u) => u.side === "right" && u.reveal.isOpen) || null;
+    const topUnit = units.find((u) => u.side === "top" && u.reveal.isOpen) || null;
+    const bottomUnit = units.find((u) => u.side === "bottom" && u.reveal.isOpen) || null;
     const leftPx = leftUnit ? leftUnit.sizePx : 0;
     const rightPx = rightUnit ? rightUnit.sizePx : 0;
+    const topPx = topUnit ? topUnit.sizePx : 0;
+    const bottomPx = bottomUnit ? bottomUnit.sizePx : 0;
     for (const el of [root, body]) {
       if (!el) continue;
       if (leftUnit) { el.dataset.ahOpenLeft = "1"; el.style.setProperty("--ah-open-left", `${leftPx}px`); }
       else { delete el.dataset.ahOpenLeft; el.style.removeProperty("--ah-open-left"); }
       if (rightUnit) { el.dataset.ahOpenRight = "1"; el.style.setProperty("--ah-open-right", `${rightPx}px`); }
       else { delete el.dataset.ahOpenRight; el.style.removeProperty("--ah-open-right"); }
+      if (topUnit) { el.dataset.ahOpenTop = "1"; el.style.setProperty("--ah-open-top", `${topPx}px`); }
+      else { delete el.dataset.ahOpenTop; el.style.removeProperty("--ah-open-top"); }
+      if (bottomUnit) { el.dataset.ahOpenBottom = "1"; el.style.setProperty("--ah-open-bottom", `${bottomPx}px`); }
+      else { delete el.dataset.ahOpenBottom; el.style.removeProperty("--ah-open-bottom"); }
     }
     try {
-      const detail = { leftOpen: Boolean(leftUnit), leftPx, rightOpen: Boolean(rightUnit), rightPx };
+      const detail = { leftOpen: Boolean(leftUnit), leftPx, rightOpen: Boolean(rightUnit), rightPx, topOpen: Boolean(topUnit), topPx, bottomOpen: Boolean(bottomUnit), bottomPx };
       root.dispatchEvent(new CustomEvent("hmd-autohide", { bubbles: true, detail }));
     } catch { /* synthetic doc */ }
   };

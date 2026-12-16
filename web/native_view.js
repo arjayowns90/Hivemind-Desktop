@@ -34,6 +34,10 @@ export function createNativeView({ invoke, measure, still = () => {}, onError = 
     if (!loaded) return;
     if (want()) {
       const r = measure(); if (!r) return;
+      if (r.width < 2 || r.height < 2) {
+        if (shown) { shown = false; await invoke("browser_native_visible", { visible: false }); }
+        return;
+      }
       if (keyOf(r) !== sent) { sent = keyOf(r); await invoke("browser_native_bounds", r); }
       if (!want()) return;
       if (!shown) { shown = true; await invoke("browser_native_visible", { visible: true }); }

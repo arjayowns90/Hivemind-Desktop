@@ -1,0 +1,19 @@
+# Hivemind Desktop — Agent Rules
+
+**MANDATORY:** Before editing any Rust (`src-tauri/`), WebView2, Win32, layout, Browser, or CSS file in this repository, read `docs/DESIGN_RULES.md` in full.
+
+## Core GPU Safety Principle (Applies to ALL New Code)
+
+**One unified GPU compositor pipeline — zero competing OS surfaces.**
+
+Before adding ANY new window, popup, menu, overlay, tooltip, animation, gesture, or browser hook, ask:
+1. *Does this draw inside the single unified host surface, or does it ask Windows to draw/clip/shadow/focus-switch a separate surface or overlay plane over a live GPU WebView2?*
+2. *Do all WebView2 surfaces stay on one identical GPU configuration (`webview_args()` across every window and tab)?*
+
+Leaving old fixed code untouched does **not** protect you if a *new* feature introduces a competing surface via a different API. If a new design introduces any competing OS/GPU surface, **STOP immediately** and unify it instead.
+
+Known banned examples (enforced by `tests/v131_gpu_design_rules.test.mjs`): `WS_POPUP`, `CS_DROPSHADOW`, `SetWindowRgn`, `WM_NCACTIVATE`, `WM_NCPAINT`, `Input.synthesizePinchGesture`, mismatched `additionalBrowserArgs`, `transparent: true` on permanent GPU windows, global `*` `WebResourceRequested` filters, default-off `hardwareAcceleration`, and hover `backdrop-filter`/`will-change` layer churn.
+
+## Automated Guard
+
+Run `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src-tauri/`) after every change.

@@ -8,7 +8,7 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
   cliIcons: Object.freeze({}), // v1.2.4: custom chat icons per CLI (data:image URLs, validated by the server too)
-  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10, // v1.2.34: feathered reading column behind the chat text
+  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0, // v1.2.34: feathered reading column behind the chat text
 });
 /** v1.2.34: reading column darkness 0..1 for --chat-scrim-a (null = off). */
 export const chatBackdropAlpha = (a) => (a && a.chatBackdrop !== false && Number(a.chatBackdropOpacity) > 0 ? Math.min(100, Number(a.chatBackdropOpacity)) / 100 : null);

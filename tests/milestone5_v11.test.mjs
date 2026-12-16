@@ -101,10 +101,10 @@ describe("TASK 1: frameless × / — / □ window controls", () => {
     assert.match(app, /ipc\.invoke\("win_open_popout", \{ panelId: id, title: PANEL_TITLES\[id\] \}\)/);
   });
 
-  test("version 1.3.0 everywhere", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.3.0");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.0");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.0"$/m);
+  test("version 1.3.1 everywhere", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.1");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.1");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.1"$/m);
     assert.match(JSON.parse(read("package.json")).scripts.test, /tests\/milestone5_v11\.test\.mjs/);
   });
 });
@@ -382,7 +382,7 @@ describe("TASK 4: FlexLayout tree model", () => {
     assert.throws(() => F.importProfiles(L, JSON.stringify({ format: "other", profiles: {} })), /expected a hivemind-desktop-layout/);
     assert.throws(() => F.importProfiles(L, JSON.stringify({ format: "hivemind-desktop-layout", profiles: { Bad: { type: "tabs", panels: ["rm -rf"] } } })), /unknown panel/);
     L = F.deleteProfile(L, "Wide Review");
-    assert.equal(L.active, "Minimalist Gen 1"); assert.equal(L.aspectProfiles.ultrawide_21_9, "Coding Focus", "bucket falls back to its default");
+    assert.equal(L.active, "Minimalist Gen 1"); assert.equal(L.aspectProfiles.ultrawide_21_9, "Minimalist Gen 1", "bucket falls back to its default");
     const edited = F.applyLayoutOp(L, { kind: "remove", panel: "arcade" }).layout;
     assert.ok(edited.profiles["Minimalist Gen 1"]); assert.deepEqual(F.profileTree(F.deleteProfile(edited, "Minimalist Gen 1"), "Minimalist Gen 1"), minimal, "built-in reset to default");
     let many = F.defaultLayout(); for (let i = 0; i < F.MAX_PROFILES; i++) many = F.saveProfile(many, `P${i}`, minimal);
@@ -395,9 +395,31 @@ describe("TASK 4: FlexLayout tree model", () => {
       [850, 1000, "standard_16_9"], [849, 1000, "portrait_9_16"], [1950, 1000, "ultrawide_21_9"], [1949, 1000, "standard_16_9"], [2750, 1000, "superwide_32_9"], [2749, 1000, "ultrawide_21_9"], [0, 0, "standard_16_9"]];
     for (const [w, h, want] of cases) assert.equal(F.aspectBucket(w, h), want, `${w}x${h}`);
     const L = F.defaultLayout();
-    assert.deepEqual(F.ASPECT_BUCKETS.map((b) => F.profileForBucket(L, b)), ["Compact Dock", "Compact Dock", "Minimalist Gen 1", "Coding Focus", "Monitoring"]);
+    assert.deepEqual(F.ASPECT_BUCKETS.map((b) => F.profileForBucket(L, b)), ["Minimalist Gen 1", "Minimalist Gen 1", "Minimalist Gen 1", "Minimalist Gen 1", "Minimalist Gen 1"]);
     assert.equal(F.profileForBucket(F.recordAspectProfile(L, "superwide_32_9", "Command Center Gen 2"), "superwide_32_9"), "Command Center Gen 2", "last active profile per bucket");
     assert.equal(F.ASPECT_LABELS.ultrawide_21_9, "21:9 Ultrawide");
+
+    // v6 migration heals old unsolicited hardcoded aspect presets back to the user's 16:9 layout, keeping custom edits intact
+    const v5 = {
+      version: 5, active: "Monitoring",
+      profiles: { "Minimalist Gen 1": minimal },
+      aspectProfiles: { portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", standard_16_9: "Minimalist Gen 1", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring" },
+    };
+    const healed = F.migrateLayout(v5);
+    assert.equal(healed.version, F.LAYOUT_VERSION);
+    assert.equal(healed.active, "Minimalist Gen 1", "heals unedited legacy Monitoring back to user's 16:9 layout");
+    assert.equal(healed.aspectProfiles.superwide_32_9, "Minimalist Gen 1");
+    assert.equal(healed.aspectProfiles.ultrawide_21_9, "Minimalist Gen 1");
+    assert.equal(healed.aspectProfiles.portrait_9_16, "Minimalist Gen 1");
+
+    // Editing in 32:9 forks its own remembered layout while keeping 16:9 untouched
+    const edited32 = { ...healed, profiles: { ...healed.profiles, "Minimalist Gen 1": F.builtinTree("Command Center Gen 2") } };
+    const forked = F.forkAspectProfileOnEdit(healed, edited32, "superwide_32_9");
+    assert.equal(forked.active, "32:9 Super-Ultrawide");
+    assert.equal(forked.aspectProfiles.superwide_32_9, "32:9 Super-Ultrawide");
+    assert.equal(forked.aspectProfiles.standard_16_9, "Minimalist Gen 1");
+    assert.deepEqual(forked.profiles["Minimalist Gen 1"], minimal, "16:9 layout stayed 100% untouched");
+    assert.deepEqual(forked.profiles["32:9 Super-Ultrawide"], F.builtinTree("Command Center Gen 2"), "32:9 remembers the user's edit");
   });
 
   test("normalizeLayout (server, strict) vs migrateLayout (load, lenient)", () => {
@@ -428,7 +450,7 @@ const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {
   test("defaults", () => {
-    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", cliIcons: {}, chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10 });
+    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", cliIcons: {}, chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0 });
     assert.deepEqual([...PROVIDER_COLOR_KEYS], ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
   });
   test("valid patches merge; colors are lower-cased; providerColors replace (empty = Reset Defaults)", () => {

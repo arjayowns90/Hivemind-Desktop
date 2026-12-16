@@ -21,7 +21,7 @@ import {
   BAR_EDGES, BAR_EDGE_LABELS, BAR_LIMITS, DEFAULT_BAR_LAYOUT,
   normalizeBarLayout, readBarLayout, writeBarLayout, edgeAssignments,
   edgeSizeOf, withEdgeSize, clampSplitPct, midSplitDragAction, resizeEdgeResult,
-  barEdgeForPoint, dropZoneRect, isVerticalEdge,
+  barEdgeForPoint, dropZoneRect, barDropTarget, isVerticalEdge,
   chevronSvg, pushEdgeDock, removeEdgeDock, popEdgeDock, syncEdgeDock,
 } from "./browser_bar_layout.js";
 
@@ -85,8 +85,9 @@ const isAddressError = (m) => /^(?:only http|blocked:|that does not look|address
  */
 export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = null, withToken, esc, toast, attach, annotate, openExternal, pickFolder = null,
   EventSourceImpl = globalThis.EventSource, native = null, attachShot = null,
-  getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null,
-  isMenuOpen = () => false, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {} } = {}) {
+  getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
+  isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
+  onPaneDrag = null, paneMenu = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -157,7 +158,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   midSplitEl.dataset.brMidSplit = "";
   midSplitEl.dataset.noHold = "";
 
-  // Sleek slimline 2cord-style military-chevron arrow tabs shown when Tabs or Address is docked shut inside a shared bar
+  // Sleek slimline military-chevron arrow tabs shown when Tabs or Address is docked shut inside a shared bar
   const makeShutTab = (stripKind, label, defaultSide) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -177,7 +178,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   addrBarEl.className = "br-bar";
   addrBarEl.dataset.noHold = "";
   addrBarEl.innerHTML = `
-    <span class="br-strip-grip" data-br-strip-drag="addr" data-tip="Drag to dock" aria-label="Drag Address strip">⋮⋮</span>
+    <span class="br-strip-grip" data-br-strip-drag="addr" data-tip="Drag to move or stack row" aria-label="Drag Address strip">⋮⋮</span>
     <span class="br-nav-grp">
       <button type="button" class="br-btn" data-br="back" aria-label="Back" data-tip="Back" disabled>←</button>
       <button type="button" class="br-btn" data-br="forward" aria-label="Forward" data-tip="Forward" disabled>→</button>
@@ -219,7 +220,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let page = { running: false, url: "", title: "", error: null }; let pageTab = null; let ownerless = null; let navBusy = 0; let navCount = 0;
   let editingUrl = false;
   let moreOpen = false;
+  let moreCtxOpen = false;
+  let moreCtxJustClosed = false;
   let stripDragging = false;
+  let overlayMenuCbs = null;
   const downloadingIds = new Set(); // tab ids with active downloads (protected from LRU eviction & sleep)
   const dlTabById = new Map(); // download id -> tab id
   const beeTabIds = new Set(); // agent-opened tabs (protected from LRU eviction & sleep)
@@ -346,6 +350,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       view.sync();
     },
   }) : null;
+  // Direct 60fps ResizeObserver on #browserStage so dragging any divider tracks WebView2 bounds lock-step with zero freeze
+  let stageSyncRaf = 0;
+  if (view && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (!active || !view.loaded || !usesNative() || stageSyncRaf) return;
+      stageSyncRaf = requestAnimationFrame(() => { stageSyncRaf = 0; if (active && view.loaded && usesNative()) view.sync(); });
+    }).observe(stage);
+  }
   // Failsafe: clicking a still frame while no modal/menu/drawer is open immediately unfreezes the live page.
   still.addEventListener("pointerdown", () => {
     if (!view?.loaded || !airspace) return;
@@ -487,6 +499,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         <div class="br-mp-title">Browser Bar Layout</div>
         <div class="br-mp-row"><span class="br-mp-rlbl">Tabs</span><div class="br-mp-pills">${edgeBtns("data-br-tabs-edge", barLayout.tabsEdge)}</div></div>
         <div class="br-mp-row"><span class="br-mp-rlbl">Address</span><div class="br-mp-pills">${edgeBtns("data-br-addr-edge", barLayout.addrEdge)}</div></div>
+        <div class="br-mp-row"><span class="br-mp-rlbl">Rows</span><div class="br-mp-pills">
+          <button type="button" class="br-mp-pill${barLayout.tabsEdge === barLayout.addrEdge && !isVerticalEdge(barLayout.tabsEdge) && !barLayout.stacked ? " on" : ""}" data-br-stack="0">1-Row 50/50</button>
+          <button type="button" class="br-mp-pill${barLayout.stacked ? " on" : ""}" data-br-stack="1">2-Row Stacked</button>
+        </div></div>
         <div class="br-mp-lacts">
           ${barLayout.tabsDockedShut ? '<button type="button" class="br-mp-pill" data-br="unshut-tabs">▸ Show Tabs</button>' : ""}
           ${barLayout.addrDockedShut ? '<button type="button" class="br-mp-pill" data-br="unshut-addr">◂ Show Address</button>' : ""}
@@ -531,9 +547,132 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     morePop.style.bottom = "auto";
   }
 
+  function liveStageInfo() {
+    if (!usesNative() || !active || fullscreen || !view?.loaded || !view?.shown || !st.running) return null;
+    const b = stageBounds();
+    if (!(b.width > 40 && b.height > 40)) return null;
+    return {
+      rect: { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, width: b.width, height: b.height },
+      zoom: Number(front()?.zoom) || 1,
+    };
+  }
+
+  function hideOverlayMenu() {
+    const had = Boolean(overlayMenuCbs);
+    overlayMenuCbs = null;
+    moreCtxOpen = false;
+    if (had && usesNative() && view?.loaded) {
+      view.nav("hide_menu").catch(() => {});
+    }
+  }
+
+  function syncOverlayMenu({ levels, theme, onHover, onPick, onClose } = {}) {
+    const info = liveStageInfo();
+    if (!info || !Array.isArray(levels) || !levels.length) return false;
+    const z = info.zoom > 0.2 && info.zoom <= 5 ? info.zoom : 1;
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const wireLevels = levels.map((l) => ({
+      x: round2(l.left - info.rect.left),
+      y: round2(l.top - info.rect.top),
+      width: round2(l.width),
+      height: round2(l.height),
+      scrollTop: Math.round(Number(l.scrollTop) || 0),
+      active: typeof l.active === "number" ? l.active : -1,
+      subOpen: typeof l.subOpen === "number" ? l.subOpen : -1,
+      items: Array.isArray(l.items) ? l.items : [],
+    }));
+    overlayMenuCbs = { onHover, onPick, onClose };
+    view.nav("show_menu", {
+      query: JSON.stringify({ levels: wireLevels, zoom: z, theme: theme || {} }),
+    }).catch(() => {
+      if (overlayMenuCbs?.onClose === onClose) {
+        overlayMenuCbs = null;
+        moreCtxOpen = false;
+      }
+      onClose?.();
+    });
+    return true;
+  }
+
+  function hoverOverlayMenu(level, activeIdx, subOpenIdx = -1) {
+    if (!overlayMenuCbs || !usesNative() || !view?.loaded) return;
+    view.nav("hover_menu", {
+      query: `${Number(level) || 0}:${typeof activeIdx === "number" ? activeIdx : -1}:${typeof subOpenIdx === "number" ? subOpenIdx : -1}`,
+    }).catch(() => {});
+  }
+
+  function buildMoreMenuItems() {
+    const nat = usesNative();
+    const tab = front();
+    const url = st.url || tab.url || "";
+    const hasWebUrl = /^https?:\/\//i.test(url);
+    const starred = data.isBookmarked(url);
+    const dlStats = data.downloadStats;
+    const dlBadge = dlStats.confirmCount > 0 ? `⚠ ${dlStats.confirmCount}` : (dlStats.activeCount > 0 || downloadingIds.size > 0) ? `↓ ${Math.max(dlStats.activeCount, downloadingIds.size)}` : "";
+    const topAh = Boolean(getTopBarAutoHide?.());
+    const dis = !st.running;
+    const curEdge = barLayout.tabsEdge === "bottom" && barLayout.addrEdge === "bottom" ? "bottom" : "top";
+    const isOneRow = barLayout.tabsEdge === barLayout.addrEdge && !isVerticalEdge(barLayout.tabsEdge) && !barLayout.stacked;
+    return [
+      { label: "To Chat (Screenshot)", icon: "📷", disabled: dis, action: () => runBrAction("capture") },
+      { label: starred ? "Edit bookmark" : "Bookmark this page", icon: starred ? "★" : "☆", hint: "Ctrl+D", disabled: !hasWebUrl, action: () => runBrAction("bookmark") },
+      { label: "Bookmarks Bar", icon: "▤", checked: Boolean(data.settings.showBookmarksBar), action: () => runBrAction("toggle-bbar") },
+      { label: "Home", icon: "⌂", action: () => runBrAction("home") },
+      "-",
+      { label: "History", icon: "🕒", hint: "Ctrl+H", action: () => runBrAction("history") },
+      { label: "Downloads", icon: "⬇", hint: dlBadge || "Ctrl+J", action: () => runBrAction("downloads") },
+      { label: "Find on page", icon: "⌕", hint: "Ctrl+F", action: () => runBrAction("find") },
+      { label: "New Private Tab", icon: "🕶", hint: "Ctrl+Shift+N", action: () => runBrAction("private") },
+      "-",
+      ...(nat ? [
+        { label: "Picture-in-Picture", icon: "⧉", disabled: dis, action: () => runBrAction("pip") },
+        { label: "DevTools / Inspect", icon: "</>", hint: "F12", disabled: dis, action: () => runBrAction("devtools") },
+      ] : []),
+      { label: "Print", icon: "🖨", hint: "Ctrl+P", disabled: dis, action: () => runBrAction("print") },
+      ...(nat ? [
+        { label: "Save Page", icon: "⤓", hint: "Ctrl+S", disabled: dis, action: () => runBrAction("save-page") },
+        { label: "View Source", icon: "{ }", hint: "Ctrl+U", disabled: dis, action: () => runBrAction("view-source") },
+      ] : []),
+      { label: "Open in Desktop Browser", icon: "↗", disabled: dis, action: () => runBrAction("external") },
+      "-",
+      {
+        label: "Browser Bar Layout",
+        icon: "⊟",
+        submenu: [
+          { label: "Dock Tabs strip", icon: "⊞", submenu: BAR_EDGES.map((e) => ({ label: BAR_EDGE_LABELS[e], checked: barLayout.tabsEdge === e, action: () => setBarLayout({ tabsEdge: e }) })) },
+          { label: "Dock Address strip", icon: "⊟", submenu: BAR_EDGES.map((e) => ({ label: BAR_EDGE_LABELS[e], checked: barLayout.addrEdge === e, action: () => setBarLayout({ addrEdge: e }) })) },
+          "-",
+          { label: "1-Row 50/50", checked: isOneRow, action: () => setBarLayout({ tabsEdge: curEdge, addrEdge: curEdge, stacked: false, stackOrder: "tabs-first", splitPct: 50 }) },
+          { label: "2-Row Stacked (Tabs above Address)", checked: Boolean(barLayout.stacked), action: () => setBarLayout({ tabsEdge: curEdge, addrEdge: curEdge, stacked: true, stackOrder: "tabs-first", splitPct: 50 }) },
+          ...(barLayout.tabsDockedShut ? [{ label: "Show Tabs", icon: "▸", action: () => setBarLayout({ tabsDockedShut: false }) }] : []),
+          ...(barLayout.addrDockedShut ? [{ label: "Show Address", icon: "◂", action: () => setBarLayout({ addrDockedShut: false }) }] : []),
+          "-",
+          { label: "Reset Browser Bar (50 / 50 Top)", icon: "↺", action: () => resetBarLayout() },
+        ],
+      },
+      { label: "Auto-Hide Browser Bar", icon: "⇥", checked: Boolean(barLayout.autoHide), action: () => runBrAction("toggle-bar-autohide") },
+      ...(toggleTopBarAutoHide ? [{ label: "Auto-Hide HMD Top Bar", icon: "⇥", checked: topAh, action: () => runBrAction("toggle-top-autohide") }] : []),
+      { label: "Page bar docking grips", icon: "⊟", checked: data.settings.pageBarDocking !== false, action: () => runBrAction("toggle-page-dock") },
+      { label: "Restore hidden page bars", icon: "↺", disabled: dis, action: () => runBrAction("restore-page-bars") },
+      "-",
+      { label: "Browser Settings & Clear Data", icon: "⚙", action: () => runBrAction("settings") },
+    ];
+  }
+
   function openMoreMenu() {
+    if (moreCtxJustClosed) { moreCtxJustClosed = false; return; }
     if (moreOpen) { closeMoreMenu(); return; }
     data.closeAllOverlays({ keepFind: true });
+    if (typeof openOverlayMenu === "function" && liveStageInfo()) {
+      const moreBtn = addrBarEl.querySelector('[data-br="more"]');
+      const br = moreBtn?.getBoundingClientRect?.();
+      const x = br ? Math.round(br.right - 248) : 120;
+      const y = br ? Math.round(barLayout.addrEdge === "bottom" ? Math.max(8, br.top - 480) : br.bottom + 4) : 72;
+      if (openOverlayMenu(buildMoreMenuItems(), x, y)) {
+        moreCtxOpen = true;
+        return;
+      }
+    }
     moreOpen = true;
     renderMoreMenu();
     morePop.hidden = false;
@@ -594,18 +733,22 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
     const assign = edgeAssignments(barLayout);
     const shared = barLayout.tabsEdge === barLayout.addrEdge;
+    const stacked = shared && !isVerticalEdge(barLayout.tabsEdge) && Boolean(barLayout.stacked);
+    const addrFirst = stacked && barLayout.stackOrder === "addr-first";
     const tabsShut = shared && Boolean(barLayout.tabsDockedShut);
     const addrShut = shared && Boolean(barLayout.addrDockedShut);
     shell.dataset.tabsEdge = barLayout.tabsEdge;
     shell.dataset.addrEdge = barLayout.addrEdge;
     shell.dataset.barAutohide = barLayout.autoHide ? "1" : "0";
     shell.dataset.sharedEdge = shared ? "1" : "0";
+    shell.dataset.barStacked = stacked ? "1" : "0";
+    shell.dataset.stackOrder = barLayout.stackOrder;
     shell.dataset.tabsShut = tabsShut ? "1" : "0";
     shell.dataset.addrShut = addrShut ? "1" : "0";
 
     tabsStripEl.dataset.orient = isVerticalEdge(barLayout.tabsEdge) ? "vertical" : "horizontal";
     addrBarEl.dataset.orient = isVerticalEdge(barLayout.addrEdge) ? "vertical" : "horizontal";
-    midSplitEl.setAttribute("aria-orientation", isVerticalEdge(barLayout.tabsEdge) ? "horizontal" : "vertical");
+    midSplitEl.setAttribute("aria-orientation", isVerticalEdge(barLayout.tabsEdge) || stacked ? "horizontal" : "vertical");
 
     for (const edge of BAR_EDGES) {
       const strips = assign[edge];
@@ -616,11 +759,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const splitEl = edgeSplitters[edge];
       const expEl = edgeExpands[edge];
       const vert = isVerticalEdge(edge);
+      const edgeStacked = stacked && has && strips.length === 2;
       const bothOpen = has && strips.length === 2 && !tabsShut && !addrShut;
 
       edgeEl.hidden = !has;
       edgeEl.dataset.strips = strips.join(",");
       edgeEl.classList.toggle("is-shared", bothOpen);
+      edgeEl.classList.toggle("is-stacked", edgeStacked && bothOpen);
+      edgeEl.classList.toggle("is-stacked-shut", edgeStacked && !bothOpen);
       edgeEl.classList.toggle("is-collapsed", collapsed);
       splitEl.hidden = !has || barLayout.autoHide || collapsed;
       expEl.hidden = !collapsed;
@@ -637,29 +783,41 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       edgeEl.style.setProperty("--br-edge-size", `${sz}px`);
       inner.style.setProperty("--br-split", `${barLayout.splitPct}%`);
 
-      // Mount strips in canonical order without losing focus; docked-shut halves become sleek military-chevron arrow tabs
+      // Mount strips in canonical order (or addr-first when stacked with Address on top); docked-shut halves become chevron tabs
       const wantNodes = [];
-      if (strips.includes("tabs")) {
-        tabsStripEl.hidden = tabsShut;
-        if (tabsShut) {
-          const s = vert ? "top" : "left";
-          tabsShutTabEl.dataset.side = s;
-          tabsShutTabEl.innerHTML = chevronSvg(1, s);
-          wantNodes.push(tabsShutTabEl);
+      const order = edgeStacked && addrFirst ? ["addr", "tabs"] : ["tabs", "addr"];
+      const vertSplit = vert || edgeStacked;
+      order.forEach((kind, idx) => {
+        if (!strips.includes(kind)) return;
+        const isFirst = idx === 0;
+        if (idx === 1 && bothOpen) wantNodes.push(midSplitEl);
+        if (kind === "tabs") {
+          tabsStripEl.hidden = tabsShut;
+          if (tabsShut) {
+            const s = vertSplit ? (isFirst ? "top" : "bottom") : (isFirst ? "left" : "right");
+            tabsShutTabEl.dataset.side = s;
+            tabsShutTabEl.innerHTML = chevronSvg(1, s);
+            if (isFirst) wantNodes.push(tabsShutTabEl);
+          }
+          wantNodes.push(tabsStripEl);
+          if (tabsShut && !isFirst) wantNodes.push(tabsShutTabEl);
+        } else {
+          addrBarEl.hidden = addrShut;
+          if (addrShut && isFirst) {
+            const s = vertSplit ? "top" : "left";
+            addrShutTabEl.dataset.side = s;
+            addrShutTabEl.innerHTML = chevronSvg(1, s);
+            wantNodes.push(addrShutTabEl);
+          }
+          wantNodes.push(addrBarEl);
+          if (addrShut && !isFirst) {
+            const s = vertSplit ? "bottom" : "right";
+            addrShutTabEl.dataset.side = s;
+            addrShutTabEl.innerHTML = chevronSvg(1, s);
+            wantNodes.push(addrShutTabEl);
+          }
         }
-        wantNodes.push(tabsStripEl);
-      }
-      if (bothOpen) wantNodes.push(midSplitEl);
-      if (strips.includes("addr")) {
-        addrBarEl.hidden = addrShut;
-        wantNodes.push(addrBarEl);
-        if (addrShut) {
-          const s = vert ? "bottom" : "right";
-          addrShutTabEl.dataset.side = s;
-          addrShutTabEl.innerHTML = chevronSvg(1, s);
-          wantNodes.push(addrShutTabEl);
-        }
-      }
+      });
       const already = wantNodes.length === inner.children.length && wantNodes.every((n, i) => inner.children[i] === n);
       if (!already) {
         for (const n of wantNodes) inner.appendChild(n);
@@ -735,11 +893,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return barLayout;
   }
 
-  // ---- Middle divider drag (50/50 split between Tabs and Address; push all the way to edge to dock that half SHUT)
+  // ---- Middle divider drag (50/50 split between Tabs and Address, or top/bottom row split when stacked; push to edge to dock half SHUT)
   midSplitEl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || barLayout.tabsEdge !== barLayout.addrEdge) return;
     const sharedEdge = barLayout.tabsEdge;
-    const vert = isVerticalEdge(sharedEdge);
+    const isStacked = !isVerticalEdge(sharedEdge) && Boolean(barLayout.stacked);
+    const vert = isVerticalEdge(sharedEdge) || isStacked;
     const inner = edgeInners[sharedEdge];
     const r = inner.getBoundingClientRect();
     const span = vert ? r.height : r.width;
@@ -749,30 +908,39 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const tip = document.getElementById("tooltip");
     if (tip) tip.hidden = true;
     let pendingShut = null;
+    let moved = false;
+    const x0 = e.clientX; const y0 = e.clientY;
     beginResize(e, midSplitEl, {
       axis: vert ? "y" : "x",
       onMove(ev) {
+        if (!moved && Math.abs((vert ? ev.clientY - y0 : ev.clientX - x0)) < 3) return;
+        moved = true;
         const cur = inner.getBoundingClientRect();
         const s = vert ? cur.height : cur.width;
         const pos = vert ? ev.clientY - cur.top : ev.clientX - cur.left;
-        const act = midSplitDragAction(pos, s, sharedEdge);
+        const act = midSplitDragAction(pos, s, sharedEdge, { stacked: isStacked, stackOrder: barLayout.stackOrder });
         if (act.mode === "shut") {
           pendingShut = act;
           inner.dataset.dockSnap = act.side;
           shell.dataset.dockSnapEdge = act.side;
-          inner.style.setProperty("--br-split", `${act.visualPct}%`);
+          inner.style.setProperty("--br-split", isStacked ? "50%" : `${act.visualPct}%`);
         } else {
           pendingShut = null;
           delete inner.dataset.dockSnap;
           delete shell.dataset.dockSnapEdge;
-          barLayout = { ...barLayout, splitPct: act.pct };
-          inner.style.setProperty("--br-split", `${act.pct}%`);
+          if (!isStacked) {
+            barLayout = { ...barLayout, splitPct: act.pct };
+            inner.style.setProperty("--br-split", `${act.pct}%`);
+          } else {
+            inner.style.setProperty("--br-split", "50%");
+          }
         }
       },
       onEnd(_ev, { cancelled } = {}) {
         delete document.body.dataset.brMidResizing;
         delete inner.dataset.dockSnap;
         delete shell.dataset.dockSnapEdge;
+        if (!moved) return;
         if (!cancelled && pendingShut) {
           const patch = pendingShut.strip === "tabs"
             ? { tabsDockedShut: true, addrDockedShut: false }
@@ -788,7 +956,21 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   });
   midSplitEl.addEventListener("dblclick", () => {
-    setBarLayout({ splitPct: 50, tabsDockedShut: false, addrDockedShut: false });
+    if (barLayout.tabsEdge !== barLayout.addrEdge) return;
+    const sharedEdge = barLayout.tabsEdge;
+    const isStacked = !isVerticalEdge(sharedEdge) && Boolean(barLayout.stacked);
+    let shutStrip;
+    if (isStacked) {
+      const firstIsTabs = barLayout.stackOrder !== "addr-first";
+      shutStrip = sharedEdge === "top"
+        ? (firstIsTabs ? "tabs" : "addr")
+        : (firstIsTabs ? "addr" : "tabs");
+    } else {
+      shutStrip = barLayout.splitPct <= 50 ? "tabs" : "addr";
+    }
+    setBarLayout(shutStrip === "tabs"
+      ? { tabsDockedShut: true, addrDockedShut: false }
+      : { addrDockedShut: true, tabsDockedShut: false });
   });
 
   // Wire sleek docked-shut arrow tabs: click OR pull inward restores that strip immediately
@@ -836,15 +1018,21 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       document.body.dataset.brEdgeResizing = "1";
       const tip = document.getElementById("tooltip");
       if (tip) tip.hidden = true;
+      let moved = false;
+      const x0 = e.clientX; const y0 = e.clientY;
       beginResize(e, sp, {
         axis: vert ? "x" : "y",
         onMove(ev) {
+          if (!moved && Math.abs(vert ? ev.clientX - x0 : ev.clientY - y0) < 3) return;
+          moved = true;
           const sr = shell.getBoundingClientRect();
           const z = cssZoom(root) || 1;
-          const raw = edge === "top" ? (ev.clientY - sr.top) / z
+          const rawTotal = edge === "top" ? (ev.clientY - sr.top) / z
             : edge === "bottom" ? (sr.bottom - ev.clientY) / z
             : edge === "left" ? (ev.clientX - sr.left) / z
             : (sr.right - ev.clientX) / z;
+          const isStackedEdge = !vert && barLayout.stacked && barLayout.tabsEdge === edge && barLayout.addrEdge === edge && !barLayout.tabsDockedShut && !barLayout.addrDockedShut;
+          const raw = isStackedEdge ? rawTotal / 2 : rawTotal;
           const res = resizeEdgeResult(edge, raw);
           barLayout = withEdgeSize(barLayout, edge, res.sizePx, res.collapsed);
           edgeEls[edge].style.setProperty("--br-edge-size", `${res.sizePx}px`);
@@ -854,13 +1042,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         },
         onEnd() {
           delete document.body.dataset.brEdgeResizing;
-          applyBarLayout({ persistLayout: true });
+          if (moved) applyBarLayout({ persistLayout: true });
         },
       });
     });
     sp.addEventListener("dblclick", () => {
-      const def = isVerticalEdge(edge) ? BAR_LIMITS.wDefault : BAR_LIMITS.hDefault;
-      barLayout = withEdgeSize(barLayout, edge, def, false);
+      if (barLayout.autoHide) return;
+      // Double-click any Browser bar divider -> dock that bar edge shut into its sleek chevron tab (matching main dividers)
+      barLayout = withEdgeSize(barLayout, edge, edgeSizeOf(barLayout, edge), true);
       applyBarLayout({ persistLayout: true });
     });
     wirePullOpen(edgeExpands[edge], () => edge, () => {
@@ -879,18 +1068,55 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   }
 
-  // ---- Drag-to-dock for Tabs strip & Address strip (drag ⋮⋮ grip or empty strip background)
+  // ---- Drag-to-dock: dragging ⋮⋮ grip OR empty space on Tabs/Address inside Browser docks that strip to Top / Left / Right / Bottom (or 2-row);
+  //      dragging empty bar space clearly outside Browser onto another pane hands off to flex_dock to move the whole Browser pane!
   function wireStripDockDrag(stripEl, kind) {
     stripEl.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       const onGrip = Boolean(e.target.closest(`[data-br-strip-drag="${kind}"]`));
-      if (!onGrip && e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter")) return;
+      if (!onGrip) {
+        if (e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter, .br-shut-tab, .br-edge-expand")) return;
+        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const x0 = e.clientX; const y0 = e.clientY;
-      let ghost = null; let targetEdge = null;
+      const startEv = {
+        button: e.button, pointerId: e.pointerId, clientX: x0, clientY: y0,
+        ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey,
+        preventDefault() {}, stopPropagation() {},
+      };
+      let ghost = null; let dropTarget = null; let handedOff = false;
+      const otherEdge = kind === "tabs" ? barLayout.addrEdge : barLayout.tabsEdge;
+      const cleanup = () => {
+        window.removeEventListener("pointermove", move, true);
+        window.removeEventListener("pointerup", end, true);
+        window.removeEventListener("pointercancel", end, true);
+        window.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("blur", end);
+        stripDragging = false;
+        if (ghost) { ghost.remove(); ghost = null; }
+        document.body.classList.remove("dock-dragging");
+      };
       const move = (ev) => {
+        if (handedOff) return;
         if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+        const sr = shell.getBoundingClientRect();
+        // If dragging empty strip space clearly outside the Browser pane onto another pane, hand off to whole-pane dock drag
+        const outsideBrowser = !onGrip && onPaneDrag && (
+          ev.clientX < sr.left - 36 || ev.clientX > sr.right + 36 ||
+          ev.clientY < sr.top - 36 || ev.clientY > sr.bottom + 36
+        );
+        if (outsideBrowser) {
+          handedOff = true;
+          cleanup();
+          onPaneDrag(startEv, stripEl);
+          window.dispatchEvent(new PointerEvent("pointermove", {
+            bubbles: true, cancelable: true, clientX: ev.clientX, clientY: ev.clientY,
+            pointerId: ev.pointerId, buttons: ev.buttons || 1,
+          }));
+          return;
+        }
         if (!ghost) {
           stripDragging = true;
           ghost = document.createElement("div");
@@ -899,27 +1125,22 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
           document.body.classList.add("dock-dragging");
           if (view?.loaded) airspace?.soon();
         }
-        const sr = shell.getBoundingClientRect();
-        targetEdge = barEdgeForPoint(ev.clientX, ev.clientY, sr);
-        const box = dropZoneRect(targetEdge, sr, cssZoom(root));
+        dropTarget = barDropTarget(ev.clientX, ev.clientY, sr, { kind, otherEdge, stacked: barLayout.stacked, zoom: cssZoom(root) });
+        const box = dropTarget.preview;
         Object.assign(ghost.style, {
           left: `${Math.round(box.left)}px`, top: `${Math.round(box.top)}px`,
           width: `${Math.round(box.width)}px`, height: `${Math.round(box.height)}px`,
         });
-        ghost.textContent = `${kind === "tabs" ? "Tabs" : "Address"} → ${BAR_EDGE_LABELS[targetEdge]}`;
+        ghost.textContent = dropTarget.label;
       };
       const end = (ev) => {
-        window.removeEventListener("pointermove", move, true);
-        window.removeEventListener("pointerup", end, true);
-        window.removeEventListener("pointercancel", end, true);
-        window.removeEventListener("keydown", onKey, true);
-        window.removeEventListener("blur", end);
-        stripDragging = false;
-        if (!ghost) return;
-        ghost.remove(); ghost = null;
-        document.body.classList.remove("dock-dragging");
-        if (ev?.type === "pointerup" && targetEdge) {
-          setBarLayout(kind === "tabs" ? { tabsEdge: targetEdge } : { addrEdge: targetEdge });
+        if (handedOff) return;
+        const hadGhost = Boolean(ghost);
+        cleanup();
+        if (!hadGhost) return;
+        if (ev?.type === "pointerup" && dropTarget) {
+          const edgePatch = kind === "tabs" ? { tabsEdge: dropTarget.edge } : { addrEdge: dropTarget.edge };
+          setBarLayout({ ...edgePatch, stacked: dropTarget.stacked, stackOrder: dropTarget.stackOrder, ...(dropTarget.stacked ? { splitPct: 50 } : {}) });
         } else if (view?.loaded) {
           airspace?.soon();
         }
@@ -934,6 +1155,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   wireStripDockDrag(tabsStripEl, "tabs");
   wireStripDockDrag(addrBarEl, "addr");
+  for (const edge of BAR_EDGES) {
+    edgeInners[edge].addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !onPaneDrag || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.target !== edgeInners[edge]) return;
+      e.stopPropagation();
+      onPaneDrag(e, edgeInners[edge]);
+    });
+  }
 
   /** Load an address in the tab in front. False = the native page does not work here (the hidden browser takes over). */
   async function nativeLoad(url) {
@@ -1027,6 +1256,15 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       else if (id === tabs.activeId) runShortcut(ev.action, { fromPage: true });
     } else if (ev.kind === "fullscreen") {
       if (id === tabs.activeId) { fullscreen = Boolean(ev.on); watchAir(); for (const w of [0, 120, 400]) setTimeout(() => view.sync(), w); }
+    } else if (ev.kind === "menu_hover") {
+      overlayMenuCbs?.onHover?.(Number(ev.level), Number(ev.index));
+    } else if (ev.kind === "menu_pick") {
+      overlayMenuCbs?.onPick?.(Number(ev.level), Number(ev.index));
+    } else if (ev.kind === "menu_close") {
+      const cb = overlayMenuCbs;
+      overlayMenuCbs = null;
+      moreCtxOpen = false;
+      cb?.onClose?.();
     } else if (ev.kind === "lens") {
       const pct = Math.round((Number(ev.scale) || 1) * 100);
       toast(pct === 100 ? "🔍 Lens zoom reset (100%)" : `🔍 Lens zoom ${pct}% (Ctrl+Shift+0 to reset)`, { ms: 1200 });
@@ -1234,6 +1472,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let pointerInside = false;
   document.addEventListener("pointerdown", (e) => {
     pointerInside = root.contains(e.target);
+    if (moreCtxOpen && e.target.closest('[data-br="more"]')) { moreCtxOpen = false; moreCtxJustClosed = true; }
     if (moreOpen && !morePop.contains(e.target) && !e.target.closest('[data-br="more"]')) closeMoreMenu();
   }, { capture: true, passive: true });
   document.addEventListener("keydown", (e) => {
@@ -1263,7 +1502,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       { label: "Sleep tab", icon: "💤", hidden: !usesNative(), disabled: id === tabs.activeId || !view.live.has(id) || t.sleeping, action: () => sleepTab(id) }, sep,
       { label: t.pinned ? "Unpin tab" : "Pin tab", icon: "📌", action: () => setTabs(T.togglePinTab(tabs, id)) }, sep,
       { label: "Add to new group", icon: "◆", action: () => setTabs(T.createGroup(tabs, [id])) },
-      { label: "Add to existing group", hidden: !others.length, submenu: others.map((g) => ({ label: groupName(g), icon: "●", color: T.GROUP_HEX[g.color], action: () => setTabs(T.addTabToGroup(tabs, id, g.id)) })) },
+      { label: "Add to existing group", hidden: !others.length, submenu: others.map((g) => ({ label: groupName(g), icon: "●", color: T.groupColorHex(g.color), action: () => setTabs(T.addTabToGroup(tabs, id, g.id)) })) },
       { label: "Remove from group", hidden: !t.groupId, action: () => setTabs(T.removeTabFromGroup(tabs, id)) }, sep,
       { label: "Close tab", icon: "×", hint: id === tabs.activeId && !t.pinned ? "Ctrl+W" : "", action: () => setTabs(T.closeTab(tabs, id)) },
       { label: "Close other tabs", disabled: !tabs.tabs.some((x) => x.id !== id && !x.pinned), action: () => setTabs(T.closeOtherTabs(tabs, id)) },
@@ -1274,9 +1513,24 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   /** Right-click menu of a group pill. */
   function groupMenu(id) {
     const g = T.groupById(tabs, id); if (!g) return null;
+    const isCustom = !T.GROUP_COLORS.includes(g.color);
+    const curHex = T.groupColorHex(g.color);
     return [
       { label: "Rename group…", icon: "✎", action: async () => { const v = await promptText({ title: "Rename group", label: "Group name", value: g.title, max: 40 }); if (v !== null) setTabs(T.updateGroup(tabs, id, { title: v })); } }, sep,
-      ...T.GROUP_COLORS.map((c) => ({ label: COLOR_NAME(c), icon: "●", color: T.GROUP_HEX[c], strong: c === g.color, hint: c === g.color ? "✓" : "", action: () => setTabs(T.updateGroup(tabs, id, { color: c })) })), sep,
+      ...T.GROUP_COLORS.map((c) => ({ label: COLOR_NAME(c), icon: "●", color: T.GROUP_HEX[c], strong: c === g.color, hint: c === g.color ? "✓" : "", action: () => setTabs(T.updateGroup(tabs, id, { color: c })) })),
+      {
+        label: "Custom color…", icon: "●", color: isCustom ? curHex : "#f5b942", strong: isCustom, hint: isCustom ? `${curHex} ✓` : "",
+        action: async () => {
+          const prev = g.color;
+          const picked = await promptColor({
+            title: `Group color — ${groupName(g)}`,
+            value: curHex,
+            onPreview: (hex) => { if (T.normalizeGroupColor(hex)) setTabs(T.updateGroup(tabs, id, { color: hex })); },
+          });
+          if (picked && T.normalizeGroupColor(picked)) setTabs(T.updateGroup(tabs, id, { color: picked }));
+          else setTabs(T.updateGroup(tabs, id, { color: prev }));
+        },
+      }, sep,
       { label: "New tab in group", icon: "+", disabled: tabs.tabs.length >= T.MAX_TABS, action: () => newTab({ groupId: id }) },
       { label: "Ungroup", action: () => setTabs(T.ungroup(tabs, id)) },
       { label: "Close group", icon: "×", danger: true, action: () => setTabs(T.closeGroup(tabs, id)) },
@@ -1295,10 +1549,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return [
       { label: "Dock Tabs strip", icon: "▭", submenu: BAR_EDGES.map((e) => ({ label: BAR_EDGE_LABELS[e], checked: barLayout.tabsEdge === e, action: () => setBarLayout({ tabsEdge: e }) })) },
       { label: "Dock Address strip", icon: "▭", submenu: BAR_EDGES.map((e) => ({ label: BAR_EDGE_LABELS[e], checked: barLayout.addrEdge === e, action: () => setBarLayout({ addrEdge: e }) })) },
+      { label: "Stack Tabs above Address (2 rows)", icon: "☰", checked: barLayout.stacked, action: () => setBarLayout(barLayout.stacked ? { stacked: false } : { tabsEdge: barLayout.tabsEdge === "bottom" && barLayout.addrEdge === "bottom" ? "bottom" : "top", addrEdge: barLayout.tabsEdge === "bottom" && barLayout.addrEdge === "bottom" ? "bottom" : "top", stacked: true, stackOrder: "tabs-first", splitPct: 50 }) },
       { label: "Reset Browser Bar (50 / 50 Top)", icon: "↺", action: () => resetBarLayout() },
       sep,
       { label: "Auto-Hide Browser Bar", icon: "⇥", checked: barLayout.autoHide, action: () => setBarLayout({ autoHide: !barLayout.autoHide }) },
       ...(toggleTopBarAutoHide ? [{ label: "Auto-Hide HMD Top Bar", icon: "⇥", checked: topAh, action: () => toggleTopBarAutoHide() }] : []),
+      ...(paneMenu ? (() => { const pm = paneMenu(); return Array.isArray(pm) && pm.length ? [sep, { label: "Browser pane", icon: "▭", submenu: pm }] : []; })() : []),
     ];
   }
 
@@ -1510,16 +1766,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (e.key === "Escape") { urlInput.value = st.url || front().url; data.hideOmnibox(); urlInput.blur(); }
   });
 
-  root.addEventListener("click", async (e) => {
-    const chip = e.target.closest("[data-br-go]"); if (chip) { urlInput.value = chip.dataset.brGo; go(chip.dataset.brGo); return; }
-    const te = e.target.closest("[data-br-tabs-edge]"); if (te) { setBarLayout({ tabsEdge: te.dataset.brTabsEdge }); return; }
-    const ae = e.target.closest("[data-br-addr-edge]"); if (ae) { setBarLayout({ addrEdge: ae.dataset.brAddrEdge }); return; }
-    const b = e.target.closest("[data-br]"); if (!b || b.disabled || b.type === "submit") return;
-    const k = b.dataset.br;
-    if (k === "more") { openMoreMenu(); return; }
-    const fromMore = morePop.contains(b);
-    if (fromMore && k !== "toggle-bbar" && k !== "toggle-bar-autohide" && k !== "toggle-top-autohide" && k !== "toggle-page-dock" && k !== "reset-bar" && k !== "unshut-tabs" && k !== "unshut-addr") closeMoreMenu();
-
+  async function runBrAction(k) {
     if (k === "mode") { switchMode(!usesNative()); return; }
     if (k === "resume") { activateTab(tabs.activeId); return; }
     if (k === "home") { go(data.settings.homepage || DEFAULT_HOMEPAGE); return; }
@@ -1569,6 +1816,25 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const s = await shot(true); if (!s) return;
       annotate?.(s.attachmentUrl || s.dataUrl);
     }
+  }
+
+  root.addEventListener("click", async (e) => {
+    const chip = e.target.closest("[data-br-go]"); if (chip) { urlInput.value = chip.dataset.brGo; go(chip.dataset.brGo); return; }
+    const te = e.target.closest("[data-br-tabs-edge]"); if (te) { setBarLayout({ tabsEdge: te.dataset.brTabsEdge }); return; }
+    const ae = e.target.closest("[data-br-addr-edge]"); if (ae) { setBarLayout({ addrEdge: ae.dataset.brAddrEdge }); return; }
+    const stk = e.target.closest("[data-br-stack]");
+    if (stk) {
+      const wantStack = stk.dataset.brStack === "1";
+      const curEdge = barLayout.tabsEdge === "bottom" && barLayout.addrEdge === "bottom" ? "bottom" : "top";
+      setBarLayout({ tabsEdge: curEdge, addrEdge: curEdge, stacked: wantStack, stackOrder: "tabs-first", splitPct: 50 });
+      return;
+    }
+    const b = e.target.closest("[data-br]"); if (!b || b.disabled || b.type === "submit") return;
+    const k = b.dataset.br;
+    if (k === "more") { openMoreMenu(); return; }
+    const fromMore = morePop.contains(b);
+    if (fromMore && k !== "toggle-bbar" && k !== "toggle-bar-autohide" && k !== "toggle-top-autohide" && k !== "toggle-page-dock" && k !== "reset-bar" && k !== "unshut-tabs" && k !== "unshut-addr") closeMoreMenu();
+    await runBrAction(k);
   });
 
   function prepareOverlay(reason = "autohide-anim") {
@@ -1599,6 +1865,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     /** Panel shown / hidden: the live stream only runs while visible. */
     setActive(on) {
       active = Boolean(on);
+      if (active) document.body.dataset.browserVisible = "1";
+      else delete document.body.dataset.browserVisible;
       if (!active && fullscreen && usesNative()) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
       if (!active) { closeMoreMenu(); data.closeAllOverlays(); }
       if (view) view.setActive(active && nativeOn);
@@ -1661,6 +1929,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     openMoreMenu,
     closeMoreMenu,
     get moreMenuOpen() { return moreOpen; },
+    liveStageInfo,
+    syncOverlayMenu,
+    hoverOverlayMenu,
+    showOverlayMenu: syncOverlayMenu,
+    hideOverlayMenu,
     barMenu,
     /** v1.3.0 tabs + Wave 3 menus & helpers. */
     get tabs() { return tabs; }, tabMenu, groupMenu, newTabMenu, bookmarkMenu: (id) => data.bookmarkMenu(id), openTab, newPrivateTab, sleepTab, runShortcut, data,

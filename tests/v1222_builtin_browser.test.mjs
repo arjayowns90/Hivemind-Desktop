@@ -176,7 +176,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
       assert.ok(F.findTabs(t, "browser").node.panels.includes("chat"), `${n}: Browser shares the Chat stage stack`);
       assert.deepEqual(F.validateTree(t), t);
     }
-    assert.equal(F.LAYOUT_VERSION, 5); assert.equal(F.defaultLayout().version, 5);
+    assert.equal(F.LAYOUT_VERSION, 7); assert.equal(F.defaultLayout().version, 7);
   });
   test("a saved v2 layout without 'browser' gains it in the stage stack next to the Terminal; nothing else moves", () => {
     const mine = { type: "row", sizes: [20, 50, 30], children: [
@@ -185,7 +185,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
       { type: "col", sizes: [50, 50], children: [{ type: "tabs", panels: ["charts", "models"], closed: true, back: 30 }, { type: "tabs", panels: ["bees", "protocol", "metrics"] }] },
     ] };
     const m = F.migrateLayout({ version: 2, active: "Mine", profiles: { Mine: mine } });
-    assert.equal(m.version, 5); assert.equal(m.active, "Mine");
+    assert.equal(m.version, 7); assert.equal(m.active, "Mine");
     const t = m.profiles.Mine;
     const stage = F.findTabs(t, "browser").node;
     assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "sketch", "plan", "browser", "board", "arcade", "scheduled"]);
@@ -208,7 +208,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
     assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "sketch", "plan"]);
     const once = F.migrateLayout({ version: 2, profiles: { C: closedByUser } });
     const saved = F.normalizeLayout(once);
-    assert.equal(saved.version, 5);
+    assert.equal(saved.version, 7);
     const removed = { ...saved, profiles: { C: F.removePanel(saved.profiles.C, "browser") } };
     assert.equal(F.hasPanel(F.migrateLayout(removed).profiles.C, "browser"), false);
   });

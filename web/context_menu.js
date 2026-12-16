@@ -49,6 +49,50 @@ export function clampToViewport(x, y, w, h, vw, vh, margin = 6) {
   };
 }
 
+const rectsOverlap = (x, y, w, h, r) => Boolean(r && r.width > 0 && r.height > 0 && x < r.right && x + w > r.left && y < r.bottom && y + h > r.top);
+
+/**
+ * Place a w x h menu at (x, y) inside (vw x vh) while staying completely outside `avoid` (e.g. a live
+ * native Browser pane) whenever any clear side around `avoid` can hold it — flipping menus & submenus
+ * cleanly into their own pane instead of spilling across a divider and freezing playing video.
+ */
+export function clampAvoidRect(x, y, w, h, vw, vh, avoid, { parentRect = null, margin = 6 } = {}) {
+  let px = x; let py = y;
+  if (parentRect) {
+    px = parentRect.right - 2;
+    if (px + w > vw - margin) px = parentRect.left - w + 2;
+    py = parentRect.top - 5;
+  }
+  const base = clampToViewport(px, py, w, h, vw, vh, margin);
+  if (!avoid || !rectsOverlap(base.x, base.y, w, h, avoid)) return base;
+
+  const fits = (cx, cy) => {
+    const rx = Math.round(cx); const ry = Math.round(cy);
+    return rx >= margin && ry >= margin && rx + w <= vw - margin && ry + h <= vh - margin && !rectsOverlap(rx, ry, w, h, avoid);
+  };
+  const cyClamped = Math.max(margin, Math.min(base.y, vh - h - margin));
+  const cxClamped = Math.max(margin, Math.min(base.x, vw - w - margin));
+  const leftOfAvoid = [Math.min(parentRect ? parentRect.left - w + 2 : x, avoid.left - w - margin), cyClamped];
+  const rightOfAvoid = [Math.max(parentRect ? parentRect.right - 2 : x, avoid.right + margin), cyClamped];
+  const aboveAvoid = [cxClamped, Math.min(y, avoid.top - h - margin)];
+  const belowAvoid = [cxClamped, Math.max(y, avoid.bottom + margin)];
+
+  const cands = [];
+  if (parentRect) {
+    cands.push([parentRect.left - w + 2, cyClamped], [parentRect.right - 2, cyClamped], leftOfAvoid, rightOfAvoid, aboveAvoid, belowAvoid);
+  } else {
+    if (x <= avoid.left + 8) cands.push(leftOfAvoid, aboveAvoid, belowAvoid, rightOfAvoid);
+    else if (x >= avoid.right - 8) cands.push(rightOfAvoid, aboveAvoid, belowAvoid, leftOfAvoid);
+    else if (y <= avoid.top + 8) cands.push(aboveAvoid, leftOfAvoid, rightOfAvoid, belowAvoid);
+    else if (y >= avoid.bottom - 8) cands.push(belowAvoid, leftOfAvoid, rightOfAvoid, aboveAvoid);
+    else cands.push(leftOfAvoid, rightOfAvoid, aboveAvoid, belowAvoid);
+  }
+  for (const [cx, cy] of cands) {
+    if (fits(cx, cy)) return { x: Math.round(cx), y: Math.round(cy) };
+  }
+  return base;
+}
+
 /** v1.2.5: input types that hold editable text (checkboxes, buttons, ranges... are not text fields). */
 const TEXT_INPUTS = new Set(["", "text", "search", "url", "tel", "email", "password", "number"]);
 /** The text field a right-click landed in (input / textarea / contenteditable), or null. */
@@ -82,24 +126,166 @@ export function editState(target, win = globalThis.window) {
  * separator), `wrap(items, providerEl, event, selector)` may decorate a provider's items (e.g. a "Panel ›" submenu),
  * and `fallback(target, event)` supplies the menu when no provider matched (panel body / top bar / nothing).
  */
-export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e), edit = null, wrap = null, fallback = null, prepare = null } = {}) {
+/** Serialize normalized menu items for the native floating popup window and collect id -> action callbacks. */
+export function serializeMenuItems(items, actions = new Map(), prefix = "") {
+  const out = [];
+  (Array.isArray(items) ? items : []).forEach((it, i) => {
+    if (isSep(it)) { out.push({ separator: true }); return; }
+    const id = prefix ? `${prefix}.${i}` : String(i);
+    const hasSub = Array.isArray(it.submenu) && it.submenu.length > 0;
+    if (!hasSub && !it.disabled && typeof it.action === "function") actions.set(id, it.action);
+    out.push({
+      id: hasSub ? null : id,
+      label: String(it.label || ""),
+      icon: it.icon ? String(it.icon) : null,
+      hint: it.hint ? String(it.hint) : null,
+      color: /^#[0-9a-f]{6}$/i.test(it.color || "") ? it.color : null,
+      separator: false,
+      danger: Boolean(it.danger),
+      disabled: Boolean(it.disabled),
+      checked: Boolean(it.checked),
+      strong: Boolean(it.strong),
+      submenu: hasSub ? serializeMenuItems(it.submenu, actions, id).items : [],
+    });
+  });
+  return { items: out, actions };
+}
+
+/** Flat wire items for one menu level (used by the dual-surface Browser Shadow DOM mirror). */
+export function serializeLevelItems(items) {
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (isSep(it)) { out.push({ separator: true }); continue; }
+    out.push({
+      label: String(it.label || ""),
+      icon: it.icon ? String(it.icon) : null,
+      hint: it.hint ? String(it.hint) : null,
+      color: /^#[0-9a-f]{6}$/i.test(it.color || "") ? it.color : null,
+      separator: false,
+      danger: Boolean(it.danger),
+      disabled: Boolean(it.disabled),
+      checked: Boolean(it.checked),
+      strong: Boolean(it.strong),
+      hasSub: Array.isArray(it.submenu) && it.submenu.length > 0,
+    });
+  }
+  return out;
+}
+
+function readMenuTheme(doc, win) {
+  try {
+    const cs = win.getComputedStyle(doc.body || doc.documentElement);
+    const v = (name) => cs.getPropertyValue(name)?.trim() || null;
+    return {
+      bg: v("--surface"),
+      hoverBg: v("--surface-2"),
+      border: v("--line"),
+      sep: v("--line-soft"),
+      text: v("--text-2"),
+      textHover: v("--text"),
+      muted: v("--muted"),
+      accent: v("--accent"),
+      font: v("--font"),
+      mono: v("--mono"),
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function createContextMenu({ doc = document, win = window, onError = (e) => console.warn("[context menu]", e), edit = null, wrap = null, fallback = null, prepare = null, overlayMenu = null } = {}) {
   const providers = [];
-  let levels = []; // [{ el, items, active }]
+  let levels = []; // [{ el, items, active, parentIndex? }]
   let lastFocus = null;
   let openSeq = 0;
+  let mirrored = false;
+  let mirrorSeq = 0;
 
   const isOpen = () => levels.length > 0;
-  function closeFrom(level) {
+
+  function syncOverlay() {
+    const stage = overlayMenu?.liveStage?.();
+    const canSync = Boolean(levels.length && stage?.rect && typeof overlayMenu?.sync === "function");
+    const overlapsStage = canSync && levels.some((l) => {
+      const r = l.el.getBoundingClientRect();
+      return rectsOverlap(r.left, r.top, r.width, r.height, stage.rect);
+    });
+    if (!overlapsStage) {
+      for (const l of levels) delete l.el.dataset.overlayMirror;
+      if (mirrored) {
+        mirrored = false;
+        mirrorSeq = 0;
+        try { overlayMenu?.hide?.(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    const seq = openSeq;
+    mirrorSeq = seq;
+    const wireLevels = levels.map((l, idx) => {
+      l.el.dataset.overlayMirror = "1";
+      const r = l.el.getBoundingClientRect();
+      return {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+        scrollTop: l.el.scrollTop || 0,
+        active: l.active,
+        subOpen: levels[idx + 1]?.parentIndex ?? -1,
+        items: serializeLevelItems(l.items),
+      };
+    });
+    const ok = overlayMenu.sync({
+      levels: wireLevels,
+      theme: readMenuTheme(doc, win),
+      onHover: (level, index) => {
+        if (mirrorSeq !== seq || !levels[level]) return;
+        const it = levels[level].items[index];
+        focusItem(level, index, { fromOverlay: true });
+        if (it?.submenu && !it.disabled) openSub(level, index);
+        else if (levels.length > level + 1) closeFrom(level + 1);
+      },
+      onPick: (level, index) => {
+        if (mirrorSeq !== seq || !levels[level]) return;
+        activate(level, index);
+      },
+      onClose: () => {
+        if (mirrorSeq !== seq) return;
+        close({ skipOverlayHide: true });
+      },
+    });
+    mirrored = Boolean(ok);
+    if (!mirrored) {
+      mirrorSeq = 0;
+      for (const l of levels) delete l.el.dataset.overlayMirror;
+    }
+  }
+
+  function closeFrom(level, { sync = true } = {}) {
+    let popped = false;
     while (levels.length > level) {
       const l = levels.pop();
       l.el.remove();
-      if (levels.length) levels[levels.length - 1].el.querySelector(".ctx-item.sub-open")?.classList.remove("sub-open");
+      popped = true;
+      if (levels.length) {
+        const prev = levels[levels.length - 1].el.querySelector(".ctx-item.sub-open");
+        if (prev) { prev.classList.remove("sub-open"); prev.setAttribute("aria-expanded", "false"); }
+      }
     }
+    if (popped && sync && levels.length) syncOverlay();
   }
-  function close({ restoreFocus = false } = {}) {
+  function close({ restoreFocus = false, keepOverlay = false, skipOverlayHide = false } = {}) {
     openSeq++;
-    if (!isOpen()) return;
-    closeFrom(0);
+    const hadMirror = mirrored;
+    if (!keepOverlay) {
+      mirrored = false;
+      mirrorSeq = 0;
+    }
+    if (hadMirror && !keepOverlay && !skipOverlayHide) {
+      try { overlayMenu?.hide?.(); } catch { /* ignore */ }
+    }
+    if (!levels.length && !hadMirror) return;
+    closeFrom(0, { sync: false });
     if (restoreFocus && lastFocus?.isConnected) { try { lastFocus.focus({ preventScroll: true }); } catch { /* gone */ } }
     lastFocus = null;
   }
@@ -109,7 +295,7 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     const r = el.getBoundingClientRect();
     const vw = win.innerWidth; const vh = win.innerHeight;
     let px = x; let py = y;
-    if (parentRect) { // submenu: right of the parent item, or flipped to its left when it would overflow
+    if (parentRect) {
       px = parentRect.right - 2;
       if (px + r.width > vw - 6) px = parentRect.left - r.width + 2;
       py = parentRect.top - 5;
@@ -123,40 +309,50 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     const host = doc.createElement("div");
     host.innerHTML = menuHtml(items, { level });
     const el = host.firstElementChild;
+    // Mark before append/measure when a live Browser stage exists so CSS animation is disabled (exact 1:1 bounds)
+    // and airspace never sees an un-mirrored .ctx-menu frame.
+    if (overlayMenu?.liveStage?.()) el.dataset.overlayMirror = "1";
     el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("scroll", () => { if (mirrored) syncOverlay(); }, { passive: true });
     doc.body.appendChild(el);
     levels.push({ el, items, active: -1 });
     place(el, x, y, opts);
     return levels[level];
   }
 
-  function focusItem(level, i) {
+  function focusItem(level, i, { fromOverlay = false, skipOverlayHover = false } = {}) {
     const l = levels[level]; if (!l) return;
     const btns = [...l.el.querySelectorAll(".ctx-item")];
     btns.forEach((b) => b.classList.toggle("focus", Number(b.dataset.i) === i));
     l.active = i;
-    const b = l.el.querySelector(`.ctx-item[data-i="${i}"]`);
-    if (b) { try { b.focus({ preventScroll: true }); } catch { /* not focusable */ } }
+    if (!fromOverlay) {
+      const b = l.el.querySelector(`.ctx-item[data-i="${i}"]`);
+      if (b) { try { b.focus({ preventScroll: true }); } catch { /* not focusable */ } }
+      if (mirrored && !skipOverlayHover) {
+        try { overlayMenu?.hover?.(level, i, levels[level + 1]?.parentIndex ?? -1); } catch { /* ignore */ }
+      }
+    }
   }
-  function move(level, dir) {
+  function move(level, dir, { sync = true } = {}) {
     const l = levels[level]; if (!l) return;
     const idx = l.items.map((it, i) => (isSep(it) || it.disabled ? -1 : i)).filter((i) => i >= 0);
     if (!idx.length) return;
     const pos = idx.indexOf(l.active);
     const next = dir === "first" ? idx[0] : dir === "last" ? idx[idx.length - 1] : idx[(pos + (dir > 0 ? 1 : -1) + idx.length) % idx.length] ?? idx[0];
-    closeFrom(level + 1);
-    focusItem(level, next);
+    closeFrom(level + 1, { sync });
+    focusItem(level, next, { skipOverlayHover: !sync });
   }
   function openSub(level, i, { focusFirst = false } = {}) {
     const l = levels[level]; const it = l?.items[i];
     if (!it?.submenu || it.disabled) return;
     if (levels[level + 1]?.parentIndex === i) { if (focusFirst) move(level + 1, "first"); return; }
-    closeFrom(level + 1);
+    closeFrom(level + 1, { sync: false });
     const btn = l.el.querySelector(`.ctx-item[data-i="${i}"]`);
     btn.classList.add("sub-open"); btn.setAttribute("aria-expanded", "true");
     const sub = openLevel(it.submenu, 0, 0, { parentRect: btn.getBoundingClientRect() });
     sub.parentIndex = i;
-    if (focusFirst) move(level + 1, "first");
+    if (focusFirst) move(level + 1, "first", { sync: false });
+    syncOverlay();
   }
   async function activate(level, i) {
     const it = levels[level]?.items[i];
@@ -166,13 +362,14 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     if (typeof it.action === "function") { try { await it.action(); } catch (e) { onError(e); } }
   }
 
-  /** Open a menu at viewport coordinates. Returns false when there is nothing to show. */
+  /** Open a menu at exact viewport coordinates (clamped only to viewport). Mirrors over live Browser without shifting or freezing video. */
   function open(items, x, y) {
     const list = normalizeItems(items);
-    close();
+    close({ keepOverlay: Boolean(list.length && mirrored) });
     if (!list.length) return false;
     lastFocus = doc.activeElement;
     openLevel(list, x, y);
+    syncOverlay();
     return true;
   }
 
@@ -181,8 +378,10 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     const btn = e.target.closest?.(".ctx-menu .ctx-item"); if (!btn) return;
     const level = levels.findIndex((l) => l.el.contains(btn)); if (level < 0) return;
     const i = Number(btn.dataset.i);
-    focusItem(level, i);
     const it = levels[level].items[i];
+    const willOpenSub = Boolean(it?.submenu && !it.disabled && levels[level + 1]?.parentIndex !== i);
+    const willCloseSub = Boolean(!(it?.submenu && !it.disabled) && levels.length > level + 1);
+    focusItem(level, i, { skipOverlayHover: willOpenSub || willCloseSub });
     if (it.submenu && !it.disabled) openSub(level, i); else closeFrom(level + 1);
   });
   doc.addEventListener("click", (e) => {
@@ -192,7 +391,7 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
     if (level >= 0) activate(level, Number(btn.dataset.i));
   }, true);
   doc.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu")) close(); }, true);
-  win.addEventListener("blur", () => close());
+  win.addEventListener("blur", () => { if (!mirrored) close(); });
   win.addEventListener("resize", () => close());
   doc.addEventListener("scroll", (e) => { if (isOpen() && !(e.target instanceof Element && e.target.closest(".ctx-menu"))) close(); }, true);
 
@@ -264,7 +463,7 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
   return {
     /** Add a provider: build(element, event) -> items (falsy / [] = fall through to the next provider). */
     register(selector, build) { providers.push({ selector, build }); return this; },
-    open, close, get isOpen() { return isOpen(); },
+    open, openOverlay: open, close, get isOpen() { return isOpen(); },
     /** v1.2.5: the items a right-click on `target` would show (tests / keyboard callers). */
     itemsFor: (target, e = {}) => resolve(target, e)[0],
     get selectors() { return providers.map((p) => p.selector); },

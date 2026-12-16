@@ -134,23 +134,24 @@ describe("v1.2.34 per-thread scroll memory", () => {
 
 // ------------------------------------------------------------------ feathered chat reading column
 describe("v1.2.34 chat reading backdrop: settings", () => {
-  test("defaults: on, 55 % dark, 40 px soft edges, 10 px wider than the text; web + server defaults stay identical", () => {
-    assert.deepEqual([DEFAULT_APPEARANCE.chatBackdrop, DEFAULT_APPEARANCE.chatBackdropOpacity, DEFAULT_APPEARANCE.chatBackdropFeather, DEFAULT_APPEARANCE.chatBackdropPad], [true, 55, 40, 10]);
+  test("defaults: on, 55 % dark, 40 px soft edges, 0 % width (exact chat text width); web + server defaults stay identical", () => {
+    assert.deepEqual([DEFAULT_APPEARANCE.chatBackdrop, DEFAULT_APPEARANCE.chatBackdropOpacity, DEFAULT_APPEARANCE.chatBackdropFeather, DEFAULT_APPEARANCE.chatBackdropWidth], [true, 55, 40, 0]);
     assert.deepEqual({ ...WEB_APPEARANCE, providerColors: {}, cliIcons: {} }, { ...DEFAULT_APPEARANCE, providerColors: {}, cliIcons: {} });
     assert.ok(!("chatShadow" in DEFAULT_APPEARANCE), "the old drop shadow is gone");
+    assert.ok(!("chatBackdropPad" in DEFAULT_APPEARANCE), "the old Extra width slider is gone");
   });
   test("server validates + persists the toggle and the sliders (no silent clamping)", () => {
-    const a = normalizeAppearance({ chatBackdrop: false, chatBackdropOpacity: 80, chatBackdropFeather: 60, chatBackdropPad: 0 });
-    assert.deepEqual([a.chatBackdrop, a.chatBackdropOpacity, a.chatBackdropFeather, a.chatBackdropPad], [false, 80, 60, 0]);
+    const a = normalizeAppearance({ chatBackdrop: false, chatBackdropOpacity: 80, chatBackdropFeather: 60, chatBackdropWidth: 75 });
+    assert.deepEqual([a.chatBackdrop, a.chatBackdropOpacity, a.chatBackdropFeather, a.chatBackdropWidth], [false, 80, 60, 75]);
     assert.throws(() => normalizeAppearance({ chatBackdrop: "yes" }), /chatBackdrop must be true or false/);
     for (const [k, [lo, hi]] of Object.entries(APPEARANCE_RANGES).filter(([x]) => x.startsWith("chatBackdrop"))) {
       assert.throws(() => normalizeAppearance({ [k]: hi + 1 }), new RegExp(`${k} must be an integer from ${lo} to ${hi}`));
       assert.throws(() => normalizeAppearance({ [k]: lo + 0.5 }), /integer/);
     }
     const m = migrateAppearance(a);
-    assert.deepEqual([m.chatBackdrop, m.chatBackdropOpacity, m.chatBackdropFeather, m.chatBackdropPad], [false, 80, 60, 0], "saved values survive a restart");
-    const old = migrateAppearance({ dividerWidth: 2, chatShadow: false, chatShadowStrength: 60, chatBackdropOpacity: 900 });
-    assert.equal(old.chatBackdrop, true); assert.equal(old.chatBackdropOpacity, 55, "a bad stored value falls back"); assert.ok(!("chatShadow" in old));
+    assert.deepEqual([m.chatBackdrop, m.chatBackdropOpacity, m.chatBackdropFeather, m.chatBackdropWidth], [false, 80, 60, 75], "saved values survive a restart");
+    const old = migrateAppearance({ dividerWidth: 2, chatShadow: false, chatShadowStrength: 60, chatBackdropPad: 20, chatBackdropOpacity: 900 });
+    assert.equal(old.chatBackdrop, true); assert.equal(old.chatBackdropOpacity, 55, "a bad stored value falls back"); assert.equal(old.chatBackdropWidth, 0); assert.ok(!("chatShadow" in old)); assert.ok(!("chatBackdropPad" in old));
   });
   test("applyAppearance toggles body.chat-backdrop + --chat-scrim-a live", () => {
     const props = new Map(); const cls = new Set();
@@ -169,16 +170,25 @@ describe("v1.2.34 chat reading backdrop: settings", () => {
 });
 
 describe("v1.2.34 chat reading backdrop: box", () => {
-  const base = { first: { top: 20 }, last: { bottom: 500 }, textL: 200, textR: 900, width: 1100, feather: 40, pad: 10 };
-  test("a little wider than the text, a full soft edge on each side, ends just under the newest message", () => {
-    const b = backdropBox(base);
-    assert.deepEqual([b.left, b.width, b.fadeL, b.fadeR], [150, 800, 40, 40]);
-    assert.equal(b.top, 0); assert.equal(b.fadeT, 20);
-    assert.equal(b.top + b.height, 500 + BACKDROP_TAIL_PX);
+  const base = { first: { top: 20 }, last: { bottom: 500 }, textL: 200, textR: 900, width: 1100, feather: 40, widthPct: 0 };
+  test("0% centers fade evenly on text edges, 50% halfway, 100% full pane; raising feather keeps midpoint pinned", () => {
+    const b0 = backdropBox(base);
+    assert.deepEqual([b0.left, b0.width, b0.fadeL, b0.fadeR], [180, 740, 40, 40]);
+    assert.equal(b0.left + b0.fadeL / 2, base.textL, "left 50% fade midpoint pinned to textL");
+    assert.equal(b0.left + b0.width - b0.fadeR / 2, base.textR, "right 50% fade midpoint pinned to textR");
+    assert.equal(b0.top, 0); assert.equal(b0.fadeT, 20);
+    assert.equal(b0.top + b0.height, 500 + BACKDROP_TAIL_PX);
+    const b80 = backdropBox({ ...base, feather: 80 });
+    assert.deepEqual([b80.left, b80.width, b80.fadeL, b80.fadeR], [160, 780, 80, 80]);
+    assert.equal(b80.left + b80.fadeL / 2, base.textL, "80px feather stays centered on textL (no widening)");
+    const b50 = backdropBox({ ...base, widthPct: 50 });
+    assert.deepEqual([b50.left, b50.width, b50.fadeL, b50.fadeR], [80, 940, 40, 40]);
+    const b100 = backdropBox({ ...base, widthPct: 100 });
+    assert.deepEqual([b100.left, b100.width, b100.fadeL, b100.fadeR], [0, 1100, 0, 0]);
   });
   test("a narrow pane shrinks the fade; the box never leaves the scroller", () => {
-    const b = backdropBox({ ...base, textL: 24, textR: 636, width: 660 });
-    assert.ok(b.left >= 0 && b.left + b.width <= 660 && b.fadeL > 15 && b.fadeL < 40, JSON.stringify(b));
+    const b = backdropBox({ ...base, textL: 16, textR: 644, width: 660 });
+    assert.ok(b.left >= 0 && b.left + b.width <= 660 && b.fadeL === 32 && b.fadeL < 40, JSON.stringify(b));
     assert.deepEqual(backdropBox({ ...base, textL: 0, textR: 660, width: 660 }).fadeL, 0);
   });
   test("no messages = no column", () => {
@@ -211,9 +221,9 @@ describe("v1.2.34 chat reading backdrop: real headless Chrome", { skip: BROWSER 
     for (const f of g.fades) assert.ok(f >= 18, `fade ${g.fades}`);
     assert.ok(g.fades[0] === 40 && g.fades[1] === 40, "full 40 px side fades in a wide pane");
   });
-  test("just slightly wider than the text on both sides, no horizontal overflow", async () => {
+  test("0% centers the soft fade evenly on both chat text edges, no horizontal overflow", async () => {
     const g = await geo();
-    for (const d of [g.textL - g.left, g.right - g.textR]) assert.ok(Math.abs(d - 50) <= 2, `10 px + 40 px fade, got ${d}`);
+    for (const d of [g.textL - g.left, g.right - g.textR]) assert.ok(Math.abs(d - 20) <= 2, `0% spreads half of 40 px fade (20 px) outward, got ${d}`);
     assert.equal(g.over, 0);
   });
   test("stops inline with the newest message: never in the empty scroll room below it", async () => {
@@ -235,14 +245,18 @@ describe("v1.2.34 chat reading backdrop: real headless Chrome", { skip: BROWSER 
     await page.evaluate(`document.getElementById("btnSettings").click(); true`);
     await page.waitFor(`!!document.querySelector("[data-chat-backdrop-sec] [data-apbackdrop]")`);
     const slide = (k, v) => page.evaluate(`(() => { const i = document.querySelector('[data-chat-backdrop-sec] [data-ap="${k}"]'); i.value = ${v}; i.dispatchEvent(new Event("input")); return document.querySelector('[data-apv="${k}"]').textContent; })()`);
-    assert.equal(await slide("chatBackdropOpacity", 80), "80%"); assert.equal(await slide("chatBackdropFeather", 60), "60px"); assert.equal(await slide("chatBackdropPad", 20), "20px");
+    assert.equal(await page.evaluate(`!!document.querySelector('[data-chat-backdrop-sec] [data-ap="chatBackdropPad"]')`), false, "Extra width slider removed");
+    assert.equal(await slide("chatBackdropOpacity", 80), "80%"); assert.equal(await slide("chatBackdropFeather", 60), "60px"); assert.equal(await slide("chatBackdropWidth", 100), "100%");
     const g = await geo();
-    assert.match(g.bg, /0\.8\)/); assert.equal(g.fades[0], 60); assert.ok(Math.abs(g.textL - g.left - 80) <= 2);
+    assert.match(g.bg, /0\.8\)/);
+    assert.equal(g.fades[0], 0, "100% width touches pane edge with 0 side fade");
+    const paneW = await page.evaluate(`document.getElementById("chatScroll").clientWidth`);
+    assert.ok(Math.abs((g.right - g.left) - paneW) <= 2, `100% width fills full chat pane (${g.right - g.left} vs ${paneW})`);
     await page.evaluate(`(() => { const i = document.querySelector("[data-apbackdrop]"); i.checked = false; i.dispatchEvent(new Event("change")); return true; })()`);
     assert.equal((await geo()).shown, false);
     assert.equal(await page.evaluate(`[...document.querySelectorAll('[data-ap^="chatBackdrop"]')].every((r) => r.disabled)`), true);
     for (let i = 0; i < 40 && st.state.settings.appearance.chatBackdrop !== false; i++) await new Promise((r) => setTimeout(r, 100));
-    const s = st.state.settings.appearance; assert.deepEqual([s.chatBackdrop, s.chatBackdropOpacity, s.chatBackdropFeather, s.chatBackdropPad], [false, 80, 60, 20]);
+    const s = st.state.settings.appearance; assert.deepEqual([s.chatBackdrop, s.chatBackdropOpacity, s.chatBackdropFeather, s.chatBackdropWidth], [false, 80, 60, 100]);
     await page.evaluate(`(() => { const i = document.querySelector("[data-apbackdrop]"); i.checked = true; i.dispatchEvent(new Event("change")); return true; })()`);
     for (let i = 0; i < 40 && st.state.settings.appearance.chatBackdrop !== true; i++) await new Promise((r) => setTimeout(r, 100));
     await page.openThread(tid); const back = await geo();

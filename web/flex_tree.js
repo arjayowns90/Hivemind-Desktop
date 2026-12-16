@@ -477,14 +477,21 @@ export const isBuiltinProfile = (name) => BUILTIN_PROFILE_NAMES.includes(name);
 // "valueOf" / "hasOwnProperty" called them with no receiver and threw (activeTree() of such a layout = blank dock).
 export const builtinTree = (name) => (isBuiltinProfile(name) ? normalizeTree(BUILTINS[name]()) : null);
 
+// v1.3.0: every aspect ratio starts with the user's own base layout — never a surprise hardcoded preset.
+// Editing while in another aspect ratio automatically forks & remembers that aspect's own layout independently.
 export const DEFAULT_ASPECT_PROFILES = Object.freeze({
-  portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", standard_16_9: "Minimalist Gen 1", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring",
+  portrait_9_16: DEFAULT_PROFILE, narrow_dock: DEFAULT_PROFILE, standard_16_9: DEFAULT_PROFILE, ultrawide_21_9: DEFAULT_PROFILE, superwide_32_9: DEFAULT_PROFILE,
+});
+const LEGACY_ASPECT_DEFAULTS = Object.freeze({
+  portrait_9_16: "Compact Dock", narrow_dock: "Compact Dock", ultrawide_21_9: "Coding Focus", superwide_32_9: "Monitoring",
 });
 
 // v3 (v1.2.22): saved v1 / v2 profiles gain the new "browser" panel ONCE on load;
 // v4 (v1.2.24): saved v1..v3 profiles gain the new "plan" (planned.md) panel ONCE on load;
-// v5 (v1.2.34): saved v1..v4 profiles gain the new "sketch" (Sketchpad) panel ONCE on load.
-export const LAYOUT_VERSION = 5;
+// v5 (v1.2.34): saved v1..v4 profiles gain the new "sketch" (Sketchpad) panel ONCE on load;
+// v6 (v1.3.0): clear unsolicited legacy hardcoded aspect presets so every aspect mirrors the user's own layout until edited;
+// v7 (v1.3.1): also heal legacy forced presets saved to `profiles` by a tab-click (identical topology to the built-in).
+export const LAYOUT_VERSION = 7;
 export function defaultLayout() {
   return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
@@ -621,6 +628,12 @@ export function addMissingStagePanel(tree, panelId = "browser") {
   return normalizeTree(out) || tree;
 }
 
+function treeTopologySig(n) {
+  if (!isObj(n)) return "";
+  if (n.type === "tabs") return `T[${(n.panels || []).join(",")}]`;
+  return `${n.type}(${(n.children || []).map(treeTopologySig).join("|")})`;
+}
+
 /** Lenient load of a stored layout: anything invalid falls back to defaults instead of throwing. */
 export function migrateLayout(stored) {
   const base = defaultLayout();
@@ -631,6 +644,7 @@ export function migrateLayout(stored) {
   const preV3 = !(Number(stored.version) >= 3);
   const preV4 = !(Number(stored.version) >= 4);
   const preV5 = !(Number(stored.version) >= 5);
+  const preV7 = !(Number(stored.version) >= 7);
   if (isObj(stored.profiles)) {
     for (const [n, t] of Object.entries(stored.profiles).slice(0, MAX_PROFILES)) {
       try {
@@ -646,6 +660,31 @@ export function migrateLayout(stored) {
   if (typeof stored.active === "string" && exists(stored.active)) out.active = stored.active;
   if (isObj(stored.aspectProfiles)) for (const [k, v] of Object.entries(stored.aspectProfiles)) if (ASPECT_BUCKETS.includes(k) && typeof v === "string" && exists(v)) out.aspectProfiles[k] = v;
   if (isObj(stored.profileOpts)) for (const [n, o] of Object.entries(stored.profileOpts)) if (exists(n)) { const v = migrateProfileOpts(o); if (Object.keys(v).length) out.profileOpts[n] = v; }
+  if (preV7) {
+    const baseProfile = out.aspectProfiles.standard_16_9 || DEFAULT_PROFILE;
+    const isStockLegacy = (name) => {
+      if (!Object.values(LEGACY_ASPECT_DEFAULTS).includes(name)) return false;
+      if (!Object.prototype.hasOwnProperty.call(out.profiles, name)) return true;
+      const bi = builtinTree(name);
+      return Boolean(bi && treeTopologySig(out.profiles[name]) === treeTopologySig(bi));
+    };
+    const toDrop = new Set();
+    for (const [k, legacyName] of Object.entries(LEGACY_ASPECT_DEFAULTS)) {
+      if (out.aspectProfiles[k] === legacyName && isStockLegacy(legacyName)) {
+        out.aspectProfiles[k] = baseProfile;
+        toDrop.add(legacyName);
+      }
+    }
+    if (isStockLegacy(out.active)) {
+      toDrop.add(out.active);
+      out.active = baseProfile;
+    }
+    for (const name of toDrop) {
+      if (out.active !== name && !Object.values(out.aspectProfiles).includes(name)) {
+        delete out.profiles[name];
+      }
+    }
+  }
   return out; // v1 layouts (no version, percent sizes, nothing closed) upgrade to v2 as-is
 }
 
@@ -694,6 +733,54 @@ export const profileForBucket = (layout, bucket) => {
   const n = layout?.aspectProfiles?.[bucket] || DEFAULT_ASPECT_PROFILES[bucket];
   return profileTree(layout, n) ? n : DEFAULT_PROFILE;
 };
+
+/**
+ * When the user edits their layout in a non-base aspect ratio (e.g. 32:9, 21:9, 9:16, Narrow) whose bucket is still
+ * sharing the base (16:9) profile, fork the edit into its own per-aspect profile so the user's 16:9 layout stays
+ * untouched and switching between aspect ratios restores each aspect's exact user-customized layout.
+ */
+export function forkAspectProfileOnEdit(prevLayout, nextLayout, bucket) {
+  if (!prevLayout || !nextLayout || !nextLayout.autoSwitchByAspect) return nextLayout;
+  if (!ASPECT_BUCKETS.includes(bucket) || bucket === "standard_16_9") return nextLayout;
+  const sharedName = prevLayout.active;
+  if (!sharedName || nextLayout.active !== sharedName) return nextLayout;
+  const sharedWithOther = ASPECT_BUCKETS.some((b) => b !== bucket && profileForBucket(prevLayout, b) === sharedName);
+  if (!sharedWithOther) return nextLayout;
+
+  const baseLabel = ASPECT_LABELS[bucket] || bucket;
+  const out = clone(nextLayout);
+  let target = baseLabel;
+  let n = 2;
+  while (isBuiltinProfile(target) || (Object.prototype.hasOwnProperty.call(out.profiles, target) && prevLayout.aspectProfiles?.[bucket] !== target)) {
+    target = `${baseLabel} ${n++}`;
+  }
+  if (!Object.prototype.hasOwnProperty.call(out.profiles, target) && Object.keys(out.profiles).length >= MAX_PROFILES) {
+    return nextLayout;
+  }
+
+  // Keep the edited tree/opts in the new per-aspect profile, and restore prevLayout's untouched tree/opts in sharedName
+  const editedTree = out.profiles[sharedName] ? clone(out.profiles[sharedName]) : activeTree(out);
+  const editedOpts = out.profileOpts?.[sharedName] ? clone(out.profileOpts[sharedName]) : null;
+  if (Object.prototype.hasOwnProperty.call(prevLayout.profiles || {}, sharedName)) {
+    out.profiles[sharedName] = clone(prevLayout.profiles[sharedName]);
+  } else {
+    delete out.profiles[sharedName];
+  }
+  if (prevLayout.profileOpts?.[sharedName]) {
+    out.profileOpts[sharedName] = clone(prevLayout.profileOpts[sharedName]);
+  } else if (out.profileOpts) {
+    delete out.profileOpts[sharedName];
+  }
+
+  out.profiles[target] = editedTree;
+  if (editedOpts) {
+    out.profileOpts = out.profileOpts || {};
+    out.profileOpts[target] = editedOpts;
+  }
+  out.active = target;
+  out.aspectProfiles = { ...(out.aspectProfiles || {}), [bucket]: target };
+  return out;
+}
 
 /** JSON export of profiles (all custom + edited built-ins by default). */
 export function exportProfiles(layout, names) {

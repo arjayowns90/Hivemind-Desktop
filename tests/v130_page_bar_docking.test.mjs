@@ -1,4 +1,4 @@
-// v1.3.0 Wave 7: Universal Webpage Top-Bar & Sidebar Drag-to-Dock (2cord Style) + Browser Bar Slimline Tooltips.
+// v1.3.0 Wave 7: Universal Webpage Top-Bar & Sidebar Drag-to-Dock + Browser Bar Slimline Tooltips.
 // 100% headless / window-free / offline: never launches live GUI desktop windows or touches real user data folders.
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";

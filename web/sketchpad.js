@@ -211,7 +211,7 @@ export function openSketchpad(attach) {
 export function createSketchpadPanel(root, { attach = () => {}, toast = () => {} } = {}) {
   root.classList.add("sketch-panel");
   root.innerHTML = `
-    <div class="sketch-bar" data-no-hold>
+    <div class="sketch-bar">
       <div class="sketch-tools">
         <select class="sketch-tool" aria-label="Drawing tool"><option>Pen</option><option>Eraser</option><option>Highlighter</option></select>
         <span class="swatches"></span>

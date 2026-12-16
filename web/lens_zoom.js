@@ -27,14 +27,44 @@ export function lensGeometry({ scale = 1, x = 0, y = 0, width = 1, height = 1 } 
 }
 
 /**
+ * Pure cursor-anchored zoom step for `transform-origin: 0 0; transform: translate(tx, ty) scale(s)`.
+ * Keeps the exact content point under viewport `(x, y)` pinned under the cursor across consecutive
+ * ticks even when the mouse moves between ticks, clamped so no empty void appears at viewport edges.
+ */
+export function stepLensViewport({ scale = 1, tx = 0, ty = 0, nextScale = 1, x = 0, y = 0, width = 1, height = 1 } = {}) {
+  const oldS = clampLensScale(scale);
+  const newS = clampLensScale(nextScale);
+  if (newS <= 1.001) return { scale: 1, tx: 0, ty: 0 };
+  const w = Math.max(1, Number(width) || 1);
+  const h = Math.max(1, Number(height) || 1);
+  const cx = Math.max(0, Math.min(w, Number(x) || 0));
+  const cy = Math.max(0, Math.min(h, Number(y) || 0));
+  const curTx = Number.isFinite(Number(tx)) ? Number(tx) : 0;
+  const curTy = Number.isFinite(Number(ty)) ? Number(ty) : 0;
+  const px = (cx - curTx) / oldS;
+  const py = (cy - curTy) / oldS;
+  const rawTx = cx - px * newS;
+  const rawTy = cy - py * newS;
+  const minTx = w * (1 - newS);
+  const minTy = h * (1 - newS);
+  const clampedTx = Math.max(minTx, Math.min(0, rawTx));
+  const clampedTy = Math.max(minTy, Math.min(0, rawTy));
+  return {
+    scale: newS,
+    tx: Math.round(clampedTx * 10) / 10,
+    ty: Math.round(clampedTy * 10) / 10,
+  };
+}
+
+/**
  * Attach Ctrl+Shift+Scroll optical magnification onto `target` (#appRoot) with a tiny unobtrusive reset pill.
  */
 export function createLensZoom(target, { onChange = () => {} } = {}) {
   const doc = target.ownerDocument;
   const win = doc.defaultView || globalThis;
   let scale = 1;
-  let ox = 50;
-  let oy = 50;
+  let tx = 0;
+  let ty = 0;
 
   const pill = doc.createElement("button");
   pill.type = "button";
@@ -47,13 +77,15 @@ export function createLensZoom(target, { onChange = () => {} } = {}) {
   function apply() {
     if (scale <= 1.001) {
       scale = 1;
+      tx = 0;
+      ty = 0;
       target.style.removeProperty("transform");
       target.style.removeProperty("transform-origin");
       doc.body.classList.remove("lens-zoomed");
       pill.hidden = true;
     } else {
-      target.style.transformOrigin = `${ox}% ${oy}%`;
-      target.style.transform = `scale(${scale})`;
+      target.style.transformOrigin = "0 0";
+      target.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
       doc.body.classList.add("lens-zoomed");
       pill.textContent = `🔍 ${Math.round(scale * 100)}% ×`;
       pill.hidden = false;
@@ -62,8 +94,10 @@ export function createLensZoom(target, { onChange = () => {} } = {}) {
   }
 
   function reset() {
-    if (scale === 1) return;
+    if (scale === 1 && tx === 0 && ty === 0) return;
     scale = 1;
+    tx = 0;
+    ty = 0;
     apply();
   }
 
@@ -73,10 +107,14 @@ export function createLensZoom(target, { onChange = () => {} } = {}) {
     e.stopPropagation();
     const next = nextLensScale(scale, e.deltaY);
     if (next === scale) return;
-    const g = lensGeometry({ scale: next, x: e.clientX, y: e.clientY, width: win.innerWidth || 1, height: win.innerHeight || 1 });
-    scale = g.scale;
-    ox = g.originX;
-    oy = g.originY;
+    const step = stepLensViewport({
+      scale, tx, ty, nextScale: next,
+      x: e.clientX, y: e.clientY,
+      width: win.innerWidth || 1, height: win.innerHeight || 1,
+    });
+    scale = step.scale;
+    tx = step.tx;
+    ty = step.ty;
     apply();
   };
 
@@ -96,8 +134,13 @@ export function createLensZoom(target, { onChange = () => {} } = {}) {
     get scale() { return scale; },
     reset,
     setScale(v, pt = null) {
-      const g = lensGeometry({ scale: v, x: pt?.x ?? (win.innerWidth || 1) / 2, y: pt?.y ?? (win.innerHeight || 1) / 2, width: win.innerWidth || 1, height: win.innerHeight || 1 });
-      scale = g.scale; ox = g.originX; oy = g.originY; apply();
+      const step = stepLensViewport({
+        scale, tx, ty, nextScale: v,
+        x: pt?.x ?? (win.innerWidth || 1) / 2,
+        y: pt?.y ?? (win.innerHeight || 1) / 2,
+        width: win.innerWidth || 1, height: win.innerHeight || 1,
+      });
+      scale = step.scale; tx = step.tx; ty = step.ty; apply();
     },
     destroy() {
       reset();

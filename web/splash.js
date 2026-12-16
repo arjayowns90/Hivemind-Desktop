@@ -1158,17 +1158,30 @@ function startHiveSoundscape() {
     }
   } catch { audio = null; }
 }
-function setMuted(m) {
-  muted = m;
-  try { localStorage.setItem("hmd_splash_muted", m ? "1" : "0"); } catch { /* ignore */ }
+function syncMuteBtn(m) {
   muteBtn.classList.toggle("off", m);
   muteBtn.title = m ? "Unmute hive" : "Mute hive";
+  muteBtn.setAttribute("aria-label", m ? "Unmute hive sound" : "Mute hive sound");
+  muteBtn.setAttribute("aria-pressed", String(m));
+}
+function setMuted(m) {
+  muted = Boolean(m);
+  try { localStorage.setItem("hmd_splash_muted", muted ? "1" : "0"); } catch { /* ignore */ }
+  syncMuteBtn(muted);
   if (!audio) return;
-  if (audio.el) { audio.el.volume = m ? 0 : audio.targetGain; if (!m) audio.el.play().catch(() => {}); return; }
+  if (audio.el) {
+    if (audio.timer) { clearInterval(audio.timer); audio.timer = null; }
+    audio.el.muted = muted;
+    audio.el.volume = muted ? 0 : audio.targetGain;
+    if (muted) { try { audio.el.pause(); } catch { /* ignore */ } }
+    else audio.el.play().catch(() => {});
+    return;
+  }
+  if (!muted && audio.ac.state === "suspended") audio.ac.resume().catch(() => {});
   const t = audio.ac.currentTime;
   audio.master.gain.cancelScheduledValues(t);
   audio.master.gain.setValueAtTime(audio.master.gain.value, t);
-  audio.master.gain.linearRampToValueAtTime(m ? 0 : audio.targetGain, t + 0.25);
+  audio.master.gain.linearRampToValueAtTime(muted ? 0 : audio.targetGain, t + (muted ? 0.06 : 0.25));
 }
 function stopHum(ms = 450) {
   if (!audio) return;
@@ -1186,8 +1199,8 @@ function stopHum(ms = 450) {
   } catch { /* ignore */ }
   setTimeout(() => { try { nodes.forEach((n) => n.stop()); } catch { /* ignore */ } ac.close().catch(() => {}); }, ms + 60);
 }
-muteBtn.addEventListener("click", () => setMuted(!muted));
-muteBtn.classList.toggle("off", muted);
+muteBtn.addEventListener("click", (e) => { e.stopPropagation(); setMuted(!muted); });
+syncMuteBtn(muted);
 
 // ---------------------------------------------------------------- status + handoff
 let shown = 0;

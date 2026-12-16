@@ -10,7 +10,7 @@
 // Ctrl+middle-click docks a pane, press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
 // 20-step undo history with an 8 s Undo chip, and chat-thread panes ("chat:<threadId>").
 import {
-  PANEL_IDS, PANEL_TITLES, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage,
+  PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage,
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
@@ -162,6 +162,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     pane.dataset.active = node.active;
     pane.dataset.path = JSON.stringify(path);
     if (!fixedTree && isMergedStage(node)) pane.dataset.stage = "merged"; // switched from the top-bar tabs: no inner tab bar
+    else if (!fixedTree && node.panels.length === 1 && STAGE_PANELS.includes(node.active)) pane.dataset.stage = "solo"; // permanent rule: stage panels never show a redundant .dock-head tab strip; drag their own top bar to move/redock
     if (withCommands) pane.dataset.attached = COMMANDS_PANEL;
     if (node.rail && parentDir === "row") pane.dataset.rail = node.rail;
     const box = !fixedTree && !withCommands && parentDir === "col" && isRigidNode(node);
@@ -503,7 +504,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return `Dock ${SIDE[h.zone]} ${t}`;
   }
   function tabStripHit(x, y, id) {
-    for (const strip of root.querySelectorAll(".dock-pane:not([data-stage=merged]) .dock-tabs")) {
+    for (const strip of root.querySelectorAll(".dock-pane:not([data-stage]) .dock-tabs")) {
       const r = strip.getBoundingClientRect();
       if (x < r.left || x > r.right || y < r.top - TAB_STRIP_SLOP.above || y > r.bottom + TAB_STRIP_SLOP.below) continue;
       const tabs = [...strip.querySelectorAll(".dock-tab")];

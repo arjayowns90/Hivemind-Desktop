@@ -10,8 +10,8 @@ export const BAR_LIMITS = Object.freeze({
   splitMax: 90,
   splitDockPct: 8,
   splitDockPx: 96,
-  hMin: 32,
-  hMax: 72,
+  hMin: 36,
+  hMax: 36,
   hDefault: 36,
   hCollapseFloor: 22,
   wMin: 150,
@@ -23,6 +23,8 @@ export const BAR_LIMITS = Object.freeze({
 export const DEFAULT_BAR_LAYOUT = Object.freeze({
   tabsEdge: "top",
   addrEdge: "top",
+  stacked: false,
+  stackOrder: "tabs-first",
   splitPct: 50,
   tabsDockedShut: false,
   addrDockedShut: false,
@@ -49,18 +51,20 @@ export function clampSplitPct(pct) {
  * to either edge (<= 8% or within 96px on horizontal bars, 64px on vertical bars) docks that half
  * SHUT right on that edge, leaving behind a sleek slimline arrow tab to click and restore it.
  */
-export function midSplitDragAction(posPx, spanPx, sharedEdge = "top") {
+export function midSplitDragAction(posPx, spanPx, sharedEdge = "top", { stacked = false, stackOrder = "tabs-first" } = {}) {
   const span = Math.max(1, Number(spanPx) || 1);
   const pos = Number(posPx);
   if (!Number.isFinite(pos)) return { mode: "resize", pct: 50, visualPct: 50 };
   const rawPct = (pos / span) * 100;
-  const vert = isVerticalEdge(sharedEdge);
-  const edgePx = Math.min(vert ? 64 : BAR_LIMITS.splitDockPx, span * 0.14);
+  const vert = isVerticalEdge(sharedEdge) || Boolean(stacked);
+  const firstStrip = stacked && stackOrder === "addr-first" ? "addr" : "tabs";
+  const secondStrip = firstStrip === "tabs" ? "addr" : "tabs";
+  const edgePx = Math.min(stacked ? 18 : vert ? 64 : BAR_LIMITS.splitDockPx, span * (stacked ? 0.24 : 0.14));
   if (rawPct <= BAR_LIMITS.splitDockPct || pos <= edgePx) {
-    return { mode: "shut", strip: "tabs", side: vert ? "top" : "left", visualPct: 4 };
+    return { mode: "shut", strip: firstStrip, side: vert ? "top" : "left", visualPct: 4 };
   }
   if (rawPct >= 100 - BAR_LIMITS.splitDockPct || (span - pos) <= edgePx) {
-    return { mode: "shut", strip: "addr", side: vert ? "bottom" : "right", visualPct: 96 };
+    return { mode: "shut", strip: secondStrip, side: vert ? "bottom" : "right", visualPct: 96 };
   }
   const pct = clampSplitPct(rawPct);
   return { mode: "resize", pct, visualPct: pct };
@@ -86,12 +90,16 @@ export function normalizeBarLayout(raw) {
   const tabsEdge = isValidEdge(o.tabsEdge) ? o.tabsEdge : DEFAULT_BAR_LAYOUT.tabsEdge;
   const addrEdge = isValidEdge(o.addrEdge) ? o.addrEdge : DEFAULT_BAR_LAYOUT.addrEdge;
   const shared = tabsEdge === addrEdge;
+  const stacked = shared && !isVerticalEdge(tabsEdge) && Boolean(o.stacked);
+  const stackOrder = o.stackOrder === "addr-first" ? "addr-first" : "tabs-first";
   // In-bar dock-shut only applies when both strips share an edge; single-strip edges use collapsed[edge].
   const tabsDockedShut = shared && Boolean(o.tabsDockedShut);
   const addrDockedShut = shared && !tabsDockedShut && Boolean(o.addrDockedShut);
   return {
     tabsEdge,
     addrEdge,
+    stacked,
+    stackOrder,
     splitPct: clampSplitPct(o.splitPct ?? DEFAULT_BAR_LAYOUT.splitPct),
     tabsDockedShut,
     addrDockedShut,
@@ -167,8 +175,8 @@ export function resizeEdgeResult(edge, rawPx) {
     if (v < BAR_LIMITS.wCollapseFloor) return { sizePx: BAR_LIMITS.wMin, collapsed: true };
     return { sizePx: Math.round(clamp(v, BAR_LIMITS.wMin, BAR_LIMITS.wMax, BAR_LIMITS.wDefault)), collapsed: false };
   }
-  if (v < BAR_LIMITS.hCollapseFloor) return { sizePx: BAR_LIMITS.hMin, collapsed: true };
-  return { sizePx: Math.round(clamp(v, BAR_LIMITS.hMin, BAR_LIMITS.hMax, BAR_LIMITS.hDefault)), collapsed: false };
+  if (v < BAR_LIMITS.hCollapseFloor) return { sizePx: BAR_LIMITS.hDefault, collapsed: true };
+  return { sizePx: BAR_LIMITS.hDefault, collapsed: false };
 }
 
 /** Nearest edge of the Browser pane for a drag-to-dock pointer coordinate. */
@@ -195,6 +203,118 @@ export function dropZoneRect(edge, rect, zoom = 1) {
   if (edge === "left") return { left: rect.left, top: rect.top, width: thickW, height: rect.height };
   if (edge === "right") return { left: rect.right - thickW, top: rect.top, width: thickW, height: rect.height };
   return { left: rect.left, top: rect.top, width: rect.width, height: thickH };
+}
+
+/**
+ * Resolve drag-to-dock target for a Tabs or Address strip, supporting BOTH:
+ *  - 4-edge docking (Top / Bottom / Left / Right)
+ *  - 2-row stacked arrangement on Top or Bottom (e.g. classic Tabs on Row 1, Address + buttons on Row 2 below)
+ *    as well as merging back into 1-row side-by-side 50/50.
+ */
+export function barDropTarget(x, y, rect, { kind = "addr", otherEdge = "top", stacked = false, zoom = 1 } = {}) {
+  const z = Number(zoom) > 0 ? Number(zoom) : 1;
+  const kindLabel = kind === "tabs" ? "Tabs" : "Address";
+  const otherLabel = kind === "tabs" ? "Address" : "Tabs";
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+    return { edge: "top", stacked: false, stackOrder: "tabs-first", preview: { left: 0, top: 0, width: 0, height: 0 }, label: `${kindLabel} → Top` };
+  }
+  const sideGuard = Math.min(72 * z, rect.width * 0.14);
+  const inHorizMid = x >= rect.left + sideGuard && x <= rect.right - sideGuard;
+  const rowH = Math.min(rect.height * 0.25, 36 * z);
+  const stackReach = Math.min(rect.height * 0.34, 136 * z);
+
+  if (otherEdge === "top" && inHorizMid) {
+    const dy = y - rect.top;
+    if (dy >= -16 * z && dy <= stackReach) {
+      if (!stacked) {
+        if (dy > rowH * 0.85) {
+          return {
+            edge: "top", stacked: true,
+            stackOrder: kind === "addr" ? "tabs-first" : "addr-first",
+            preview: { left: rect.left, top: rect.top + rowH, width: rect.width, height: rowH },
+            label: `${kindLabel} → Below ${otherLabel} (2 rows)`,
+          };
+        }
+        return {
+          edge: "top", stacked: false, stackOrder: "tabs-first",
+          preview: { left: kind === "tabs" ? rect.left : rect.left + rect.width * 0.5, top: rect.top, width: rect.width * 0.5, height: rowH },
+          label: `${kindLabel} → Top (Side-by-Side)`,
+        };
+      }
+      if (dy <= rowH * 0.65) {
+        return {
+          edge: "top", stacked: true,
+          stackOrder: kind === "tabs" ? "tabs-first" : "addr-first",
+          preview: { left: rect.left, top: rect.top, width: rect.width, height: rowH },
+          label: `${kindLabel} → Above ${otherLabel} (2 rows)`,
+        };
+      }
+      if (dy >= rowH * 1.45) {
+        return {
+          edge: "top", stacked: true,
+          stackOrder: kind === "addr" ? "tabs-first" : "addr-first",
+          preview: { left: rect.left, top: rect.top + rowH, width: rect.width, height: rowH },
+          label: `${kindLabel} → Below ${otherLabel} (2 rows)`,
+        };
+      }
+      return {
+        edge: "top", stacked: false, stackOrder: "tabs-first",
+        preview: { left: kind === "tabs" ? rect.left : rect.left + rect.width * 0.5, top: rect.top, width: rect.width * 0.5, height: rowH },
+        label: `${kindLabel} → Top (Side-by-Side)`,
+      };
+    }
+  }
+
+  if (otherEdge === "bottom" && inHorizMid) {
+    const dyBot = rect.bottom - y;
+    if (dyBot >= -16 * z && dyBot <= stackReach) {
+      if (!stacked) {
+        if (dyBot > rowH * 0.85) {
+          return {
+            edge: "bottom", stacked: true,
+            stackOrder: kind === "tabs" ? "tabs-first" : "addr-first",
+            preview: { left: rect.left, top: rect.bottom - rowH * 2, width: rect.width, height: rowH },
+            label: `${kindLabel} → Above ${otherLabel} (2 rows)`,
+          };
+        }
+        return {
+          edge: "bottom", stacked: false, stackOrder: "tabs-first",
+          preview: { left: kind === "tabs" ? rect.left : rect.left + rect.width * 0.5, top: rect.bottom - rowH, width: rect.width * 0.5, height: rowH },
+          label: `${kindLabel} → Bottom (Side-by-Side)`,
+        };
+      }
+      if (dyBot >= rowH * 1.45) {
+        return {
+          edge: "bottom", stacked: true,
+          stackOrder: kind === "tabs" ? "tabs-first" : "addr-first",
+          preview: { left: rect.left, top: rect.bottom - rowH * 2, width: rect.width, height: rowH },
+          label: `${kindLabel} → Above ${otherLabel} (2 rows)`,
+        };
+      }
+      if (dyBot <= rowH * 0.65) {
+        return {
+          edge: "bottom", stacked: true,
+          stackOrder: kind === "addr" ? "tabs-first" : "addr-first",
+          preview: { left: rect.left, top: rect.bottom - rowH, width: rect.width, height: rowH },
+          label: `${kindLabel} → Below ${otherLabel} (2 rows)`,
+        };
+      }
+      return {
+        edge: "bottom", stacked: false, stackOrder: "tabs-first",
+        preview: { left: kind === "tabs" ? rect.left : rect.left + rect.width * 0.5, top: rect.bottom - rowH, width: rect.width * 0.5, height: rowH },
+        label: `${kindLabel} → Bottom (Side-by-Side)`,
+      };
+    }
+  }
+
+  const edge = barEdgeForPoint(x, y, rect);
+  return {
+    edge,
+    stacked: false,
+    stackOrder: "tabs-first",
+    preview: dropZoneRect(edge, rect, z),
+    label: `${kindLabel} → ${BAR_EDGE_LABELS[edge]}`,
+  };
 }
 
 /**

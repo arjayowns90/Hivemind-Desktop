@@ -103,11 +103,20 @@ let toastTimer = null;
 export function toast(text, { error = false, ms = 2600 } = {}) {
   const el = $("#toast");
   if (!el) return;
-  el.textContent = text; el.className = `toast${error ? " err" : ""}`; el.hidden = false;
-  // v1.2.34: a toast floats above the chat box (and its status pills), never over the text being typed
-  const box = document.getElementById("composerWrap")?.getBoundingClientRect?.();
-  const pills = document.getElementById("chatPills")?.getBoundingClientRect?.();
-  const top = box?.height ? Math.min(box.top, pills?.height ? pills.top : box.top) : 0;
-  if (el.style) el.style.bottom = top > window.innerHeight * 0.3 ? `${Math.round(window.innerHeight - top + 8)}px` : "";
+  const overPage = document.body?.dataset?.browserVisible === "1";
+  el.textContent = text;
+  el.className = `toast${error ? " err" : ""}${overPage ? " over-page" : ""}`;
+  el.hidden = false;
+  if (el.style) {
+    if (overPage) {
+      el.style.bottom = "";
+    } else {
+      // v1.2.34: a toast floats above the chat box (and its status pills), never over the text being typed
+      const box = document.getElementById("composerWrap")?.getBoundingClientRect?.();
+      const pills = document.getElementById("chatPills")?.getBoundingClientRect?.();
+      const top = box?.height ? Math.min(box.top, pills?.height ? pills.top : box.top) : 0;
+      el.style.bottom = top > window.innerHeight * 0.3 ? `${Math.round(window.innerHeight - top + 8)}px` : "";
+    }
+  }
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }

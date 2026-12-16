@@ -21,10 +21,10 @@ const labels = (items) => normalizeItems(items).map((i) => (i === SEPARATOR ? "-
 describe("v1.2.3 layout model v2", () => {
   test("v1 trees and layouts stay byte-identical; defaults carry version 3 (v1.2.22) + profileOpts", () => {
     for (const n of F.BUILTIN_PROFILE_NAMES) { const t = F.builtinTree(n); assert.deepEqual(F.validateTree(t), t); assert.equal(JSON.stringify(t).includes("closed"), false); }
-    const d = F.defaultLayout(); assert.equal(d.version, 5); assert.deepEqual(d.profileOpts, {});
+    const d = F.defaultLayout(); assert.equal(d.version, 7); assert.deepEqual(d.profileOpts, {});
     const m = F.migrateLayout({ locked: true, profiles: { Mine: minimal } }); // a v1 layout (no version)
-    assert.equal(m.version, 5); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan" & "sketch": nothing added
-    assert.equal(F.normalizeLayout({}).version, 5);
+    assert.equal(m.version, 7); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan" & "sketch": nothing added
+    assert.equal(F.normalizeLayout({}).version, 7);
   });
   test("strict validation of the new node flags", () => {
     const ok = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["threads"], closed: true, back: 20, rail: "icon64" }, { type: "tabs", panels: ["chat"], collapsed: false, px: 300 }] };
@@ -95,7 +95,7 @@ describe("v1.2.3 layout model v2", () => {
     L = F.duplicateProfile(L, "Coding Focus");
     assert.equal(L.active, "Coding Focus copy"); assert.deepEqual(F.profileTree(L, "Coding Focus copy"), F.builtinTree("Coding Focus")); assert.equal(F.profileOptions(L).gap, 6);
     assert.equal(F.duplicateProfile(L, "Coding Focus").active, "Coding Focus copy 2");
-    const R = F.renameBuiltinProfile(F.defaultLayout(), "Monitoring", "My Monitor");
+    const R = F.renameBuiltinProfile(F.recordAspectProfile(F.defaultLayout(), "superwide_32_9", "Monitoring"), "Monitoring", "My Monitor");
     assert.ok(F.isBuiltinProfile("Monitoring")); assert.equal(R.active, "My Monitor"); assert.equal(R.aspectProfiles.superwide_32_9, "My Monitor");
     assert.throws(() => F.renameBuiltinProfile(R, "Coding Focus", "My Monitor"), /already exists/);
     assert.throws(() => F.renameProfile(R, "Coding Focus", "X"), /built-in/, "the old API still refuses");
@@ -224,7 +224,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
     for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.3.0");
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.1");
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);
   });
 });

@@ -285,10 +285,26 @@ fn win_get_start_with_windows() -> bool {
 }
 
 const DARK_WINDOW_BG: tauri::window::Color = tauri::window::Color(13, 15, 19, 255);
-/// Keep wry's default disabled features and suppress video overlay plane glitches while keeping
-/// DirectComposition (`DCompPresenter`) enabled so Edge WebView2 158's GPU process stays at 0 crashes.
+/// Default WebView2 switches (clean wry defaults + full hardware GPU acceleration).
 pub(crate) const WEBVIEW_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-direct-composition-video-overlays";
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// Software-composited WebView2 switches used only when `settings.hardwareAcceleration` is explicitly `false`.
+const WEBVIEW_ARGS_NO_GPU: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu-compositing";
+
+/// state.json -> settings.hardwareAcceleration (default true).
+fn initial_hardware_acceleration() -> bool {
+    data_dir()
+        .and_then(|d| read_json(&d.join("state.json")))
+        .and_then(|v| v.get("settings")?.get("hardwareAcceleration")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// Process-wide WebView2 args (cached once on first call so splash, main, reveal, popouts, and browser tabs always match).
+pub(crate) fn webview_args() -> &'static str {
+    static CACHED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    CACHED.get_or_init(|| if initial_hardware_acceleration() { WEBVIEW_ARGS } else { WEBVIEW_ARGS_NO_GPU })
+}
 
 /// Window backdrop: "none" | "mica" | "acrylic" (DWMWA_SYSTEMBACKDROP_TYPE, Windows 11 22H2+). Ok(false) when the
 /// OS does not support it (Windows 10 / older builds) - never an error for a valid effect name.
@@ -425,7 +441,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
     let parsed = url.parse().map_err(|_| "invalid local URL".to_string())?;
     let clean_title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
-        .additional_browser_args(WEBVIEW_ARGS)
+        .additional_browser_args(webview_args())
         .on_navigation(move |u| is_app_url(u, port))
         .title(format!("{} - Hivemind Desktop", if clean_title.is_empty() { "Panel" } else { clean_title.as_str() }))
         .inner_size(760.0, 560.0)
@@ -436,8 +452,8 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .build()
         .map_err(|e| e.to_string())?;
     grant_local_microphone(&win, port);
-    install_alt_menu_guard(&win);
     restore_resize_borders(&win);
+    install_alt_menu_guard(&win);
     restore_window_state(&app, &win, 360.0, 240.0);
     let _ = win.show();
     let _ = win.set_focus();
@@ -737,20 +753,11 @@ unsafe extern "system" fn alt_menu_subclass_proc(
     subclass_id: usize,
     _ref_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::{LPARAM, LRESULT};
+    use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SC_KEYMENU, WM_NCACTIVATE, WM_NCDESTROY, WM_SYSCOMMAND,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND};
     if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 {
         return LRESULT(0);
-    }
-    // v1.3.0: frameless Tauri/tao windows keep WS_CAPTION for native resize & Aero Snap, so tao's
-    // default DefWindowProcW(WM_NCACTIVATE, wParam, 0) repaints the native titlebar strip for 1 frame
-    // on Alt+Tab focus transitions. Forwarding LPARAM(-1) lets tao update WindowEvent::Focused as
-    // normal while instructing DefWindowProcW NOT to repaint the non-client caption strip.
-    if msg == WM_NCACTIVATE && !IsIconic(hwnd).as_bool() {
-        return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
     }
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(alt_menu_subclass_proc), subclass_id);
@@ -766,17 +773,13 @@ fn install_alt_menu_guard(win: &WebviewWindow) {
         use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
         use windows::Win32::UI::Shell::SetWindowSubclass;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN,
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
         };
         if let Ok(hwnd) = w.hwnd() {
             let dark: i32 = 1;
             // SAFETY: called on the UI thread that owns `hwnd`; `dark` is a live stack i32 and
             // the subclass is removed on WM_NCDESTROY.
             unsafe {
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                if (style & WS_CLIPCHILDREN.0 as isize) == 0 {
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
-                }
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -786,6 +789,17 @@ fn install_alt_menu_guard(win: &WebviewWindow) {
                 let _ = SetWindowSubclass(hwnd, Some(alt_menu_subclass_proc), ALT_MENU_SUBCLASS_ID, 0);
             }
         }
+        // Ensure wry's child WRY_WEBVIEW host carries WS_CLIPSIBLINGS | WS_CLIPCHILDREN so sibling child webviews clip cleanly.
+        let _ = w.with_webview(|wv| unsafe {
+            let mut host = windows::Win32::Foundation::HWND::default();
+            if wv.controller().ParentWindow(&mut host).is_ok() && !host.0.is_null() {
+                let st = GetWindowLongPtrW(host, GWL_STYLE);
+                let want = (WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
+                if (st & want) != want {
+                    SetWindowLongPtrW(host, GWL_STYLE, st | want);
+                }
+            }
+        });
     });
 }
 
@@ -1516,7 +1530,7 @@ fn spawn_reveal(app: &AppHandle, main: &tauri::Window) -> Option<WebviewWindow> 
         return None;
     }
     let win = WebviewWindowBuilder::new(app, "reveal", WebviewUrl::App("reveal.html".into()))
-        .additional_browser_args(WEBVIEW_ARGS)
+        .additional_browser_args(webview_args())
         .title("Hivemind Desktop Reveal")
         .transparent(true)
         .decorations(false)
@@ -1549,22 +1563,77 @@ fn raise_without_activation(win: &WebviewWindow) {
 #[cfg(not(windows))]
 fn raise_without_activation(_win: &WebviewWindow) {}
 
+/// Physical hit-test rectangle (min_x, min_y, max_x, max_y) of the splash `.mute` button
+/// (`left: calc(50% + 192px); top: calc(50% + 228px); width: 22px; height: 22px` in web/splash.html),
+/// padded by 6 CSS px so hovering/clicking the mute button works cleanly while the rest of the splash stays click-through.
+fn splash_mute_hit_rect(ox: i32, oy: i32, width: u32, height: u32, scale: f64) -> (i32, i32, i32, i32) {
+    let sf = if scale.is_finite() && scale > 0.25 && scale <= 5.0 { scale } else { 1.0 };
+    let pad = 6.0;
+    let min_x = ox + (f64::from(width) * 0.5 + (192.0 - pad) * sf).floor() as i32;
+    let min_y = oy + (f64::from(height) * 0.5 + (228.0 - pad) * sf).floor() as i32;
+    let max_x = ox + (f64::from(width) * 0.5 + (192.0 + 22.0 + pad) * sf).ceil() as i32;
+    let max_y = oy + (f64::from(height) * 0.5 + (228.0 + 22.0 + pad) * sf).ceil() as i32;
+    (min_x, min_y, max_x, max_y)
+}
+
+/// Polls cursor position ONLY while the temporary startup splash window exists, turning click-through off
+/// while the cursor hovers over `#mute` so clicking it mutes the hive buzzing immediately (and back on everywhere else).
+#[cfg(windows)]
+fn spawn_splash_mute_hit_watcher(app: AppHandle, rect: (i32, i32, i32, i32)) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let _ = std::thread::Builder::new().name("splash-mute-hit".into()).spawn(move || {
+        let mut last_over = false;
+        loop {
+            if app.state::<Shell>().exiting.load(Ordering::SeqCst) {
+                break;
+            }
+            if app.state::<Shell>().status.lock().ok().is_some_and(|s| s.error.is_some()) {
+                break; // fail() already disabled click-through for the Quit button
+            }
+            let Some(splash) = app.get_webview_window("splash") else {
+                break;
+            };
+            let mut pt = POINT::default();
+            // SAFETY: plain read-only Win32 cursor query into stack-owned POINT.
+            let over = unsafe { GetCursorPos(&mut pt) }.is_ok()
+                && pt.x >= rect.0
+                && pt.x <= rect.2
+                && pt.y >= rect.1
+                && pt.y <= rect.3;
+            if over != last_over {
+                last_over = over;
+                let ignore = !over;
+                let _ = splash.set_ignore_cursor_events(ignore);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    });
+}
+#[cfg(not(windows))]
+fn spawn_splash_mute_hit_watcher(_app: AppHandle, _rect: (i32, i32, i32, i32)) {}
+
 /// v1.2.17: size the transparent splash to the WHOLE primary monitor (falling back to the monitor it opened on), at
 /// the monitor's physical position + size, so bees fly in from the real outer screen edges and the glow never meets a
 /// window border. The page keeps the 494 px hive at its native size, centered (only the invisible canvas grows).
-/// The splash is click-through: mouse clicks pass straight to the desktop (fail() turns this off for the Quit button).
+/// The splash is click-through everywhere except over the `#mute` button (and fail() disables click-through for Quit).
 fn fit_splash_to_monitor(splash: &WebviewWindow) {
     let monitor = match splash.primary_monitor() {
         Ok(Some(mon)) => Some(mon),
         _ => splash.current_monitor().ok().flatten(),
     };
+    let mut hit = None;
     if let Some(mon) = monitor {
         let pos = mon.position();
         let size = mon.size();
         let _ = splash.set_position(PhysicalPosition::new(pos.x, pos.y));
         let _ = splash.set_size(PhysicalSize::new(size.width, size.height));
+        hit = Some(splash_mute_hit_rect(pos.x, pos.y, size.width, size.height, mon.scale_factor()));
     }
     let _ = splash.set_ignore_cursor_events(true);
+    if let Some(rect) = hit {
+        spawn_splash_mute_hit_watcher(splash.app_handle().clone(), rect);
+    }
 }
 
 /// Uncloak `main` (exactly once), let DWM present it, then destroy the reveal window. Safe from any thread / path.
@@ -1746,7 +1815,7 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     let main = match builder
-        .additional_browser_args(WEBVIEW_ARGS)
+        .additional_browser_args(webview_args())
         .initialization_script(REVEAL_INIT_JS)
         .on_navigation(move |u| is_app_url(u, port))
         .on_page_load(move |_w, payload| {
@@ -1762,8 +1831,8 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     grant_local_microphone(&main, port);
-    install_alt_menu_guard(&main);
     restore_resize_borders(&main);
+    install_alt_menu_guard(&main);
     restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
     // From here on as a plain window: looking up a WebviewWindow finds nothing once the Browser page is a second webview.
     let main = AsRef::<tauri::Webview>::as_ref(&main).window();
@@ -2136,11 +2205,13 @@ pub fn run() {
             if tray_ok {
                 spawn_tray_spark_loop(handle.clone());
             }
-            if let Some(splash) = app.get_webview_window("splash") {
-                if test_background_mode() {
-                    let _ = splash.close();
-                } else {
-                    fit_splash_to_monitor(&splash);
+            if !test_background_mode() {
+                if let Some(splash_cfg) = app.config().app.windows.iter().find(|w| w.label == "splash").cloned() {
+                    if let Ok(builder) = WebviewWindowBuilder::from_config(&handle, &splash_cfg) {
+                        if let Ok(splash) = builder.additional_browser_args(webview_args()).build() {
+                            fit_splash_to_monitor(&splash);
+                        }
+                    }
                 }
             }
             std::thread::spawn(move || boot(handle));
@@ -2175,6 +2246,15 @@ mod tests {
 
     fn url(s: &str) -> tauri::Url {
         s.parse().expect("test URL parses")
+    }
+
+    #[test]
+    fn splash_mute_hit_rect_tracks_dpi_and_monitor_origin() {
+        assert_eq!(splash_mute_hit_rect(0, 0, 2560, 1440, 1.0), (1466, 942, 1500, 976));
+        assert_eq!(splash_mute_hit_rect(0, 0, 2560, 1440, 1.25), (1512, 997, 1555, 1040));
+        assert_eq!(splash_mute_hit_rect(-1920, 0, 1920, 1080, 1.0), (-774, 762, -740, 796));
+        // Bad scale falls back cleanly to 1.0
+        assert_eq!(splash_mute_hit_rect(0, 0, 1920, 1080, f64::NAN), (1146, 762, 1180, 796));
     }
 
     #[test]

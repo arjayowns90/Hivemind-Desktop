@@ -24,8 +24,8 @@ import { normalizeBgMode, normalizeSlideshow, normalizePanelBackgrounds, normali
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
-/** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray + trayNotifications default ON). */
-export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false });
+/** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray, trayNotifications & hardwareAcceleration default ON). */
+export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false, hardwareAcceleration: true });
 
 /** v1.2.3 Wave 3: custom chat-import folders per CLI ("" = use only the CLI's default folder). */
 export const DEFAULT_CHAT_IMPORT_DIRS = Object.freeze({ claude: "", codex: "", antigravity: "" });

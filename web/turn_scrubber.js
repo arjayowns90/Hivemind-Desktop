@@ -242,7 +242,8 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     lastBaseLeft = left;
     lastHostW = hr.width / zoom;
     rail.style.left = `${left}px`; rail.style.top = `${top}px`; rail.style.height = `${railH}px`;
-    rail.style.setProperty("--ts-card-max", `${Math.max(180, Math.min(CARD_W, Math.round((lr.right - sr.left) / zoom - left - 40)))}px`);
+    const availInPane = Math.max(80, Math.round((sr.right - hr.left) / zoom - left - 36));
+    rail.style.setProperty("--ts-card-max", `${Math.min(CARD_W, availInPane, Math.max(140, Math.round((lr.right - sr.left) / zoom - left - 40)))}px`);
     syncAutoHideShift();
     const am = markIndexOf(layout.marks, active);
     const html = [];

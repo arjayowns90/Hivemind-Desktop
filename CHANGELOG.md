@@ -2,6 +2,22 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.1
+
+**Built-in Browser, Live Video & Floating Menus**
+- **Fixed:** Hardware-accelerated Windows 10 GPU compositing stability across frameless windows and embedded WebView2 surfaces (eliminating screen-band artifacts and black screens while keeping full hardware acceleration on by default, plus an optional toggle in Settings).
+- **New:** Pixel-aligned dual-surface right-click menus and Browser `•••` dropdown always open right at your mouse cursor, cross seamlessly over a live Built-in Browser (including across the browser scrollbar edge with zero page shift) with zero video freeze, zero extra OS windows, and single-use cryptographic nonces.
+- **Fixed:** Auto-hide side/bottom bars and divider drags now resize cleanly in-flow with zero video freeze while the Built-in Browser is visible.
+- **Fixed:** Startup splash screen mute button is now clickable while keeping the rest of the full-monitor splash click-through, immediately fading out the hive buzzing and saving mute state across launches.
+- **New:** Classic 2-row stacked drag-docking for the Browser bar (Tabs on Row 1, Address + controls on Row 2 below), fixed `36px` horizontal bar row height, muted inner Browser bar dividers until hover, drag-Tabs-to-Left/Right/Bottom sidebar from empty bar space, and double-click Browser dividers to dock shut into edge arrow tabs.
+- **New:** Custom color picker for Browser Tab Groups and support for pinned tabs inside Tab Groups.
+- **Fixed:** App-wide camera-lens zoom (`Ctrl+Shift+Scroll`) now anchors directly to the cursor location without jumping, and the zoom notify pill renders as a sleek compact pill instead of stretching vertically.
+
+**Layouts & Chat Reading Backdrop**
+- **Fixed:** Per-aspect-ratio layouts (16:9, 21:9, 32:9, 9:16, Narrow) now mirror your own base layout instead of switching to unsolicited built-in presets, and automatically fork and remember your own edits independently for each aspect ratio (migrating legacy unedited presets automatically).
+- **Changed:** Chat Reading Backdrop replaces `Extra width` with a `0–100% Width` slider (`0%` = chat text width, `100%` = full pane width) and centers `Edge softness` evenly on the text edge so raising softness never widens the backdrop.
+- **Fixed:** Redundant stage tab headers stay hidden on solo panes, and tooltips sit cleanly above/below hovered controls instead of covering them.
+
 ## v1.3.0
 
 **Security & Verification**
@@ -11,7 +27,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - **New:** atomic state persistence with crash recovery, stricter Queen/worker dispatch & retry guarantees, clean cancellation/hang recovery, bounded event/history retention, and end-to-end hive reliability safeguards.
 
 **Built-in Browser: full Chrome parity, stability & security**
-- **New:** **Universal Webpage Top-Bar & Sidebar Drag-to-Dock (2cord Style)** — drag the subtle gold grip line along any webpage's top bar, left sidebar, or right sidebar toward the edge (past 50% or double-click) to smoothly dock it shut and reclaim full edge-to-edge screen space (including YouTube masthead, mini-guide/persistent guide, and watch-page recommendations, automatically growing Theater Mode taller). A sleek centered edge pull-tab clicks or drags back open, persists per website, stays hidden in fullscreen/print inside a closed Shadow DOM, and can be toggled or restored in one click from `•••` or Browser Settings.
+- **New:** **Universal Webpage Top-Bar & Sidebar Drag-to-Dock (Edge-Dock Style)** — drag the subtle gold grip line along any webpage's top bar, left sidebar, or right sidebar toward the edge (past 50% or double-click) to smoothly dock it shut and reclaim full edge-to-edge screen space (including YouTube masthead, mini-guide/persistent guide, and watch-page recommendations, automatically growing Theater Mode taller). A sleek centered edge pull-tab clicks or drags back open, persists per website, stays hidden in fullscreen/print inside a closed Shadow DOM, and can be toggled or restored in one click from `•••` or Browser Settings.
 - **Fixed:** Browser bar and top-bar tooltips now render as crisp 1-line slimline pills cleanly clear of both the toolbar buttons and the live WebView2 stage (zero stale-position frame and zero whole-window flicker), `.br-stage`/`.br-canvas` use dark theme background (`var(--bg, #0d0f13)`) instead of flashing white/transparent, and WebView2 still-image handoff waits a real painted frame before clearing.
 - **Fixed:** Auto-hidden HMD Top Bar and Browser Bar now reserve a slim `6px` in-flow rail with a visible center gold handle clear of Windows 11's `HTTOP` resize edge and WebView2 bounds (plus tolerant top-edge hold + instant click & right-click), so HMD's top bar always opens reliably on the Browser tab.
 - **New:** **Unified Single-Row 50/50 Dockable Browser Bar** — Tabs (left 50%) and Address/Controls (right 50%) share one sleek `36px` row split by a draggable gold divider (`18%`–`82%`, double-click resets 50/50) with a draggable edge-to-stage border splitter that resizes or collapses past its minimum floor.

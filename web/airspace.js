@@ -10,12 +10,12 @@
 // Short messages (toast, layout undo) would freeze a page you are typing in, so they move to the top bar instead.
 // The watcher only runs while a native page is open in a visible panel: start() / stop().
 
-const DRAG_BODY = ".dock-dragging, .dock-resizing, .dock-resize-x, .dock-resize-y";
+const DRAG_BODY = ".dock-dragging";
 const DRAG = ".dock-ghost, .mcard-ghost, .ql-drop, .br-dock-drop";
 const MODAL = "#modalBack, .qs-back, .qt-root, #lightbox, dialog[open], .le-bar";
-const MENU = ".ctx-menu, .menu, .slash-pop, .composer-menu, .context-pop, .br-drawer, .br-pop, .br-more-pop, .br-find, .br-omnibox, [role='menu'], [role='listbox']";
+const MENU = ".ctx-menu:not([data-overlay-mirror='1']), .menu, .slash-pop, .composer-menu, .context-pop, .br-drawer, .br-pop, .br-more-pop, .br-find, .br-omnibox, [role='menu']:not([data-overlay-mirror='1']), [role='listbox']";
 const NOTICE = ".upd-card, .ts-card, .lens-pill";
-const DODGE = "#toast, .dock-undo";
+const DODGE = "#toast, .dock-undo, .upd-card";
 export const DODGE_CLASS = "over-page";
 export const REASONS = Object.freeze(["drag", "modal", "menu", "autohide", "notice"]);
 const MIN_GAP_MS = 50;
@@ -30,26 +30,29 @@ export function scanAirspace(stage, { modalsOnly = false } = {}) {
   const over = (el) => overlaps(el.getBoundingClientRect(), box);
   if (open(MODAL).length) out.add("modal");
   if (modalsOnly) return out;
-  const brBarResizing = (doc.body.dataset.brMidResizing === "1" || doc.body.dataset.brEdgeResizing === "1") && !doc.body.classList.contains("dock-dragging");
-  if ((!brBarResizing && doc.body.matches(DRAG_BODY)) || open(DRAG).length) out.add("drag");
+  if (doc.body.matches(DRAG_BODY) || open(DRAG).length) out.add("drag");
   if (open(MENU).some(over)) out.add("menu");
   const own = stage.closest(".ah-cell");
-  const pushDock = doc.body.dataset.tab === "browser";
+  const pushDock = doc.body.dataset.tab === "browser" || doc.body.dataset.browserVisible === "1";
   const blockingAh = (c) => {
     if (c === own || c.contains(stage)) return false;
     if (c.classList.contains("ah-push")) return false;
-    if (pushDock && c.classList.contains("dock-cell")) return false;
+    if (pushDock && (c.classList.contains("dock-cell") || c.classList.contains("ql-host"))) return false;
     return true;
   };
   if ((own && !own.classList.contains("ah-open")) || [...doc.querySelectorAll(".ah-cell.ah-open")].some(blockingAh)) out.add("autohide");
   for (const el of doc.querySelectorAll(DODGE)) {
-    if (!isShown(el)) el.classList.remove(DODGE_CLASS); else if (over(el)) el.classList.add(DODGE_CLASS);
+    if (!isShown(el)) el.classList.remove(DODGE_CLASS);
+    else if (over(el)) {
+      if (el.id === "toast" && el.style) el.style.bottom = "";
+      el.classList.add(DODGE_CLASS);
+    }
   }
   if (open(NOTICE).some(over)) out.add("notice");
   if (!out.size && box.width > 0 && box.height > 0) { // anything else on top: look at a 4 x 4 grid of points (a divider's wide grab zone is fine)
     for (let i = 0; i < 16; i++) {
       const el = doc.elementFromPoint(box.left + box.width * (0.04 + 0.92 * ((i % 4) / 3)), box.top + box.height * (0.04 + 0.92 * (Math.floor(i / 4) / 3)));
-      if (el && !stage.contains(el) && !el.contains(stage) && !el.closest(`${DODGE}, #tooltip, .dock-splitter, .br-edge-splitter, .br-mid-split`)) { out.add("notice"); break; }
+      if (el && !stage.contains(el) && !el.contains(stage) && !el.closest(`${DODGE}, #tooltip, .dock-splitter, .br-edge-splitter, .br-mid-split, .ctx-menu[data-overlay-mirror="1"]`)) { out.add("notice"); break; }
     }
   }
   return out;
@@ -78,7 +81,7 @@ export function createAirspace(stage, { onReason, onLayout = () => {}, isFullscr
     get reasons() { return [...now]; }, look, soon,
     start() {
       if (on) return; on = true;
-      mo.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden", "style", "open"] });
+      mo.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden", "style", "open", "data-overlay-mirror"] });
       ro.observe(stage); win.addEventListener("resize", soon);
       for (const t of EVENTS) doc.addEventListener(t, soon, true);
       poll = setInterval(soon, 500); // a stage that only moved fires none of the above

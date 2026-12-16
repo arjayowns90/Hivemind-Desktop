@@ -11,7 +11,7 @@ import { createNativeView } from "../web/native_view.js";
 import { menuHtml } from "../web/context_menu.js";
 import { isMemoryKey } from "../web/ui_memory.js";
 import { buildKeymap, defaultKeybinds } from "../web/keybinds.js";
-import { clampLensScale, nextLensScale, lensGeometry } from "../web/lens_zoom.js";
+import { clampLensScale, nextLensScale, lensGeometry, stepLensViewport } from "../web/lens_zoom.js";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
@@ -23,10 +23,18 @@ const u = (n) => `https://${n}.example/`;
 /** "a b" = tabs with those pages; names become ids t1, t2, ... */
 const open = (...names) => { let s = T.updateTab(T.createTabsState(), "t1", { url: u(names[0]) }); for (const n of names.slice(1)) s = T.addTab(s, { url: u(n) }); return s; };
 const show = (s) => s.tabs.map((t) => `${t.pinned ? "*" : ""}${t.url ? new URL(t.url).host.split(".")[0] : "-"}${t.groupId ? `(${t.groupId})` : ""}${t.id === s.activeId ? "!" : ""}`).join(" ");
-/** The two rules every operation keeps. */
+/** The rules every operation keeps: ungrouped pinned tabs first, groups in one contiguous piece (pinned members first inside each group). */
 function valid(s) {
-  const pins = s.tabs.filter((t) => t.pinned).length; assert.ok(s.tabs.slice(0, pins).every((t) => t.pinned && !t.groupId), "pinned first, never grouped");
-  for (const g of s.groups) { const at = s.tabs.map((t, i) => (t.groupId === g.id ? i : -1)).filter((i) => i >= 0); assert.ok(at.length, "no empty group"); assert.equal(at.at(-1) - at[0] + 1, at.length, `${g.id} in one piece: ${show(s)}`); }
+  const ungroupedPins = s.tabs.filter((t) => t.pinned && !t.groupId).length;
+  assert.ok(s.tabs.slice(0, ungroupedPins).every((t) => t.pinned && !t.groupId), `ungrouped pinned first: ${show(s)}`);
+  for (const g of s.groups) {
+    const at = s.tabs.map((t, i) => (t.groupId === g.id ? i : -1)).filter((i) => i >= 0);
+    assert.ok(at.length, "no empty group");
+    assert.equal(at.at(-1) - at[0] + 1, at.length, `${g.id} in one piece: ${show(s)}`);
+    const members = at.map((i) => s.tabs[i]);
+    const gPins = members.filter((t) => t.pinned).length;
+    assert.ok(members.slice(0, gPins).every((t) => t.pinned), `pinned members first inside ${g.id}: ${show(s)}`);
+  }
   for (const t of s.tabs) assert.ok(!t.groupId || T.groupById(s, t.groupId)); assert.ok(T.activeTab(s)); assert.equal(new Set(s.tabs.map((t) => t.id)).size, s.tabs.length);
   assert.ok(s.tabs.length >= 1 && s.tabs.length <= T.MAX_TABS && s.closed.length <= T.MAX_CLOSED);
   return s;
@@ -47,11 +55,20 @@ describe("browser tabs: model", () => {
     let many = T.createTabsState(); for (let i = 0; i < 30; i++) many = T.closeTab(T.addTab(many, { url: u(`n${i}`) }), T.nextId(many)); assert.equal(many.closed.length, T.MAX_CLOSED); assert.equal(many.closed.at(-1).url, u("n29"));
     assert.equal(T.reopenClosedTab(T.createTabsState()).tabs.length, 1);
   });
-  test("pinned tabs stay left, lose their group, and survive every bulk close", () => {
-    let s = T.createGroup(open("a", "b", "c", "d"), ["t2", "t3"]); s = valid(T.togglePinTab(s, "t3")); assert.equal(show(s), "*c a b(g1) d!");
-    s = valid(T.togglePinTab(s, "t4")); assert.equal(show(s), "*c *d! a b(g1)"); s = valid(T.togglePinTab(s, "t3")); assert.equal(show(s), "*d! c a b(g1)");
-    assert.equal(show(T.closeOtherTabs(s, "t1")), "*d! a"); assert.equal(show(T.closeTabsToRight(s, "t3")), "*d! c"); assert.equal(show(T.closeTabsToRight(T.togglePinTab(s, "t1"), "t4")), "*d! *a");
-    assert.equal(show(T.addTab(s, { url: u("p"), pinned: true })), "*d *p! c a b(g1)"); assert.equal(show(T.duplicateTab(s, "t4")), "*d *d! c a b(g1)");
+  test("pinned tabs stay left when ungrouped, CAN belong to groups (pinned first inside group), and survive every bulk close", () => {
+    let s = T.createGroup(open("a", "b", "c", "d"), ["t2", "t3"]);
+    // Pinning a tab inside a group KEEPS it in that group (moving to the pinned front of its group!)
+    s = valid(T.togglePinTab(s, "t3")); assert.equal(show(s), "a *c(g1) b(g1) d!");
+    // Pinning an ungrouped tab puts it in the leftmost ungrouped pinned block
+    s = valid(T.togglePinTab(s, "t4")); assert.equal(show(s), "*d! a *c(g1) b(g1)");
+    // Removing a pinned tab from its group keeps it pinned and returns it to the front pinned block
+    const removed = valid(T.removeTabFromGroup(s, "t3")); assert.equal(show(removed), "*d! *c a b(g1)");
+    // Adding an ungrouped pinned tab into an existing group keeps it pinned inside that group!
+    assert.equal(show(valid(T.addTabToGroup(removed, "t3", "g1"))), "*d! a *c(g1) b(g1)");
+    // Unpinning inside a group keeps it in that group (right after the group's pinned block)
+    s = valid(T.togglePinTab(s, "t3")); assert.equal(show(s), "*d! a c(g1) b(g1)");
+    assert.equal(show(T.closeOtherTabs(s, "t1")), "*d! a"); assert.equal(show(T.closeTabsToRight(s, "t1")), "*d! a"); assert.equal(show(T.closeTabsToRight(T.togglePinTab(s, "t1"), "t4")), "*d! *a");
+    assert.equal(show(T.addTab(s, { url: u("p"), pinned: true })), "*d *p! a c(g1) b(g1)"); assert.equal(show(T.duplicateTab(s, "t4")), "*d *d! a c(g1) b(g1)");
   });
   test("groups: create, colours, join, leave, ungroup, close, reopen", () => {
     let s = valid(T.createGroup(open("a", "b", "c", "d"), ["t2", "t4"], { title: "Docs", color: "red" })); assert.equal(show(s), "a b(g1) d(g1)! c"); assert.deepEqual(s.groups, [{ id: "g1", title: "Docs", color: "red", collapsed: false }]);
@@ -61,7 +78,12 @@ describe("browser tabs: model", () => {
     const added = valid(T.addTab(s, { groupId: "g2" })); assert.equal(show(added), "a(g2) -(g2)! b(g1) d(g1) c(g1)"); assert.equal(T.addTab(s, { url: u("e"), afterId: "t2" }).tabs[2].groupId, "g1", "a link opens in the group it came from");
     let shut = valid(T.closeGroup(s, "g1")); assert.equal(show(shut), "a(g2)!"); assert.deepEqual(shut.groups.map((g) => g.id), ["g2"]); shut = valid(T.reopenClosedTab(shut)); assert.equal(shut.tabs[1].groupId, null, "its group is gone");
     assert.equal(T.reopenClosedTab(T.closeTab(s, "t3")).tabs.find((t) => t.url === u("c")).groupId, "g1", "its group still exists");
-    assert.equal(show(valid(T.createGroup(T.togglePinTab(open("a", "b"), "t1"), ["t1"]))), "a(g1) b!", "grouping unpins");
+    assert.equal(show(valid(T.createGroup(T.togglePinTab(open("a", "b"), "t1"), ["t1"]))), "*a(g1) b!", "grouping a pinned tab keeps it pinned inside the group");
+    // Custom hex colors on tab groups validate, normalize lowercase, resolve via groupColorHex, and survive serialization!
+    const custom = valid(T.updateGroup(s, "g1", { color: "#FF6600" }));
+    assert.equal(custom.groups[0].color, "#ff6600");
+    assert.equal(T.groupColorHex(custom.groups[0].color), "#ff6600");
+    assert.equal(T.normalizeTabsState(T.serializeTabsState(custom)).groups[0].color, "#ff6600");
     assert.deepEqual(T.GROUP_COLORS, ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "grey"]); for (const c of T.GROUP_COLORS) assert.match(T.GROUP_HEX[c], /^#[0-9a-f]{6}$/);
   });
   test("collapsing moves on to a tab that shows; going to a hidden tab unfolds its group", () => {
@@ -72,7 +94,8 @@ describe("browser tabs: model", () => {
   });
   test("moving keeps pinned left and groups whole, and joins or leaves groups", () => {
     const s = T.togglePinTab(T.createGroup(open("p", "a", "b", "c", "d"), ["t3", "t4"]), "t1"); assert.equal(show(s), "*p a b(g1) c(g1) d!");
-    assert.equal(show(valid(T.moveTab(s, "t5", 0))), "*p d! a b(g1) c(g1)", "never before a pinned tab"); assert.equal(show(valid(T.moveTab(s, "t1", 4))), "*p a b(g1) c(g1) d!", "a pinned tab stays in its block");
+    assert.equal(show(valid(T.moveTab(s, "t5", 0))), "*p d! a b(g1) c(g1)", "never before an ungrouped pinned tab"); assert.equal(show(valid(T.moveTab(s, "t1", 4))), "*p a b(g1) c(g1) d!", "an ungrouped pinned tab stays in its block unless dragged into a group");
+    assert.equal(show(valid(T.moveTab(s, "t1", 3, { targetGroupId: "g1" }))), "a *p(g1) b(g1) c(g1) d!", "dragging a pinned tab into a group keeps it pinned inside that group");
     assert.equal(show(valid(T.moveTab(s, "t5", 3))), "*p a b(g1) d(g1)! c(g1)", "dropped between two members"); assert.equal(show(valid(T.moveTab(s, "t2", 4, { targetGroupId: "g1" }))), "*p b(g1) c(g1) a(g1) d!");
     assert.equal(show(valid(T.moveTab(s, "t3", 1, { targetGroupId: null }))), "*p b a c(g1) d!"); assert.equal(show(valid(T.moveTab(s, "t5", 3, { targetGroupId: null }))).split(" ").filter((x) => x.includes("g1")).length, 2);
     assert.equal(T.moveTab(s, "t2", 1), s, "dropped where it was");
@@ -189,7 +212,7 @@ describe("browser tabs: markup", () => {
     const html = read("web", "index.html"); const css = read("web", "styles.css"); const part = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a)));
     assert.ok(!part('data-panel="threads"', 'data-panel="metrics"').includes("gitInd")); assert.match(part('id="view-diffs"', "</section>"), /<div class="pane-head"><button type="button" class="gitind" id="gitInd"/); assert.equal(html.match(/id="gitInd"/g).length, 1);
     assert.match(part('id="tabs"', "</nav>"), /data-tab="diffs"[\s\S]*?<span class="badge" id="diffBadge" hidden>/); assert.ok(!/overflow-x:\s*(auto|scroll)/.test(css)); assert.match(css, /\.br-tabs \{[^}]*height: 32px/);
-    assert.equal(JSON.parse(read("package.json")).version, "1.3.0"); assert.ok(read("package.json").includes("tests/v130_multitab_browser.test.mjs")); assert.match(read("CHANGELOG.md"), /^## v1\.3\.0$/m); assert.ok(!/^## v1\.2\.34$/m.test(read("CHANGELOG.md")));
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.1"); assert.ok(read("package.json").includes("tests/v130_multitab_browser.test.mjs")); assert.match(read("CHANGELOG.md"), /^## v1\.3\.0$/m); assert.ok(!/^## v1\.2\.34$/m.test(read("CHANGELOG.md")));
   });
 });
 
@@ -306,6 +329,14 @@ describe("v1.3.0 unit: camera-lens zoom, theater mode, fullscreen & fast splash"
     assert.equal(nextLensScale(1, -120), 1.15);
     assert.equal(nextLensScale(1.15, 120), 1);
     assert.deepEqual(lensGeometry({ scale: 1.5, x: 720, y: 450, width: 1440, height: 900 }), { scale: 1.5, originX: 50, originY: 50 });
+    // Cursor-anchored multi-step zoom keeps the exact pixel under the cursor stationary across mouse moves
+    const s1 = stepLensViewport({ scale: 1, tx: 0, ty: 0, nextScale: 1.5, x: 960, y: 300, width: 1440, height: 900 });
+    assert.deepEqual(s1, { scale: 1.5, tx: -480, ty: -150 });
+    // Move cursor to (300, 600): content point under cursor before step 2 is ((300 - (-480))/1.5, (600 - (-150))/1.5) = (520, 500)
+    const s2 = stepLensViewport({ ...s1, nextScale: 2, x: 300, y: 600, width: 1440, height: 900 });
+    assert.ok(Math.abs((300 - s2.tx) / s2.scale - 520) < 0.2, `cursor X stays pinned under mouse (${JSON.stringify(s2)})`);
+    assert.ok(Math.abs((600 - s2.ty) / s2.scale - 500) < 0.2, `cursor Y stays pinned under mouse (${JSON.stringify(s2)})`);
+    assert.deepEqual(stepLensViewport({ ...s2, nextScale: 1, x: 300, y: 600, width: 1440, height: 900 }), { scale: 1, tx: 0, ty: 0 });
   });
   test("Rust shell wires natural fast splash, background test mode, real fullscreen, YouTube full-height theater & lens zoom", () => {
     const lib = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");

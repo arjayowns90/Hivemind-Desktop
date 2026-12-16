@@ -20,6 +20,9 @@ export const MAX_CLOSED = 20;
 export const SLEEP_IDLE_MS = 15 * 60 * 1000;
 export const GROUP_COLORS = Object.freeze(["blue", "red", "yellow", "green", "pink", "purple", "cyan", "grey"]);
 export const GROUP_HEX = Object.freeze({ blue: "#8ab4f8", red: "#f28b82", yellow: "#fdd663", green: "#81c995", pink: "#ff8bcb", purple: "#c58af9", cyan: "#78d9ec", grey: "#bdc1c6" });
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+export const normalizeGroupColor = (c) => (typeof c === "string" && GROUP_COLORS.includes(c) ? c : typeof c === "string" && HEX_COLOR_RE.test(c) ? c.toLowerCase() : null);
+export const groupColorHex = (c) => GROUP_HEX[c] || (typeof c === "string" && HEX_COLOR_RE.test(c) ? c.toLowerCase() : GROUP_HEX.grey);
 
 const TITLE_MAX = 200; const GROUP_TITLE_MAX = 40; const URL_MAX = 8192; const ICON_MAX = 2048;
 const ID_RE = /^[a-z0-9_-]{1,32}$/;
@@ -45,15 +48,18 @@ export const visibleTabs = (s) => s.tabs.filter((t) => !t.groupId || !groupById(
 /** The id the next addTab() / duplicateTab() / reopenClosedTab() will use. */
 export const nextId = (s) => `t${s.seq}`;
 
-/** Pinned first, groups in one piece (at their first member), unknown and empty groups gone. */
+/** Ungrouped pinned tabs first; groups stay in one contiguous piece (pinned members first inside each group); unknown/empty groups gone. */
 function arrange(s) {
   const known = new Set(s.groups.map((g) => g.id));
-  const list = s.tabs.map((t) => (t.groupId && (t.pinned || !known.has(t.groupId)) ? { ...t, groupId: null } : t));
-  const tabs = list.filter((t) => t.pinned); const done = new Set();
+  const list = s.tabs.map((t) => (t.groupId && !known.has(t.groupId) ? { ...t, groupId: null } : t));
+  const tabs = list.filter((t) => t.pinned && !t.groupId); const done = new Set();
   for (const t of list) {
-    if (t.pinned || done.has(t.groupId)) continue;
+    if (t.pinned && !t.groupId) continue;
     if (!t.groupId) { tabs.push(t); continue; }
-    done.add(t.groupId); tabs.push(...list.filter((x) => x.groupId === t.groupId));
+    if (done.has(t.groupId)) continue;
+    done.add(t.groupId);
+    const members = list.filter((x) => x.groupId === t.groupId);
+    tabs.push(...members.filter((x) => x.pinned), ...members.filter((x) => !x.pinned));
   }
   return { ...s, tabs, groups: s.groups.filter((g) => done.has(g.id)) };
 }
@@ -64,7 +70,7 @@ export function normalizeTabsState(raw) {
   if (!o || typeof o !== "object" || !Array.isArray(o.tabs)) return createTabsState();
   const seen = new Set(); const ok = (id) => typeof id === "string" && ID_RE.test(id) && !seen.has(id) && Boolean(seen.add(id));
   const groups = (Array.isArray(o.groups) ? o.groups : []).filter((g) => g && typeof g === "object" && ok(g.id)).slice(0, MAX_TABS)
-    .map((g) => ({ id: g.id, title: text(g.title, GROUP_TITLE_MAX), color: GROUP_COLORS.includes(g.color) ? g.color : "grey", collapsed: Boolean(g.collapsed) }));
+    .map((g) => ({ id: g.id, title: text(g.title, GROUP_TITLE_MAX), color: normalizeGroupColor(g.color) || "grey", collapsed: Boolean(g.collapsed) }));
   seen.clear();
   const tabs = o.tabs.filter((t) => t && typeof t === "object" && !t.private && ok(t.id)).slice(0, MAX_TABS).map((t) => makeTab(t.id, t));
   if (!tabs.length) return { ...createTabsState(), closed: cleanClosed(o.closed) };
@@ -121,7 +127,7 @@ export function setActiveTab(s, id, now = 0) {
 export function addTab(s, { url = "", title = "", afterId = null, groupId, pinned = false, activate = true, muted = false, zoom = 1, favicon = "", private: isPrivate = false, lastActiveAt = 0 } = {}) {
   if (s.tabs.length >= MAX_TABS) return s;
   const id = nextId(s); const from = afterId ? s.tabs.findIndex((t) => t.id === afterId) : -1;
-  const gid = pinned ? null : groupId === undefined ? (from >= 0 ? s.tabs[from].groupId : null) : groupById(s, groupId) ? groupId : null;
+  const gid = groupId === undefined ? (from >= 0 ? s.tabs[from].groupId : null) : groupById(s, groupId) ? groupId : null;
   let at = from >= 0 ? from + 1 : s.tabs.length;
   const members = (g) => s.tabs.reduce((a, t, i) => (t.groupId === g ? [...a, i] : a), []);
   if (gid && (from < 0 || s.tabs[from].groupId !== gid)) at = members(gid).at(-1) + 1; // joins at the end of the group
@@ -165,10 +171,13 @@ export function reopenClosedTab(s) {
   return addTab({ ...s, closed: s.closed.slice(0, -1) }, { url: last.url, title: last.title, pinned: last.pinned, groupId: groupById(s, last.groupId) ? last.groupId : null });
 }
 
-/** Pin (to the end of the pinned block, out of its group) or unpin (first place after the pinned block). */
+/** Pin or unpin a tab. Grouped tabs KEEP their group (pinned members sit first inside their group); ungrouped tabs move to/from the front pinned block. */
 export function togglePinTab(s, id) {
   const t = tabById(s, id); if (!t) return s;
-  const rest = s.tabs.filter((x) => x !== t); const at = rest.filter((x) => x.pinned).length;
+  if (t.groupId) {
+    return arrange({ ...s, tabs: s.tabs.map((x) => (x === t ? { ...x, pinned: !x.pinned } : x)) });
+  }
+  const rest = s.tabs.filter((x) => x !== t); const at = rest.filter((x) => x.pinned && !x.groupId).length;
   rest.splice(at, 0, { ...t, pinned: !t.pinned, groupId: null });
   return arrange({ ...s, tabs: rest });
 }
@@ -201,14 +210,14 @@ export function pickIdleSleepTabs(s, liveSet, { now = Date.now(), idleMs = SLEEP
 }
 
 // ------------------------------------------------------------------ groups
-/** A new group from `tabIds` (pinned ones are unpinned), gathered at the first of them. Default colour: the first free one. */
+/** A new group from `tabIds` (pinned tabs stay pinned inside the group!), gathered at the first of them. Default colour: the first free one. */
 export function createGroup(s, tabIds, { title = "", color } = {}) {
   const ids = new Set((tabIds || []).filter((id) => tabById(s, id))); if (!ids.size) return s;
   const id = `g${s.gseq}`; const used = new Set(s.groups.map((g) => g.color));
-  const group = { id, title: text(title, GROUP_TITLE_MAX), color: GROUP_COLORS.includes(color) ? color : GROUP_COLORS.find((c) => !used.has(c)) || GROUP_COLORS[(s.gseq - 1) % GROUP_COLORS.length], collapsed: false };
+  const group = { id, title: text(title, GROUP_TITLE_MAX), color: normalizeGroupColor(color) || GROUP_COLORS.find((c) => !used.has(c)) || GROUP_COLORS[(s.gseq - 1) % GROUP_COLORS.length], collapsed: false };
   // a tab taken out of the middle of another group must not split it: the new group goes behind that group
   const first = s.tabs.findIndex((t) => ids.has(t.id)); const home = s.tabs[first].groupId;
-  const members = s.tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, pinned: false, groupId: id }));
+  const members = s.tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, groupId: id }));
   const rest = s.tabs.filter((t) => !ids.has(t.id));
   const before = s.tabs.slice(0, first).filter((t) => !ids.has(t.id)).length;
   const homeEnd = home ? rest.reduce((a, t, i) => (t.groupId === home ? i + 1 : a), -1) : -1;
@@ -216,12 +225,13 @@ export function createGroup(s, tabIds, { title = "", color } = {}) {
   rest.splice(splits ? homeEnd : before, 0, ...members);
   return arrange({ ...s, tabs: rest, groups: [...s.groups, group], gseq: s.gseq + 1 });
 }
-/** Rename, recolour, collapse. Collapsing the group in front moves on to the nearest tab that still shows. */
+/** Rename, recolour (preset name or #rrggbb hex), collapse. Collapsing the group in front moves on to the nearest tab that still shows. */
 export function updateGroup(s, groupId, patch = {}) {
   const g = groupById(s, groupId); if (!g) return s;
   const n = { ...g };
   if ("title" in patch) n.title = text(patch.title, GROUP_TITLE_MAX);
-  if (GROUP_COLORS.includes(patch.color)) n.color = patch.color;
+  const nc = normalizeGroupColor(patch.color);
+  if (nc) n.color = nc;
   if ("collapsed" in patch) n.collapsed = Boolean(patch.collapsed);
   if (Object.keys(n).every((k) => n[k] === g[k])) return s;
   const next = { ...s, groups: s.groups.map((x) => (x === g ? n : x)) };
@@ -230,12 +240,12 @@ export function updateGroup(s, groupId, patch = {}) {
   const near = [...s.tabs.slice(at + 1), ...s.tabs.slice(0, at).reverse()].find((t) => shows.has(t.id));
   return near ? { ...next, activeId: near.id } : next;
 }
-/** Move a tab to the end of a group (a pinned tab is unpinned). */
+/** Move a tab into a group (pinned tabs stay pinned inside the group!). */
 export function addTabToGroup(s, tabId, groupId) {
   const t = tabById(s, tabId); if (!t || !groupById(s, groupId) || t.groupId === groupId) return s;
   const rest = s.tabs.filter((x) => x !== t);
   const end = rest.reduce((a, x, i) => (x.groupId === groupId ? i + 1 : a), rest.length);
-  rest.splice(end, 0, { ...t, pinned: false, groupId });
+  rest.splice(end, 0, { ...t, groupId });
   const next = arrange({ ...s, tabs: rest });
   return s.activeId === tabId ? setActiveTab(next, tabId) : next; // the tab in front never vanishes into a collapsed group
 }
@@ -255,24 +265,31 @@ export const closeGroup = (s, groupId) => closeMany(s, groupTabs(s, groupId).map
 // ------------------------------------------------------------------ order
 /**
  * Move a tab so that it ends up at `toIndex` (its place in the finished list). targetGroupId: a group id joins that
- * group, null leaves any group, undefined decides by the new neighbours. Pinned and unpinned tabs never mix.
+ * group, null leaves any group, undefined decides by the new neighbours. Pinned tabs may belong to groups (pinned
+ * members stay first inside their group); ungrouped pinned tabs stay at the front of the strip.
  */
 export function moveTab(s, fromId, toIndex, { targetGroupId } = {}) {
   const t = tabById(s, fromId); if (!t) return s;
-  const rest = s.tabs.filter((x) => x !== t); const pins = rest.filter((x) => x.pinned).length;
+  const rest = s.tabs.filter((x) => x !== t); const ungroupedPins = rest.filter((x) => x.pinned && !x.groupId).length;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
-  let at = t.pinned ? clamp(toIndex, 0, pins) : clamp(toIndex, pins, rest.length); let gid = null;
-  if (!t.pinned) {
-    const left = rest[at - 1]?.groupId || null; const right = rest[at]?.groupId || null;
-    const span = (g) => { const i = rest.findIndex((x) => x.groupId === g); return i < 0 ? null : [i, rest.findLastIndex((x) => x.groupId === g) + 1]; };
-    if (targetGroupId === undefined) gid = left && left === right ? left : t.groupId && (left === t.groupId || right === t.groupId || !span(t.groupId)) ? t.groupId : null;
-    else gid = groupById(s, targetGroupId) ? targetGroupId : null;
-    if (gid) { const r = span(gid); if (r) at = clamp(at, ...r); else if (left && left === right) at = span(left)[1]; }
-    else if (left && left === right) { const r = span(left); at = at - r[0] < r[1] - at ? r[0] : r[1]; } // not into the middle of a group
+  const span = (g) => { const i = rest.findIndex((x) => x.groupId === g); return i < 0 ? null : [i, rest.findLastIndex((x) => x.groupId === g) + 1]; };
+  let at = clamp(toIndex, t.pinned ? 0 : ungroupedPins, rest.length);
+  const left = rest[at - 1]?.groupId || null; const right = rest[at]?.groupId || null;
+  let gid = null;
+  if (targetGroupId === undefined) gid = left && left === right ? left : t.groupId && (left === t.groupId || right === t.groupId || !span(t.groupId)) ? t.groupId : null;
+  else gid = groupById(s, targetGroupId) ? targetGroupId : null;
+  if (gid) {
+    const r = span(gid);
+    if (r) at = clamp(at, ...r);
+    else if (left && left === right) at = span(left)[1];
+  } else if (t.pinned) {
+    at = clamp(at, 0, ungroupedPins);
+  } else if (left && left === right) {
+    const r = span(left); at = at - r[0] < r[1] - at ? r[0] : r[1]; // not into the middle of a group
   }
   rest.splice(at, 0, { ...t, groupId: gid });
-  if (gid === t.groupId && rest.every((x, i) => x.id === s.tabs[i].id)) return s;
   const next = arrange({ ...s, tabs: rest });
+  if (gid === t.groupId && next.tabs.every((x, i) => x.id === s.tabs[i].id && x.groupId === s.tabs[i].groupId)) return s;
   return s.activeId === fromId ? setActiveTab(next, fromId) : next;
 }
 /**

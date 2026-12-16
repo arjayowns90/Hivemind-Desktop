@@ -55,7 +55,7 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
     const key = `${want}|${st.autoHide}`;
     if (next === holder && host.parentElement === next && placedAs === key) return;
     const wasOpen = Boolean(reveal?.isOpen && placedAs === key);
-    if (holder) { holder.classList.remove("ql-holder"); delete holder.dataset.qlSide; delete holder.dataset.qlHide; }
+    if (holder) { holder.classList.remove("ql-holder"); delete holder.dataset.qlSide; delete holder.dataset.qlHide; delete holder.dataset.qlOpen; }
     reveal?.destroy(); reveal = null; strip?.remove(); strip = null;
     holder = next; placedAs = key;
     host.dataset.side = side; host.dataset.scope = scopeOf(want); host.dataset.dock = want;
@@ -63,10 +63,17 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
     if (st.autoHide) {
       host.dataset.ah = side; strip = makeStrip(doc, side, "Quick Launch"); host.prepend(strip);
       const reach = () => (side === "left" || side === "right" ? 46 : 38) * (zoomOf() || 1);
-      reveal = createReveal({ host, panel: bar, side, getReach: reach, isBrowserMode, beforeOpen, afterClose, isMenuOpen, startOpen: wasOpen });
+      reveal = createReveal({
+        host, panel: bar, side, getReach: reach, isBrowserMode, beforeOpen, afterClose, isMenuOpen, startOpen: wasOpen,
+        onChange: (on) => {
+          if (holder) { if (on) holder.dataset.qlOpen = "1"; else delete holder.dataset.qlOpen; }
+          onLayout();
+        },
+      });
       strip.addEventListener("click", () => reveal.open());
     } else delete host.dataset.ah;
     holder.classList.add("ql-holder"); holder.dataset.qlSide = side; if (st.autoHide) holder.dataset.qlHide = "1";
+    if (st.autoHide && wasOpen) holder.dataset.qlOpen = "1";
     holder.appendChild(host);
     onLayout();
   }

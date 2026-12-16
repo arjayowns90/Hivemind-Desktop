@@ -13,7 +13,7 @@ import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage, elapsedPace } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
-import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
+import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, forkAspectProfileOnEdit, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
@@ -77,6 +77,7 @@ function setHtml(el, html) {
 // initialization" aborted app.js and left the window blank below the titlebar. tests/v129_boot_hotfix.test.mjs guards it.
 const shellIpc = window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__ : null;
 const IN_SHELL = Boolean(shellIpc);
+const OVERLAY_MENU_SUPPORTED = () => IN_SHELL && Boolean(window.__TAURI_INTERNALS__?.metadata || window.__hmdTestOverlayMenu);
 const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
 
 // ------------------------------------------------------------------ v1.2.9 honeycomb jigsaw handoff (main_painted)
@@ -166,11 +167,14 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   attach: (f) => { attach(f); }, annotate: (t) => annotateInSidePanel(t), openExternal: (u) => openExternal(u),
   pickFolder: IN_SHELL ? (title) => shellInvoke("win_pick_folder", { title }) : null,
   // v1.3.0 tabs: Hivemind's own keybinds always win over the browser's shortcuts, also when the keys are pressed in a page
-  getBlockedCombos: () => getBlockedCombos(), promptText: (o) => promptText(o),
+  getBlockedCombos: () => getBlockedCombos(), promptText: (o) => promptText(o), promptColor: (o) => promptColor(o),
   runCombo: (combo) => { const id = keymap.keys.get(combo); if (id) { try { runKeyAction(id); } catch (err) { failToast(err); } } },
   isMenuOpen: () => ctxMenu.isOpen,
+  openOverlayMenu: (items, x, y) => (OVERLAY_MENU_SUPPORTED() ? ctxMenu.open(items, x, y) : false),
   getTopBarAutoHide: () => Boolean(topBarAutoHide?.enabled),
   toggleTopBarAutoHide: () => topBarAutoHide?.toggle(),
+  onPaneDrag: (e, handle) => dock?.beginDrag("browser", e, handle, { body: true }),
+  paneMenu: () => (!POPOUT ? panelMenu("browser", menuCtx) : null),
   attachShot: async (dataUrl, name) => {
     const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ""));
     if (!m) throw new Error("invalid screenshot data URL");
@@ -229,7 +233,7 @@ let autoHide = null; // v1.2.34: set up at boot (afterDockRender may run before 
 let quickLaunch = null;
 let dockDensity = null; // v1.2.30: created right after the dock (afterDockRender may run before that)
 const dock = createDock($("#dock"), {
-  store: $("#panelStore"), getLayout: layoutNow, commit: (l) => commitLayout(l, { render: false }), // the dock re-renders itself
+  store: $("#panelStore"), getLayout: layoutNow, commit: (l) => commitLayout(POPOUT ? l : forkAspectProfileOnEdit(layoutNow(), l, currentBucket()), { render: false }), // the dock re-renders itself; edits in another aspect ratio fork & remember independently
   fixedTree: POPOUT ? tabsNode([POPOUT]) : null,
   onVisibility: (id, on) => panelShown(id, on), onPopout: (id) => openPopout(id), onRedock: (id) => redock(id, { tell: true }),
   notify: (t) => toast(t, { ms: 2200 }),
@@ -397,7 +401,13 @@ function stageMenuHtml(tree) {
   return `<div class="lm-sep"></div><div class="lm-head">CENTER STAGE <span class="muted">or drag a top tab out</span></div>`
     + merged.map((p) => `<div class="lm-row"><span>${esc(PANEL_TITLES[p])}</span><button data-split="${p}" data-tip="Split ${esc(PANEL_TITLES[p])} out into its own pane (right of the stage)">Split ⇥</button><button data-pop="${p}" data-tip="Pop ${esc(PANEL_TITLES[p])} out into its own window">↗</button></div>`).join("");
 }
-$("#btnLayout").onclick = (e) => { e.stopPropagation(); const m = $("#layoutMenu"); if (m.hidden) renderLayoutMenu(); m.hidden = !m.hidden; };
+$("#btnLayout").onclick = (e) => {
+  e.stopPropagation();
+  const m = $("#layoutMenu");
+  if (m.hidden) renderLayoutMenu();
+  m.hidden = !m.hidden;
+  if (!m.hidden) dodgeTopMenuFromBrowser(m);
+};
 $("#layoutMenu").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   $("#layoutMenu").hidden = true;
@@ -636,14 +646,24 @@ function applyStyle(style, palette) {
         y = Math.max(2 * z, stageBox.top - tr.height - 2 * z);
       }
     } else if (isTopbarOverBrowser) {
-      // Keep .topbar tooltips strictly above .br-stage (clear of WebView2 at every UI zoom level)
+      // Keep .topbar tooltips strictly below the row when there is room above .br-stage;
+      // if the Browser bar is collapsed right up against .topbar, park the pill in the empty
+      // .topbar margin OUTSIDE the entire hovered button cluster so it NEVER covers any button.
       if (y + tr.height > stageBox.top - 2 * z) {
-        if (r.bottom + 2 * z + tr.height <= stageBox.top - 2 * z) {
-          y = r.bottom + 2 * z;
+        if (r.bottom + 4 * z + tr.height <= stageBox.top - 2 * z) {
+          y = r.bottom + 4 * z;
         } else {
           y = Math.max(2 * z, Math.min(stageBox.top - tr.height - 2 * z, Math.round(r.top + (r.height - tr.height) / 2)));
-          if (window.innerWidth - r.right - 8 * z >= tr.width + 8 * z) x = r.right + 8 * z;
+          const grp = el.closest(".tabs, .win, .brand") || el;
+          const gr = grp.getBoundingClientRect();
+          const leftRoom = gr.left - 12 * z;
+          const rightRoom = window.innerWidth - gr.right - 12 * z;
+          const preferLeft = (r.left + r.width / 2) < (gr.left + gr.width / 2);
+          if (preferLeft && leftRoom >= tr.width) x = gr.left - tr.width - 10 * z;
+          else if (rightRoom >= tr.width) x = gr.right + 10 * z;
+          else if (leftRoom >= tr.width) x = gr.left - tr.width - 10 * z;
           else if (r.left - 8 * z >= tr.width + 8 * z) x = r.left - tr.width - 8 * z;
+          else if (window.innerWidth - r.right - 8 * z >= tr.width + 8 * z) x = r.right + 8 * z;
         }
       }
     } else if (y + tr.height > window.innerHeight - 8 * z) {
@@ -1229,6 +1249,7 @@ $("#projPill").onclick = (e) => {
   const pill = projectPillState({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
   m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${!(pill.muted && pill.imported) && p.id === S.st.activeProjectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
   m.hidden = !m.hidden;
+  if (!m.hidden) dodgeTopMenuFromBrowser(m);
 };
 $("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; if (b.dataset.add !== undefined) addProjectModal(); else selectProject(b.dataset.id); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#projMenu")) $("#projMenu").hidden = true; });
@@ -1457,7 +1478,7 @@ if (typeof ResizeObserver === "function") {
   new ResizeObserver(keepChatEnd).observe($("#chatList"));
 }
 // v1.2.34 feathered reading column: follows the messages, never the empty room below them
-const chatBackdrop = createChatBackdrop({ scroller: chatScroll, list: $("#chatList"), options: () => ({ on: appearance.chatBackdrop !== false, feather: appearance.chatBackdropFeather, pad: appearance.chatBackdropPad }) });
+const chatBackdrop = createChatBackdrop({ scroller: chatScroll, list: $("#chatList"), options: () => ({ on: appearance.chatBackdrop !== false, feather: appearance.chatBackdropFeather, widthPct: appearance.chatBackdropWidth }) });
 // v1.2.13: stick-to-bottom re-pins for a few frames while content-visibility estimates settle (pinToBottom); an
 // explicit jump (Ctrl+K hit, Turn Scrubber) or any user wheel / press / key cancels it.
 let unpinChat = null;
@@ -2582,6 +2603,48 @@ function promptText({ title, label, value = "", ok = "Save", max = 200, overlay 
     form.onsubmit = (ev) => { ev.preventDefault(); const v = form.v.value.trim(); if (!v) return; close(); resolve(v); };
   });
 }
+function promptColor({ title = "Custom color", value = "#8ab4f8", ok = "Apply", onPreview = null, overlay = false } = {}) {
+  const QUICK = ["#ff8a3d", "#ff5c77", "#f5b942", "#34d399", "#2dd4bf", "#818cf8", "#f472b6", "#e5e7eb"];
+  const init = /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : "#8ab4f8";
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (settled) return; settled = true; resolve(v); };
+    const { back, form, close } = modal(
+      `<form class="modal small br-color-modal" role="dialog" aria-modal="true">
+        <h3>${esc(title)}</h3>
+        <div class="br-cp-row">
+          <input type="color" name="c" class="br-cp-wheel" value="${esc(init)}" aria-label="Pick custom color">
+          <input type="text" name="hex" class="br-cp-hex" value="${esc(init)}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#rrggbb" aria-label="Hex color">
+        </div>
+        <div class="br-cp-swatches">${QUICK.map((h) => `<button type="button" class="br-cp-sw" data-cp-hex="${h}" style="background:${h}" aria-label="Use ${h}" title="${h}"></button>`).join("")}</div>
+        <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${esc(ok)}</button></div>
+      </form>`,
+      { onDismiss: () => done(null), overlay },
+    );
+    const wheel = form.c; const hex = form.hex; const msg = back.querySelector("[data-msg]");
+    const setHex = (h) => {
+      const clean = h.toLowerCase();
+      wheel.value = clean; hex.value = clean; msg.textContent = "";
+      try { onPreview?.(clean); } catch { /* ignore */ }
+    };
+    wheel.addEventListener("input", () => setHex(wheel.value));
+    hex.addEventListener("input", () => {
+      const v = hex.value.trim();
+      const full = v.startsWith("#") ? v : `#${v}`;
+      if (/^#[0-9a-f]{6}$/i.test(full)) { wheel.value = full.toLowerCase(); msg.textContent = ""; try { onPreview?.(full.toLowerCase()); } catch { /* ignore */ } }
+    });
+    back.querySelectorAll("[data-cp-hex]").forEach((b) => b.addEventListener("click", () => setHex(b.dataset.cpHex)));
+    back.querySelector("[data-x]").onclick = () => { close(); done(null); };
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      const raw = hex.value.trim();
+      const full = raw.startsWith("#") ? raw : `#${raw}`;
+      if (!/^#[0-9a-f]{6}$/i.test(full)) { msg.textContent = "Enter a 6-digit hex color like #ff8a3d"; return; }
+      close(); done(full.toLowerCase());
+    };
+    hex.focus(); hex.select();
+  });
+}
 function confirmBox({ title, text, ok = "Delete", danger = true, overlay = false }) {
   return new Promise((resolve) => {
     const { back, form, close } = modal(`<form class="modal small" role="dialog" aria-modal="true"><h3>${esc(title)}</h3><p class="modal-text">${esc(text)}</p><div class="set-actions"><span class="set-msg"></span><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-ok>${esc(ok)}</button></div></form>`, { onDismiss: () => resolve(false), overlay });
@@ -2838,9 +2901,39 @@ function selectAllIn(st) {
 const paneIdOf = (el) => { const id = el?.closest?.(".dock-pane")?.dataset.active; return isPanelId(id) ? id : null; };
 
 // ---- context menus on every key surface (most specific selector first)
+function liveBrowserAvoidRect(target = null) {
+  if (target?.closest?.("#view-browser")) return null;
+  const stg = document.getElementById("browserStage");
+  if (!stg || !stg.offsetParent || document.body.dataset.browserVisible !== "1") return null;
+  const r = stg.getBoundingClientRect();
+  return r.width > 10 && r.height > 10 ? r : null;
+}
+function dodgeTopMenuFromBrowser(m) {
+  m.style.left = ""; m.style.right = "";
+  const avoid = liveBrowserAvoidRect();
+  if (!avoid) return;
+  const r = m.getBoundingClientRect();
+  if (!(r.left < avoid.right && r.right > avoid.left && r.top < avoid.bottom && r.bottom > avoid.top)) return;
+  // Nudge only when a nearby non-Browser side fits cleanly without crossing the divider
+  if (r.left < avoid.left && avoid.left - r.width - 6 >= 6) {
+    m.style.left = `${Math.round(avoid.left - r.width - 6)}px`;
+    m.style.right = "auto";
+  } else if (r.right > avoid.right && avoid.right + 6 + r.width <= window.innerWidth - 6) {
+    m.style.left = `${Math.round(avoid.right + 6)}px`;
+    m.style.right = "auto";
+  }
+}
 const ctxMenu = createContextMenu({
   onError: (e) => failToast(e),
   prepare: (target, e) => spellCtl.prepareForMenu(target, e),
+  // v1.3.1: dual-surface pixel-aligned mirror — host DOM renders at the EXACT cursor (x, y) and any portion
+  // overlapping the live Browser mirrors 1:1 into the Browser's closed Shadow DOM (zero Win32 popups, zero video freeze).
+  overlayMenu: {
+    liveStage: () => (OVERLAY_MENU_SUPPORTED() ? browserPanel.liveStageInfo() : null),
+    sync: (opts) => browserPanel.syncOverlayMenu(opts),
+    hover: (level, active, subOpen) => browserPanel.hoverOverlayMenu(level, active, subOpen),
+    hide: () => browserPanel.hideOverlayMenu(),
+  },
   // v1.2.5: never the white native WebView2 menu. Text fields / selected text: Cut / Copy / Paste / Select All first.
   edit: (st, target) => { menuSelectTarget = target; return editMenu(st, menuCtx); },
   // specific menus inside a pane (thread, message, link, bee...) get a "Panel ›" submenu with the pane's full menu
@@ -4663,7 +4756,7 @@ function afterDockRender() {
 }
 
 // ---- v1.2.34 Auto-hide + Quick Launch (not in pop-out windows)
-const afterLayoutShift = () => { dockDensity?.schedule(); browserPanel.syncBounds(); };
+const afterLayoutShift = () => { dockDensity?.schedule(); browserPanel.syncBounds(); requestAnimationFrame(() => browserPanel.syncBounds()); };
 if (!POPOUT) {
   topBarAutoHide = createTopBarAutoHide($(".topbar"), {
     isMenuOpen: () => ctxMenu.isOpen,

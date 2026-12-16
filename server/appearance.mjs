@@ -28,7 +28,7 @@ export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", 
 export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
 /** Defaults of earlier versions: a stored value equal to one of these follows the current default instead. */
 export const LEGACY_DIVIDER_DEFAULTS = Object.freeze(["#262a33"]);
-export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120], chatBackdropOpacity: [0, 100], chatBackdropFeather: [12, 80], chatBackdropPad: [0, 40] });
+export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120], chatBackdropOpacity: [0, 100], chatBackdropFeather: [12, 80], chatBackdropWidth: [0, 100] });
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
@@ -36,8 +36,8 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
   // v1.2.4: optional custom chat icons per CLI (key -> data:image/...;base64 URL, <= 128 KB each)
   cliIcons: Object.freeze({}),
-  // v1.2.34: feathered dark reading column behind the chat text (darkness %, edge softness px, extra width px)
-  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropPad: 10,
+  // v1.2.34: feathered dark reading column behind the chat text (darkness %, edge softness px, width 0-100% from text to full pane)
+  chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0,
 });
 
 // ------------------------------------------------------------------ v1.2.4 custom CLI chat icons

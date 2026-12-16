@@ -87,7 +87,9 @@ const BROWSER_UX_INIT_JS: &str = concat!(
   }, true);
 })();"#,
     "\n",
-    include_str!("page_dock_init.js")
+    include_str!("page_dock_init.js"),
+    "\n",
+    include_str!("overlay_menu_init.js")
 );
 
 /// Executable / script / archive-mount extensions that require explicit user confirmation before downloading.
@@ -151,6 +153,9 @@ pub struct NativeBrowser {
     ask_download_confirm: AtomicBool,
     /// Wave 7: universal webpage top-bar & sidebar drag-to-dock grips (default: true).
     page_bar_docking: AtomicBool,
+    /// v1.3.1: single-use cryptographic nonce `(tab_id, hex_nonce)` for in-page Shadow DOM menu overlays
+    /// (zero extra Win32 HWNDs, zero GPU/DWM overlay conflict, zero video freeze).
+    menu_nonce: Mutex<Option<(String, String)>>,
     /// origin -> (permission_kind -> "allow" | "deny" | "default")
     site_permissions: Mutex<HashMap<String, HashMap<String, String>>>,
 }
@@ -177,6 +182,7 @@ impl Default for NativeBrowser {
             downloads_dir: Mutex::new(None),
             ask_download_confirm: AtomicBool::new(false),
             page_bar_docking: AtomicBool::new(true),
+            menu_nonce: Mutex::new(None),
             site_permissions: Mutex::new(HashMap::new()),
         }
     }
@@ -444,6 +450,67 @@ fn clean_lens_scale(v: f64) -> f64 {
     }
 }
 
+fn gen_menu_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MenuWebMsg {
+    Pick { level: usize, index: usize },
+    Hover { level: usize, index: usize },
+    Close,
+}
+
+fn parse_level_index(s: &str) -> Option<(usize, usize)> {
+    let (l, i) = s.split_once(':')?;
+    let level: usize = l.parse().ok()?;
+    let index: usize = i.parse().ok()?;
+    if level > 8 || index > 256 {
+        return None;
+    }
+    Some((level, index))
+}
+
+/// Verify `hmd_menu_pick:<nonce>:<level>:<index>`, `hmd_menu_hover:<nonce>:<level>:<index>`,
+/// or `hmd_menu_close:<nonce>`. Pick and Close consume the single-use nonce; Hover verifies without consuming.
+fn verify_menu_msg(active: &mut Option<(String, String)>, tab_id: &str, msg: &str) -> Option<MenuWebMsg> {
+    if let Some(rest) = msg.strip_prefix("hmd_menu_pick:") {
+        let (nonce, coords) = rest.split_once(':')?;
+        let (level, index) = parse_level_index(coords)?;
+        let matches = active.as_ref().is_some_and(|(t, n)| t == tab_id && n == nonce);
+        if !matches {
+            return None;
+        }
+        *active = None;
+        return Some(MenuWebMsg::Pick { level, index });
+    }
+    if let Some(rest) = msg.strip_prefix("hmd_menu_hover:") {
+        let (nonce, coords) = rest.split_once(':')?;
+        let (level, index) = parse_level_index(coords)?;
+        let matches = active.as_ref().is_some_and(|(t, n)| t == tab_id && n == nonce);
+        if !matches {
+            return None;
+        }
+        return Some(MenuWebMsg::Hover { level, index });
+    }
+    if let Some(nonce) = msg.strip_prefix("hmd_menu_close:") {
+        let matches = active.as_ref().is_some_and(|(t, n)| t == tab_id && n == nonce);
+        if !matches {
+            return None;
+        }
+        *active = None;
+        return Some(MenuWebMsg::Close);
+    }
+    None
+}
+
 fn step_lens_scale(cur: f64, cmd: &str) -> Option<f64> {
     let base = clean_lens_scale(cur);
     match cmd {
@@ -664,8 +731,19 @@ unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, i
     }));
     let _ = core.add_FrameNavigationStarting(&frame_nav, &mut token);
 
-    // 2. Sub-resource isolation: block fetch/XHR/img/script/ws targeting loopback hmd_port (allow other localhost ports).
-    let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    // 2. Sub-resource isolation: block fetch/XHR/img/script/ws targeting loopback hmd_port ONLY.
+    // Narrowing the WebView2 filter to loopback + hmd_port avoids routing external sites (e.g. YouTube comments
+    // POST /youtubei/v1/next) through the synchronous UI-thread COM callback.
+    for pat in [
+        format!("*://127.*:{port}/*"),
+        format!("*://localhost:{port}/*"),
+        format!("*://*.localhost:{port}/*"),
+        format!("*://0.0.0.0:{port}/*"),
+        format!("*://[::*]:{port}/*"),
+        format!("*://[0:*]:{port}/*"),
+    ] {
+        let _ = core.AddWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    }
     let res_req = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
         let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
         let Ok(req) = args.Request() else { return Ok(()) };
@@ -1120,6 +1198,31 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                     }
                     return Ok(());
                 }
+                if msg.starts_with("hmd_menu_") {
+                    let parsed = {
+                        let st = lens_app.state::<NativeBrowser>();
+                        st.menu_nonce
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| verify_menu_msg(&mut g, &lens_id, &msg))
+                    };
+                    match parsed {
+                        Some(MenuWebMsg::Pick { level, index }) => {
+                            if let Some(host) = lens_app.get_webview(HOST) {
+                                let _ = host.set_focus();
+                            }
+                            emit(&lens_app, &lens_id, json!({ "kind": "menu_pick", "level": level, "index": index }));
+                        }
+                        Some(MenuWebMsg::Hover { level, index }) => {
+                            emit(&lens_app, &lens_id, json!({ "kind": "menu_hover", "level": level, "index": index }));
+                        }
+                        Some(MenuWebMsg::Close) => {
+                            emit(&lens_app, &lens_id, json!({ "kind": "menu_close" }));
+                        }
+                        None => {}
+                    }
+                    return Ok(());
+                }
                 // Hardware modifier check: pages can NEVER trigger camera-lens zoom unless user physically holds Ctrl+Shift.
                 if GetKeyState(i32::from(VK_CONTROL.0)) >= 0 || GetKeyState(i32::from(VK_SHIFT.0)) >= 0 {
                     return Ok(());
@@ -1354,7 +1457,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
     let is_private = opts.private;
     let builder = WebviewBuilder::new(tab_label(id)?, WebviewUrl::External(url))
         .data_directory(profile)
-        .additional_browser_args(crate::WEBVIEW_ARGS)
+        .additional_browser_args(crate::webview_args())
         .incognito(is_private)
         .initialization_script(&init_js)
         .zoom_hotkeys_enabled(true)
@@ -1373,7 +1476,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
                     let blank: Url = "about:blank".parse().expect("about:blank parses");
                     let title = if u.as_str() == "about:blank" { "Sign in - Hivemind Browser" } else { u.as_str() };
                     let p_builder = WebviewWindowBuilder::new(&popup_app, &label, WebviewUrl::External(blank))
-                        .additional_browser_args(crate::WEBVIEW_ARGS)
+                        .additional_browser_args(crate::webview_args())
                         .window_features(features)
                         .incognito(is_private)
                         .title(title)
@@ -1410,6 +1513,14 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
         .on_page_load(move |view, p| {
             let loading = p.event() == PageLoadEvent::Started;
             if loading {
+                if let Ok(mut scales) = view.app_handle().state::<NativeBrowser>().lens_scales.lock() {
+                    scales.remove(&load_id);
+                }
+                if let Ok(mut nonce) = view.app_handle().state::<NativeBrowser>().menu_nonce.lock() {
+                    if nonce.as_ref().is_some_and(|(t, _)| t == &load_id) {
+                        *nonce = None;
+                    }
+                }
                 emit(view.app_handle(), &load_id, json!({ "kind": "audio", "playing": false }));
             }
             emit(view.app_handle(), &load_id, json!({ "kind": "load", "url": p.url().as_str(), "loading": loading }));
@@ -1430,15 +1541,31 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
 
 /// A frameless window is resized through a thin strip window Tauri puts above its webview. A webview added later lands
 /// on top of that strip, so the strip goes back to the top here (otherwise the edge next to the page cannot be dragged).
+/// Also enforces `WS_CLIPSIBLINGS | WS_CLIPCHILDREN` on every `WRY_WEBVIEW` child so sibling webviews never overlap unclipped.
 #[cfg(windows)]
 fn raise_resize_borders(window: &tauri::Window) {
     let win = window.clone();
     let _ = window.run_on_main_thread(move || {
         use windows::core::w;
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        };
         let Ok(hwnd) = win.hwnd() else { return };
-        // SAFETY: plain child lookup and z-order change inside our own window, on its own thread.
+        // SAFETY: plain child lookup, style update, and z-order change inside our own window, on its own thread.
         unsafe {
+            let want = (WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
+            let mut cur = None;
+            while let Ok(child) = FindWindowExW(Some(hwnd), cur, w!("WRY_WEBVIEW"), None) {
+                if child.0.is_null() {
+                    break;
+                }
+                let st = GetWindowLongPtrW(child, GWL_STYLE);
+                if (st & want) != want {
+                    SetWindowLongPtrW(child, GWL_STYLE, st | want);
+                }
+                cur = Some(child);
+            }
             if let Ok(strip) = FindWindowExW(Some(hwnd), None, w!("TAURI_DRAG_RESIZE_BORDERS"), None) {
                 let _ = SetWindowPos(strip, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
@@ -1912,6 +2039,56 @@ pub fn browser_native_nav(
                 view.eval(format!("try {{ window.find({q_json}, false, {rev}, true, false, true, false); }} catch {{}}"))
                     .map_err(|e| e.to_string())
             }
+        }
+        "show_menu" => {
+            let raw = query.as_deref().ok_or("missing menu payload")?;
+            let parsed: Value = serde_json::from_str(raw).map_err(|e| format!("invalid menu json: {e}"))?;
+            let payload_json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+            // Reuse active nonce for submenu/level sync on the same tab so rapid hovers never race.
+            let nonce = {
+                let st = app.state::<NativeBrowser>();
+                let mut slot = st.menu_nonce.lock().map_err(|_| "nonce lock".to_string())?;
+                if let Some((t, existing)) = slot.as_ref() {
+                    if t == &resolved_id {
+                        existing.clone()
+                    } else {
+                        let fresh = gen_menu_nonce();
+                        *slot = Some((resolved_id.clone(), fresh.clone()));
+                        fresh
+                    }
+                } else {
+                    let fresh = gen_menu_nonce();
+                    *slot = Some((resolved_id.clone(), fresh.clone()));
+                    fresh
+                }
+            };
+            let nonce_json = serde_json::to_string(&nonce).unwrap_or_else(|_| "\"\"".into());
+            view.eval(format!(
+                "try {{ window.__hmdOverlayMenu && window.__hmdOverlayMenu.sync({payload_json}, {nonce_json}); }} catch {{}}"
+            ))
+            .map_err(|e| e.to_string())
+        }
+        "hover_menu" => {
+            let raw = query.as_deref().unwrap_or("");
+            let parts: Vec<i32> = raw.split(':').filter_map(|p| p.parse::<i32>().ok()).collect();
+            if parts.len() >= 2 {
+                let lvl = parts[0];
+                let act = parts[1];
+                let sub = parts.get(2).copied().unwrap_or(-1);
+                view.eval(format!(
+                    "try {{ window.__hmdOverlayMenu && window.__hmdOverlayMenu.focus({lvl}, {act}, {sub}); }} catch {{}}"
+                ))
+                .map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            }
+        }
+        "hide_menu" => {
+            if let Ok(mut slot) = app.state::<NativeBrowser>().menu_nonce.lock() {
+                *slot = None;
+            }
+            view.eval("try { window.__hmdOverlayMenu && window.__hmdOverlayMenu.hide(); } catch {}")
+                .map_err(|e| e.to_string())
         }
         "restore_page_bars" => view
             .eval("try { window.__hmdPageDock && window.__hmdPageDock.restoreAll(); } catch {}")
@@ -2536,9 +2713,33 @@ mod tests {
     #[test]
     fn page_dock_init_is_embedded_and_enabled_by_default() {
         assert!(BROWSER_UX_INIT_JS.contains("window.__hmdPageDock"));
+        assert!(BROWSER_UX_INIT_JS.contains("window.__hmdOverlayMenu"));
         assert!(BROWSER_UX_INIT_JS.contains("window !== window.top"));
         assert!(BROWSER_UX_INIT_JS.contains("attachShadow"));
         assert!(BROWSER_UX_INIT_JS.contains("__hmd_page_dock_v1"));
         assert!(NativeBrowser::default().page_bar_docking.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn overlay_menu_nonce_blocks_forgeries_and_replays() {
+        let mut active = Some(("t1".to_string(), "deadbeef".to_string()));
+        assert_eq!(verify_menu_msg(&mut active, "t1", "hmd_menu_pick:wrong:0:0"), None);
+        assert_eq!(verify_menu_msg(&mut active, "t2", "hmd_menu_pick:deadbeef:0:0"), None);
+        assert_eq!(verify_menu_msg(&mut active, "t1", "hmd_menu_hover:wrong:0:2"), None);
+        assert!(active.is_some(), "failed attempts must not clear active nonce");
+        assert_eq!(
+            verify_menu_msg(&mut active, "t1", "hmd_menu_hover:deadbeef:0:2"),
+            Some(MenuWebMsg::Hover { level: 0, index: 2 })
+        );
+        assert!(active.is_some(), "hover verifies without consuming nonce");
+        assert_eq!(
+            verify_menu_msg(&mut active, "t1", "hmd_menu_pick:deadbeef:1:3"),
+            Some(MenuWebMsg::Pick { level: 1, index: 3 })
+        );
+        assert!(active.is_none(), "valid pick consumes nonce immediately");
+        assert_eq!(verify_menu_msg(&mut active, "t1", "hmd_menu_pick:deadbeef:1:3"), None, "replay rejected");
+        let mut active2 = Some(("t1".to_string(), "cafebabe".to_string()));
+        assert_eq!(verify_menu_msg(&mut active2, "t1", "hmd_menu_close:cafebabe"), Some(MenuWebMsg::Close));
+        assert!(active2.is_none());
     }
 }

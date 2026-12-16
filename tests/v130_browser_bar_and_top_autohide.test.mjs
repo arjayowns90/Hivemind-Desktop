@@ -11,10 +11,11 @@ import { fileURLToPath } from "node:url";
 import {
   BROWSER_BAR_LAYOUT_KEY, BAR_EDGES, BAR_LIMITS, DEFAULT_BAR_LAYOUT,
   normalizeBarLayout, readBarLayout, writeBarLayout, edgeAssignments, activeEdges,
-  clampSplitPct, midSplitDragAction, resizeEdgeResult, barEdgeForPoint, dropZoneRect,
+  clampSplitPct, midSplitDragAction, resizeEdgeResult, barEdgeForPoint, dropZoneRect, barDropTarget,
   chevronSvg, pushEdgeDock, removeEdgeDock, popEdgeDock, syncEdgeDock,
 } from "../web/browser_bar_layout.js";
 import { dockAt, openAt } from "../web/flex_tree.js";
+import { clampAvoidRect } from "../web/context_menu.js";
 import {
   TOPBAR_AUTOHIDE_KEY, readTopBarAutoHide, writeTopBarAutoHide,
   autoHideTrigger, BROWSER_EDGE_HOLD_MS, SCRUBBER_SAFE_PAD, inSafeRect, inTurnScrubberSafeZone,
@@ -52,12 +53,31 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
 
     const def = normalizeBarLayout(null);
     assert.deepEqual(def, {
-      tabsEdge: "top", addrEdge: "top", splitPct: 50,
+      tabsEdge: "top", addrEdge: "top", stacked: false, stackOrder: "tabs-first", splitPct: 50,
       tabsDockedShut: false, addrDockedShut: false,
       topH: 36, bottomH: 36, leftW: 220, rightW: 220,
       collapsed: { top: false, bottom: false, left: false, right: false },
       autoHide: false,
     });
+    // Classic 2-row stacked mode persists on top/bottom and clears automatically on left/right or split edges
+    const stk = normalizeBarLayout({ tabsEdge: "top", addrEdge: "top", stacked: true, stackOrder: "tabs-first" });
+    assert.equal(stk.stacked, true);
+    assert.equal(stk.stackOrder, "tabs-first");
+    assert.equal(normalizeBarLayout({ tabsEdge: "left", addrEdge: "left", stacked: true }).stacked, false);
+    assert.equal(normalizeBarLayout({ tabsEdge: "top", addrEdge: "bottom", stacked: true }).stacked, false);
+    const rBox = { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 };
+    const dropBelow = barDropTarget(500, 62, rBox, { kind: "addr", otherEdge: "top", stacked: false });
+    assert.equal(dropBelow.edge, "top"); assert.equal(dropBelow.stacked, true); assert.equal(dropBelow.stackOrder, "tabs-first");
+    const dropUnstack = barDropTarget(500, 36, rBox, { kind: "addr", otherEdge: "top", stacked: true });
+    assert.equal(dropUnstack.edge, "top"); assert.equal(dropUnstack.stacked, false);
+    const dropLeft = barDropTarget(18, 400, rBox, { kind: "tabs", otherEdge: "top", stacked: false });
+    assert.equal(dropLeft.edge, "left"); assert.equal(dropLeft.stacked, false);
+    // Context menu & submenu avoid live Browser rect (flips cleanly into own pane instead of freezing video)
+    const brAvoid = { left: 500, top: 40, right: 1400, bottom: 900, width: 900, height: 860 };
+    const mLeft = clampAvoidRect(485, 300, 220, 240, 1440, 900, brAvoid);
+    assert.ok(mLeft.x + 220 <= brAvoid.left, `root menu flips left of divider (${mLeft.x + 220} <= ${brAvoid.left})`);
+    const subLeft = clampAvoidRect(0, 0, 180, 120, 1440, 900, brAvoid, { parentRect: { left: 274, right: 494, top: 300, bottom: 326 } });
+    assert.ok(subLeft.x + 180 <= brAvoid.left, `submenu flips left instead of crossing into Browser (${subLeft.x + 180} <= ${brAvoid.left})`);
     assert.deepEqual(edgeAssignments(def), { top: ["tabs", "addr"], bottom: [], left: [], right: [] });
     assert.deepEqual(activeEdges(def), ["top"]);
     // Guard: never allows both halves shut simultaneously on a shared edge
@@ -86,9 +106,10 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
     assert.deepEqual(midSplitDragAction(20, 800, "left"), { mode: "shut", strip: "tabs", side: "top", visualPct: 4 });
     assert.deepEqual(midSplitDragAction(780, 800, "left"), { mode: "shut", strip: "addr", side: "bottom", visualPct: 96 });
 
-    // Drag past collapse floor snaps collapsed
-    assert.deepEqual(resizeEdgeResult("top", 14), { sizePx: 32, collapsed: true });
-    assert.deepEqual(resizeEdgeResult("top", 48), { sizePx: 48, collapsed: false });
+    // Horizontal top/bottom bar stays fixed at 36px (never stretches taller), collapsing past floor; vertical left/right still resizes width
+    assert.deepEqual(resizeEdgeResult("top", 14), { sizePx: 36, collapsed: true });
+    assert.deepEqual(resizeEdgeResult("top", 48), { sizePx: 36, collapsed: false });
+    assert.deepEqual(resizeEdgeResult("top", 90), { sizePx: 36, collapsed: false });
     assert.deepEqual(resizeEdgeResult("left", 70), { sizePx: 150, collapsed: true });
     assert.deepEqual(resizeEdgeResult("right", 280), { sizePx: 280, collapsed: false });
 
@@ -233,12 +254,13 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
 // ====================================================================================== 2. Headless Chrome E2E
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const SHELL_JS = `(() => {
-  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } }; let cb = null;
+  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, bounds: null, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } }; let cb = null;
   window.__fire = (payload) => cb && cb({ payload });
   window.__TAURI_INTERNALS__ = { transformCallback: (f) => { cb = f; return 1; }, invoke: async (c, a = {}) => {
     if (!c.startsWith("browser_native_")) return c === "win_get_start_with_windows" ? false : null;
     const k = c.slice(15); n.calls.push([k, a]);
-    if (k === "open") { n.pages[a.tabId] = { url: a.url, private: Boolean(a.private) }; n.active = a.tabId; n.wanted = a.visible !== false; return null; }
+    if (k === "open") { n.pages[a.tabId] = { url: a.url, private: Boolean(a.private) }; n.active = a.tabId; n.wanted = a.visible !== false; n.bounds = { x: a.x, y: a.y, width: a.width, height: a.height }; return null; }
+    if (k === "bounds") { n.bounds = { x: a.x, y: a.y, width: a.width, height: a.height }; return null; }
     if (k === "switch") { n.active = a.tabId; const has = a.tabId in n.pages; if (!has) n.wanted = false; return has; }
     if (k === "close_tab") { delete n.pages[a.tabId]; if (n.active === a.tabId) { n.active = null; n.wanted = false; } return null; }
     if (k === "close") { n.pages = {}; n.active = null; n.wanted = false; return null; }
@@ -304,10 +326,15 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.ok(pctAfter >= 22 && pctAfter <= 38, `split moved to ~30%: ${pctAfter}`);
     assert.equal(await ev(`JSON.parse(localStorage.getItem("${BROWSER_BAR_LAYOUT_KEY}")).splitPct`), pctAfter);
 
-    // Double-click middle divider resets to 50%
+    // Double-click middle divider docks the outer half (Tabs) shut into its sleek chevron tab; clicking the chevron brings it right back!
     await ev(`document.querySelector(".br-mid-split").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); true`);
     await sleep(80);
-    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.splitPct`), 50);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.tabsDockedShut`), true, "double-clicking middle divider docks Tabs shut");
+    await click('.br-shut-tab[data-br-unshut="tabs"]');
+    await sleep(80);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.tabsDockedShut`), false, "clicking chevron tab restores Tabs");
+    await ev(`window.__hmd.browserPanel.resetBarLayout(); true`);
+    await sleep(80);
 
     // Drag edge-to-stage border splitter taller (56px) and then past floor to collapse & expand
     await page.hoverAt(es.l + es.w / 2, es.t + es.h / 2);
@@ -315,7 +342,7 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     await page.mouse("mouseMoved", es.l + es.w / 2, es.t + 22);
     await page.mouse("mouseReleased", es.l + es.w / 2, es.t + 22, { buttons: 0 });
     await sleep(120);
-    assert.ok((await ev(`window.__hmd.browserPanel.barLayout.topH`)) >= 50, "bar resized taller");
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.topH`), 36, "horizontal bar height stays fixed at 36px (never stretches taller)");
 
     const es2 = await rect('[data-br-edge-split="top"]');
     await page.mouse("mousePressed", es2.l + es2.w / 2, es2.t + es2.h / 2);
@@ -325,7 +352,7 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.equal(await ev(`window.__hmd.browserPanel.barLayout.collapsed.top`), true, "drag past minimum collapses edge");
     assert.equal(await ev(`document.querySelector('[data-br-expand="top"]').hidden`), false, "sleek arrow expand tab visible");
     const expTop = await rect('[data-br-expand="top"]');
-    assert.ok(expTop && expTop.w >= 48 && expTop.w <= 64 && expTop.h >= 10 && expTop.h <= 18, `slimline 2cord-style expand chevron pill (${JSON.stringify(expTop)})`);
+    assert.ok(expTop && expTop.w >= 48 && expTop.w <= 64 && expTop.h >= 10 && expTop.h <= 18, `slimline expand chevron pill (${JSON.stringify(expTop)})`);
     assert.equal(await ev(`document.querySelectorAll('[data-br-expand="top"] polyline').length`), 1, "1 chevron stripe when 1 bar docked");
     await click('[data-br-expand="top"]');
     await sleep(100);
@@ -686,6 +713,263 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     // Clean up
     await ev(`window.__hmd.autoHide.toggle("threads", false); window.__hmd.autoHide.toggle("bees", false); true`);
     await sleep(120);
+    assert.deepEqual(page.errors, []);
+  });
+
+  test("6. Split Chat | Browser: zero .dock-head tab strip, drag Browser top bar to move pane, zero video freeze on auto-hide side & bottom bars", async () => {
+    // Split Browser out on the right side of Chat (exact side-by-side split layout)
+    await ev(`window.__hmd.dock.move("browser", "chat", "right"); true`);
+    await sleep(220);
+    assert.equal(await ev(`document.body.dataset.tab`), "chat", "Chat is active tab while Browser is docked side-by-side");
+    assert.equal(await ev(`document.body.dataset.browserVisible`), "1", "browserVisible stays 1 when split side-by-side");
+
+    // 1. No .dock-head strip above the docked Browser pane (zero two-tone header, zero BROWSER tab)
+    const headInfo = await ev(`(() => {
+      const p = document.querySelector('#dock .dock-pane[data-active="browser"]');
+      const h = p?.querySelector(':scope > .dock-head');
+      const hr = h?.getBoundingClientRect();
+      const edge = p?.querySelector('.br-edge-top')?.getBoundingClientRect();
+      const pr = p?.getBoundingClientRect();
+      return {
+        stageAttr: p?.dataset.stage || "",
+        headDisplay: h ? getComputedStyle(h).display : "",
+        headH: hr ? Math.round(hr.height) : -1,
+        edgeFlushDelta: edge && pr ? Math.round(Math.abs(edge.top - pr.top)) : -1,
+      };
+    })()`);
+    assert.equal(headInfo.stageAttr, "solo", "solo stage pane marked data-stage=solo");
+    assert.equal(headInfo.headDisplay, "none", "no .dock-head shown on docked Browser pane");
+    assert.equal(headInfo.headH, 0, "0px .dock-head height");
+    assert.ok(headInfo.edgeFlushDelta <= 1, `Browser top bar sits flush at top of pane (${JSON.stringify(headInfo)})`);
+
+    // 2. Open a live native page in the split Browser, then open Auto-Hide Left, Right, and Bottom (Quick Launch) bars -> ZERO video freeze!
+    await ev(`window.__hmd.browserPanel.open("https://example.com/live-video").then(() => true)`);
+    const curTab = await ev(`window.__hmd.browserPanel.tabs.activeId`);
+    await onScreen(curTab, "live page on screen in split Browser");
+    await ev(`window.__hmd.autoHide.toggle("threads", true); window.__hmd.autoHide.toggle("bees", true); window.__hmd.quickLaunch.setDock("app-bottom"); window.__hmd.quickLaunch.setAutoHide(true); true`);
+    await page.hoverAt(700, 400);
+    await sleep(450);
+
+    const beforeBounds = await ev(`window.__native.bounds`);
+    await ev(`window.__native.calls.length = 0; true`);
+
+    // Open Auto-Hide Left sidebar while Browser is split beside Chat -> stays visible (0 hide calls!)
+    await ev(`window.__hmd.autoHide.reveal("threads"); true`);
+    await sleep(220);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "auto-hide Left sidebar does NOT freeze video");
+    const afterLeft = await ev(`window.__native.bounds`);
+    assert.ok(afterLeft.x > beforeBounds.x + 10, `Browser bounds shifted right cleanly (${beforeBounds.x} -> ${afterLeft.x})`);
+    await page.hoverAt(700, 400);
+    await sleep(420);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "closing Left sidebar does NOT freeze video");
+
+    // Open Auto-Hide Right sidebar right next to Browser -> expands IN-FLOW, shrinks Browser width, 0 hide calls!
+    await ev(`window.__hmd.autoHide.reveal("bees"); true`);
+    await sleep(220);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "auto-hide Right sidebar does NOT freeze video");
+    const afterRight = await ev(`window.__native.bounds`);
+    assert.ok(afterRight.width < beforeBounds.width - 10, `Browser width shrank cleanly (${beforeBounds.width} -> ${afterRight.width})`);
+    await page.hoverAt(700, 400);
+    await sleep(420);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "closing Right sidebar does NOT freeze video");
+
+    // Open Auto-Hide Bottom Quick Launch bar -> expands IN-FLOW, shrinks Browser height, 0 hide calls!
+    const preQlBounds = await ev(`window.__native.bounds`);
+    await ev(`window.__hmd.quickLaunch.reveal(); true`);
+    await sleep(220);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "auto-hide Bottom Quick Launch bar does NOT freeze video");
+    const afterBottom = await ev(`window.__native.bounds`);
+    assert.ok(afterBottom.height < preQlBounds.height - 10, `Browser height shrank cleanly above Quick Launch (${preQlBounds.height} -> ${afterBottom.height})`);
+    await page.hoverAt(700, 400);
+    await sleep(420);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "closing Bottom Quick Launch bar does NOT freeze video");
+
+    const hideCalls = await ev(`window.__native.calls.filter(([k, a]) => k === "visible" && a.visible === false).length`);
+    assert.equal(hideCalls, 0, `ZERO WebView2 hide/freeze calls across all auto-hide side & bottom bar opens/closes (got ${hideCalls})`);
+
+    // Dragging the vertical dock divider between Chat and Browser keeps the playing video 100% LIVE (0 hide/freeze calls!)
+    const preDivBounds = await ev(`window.__native.bounds`);
+    const sp = await ev(`(() => {
+      const bp = document.querySelector('#dock .dock-pane[data-active="browser"]');
+      const cell = bp?.closest('.dock-cell');
+      const s = cell?.previousElementSibling?.classList?.contains('dock-splitter') ? cell.previousElementSibling : cell?.nextElementSibling;
+      if (!s) return null;
+      const r = s.getBoundingClientRect();
+      return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
+    })()`);
+    assert.ok(sp, "found splitter next to Browser pane");
+    await ev(`window.__native.calls.length = 0; true`);
+    await page.hoverAt(sp.x, sp.y);
+    await page.mouse("mousePressed", sp.x, sp.y);
+    await page.mouse("mouseMoved", sp.x - 90, sp.y);
+    await sleep(120);
+    assert.equal(await ev(`window.__native.onScreen`), curTab, "video stays LIVE mid-divider drag");
+    const midDivBounds = await ev(`window.__native.bounds`);
+    assert.ok(midDivBounds.width > preDivBounds.width + 40, `Browser live bounds grew during divider drag (${preDivBounds.width} -> ${midDivBounds.width})`);
+    await page.mouse("mouseReleased", sp.x - 90, sp.y, { buttons: 0 });
+    await sleep(120);
+    const divHideCalls = await ev(`window.__native.calls.filter(([k, a]) => k === "visible" && a.visible === false).length`);
+    assert.equal(divHideCalls, 0, `ZERO WebView2 hide/freeze calls during dock divider drag (got ${divHideCalls})`);
+
+    // Overlapping right-click menus (Chat near divider, Browser address bar) & ••• dropdown use the dual-surface pixel-aligned mirror:
+    // host DOM renders at the EXACT cursor (x, y) (NEVER shifting left or right of dividers!), Browser Shadow DOM mirrors 1:1 -> ZERO video freeze, ZERO extra Windows windows!
+    await ev(`window.__hmdTestOverlayMenu = true; window.__native.calls.length = 0; true`);
+    const chatEdge = await ev(`(() => {
+      const c = document.querySelector('#dock .dock-pane[data-active="chat"]').getBoundingClientRect();
+      return { x: Math.round(c.right - 20), y: Math.round(c.top + c.height / 2) };
+    })()`);
+    await ev(`(() => {
+      const el = document.elementFromPoint(${chatEdge.x}, ${chatEdge.y});
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${chatEdge.x}, clientY: ${chatEdge.y} }));
+      return true;
+    })()`);
+    await sleep(90);
+    const chatMenuCheck = await ev(`(() => {
+      const m = document.querySelector(".ctx-menu");
+      const r = m?.getBoundingClientRect();
+      const shows = window.__native.calls.filter(([k, a]) => k === "nav" && a.action === "show_menu").map(([, a]) => JSON.parse(a.query));
+      return {
+        left: r ? Math.round(r.left) : null,
+        top: r ? Math.round(r.top) : null,
+        mirrored: m?.dataset.overlayMirror || null,
+        lvl0X: shows.at(-1)?.levels?.[0]?.x ?? null,
+        itemCount: shows.at(-1)?.levels?.[0]?.items?.length ?? 0,
+      };
+    })()`);
+    assert.ok(chatMenuCheck.left !== null && Math.abs(chatMenuCheck.left - chatEdge.x) <= 2, `Chat right-click opens at EXACT cursor X (${chatMenuCheck.left} vs ${chatEdge.x})`);
+    assert.equal(chatMenuCheck.mirrored, "1", "overlapping host .ctx-menu marked data-overlay-mirror=1");
+    assert.ok(chatMenuCheck.lvl0X < 0, `Browser Shadow DOM mirror keeps exact negative straddle offset (got ${chatMenuCheck.lvl0X}, NOT clamped right of divider)`);
+    assert.ok(chatMenuCheck.itemCount > 0, "straddling mirror payload carries real menu items");
+    // Two-way hover sync from Browser half -> highlights host half cleanly
+    await ev(`window.__fire({ kind: "menu_hover", tabId: "${curTab}", level: 0, index: 0 }); true`);
+    await sleep(50);
+    assert.equal(await ev(`document.querySelector('.ctx-menu[data-level="0"] .ctx-item[data-i="0"]')?.classList.contains("focus")`), true, "Browser hover syncs focus onto host half");
+
+    const addrPt = await ev(`(() => {
+      const r = document.querySelector(".br-url").getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    await ev(`document.querySelector(".br-url").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${addrPt.x}, clientY: ${addrPt.y} })); true`);
+    await sleep(90);
+    const addrLeft = await ev(`Math.round(document.querySelector(".ctx-menu")?.getBoundingClientRect().left ?? -999)`);
+    assert.ok(Math.abs(addrLeft - addrPt.x) <= 2, `Address bar right-click opens at EXACT cursor X (${addrLeft} vs ${addrPt.x})`);
+    await click('[data-br="more"]');
+    await sleep(90);
+    const ovCheck = await ev(`({
+      shows: window.__native.calls.filter(([k, a]) => k === "nav" && a.action === "show_menu").map(([, a]) => JSON.parse(a.query)),
+      domCtx: document.querySelectorAll(".ctx-menu[data-overlay-mirror='1']").length,
+      moreHidden: document.querySelector(".br-more-pop").hidden,
+      onScreen: window.__native.onScreen,
+      hides: window.__native.calls.filter(([k, a]) => k === "visible" && a.visible === false).length,
+    })`);
+    assert.ok(ovCheck.shows.length >= 3, `Chat near divider, Address bar, and ••• all synced to Browser Shadow DOM overlay (got ${ovCheck.shows.length})`);
+    assert.ok(ovCheck.shows.every((p) => Array.isArray(p.levels) && p.levels.length > 0 && p.levels[0].items.length > 0), "all overlay sync payloads carry real levels & items");
+    assert.equal(ovCheck.domCtx, 1, "mirrored host .ctx-menu active for ••• without hiding Browser");
+    assert.equal(ovCheck.moreHidden, true, "ZERO blocking DOM .br-more-pop over Browser");
+    assert.equal(ovCheck.onScreen, curTab, "video stayed 100% LIVE across all right-click menus and •••");
+    assert.equal(ovCheck.hides, 0, `ZERO WebView2 hide/freeze calls across overlapping right-click & ••• menus (got ${ovCheck.hides})`);
+    // Pressing Escape in host dismisses BOTH host .ctx-menu and Browser overlay cleanly via hide_menu
+    await ev(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); window.__hmdTestOverlayMenu = false; true`);
+    await sleep(60);
+    assert.equal(await ev(`document.querySelectorAll(".ctx-menu").length`), 0, "Escape closed host .ctx-menu");
+    assert.ok(await ev(`window.__native.calls.some(([k, a]) => k === "nav" && a.action === "hide_menu")`), "Escape dismissed Browser Shadow DOM mirror via hide_menu");
+
+    // Lens zoom notify pill (#toast.over-page) stays a compact single-line pill, NEVER a tall vertical box!
+    await ev(`window.__fire({ kind: "lens", tabId: "${curTab}", scale: 1 }); true`);
+    await sleep(120);
+    const toastBox = await ev(`(() => {
+      const t = document.getElementById("toast");
+      const r = t.getBoundingClientRect();
+      const s = document.getElementById("browserStage").getBoundingClientRect();
+      return { text: t.textContent, hidden: t.hidden, h: Math.round(r.height), w: Math.round(r.width), bottom: Math.round(r.bottom), stageTop: Math.round(s.top) };
+    })()`);
+    assert.equal(toastBox.hidden, false, "lens zoom toast visible");
+    assert.ok(toastBox.h > 14 && toastBox.h <= 42, `lens zoom toast is compact pill height (${toastBox.h}px, NOT a full-height box)`);
+    assert.ok(toastBox.bottom <= toastBox.stageTop, `lens zoom toast sits cleanly above stage (${toastBox.bottom} <= ${toastBox.stageTop})`);
+
+    // Double-clicking Browser edge divider docks the top bar SHUT into its chevron tab, and clicking the chevron restores it!
+    const topSplit = await rect('[data-br-edge-split="top"]');
+    const sxDbl = Math.round(topSplit.l + topSplit.w / 2);
+    const syDbl = Math.round(topSplit.t + topSplit.h / 2);
+    await page.S("Input.dispatchMouseEvent", { type: "mousePressed", x: sxDbl, y: syDbl, button: "left", clickCount: 1 });
+    await page.S("Input.dispatchMouseEvent", { type: "mouseReleased", x: sxDbl, y: syDbl, button: "left", clickCount: 1 });
+    await page.S("Input.dispatchMouseEvent", { type: "mousePressed", x: sxDbl, y: syDbl, button: "left", clickCount: 2 });
+    await page.S("Input.dispatchMouseEvent", { type: "mouseReleased", x: sxDbl, y: syDbl, button: "left", clickCount: 2 });
+    await sleep(140);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.collapsed.top`), true, "double-clicking Browser bar divider docked bar shut");
+    await click('[data-br-expand="top"]');
+    await sleep(120);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.collapsed.top`), false, "clicking edge chevron restored Browser bar");
+
+    // Dragging empty space of .br-tabs toward the Left edge of Browser docks Tabs as a Left sidebar (NOT Browser-onto-Browser!)
+    const brShell = await rect(".br-shell");
+    const tabDrag = await ev(`(() => {
+      const r = document.querySelector(".br-tabs").getBoundingClientRect();
+      return { x: Math.round(r.right - 14), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    await page.hoverAt(tabDrag.x, tabDrag.y);
+    await page.mouse("mousePressed", tabDrag.x, tabDrag.y);
+    await page.mouse("mouseMoved", brShell.l + 24, brShell.t + brShell.h / 2);
+    const sideLabel = await ev(`document.querySelector(".br-dock-drop")?.textContent || ""`);
+    assert.match(sideLabel, /Tabs → Left/, `dragging Tabs bar left inside Browser shows Tabs → Left (${sideLabel})`);
+    await page.mouse("mouseReleased", brShell.l + 24, brShell.t + brShell.h / 2, { buttons: 0 });
+    await sleep(140);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.tabsEdge`), "left", "Tabs strip docked to Left sidebar");
+    await ev(`window.__hmd.browserPanel.resetBarLayout(); true`);
+    await sleep(120);
+
+    // Clean up auto-hide toggles before pane drag check
+    await ev(`window.__hmd.autoHide.toggle("threads", false); window.__hmd.autoHide.toggle("bees", false); window.__hmd.quickLaunch.setAutoHide(false); true`);
+    await sleep(200);
+
+    // 3. Drag the empty space of the Browser top bar (.br-tabs) over to the LEFT edge of Chat -> moves Browser pane to Left of Chat!
+    const brBefore = await rect('#dock .dock-pane[data-active="browser"]');
+    const chBefore = await rect('#dock .dock-pane[data-active="chat"]');
+    assert.ok(brBefore.l > chBefore.l, "Browser starts on the right of Chat");
+    const dragStart = await ev(`(() => {
+      const t = document.querySelector(".br-tabs");
+      const r = t.getBoundingClientRect();
+      return { x: Math.round(r.right - 14), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    const dropAt = { x: Math.round(chBefore.l + 40), y: Math.round(chBefore.t + chBefore.h / 2) };
+    await page.hoverAt(dragStart.x, dragStart.y);
+    await page.mouse("mousePressed", dragStart.x, dragStart.y);
+    await page.mouse("mouseMoved", dragStart.x - 16, dragStart.y);
+    await page.mouse("mouseMoved", dropAt.x, dropAt.y);
+    assert.equal(await ev(`document.body.classList.contains("dock-dragging")`), true, "dragging empty Browser top bar starts HMD FlexLayout pane drag");
+    await page.mouse("mouseReleased", dropAt.x, dropAt.y, { buttons: 0 });
+    await sleep(220);
+
+    const brAfter = await rect('#dock .dock-pane[data-active="browser"]');
+    const chAfter = await rect('#dock .dock-pane[data-active="chat"]');
+    assert.ok(brAfter.l < chAfter.l, `Browser moved to the LEFT of Chat by dragging its top bar (browser.l=${brAfter.l}, chat.l=${chAfter.l})`);
+
+    // 4. Drag Address strip grip straight down below the top row -> arranges classic 2-row layout (Tabs full row 1, Address full row 2 below)!
+    const addrGrip = await rect('[data-br-strip-drag="addr"]');
+    const sh = await rect(".br-shell");
+    await page.hoverAt(addrGrip.l + addrGrip.w / 2, addrGrip.t + addrGrip.h / 2);
+    await page.mouse("mousePressed", addrGrip.l + addrGrip.w / 2, addrGrip.t + addrGrip.h / 2);
+    await page.mouse("mouseMoved", sh.l + sh.w / 2, sh.t + 62);
+    const dropText = await ev(`document.querySelector(".br-dock-drop")?.textContent || ""`);
+    assert.match(dropText, /Below Tabs \(2 rows\)/, `2-row drop preview shown (${dropText})`);
+    await page.mouse("mouseReleased", sh.l + sh.w / 2, sh.t + 62, { buttons: 0 });
+    await sleep(160);
+
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.stacked`), true, "stacked 2-row enabled");
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.stackOrder`), "tabs-first", "Tabs on row 1, Address on row 2");
+    const tr2 = await rect(".br-tabs");
+    const ar2 = await rect(".br-bar");
+    assert.ok(ar2.t >= tr2.b - 1, `Address row (${ar2.t}) sits directly below Tabs row (${tr2.b})`);
+    assert.ok(Math.abs(tr2.w - ar2.w) <= 4 && tr2.w >= sh.w - 6, `both rows span full width (${tr2.w} vs ${ar2.w} in ${sh.w})`);
+
+    // Drag Address strip grip back into middle band to return to 1-row 50/50
+    const addrGrip2 = await rect('[data-br-strip-drag="addr"]');
+    await page.hoverAt(addrGrip2.l + addrGrip2.w / 2, addrGrip2.t + addrGrip2.h / 2);
+    await page.mouse("mousePressed", addrGrip2.l + addrGrip2.w / 2, addrGrip2.t + addrGrip2.h / 2);
+    await page.mouse("mouseMoved", sh.l + sh.w * 0.65, sh.t + 36);
+    await page.mouse("mouseReleased", sh.l + sh.w * 0.65, sh.t + 36, { buttons: 0 });
+    await sleep(160);
+    assert.equal(await ev(`window.__hmd.browserPanel.barLayout.stacked`), false, "dragged back to 1-row side-by-side");
     assert.deepEqual(page.errors, []);
   });
 });

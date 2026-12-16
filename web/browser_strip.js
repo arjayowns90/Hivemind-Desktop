@@ -1,13 +1,13 @@
 // v1.3.0 built-in Browser: the tab strip above the address bar (DOM only; every rule lives in browser_tabs.js).
 // Elements are kept and updated in place, so a page that changes its title under the pointer never eats a click.
-import { GROUP_HEX, activeTab, dropTarget, groupById, groupTabs } from "./browser_tabs.js";
+import { groupColorHex, activeTab, dropTarget, groupById, groupTabs } from "./browser_tabs.js";
 import { cssZoom } from "./hold_move.js";
 
 const GLOBE = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-globe"/></svg>';
 const DRAG_SLOP_PX = 5;
 export const hostOf = (url) => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; } };
 export const tabTitle = (t) => t.title || hostOf(t.url) || "New tab";
-export const groupName = (g) => g.title || `${g.color[0].toUpperCase()}${g.color.slice(1)} group`;
+export const groupName = (g) => g.title || (typeof g.color === "string" && g.color.startsWith("#") ? "Custom group" : `${g.color[0].toUpperCase()}${g.color.slice(1)} group`);
 /** Route external http(s) favicons through the safe same-origin proxy so strict img-src 'self' data: blob: stays intact. */
 export function faviconSrc(raw, withToken = null) {
   const s = String(raw || "").trim();
@@ -48,7 +48,7 @@ export function stripItems(s, { esc, live = null, canMute = false, withToken = n
 
 /** host: the .br-tabs element. on: { activate(id), close(id), add(), mute(id), toggleGroup(id), move(id, index, groupId) }. */
 export function createTabStrip(host, { esc, getState, on, withToken = null }) {
-  host.innerHTML = '<span class="br-strip-grip" data-br-strip-drag="tabs" data-tip="Drag to dock" aria-label="Drag Tabs strip">⋮⋮</span><div class="br-tablist"></div><button type="button" class="br-newtab" data-brt="new" aria-label="New tab" data-tip="New tab">+</button>';
+  host.innerHTML = '<span class="br-strip-grip" data-br-strip-drag="tabs" data-tip="Drag to move or stack row" aria-label="Drag Tabs strip">⋮⋮</span><div class="br-tablist"></div><button type="button" class="br-newtab" data-brt="new" aria-label="New tab" data-tip="New tab">+</button>';
   const list = host.querySelector(".br-tablist"); const els = new Map(); let shownActive = null; let drag = null; let dragged = false;
   const isVertical = () => host.dataset.orient === "vertical";
 
@@ -67,7 +67,7 @@ export function createTabStrip(host, { esc, getState, on, withToken = null }) {
       if (el.dataset.tip !== it.tip) { el.dataset.tip = it.tip; el.setAttribute("aria-label", it.tip); }
       if (it.kind === "tab") el.setAttribute("aria-selected", String(it.on)); else el.setAttribute("aria-expanded", String(!it.group.collapsed));
       el.hidden = Boolean(it.hidden);
-      if (it.group) { el.dataset.group = it.group.id; el.style.setProperty("--grp", GROUP_HEX[it.group.color]); } else { delete el.dataset.group; el.style.removeProperty("--grp"); }
+      if (it.group) { el.dataset.group = it.group.id; el.style.setProperty("--grp", groupColorHex(it.group.color)); } else { delete el.dataset.group; el.style.removeProperty("--grp"); }
       if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
     });
     const a = activeTab(getState());

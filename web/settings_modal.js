@@ -393,6 +393,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${tog('data-wflag="closeToTray"', st.closeToTray !== false, "Close to system tray", "The × button (and Alt+F4) hides Hivemind into the tray next to the clock — your bees keep working. Right-click the tray icon › Exit to quit.")}
           ${tog('data-wflag="trayNotifications"', st.trayNotifications !== false, "Tray / desktop notifications", "A quiet Windows notification when a worker finishes, fails or needs your approval while Hivemind is hidden or in the background.")}
           ${tog('data-wflag="startWithWindows"', Boolean(st.startWithWindows), "Start with Windows", "Launch Hivemind Desktop when you sign in (per-user Run entry; removed again by the uninstaller).")}
+          ${tog('data-wflag="hardwareAcceleration"', st.hardwareAcceleration !== false, "Hardware acceleration", "Use your GPU for smooth animations, glass blur and video. Turn off only for display-driver troubleshooting (restart to apply).")}
         </div>
         <div class="key-row" style="margin-top:14px"><button type="button" class="btn" data-wtour>▶ Replay Quick Tour</button><span class="muted">The Welcome card and the 6-step tour of the main window (also in Ctrl+K).</span></div>
         <div class="key-row" style="margin-top:8px"><button type="button" class="btn danger" data-wquit>⏻ Exit Hivemind Desktop</button><span class="muted">Stops every worker and the local server, then quits.</span></div></div>
@@ -819,7 +820,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <label class="toggle"><span>Chat reading backdrop<small>Off = text straight on the background.</small></span><input type="checkbox" class="sw" data-apbackdrop ${ap.chatBackdrop !== false ? "checked" : ""}></label>
         ${rng("chatBackdropOpacity", "Darkness", 0, 100, "%", "0–100% · 55% default")}
         ${rng("chatBackdropFeather", "Edge softness", 12, 80, "px", "12–80 px fade · 40 px default")}
-        ${rng("chatBackdropPad", "Extra width", 0, 40, "px", "0–40 px past the text · 10 px default")}</div></div>
+        ${rng("chatBackdropWidth", "Width", 0, 100, "%", "0% = chat text width · 100% = full pane")}</div></div>
       <div class="set-sec"><h3>Typography &amp; Density</h3><div class="grid3">
         <label class="field">Font family<select data-apsel="font">${Object.entries(FONT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>UI text (code stays monospace)</small></label>
         <label class="field">Density<select data-apsel="density">${Object.entries(DENSITY_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Pane headers & spacing</small></label>

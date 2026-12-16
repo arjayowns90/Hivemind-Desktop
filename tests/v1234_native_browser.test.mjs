@@ -216,7 +216,7 @@ describe("native browser: the panel in headless Chrome (mocked desktop shell)", 
       ["modal", "confirm", `void window.__hmd.confirmBox({ title: "Sure?", message: "x" })`, `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))`],
       ["modal", "Quick Search", `window.__hmd.quickSearch()`, `(document.querySelector(".qs-back input") || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`],
       ["menu", "context menu", `(() => { const r = document.querySelector(".br-bar").getBoundingClientRect(); document.querySelector(".br-bar").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 60, clientY: r.bottom - 4 })); })()`, `document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`],
-      ["drag", "divider drag", `document.body.classList.add("dock-resizing")`, `document.body.classList.remove("dock-resizing")`],
+      ["drag", "panel drag", `document.body.classList.add("dock-dragging")`, `document.body.classList.remove("dock-dragging")`],
       ["autohide", "auto-hidden column", `document.body.insertAdjacentHTML("beforeend", '<div class="ah-cell ah-open" id="ahT"></div>')`, `document.getElementById("ahT").remove()`],
       ["notice", "anything else on top", `(() => { const r = document.getElementById("browserStage").getBoundingClientRect(); const d = document.createElement("div"); d.id = "novel"; d.style.cssText = "position:fixed;z-index:999;left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px;height:60px"; document.body.append(d); })()`, `document.getElementById("novel").remove()`],
     ];
