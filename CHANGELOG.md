@@ -2,6 +2,11 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.6
+
+**Settings Navigation**
+- **Fixed:** Clicking **About** (or any lower section) in the Settings sidebar now lands directly on that section on the first click instead of stopping mid-way when lazy sections expand above it, and keeps the clicked section highlighted.
+
 ## v1.3.5
 
 **Auto-Hide Sidebar Sizing & Live Update Push**

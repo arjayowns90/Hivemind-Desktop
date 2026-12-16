@@ -124,6 +124,8 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let onVoiceModels = null;
   let micTestStop = null;
   let closingConfirm = false;
+  let navResizeObs = null;
+  let navPinTimer = 0;
 
   const isDirty = () => Boolean(draft) && JSON.stringify(draft) !== initialDraftJson;
 
@@ -189,27 +191,64 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     ensureSection(sec);
     const body = back.querySelector(".set-body");
     const mark = (id) => back.querySelectorAll("[data-sec]").forEach((b) => b.classList.toggle("on", b.dataset.sec === id));
+    let pinnedTarget = null;
+    const clearPin = () => {
+      pinnedTarget = null;
+      clearTimeout(navPinTimer); navPinTimer = 0;
+    };
+    const alignTo = (id) => {
+      const el = back.querySelector(`[data-content="${id}"]`);
+      if (!el) return;
+      const maxTop = Math.max(0, body.scrollHeight - body.clientHeight);
+      body.scrollTop = Math.min(maxTop, Math.max(0, el.offsetTop - 14));
+      mark(id);
+    };
+    const pinTo = (id) => {
+      clearPin();
+      pinnedTarget = id;
+      alignTo(id);
+      // Keep the clicked section pinned across async layout shifts above it (e.g. lazy API sections settling)
+      // until the user manually scrolls or the short settle window expires.
+      navPinTimer = setTimeout(clearPin, 1500);
+    };
+    body.addEventListener("wheel", clearPin, { passive: true });
+    body.addEventListener("touchstart", clearPin, { passive: true });
+    body.addEventListener("pointerdown", clearPin, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      navResizeObs = new ResizeObserver(() => { if (pinnedTarget) alignTo(pinnedTarget); });
+      for (const [id] of SECTIONS) {
+        const el = back.querySelector(`[data-content="${id}"]`);
+        if (el) navResizeObs.observe(el);
+      }
+    }
     back.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => {
       const id = b.dataset.sec;
       ensureSection(id);
-      const el = back.querySelector(`[data-content="${id}"]`);
-      if (el) body.scrollTo({ top: el.offsetTop - 14, behavior: "smooth" });
-      mark(id);
+      pinTo(id);
     }));
     body.addEventListener("scroll", () => {
-      let cur = SECTIONS[0][0];
       const viewTop = body.scrollTop - 120;
       const viewBottom = body.scrollTop + body.clientHeight + 160;
+      if (pinnedTarget) {
+        // Only lazy-load sections actually visible at the destination (never intermediate ones skipped over)
+        const targetEl = back.querySelector(`[data-content="${pinnedTarget}"]`);
+        if (targetEl && !loadedSections.has(pinnedTarget)) ensureSection(pinnedTarget);
+        mark(pinnedTarget);
+        return;
+      }
+      let cur = SECTIONS[0][0];
+      const atBottom = body.scrollHeight > body.clientHeight + 2 && body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
         if (!el) continue;
         if (el.offsetTop - 40 <= body.scrollTop) cur = id;
         if (!loadedSections.has(id) && el.offsetTop <= viewBottom && el.offsetTop + el.offsetHeight >= viewTop) ensureSection(id);
       }
+      if (atBottom) cur = SECTIONS[SECTIONS.length - 1][0];
       mark(cur);
     });
     mark(sec);
-    if (sec !== SECTIONS[0][0]) { const el = back.querySelector(`[data-content="${sec}"]`); if (el) body.scrollTop = el.offsetTop - 14; }
+    if (sec !== SECTIONS[0][0]) pinTo(sec);
     // v1.2.30: "Background & slideshow settings…" opens straight on the global slideshow or that panel's row
     const bgEl = openOpts.bgFocus ? back.querySelector(openOpts.bgFocus === "global" ? "[data-bg-global]" : `[data-pbg-row="${CSS.escape(String(openOpts.bgFocus))}"]`) : null;
     if (bgEl) body.scrollTop = Math.max(0, bgEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 60);
@@ -221,6 +260,8 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   function closeNow() {
     if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
     micTestStop?.(); micTestStop = null;
+    navResizeObs?.disconnect(); navResizeObs = null;
+    clearTimeout(navPinTimer); navPinTimer = 0;
     kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null;
     loadedSections = new Set();
     draft = null; initialDraftJson = "";

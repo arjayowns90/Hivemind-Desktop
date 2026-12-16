@@ -255,12 +255,12 @@ describe("v1.2.24 version, changelog, sparking tray wiring & privacy", () => {
     assert.match(read("src-tauri", "capabilities", "default.json"), /"allow-win-set-tray-busy"/);
     assert.match(read("web", "app.js"), /shellInvoke\("win_set_tray_busy", \{ busy, detail \}\)/);
   });
-  test("version 1.3.5 everywhere + CHANGELOG entry + zero personal paths", () => {
+  test("version 1.3.6 everywhere + CHANGELOG entry + zero personal paths", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.5");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.5");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.5"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.5"/);
+    assert.equal(pkg.version, "1.3.6");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.6");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.6"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.6"/);
     assert.match(read("CHANGELOG.md"), /## v1\.2\.29/);
     assert.match(pkg.scripts.test, /tests\/v1224_choice_cards_plan\.test\.mjs/);
     assert.doesNotMatch(read("tests", "v1224_choice_cards_plan.test.mjs"), /[A-Z]:\\\\Users\\\\|\/Users\/|\/home\//);

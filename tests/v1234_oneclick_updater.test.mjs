@@ -388,9 +388,22 @@ describe("real server + headless Chrome", { skip: BROWSER ? false : "no Chrome /
     assert.equal((await (await call("/api/updates")).json()).enabled, false, "disabled stops automatic check");
   });
 
-  test("Settings › About: 'Check for updates' finds it; the same button shows there and in the top bar", async () => {
+  test("Settings › About: clicking About in sidebar reaches it on the FIRST click; 'Check for updates' finds it; same button in About and top bar", async () => {
     await page.evaluate(`document.getElementById("btnSettings").click(); true`);
+    await page.waitFor(`!!document.querySelector('[data-sec="appinfo"]')`);
+    // Click "About" ONCE in the left sidebar and verify it lands directly in view on click #1
+    await page.evaluate(`document.querySelector('[data-sec="appinfo"]').click(); true`);
     await page.waitFor(`!!document.querySelector("[data-au-check]")`);
+    await sleep(250);
+    const vis = await page.evaluate(`(() => {
+      const body = document.querySelector(".set-body");
+      const about = document.querySelector('[data-content="appinfo"]');
+      const nav = document.querySelector('[data-sec="appinfo"]');
+      const br = body.getBoundingClientRect(); const ar = about.getBoundingClientRect();
+      return { inView: ar.top >= br.top - 20 && ar.bottom <= br.bottom + 20, navOn: nav.classList.contains("on"), brTop: br.top, brBot: br.bottom, arTop: ar.top, arBot: ar.bottom };
+    })()`);
+    assert.equal(vis.inView, true, `About must be visible on first click: ${JSON.stringify(vis)}`);
+    assert.equal(vis.navOn, true, `About nav button must stay active: ${JSON.stringify(vis)}`);
     assert.equal(await page.evaluate(`document.getElementById("updatePill").hidden`), true);
     await page.evaluate(`document.querySelector("[data-au-check]").click(); true`);
     await page.waitFor(`!document.querySelector("[data-au-go]").hidden`);
