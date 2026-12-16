@@ -279,7 +279,13 @@ describe("v1.2.34 real headless Chrome: Quick Launch bar + Auto-hide", { skip: B
     await page.waitFor(`document.readyState === "complete" && !!window.__hmd && window.__hmd.autoHide.units.length === 2`); await sleep(600);
     const p = await rect(CHAT); assert.ok(p.l <= 9 && p.r >= 1431, JSON.stringify(p)); const q = await rect("#quickLaunch"); assert.ok(q.h <= 8.5);
     assert.equal(await page.evaluate(`JSON.stringify(window.__hmd.layout().profiles)`), sizes, "the saved column widths are untouched");
-    await page.hoverAt(700, 897); await sleep(450); const bar = await rect(".ql-bar"); assert.ok(Math.abs(bar.h - 38) < 1.5 && bar.b <= 901, JSON.stringify(bar)); assert.deepEqual(await rect(CHAT), p);
+    const compBefore = await rect("#composerWrap, .composer, #composer");
+    await page.hoverAt(700, 897); await sleep(450); const bar = await rect(".ql-bar");
+    const compOpen = await rect("#composerWrap, .composer, #composer");
+    assert.ok(Math.abs(bar.h - 38) < 1.5 && bar.b <= 901, JSON.stringify(bar));
+    assert.deepEqual(await rect(CHAT), p);
+    assert.ok(compOpen.b <= bar.t + 1, `Quick Launch pushes chatbox up instead of covering it: composer.b=${compOpen.b} bar.t=${bar.t}`);
+    assert.ok(compOpen.b < compBefore.b - 20, `chatbox shifted up cleanly: before=${compBefore.b} open=${compOpen.b}`);
   });
   test("turning it off puts the column back at its old width, Sketchpad tab opens, and System Metrics has zero scrollbar", async () => {
     await page.hoverAt(700, 300); await page.evaluate(`window.__hmd.autoHide.toggle("threads"); window.__hmd.autoHide.toggle("charts"); window.__hmd.quickLaunch.setAutoHide(false); true`); await sleep(500);

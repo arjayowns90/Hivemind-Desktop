@@ -2,6 +2,11 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.7
+
+**Quick Launch Auto-Hide**
+- **Fixed:** Auto-hidden Quick Launch bar now pushes the chatbox (and workspace) up cleanly when revealed instead of sliding over the top of the chatbox.
+
 ## v1.3.6
 
 **Settings Navigation**

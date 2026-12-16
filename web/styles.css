@@ -3195,6 +3195,9 @@ body[data-bg-slides="on"]:not([data-bg-scope="chat"]) .dock-cell.ah-cell > .ah-p
 .ql-holder { --ql: 38px; }
 .ql-holder[data-ql-side="left"], .ql-holder[data-ql-side="right"] { --ql: 46px; }
 .ql-holder[data-ql-hide] { --ql: 8px; }
+.ql-holder[data-ql-hide][data-ql-open="1"] { --ql: 38px; }
+.ql-holder[data-ql-hide][data-ql-open="1"][data-ql-side="left"],
+.ql-holder[data-ql-hide][data-ql-open="1"][data-ql-side="right"] { --ql: 46px; }
 .dock-pane.ql-holder[data-ql-side="bottom"] { padding-bottom: var(--ql); } .dock-pane.ql-holder[data-ql-side="top"] { padding-top: var(--ql); }
 .dock-pane.ql-holder[data-ql-side="left"] { padding-left: var(--ql); } .dock-pane.ql-holder[data-ql-side="right"] { padding-right: var(--ql); }
 .dock-wrap.ql-holder[data-ql-side="bottom"] > .dock-root { bottom: var(--ql); } .dock-wrap.ql-holder[data-ql-side="top"] > .dock-root { top: var(--ql); }
@@ -3207,6 +3210,8 @@ body[data-bg-slides="on"]:not([data-bg-scope="chat"]) .dock-cell.ah-cell > .ah-p
 .ql-host[data-side="left"] > .ql-bar { border-right-width: 1px; } .ql-host[data-side="right"] > .ql-bar { border-left-width: 1px; }
 .ql-host.ah-cell[data-side="bottom"] > .ah-panel { left: 0; bottom: 0; height: 38px; transform: translateY(102%); } .ql-host.ah-cell[data-side="top"] > .ah-panel { left: 0; top: 0; height: 38px; transform: translateY(-102%); }
 .ql-host.ah-cell[data-side="left"] > .ah-panel { left: 0; top: 0; width: 46px; transform: translateX(-102%); } .ql-host.ah-cell[data-side="right"] > .ah-panel { right: 0; top: 0; width: 46px; transform: translateX(102%); }
+.ql-host.ah-cell.ah-open > .ah-panel { position: relative; inset: auto; width: 100%; height: 100%; transform: none !important; visibility: visible; pointer-events: auto; }
+.ql-host.ah-cell.ah-open > .ah-strip { display: none; }
 .ql-grip { flex: none; width: 12px; color: var(--muted); font-size: 11px; letter-spacing: -2px; cursor: grab; opacity: .6; user-select: none; touch-action: none; }
 .ql-grip:hover { opacity: 1; color: var(--accent); }
 .ql-items { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
