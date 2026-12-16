@@ -97,6 +97,7 @@ export function createTabStrip(host, { esc, getState, on, withToken = null }) {
   });
   host.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); }); // no auto-scroll mark
   host.addEventListener("auxclick", (e) => {
+    if (e.ctrlKey || e.metaKey) return; // Ctrl+Middle-click docks the browser pane via flex_dock, never closes a tab
     const id = e.button === 1 ? e.target.closest("[data-br-tab]")?.dataset.brTab : null; if (!id) return;
     e.preventDefault(); if (!getState().tabs.find((t) => t.id === id)?.pinned) on.close(id);
   });

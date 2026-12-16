@@ -174,6 +174,13 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   getTopBarAutoHide: () => Boolean(topBarAutoHide?.enabled),
   toggleTopBarAutoHide: () => topBarAutoHide?.toggle(),
   onPaneDrag: (e, handle) => dock?.beginDrag("browser", e, handle, { body: true }),
+  onPaneMiddleClick: (combo) => {
+    const pane = $("#view-browser")?.closest(".dock-pane");
+    if (!pane) return;
+    const g = dock.gestures;
+    const name = g ? g.pane?.[combo] : (combo === "Ctrl+MiddleClick" ? dock.bindings["pane.ctrlMiddle"] : null);
+    if (name) dock.runAction(name, { pane });
+  },
   paneMenu: () => (!POPOUT ? panelMenu("browser", menuCtx) : null),
   attachShot: async (dataUrl, name) => {
     const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ""));
@@ -707,7 +714,7 @@ function setTab(tab) {
   const prev = S.tab; S.tab = tab; localStorage.setItem("hmd_tab", tab);
   document.body.dataset.tab = tab;
   const wasVisible = dock.isVisible(tab);
-  dock.activate(tab);
+  dock.activateStage(tab);
   const view = $(`#view-${tab}`); if (view) { view.classList.remove("enter"); if (prev !== tab && !wasVisible) { void view.offsetWidth; view.classList.add("enter"); } }
   if (prev !== tab && document.body.dataset.style === "command") {
     const silk = $("#silk"); silk.classList.remove("run"); void silk.offsetWidth; silk.classList.add("run");

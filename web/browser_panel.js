@@ -87,7 +87,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   EventSourceImpl = globalThis.EventSource, native = null, attachShot = null,
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
-  onPaneDrag = null, paneMenu = null } = {}) {
+  onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -1265,6 +1265,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       overlayMenuCbs = null;
       moreCtxOpen = false;
       cb?.onClose?.();
+    } else if (ev.kind === "pane_middle" && typeof ev.combo === "string") {
+      onPaneMiddleClick?.(ev.combo);
     } else if (ev.kind === "lens") {
       const pct = Math.round((Number(ev.scale) || 1) * 100);
       toast(pct === 100 ? "🔍 Lens zoom reset (100%)" : `🔍 Lens zoom ${pct}% (Ctrl+Shift+0 to reset)`, { ms: 1200 });
@@ -1677,6 +1679,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let pressed = 0;
   canvas.addEventListener("pointerdown", (e) => {
     if (!st.running) return;
+    if (e.button === 1 && (e.ctrlKey || e.metaKey)) return; // let flex_dock handle Ctrl+Middle-click pane docking
     e.preventDefault(); canvas.focus({ preventScroll: true });
     try { canvas.setPointerCapture(e.pointerId); } catch { /* */ }
     flushMove(); pressed = e.buttons || 1;

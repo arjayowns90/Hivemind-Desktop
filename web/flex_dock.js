@@ -10,7 +10,7 @@
 // Ctrl+middle-click docks a pane, press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
 // 20-step undo history with an 8 s Undo chip, and chat-thread panes ("chat:<threadId>").
 import {
-  PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage,
+  PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage, isPanelClosed,
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
@@ -434,7 +434,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     // v1.2.18: a manual drag of a root-level line ends the temporary Annotate sizes (the drag commits what is on screen)
     if (temp && (op.kind === "resize" || op.kind === "sizes") && Array.isArray(op.path) && !op.path.length) forgetTemp({ restore: false });
     // active profile only; v1.2.5: feature-driven hide / show (System Metrics OFF / ON) is not a layout edit to undo
-    if (op.kind !== "activate" && op.kind !== "hidePanel" && op.kind !== "showPanel") undoStack = pushUndo(undoStack, profileSnapshot(before));
+    const stageSwitchOnly = op.kind === "activateStage" && !isPanelClosed(activeTree(before), op.panel);
+    if (op.kind !== "activate" && !stageSwitchOnly && op.kind !== "hidePanel" && op.kind !== "showPanel") undoStack = pushUndo(undoStack, profileSnapshot(before));
     commit(r.layout, { render: rerender });
     if (rerender) render(); else tree = r.tree; // live resizes keep the DOM, but the model must not go stale
     const text = chip === undefined ? CHIP_OPS[op.kind] : chip;
@@ -970,6 +971,18 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       }
       if (visible.has(id)) return true;
       return apply({ kind: "activate", panel: id }, { animate: id });
+    },
+    /** Top-bar stage tab click (v1.3.4): switches center stage; if a stage panel was docked closed, returns it to the center stage instead of re-opening its old split. */
+    activateStage(id) {
+      if (!isPanelId(id)) return false;
+      if (fixedTree) return hasPanel(tree, id);
+      if (popped.has(id)) { onPopout?.(id); return true; }
+      if (!hasPanel(tree, id)) {
+        if (locked()) { notify?.(`${titleFor(id)} is closed — unlock the layout to re-open it`); return false; }
+        return apply({ kind: "add", panel: id });
+      }
+      if (visible.has(id)) return true;
+      return apply({ kind: "activateStage", panel: id }, { animate: id });
     },
     reopen(id, near) { return apply({ kind: "add", panel: id, near }); },
     /** v1.2.2 context menu "Close panel" (same as its × button; refused while the layout is locked). */

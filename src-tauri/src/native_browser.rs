@@ -85,6 +85,22 @@ const BROWSER_UX_INIT_JS: &str = concat!(
       post('hmd_lens:reset');
     }
   }, true);
+  window.addEventListener('pointerdown', (e) => {
+    if (e.button === 1 && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault(); e.stopPropagation();
+      post(e.shiftKey ? 'hmd_pane_middle:Ctrl+Shift+MiddleClick' : 'hmd_pane_middle:Ctrl+MiddleClick');
+    }
+  }, true);
+  window.addEventListener('mousedown', (e) => {
+    if (e.button === 1 && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault(); e.stopPropagation();
+    }
+  }, true);
+  window.addEventListener('auxclick', (e) => {
+    if (e.button === 1 && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault(); e.stopPropagation();
+    }
+  }, true);
 })();"#,
     "\n",
     include_str!("page_dock_init.js"),
@@ -1195,6 +1211,19 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                                 );
                             }
                         }
+                    }
+                    return Ok(());
+                }
+                if let Some(combo) = msg.strip_prefix("hmd_pane_middle:") {
+                    // Hardware modifier check: webpages can NEVER dock/close panes unless user physically holds Ctrl.
+                    if GetKeyState(i32::from(VK_CONTROL.0)) >= 0 {
+                        return Ok(());
+                    }
+                    if matches!(combo, "Ctrl+MiddleClick" | "Ctrl+Shift+MiddleClick") {
+                        if let Some(host) = lens_app.get_webview(HOST) {
+                            let _ = host.set_focus();
+                        }
+                        emit(&lens_app, &lens_id, json!({ "kind": "pane_middle", "combo": combo }));
                     }
                     return Ok(());
                 }
@@ -2717,6 +2746,7 @@ mod tests {
         assert!(BROWSER_UX_INIT_JS.contains("window !== window.top"));
         assert!(BROWSER_UX_INIT_JS.contains("attachShadow"));
         assert!(BROWSER_UX_INIT_JS.contains("__hmd_page_dock_v1"));
+        assert!(BROWSER_UX_INIT_JS.contains("hmd_pane_middle:Ctrl+MiddleClick"));
         assert!(NativeBrowser::default().page_bar_docking.load(Ordering::SeqCst));
     }
 

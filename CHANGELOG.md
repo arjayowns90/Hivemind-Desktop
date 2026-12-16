@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.4
+
+**Built-in Browser Ctrl+Middle-Click & Top-Bar Tab Switching**
+- **Fixed:** `Ctrl+Middle-click` now docks/closes the Built-in Browser pane directly over any live webpage (YouTube, GitHub, etc.) without having to close the page back to the homepage first, while keeping plain Middle-click working normally on links and tabs.
+- **Fixed:** After closing/docking a split Browser (or any other top-bar stage panel), clicking its top-bar button now returns it cleanly to the main center stage instead of re-opening the old split — only dragging the top-bar button down docks it into a split pane.
+
 ## v1.3.3
 
 **Automatic Updates Out of the Box**

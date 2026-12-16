@@ -367,7 +367,7 @@ export function addPanel(tree, panelId, nearId) {
   }
   if (!tree) return tabsNode([panelId]);
   if (panelId === COMMANDS_PANEL && !nearId && hasPanel(tree, "chat")) return commandsAboveChat(tree);
-  const near = nearId && hasPanel(tree, nearId) ? nearId : (STAGE_PANELS.find((p) => hasPanel(tree, p)) || listPanels(tree)[0]);
+  const near = nearId && hasPanel(tree, nearId) ? nearId : (STAGE_PANELS.find((p) => hasPanel(tree, p) && !isPanelClosed(tree, p)) || STAGE_PANELS.find((p) => hasPanel(tree, p)) || listPanels(tree)[0]);
   return tabDrop(tree, panelId, near);
 }
 
@@ -385,11 +385,43 @@ export function commandsAboveChat(tree) {
   return setSizes(t, f.path.slice(0, -1), sizes);
 }
 
+/** True when `panelId` sits inside a docked-closed node (itself or any ancestor split is closed). */
+export function isPanelClosed(tree, panelId) {
+  const f = findTabs(tree, panelId);
+  if (!f) return false;
+  let n = tree;
+  for (const i of f.path) {
+    if (n.closed) return true;
+    n = n.children[i];
+  }
+  return Boolean(f.node.closed);
+}
+
 /** Make a panel the active tab of its stack (v1.2.3: re-opening it when docked closed, expanding it when collapsed). */
 export function activatePanel(tree, panelId) {
   const t = clone(tree); const f = findTabs(t, panelId);
   if (f) { f.node.active = panelId; openPathIn(t, f.path); delete f.node.collapsed; }
   return t;
+}
+
+/**
+ * Top-bar stage tab click (v1.3.4): if a stage panel was split out into its own pane and docked closed (e.g. via
+ * Ctrl+Middle-click), clicking its top-bar tab merges it back into the main open center stage stack instead of
+ * re-opening the old split. Only dragging a top-bar tab down splits/docks it into its own pane again.
+ */
+export function activateStagePanel(tree, panelId) {
+  if (!STAGE_PANELS.includes(panelId)) return activatePanel(tree, panelId);
+  const f = findTabs(tree, panelId);
+  if (!f) return addPanel(tree, panelId);
+  if (!isPanelClosed(tree, panelId)) return activatePanel(tree, panelId);
+  const openStage = STAGE_PANELS.filter((p) => p !== panelId && hasPanel(tree, p) && !isPanelClosed(tree, p));
+  const target = (openStage.includes("chat") ? "chat" : null)
+    || openStage.find((p) => isMergedStage(findTabs(tree, p)?.node))
+    || openStage[0]
+    || null;
+  if (!target) return activatePanel(tree, panelId);
+  const merged = tabDrop(tree, panelId, target);
+  return merged === tree ? activatePanel(tree, panelId) : merged;
 }
 /** Re-open every closed node along `path` (in place), restoring each one's saved `back` size. */
 function openPathIn(t, path) {
@@ -1281,7 +1313,7 @@ export function restoreProfileSnapshot(layout, snap) {
 
 /** Ops allowed while the layout is locked (bring things back into view, never rearrange). v1.2.5: hidePanel /
  *  showPanel follow a feature switch (System Metrics ON / OFF), so they work while locked too. */
-export const LOCK_SAFE_OPS = Object.freeze(["activate", "open", "hidePanel", "showPanel"]);
+export const LOCK_SAFE_OPS = Object.freeze(["activate", "activateStage", "open", "hidePanel", "showPanel"]);
 
 // ------------------------------------------------------------------ v1.2.5 feature-driven hide / restore + divider nudges
 
@@ -1377,6 +1409,7 @@ export function applyLayoutOp(layout, op) {
     case "add": next = addPanel(tree, op.panel, op.near); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; break;
     case "sizes": next = setSizes(tree, op.path, op.sizes); break;
     case "activate": next = activatePanel(tree, op.panel); break;
+    case "activateStage": next = activateStagePanel(tree, op.panel); break;
     case "swap":
       if (hasPanel(tree, op.panel)) next = swapPanels(tree, op.panel, op.target);
       else { next = tabDrop(tree, op.panel, op.target); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; }

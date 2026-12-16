@@ -817,12 +817,12 @@ describe("v1.2.8 UI + docs + hard constraints", () => {
     assert.match(css, /\.ls-path \{[^}]*text-overflow: ellipsis/);
   });
 
-  test("version 1.3.3 everywhere; CHANGELOG v1.2.8; zero npm dependencies; suite wired into npm test", () => {
+  test("version 1.3.4 everywhere; CHANGELOG v1.2.8; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.3");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.3");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.3"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.3"/);
+    assert.equal(pkg.version, "1.3.4");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.4");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.4"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.4"/);
     assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     const log = read("CHANGELOG.md");
     assert.match(log, /^## v1\.2\.8$/m);
