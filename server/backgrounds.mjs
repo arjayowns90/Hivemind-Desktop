@@ -5,10 +5,13 @@
 //    "\", ":", NUL, "." or ".." parts, an allowed image extension (.png .jpg .jpeg .webp .avif), and its canonical
 //    (realpath) location must sit INSIDE the canonical folder, so symlinks / junctions / "../" can never escape it.
 //  - the recursive scan never follows a symlinked / junction folder and stops at depth 5 and 2,000 images.
-// Chat pane resolution: this chat (threadBackgrounds) -> this project (projectBackgrounds) -> the Chat panel override
-// (panelBackgrounds.chat) -> the global background.
-//  - per-panel single images are uploaded (same size + magic-byte checks as the global image) and stored as
-//    <dataDir>/panel_bg/<panelId>.<ext>.
+// v1.3.x Zone backgrounds: backgrounds are set per whole ZONE only - Global (bgMode / bgSlideshow), Left Sidebar,
+// Right Sidebar and Main Chat (settings.zoneBackgrounds). Per-card panelBackgrounds are legacy: kept on disk untouched,
+// never rendered, migrated once (Bees -> Right Sidebar, Chat -> Main Chat) by migrateZoneBackgrounds().
+// Main Chat resolution: this chat (threadBackgrounds) -> this project (projectBackgrounds) -> the Main Chat zone
+// (zoneBackgrounds.main_chat) -> the global background.
+//  - zone / project / chat single images are uploaded (same size + magic-byte checks as the global image) and stored
+//    as <dataDir>/panel_bg/z-<zoneId>.<ext>, p-<projectId>.<ext> or t-<threadId>.<ext>.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -20,6 +23,9 @@ export const PANEL_BG_MODES = Object.freeze(["global", "none", "image", "slidesh
 /** Every dock panel that can carry its own background ("sidebar" / "usage" are accepted aliases). */
 export const BG_PANEL_IDS = Object.freeze(["chat", "threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal", "browser", "scheduled", "arcade", "sketch", "metrics"]);
 export const BG_PANEL_ALIASES = Object.freeze({ sidebar: "threads", usage: "charts" });
+/** v1.3.x Whole-zone background targets (the Global zone is bgMode / bgSlideshow). */
+export const BG_ZONE_IDS = Object.freeze(["left_sidebar", "right_sidebar", "main_chat"]);
+export const BG_ZONE_ALIASES = Object.freeze({ left: "left_sidebar", right: "right_sidebar", chat: "main_chat", main: "main_chat" });
 export const SLIDE_EXTS = Object.freeze([".png", ".jpg", ".jpeg", ".webp", ".avif"]);
 export const SLIDE_MIME = Object.freeze({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".avif": "image/avif" });
 export const SLIDE_INTERVAL_RANGE = Object.freeze([5, 86_400]); // 5 s .. 24 h
@@ -43,6 +49,13 @@ export function bgPanelId(id) {
   const k = String(id ?? "").trim();
   const c = BG_PANEL_ALIASES[k] || k;
   return BG_PANEL_IDS.includes(c) ? c : null;
+}
+
+/** Canonical zone id ("left" -> "left_sidebar", "chat" -> "main_chat") or null. */
+export function bgZoneId(id) {
+  const k = String(id ?? "").trim();
+  const c = Object.hasOwn(BG_ZONE_ALIASES, k) ? BG_ZONE_ALIASES[k] : k;
+  return BG_ZONE_IDS.includes(c) ? c : null;
 }
 
 /** Shape-check a folder path string (absolute, no NUL, bounded). Returns the trimmed path or throws. */
@@ -152,11 +165,11 @@ export function sameFolder(a, b) {
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 }
 
-/** Folders the user picked (global + every panel / project / chat slideshow). Only these are listed / streamed. */
+/** Folders the user picked (global + every zone / project / chat slideshow). Only these are listed / streamed. */
 export function allowedSlideFolders(settings = {}) {
   const out = [];
   const g = settings.bgSlideshow?.folder; if (g) out.push(g);
-  for (const k of ["panelBackgrounds", "projectBackgrounds", "threadBackgrounds"]) {
+  for (const k of ["zoneBackgrounds", "projectBackgrounds", "threadBackgrounds"]) {
     for (const v of Object.values(isObj(settings[k]) ? settings[k] : {})) if (v?.folder) out.push(v.folder);
   }
   return out;
@@ -223,6 +236,22 @@ export function normalizePanelBackgrounds(patch, cur = {}, opts = {}) {
 }
 
 /**
+ * v1.3.x Merge a zoneBackgrounds patch ({ [zoneId]: entry | null }) onto `cur`. null / { mode: "global" } removes the
+ * zone override (that zone follows the global background again). Unknown zones throw.
+ */
+export function normalizeZoneBackgrounds(patch, cur = {}, opts = {}) {
+  if (!isObj(patch)) fail("zoneBackgrounds must map zone ids to background settings");
+  const out = { ...(isObj(cur) ? cur : {}) };
+  for (const [rawId, v] of Object.entries(patch)) {
+    const id = bgZoneId(rawId);
+    if (!id) fail(`zoneBackgrounds: unknown zone '${String(rawId).slice(0, 40)}' (use ${BG_ZONE_IDS.join(", ")})`);
+    const next = normalizePanelBackground(v, out[id], opts);
+    if (next) out[id] = next; else delete out[id];
+  }
+  return out;
+}
+
+/**
  * v1.2.30 Chat -> Project -> Global: merge a projectBackgrounds / threadBackgrounds patch ({ [id]: entry | null })
  * onto `cur`. Entries take the same fields as a panel override; null / { mode: "global" } removes the override (the
  * chat then follows its project, the Chat panel override, then the global background). Ids must look like app ids.
@@ -247,11 +276,15 @@ export function normalizeBgMode(v) {
 /** Lenient load (state file): bad fields fall back to defaults; folders are NOT checked on disk. */
 export function migrateBackgrounds(settings = {}) {
   const lenient = { checkFolder: () => {} };
-  const out = { bgMode: BG_MODES.includes(settings.bgMode) ? settings.bgMode : "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {} };
+  const out = { bgMode: BG_MODES.includes(settings.bgMode) ? settings.bgMode : "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, zoneBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {}, bgZonesMigrated: settings.bgZonesMigrated === true };
   if (isObj(settings.bgSlideshow)) for (const [k, v] of Object.entries(settings.bgSlideshow)) { try { out.bgSlideshow = normalizeSlideshow({ [k]: v }, out.bgSlideshow, lenient); } catch { /* keep default */ } }
   if (isObj(settings.panelBackgrounds)) for (const [k, v] of Object.entries(settings.panelBackgrounds)) {
     const id = bgPanelId(k); if (!id) continue;
     try { const e = normalizePanelBackground(v, v, lenient); if (e) out.panelBackgrounds[id] = e; } catch { /* drop it */ }
+  }
+  if (isObj(settings.zoneBackgrounds)) for (const [k, v] of Object.entries(settings.zoneBackgrounds)) {
+    const id = bgZoneId(k); if (!id) continue;
+    try { const e = normalizePanelBackground(v, v, lenient); if (e) out.zoneBackgrounds[id] = e; } catch { /* drop it */ }
   }
   for (const k of ["projectBackgrounds", "threadBackgrounds"]) if (isObj(settings[k])) for (const [id, v] of Object.entries(settings[k])) {
     if (!SCOPE_ID_RE.test(id) || Object.keys(out[k]).length >= SCOPED_BG_MAX) continue;
@@ -260,19 +293,24 @@ export function migrateBackgrounds(settings = {}) {
   return out;
 }
 
-// ------------------------------------------------------------------ per-panel uploaded images
+// ------------------------------------------------------------------ uploaded images (zone / project / chat; legacy panel)
 
 const PANEL_EXTS = ["png", "jpg", "webp", "gif"];
-/** Stored image names: "<panel>.<ext>", "p-<projectId>.<ext>" (project) or "t-<threadId>.<ext>" (chat). */
-const IMAGE_PATH_RE = /^(?:[a-z]+|[pt]-[\w-]{1,80})\.(png|jpg|webp|gif)$/;
-export const BG_SCOPES = Object.freeze(["panel", "project", "thread"]);
-/** The stored-image key of a background target, or null: ("panel", "usage") -> "charts", ("thread", id) -> "t-<id>". */
+/** Stored image names: "z-<zoneId>.<ext>" (zone), "p-<projectId>.<ext>" (project), "t-<threadId>.<ext>" (chat), legacy "<panel>.<ext>". */
+const IMAGE_PATH_RE = /^(?:[a-z]+|[pt]-[\w-]{1,80}|z-(?:left_sidebar|right_sidebar|main_chat))\.(png|jpg|webp|gif)$/;
+export const BG_SCOPES = Object.freeze(["zone", "project", "thread"]);
+/** The stored-image key of a background target, or null: ("zone", "left") -> "z-left_sidebar", ("thread", id) -> "t-<id>", legacy ("panel", "usage") -> "charts". */
 export function bgImageKey(scope = "panel", id) {
   if (scope === "panel" || scope == null) return bgPanelId(id);
+  if (scope === "zone") { const z = bgZoneId(id); return z ? `z-${z}` : null; }
   if ((scope === "project" || scope === "thread") && SCOPE_ID_RE.test(String(id ?? ""))) return `${scope === "project" ? "p" : "t"}-${id}`;
   return null;
 }
-const imageKey = (k) => (typeof k === "string" && /^(?:[a-z]+|[pt]-[\w-]{1,80})$/.test(k) && (bgPanelId(k) || /^[pt]-/.test(k)) ? (bgPanelId(k) || k) : null);
+const imageKey = (k) => {
+  if (typeof k !== "string") return null;
+  if (/^z-/.test(k)) return BG_ZONE_IDS.includes(k.slice(2)) ? k : null;
+  return /^(?:[a-z]+|[pt]-[\w-]{1,80})$/.test(k) && (bgPanelId(k) || /^[pt]-/.test(k)) ? (bgPanelId(k) || k) : null;
+};
 export const PANEL_MIME = Object.freeze({ png: "image/png", jpg: "image/jpeg", webp: "image/webp", gif: "image/gif" });
 const panelDir = (dataDir) => path.join(dataDir, "panel_bg");
 
@@ -294,6 +332,49 @@ export function clearPanelImage(dataDir, panelId) {
   let n = 0;
   for (const ext of PANEL_EXTS) { try { fs.unlinkSync(path.join(panelDir(dataDir), `${id}.${ext}`)); n++; } catch { /* absent */ } }
   return n;
+}
+
+/**
+ * Copy one stored image to another key (never deletes or overwrites anything). Returns { imagePath } of the copy, the
+ * existing target when it is already there, or null when the source image is missing.
+ */
+export function copyPanelImage(dataDir, fromKey, toKey) {
+  const src = findPanelImage(dataDir, fromKey); const to = imageKey(toKey);
+  if (!src || !to) return null;
+  const existing = findPanelImage(dataDir, to);
+  if (existing) return { imagePath: path.basename(existing.file) };
+  const ext = path.extname(src.file).slice(1).toLowerCase();
+  if (!PANEL_EXTS.includes(ext)) return null;
+  const target = path.join(panelDir(dataDir), `${to}.${ext}`);
+  fs.copyFileSync(src.file, target, fs.constants.COPYFILE_EXCL);
+  return { imagePath: `${to}.${ext}` };
+}
+
+/**
+ * v1.3.x one-time migration from per-card panel backgrounds to whole-zone backgrounds (pure; `copyImage(fromKey,
+ * toKey)` -> { imagePath } | null does the file copy). Bees -> Right Sidebar and Chat -> Main Chat, only when that zone
+ * has no background yet. Legacy panelBackgrounds stay stored (never deleted) but are no longer rendered.
+ * Returns { zoneBackgrounds, bgZonesMigrated: true, moved: [[panel, zone]], changed }.
+ */
+export const ZONE_MIGRATIONS = Object.freeze([["bees", "right_sidebar"], ["chat", "main_chat"]]);
+export function migrateZoneBackgrounds(settings = {}, { copyImage = () => null } = {}) {
+  const zones = { ...(isObj(settings.zoneBackgrounds) ? settings.zoneBackgrounds : {}) };
+  if (settings.bgZonesMigrated === true) return { zoneBackgrounds: zones, bgZonesMigrated: true, moved: [], changed: false };
+  const legacy = isObj(settings.panelBackgrounds) ? settings.panelBackgrounds : {};
+  const moved = [];
+  for (const [panel, zone] of ZONE_MIGRATIONS) {
+    const src = legacy[panel];
+    if (!isObj(src) || !src.mode || src.mode === "global" || zones[zone]) continue;
+    const entry = { ...src };
+    if (src.mode === "image" || src.imagePath) {
+      let copy = null;
+      try { copy = src.imagePath ? copyImage(panel, `z-${zone}`) : null; } catch { copy = null; }
+      if (copy?.imagePath && IMAGE_PATH_RE.test(copy.imagePath)) entry.imagePath = copy.imagePath;
+      else { delete entry.imagePath; delete entry.imageVersion; if (src.mode === "image") continue; }
+    }
+    zones[zone] = entry; moved.push([panel, zone]);
+  }
+  return { zoneBackgrounds: zones, bgZonesMigrated: true, moved, changed: true };
 }
 
 export function findPanelImage(dataDir, panelId) {

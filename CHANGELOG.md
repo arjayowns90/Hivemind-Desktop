@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.9
+
+**Faster Workers & Coordinator, Zone Backgrounds & Inline Question Answers**
+- **Improved:** Dramatically faster routine coding, UI tweaks, and releases: routine build/push/ship confirmations now stay on Fast Coordinator instead of waiting 2+ minutes on Deep Queen; small/medium changes (1–8 files) dispatch one coding worker directly without an extra scout round-trip; and coding/release workers now batch parallel reads/edits, run targeted tests only, skip unrequested headless-browser screenshot scripts, never sleep-poll their own commands, and never re-run already-passed suites during ship/push.
+- **Changed:** Backgrounds now apply to whole zones — Global, Left Sidebar, Right Sidebar and Main Chat (per-project and per-chat overrides stay on Main Chat) — instead of single panels. An existing per-panel background (for example Bees) moves up to its whole sidebar automatically, and auto-hidden sidebars keep their background when they slide out.
+- **Fixed:** Answering a question card no longer shows your answer twice — only the compact inline answer pill with **Change answer** appears, in main chat and split chat panes.
+
 ## v1.3.8
 
 **Gemini 4 Neon & Attached Screenshots**

@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { effectiveChatBg, effectivePanelBg, projectBgSummary, entryImageUrl, scopedImageUrl, DEFAULT_SLIDESHOW as WEB_DEFAULT_SLIDESHOW, createBackgrounds } from "../web/bg_slideshow.js";
+import { effectiveChatBg, effectiveZoneBg, projectBgSummary, entryImageUrl, scopedImageUrl, DEFAULT_SLIDESHOW as WEB_DEFAULT_SLIDESHOW, createBackgrounds } from "../web/bg_slideshow.js";
 import { panelMenu } from "../web/menu_items.js";
 import {
   listSlideFolder, resolveSlideFile, isSafeImageRelPath, normalizeScopedBackgrounds, normalizeSlideshow, migrateBackgrounds, allowedSlideFolders, bgImageKey,
@@ -77,24 +77,24 @@ describe("v1.2.30 (a) a post-reset 0 % weekly bar is a clean 0 % bar", () => {
 describe("v1.2.30 (b) Chat -> Project -> Global background precedence", () => {
   const S = {
     bgSlideshow: { folder: "G", intervalSec: 300, transition: "slide", includeSubfolders: true },
-    panelBackgrounds: { chat: { mode: "slideshow", folder: "PANEL" }, bees: { mode: "none" } },
+    zoneBackgrounds: { main_chat: { mode: "slideshow", folder: "PANEL" }, right_sidebar: { mode: "none" } },
     projectBackgrounds: { p1: { mode: "slideshow", folder: "C:\\Games\\ConceptArt" }, p2: { mode: "image", imagePath: "p-p2.png", imageVersion: 4 }, p3: { mode: "none" } },
     threadBackgrounds: { t1: { mode: "image", imagePath: "t-t1.png", imageVersion: 9 }, t9: { mode: "slideshow", folder: "T9", includeSubfolders: false } },
   };
-  test("this chat > this project > Chat panel override > global", () => {
+  test("this chat > this project > Main Chat zone > global", () => {
     assert.equal(effectiveChatBg(S, { threadId: "t1", projectId: "p1" }).source, "thread", "the chat's own background wins over its project");
     const p = effectiveChatBg(S, { threadId: "t2", projectId: "p1" });
     assert.deepEqual([p.source, p.ownerId, p.mode, p.folder, p.intervalSec, p.transition, p.includeSubfolders], ["project", "p1", "slideshow", "C:\\Games\\ConceptArt", 300, "slide", true], "every chat of the project shares it");
     assert.deepEqual([effectiveChatBg(S, { threadId: "t3", projectId: "p3" }).source, effectiveChatBg(S, { threadId: "t3", projectId: "p3" }).mode], ["project", "none"]);
     const c = effectiveChatBg(S, { threadId: "t4", projectId: "p-unset" });
-    assert.deepEqual([c.source, c.folder], ["panel", "PANEL"], "no chat / project override -> the Chat panel override");
-    const g = effectiveChatBg({ ...S, panelBackgrounds: {} }, { threadId: "t4", projectId: null });
+    assert.deepEqual([c.source, c.folder], ["zone", "PANEL"], "no chat / project override -> the Main Chat zone");
+    const g = effectiveChatBg({ ...S, zoneBackgrounds: {} }, { threadId: "t4", projectId: null });
     assert.deepEqual(g, { source: "global" }, "nothing set -> the global background");
     assert.equal(effectiveChatBg(S, { threadId: "t9" }).includeSubfolders, false, "a per-entry includeSubfolders wins");
     assert.equal(effectiveChatBg({ threadBackgrounds: { t1: { mode: "global" } }, projectBackgrounds: { p1: { mode: "none" } } }, { threadId: "t1", projectId: "p1" }).source, "project", "mode global = follow the next level");
     assert.equal(effectiveChatBg({ threadBackgrounds: Object.create({ evil: { mode: "none" } }) }, { threadId: "evil" }).source, "global", "own keys only");
-    // other panels keep their own per-panel overrides
-    assert.equal(effectivePanelBg("bees", S).mode, "none"); assert.deepEqual(effectivePanelBg("threads", S), { source: "global" });
+    // sidebar zones are independent of the Main Chat chain
+    assert.equal(effectiveZoneBg("right_sidebar", S).mode, "none"); assert.deepEqual(effectiveZoneBg("left_sidebar", S), { source: "global" });
   });
   test("image URLs per scope + Settings summaries + includeSubfolders default", () => {
     assert.equal(entryImageUrl("chat", effectiveChatBg(S, { threadId: "t1" })), "/api/bg/panel-image?scope=thread&id=t1&v=9");
@@ -104,16 +104,17 @@ describe("v1.2.30 (b) Chat -> Project -> Global background precedence", () => {
     assert.equal(projectBgSummary("p2", S), "Custom image"); assert.equal(projectBgSummary("p3", S), "None (solid)"); assert.equal(projectBgSummary("p4", S), "Global");
     assert.equal(WEB_DEFAULT_SLIDESHOW.includeSubfolders, true); assert.equal(DEFAULT_SLIDESHOW.includeSubfolders, true);
   });
-  test("right-click Background ▸ on a chat: This chat / This project (<name>) / Global / settings; clears only when set", () => {
+  test("right-click Background ▸ on a chat: This chat / This project (<name>) / Main Chat / Global / settings; clears only when set", () => {
     let settings = {}; let ctx = { threadId: "t1", projectId: "p1", projectName: "Starfall" };
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => settings, getChatContext: () => ctx, doc: { addEventListener() {}, body: { dataset: {} }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] } });
     const labels = (id = "chat") => panelMenu(id, { panelBackground: (x) => bg.menu(x), paneState: () => ({}) })[0].submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label);
-    assert.deepEqual(labels(), ["This chat: Set image…", "This chat: Set slideshow folder…", "This project (Starfall): Set image…", "This project: Set slideshow folder…", "Global: Set image / slideshow…", "Background & slideshow settings…"]);
-    settings = { threadBackgrounds: { t1: { mode: "none" } }, projectBackgrounds: { p1: { mode: "none" } } };
-    assert.ok(labels().includes("Clear this chat background") && labels().includes("Clear project background"));
-    ctx = { threadId: "t5", projectId: null, projectName: "" };
-    assert.deepEqual(labels("chat:t5"), ["This chat: Set image…", "This chat: Set slideshow folder…", "Global: Set image / slideshow…", "Background & slideshow settings…"], "no project -> no project items");
-    assert.deepEqual(labels("bees").slice(0, 2), ["Set panel image…", "Set panel slideshow folder…"], "side / dock panels keep the per-panel menu");
+    const MAIN = ["Main Chat: Set image…", "Main Chat: Set slideshow folder…", "Main Chat: None (solid)"];
+    assert.deepEqual(labels(), ["This chat: Set image…", "This chat: Set slideshow folder…", "This project (Starfall): Set image…", "This project: Set slideshow folder…", ...MAIN, "Global: Set image / slideshow…", "Background & slideshow settings…"]);
+    settings = { threadBackgrounds: { t1: { mode: "none" } }, projectBackgrounds: { p1: { mode: "none" } }, zoneBackgrounds: { main_chat: { mode: "none" } } };
+    assert.ok(labels().includes("Clear this chat background") && labels().includes("Clear project background") && labels().includes("Clear Main Chat background"));
+    ctx = { threadId: "t5", projectId: null, projectName: "" }; settings = {};
+    assert.deepEqual(labels("chat:t5"), ["This chat: Set image…", "This chat: Set slideshow folder…", ...MAIN, "Global: Set image / slideshow…", "Background & slideshow settings…"], "no project -> no project items");
+    assert.ok(!labels("bees").some((l) => /panel image|panel slideshow/i.test(l)), "no per-card menu on side / dock panels");
   });
   test("server validation: scoped maps, ids, reset to the next level, bounded, lenient migration, allowed folders", () => {
     const dir = mkTmp("scoped"); const art = makeArtTree(dir);
@@ -130,8 +131,8 @@ describe("v1.2.30 (b) Chat -> Project -> Global background precedence", () => {
       assert.throws(() => normalizeSlideshow({ includeSubfolders: 1 }), /includeSubfolders/);
       const mg = migrateBackgrounds({ projectBackgrounds: { p1: { mode: "slideshow", folder: "C:\\gone" }, "bad id": { mode: "none" }, p2: { mode: "spin" } }, threadBackgrounds: { t1: { mode: "image", imagePath: "t-t1.png" } } });
       assert.deepEqual(Object.keys(mg.projectBackgrounds), ["p1"]); assert.deepEqual(mg.threadBackgrounds.t1, { mode: "image", imagePath: "t-t1.png" });
-      assert.deepEqual(allowedSlideFolders({ bgSlideshow: { folder: "A" }, panelBackgrounds: { chat: { folder: "B" } }, projectBackgrounds: { p1: { folder: "C" } }, threadBackgrounds: { t1: { folder: "D" } } }), ["A", "B", "C", "D"]);
-      assert.equal(bgImageKey("thread", "thr_1"), "t-thr_1"); assert.equal(bgImageKey("project", "p1"), "p-p1"); assert.equal(bgImageKey("panel", "usage"), "charts");
+      assert.deepEqual(allowedSlideFolders({ bgSlideshow: { folder: "A" }, zoneBackgrounds: { main_chat: { folder: "B" } }, projectBackgrounds: { p1: { folder: "C" } }, threadBackgrounds: { t1: { folder: "D" } } }), ["A", "B", "C", "D"]);
+      assert.equal(bgImageKey("thread", "thr_1"), "t-thr_1"); assert.equal(bgImageKey("project", "p1"), "p-p1"); assert.equal(bgImageKey("zone", "right"), "z-right_sidebar"); assert.equal(bgImageKey("zone", "bees"), null);
       assert.equal(bgImageKey("thread", "../x"), null); assert.equal(bgImageKey("nope", "x"), null);
     } finally { rmDirRetry(dir); }
   });
@@ -156,10 +157,10 @@ describe("v1.2.30 (b) Chat -> Project -> Global background precedence", () => {
       assert.deepEqual([again.state.settings.projectBackgrounds, again.state.settings.threadBackgrounds], [{}, {}]);
     } finally { rmDirRetry(dir); }
   });
-  test("Settings › Appearance: Project Backgrounds section beside Per-Panel + an Include subfolders checkbox", () => {
+  test("Settings › Appearance: Project Backgrounds section right after Zone Backgrounds + an Include subfolders checkbox", () => {
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => ({ bgSlideshow: { includeSubfolders: true }, projectBackgrounds: { p1: { mode: "none" } } }), getProjects: () => [{ id: "p1", name: "Starfall <b>" }, { id: "p2", name: "beta-lib" }], doc: { addEventListener() {}, body: { dataset: {} }, getElementById: () => null, querySelector: () => null } });
     const html = bg.settingsHtml();
-    assert.ok(html.indexOf("data-bg-panels") < html.indexOf("data-bg-projects"), "right after Per-Panel Backgrounds");
+    assert.ok(html.indexOf("data-bg-zones") > 0 && html.indexOf("data-bg-zones") < html.indexOf("data-bg-projects"), "right after Zone Backgrounds");
     assert.match(html, /<h3>Project Backgrounds<\/h3>/);
     assert.match(html, /data-prbg-row="p1"><span class="pbg-name">Starfall &lt;b&gt;<\/span><span class="pbg-state"[^>]*>None \(solid\)</, "escaped names + state");
     for (const b of ["data-prbg-img", "data-prbg-folder", "data-prbg-none", "data-prbg-reset"]) assert.equal((html.match(new RegExp(`${b}="p\\d"`, "g")) || []).length, 2, b);

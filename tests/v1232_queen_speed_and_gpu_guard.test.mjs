@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { StateStore, DEFAULT_SAFETY, normalizeSafety } from "../server/state_store.mjs";
 import { buildRouterState, parseSlash, pickCoordinator, DEFAULT_COORDINATOR_MODEL, TASK_MODEL_SLOTS } from "../server/router.mjs";
-import { Orchestrator, buildQueenContext, parseQueenOutput, chooseQueenTier, BATCHING_RULE_MARK, CONSOLIDATED_REVIEW_MARK } from "../server/orchestrator.mjs";
+import { Orchestrator, buildQueenContext, parseQueenOutput, chooseQueenTier, scoutRule, BATCHING_RULE_MARK, CONSOLIDATED_REVIEW_MARK, WORKER_SPEED_MARK, WORKER_SPEED_RULES } from "../server/orchestrator.mjs";
 import { checkHardwareGuards, isGpuItem, isHeavyItem, HardwareService, HARDWARE_GUARD_DEFAULTS } from "../server/hardware.mjs";
 
 const GB = 1024 ** 3;
@@ -304,5 +304,48 @@ describe("v1.2.32 GPU-only anti-lockup guard (gaming never stalls coding / build
     assert.match(hwSec, /GPU \/ VRAM limits apply only to GPU-heavy jobs/);
     const ctx = buildQueenContext({ protocol: "normal", routerState: { providers: {}, order: [] }, hardware: { specs: TEST_SPECS, live: {}, guards: { ...HARDWARE_GUARD_DEFAULTS }, heavyActive: 0 } });
     assert.match(ctx, /maxCpuPct 95/); assert.match(ctx, /"gpu": true/);
+  });
+});
+
+describe("v1.3.9 fast routine ship/push & worker speed discipline", () => {
+  test("routine ship/push/build confirmations stay on Fast Coordinator; sign-off, wave review and failures stay on Deep Queen", () => {
+    const clean = [{ ok: true }];
+    for (const t of [
+      "Ship v1.3.9 now (bump, build signed installer, and push)",
+      "ship it",
+      "build and push v1.3.9",
+      "push the release",
+    ]) {
+      assert.equal(chooseQueenTier({ text: t, enabled: true }).tier, "fast", `turn: ${t}`);
+      assert.equal(chooseQueenTier({ kind: "review", text: t, results: clean, enabled: true }).tier, "fast", `clean review: ${t}`);
+      assert.equal(chooseQueenTier({ kind: "review", text: t, results: [{ ok: false, error: "build failed" }], enabled: true }).tier, "deep", `failed review: ${t}`);
+    }
+    assert.equal(chooseQueenTier({ text: "Do the release sign-off for v1.3.9", enabled: true }).tier, "deep");
+    assert.equal(chooseQueenTier({ kind: "review", text: "final review of wave 2", results: clean, enabled: true }).tier, "deep");
+  });
+
+  test("scoutRule skips scouts for small 1-8 file tasks and launchWorker injects WORKER_SPEED_RULES only into non-scout workers", async () => {
+    const sr = scoutRule(true, "Sonnet 5.5 Medium");
+    assert.match(sr, /Do NOT spawn a scout for small or medium scoped fixes or features \(1-8 files\)/);
+    assert.match(WORKER_SPEED_RULES, /NEVER launch headless Chrome/);
+    assert.match(WORKER_SPEED_RULES, /NEVER run the full repo test suite/);
+    assert.match(WORKER_SPEED_RULES, /NEVER call sleep\/schedule timers/);
+    assert.match(WORKER_SPEED_RULES, /NEVER re-run test suites that already passed/);
+
+    const d = tmp();
+    try {
+      const store = makeStore(d);
+      const prov = PROVIDERS();
+      const prompts = [];
+      const orch = new Orchestrator({
+        store, launchStaggerMs: 0,
+        runners: { startRun: ({ provider, prompt }) => { prompts.push(prompt); return { runId: `r${prompts.length}`, pid: null, promise: Promise.resolve({ ok: true, text: "ok", steps: [], providerId: provider.id }) }; } },
+        getRouterState: async () => buildRouterState({ providers: prov, order: ["claude", "codex", "fable"], protocol: store.getProtocol(), safety: { ...store.getSafety(), apiKeyModeActive: false } }),
+      });
+      await orch.runWorkers({ threadId: null, items: [{ task: "Fix button spacing", taskType: "fix" }] });
+      assert.ok(prompts[0].includes(WORKER_SPEED_MARK), "coding worker receives WORKER_SPEED_RULES");
+      await orch.runWorkers({ threadId: null, items: [{ task: "Scan repo", taskType: "scout", role: "scout", readOnly: true }] });
+      assert.ok(!prompts[1].includes(WORKER_SPEED_MARK), "scout bee stays lean without coding speed block");
+    } finally { fs.rmSync(d, { recursive: true, force: true }); }
   });
 });

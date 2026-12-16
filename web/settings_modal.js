@@ -249,8 +249,9 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     });
     mark(sec);
     if (sec !== SECTIONS[0][0]) pinTo(sec);
-    // v1.2.30: "Background & slideshow settings…" opens straight on the global slideshow or that panel's row
-    const bgEl = openOpts.bgFocus ? back.querySelector(openOpts.bgFocus === "global" ? "[data-bg-global]" : `[data-pbg-row="${CSS.escape(String(openOpts.bgFocus))}"]`) : null;
+    // v1.3.x: "Background & slideshow settings…" opens straight on the global slideshow, that zone's row or that project's row
+    const bgf = String(openOpts.bgFocus || "");
+    const bgEl = bgf ? back.querySelector(bgf === "global" ? "[data-bg-global]" : bgf.startsWith("project:") ? `[data-prbg-row="${CSS.escape(bgf.slice(8))}"]` : `[data-zbg-row="${CSS.escape(bgf)}"]`) || back.querySelector("[data-bg-zones]") : null;
     if (bgEl) body.scrollTop = Math.max(0, bgEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 60);
     try { back.querySelector(".set-close")?.focus({ preventScroll: true }); } catch { /* ignore */ }
   }

@@ -307,12 +307,12 @@ describe("web: Synced pill, popover, static wiring", () => {
     for (const f of ["server/prompt_suggest.mjs", "tests/v1219_context_ghost_sidebar.test.mjs"]) assert.doesNotMatch(read(f), /[A-Z]:\\\\Users\\\\|\/home\/[a-z]|\/Users\/[a-z]|@gmail\.com/, f);
   });
 
-  test("version 1.3.8 everywhere + CHANGELOG entry", () => {
-    assert.equal(JSON.parse(read("package.json")).version, "1.3.8");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.8");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.8"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.8"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
+  test("version 1.3.9 everywhere + CHANGELOG entry", () => {
+    assert.equal(JSON.parse(read("package.json")).version, "1.3.9");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.9");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.9"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.9"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.9/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.19") > 0 && cl.indexOf("## v1.2.19") < cl.indexOf("## v1.2.18"));
     const entry = cl.slice(cl.indexOf("## v1.2.19"), cl.indexOf("## v1.2.18"));

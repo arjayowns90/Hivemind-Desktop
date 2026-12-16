@@ -764,6 +764,28 @@ export function latestChoiceCardId(msgs) {
   return null;
 }
 
+/**
+ * v1.3.9 Indexes of user messages that are choice-card answers (meta.fromChoiceCard) whose card is still in the list and
+ * answered. Those turns already show as the card's compact "✓ … [Change answer]" pill, so the chat views skip the
+ * duplicate bubble (main chat, split panes, turn scrubber). The stored message stays as-is for AI context and reload.
+ * An answer whose card is missing or not answered stays visible, so its text is never lost from the transcript.
+ */
+export function hiddenChoiceAnswerIndexes(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  const answered = new Set();
+  for (const m of list) {
+    const q = m?.meta?.questions;
+    if (m?.role === "system" && q?.id && q.status === "answered") answered.add(q.id);
+  }
+  const hidden = new Set();
+  if (!answered.size) return hidden;
+  list.forEach((m, mi) => {
+    const cid = m?.role === "user" ? m.meta?.fromChoiceCard : null;
+    if (cid && answered.has(cid)) hidden.add(mi);
+  });
+  return hidden;
+}
+
 /** Latest pending Queen Bee choice-card message in a thread's message list (or null). */
 export function pendingChoiceCard(msgs) {
   const list = Array.isArray(msgs) ? msgs : [];

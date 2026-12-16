@@ -214,7 +214,20 @@ const DELEGATION_RULES = [
   "Mark genuinely automated multi-step / rework loops with \"loop\": true; in loops consumer claude.exe is ranked after the other eligible seats (the drag order is otherwise kept).",
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
   "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, heavy (build / test / \"heavy\": true) items wait while CPU > maxCpuPct, and only local models and real GPU jobs (\"gpu\": true: Unreal / UE5 cooks, Blender, local LLM inference, CUDA / PyTorch training, ComfyUI / Stable Diffusion, NVENC encodes) wait while GPU or VRAM is above maxGpuPct / maxVramPct, so a game using the GPU never pauses coding / build / test bees. Only one heavy item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
+  "Speed & focus: for small or medium scoped fixes and features (1-8 files), dispatch ONE coding bee directly without a scout so files are only read once; instruct workers to batch parallel reads/edits and run ONLY targeted tests for changed files (never the full test suite or headless-browser screenshot scripts unless the user explicitly asked). On routine build / bump / push / ship turns after tests already passed, dispatch ONE build-and-ship bee directly and tell it NOT to re-run already-passed test suites.",
 ];
+
+/** v1.3.9 worker speed & focus rules injected into coding / fix / build / test worker prompts. */
+export const WORKER_SPEED_MARK = "SPEED & FOCUS RULES";
+export const WORKER_SPEED_RULES = [
+  `## ${WORKER_SPEED_MARK} (finish fast, zero wasted turns)`,
+  "- Batch independent file reads, searches and edits in parallel tool calls instead of reading one file per turn.",
+  "- Stay strictly scoped to the requested change: read only the directly relevant files and keep edits minimal.",
+  "- Write fast millisecond unit/API/DOM tests; NEVER launch headless Chrome, Playwright, or screenshot scripts unless the task explicitly asks for visual proof.",
+  "- Run ONLY targeted tests covering the files you changed (plus quick syntax/TDZ/guard checks) — NEVER run the full repo test suite or unrelated suites unless explicitly requested.",
+  "- NEVER call sleep/schedule timers or poll loops to wait on your own commands — run commands normally with an adequate timeout.",
+  "- On release / bump / build / push tasks: NEVER re-run test suites that already passed in the prior step; run only the bump, build, sign/verify, commit, push and release publish steps cleanly.",
+].join("\n");
 
 /** v1.2.32 smart small-task batching (Queen delegation rule). */
 export const BATCHING_RULE_MARK = "BATCH SMALL TWEAKS";
@@ -229,8 +242,8 @@ export const CONSOLIDATED_REVIEW_RULE = `${CONSOLIDATED_REVIEW_MARK}: Hivemind w
  * everything routine (quick questions, short replies, status checks, protocol switches, single-step dispatches) runs on
  * the Fast Coordinator slot.
  */
-export const DEEP_QUEEN_RE = /\b(?:architect\w*|system design|design (?:doc|the|a|an)\b|multi[- ]?step|step[- ]by[- ]step plan|roadmap|plan (?:out|the (?:whole|next|entire|full))|(?:refactor|rewrite|overhaul) (?:the )?(?:whole|entire)|overhaul|migrat\w*|root[- ]?cause|debug\w*|diagnos\w*|investigat\w*|race condition|deadlock|memory leak|regression|crash\w*|hang(?:s|ing)?|flak\w*|escalat\w*|security (?:audit|review)|threat model|release|sign[- ]?off|ship (?:it|v?\d)|final (?:review|wave|check|pass)|wave \d+|post[- ]?mortem|think (?:hard|deeply)|ultrathink|deep dive)\b/i;
-const SIGNOFF_RE = /\b(?:release|sign[- ]?off|ship (?:it|v?\d)|final (?:review|wave|check|pass)|wave \d+|v\d+\.\d+\.\d+)\b/i;
+export const DEEP_QUEEN_RE = /\b(?:architect\w*|system design|design (?:doc|the|a|an)\b|multi[- ]?step|step[- ]by[- ]step plan|roadmap|plan (?:out|the (?:whole|next|entire|full))|(?:refactor|rewrite|overhaul) (?:the )?(?:whole|entire)|overhaul|migrat\w*|root[- ]?cause|debug\w*|diagnos\w*|investigat\w*|race condition|deadlock|memory leak|regression|crash\w*|hang(?:s|ing)?|flak\w*|escalat\w*|security (?:audit|review)|threat model|sign[- ]?off|release (?:sign[- ]?off|review|audit|plan|checklist)|final (?:review|wave|check|pass)|wave \d+|post[- ]?mortem|think (?:hard|deeply)|ultrathink|deep dive)\b/i;
+const SIGNOFF_RE = /\b(?:sign[- ]?off|release (?:sign[- ]?off|review|audit|plan)|final (?:review|wave|check|pass)|wave \d+)\b/i;
 const PROTOCOL_BLOCK_RE = /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i;
 
 /** v1.2.32: did a bee fail / error / hit a hard block (never a user stop or a protocol hold)? */
@@ -272,7 +285,7 @@ export const SCOUT_DIRECTIVE_MARK = "SCOUT FIRST";
 export const SCOUT_REMINDER = `${SCOUT_DIRECTIVE_MARK}: bulky reads / audits -> a read-only {"role": "scout"} bee, never your own quota.`;
 export function scoutRule(on = true, label = "Sonnet 5.5 Medium") {
   return on
-    ? `${SCOUT_DIRECTIVE_MARK} (auto-delegate bulky reads is ON): NEVER spend your own (Fable) quota on large file scans, chat / history mining, repo-wide audits, heavy grepping or bulk copy / summarize jobs. ALWAYS dispatch a cheap read-only scout bee first ({"role": "scout", "taskType": "scout", "readOnly": true}, routed in code to the Scout model: ${label}) and ask it for a compact brief (key findings, file:line refs, <= ~60 lines). Then make your decisions, plans and reviews from that brief.`
+    ? `${SCOUT_DIRECTIVE_MARK} (auto-delegate bulky reads is ON): NEVER spend your own (Fable) quota on large file scans, chat / history mining, repo-wide audits, heavy grepping or bulk copy / summarize jobs. ALWAYS dispatch a cheap read-only scout bee first ({"role": "scout", "taskType": "scout", "readOnly": true}, routed in code to the Scout model: ${label}) and ask it for a compact brief (key findings, file:line refs, <= ~60 lines). Then make your decisions, plans and reviews from that brief. Do NOT spawn a scout for small or medium scoped fixes or features (1-8 files) — dispatch ONE coding bee directly so files are only read once. When a scout DOES run, paste its exact file:line findings into the coding bee's task so it edits directly without re-scanning.`
     : `Scouts available: for very large reads you MAY dispatch a read-only scout bee ({"role": "scout", "taskType": "scout"}, routed to ${label}) for a compact brief; auto-delegation is off, so reading yourself is allowed.`;
 }
 
@@ -1587,6 +1600,7 @@ export class Orchestrator {
    */
   launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree = null }) {
     const extraDirs = this.projectExtraFolders(project);
+    const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
     const prompt = [
       project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "",
       extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
@@ -1595,6 +1609,7 @@ export class Orchestrator {
       "",
       item.brief ? `\n${item.brief}\n` : "",
       item.task,
+      speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
     ].filter((x) => x !== "").join("\n");
     this.steerNotes.delete(workerId);
@@ -1622,7 +1637,7 @@ export class Orchestrator {
       ? [header, step.text].join("\n")
       : [
         project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
-        item.brief ? `\n${item.brief}\n` : "", item.task, "",
+        item.brief ? `\n${item.brief}\n` : "", item.task, isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         header, step.text,
       ].filter((x) => x !== "").join("\n");

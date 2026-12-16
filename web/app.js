@@ -17,7 +17,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, classifyLink, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu, autoHideItem } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -1159,7 +1159,9 @@ function renderChatPane(id, force = false) {
     dock.setTitle(id, chatPaneTitle(id));
     const list = cp.el.querySelector(".cp-list");
     const top = list.scrollTop; const before = cp.count; cp.count = msgs.length;
+    const hiddenMis = hiddenChoiceAnswerIndexes(msgs); // v1.3.9: answers show only as the card's ✓ pill
     const renderPaneMsg = (m, mi) => {
+      if (hiddenMis.has(mi)) return "";
       if (m.role === "system" && m.meta?.questions) {
         const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
         return choiceCardHtml(m, mi, { canChange });
@@ -1526,7 +1528,7 @@ function jumpToNewest() {
 const turnScrubber = createTurnScrubber({
   host: $("#view-chat"), scroller: chatScroll, list: $("#chatList"),
   getMessages: () => (S.threadId ? (S.st?.messages?.[S.threadId] || []) : []),
-  textOf: (m) => msgText(m), threadKey: () => S.threadId || "",
+  textOf: (m) => msgText(m), threadKey: () => S.threadId || "", hiddenMis: hiddenChoiceAnswerIndexes, // v1.3.9
   isBusy: () => isResizing(), onIdle: (fn) => onResizeEnd(fn), tail: chatTail, // v1.2.13: no per-turn re-measure mid divider-drag
 });
 for (const k of ["pointerdown", "keydown"]) turnScrubber.el.addEventListener(k, () => unpinChat?.()); // a rail jump wins over stick-to-bottom
@@ -1601,7 +1603,9 @@ function renderChat(force = false) {
   if (S.reopenChoice && S.reopenChoice.threadId === S.threadId && S.reopenChoice.messageId !== latestChoiceId) S.reopenChoice = null;
   const me = S.st?.settings?.displayName || "You";
   const html = [];
+  const hiddenMis = hiddenChoiceAnswerIndexes(msgs); // v1.3.9: a choice-card answer shows only as the card's ✓ pill
   msgs.forEach((m, mi) => {
+    if (hiddenMis.has(mi)) return;
     if (m.role === "user") {
       // v1.2.5 (Antigravity layout): right-aligned rounded bubble, no name / avatar header; image attachments are square
       // tiles perched above the bubble, other files stay compact chips inside it. Full time on hover.

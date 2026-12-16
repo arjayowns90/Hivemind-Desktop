@@ -1,26 +1,29 @@
-// v1.2.30 Global & per-panel custom backgrounds + local folder slideshows.
+// v1.2.30 Global custom backgrounds + local folder slideshows; v1.3.x whole-ZONE backgrounds.
 //  - Global: settings.bgMode ("none" | "pattern" | "image" | "slideshow") + settings.bgSlideshow (folder, hang time,
 //    transition, speed, shuffle / in order, paused). The slideshow paints behind every pane (inside #appBg).
-//  - Per panel: settings.panelBackgrounds[panelId] = { mode: "none" | "image" | "slideshow", ... }; a panel without an
-//    override follows the global background ("one for all"). Layers are painted on the pane's .dock-body.
-//  - v1.2.30 Chat -> Project -> Global: the Chat pane shows settings.threadBackgrounds[threadId] (this chat), else
-//    settings.projectBackgrounds[projectId] (every chat of that project), else panelBackgrounds.chat, else the global
-//    background. Folder slideshows include subfolders by default (bgSlideshow.includeSubfolders, server-bounded).
+//  - Zones: settings.zoneBackgrounds[zoneId] = { mode: "none" | "image" | "slideshow", ... } for left_sidebar,
+//    right_sidebar and main_chat; a zone without an override follows the global background. Sidebar zones paint ONE
+//    layer (.zbg-layer) on the whole outer sidebar column (it spans every docked panel and slides with Auto-Hide);
+//    Main Chat paints on the chat pane body. Per-card panelBackgrounds are legacy and never rendered.
+//  - Main Chat: settings.threadBackgrounds[threadId] (this chat) > settings.projectBackgrounds[projectId] (every chat of
+//    that project) > zoneBackgrounds.main_chat > the global background.
 //  - Two layers per host (::before / ::after) swap with Crossfade, Ken Burns zoom, Slide, Blur dissolve or Instant.
 //  - Zero work while hidden: every timer stops on document.hidden (minimised / background window) and resumes on show.
 // Pure helpers (top of file) are exported for Node tests; the DOM parts only run in the browser.
+import { edgeSideOf } from "./auto_hide.js";
 
 export const HANG_PRESETS = Object.freeze([[15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"], [900, "15m"], [1800, "30m"], [3600, "1h"]]);
 export const TRANSITIONS = Object.freeze([["crossfade", "Crossfade"], ["kenburns", "Ken Burns zoom"], ["slide", "Slide"], ["blur", "Blur dissolve"], ["instant", "Instant"]]);
 export const BG_MODE_LABELS = Object.freeze([["none", "None"], ["pattern", "Pattern"], ["image", "Image"], ["slideshow", "Folder slideshow"]]);
 export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true });
-/** Dock panels with a background slot, in the order Settings lists them. */
-export const BG_PANELS = Object.freeze([["chat", "Chat"], ["threads", "Projects & Threads (sidebar)"], ["charts", "Live Usage"], ["models", "Model Controls"], ["protocol", "Protocol & Wave"], ["bees", "Bees"], ["plan", "Plan"], ["board", "Board & Graph"], ["diffs", "Diffs"], ["terminal", "CLI Terminal"], ["browser", "Browser"], ["scheduled", "Scheduled"], ["arcade", "Arcade"], ["sketch", "Sketchpad"], ["metrics", "System Metrics"]]);
-export const BG_PANEL_IDS = Object.freeze(BG_PANELS.map(([id]) => id));
-const PANEL_ALIAS = { sidebar: "threads", usage: "charts" };
-export const bgPanelId = (id) => { const c = PANEL_ALIAS[id] || id; return BG_PANEL_IDS.includes(c) ? c : null; };
-export const panelLabel = (id) => (BG_PANELS.find(([p]) => p === id) || [id, id])[1];
+/** v1.3.x Whole-zone background targets, in the order Settings lists them (Global is the section above). */
+export const BG_ZONES = Object.freeze([["left_sidebar", "Left Sidebar"], ["right_sidebar", "Right Sidebar"], ["main_chat", "Main Chat"]]);
+export const BG_ZONE_IDS = Object.freeze(BG_ZONES.map(([id]) => id));
+const ZONE_ALIAS = { left: "left_sidebar", right: "right_sidebar", chat: "main_chat", main: "main_chat" };
+export const bgZoneId = (id) => { const k = String(id ?? ""); const c = Object.hasOwn(ZONE_ALIAS, k) ? ZONE_ALIAS[k] : k; return BG_ZONE_IDS.includes(c) ? c : null; };
+export const zoneLabel = (id) => (BG_ZONES.find(([z]) => z === id) || [id, id])[1];
 const isObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+const isChatPanel = (p) => p === "chat" || String(p).startsWith("chat:");
 
 /** "15s" / "1m" / "1h 30m" for a hang time in seconds. */
 export function fmtHang(sec) {
@@ -35,52 +38,47 @@ export function fmtHang(sec) {
 export const slideshowOf = (settings) => ({ ...DEFAULT_SLIDESHOW, ...(isObj(settings?.bgSlideshow) ? settings.bgSlideshow : {}) });
 
 /**
- * What a panel shows: { source: "global" } when it follows the global background, otherwise
- * { source: "panel", mode: "none" | "image" | "slideshow", ...config } (slideshow fields default to the global ones).
+ * What a zone shows: { source: "global" } when it follows the global background, otherwise
+ * { source: "zone", ownerId: zoneId, mode: "none" | "image" | "slideshow", ...config } (slideshow fields default to the global ones).
  */
-export function effectivePanelBg(panelId, settings = {}) {
-  const id = bgPanelId(panelId);
-  const o = id && isObj(settings.panelBackgrounds) ? settings.panelBackgrounds[id] : null;
+export function effectiveZoneBg(zoneId, settings = {}) {
+  const id = bgZoneId(zoneId);
+  const o = id && isObj(settings.zoneBackgrounds) && Object.hasOwn(settings.zoneBackgrounds, id) ? settings.zoneBackgrounds[id] : null;
   if (!o || !o.mode || o.mode === "global") return { source: "global" };
-  return entryBg("panel", o, settings, id);
+  return entryBg("zone", o, settings, id);
 }
 /** One override entry with the global slideshow fields filled in. */
 function entryBg(source, o, settings, ownerId) {
   const g = slideshowOf(settings);
-  return { source, ...(source === "panel" ? {} : { ownerId }), mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 100, blur: o.blur ?? 0 };
+  return { source, ownerId, mode: o.mode, imagePath: o.imagePath || "", imageVersion: o.imageVersion || 0, folder: o.folder || "", intervalSec: o.intervalSec || g.intervalSec, transition: o.transition || g.transition, transitionMs: g.transitionMs, order: g.order, paused: g.paused, includeSubfolders: typeof o.includeSubfolders === "boolean" ? o.includeSubfolders : g.includeSubfolders !== false, opacity: o.opacity ?? 100, blur: o.blur ?? 0 };
 }
 const scopedEntry = (settings, map, id) => { const o = id && isObj(settings?.[map]) && Object.hasOwn(settings[map], id) ? settings[map][id] : null; return o && o.mode && o.mode !== "global" ? o : null; };
 
 /**
- * v1.2.30 Chat -> Project -> Global: what the Chat pane shows for a chat.
+ * Main Chat precedence: what the Chat pane shows for a chat.
  *  1. this chat (threadBackgrounds[threadId])  2. its project (projectBackgrounds[projectId])
- *  3. the Chat panel override (panelBackgrounds.chat)  4. { source: "global" } (the app-wide background).
+ *  3. the Main Chat zone (zoneBackgrounds.main_chat)  4. { source: "global" } (the app-wide background).
  */
 export function effectiveChatBg(settings = {}, { threadId = null, projectId = null } = {}) {
   const t = scopedEntry(settings, "threadBackgrounds", threadId); if (t) return entryBg("thread", t, settings, threadId);
   const p = scopedEntry(settings, "projectBackgrounds", projectId); if (p) return entryBg("project", p, settings, projectId);
-  return effectivePanelBg("chat", settings);
+  return effectiveZoneBg("main_chat", settings);
 }
-/** Short status of a project override for the Settings list. */
-export function projectBgSummary(projectId, settings = {}) {
-  const o = scopedEntry(settings, "projectBackgrounds", projectId);
-  if (!o) return "Global";
-  const e = entryBg("project", o, settings, projectId);
+/** Short status of an effective entry for the Settings lists. */
+function entrySummary(e) {
+  if (!e || e.source === "global") return "Global";
   if (e.mode === "none") return "None (solid)";
   if (e.mode === "image") return "Custom image";
   const name = String(e.folder).split(/[\\/]/).filter(Boolean).pop() || e.folder;
   return `Slideshow · ${name}${e.includeSubfolders ? " (+ subfolders)" : ""} · ${fmtHang(e.intervalSec)}`;
 }
-
-/** Short status of a panel override for the Settings list. */
-export function panelBgSummary(panelId, settings = {}) {
-  const e = effectivePanelBg(panelId, settings);
-  if (e.source === "global") return "Global";
-  if (e.mode === "none") return "None (solid)";
-  if (e.mode === "image") return "Custom image";
-  const name = String(e.folder).split(/[\\/]/).filter(Boolean).pop() || e.folder;
-  return `Slideshow · ${name} · ${fmtHang(e.intervalSec)}`;
+/** Short status of a project override for the Settings list. */
+export function projectBgSummary(projectId, settings = {}) {
+  const o = scopedEntry(settings, "projectBackgrounds", projectId);
+  return o ? entrySummary(entryBg("project", o, settings, projectId)) : "Global";
 }
+/** Short status of a zone override for the Settings list. */
+export const zoneBgSummary = (zoneId, settings = {}) => entrySummary(effectiveZoneBg(zoneId, settings));
 
 /** Fisher-Yates order 0..n-1 (rng injectable for tests). */
 export function shuffledOrder(n, rng = Math.random) {
@@ -91,11 +89,42 @@ export function shuffledOrder(n, rng = Math.random) {
 
 /** Same-origin URL of one slideshow image (the server only serves folders the user picked). */
 export const slideUrl = (folder, name) => `/api/bg/image?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(name)}`;
-export const panelImageUrl = (panelId, version) => `/api/bg/panel-image?panel=${encodeURIComponent(panelId)}&v=${encodeURIComponent(version || 0)}`;
-/** Uploaded image of a project / chat background (scope "project" | "thread"). */
+/** Uploaded image of a zone / project / chat background (scope "zone" | "project" | "thread"). */
 export const scopedImageUrl = (scope, id, version) => `/api/bg/panel-image?scope=${encodeURIComponent(scope)}&id=${encodeURIComponent(id)}&v=${encodeURIComponent(version || 0)}`;
-/** The image URL of an effective background entry (panel / project / thread). */
-export const entryImageUrl = (panelId, e) => (e.source === "project" || e.source === "thread" ? scopedImageUrl(e.source, e.ownerId, e.imageVersion) : panelImageUrl(panelId, e.imageVersion));
+export const zoneImageUrl = (zoneId, version) => scopedImageUrl("zone", zoneId, version);
+/** The image URL of an effective background entry (zone / project / thread). The first argument is ignored (legacy). */
+export const entryImageUrl = (_legacyId, e) => scopedImageUrl(e.source, e.ownerId, e.imageVersion);
+
+// ------------------------------------------------------------------ DOM: which dock cells are the sidebar zones
+const panelsOfCell = (cell) => [...cell.querySelectorAll(".dock-tab[data-panel]")].map((t) => t.dataset.panel)
+  .concat([...cell.querySelectorAll(".dock-pane[data-active]")].map((p) => p.dataset.active));
+const isSideCell = (cell, root, side) => edgeSideOf(cell, root) === side && !panelsOfCell(cell).some(isChatPanel);
+/**
+ * The OUTERMOST left / right edge columns of the dock that do not hold the chat (the same columns Auto-Hide tucks):
+ * { left_sidebar: [cell...], right_sidebar: [cell...] }.
+ */
+export function sidebarZoneCells(root) {
+  const out = { left_sidebar: [], right_sidebar: [] };
+  if (!root?.querySelectorAll) return out;
+  for (const cell of root.querySelectorAll(".dock-cell")) {
+    const side = edgeSideOf(cell, root);
+    if ((side !== "left" && side !== "right") || !isSideCell(cell, root, side)) continue;
+    let outer = true;
+    for (let el = cell.parentElement; el && el !== root; el = el.parentElement) if (el.classList?.contains("dock-cell") && isSideCell(el, root, side)) { outer = false; break; }
+    if (outer) out[side === "left" ? "left_sidebar" : "right_sidebar"].push(cell);
+  }
+  return out;
+}
+/** The element that holds a sidebar column's content (it is the element Auto-Hide slides, so the zone layer slides with it). */
+export const zoneHostOf = (cell) => [...(cell?.children || [])].find((c) => !c.classList.contains("ah-strip")) || null;
+/** Which zone a dock panel sits in: "main_chat" for chat panes, "left_sidebar" / "right_sidebar", or null (a centre panel). */
+export function zoneOfPanel(panelId, root) {
+  if (isChatPanel(panelId)) return "main_chat";
+  if (!root?.querySelectorAll) return null;
+  const cells = sidebarZoneCells(root);
+  for (const z of ["left_sidebar", "right_sidebar"]) if (cells[z].some((c) => panelsOfCell(c).includes(panelId))) return z;
+  return null;
+}
 
 // ------------------------------------------------------------------ DOM: one two-layer slideshow host
 
@@ -179,9 +208,10 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
   const loadList = async (folder, sub = true) => (await api(`/api/bg/folder?folder=${encodeURIComponent(folder)}${sub ? "&sub=1" : ""}`)).images || [];
   /** { threadId, projectId, projectName } of a chat pane ("chat" = the main chat, "chat:<threadId>" = an extra pane). */
   const chatCtx = (paneId = "chat") => { try { return getChatContext(paneId) || {}; } catch { return {}; } };
-  let global = null; const panels = new Map(); // panelId -> { host, key, player }
-  let lastSig = ""; let observer = null; let raf = 0; let statusCb = null;
+  let global = null; const panels = new Map(); // host key ("chat" | "chat:<id>" | "left_sidebar#0" ...) -> { host, key, player, layer? }
+  let lastSig = ""; let observer = null; let raf = 0; let statusCb = null; let dockRoot = null;
   const notify = () => { try { statusCb?.(); } catch { /* settings closed */ } };
+  const rootEl = () => dockRoot || doc.getElementById?.("dock") || null;
 
   function globalHost() {
     const bg = doc.getElementById("appBg"); if (!bg) return null;
@@ -199,8 +229,6 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     return pane && pane.dataset.active === id ? pane.querySelector(":scope > .dock-body") : null;
   };
   const extraChatPanes = () => [...(doc.querySelectorAll?.(".dock-pane") || [])].map((x) => x.dataset.active).filter((a) => typeof a === "string" && a.startsWith("chat:"));
-  /** The effective background of one host: chat panes resolve Chat -> Project -> Chat panel -> Global. */
-  const effectiveFor = (id, s) => (id === "chat" || String(id).startsWith("chat:") ? effectiveChatBg(s, chatCtx(id)) : effectivePanelBg(id, s));
 
   function applyGlobal(s) {
     const g = slideshowOf(s);
@@ -211,29 +239,60 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     if (!global || global.element !== h) global = createSlideHost(h, { loadList, withToken, onChange: notify });
     global.setSlideshow(g);
   }
-  const clearHost = (h) => { delete h.dataset.pbg; delete h.dataset.pbgSrc; h.querySelector?.(":scope > .pbg-veil")?.remove(); };
+  // Main Chat hosts (.dock-body of a chat pane): data-pbg + .pbg-veil. Sidebar zone hosts: .zbg-host + .zbg-layer.
+  const clearHost = (h, layer = null) => {
+    if (!h) return;
+    delete h.dataset.pbg; delete h.dataset.pbgSrc; h.querySelector?.(":scope > .pbg-veil")?.remove();
+    if (layer) { layer.remove(); h.classList?.remove("zbg-host"); delete h.dataset.zbg; delete h.dataset.zbgZone; }
+  };
   const ensureVeil = (h) => {
     if (!doc.createElement) return;
     let v = h.querySelector?.(":scope > .pbg-veil");
     if (!v) { v = doc.createElement("div"); v.className = "pbg-veil"; v.setAttribute("aria-hidden", "true"); h.prepend(v); }
   };
+  const makeLayer = (host) => {
+    const layer = doc.createElement("div"); layer.className = "zbg-layer"; layer.setAttribute("aria-hidden", "true");
+    const veil = doc.createElement("div"); veil.className = "zbg-veil"; layer.appendChild(veil);
+    host.prepend(layer); return layer;
+  };
+  /** Every background host that exists right now: { key, kind: "chat" | "zone", host, effective }. */
+  function currentHosts(s) {
+    const out = [];
+    for (const id of ["chat", ...extraChatPanes()]) {
+      const e = effectiveChatBg(s, chatCtx(id));
+      out.push({ key: id, kind: "chat", host: e.source === "global" ? null : paneBodyOf(id), e });
+    }
+    const sideFx = { left_sidebar: effectiveZoneBg("left_sidebar", s), right_sidebar: effectiveZoneBg("right_sidebar", s) };
+    if (sideFx.left_sidebar.source === "global" && sideFx.right_sidebar.source === "global") return out; // nothing to paint: skip the dock scan
+    const cells = sidebarZoneCells(rootEl());
+    for (const zone of ["left_sidebar", "right_sidebar"]) {
+      const e = sideFx[zone];
+      cells[zone].forEach((cell, i) => out.push({ key: `${zone}#${i}`, kind: "zone", zone, host: e.source === "global" ? null : zoneHostOf(cell), e }));
+    }
+    return out;
+  }
   function applyPanels(s) {
-    const ids = [...BG_PANEL_IDS, ...extraChatPanes()];
-    for (const id of [...panels.keys()]) if (!ids.includes(id)) { const cur = panels.get(id); cur.player.clear(); clearHost(cur.host); panels.delete(id); }
-    for (const id of ids) {
-      const e = effectiveFor(id, s);
-      const host = e.source === "global" ? null : paneBodyOf(id);
+    const want = currentHosts(s);
+    const keys = new Set(want.map((w) => w.key));
+    const drop = (k) => { const cur = panels.get(k); if (!cur) return; cur.player.clear(); clearHost(cur.host, cur.layer); panels.delete(k); };
+    for (const k of [...panels.keys()]) if (!keys.has(k)) drop(k);
+    for (const { key: id, kind, zone, host, e } of want) {
       const cur = panels.get(id);
       const key = JSON.stringify(e);
-      if (cur && (cur.host !== host || e.source === "global")) { cur.player.clear(); clearHost(cur.host); panels.delete(id); }
+      if (cur && (cur.host !== host || !host || !host.isConnected || (cur.layer && cur.layer.parentElement !== host))) drop(id);
       if (!host) continue;
       if (panels.get(id)?.key === key) continue;
-      const entry = panels.get(id) || { host, player: createSlideHost(host, { loadList, withToken, onChange: notify }) };
+      let entry = panels.get(id);
+      if (!entry) {
+        const layer = kind === "zone" ? makeLayer(host) : null;
+        entry = { host, layer, player: createSlideHost(layer || host, { loadList, withToken, onChange: notify }) };
+      }
       entry.key = key; panels.set(id, entry);
-      host.dataset.pbg = e.mode; host.dataset.pbgSrc = e.source; // "panel" | "project" | "thread"
-      if (e.mode === "none") { entry.player.clear(); host.querySelector?.(":scope > .pbg-veil")?.remove(); }
+      if (kind === "zone") { host.classList.add("zbg-host"); host.dataset.zbg = e.mode; host.dataset.zbgZone = zone; }
+      else { host.dataset.pbg = e.mode; host.dataset.pbgSrc = e.source; } // "zone" | "project" | "thread"
+      if (e.mode === "none") { entry.player.clear(); if (kind === "chat") host.querySelector?.(":scope > .pbg-veil")?.remove(); }
       else {
-        ensureVeil(host);
+        if (kind === "chat") ensureVeil(host);
         if (e.mode === "image") entry.player.setImage(withToken(entryImageUrl(id, e)), { opacity: e.opacity, blur: e.blur });
         else entry.player.setSlideshow(e);
       }
@@ -245,8 +304,9 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     if (sig !== lastSig) { lastSig = sig; applyGlobal(s); }
     applyPanels(s);
   }
-  /** Re-attach panel layers after the dock re-renders (panes rebuilt, tabs switched). */
+  /** Re-attach zone / chat layers after the dock re-renders (columns rebuilt, panels moved, tabs switched). */
   function watchDock(root) {
+    if (root) dockRoot = root;
     if (!root || observer || typeof MutationObserver === "undefined") return;
     observer = new MutationObserver(() => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; applyPanels(getSettings() || {}); }); });
     observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-active"] });
@@ -270,23 +330,24 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
   });
   const readDataUrl = (file) => new Promise((r, j) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => j(new Error("could not read the file")); fr.readAsDataURL(file); });
 
-  async function setPanelImage(panelId, file = null) {
-    const id = bgPanelId(panelId); if (!id) return;
+  // ---- v1.3.x whole-zone backgrounds (left_sidebar / right_sidebar / main_chat)
+  async function setZoneImage(zoneId, file = null) {
+    const id = bgZoneId(zoneId); if (!id) return;
     const f = file || await pickImageFile(); if (!f) return;
     if (f.size > 8 * 1024 * 1024) { toast("Image is larger than 8 MB", { error: true }); return; }
-    try { const r = await api("/api/bg/panel-image", { panelId: id, dataUrl: await readDataUrl(f) }); const s = { ...(getSettings() || {}), panelBackgrounds: r.panelBackgrounds }; onSettings(s); apply(s); toast(`${panelLabel(id)} background set`); }
+    try { const r = await api("/api/bg/panel-image", { scope: "zone", targetId: id, dataUrl: await readDataUrl(f) }); const s = { ...(getSettings() || {}), zoneBackgrounds: r.zoneBackgrounds }; onSettings(s); apply(s); toast(`${zoneLabel(id)} background set`); }
     catch (e) { toast(e.message, { error: true }); }
   }
-  async function setPanelFolder(panelId, folder = null) {
-    const id = bgPanelId(panelId); if (!id) return;
-    const f = folder || await chooseFolder(`Slideshow folder for ${panelLabel(id)}`); if (!f) return;
-    try { await save({ panelBackgrounds: { [id]: { mode: "slideshow", folder: f } } }); toast(`${panelLabel(id)} slideshow on`); } catch (e) { toast(e.message, { error: true }); }
+  async function setZoneFolder(zoneId, folder = null) {
+    const id = bgZoneId(zoneId); if (!id) return;
+    const f = folder || await chooseFolder(`Slideshow folder for the ${zoneLabel(id)}`); if (!f) return;
+    try { await save({ zoneBackgrounds: { [id]: { mode: "slideshow", folder: f } } }); toast(`${zoneLabel(id)} slideshow on`); } catch (e) { toast(e.message, { error: true }); }
   }
-  async function setPanelMode(panelId, mode) {
-    const id = bgPanelId(panelId); if (!id) return;
+  async function setZoneMode(zoneId, mode) {
+    const id = bgZoneId(zoneId); if (!id) return;
     try {
-      if (mode === "global") { await save({ panelBackgrounds: { [id]: null } }); toast(`${panelLabel(id)} follows the global background`); }
-      else await save({ panelBackgrounds: { [id]: { mode } } });
+      if (mode === "global") { await save({ zoneBackgrounds: { [id]: null } }); toast(`${zoneLabel(id)} follows the global background`); }
+      else await save({ zoneBackgrounds: { [id]: { mode } } });
     } catch (e) { toast(e.message, { error: true }); }
   }
   async function setGlobal(patch) { try { await save(patch); } catch (e) { toast(e.message, { error: true }); } }
@@ -314,7 +375,17 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     } catch (e) { toast(e.message, { error: true }); }
   }
 
-  /** Right-click "Background ▸" on a chat pane: This chat / This project / Global (Chat -> Project -> Global). */
+  /** The "<Zone>: Set image / Set slideshow folder / None / Clear" items for one whole zone. */
+  function zoneItems(zone) {
+    const has = effectiveZoneBg(zone, getSettings() || {}).source === "zone"; const L = zoneLabel(zone);
+    return [
+      { label: `${L}: Set image…`, icon: "▣", action: () => setZoneImage(zone) },
+      { label: `${L}: Set slideshow folder…`, icon: "▤", action: () => setZoneFolder(zone) },
+      { label: `${L}: None (solid)`, icon: "□", action: () => setZoneMode(zone, "none") },
+      { label: `Clear ${L} background`, icon: "↺", hidden: !has, action: () => setZoneMode(zone, "global") },
+    ];
+  }
+  /** Right-click "Background ▸" on a chat pane: This chat > This project > Main Chat zone > Global. */
   function chatMenu(paneId) {
     const s = getSettings() || {};
     const { threadId = null, projectId = null, projectName = "" } = chatCtx(paneId);
@@ -330,24 +401,27 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         { label: "This project: Set slideshow folder…", icon: "▤", action: () => setScopedFolder("project", projectId, pn) },
         { label: "Clear project background", icon: "↺", hidden: !hasProj, action: () => setScopedMode("project", projectId, "global", pn) }] : []),
       "-",
+      ...zoneItems("main_chat"),
+      "-",
       { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
-      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: projectId ? `project:${projectId}` : "chat" }) },
+      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: projectId ? `project:${projectId}` : "main_chat" }) },
     ] };
   }
 
-  /** Right-click "Background ▸" submenu for a dock panel. */
+  /** Right-click "Background ▸" for a dock panel: it edits the WHOLE zone the panel sits in (never one card). */
   function menu(panelId) {
-    if (panelId === "chat" || String(panelId).startsWith("chat:")) return chatMenu(panelId);
-    const id = bgPanelId(panelId);
-    if (!id) return null;
-    const has = effectivePanelBg(id, getSettings() || {}).source === "panel";
+    if (isChatPanel(panelId)) return chatMenu(panelId);
+    if (!panelId) return null;
+    const zone = zoneOfPanel(panelId, rootEl());
+    if (!zone) return { label: "Background", icon: "🖼", submenu: [
+      { label: "Only sidebars, the Main Chat and the whole app have backgrounds", disabled: true },
+      { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
+    ] };
     return { label: "Background", icon: "🖼", submenu: [
-      { label: "Set panel image…", icon: "▣", action: () => setPanelImage(id) },
-      { label: "Set panel slideshow folder…", icon: "▤", action: () => setPanelFolder(id) },
-      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: id }) },
-      { label: "Reset panel to global background", icon: "↺", hidden: !has, action: () => setPanelMode(id, "global") },
+      ...zoneItems(zone),
+      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: zone }) },
       "-",
-      { label: "Set global background image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
+      { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
     ] };
   }
 
@@ -358,11 +432,11 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     const a = getAppearance() || {};
     return a.surface === "image" && a.bgImage ? "image" : a.surface === "pattern" ? "pattern" : "none";
   }
-  function panelRowsHtml(s) {
-    return BG_PANELS.map(([id, label]) => {
-      const e = effectivePanelBg(id, s); const on = e.source === "panel";
-      return `<div class="pbg-row${on ? " on" : ""}" data-pbg-row="${id}"><span class="pbg-name">${esc(label)}</span><span class="pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(panelBgSummary(id, s))}</span>
-        <span class="pbg-acts"><button type="button" class="btn sm" data-pbg-img="${id}">Image…</button><button type="button" class="btn sm" data-pbg-folder="${id}">Folder…</button><button type="button" class="btn sm ghost" data-pbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-pbg-reset="${id}"${on ? "" : " disabled"} title="Back to the global background">Reset</button></span></div>`;
+  function zoneRowsHtml(s) {
+    return BG_ZONES.map(([id, label]) => {
+      const e = effectiveZoneBg(id, s); const on = e.source === "zone";
+      return `<div class="pbg-row${on ? " on" : ""}" data-zbg-row="${id}"><span class="pbg-name">${esc(label)}</span><span class="pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(zoneBgSummary(id, s))}</span>
+        <span class="pbg-acts"><button type="button" class="btn sm" data-zbg-img="${id}">Image…</button><button type="button" class="btn sm" data-zbg-folder="${id}">Folder…</button><button type="button" class="btn sm ghost" data-zbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}"${on ? "" : " disabled"} title="Back to the global background">Reset</button></span></div>`;
     }).join("");
   }
   function projectRowsHtml(s) {
@@ -371,7 +445,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     return list.map((p) => {
       const o = scopedEntry(s, "projectBackgrounds", p.id); const on = Boolean(o);
       return `<div class="pbg-row${on ? " on" : ""}" data-prbg-row="${esc(p.id)}"><span class="pbg-name">${esc(p.name || p.id)}</span><span class="pbg-state" title="${esc(on && o.folder ? o.folder : "")}">${esc(projectBgSummary(p.id, s))}</span>
-        <span class="pbg-acts"><button type="button" class="btn sm" data-prbg-img="${esc(p.id)}">Image…</button><button type="button" class="btn sm" data-prbg-folder="${esc(p.id)}">Folder…</button><button type="button" class="btn sm ghost" data-prbg-none="${esc(p.id)}"${on && o.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-prbg-reset="${esc(p.id)}"${on ? "" : " disabled"} title="Back to the Chat panel / global background">Reset</button></span></div>`;
+        <span class="pbg-acts"><button type="button" class="btn sm" data-prbg-img="${esc(p.id)}">Image…</button><button type="button" class="btn sm" data-prbg-folder="${esc(p.id)}">Folder…</button><button type="button" class="btn sm ghost" data-prbg-none="${esc(p.id)}"${on && o.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-prbg-reset="${esc(p.id)}"${on ? "" : " disabled"} title="Back to the Main Chat zone / global background">Reset</button></span></div>`;
     }).join("");
   }
   function settingsHtml() {
@@ -388,14 +462,14 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       <div class="bgs-ctl"><span class="swatches">${[["shuffle", "Shuffle"], ["sequential", "In order"]].map(([k, l]) => `<button type="button" class="swatch${k === g.order ? " on" : ""}" data-bgs-order="${k}">${l}</button>`).join("")}</span>
         <label class="chk bgs-sub"><input type="checkbox" data-bgs-sub${g.includeSubfolders !== false ? " checked" : ""}> Include subfolders</label>
         <span class="bgs-transport"><button type="button" class="btn sm" data-bgs-prev aria-label="Previous image">⏮ Prev</button><button type="button" class="btn sm" data-bgs-pause aria-pressed="${g.paused}">${g.paused ? "▶ Play" : "⏸ Pause"}</button><button type="button" class="btn sm" data-bgs-next aria-label="Next image">Next ⏭</button></span><span class="muted" data-bgs-status></span></div></div>
-      <div class="set-sec pbg-sec" data-bg-panels><h3>Per-Panel Backgrounds</h3><p class="desc">Give any panel its own image or folder slideshow. Panels set to <b>Global</b> share the background above. Right-click a panel header or empty panel space › <b>Background</b> for the same options.</p>
-        <div class="pbg-list" data-pbg-list>${panelRowsHtml(s)}</div></div>
-      <div class="set-sec pbg-sec" data-bg-projects><h3>Project Backgrounds</h3><p class="desc">Give every chat inside a project the same image or folder slideshow (e.g. your game's <b>ConceptArt</b> folder; subfolders included). A chat's own background (right-click the chat › <b>Background</b> › <b>This chat</b>) wins over its project; <b>Global</b> follows the Chat panel / global background.</p>
+      <div class="set-sec pbg-sec" data-bg-zones><h3>Zone Backgrounds</h3><p class="desc">Give a whole zone its own image or folder slideshow: the <b>Left Sidebar</b> and <b>Right Sidebar</b> backgrounds span every panel docked in that column (also while it is Auto-Hidden), the <b>Main Chat</b> background sits behind the chat. Zones set to <b>Global</b> share the background above. Right-click anywhere in a sidebar or the chat › <b>Background</b> for the same options.</p>
+        <div class="pbg-list" data-zbg-list>${zoneRowsHtml(s)}</div></div>
+      <div class="set-sec pbg-sec" data-bg-projects><h3>Project Backgrounds</h3><p class="desc">Give every chat inside a project the same Main Chat image or folder slideshow (e.g. your game's <b>ConceptArt</b> folder; subfolders included). Order: this chat (right-click the chat › <b>Background</b> › <b>This chat</b>) &gt; its project &gt; <b>Main Chat</b> zone &gt; <b>Global</b>.</p>
         <div class="pbg-list" data-prbg-list>${projectRowsHtml(s)}</div></div>`;
   }
   function wireSettings(c, { focus = null } = {}) {
     const q = (sel) => c.querySelector(sel);
-    const redrawPanels = () => { const l = q("[data-pbg-list]"); if (l) l.innerHTML = panelRowsHtml(getSettings() || {}); const pl = q("[data-prbg-list]"); if (pl) pl.innerHTML = projectRowsHtml(getSettings() || {}); };
+    const redrawPanels = () => { const l = q("[data-zbg-list]"); if (l) l.innerHTML = zoneRowsHtml(getSettings() || {}); const pl = q("[data-prbg-list]"); if (pl) pl.innerHTML = projectRowsHtml(getSettings() || {}); };
     const syncStatus = () => {
       const st = q("[data-bgs-status]"); if (!st) return;
       const x = global?.status();
@@ -453,14 +527,14 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       box.onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim(); box.remove(); resolve(v || null); };
       box.querySelector("[data-x]").onclick = () => { box.remove(); resolve(null); };
     });
-    q("[data-pbg-list]")?.addEventListener("click", async (e) => {
+    q("[data-zbg-list]")?.addEventListener("click", async (e) => {
       const b = e.target.closest("button"); if (!b) return;
-      if (b.dataset.pbgImg) await setPanelImage(b.dataset.pbgImg);
-      else if (b.dataset.pbgFolder) {
+      if (b.dataset.zbgImg) await setZoneImage(b.dataset.zbgImg);
+      else if (b.dataset.zbgFolder) {
         const typed = pickFolder ? null : await askInline(b.closest(".pbg-row"));
-        await setPanelFolder(b.dataset.pbgFolder, typed);
-      } else if (b.dataset.pbgNone) await setPanelMode(b.dataset.pbgNone, "none");
-      else if (b.dataset.pbgReset) await setPanelMode(b.dataset.pbgReset, "global");
+        await setZoneFolder(b.dataset.zbgFolder, typed);
+      } else if (b.dataset.zbgNone) await setZoneMode(b.dataset.zbgNone, "none");
+      else if (b.dataset.zbgReset) await setZoneMode(b.dataset.zbgReset, "global");
       redrawPanels();
     });
     const projName = (id) => { try { return (getProjects() || []).find((p) => p.id === id)?.name || ""; } catch { return ""; } };
@@ -477,11 +551,12 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     markGlobal();
     if (focus) {
       const pf = String(focus).startsWith("project:") ? String(focus).slice(8) : null;
-      const el = focus === "global" ? q("[data-bg-global]") : pf ? [...c.querySelectorAll("[data-prbg-row]")].find((r) => r.dataset.prbgRow === pf) || q("[data-bg-projects]") : q(`[data-pbg-row="${bgPanelId(focus) || focus}"]`);
+      const zf = bgZoneId(focus);
+      const el = focus === "global" ? q("[data-bg-global]") : pf ? [...c.querySelectorAll("[data-prbg-row]")].find((r) => r.dataset.prbgRow === pf) || q("[data-bg-projects]") : zf ? q(`[data-zbg-row="${zf}"]`) : q("[data-bg-zones]");
       if (el) { el.classList.add("bg-focus"); setTimeout(() => el.classList.remove("bg-focus"), 2400); }
     }
     return { redraw: () => { redrawPanels(); markGlobal(); } };
   }
 
-  return { apply, watchDock, menu, settingsHtml, wireSettings, setPanelImage, setPanelFolder, setPanelMode, setScopedImage, setScopedFolder, setScopedMode, get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null };
+  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
 }

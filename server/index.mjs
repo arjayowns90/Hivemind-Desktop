@@ -1435,16 +1435,18 @@ export async function startServer({
         }
         if (m === "POST" && p === "/api/bg/panel-image") {
           const body = await readBody(req, BG_BODY_LIMIT);
-          // v1.2.30: scope "panel" (panelId), "project" or "thread" (targetId) -> stored as <panel> / p-<id> / t-<id>
-          const scope = body.scope === undefined ? "panel" : body.scope;
-          if (!["panel", "project", "thread"].includes(scope)) return send(res, 400, { error: "scope must be panel, project or thread" });
-          const target = scope === "panel" ? body.panelId : body.targetId;
+          // v1.3.x: scope "zone" (left_sidebar | right_sidebar | main_chat), "project" or "thread" (targetId)
+          // -> stored as z-<zone> / p-<id> / t-<id>. Per-card "panel" images were replaced by zones.
+          const scope = body.scope === undefined ? (body.panelId !== undefined ? "panel" : "zone") : body.scope;
+          if (scope === "panel") return send(res, 400, { error: "per-panel backgrounds were replaced by zone backgrounds: use scope \"zone\"" });
+          if (!["zone", "project", "thread"].includes(scope)) return send(res, 400, { error: "scope must be zone, project or thread" });
+          const target = body.targetId;
           const key = bgImageKey(scope, target);
-          if (!key) return send(res, 400, { error: scope === "panel" ? "unknown panel" : `unknown ${scope}` });
+          if (!key) return send(res, 400, { error: `unknown ${scope}` });
           if (scope === "project" && !store.getProject(target)) return send(res, 404, { error: "unknown project" });
           if (scope === "thread" && !store.getThread(target)) return send(res, 404, { error: "unknown thread" });
-          const mapKey = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "panelBackgrounds";
-          const id = scope === "panel" ? key : target;
+          const mapKey = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "zoneBackgrounds";
+          const id = scope === "zone" ? key.slice(2) : target;
           if (body.clear === true) { clearPanelImage(dataDir, key); return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, null, scope) }); }
           const meta = savePanelImage(dataDir, key, validateBackgroundUpload(body));
           return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, meta, scope) });

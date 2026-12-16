@@ -20,7 +20,7 @@ import { normalizeWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
-import { normalizeBgMode, normalizeSlideshow, normalizePanelBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, bgPanelId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
+import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -1138,8 +1138,8 @@ function freshState() {
       voice: { ...DEFAULT_VOICE },
       council: { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick] },
       appearance: migrateAppearance(null),
-      // v1.2.30 global background mode + folder slideshow + per-panel overrides
-      bgMode: "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {},
+      // v1.2.30 global background mode + folder slideshow; v1.3.x whole-zone backgrounds (legacy per-panel map kept, never rendered)
+      bgMode: "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, zoneBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {},
       layout: defaultLayout(),
       localModel: "",
       safety: { ...DEFAULT_SAFETY },
@@ -1448,6 +1448,14 @@ export class StateStore {
     try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     Object.assign(this.state.settings, migrateBackgrounds(this.state.settings)); // v1.2.30
+    // v1.3.x one-time: legacy Bees panel bg -> Right Sidebar zone, Chat panel bg -> Main Chat zone (image copied, never deleted)
+    let bgZonesMoved = false;
+    try {
+      const z = migrateZoneBackgrounds(this.state.settings, { copyImage: (from, to) => copyPanelImage(this.dataDir, from, to) });
+      this.state.settings.zoneBackgrounds = z.zoneBackgrounds; this.state.settings.bgZonesMigrated = true;
+      this.bgZoneMigration = z.moved;
+      bgZonesMoved = z.moved.length > 0;
+    } catch { /* keep the zones as loaded; retried on the next start */ }
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
     try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
@@ -1525,7 +1533,7 @@ export class StateStore {
       }
       if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
     }
-    if (stale || timesFixed || migrated || repaired || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || repaired || bgZonesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -1780,10 +1788,11 @@ export class StateStore {
       const cur = ui.spellDictionary || this.state.settings.spellDictionary || [];
       ui.spellDictionary = cur.filter((x) => x !== w);
     }
-    // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist), per-panel overrides (null = reset to global)
+    // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist); v1.3.x whole-zone overrides (null = follow global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
     if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);
-    if ("panelBackgrounds" in patch) ui.panelBackgrounds = normalizePanelBackgrounds(patch.panelBackgrounds, this.state.settings.panelBackgrounds);
+    if ("panelBackgrounds" in patch) throw Object.assign(new Error("per-panel backgrounds were replaced by zone backgrounds: use zoneBackgrounds (left_sidebar, right_sidebar, main_chat)"), { status: 400 });
+    if ("zoneBackgrounds" in patch) ui.zoneBackgrounds = normalizeZoneBackgrounds(patch.zoneBackgrounds, this.state.settings.zoneBackgrounds);
     // v1.2.30 Chat -> Project -> Global: per-project / per-chat overrides (merged per id; null = follow the next level)
     if ("projectBackgrounds" in patch) ui.projectBackgrounds = normalizeScopedBackgrounds(patch.projectBackgrounds, this.state.settings.projectBackgrounds, { label: "projectBackgrounds" });
     if ("threadBackgrounds" in patch) ui.threadBackgrounds = normalizeScopedBackgrounds(patch.threadBackgrounds, this.state.settings.threadBackgrounds, { label: "threadBackgrounds" });
@@ -1845,13 +1854,14 @@ export class StateStore {
   }
 
   /**
-   * v1.2.30: a panel's (or, with scope "project" / "thread", a project's / chat's) uploaded image
+   * v1.3.x: a zone's (or, with scope "project" / "thread", a project's / chat's) uploaded image
    * ({ imagePath, imageVersion }) -> mode "image"; null clears it (back to the next level). Returns that scope's map.
    */
-  setPanelBackgroundImage(panelId, meta, scope = "panel") {
-    const key = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "panelBackgrounds";
-    const id = scope === "panel" ? bgPanelId(panelId) : (bgImageKey(scope, panelId) ? String(panelId) : null);
-    if (!id) throw Object.assign(new Error(scope === "panel" ? "unknown panel" : `unknown ${scope}`), { status: 400 });
+  setPanelBackgroundImage(panelId, meta, scope = "zone") {
+    if (!["zone", "project", "thread"].includes(scope)) throw Object.assign(new Error("scope must be zone, project or thread"), { status: 400 });
+    const key = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "zoneBackgrounds";
+    const id = scope === "zone" ? bgZoneId(panelId) : (bgImageKey(scope, panelId) ? String(panelId) : null);
+    if (!id) throw Object.assign(new Error(`unknown ${scope}`), { status: 400 });
     if (scope === "project" && !this.getProject(id)) throw Object.assign(new Error("unknown project"), { status: 404 });
     if (scope === "thread" && !this.getThread(id)) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const all = { ...(this.state.settings[key] || {}) };

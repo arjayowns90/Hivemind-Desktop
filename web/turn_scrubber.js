@@ -41,11 +41,12 @@ export function shortTime(at, locale) {
  * Non-user messages with no user prompt before them become standalone turns; two user messages in a row make the
  * first one a standalone (unpaired) turn. -> [{ idx, firstMi, mis, prompt, reply, at }]
  */
-export function groupTurns(msgs, { textOf = (m) => m?.text ?? "" } = {}) {
+export function groupTurns(msgs, { textOf = (m) => m?.text ?? "", hiddenMis = null } = {}) {
   const turns = [];
   let cur = null;
   (Array.isArray(msgs) ? msgs : []).forEach((m, mi) => {
     if (!m) return;
+    if (hiddenMis?.has(mi)) return; // v1.3.9: not drawn in the chat (choice-card answer) -> no dot, no missing DOM node
     if (m.role === "user") {
       cur = { idx: turns.length, firstMi: mi, mis: [mi], prompt: textOf(m), reply: "", replyMi: -1, at: Number(m.at) || 0 };
       turns.push(cur);
@@ -144,7 +145,8 @@ export function scrubberAutoHideShift({
  */
 // v1.2.13: isBusy() = a divider drag is under way (the rail only follows the pane then; the per-turn re-measure waits),
 // onIdle(fn) = subscribe to "the drag ended" (the deferred re-measure runs once, right then).
-export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "", isBusy = () => false, onIdle = null, tail = () => 0 } = {}) {
+// v1.3.9: hiddenMis(msgs) = Set of message indexes the chat does not draw (choice-card answers); they never become turns.
+export function createTurnScrubber({ host, scroller, list, getMessages = () => [], textOf, threadKey = () => "", isBusy = () => false, onIdle = null, tail = () => 0, hiddenMis = null } = {}) {
   const doc = host.ownerDocument; const win = doc.defaultView;
   const raf = (fn) => (win.requestAnimationFrame ? win.requestAnimationFrame(fn) : win.setTimeout(fn, 16));
   const rail = doc.createElement("nav");
@@ -403,17 +405,18 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
     if (destroyed) return;
     const msgs = getMessages() || [];
     const last = msgs[msgs.length - 1];
-    const next = `${threadKey()}|${msgs.length}|${last?.id ?? ""}|${String(last?.text ?? "").length}`;
+    const hidden = hiddenMis ? hiddenMis(msgs) : null;
+    const next = `${threadKey()}|${msgs.length}|${last?.id ?? ""}|${String(last?.text ?? "").length}|${hidden ? [...hidden].join(",") : ""}`;
     if (next !== sig) {
       if (sig.split("|")[0] !== next.split("|")[0]) { hideCard(); layout = { marks: [], capTop: false }; }
-      sig = next; turns = groupTurns(msgs, textOf ? { textOf } : {});
+      sig = next; turns = groupTurns(msgs, { ...(textOf ? { textOf } : {}), hiddenMis: hidden });
     }
     scheduleMeasure();
   }
 
   return {
     update, jumpTo, el: rail,
-    state: () => ({ visible: !rail.hidden, turns: turns.length, active, marks: layout.marks.map((m) => ({ ...m })), capTop: layout.capTop, hover }),
+    state: () => ({ visible: !rail.hidden, turns: turns.length, firstMis: turns.map((t) => t.firstMi), active, marks: layout.marks.map((m) => ({ ...m })), capTop: layout.capTop, hover }),
     destroy() { destroyed = true; delete rail.dataset.scrubbing; cancelSettle(); if (typeof offIdle === "function") offIdle(); ro?.disconnect(); scroller.removeEventListener("scroll", onScroll); win.removeEventListener("resize", scheduleMeasure); doc.removeEventListener("hmd-autohide", onAutoHide); rail.remove(); },
   };
 }

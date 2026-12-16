@@ -3100,6 +3100,26 @@ body.win-effect-live:not(.glass) .dock-body[data-pbg]:not([data-pbg="none"]) > .
 body.win-effect-live:not(.glass) .dock-pane[data-tone="side"] > .dock-body[data-pbg]:not([data-pbg="none"]) > .pbg-veil { --pbg-tint: color-mix(in srgb, var(--panel) 70%, transparent); }
 .dock-body[data-pbg]:not([data-pbg="none"]) > .dpanel, .dock-body[data-pbg]:not([data-pbg="none"]) .chat-scroll { background: transparent; }
 
+/* v1.3.x Left / Right Sidebar ZONE backgrounds: ONE static layer on the whole outer sidebar column (.zbg-host = the
+   element Auto-Hide slides, so the layer travels with it). It spans every docked panel; each pane goes translucent so
+   the zone shows through while text stays legible. Static only: no backdrop-filter, no hover will-change (DESIGN_RULES 1.9). */
+.zbg-host { position: relative; isolation: isolate; }
+.zbg-host > .zbg-layer { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; background-color: var(--panel); }
+.zbg-host > .zbg-layer > .zbg-veil { position: absolute; inset: 0; pointer-events: none; background: rgba(0, 0, 0, var(--bg-dim)); }
+.zbg-host[data-zbg] > .ah-bg-clip { display: none !important; } /* the zone replaces the mirrored global slice */
+.dock-cell.ah-cell > .ah-panel.zbg-host:not([data-zbg="none"]) { background-color: transparent; }
+.zbg-host:not([data-zbg="none"]) { --zbg-card: color-mix(in srgb, var(--panel) 58%, transparent); }
+body.glass .zbg-host:not([data-zbg="none"]) { --zbg-card: color-mix(in srgb, var(--panel) min(58%, var(--panel-alpha-pct)), transparent); }
+body .zbg-host[data-zbg]:not([data-zbg="none"]) .dock-pane,
+body .zbg-host[data-zbg]:not([data-zbg="none"]) .dock-pane[data-tone="side"] { background: var(--zbg-card); backdrop-filter: none; -webkit-backdrop-filter: none; }
+/* a single-pane sidebar column: the pane IS the host, so its own background sits under the layer - tint in the veil instead */
+body .dock-pane.zbg-host[data-zbg]:not([data-zbg="none"]),
+body .dock-pane.zbg-host[data-zbg]:not([data-zbg="none"])[data-tone="side"] { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.dock-pane.zbg-host[data-zbg]:not([data-zbg="none"]) > .zbg-layer > .zbg-veil { background: linear-gradient(var(--zbg-card), var(--zbg-card)), linear-gradient(rgba(0, 0, 0, var(--bg-dim)), rgba(0, 0, 0, var(--bg-dim))); }
+body .zbg-host[data-zbg="none"] .dock-pane, body .zbg-host[data-zbg="none"] .dock-pane[data-tone="side"],
+body .dock-pane.zbg-host[data-zbg="none"], body .dock-pane.zbg-host[data-zbg="none"][data-tone="side"] { background: var(--panel); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.zbg-host[data-zbg]:not([data-zbg="none"]) .dock-body > .dpanel { background: transparent; }
+
 /* Settings › Global Background & Folder Slideshow + Per-Panel Backgrounds */
 .bgs-sec .bgs-folder .key-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
 .bgs-sec .grid3 { margin-top: 8px; grid-template-columns: 1.5fr 1fr 1fr; }

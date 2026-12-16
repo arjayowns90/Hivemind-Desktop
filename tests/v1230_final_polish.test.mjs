@@ -17,11 +17,11 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { projectPillState, chatHeaderModel, importSourceLabel, IMPORTED_PILL_LABEL, composerPlaceholder, COMPOSER_PLACEHOLDER, IMPORTED_FORK_PLACEHOLDER } from "../web/chat_header.js";
 import { createRefreshButton, REFRESH_TIMEOUT_MS } from "../web/refresh_button.js";
-import { effectivePanelBg, panelBgSummary, fmtHang, shuffledOrder, slideUrl, bgPanelId as webPanelId, HANG_PRESETS, TRANSITIONS, createBackgrounds } from "../web/bg_slideshow.js";
+import { effectiveZoneBg, zoneBgSummary, fmtHang, shuffledOrder, slideUrl, bgZoneId as webZoneId, HANG_PRESETS, TRANSITIONS, createBackgrounds } from "../web/bg_slideshow.js";
 import { usageRows, weeklyResetPassed } from "../web/usage_chart.js";
 import { panelMenu } from "../web/menu_items.js";
 import {
-  listSlideFolder, resolveSlideFile, isSafeImageName, normalizeSlideshow, normalizePanelBackgrounds, migrateBackgrounds, allowedSlideFolders, bgPanelId, SLIDE_EXTS,
+  listSlideFolder, resolveSlideFile, isSafeImageName, normalizeSlideshow, normalizeZoneBackgrounds, migrateBackgrounds, allowedSlideFolders, bgZoneId, SLIDE_EXTS,
 } from "../server/backgrounds.mjs";
 import { parseOauthUsage, fetchClaudeOauthUsage, readClaudeOauthToken, OAUTH_USAGE_URL, OAUTH_USAGE_BETA } from "../server/claude_oauth_usage.mjs";
 import { buildTelemetry, normalizeReading, createTelemetry, withTimeout, PROBE_TIMEOUT_MS } from "../server/telemetry.mjs";
@@ -129,65 +129,65 @@ describe("v1.2.30 (b) folder slideshow validation + per-panel backgrounds", () =
     let linked = false; try { fs.symlinkSync(path.join(root, "secret.png"), path.join(folder, "link.png")); linked = true; } catch { /* no symlink rights */ }
     if (linked) { assert.throws(() => resolveSlideFile(folder, "link.png"), (e) => e.status === 403); fs.unlinkSync(path.join(folder, "link.png")); }
   });
-  test("settings validation: slideshow + per-panel overrides, aliases, reset to global, lenient migration", () => {
+  test("settings validation: slideshow + zone overrides, aliases, reset to global, lenient migration", () => {
     const g = normalizeSlideshow({ folder, intervalSec: 300, transition: "kenburns", transitionMs: 900, order: "sequential", paused: true });
     assert.deepEqual(g, { folder, intervalSec: 300, transition: "kenburns", transitionMs: 900, order: "sequential", paused: true, includeSubfolders: true });
     assert.throws(() => normalizeSlideshow({ folder: path.join(root, "nope") }), /not found/);
     assert.throws(() => normalizeSlideshow({ intervalSec: 2 }), /intervalSec/);
     assert.throws(() => normalizeSlideshow({ transition: "spin" }), /transition/);
-    let pb = normalizePanelBackgrounds({ chat: { mode: "slideshow", folder, intervalSec: 15 }, sidebar: { mode: "none" }, usage: { mode: "slideshow", folder } });
-    assert.deepEqual(Object.keys(pb).sort(), ["charts", "chat", "threads"]);
-    assert.deepEqual(pb.chat, { mode: "slideshow", folder, intervalSec: 15 });
-    pb = normalizePanelBackgrounds({ chat: null, threads: { mode: "global" } }, pb); // reset = override removed
-    assert.deepEqual(Object.keys(pb), ["charts"]);
-    assert.throws(() => normalizePanelBackgrounds({ nope: { mode: "none" } }), /unknown panel/);
-    assert.throws(() => normalizePanelBackgrounds({ chat: { mode: "image" } }), /upload/);
-    assert.throws(() => normalizePanelBackgrounds({ chat: { mode: "slideshow" } }), /folder/);
-    assert.equal(bgPanelId("sidebar"), "threads"); assert.equal(bgPanelId("usage"), "charts"); assert.equal(bgPanelId("../x"), null);
-    const m = migrateBackgrounds({ bgMode: "warp", bgSlideshow: { intervalSec: -4, folder: "C:\\gone", transition: "blur" }, panelBackgrounds: { chat: { mode: "slideshow", folder: "C:\\gone" }, bogus: { mode: "none" }, bees: { mode: "spin" } } });
+    let zb = normalizeZoneBackgrounds({ main_chat: { mode: "slideshow", folder, intervalSec: 15 }, left: { mode: "none" }, right_sidebar: { mode: "slideshow", folder } });
+    assert.deepEqual(Object.keys(zb).sort(), ["left_sidebar", "main_chat", "right_sidebar"]);
+    assert.deepEqual(zb.main_chat, { mode: "slideshow", folder, intervalSec: 15 });
+    zb = normalizeZoneBackgrounds({ chat: null, left_sidebar: { mode: "global" } }, zb); // reset = override removed
+    assert.deepEqual(Object.keys(zb), ["right_sidebar"]);
+    assert.throws(() => normalizeZoneBackgrounds({ bees: { mode: "none" } }), /unknown zone/, "per-card targets are refused");
+    assert.throws(() => normalizeZoneBackgrounds({ main_chat: { mode: "image" } }), /upload/);
+    assert.throws(() => normalizeZoneBackgrounds({ main_chat: { mode: "slideshow" } }), /folder/);
+    assert.equal(bgZoneId("left"), "left_sidebar"); assert.equal(bgZoneId("chat"), "main_chat"); assert.equal(bgZoneId("../x"), null); assert.equal(bgZoneId("__proto__"), null);
+    const m = migrateBackgrounds({ bgMode: "warp", bgSlideshow: { intervalSec: -4, folder: "C:\\gone", transition: "blur" }, zoneBackgrounds: { main_chat: { mode: "slideshow", folder: "C:\\gone" }, bogus: { mode: "none" }, right_sidebar: { mode: "spin" } } });
     assert.equal(m.bgMode, "none"); assert.equal(m.bgSlideshow.intervalSec, 60); assert.equal(m.bgSlideshow.transition, "blur");
-    assert.deepEqual(Object.keys(m.panelBackgrounds), ["chat"]);
-    assert.deepEqual(allowedSlideFolders({ bgSlideshow: { folder: "A" }, panelBackgrounds: { chat: { folder: "B" }, bees: { mode: "none" } } }), ["A", "B"]);
+    assert.deepEqual(Object.keys(m.zoneBackgrounds), ["main_chat"]);
+    assert.deepEqual(allowedSlideFolders({ bgSlideshow: { folder: "A" }, zoneBackgrounds: { main_chat: { folder: "B" }, left_sidebar: { mode: "none" } }, panelBackgrounds: { bees: { folder: "LEGACY" } } }), ["A", "B"], "legacy per-card folders are no longer streamed");
   });
-  test("StateStore persists bgMode / bgSlideshow / panelBackgrounds and resets a panel to global", () => {
+  test("StateStore persists bgMode / bgSlideshow / zoneBackgrounds and resets a zone to global", () => {
     const dataDir = path.join(root, "store");
     const store = new StateStore({ dataDir, swarmStatePath: path.join(dataDir, "swarm.json") });
-    assert.equal(store.state.settings.bgMode, "none"); assert.deepEqual(store.state.settings.panelBackgrounds, {});
+    assert.equal(store.state.settings.bgMode, "none"); assert.deepEqual(store.state.settings.zoneBackgrounds, {});
     assert.throws(() => store.updateSettings({ bgMode: "slideshow" }), /folder/);
-    store.updateSettings({ bgMode: "slideshow", bgSlideshow: { folder, intervalSec: 30 }, panelBackgrounds: { chat: { mode: "slideshow", folder }, bees: { mode: "none" } } });
-    store.setPanelBackgroundImage("models", { imagePath: "models.png", imageVersion: 5 });
+    assert.throws(() => store.updateSettings({ panelBackgrounds: { bees: { mode: "none" } } }), /zone backgrounds/, "per-card patches are refused");
+    store.updateSettings({ bgMode: "slideshow", bgSlideshow: { folder, intervalSec: 30 }, zoneBackgrounds: { main_chat: { mode: "slideshow", folder }, right_sidebar: { mode: "none" } } });
+    store.setPanelBackgroundImage("left_sidebar", { imagePath: "z-left_sidebar.png", imageVersion: 5 }, "zone");
     const again = new StateStore({ dataDir, swarmStatePath: path.join(dataDir, "swarm.json") });
     assert.equal(again.state.settings.bgMode, "slideshow"); assert.equal(again.state.settings.bgSlideshow.intervalSec, 30);
-    assert.deepEqual(Object.keys(again.state.settings.panelBackgrounds).sort(), ["bees", "chat", "models"]);
-    again.updateSettings({ panelBackgrounds: { chat: null } });
-    again.setPanelBackgroundImage("models", null);
-    assert.deepEqual(Object.keys(again.state.settings.panelBackgrounds), ["bees"]);
+    assert.deepEqual(Object.keys(again.state.settings.zoneBackgrounds).sort(), ["left_sidebar", "main_chat", "right_sidebar"]);
+    again.updateSettings({ zoneBackgrounds: { main_chat: null } });
+    again.setPanelBackgroundImage("left_sidebar", null, "zone");
+    assert.deepEqual(Object.keys(again.state.settings.zoneBackgrounds), ["right_sidebar"]);
   });
-  test("client helpers: effective panel background falls back to global; summaries; hang presets; shuffle", () => {
-    const s = { bgSlideshow: { folder: "G", intervalSec: 300, transition: "slide" }, panelBackgrounds: { chat: { mode: "slideshow", folder: "C" }, bees: { mode: "none" }, models: { mode: "image", imagePath: "models.png", imageVersion: 2 } } };
-    assert.deepEqual(effectivePanelBg("threads", s), { source: "global" });
-    const c = effectivePanelBg("chat", s); assert.deepEqual([c.mode, c.folder, c.intervalSec, c.transition], ["slideshow", "C", 300, "slide"]);
-    assert.equal(panelBgSummary("bees", s), "None (solid)"); assert.equal(panelBgSummary("models", s), "Custom image"); assert.equal(panelBgSummary("plan", s), "Global");
-    assert.equal(panelBgSummary("chat", s), "Slideshow · C · 5m");
+  test("client helpers: effective zone background falls back to global; summaries; hang presets; shuffle", () => {
+    const s = { bgSlideshow: { folder: "G", intervalSec: 300, transition: "slide", includeSubfolders: false }, zoneBackgrounds: { main_chat: { mode: "slideshow", folder: "C" }, right_sidebar: { mode: "none" }, left_sidebar: { mode: "image", imagePath: "z-left_sidebar.png", imageVersion: 2 } } };
+    assert.deepEqual(effectiveZoneBg("left_sidebar", { zoneBackgrounds: {} }), { source: "global" });
+    const c = effectiveZoneBg("main_chat", s); assert.deepEqual([c.mode, c.folder, c.intervalSec, c.transition], ["slideshow", "C", 300, "slide"]);
+    assert.equal(zoneBgSummary("right_sidebar", s), "None (solid)"); assert.equal(zoneBgSummary("left_sidebar", s), "Custom image"); assert.equal(zoneBgSummary("left_sidebar", {}), "Global");
+    assert.equal(zoneBgSummary("main_chat", s), "Slideshow · C · 5m");
     assert.deepEqual(HANG_PRESETS.map(([, l]) => l), ["15s", "30s", "1m", "5m", "15m", "30m", "1h"]);
     assert.deepEqual(TRANSITIONS.map(([k]) => k), ["crossfade", "kenburns", "slide", "blur", "instant"]);
     assert.equal(fmtHang(90), "1m 30s"); assert.equal(fmtHang(5400), "1h 30m");
     const o = shuffledOrder(10, (() => { let x = 0.3; return () => (x = (x * 9301 + 0.49297) % 1); })()); assert.deepEqual([...o].sort((a, b) => a - b), [...Array(10).keys()]);
     assert.equal(slideUrl("C:\\P", "a b.png"), "/api/bg/image?folder=C%3A%5CP&name=a%20b.png");
-    assert.equal(webPanelId("usage"), "charts");
+    assert.equal(webZoneId("right"), "right_sidebar");
   });
-  test("right-click Background ▸ menu on every dock panel (Reset only with an override; text menus untouched)", () => {
-    let settings = { panelBackgrounds: {} };
+  test("right-click Background ▸ menu: a panel outside the sidebars only offers Global (zone menus: tests/v138_zone_backgrounds.test.mjs)", () => {
+    const settings = { zoneBackgrounds: {} };
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => settings, doc: { addEventListener() {}, body: { dataset: {} }, getElementById: () => null, querySelector: () => null } });
     const ctx = { panelBackground: (id) => bg.menu(id), paneState: () => ({}) };
     for (const id of ["threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal"]) {
       const items = panelMenu(id, ctx); assert.equal(items[0].label, "Background", id);
-      assert.deepEqual(items[0].submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label), ["Set panel image…", "Set panel slideshow folder…", "Background & slideshow settings…", "Set global background image / slideshow…"]);
+      const labels = items[0].submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label);
+      assert.ok(labels.includes("Global: Set image / slideshow…"), id);
+      assert.ok(!labels.some((l) => /panel image|panel slideshow/i.test(l)), `${id}: no per-card items`);
     }
-    // v1.2.30: chat panes get the Chat -> Project -> Global menu instead (tests/v1230_bg_hierarchy.test.mjs)
-    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Global: Set image / slideshow…"), id);
-    settings = { panelBackgrounds: { bees: { mode: "none" } } };
-    assert.ok(panelMenu("bees", ctx)[0].submenu.some((x) => x.label === "Reset panel to global background" && !x.hidden));
+    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Main Chat: Set image…"), id);
     assert.equal(panelMenu("bees", { paneState: () => ({}) })[0].label, "Pop out window ↗", "no Background item without the controller (older callers unchanged)");
     const app = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
     assert.ok(app.includes("panelBackground: (id) => backgrounds.menu(id)"));
@@ -329,7 +329,7 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     // Fable's weekly window reset a minute ago (the CLI has not run since): must read 0 %, not vanish
     const sec = (ms) => Math.round(ms / 1000);
     fs.writeFileSync(path.join(demo.dataDir, "rl-fable.json"), JSON.stringify({ at: sec(Date.now() - 8 * 864e5), model: "claude-fable-5-2", rate_limits: { seven_day: { used_percentage: 97, resets_at: sec(Date.now() - 60_000) }, five_hour: { used_percentage: 12, resets_at: sec(Date.now() + 3 * 3600e3) } } }));
-    store.updateSettings({ panelBackgrounds: { chat: { mode: "slideshow", folder, intervalSec: 15, transition: "crossfade" } } });
+    store.updateSettings({ zoneBackgrounds: { main_chat: { mode: "slideshow", folder, intervalSec: 15, transition: "crossfade" } } });
     H = { "x-hivemind-token": demo.app.accessToken };
   });
   after(async () => { const removed = await page?.close(); assert.notEqual(removed, false, "temp Chrome profile removed"); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); rmDirRetry(imgRoot); });
@@ -346,16 +346,18 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     assert.equal(await st(`/api/bg/folder?folder=${encodeURIComponent(imgRoot)}`), 403, "a folder the user did not pick");
     assert.equal(await st(`/api/bg/image?folder=${encodeURIComponent(path.join(folder, ".."))}&name=secret.png`), 403);
     assert.equal((await fetch(u(`/api/bg/folder?folder=${encodeURIComponent(folder)}`))).status, 401, "token required");
-    const bad = await fetch(u("/api/settings"), { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ panelBackgrounds: { chat: { mode: "slideshow", folder: path.join(imgRoot, "missing") } } }) });
+    const bad = await fetch(u("/api/settings"), { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ zoneBackgrounds: { main_chat: { mode: "slideshow", folder: path.join(imgRoot, "missing") } } }) });
     assert.equal(bad.status, 400);
-    // per-panel uploaded image -> mode "image"; clear -> back to global
+    // zone uploaded image -> mode "image"; clear -> back to global; per-card "panel" uploads are refused
     const dataUrl = `data:image/png;base64,${makePng(64, 40, [20, 40, 90], [90, 160, 220]).toString("base64")}`;
-    const up = await (await fetch(u("/api/bg/panel-image"), { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ panelId: "bees", dataUrl }) })).json();
-    assert.equal(up.panelBackgrounds.bees.mode, "image"); assert.equal(up.panelBackgrounds.bees.imagePath, "bees.png");
-    assert.equal((await fetch(u("/api/bg/panel-image?panel=bees"), { headers: H })).status, 200);
-    const cl = await (await fetch(u("/api/bg/panel-image"), { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ panelId: "bees", clear: true }) })).json();
-    assert.equal(cl.panelBackgrounds.bees, undefined);
-    const fake = await fetch(u("/api/bg/panel-image"), { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ panelId: "bees", dataUrl: `data:image/png;base64,${Buffer.from("<script>").toString("base64")}` }) });
+    const J = { ...H, "content-type": "application/json" };
+    assert.equal((await fetch(u("/api/bg/panel-image"), { method: "POST", headers: J, body: JSON.stringify({ panelId: "bees", dataUrl }) })).status, 400, "per-card upload refused");
+    const up = await (await fetch(u("/api/bg/panel-image"), { method: "POST", headers: J, body: JSON.stringify({ scope: "zone", targetId: "right_sidebar", dataUrl }) })).json();
+    assert.equal(up.zoneBackgrounds.right_sidebar.mode, "image"); assert.equal(up.zoneBackgrounds.right_sidebar.imagePath, "z-right_sidebar.png");
+    assert.equal((await fetch(u("/api/bg/panel-image?scope=zone&id=right_sidebar"), { headers: H })).status, 200);
+    const cl = await (await fetch(u("/api/bg/panel-image"), { method: "POST", headers: J, body: JSON.stringify({ scope: "zone", targetId: "right_sidebar", clear: true }) })).json();
+    assert.equal(cl.zoneBackgrounds.right_sidebar, undefined);
+    const fake = await fetch(u("/api/bg/panel-image"), { method: "POST", headers: J, body: JSON.stringify({ scope: "zone", targetId: "right_sidebar", dataUrl: `data:image/png;base64,${Buffer.from("<script>").toString("base64")}` }) });
     assert.equal(fake.status, 415);
   });
 
@@ -384,26 +386,27 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     await page.hoverAt(pos.x, pos.y);
     await page.waitFor(`document.querySelectorAll(".ctx-menu").length >= 2`, 5000);
     const sub = JSON.parse(await page.evaluate(`JSON.stringify([...document.querySelectorAll(".ctx-menu")][1].innerText)`));
-    for (const l of ["This chat: Set image…", "This chat: Set slideshow folder…", "Global: Set image / slideshow…", "Background & slideshow settings…"]) assert.ok(sub.includes(l), l);
+    for (const l of ["This chat: Set image…", "This chat: Set slideshow folder…", "Main Chat: Set image…", "Global: Set image / slideshow…", "Background & slideshow settings…"]) assert.ok(sub.includes(l), l);
     await sleep(250);
     fs.mkdirSync(proofDir, { recursive: true });
     await page.screenshot(path.join(proofDir, "v1230_header_imported_bg_proof.png"));
     assert.deepEqual(page.errors, []);
   });
 
-  test("proof 2: Settings › Appearance & Customizer — Global Folder Slideshow + Per-Panel Backgrounds", async () => {
-    const r = await fetch(`${demo.url}/api/settings`, { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ bgMode: "slideshow", bgSlideshow: { folder, intervalSec: 300, transition: "kenburns", transitionMs: 1500, order: "shuffle" }, panelBackgrounds: { bees: { mode: "none" }, charts: { mode: "slideshow", folder, intervalSec: 900, transition: "blur" } } }) });
+  test("proof 2: Settings › Appearance & Customizer — Global Folder Slideshow + Zone Backgrounds", async () => {
+    const r = await fetch(`${demo.url}/api/settings`, { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ bgMode: "slideshow", bgSlideshow: { folder, intervalSec: 300, transition: "kenburns", transitionMs: 1500, order: "shuffle" }, zoneBackgrounds: { left_sidebar: { mode: "none" }, right_sidebar: { mode: "slideshow", folder, intervalSec: 900, transition: "blur" } } }) });
     assert.equal(r.status, 200);
     await page.waitFor(`document.body.dataset.bgSlides === "on"`, 15000);
     // the open right-click submenu's "Background & slideshow settings…" opens Settings focused on the global section
     await page.evaluate(`(() => { const it = [...document.querySelectorAll(".ctx-menu .ctx-item")].find((b) => /Global: Set image/.test(b.textContent)); it.click(); return true; })()`);
-    await page.waitFor(`!!document.querySelector("#modalBack [data-bg-global]") && !!document.querySelector("#modalBack [data-pbg-list]")`, 10000);
+    await page.waitFor(`!!document.querySelector("#modalBack [data-bg-global]") && !!document.querySelector("#modalBack [data-zbg-list]")`, 10000);
     await page.waitFor(`document.body.dataset.bgSlides === "on" && /Image \\d+ of 4/.test(document.querySelector("[data-bgs-status]")?.textContent || "")`, 15000);
-    const ui = JSON.parse(await page.evaluate(`JSON.stringify({ hang: [...document.querySelectorAll("[data-bgs-hang]")].map((b) => b.textContent), on: document.querySelector("[data-bgs-hang].on")?.textContent, tr: [...document.querySelector("[data-bgs-trans]").options].map((o) => o.textContent), trv: document.querySelector("[data-bgs-trans]").value, mode: document.querySelector("[data-bgmode].on")?.textContent, rows: [...document.querySelectorAll("[data-pbg-row]")].map((r) => r.dataset.pbgRow + "=" + r.querySelector(".pbg-state").textContent), btns: ["[data-bgs-prev]", "[data-bgs-pause]", "[data-bgs-next]"].map((s) => !!document.querySelector(s)), focused: document.querySelector("[data-bg-global]").classList.contains("bg-focus") })`));
+    const ui = JSON.parse(await page.evaluate(`JSON.stringify({ hang: [...document.querySelectorAll("[data-bgs-hang]")].map((b) => b.textContent), on: document.querySelector("[data-bgs-hang].on")?.textContent, tr: [...document.querySelector("[data-bgs-trans]").options].map((o) => o.textContent), trv: document.querySelector("[data-bgs-trans]").value, mode: document.querySelector("[data-bgmode].on")?.textContent, rows: [...document.querySelectorAll("[data-zbg-row]")].map((r) => r.dataset.zbgRow + "=" + r.querySelector(".pbg-state").textContent), btns: ["[data-bgs-prev]", "[data-bgs-pause]", "[data-bgs-next]"].map((s) => !!document.querySelector(s)), focused: document.querySelector("[data-bg-global]").classList.contains("bg-focus") })`));
     assert.deepEqual(ui.hang, ["15s", "30s", "1m", "5m", "15m", "30m", "1h"]); assert.equal(ui.on, "5m");
     assert.deepEqual(ui.tr, ["Crossfade", "Ken Burns zoom", "Slide", "Blur dissolve", "Instant"]); assert.equal(ui.trv, "kenburns");
     assert.equal(ui.mode, "Folder slideshow"); assert.deepEqual(ui.btns, [true, true, true]); assert.equal(ui.focused, true);
-    assert.ok(ui.rows.includes("chat=Slideshow · slides · 15s") && ui.rows.includes("bees=None (solid)") && ui.rows.includes("threads=Global") && ui.rows.includes("charts=Slideshow · slides · 15m"), ui.rows.join(" | "));
+    assert.ok(ui.rows.includes("main_chat=Slideshow · slides (+ subfolders) · 15s") && ui.rows.includes("left_sidebar=None (solid)") && ui.rows.includes("right_sidebar=Slideshow · slides (+ subfolders) · 15m"), ui.rows.join(" | "));
+    assert.equal(ui.rows.length, 3, "exactly the three zones (no per-card rows)");
     // scroll so the whole global section + the per-panel list are on screen
     await page.evaluate(`(() => { const body = document.querySelector("#modalBack .set-body"); const g = document.querySelector("[data-bg-global]"); body.scrollTop += g.getBoundingClientRect().top - body.getBoundingClientRect().top - 22; return true; })()`);
     await sleep(400);
