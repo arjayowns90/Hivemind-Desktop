@@ -1325,10 +1325,24 @@ export class Orchestrator {
       let streamEnded = false;
       const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
       try {
+        // v1.3.8: agy.exe (Gemini 4 Neon / Google Claude) strictly gates ReadFile to cwd + --add-dir in headless
+        // read-only mode. Whenever the prompt or thread has attached images saved under <dataDir>/attachments,
+        // pass ONLY that attachments subfolder (never <dataDir> itself) so Neon/Queen/Direct/workers can read them.
+        const effectiveAddDirs = Array.isArray(addDirs) ? [...addDirs] : [];
+        if (this.store?.dataDir) {
+          const attDir = path.join(this.store.dataDir, "attachments");
+          const pLow = String(prompt || "").toLowerCase();
+          const hasAtt = pLow.includes(attDir.toLowerCase())
+            || pLow.includes(attDir.replace(/\\/g, "/").toLowerCase())
+            || Boolean(threadId && (this.store.getMessages?.(threadId) || []).some((m) => Array.isArray(m?.meta?.attachments) && m.meta.attachments.length > 0));
+          if (hasAtt && fs.existsSync(attDir) && !effectiveAddDirs.some((d) => insideFolder(attDir, d))) {
+            effectiveAddDirs.push(attDir);
+          }
+        }
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
-          ...(Array.isArray(addDirs) && addDirs.length ? { addDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders
+          ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
           onEvent: (ev) => {
             // v1.2.19: a Queen / Direct reply never shows a raw (or half-streamed) <!--hmd-next: ...--> tag
             if ((role === "queen" || role === "direct") && ev?.type === "text" && typeof ev.text === "string") {

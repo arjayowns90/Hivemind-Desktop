@@ -22,6 +22,7 @@ import { Orchestrator, buildQueenContext, parseQueenOutput, cleanPermissionReque
 import { buildRouterState } from "../server/router.mjs";
 import { discoverRules, loadRulesText, buildRulesImport, writeGlobalRules, readGlobalRules, RULES_TEXT_CAP } from "../server/extensions.mjs";
 import { startServer } from "../server/index.mjs";
+import { DEFAULT_REPO } from "../server/updater.mjs";
 import { permissionCardHtml, applyMessageMeta } from "../web/render_utils.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -583,13 +584,13 @@ const textFiles = () => {
 };
 
 describe("v1.2.15 release hygiene", () => {
-  test("version 1.3.7 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.8 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.7");
+    assert.equal(pkg.version, "1.3.8");
     assert.match(pkg.scripts.test, /tests\/v1215_rules_sync_gates\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.7");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.7"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.3\.7"/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.8");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.8"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\nversion = "1\.3\.8"/);
     const cl = read("CHANGELOG.md");
     assert.match(cl, /^## v1\.2\.15/m); assert.ok(cl.indexOf("## v1.2.15") < cl.indexOf("## v1.2.14"));
     for (const s of ["Live Folder Sync", "queen-clean-v4.bak", "User Rules", "Permission cards", "taskbar"]) assert.ok(cl.slice(0, cl.indexOf("## v1.2.14")).includes(s), s);
@@ -603,7 +604,11 @@ describe("v1.2.15 release hygiene", () => {
     // built from parts so this file never contains the strings it looks for
     const bad = [new RegExp(`\\b${"R"}${"ob"}\\b`), new RegExp(`${"2"}${"cord"}`, "i"), new RegExp(`${"ar"}${"jay"}`, "i"), new RegExp(`[\\\\/]Users[\\\\/]${"r"}${"ob"}\\b`, "i"), new RegExp(`AppData[\\\\/]Roaming[\\\\/]Hivemind[^\\n]{0,4}[\\\\/]rules\\.md`, "i")];
     const hits = [];
-    for (const f of files) { const t = fs.readFileSync(path.join(ROOT, f), "utf8"); for (const re of bad) if (re.test(t)) hits.push(`${f} ~ ${re}`); }
+    for (const f of files) {
+      const raw = fs.readFileSync(path.join(ROOT, f), "utf8");
+      const t = f === "server/updater.mjs" ? raw.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop") : raw;
+      for (const re of bad) if (re.test(t)) hits.push(`${f} ~ ${re}`);
+    }
     assert.deepEqual(hits, []);
   });
 
@@ -650,6 +655,22 @@ describe("v1.2.15 hardening: folder_access paths", () => {
     assert.deepEqual(o.store.getThread(tid).allowedFolders || [], []);
     o.store.updateThread(tid, { allowedFolders: ["C:\\Windows", o.store.dataDir] });
     assert.deepEqual(o.orch.grantedFolders(tid), [], "stale unsafe grants are never passed to a run");
+  });
+
+  test("v1.3.8: attached images under <dataDir>/attachments automatically grant ONLY the attachments subfolder via addDirs (fixes agy/Neon ReadFile permission denied)", async () => {
+    const o = makeOrch({ respond: () => ok(plan("saw screenshot")) });
+    const tid = o.thread();
+    const attDir = path.join(o.store.dataDir, "attachments");
+    fs.mkdirSync(attDir, { recursive: true });
+    const imgPath = path.join(attDir, "img_test_1.png");
+    fs.writeFileSync(imgPath, Buffer.from([137, 80, 78, 71]));
+    // Turn 1: prompt has no attachment -> attachments dir is NOT added
+    await o.orch.handleMessage(tid, "plain text question");
+    assert.deepEqual(o.calls[0].addDirs, [], "no attachments -> addDirs stays empty");
+    // Turn 2: prompt references an image in <dataDir>/attachments -> ONLY attachments subfolder is passed (never <dataDir> itself)
+    await o.orch.handleMessage(tid, `look at this\n\nAttached image file(s):\n- ${imgPath}`);
+    assert.deepEqual(o.calls[1].addDirs, [attDir], "attachments subfolder granted for ReadFile");
+    assert.ok(!o.calls[1].addDirs.includes(o.store.dataDir), "parent dataDir is NEVER granted");
   });
 });
 

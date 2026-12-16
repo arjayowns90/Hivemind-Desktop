@@ -131,13 +131,13 @@ describe("full-monitor click-through splash", () => {
 });
 
 describe("v1.2.17 release hygiene", () => {
-  test("version 1.3.7 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.8 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.7");
+    assert.equal(pkg.version, "1.3.8");
     assert.match(pkg.scripts.test, /tests\/v1217_group_fullsplash\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.7");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.7"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.7"/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.8");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.8"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.8"/);
     assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.0/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.17") > 0 && cl.indexOf("## v1.2.17") < cl.indexOf("## v1.2.16"));

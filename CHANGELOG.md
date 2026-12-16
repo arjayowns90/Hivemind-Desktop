@@ -2,6 +2,11 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.8
+
+**Gemini 4 Neon & Attached Screenshots**
+- **Fixed:** Gemini 4 Neon / Antigravity CLI runs (including Fast Coordinator) no longer fail with `tool permission denied: ReadFile` when you attach screenshots or images to a message — Hivemind Desktop now passes the read-only `attachments` subfolder via `--add-dir` automatically whenever a message or thread includes attachments (while keeping the rest of app data private).
+
 ## v1.3.7
 
 **Quick Launch Auto-Hide**
