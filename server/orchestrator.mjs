@@ -16,6 +16,7 @@ import { createStreamScrubber } from "./keystore.mjs";
 import { detectChatStartIntent, detectChoiceStartIntent, detectProtocolChange, detectChoiceProtocolChange, permissionTargetProtocol, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
 import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
+import { planWave, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -148,7 +149,7 @@ REPLY_TO_USER:
 
 DISPATCH_PLAN:
 \`\`\`json
-[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|image_gen|media_analysis|pdf_analysis|data_viz", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false}]
+[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|image_gen|media_analysis|pdf_analysis|data_viz", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false, "owns": ["<optional relative files/folders this bee will edit>"], "needs": [0], "contract": "<optional shared interface text, max 1500 chars>"}]
 \`\`\`
 
 PLANNED_OPS:
@@ -156,7 +157,7 @@ PLANNED_OPS:
 {"queenSignedOff": false, "ops": [{"op": "tick", "match": "<unique text of a planned.md item>"}, {"op": "append_wave", "title": "<wave title>", "items": ["..."]}]}
 \`\`\`
 
-Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work.
+Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work. For parallel editing jobs, optionally list "owns" (files/folders each bee edits), "needs" (0-based plan indices it depends on), and "contract" (shared interface, up to 1500 chars); overlapping or linked writers are combined automatically into one job before launch.
 
 Optional, when the user asks you to stop or redirect a running/queued bee, cancel a queued follow-up message, or undo the last turn's file changes via Checkpoint Undo, emit WORKER_ACTIONS (use the live bee id or name shown in Board):
 
@@ -537,9 +538,12 @@ export function parseQueenOutput(text) {
   const structured = markers.some((mk) => new RegExp(`^\\s*(?:#+\\s*)?\\**${mk}`, "m").test(s));
   let dispatch = extractJson(planSeg);
   if (!Array.isArray(dispatch)) dispatch = dispatch && Array.isArray(dispatch.workers) ? dispatch.workers : [];
-  dispatch = dispatch
-    .filter((d) => d && typeof d.task === "string" && d.task.trim())
-    .map((d) => ({
+  const filteredDispatch = dispatch.filter((d) => d && typeof d.task === "string" && d.task.trim());
+  dispatch = filteredDispatch.map((d, idx) => {
+    const owns = cleanOwns(d.owns);
+    const needs = cleanNeeds(d.needs, filteredDispatch.length, idx);
+    const contract = cleanContract(d.contract);
+    return {
       name: cleanBeeName(d.name), // v1.2.15: short readable bee name (null = generated from the task type)
       task: d.task.trim(),
       // v1.2.30: role "scout" (or taskType scout / read / audit) = a read-only Scout bee routed to the Scout model slot
@@ -551,7 +555,11 @@ export function parseQueenOutput(text) {
       loop: d.loop === true || d.isLoop === true,
       heavy: d.heavy === true,
       ...(d.gpu === true ? { gpu: true } : {}), // v1.2.32: real GPU work (the only items GPU / VRAM limits hold back)
-    }));
+      ...(owns.length ? { owns } : {}), // v1.3.20 Phase 1: declared relative files/folders
+      ...(needs.length ? { needs } : {}), // v1.3.20 Phase 1: 0-based plan dependencies
+      ...(contract ? { contract } : {}), // v1.3.20 Phase 1: Queen-written frozen shared contract
+    };
+  });
   const opsRaw = extractJson(opsSeg);
   const plannedOps = opsRaw && typeof opsRaw === "object"
     ? { queenSignedOff: opsRaw.queenSignedOff === true, ops: Array.isArray(opsRaw) ? opsRaw : (Array.isArray(opsRaw.ops) ? opsRaw.ops : []) }
@@ -801,6 +809,7 @@ export class Orchestrator {
     this.slotsInUse = 0;
     this.slotWaiters = [];
     this.guardWaiters = new Set(); // items held back by an anti-lockup guard (counted as queued)
+    this.depWaiters = new Set(); // v1.3.20: read-only reviewers waiting on a single writer BEFORE taking a slot
     // v1.2.2 Context meter inputs: getContextInputs({ project }) -> { skills, rules, mcpServers } (enabled lists).
     this.getContextInputs = getContextInputs;
     // v1.2.2 Direct Bee Steering: notes appended to queued bees, follow-ups / interrupts for buzzing bees.
@@ -1436,7 +1445,9 @@ export class Orchestrator {
     for (const w of ws) w.reject(new Error(reason));
     const gs = [...this.guardWaiters];
     for (const w of gs) w.reject(new Error(reason));
-    const n = ws.length + gs.length;
+    const ds = [...this.depWaiters];
+    for (const w of ds) w.reject(new Error(reason));
+    const n = ws.length + gs.length + ds.length;
     if (n) this.emit("orchestrator", { phase: "cancelled_queued", count: n, reason });
     return n;
   }
@@ -1759,8 +1770,10 @@ export class Orchestrator {
   launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree = null }) {
     const extraDirs = this.projectExtraFolders(project);
     const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
+    const contractSuffix = formatContractSuffix(item.contract);
+    const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
     const prompt = [
-      project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "",
+      project ? `Project: ${project.name} at ${runCwd}` : "",
       extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
       worktree ? worktreeNote(worktree) : "",
       `Task type: ${item.taskType}`,
@@ -1769,12 +1782,13 @@ export class Orchestrator {
       item.task,
       speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
+      contractSuffix,
     ].filter((x) => x !== "").join("\n");
     this.steerNotes.delete(workerId);
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
 
   /** v1.2.34: live step checklist on the message that started this batch (3+ steps only, else null). */
@@ -1833,9 +1847,32 @@ export class Orchestrator {
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
-  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null }) {
+  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     const results = [];
     const initialProtocol = this.store.getProtocol();
+    const wtEnabled = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
+    // v1.3.20 Phase 1: group overlapping/linked writable items before launch and wire single-writer reviewer waits.
+    const wave = planWave(items, { parallel: initialProtocol === "full_tilt", worktrees: wtEnabled });
+    items = wave.planned;
+    const singleWritableReuse = Boolean(reuseWorktree?.path && items.filter((it) => it && it.readOnly !== true).length === 1);
+    // Per-planned-index completion signal so a read-only reviewer can wait for its writer BEFORE taking a worker slot.
+    const settledSignals = items.map(() => {
+      let resolve; let done = false; let value = null;
+      const promise = new Promise((r) => { resolve = (v) => { if (!done) { done = true; value = v; r(v); } }; });
+      return { promise, resolve, isDone: () => done, getValue: () => value };
+    });
+    const waitForDep = (targetIdx, workerId) => {
+      const sig = settledSignals[targetIdx];
+      if (!sig || sig.isDone()) return Promise.resolve(sig?.getValue() || null);
+      return new Promise((resolve, reject) => {
+        const entry = {
+          workerId,
+          reject: (err) => { this.depWaiters.delete(entry); reject(err); },
+        };
+        this.depWaiters.add(entry);
+        sig.promise.then((val) => { this.depWaiters.delete(entry); resolve(val); });
+      });
+    };
     const projKey = projectWriteKey(project);
     const reserveProjectWrite = (wid) => {
       if (!projKey) return;
@@ -1884,13 +1921,16 @@ export class Orchestrator {
       const name = cleanBeeName(item.name) || nextBeeName(this.store.state?.workers, threadId, item.taskType);
       // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
       this.queuedIds.add(workerId);
-      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0 });
+      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
       const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
       const cleanupWorktree = async () => {
         if (!worktree || !this.worktrees || !project?.path) return;
-        try { await this.worktrees.remove(project.path, workerId); } catch { /* best effort */ }
+        // v1.3.20: never auto-delete a reused worktree that holds an earlier round's unmerged edits.
+        if (worktree.reused) { worktree = null; return; }
+        const ownerId = worktree.ownerId || workerId;
+        try { await this.worktrees.remove(project.path, ownerId); } catch { /* best effort */ }
         this.safeUpsertWorker({ id: workerId, worktreeRemovedAt: Date.now() });
         worktree = null;
       };
@@ -1899,6 +1939,31 @@ export class Orchestrator {
         release?.(); release = null; done();
         blocked(item, workerId, turn?.stopped ? "stopped by user" : "cancelled by user", true);
       };
+      let finalResult = null;
+      const pushResult = (r) => { finalResult = r; results.push(r); };
+      // v1.3.20: read-only reviewer waiting on a single writer pauses BEFORE taking any worker slot.
+      if (item.readOnly === true && Number.isInteger(item.waitForIndex) && item.waitForIndex >= 0 && item.waitForIndex < items.length) {
+        if (stopRequested() || this.store.getProtocol() === "end_now") {
+          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+        }
+        this.safeUpsertWorker({ id: workerId, waitReason: "Waiting for writer bee to finish" });
+        let depRes = null;
+        try { depRes = await waitForDep(item.waitForIndex, workerId); } catch {
+          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+        }
+        if (stopRequested() || this.store.getProtocol() === "end_now") {
+          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+        }
+        if (!depRes?.ok || depRes.blocked || depRes.stopped) {
+          done();
+          blocked(item, workerId, "skipped: writer bee did not finish cleanly");
+          settledSignals[idx]?.resolve(results[results.length - 1] || null);
+          return;
+        }
+        if (depRes.worktree?.cwd && fs.existsSync(depRes.worktree.cwd)) {
+          item = { ...item, reviewCwd: depRes.worktree.cwd };
+        }
+      }
       for (;;) {
         if (stopRequested()) { await bail(); return; }
         try { release = await this.acquireWorkerSlot(workerId); } catch (e) { release = null; if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
@@ -1959,10 +2024,15 @@ export class Orchestrator {
             const writes = !(manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly)));
             const otherDirectWriter = Boolean(writes && projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
             const wtAllowed = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
-            const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter);
+            const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter || singleWritableReuse);
             if (wantsWt) {
-              try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
-              if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, base: worktree.base, projectId: project.id || null, createdAt: worktree.createdAt } });
+              if (singleWritableReuse && reuseWorktree?.path && fs.existsSync(reuseWorktree.path)) {
+                worktree = { ...reuseWorktree, reused: true, ownerId: reuseWorktree.ownerId || reuseWorktree.workerId || workerId };
+              } else {
+                try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
+                if (worktree) worktree = { ...worktree, ownerId: workerId };
+              }
+              if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: worktree.ownerId || workerId, reused: Boolean(worktree.reused), projectId: project.id || null, createdAt: worktree.createdAt } });
               if (this.store.getProtocol() === "end_now") {
                 await cleanupWorktree();
                 release(); blocked(item, workerId, "protocol end_now: no new work"); return;
@@ -2024,11 +2094,11 @@ export class Orchestrator {
             const failReason = oneLine(res.error || res.stderr || "transient failure", 160);
             const prevProviderId = pick.providerId;
             const prevUsage = res.usage;
-            if (worktree && this.worktrees && project?.path) {
+            if (worktree && !worktree.reused && this.worktrees && project?.path) {
               // Discard half-finished attempt 1 worktree cleanly before replacement starts from clean base.
               await cleanupWorktree();
               try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
-              if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, base: worktree.base, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null });
+              if (worktree) { worktree = { ...worktree, ownerId: workerId }; this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: workerId, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null }); }
             }
             let nextItem = item;
             if (nextPick.scout) {
@@ -2058,42 +2128,68 @@ export class Orchestrator {
           if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
         }
         const userStopped = this.userStopped.has(workerId) || Boolean(res.userStopped);
-        // v1.3.0 worktree hygiene + diff --stat proof: prune failed/stopped and 0-diff empty worktrees automatically;
-        // NEVER auto-delete a worktree holding unmerged successful changes.
+        // v1.3.20: detect self-reported `BLOCKED: <question>` on the last line of scrubbed final text (never silently `done`).
+        const blockedQuestion = (!userStopped && !res.stopped && res.ok) ? extractBlockedQuestion(res.text) : null;
+        if (blockedQuestion) {
+          res = { ...res, ok: false, blocked: true, blockedByWorker: true, reason: blockedQuestion, error: blockedQuestion };
+          this.safeUpsertWorker({ id: workerId, status: "blocked", error: blockedQuestion });
+        }
+        // v1.3.0/v1.3.20 worktree hygiene + diff --stat proof: ALWAYS record diffStat BEFORE pruning (even on failed/blocked runs).
+        // Prune failed/stopped and 0-diff empty worktrees; NEVER auto-delete non-empty ok/blocked or reused worktrees.
         let wtMeta = null; let diffStat = null;
         if (worktree && this.worktrees && project?.path) {
-          if (!res.ok || res.stopped || userStopped) {
+          const wtOwnerId = worktree.ownerId || workerId;
+          let ds = null;
+          try { ds = await this.worktrees.diffStat(project.path, wtOwnerId); } catch { ds = null; }
+          if (ds) diffStat = { stat: ds.stat, files: ds.files, empty: Boolean(ds.empty) };
+          const keepBlocked = Boolean(res.blockedByWorker && ds && !ds.empty);
+          if ((!res.ok || res.stopped || userStopped) && !keepBlocked && !worktree.reused) {
+            await cleanupWorktree();
+          } else if (ds?.empty && !worktree.reused) {
             await cleanupWorktree();
           } else {
-            let ds = null;
-            try { ds = await this.worktrees.diffStat(project.path, workerId); } catch { ds = null; }
-            if (ds?.empty) {
-              await cleanupWorktree();
-            } else {
-              wtMeta = { branch: worktree.branch };
-              if (ds) diffStat = { stat: ds.stat, files: ds.files };
-            }
+            wtMeta = { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, ownerId: wtOwnerId, reused: Boolean(worktree.reused) };
           }
         }
-        results.push({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(wtMeta ? { worktree: wtMeta } : {}), ...(diffStat ? { diffStat } : {}) });
+        pushResult({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(wtMeta ? { worktree: wtMeta } : {}), ...(diffStat ? { diffStat } : {}) });
         stepDone(workerId);
         settled(results[results.length - 1]);
       } finally {
         if (holdsProjectWrite) releaseProjectWrite(workerId);
         release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId);
+        settledSignals[idx]?.resolve(finalResult);
       }
     };
+    const runOneSafe = async (item, idx) => { try { await runOne(item, idx); } finally { settledSignals[idx]?.resolve(null); } };
     try {
       if (initialProtocol === "full_tilt") {
         // Parallel, but never more than maxParallelWorkers at once (the slot pool queues the rest).
-        await Promise.all(items.map((it, i) => runOne(it, i)));
+        await Promise.all(items.map((it, i) => runOneSafe(it, i)));
       } else {
         for (let i = 0; i < items.length; i++) {
           if (turn?.stopped) break; // v1.2.15: a stopped turn starts no further bees
-          await runOne(items[i], i); // sequential: protocol re-checked before each start
+          await runOneSafe(items[i], i); // sequential: protocol re-checked before each start
         }
       }
-    } finally { steps?.finish(results); } // bees that never started are shown as skipped; nothing keeps spinning
+    } finally {
+      for (const sig of settledSignals) sig.resolve(null);
+      steps?.finish(results);
+    } // bees that never started are shown as skipped; nothing keeps spinning
+    // v1.3.20: zero-token post-batch overlap & out-of-claim audit (never auto-merges).
+    const audit = auditBatchChanges(results);
+    results.audit = audit;
+    if (wave.warnings.length) results.waveWarnings = wave.warnings;
+    if (audit.overlaps.length || audit.outOfClaim.length) {
+      const warnByWorker = new Map();
+      for (const o of audit.overlaps) {
+        const msg = `Overlap warning: ${o.file} edited by ${o.workers.length} bees`;
+        for (const w of o.workers) if (!warnByWorker.has(w.workerId)) warnByWorker.set(w.workerId, msg);
+      }
+      for (const c of audit.outOfClaim) {
+        if (!warnByWorker.has(c.workerId)) warnByWorker.set(c.workerId, `Edited outside claim: ${c.files[0]}${c.files.length > 1 ? ` (+${c.files.length - 1})` : ""}`);
+      }
+      for (const [wid, msg] of warnByWorker.entries()) this.safeUpsertWorker({ id: wid, overlapWarning: msg });
+    }
     if (begun) {
       let cp = null;
       try {
@@ -2508,7 +2604,7 @@ export class Orchestrator {
    * full output stays on the worker record.
    */
   workerDigest(text, max, workerId) {
-    const body = String(text || "").trim();
+    const body = neutralizeControlMarkers(String(text || "").trim());
     if (body.length <= max) return body;
     const headN = Math.min(900, Math.floor(max * 0.3));
     const note = `\n…[${body.length - max} chars omitted - full output on worker record ${workerId}]…\n`;
@@ -2523,7 +2619,7 @@ export class Orchestrator {
     return text ? `${text}\n\n(${r.error})` : String(r.error);
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null }) {
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
@@ -2557,6 +2653,8 @@ export class Orchestrator {
     // v1.2.32: a whole-batch review says so up front (kept outside the size-capped results bundle)
     if (failurePending == null) parts.push(`${CONSOLIDATED_REVIEW_MARK}: ${results.length} bee(s) of this batch finished${earlyReviewed ? ` (${earlyReviewed} more failed earlier and were already reviewed)` : ""}. Review them together in this one pass.`, "");
     parts.push(bundle);
+    const auditBlock = formatAuditBlock(audit);
+    if (auditBlock) parts.push("", auditBlock);
     // v1.3.0: when an earlier bee in this batch failed and had an advisory early review, include its failure summary
     // here so Deep Queen never silently drops it from the unified wave review / FULL TILT auto-rework plan.
     const earlierNotInBundle = (Array.isArray(earlyFailed) ? earlyFailed : []).filter((ef) => !results.includes(ef));
@@ -3319,6 +3417,7 @@ export class Orchestrator {
       buildPrompt: async ({ resuming }) => this.reviewPrompt({
         context: await ctxBuild({ resuming }), userText, results: reviewTargets, userStopped: userStoppedCount,
         autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
+        audit: results?.audit || null,
       }),
     });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
@@ -3329,10 +3428,39 @@ export class Orchestrator {
     if (typeof context?.commit === "function") context.commit(rv);
     if (rv.text) {
       const parsed = parseQueenOutput(rv.text);
-      const willAutoRework = canAutoRework && !turn?.stopped && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
+      // v1.3.20: if the exact same self-reported BLOCKED question repeats across rework rounds, stop and ask the user.
+      let repeatedBlocker = null;
+      if (turn) {
+        if (!turn.blockedQuestions) turn.blockedQuestions = new Set();
+        for (const r of results) {
+          if (r?.blockedByWorker && r.reason) {
+            const key = String(r.reason).trim().toLowerCase().replace(/\s+/g, " ");
+            if (turn.blockedQuestions.has(key)) repeatedBlocker = r.reason;
+            else turn.blockedQuestions.add(key);
+          }
+        }
+      }
+      // v1.3.20: check unique unmerged worktrees before auto-rework (1 = reuse directly; 2+ = pause and ask user to merge first).
+      const uniqueUnmergedWts = [];
+      const seenBranches = new Set();
+      for (const r of results) {
+        const b = r?.worktree?.branch;
+        if ((r.ok || r.blockedByWorker) && b && !seenBranches.has(b)) {
+          seenBranches.add(b);
+          uniqueUnmergedWts.push({ ...r.worktree, ownerId: r.worktree.ownerId || r.workerId });
+        }
+      }
+      const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false;
+      const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
       const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
       this.recordReviews(reviewTargets, parsed, rv.providerId);
+      if (repeatedBlocker) {
+        this.store.addMessage(threadId, { role: "system", text: `Auto-rework paused — the same blocker repeated: ${repeatedBlocker}` });
+      } else if (multiWtPause) {
+        const names = uniqueUnmergedWts.map((w) => w.branch).join(", ");
+        this.store.addMessage(threadId, { role: "system", text: `Auto-rework paused — ${uniqueUnmergedWts.length} unmerged branches exist (${names}). Merge them first so rework does not drop earlier changes.` });
+      }
       if (!research && this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, retry);
       const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
@@ -3346,20 +3474,29 @@ export class Orchestrator {
         const applyBrief = typeof retry?.withBrief === "function"
           ? retry.withBrief
           : (items) => (retry?.options?.webSearch || retry?.options?.deepResearch ? items.map((it) => ({ ...it, web: true })) : items);
-        // v1.3.0: Round 2 rework composition — if Round 1 left an unmerged worktree with changes, commit its snapshot
-        // and base Round 2's worktree off Round 1's branch so Round 1's changes are preserved instead of discarded.
+        // v1.3.20: if Round 1 left 1 unmerged worktree, REUSE that same folder/branch instead of creating a new branch pile-up.
+        // (2+ unmerged worktrees paused above so we never silently drop all but the last branch.)
+        const reuseWt = (uniqueUnmergedWts.length === 1 && uniqueUnmergedWts[0].path && fs.existsSync(uniqueUnmergedWts[0].path))
+          ? uniqueUnmergedWts[0]
+          : null;
         let reworkBaseRef = null;
-        const unmergedWts = results.filter((r) => r.ok && r.worktree?.branch);
-        if (unmergedWts.length && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false) {
-          const baseWorker = unmergedWts[unmergedWts.length - 1];
+        if (!reuseWt && uniqueUnmergedWts.length === 1 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false) {
+          const baseWorker = uniqueUnmergedWts[0];
           try {
-            const snap = await this.worktrees.commitSnapshot(project.path, baseWorker.workerId, `Hivemind round ${reworkRound + 1} snapshot (${baseWorker.workerId})`);
-            reworkBaseRef = snap?.branch || baseWorker.worktree.branch;
-          } catch { reworkBaseRef = baseWorker.worktree.branch; }
+            const snap = await this.worktrees.commitSnapshot(project.path, baseWorker.ownerId, `Hivemind round ${reworkRound + 1} snapshot (${baseWorker.ownerId})`);
+            reworkBaseRef = snap?.branch || baseWorker.branch;
+          } catch { reworkBaseRef = baseWorker.branch; }
         }
-        const nextItems = applyBrief(parsed.dispatch).map((it) => ({ ...it, loop: true, ...(reworkBaseRef && it.readOnly !== true ? { worktree: true } : {}) }));
+        const activeContracts = [...new Set(results.map((r) => r?.item?.contract).filter(Boolean))];
+        const carriedContract = activeContracts.length === 1 ? activeContracts[0] : "";
+        const nextItems = applyBrief(parsed.dispatch).map((it) => ({
+          ...it,
+          loop: true,
+          ...(!it.contract && carriedContract ? { contract: carriedContract } : {}),
+          ...((reuseWt || reworkBaseRef) && it.readOnly !== true ? { worktree: true } : {}),
+        }));
         const wake = this.failureWake({ threadId, project, userText, context, turn });
-        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn, onSettled: wake.onSettled, steps: this.trackSteps(threadId, reviewMsg?.id, nextItems, parsed.steps), baseRef: reworkBaseRef });
+        const nextResults = await this.runWorkers({ threadId, items: nextItems, project, rework: true, turn, onSettled: wake.onSettled, steps: this.trackSteps(threadId, reviewMsg?.id, nextItems, parsed.steps), baseRef: reworkBaseRef, reuseWorktree: reuseWt });
         nextResults.earlyReviews = wake.reviews;
         return this.finish(threadId, project, nextResults, userText, context, research, turn, retry, reworkRound + 1);
       }

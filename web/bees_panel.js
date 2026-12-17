@@ -156,11 +156,17 @@ export function worktreeHtml(w, { actions = false } = {}) {
   const state = gone ? " · discarded" : merged ? " · merged" : "";
   const badge = `<span class="bz-wt${gone || merged ? " done" : ""}" data-tip="Isolated git worktree on branch ${esc(wt.branch)}${state}">⎇ ${esc(wt.branch)}${esc(state)}</span>`;
   if (!actions || gone || w.status === "working") return `<div class="bz-wt-row">${badge}</div>`; // no Merge / Discard mid-run
-  const id = esc(w.id);
+  const id = esc(wt.ownerId || w.id);
   return `<div class="bz-wt-row">${badge}<span class="bz-wt-acts">`
     + `<button type="button" class="bz-wt-btn" data-wt-diff="${id}" data-tip="View this bee's diff">Diff</button>`
     + (merged ? "" : `<button type="button" class="bz-wt-btn go" data-wt-merge="${id}" data-tip="Merge into the current branch (asks first)">Merge</button>`)
     + `<button type="button" class="bz-wt-btn bad" data-wt-discard="${id}" data-tip="Remove the worktree and its hmd/* branch (asks first)">Discard</button></span></div>`;
+}
+
+/** v1.3.20: one subtle escaped line for combined tasks, overlap warnings, or blocked questions (zero raw HTML). */
+function waveNoteHtml(w) {
+  const note = w?.overlapWarning || w?.combinedReason || (w?.status === "blocked" && w?.error ? `Blocked: ${w.error}` : "");
+  return note ? `<div class="bz-role bz-wait" data-bz-note>${esc(firstLine(note, 90))}</div>` : "";
 }
 
 /**
@@ -216,7 +222,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working${w.stopping ? " stopping" : ""}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
-        <div class="bz-role">${esc(firstLine(w.task))}</div><div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">Working…</div>${worktreeHtml(w)}</div>
+        <div class="bz-role">${esc(firstLine(w.task))}</div>${waveNoteHtml(w)}<div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">Working…</div>${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 
@@ -246,7 +252,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
       return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector · ${esc(w.id)}">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
-        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${worktreeHtml(w, { actions: true })}</div></div>`;
+        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${waveNoteHtml(w)}${worktreeHtml(w, { actions: true })}</div></div>`;
     }).join("")}</div>${moreHtml}`;
 
   return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
