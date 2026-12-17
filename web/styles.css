@@ -3780,10 +3780,11 @@ body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--
 .br-vault-btn[hidden] { display: none; }
 /* v1.3.16 Options › Browser Import & Passwords (Style 2 Grouped Minimalist Cards) */
 .bi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 10px; margin-bottom: 12px; }
-.bi-brow { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; cursor: pointer; }
+.bi-brow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; cursor: pointer; }
 .bi-brow.missing { opacity: .55; cursor: default; }
-.bi-bname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bi-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+/* v1.3.18 fix: the name never shrinks below its own width; a long "Detected · N profiles" pill wraps to its own line instead of clipping "Google Chrome" to "Google Chr…". */
+.bi-bname { flex: 1 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bi-tag { margin-left: auto; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .bi-tag.ok { background: rgba(52,211,153,.14); color: #34d399; }
 .bi-tag.muted { background: var(--panel-2); color: var(--muted); }
 .bi-opts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }

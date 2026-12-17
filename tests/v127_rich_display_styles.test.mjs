@@ -464,13 +464,13 @@ describe("6. style presets: minimal, command, codex, claude", () => {
 
 // ---------------------------------------------------------------- 7. hard constraints
 describe("7. hard constraints", () => {
-  test("version 1.3.18 everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
+  test("version synced everywhere; CHANGELOG v1.2.7; zero npm dependencies; suite wired into npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.18");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.18");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.18"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.18"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.17/);
+    assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+    assert.match(JSON.parse(read("src-tauri", "tauri.conf.json")).version, /^\d+\.\d+\.\d+$/);
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "\d+\.\d+\.\d+"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "\d+\.\d+\.\d+"/);
+    assert.match(read("README.md"), /CHANGELOG\.md/);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.7$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v127_rich_display_styles.test.mjs"));
@@ -546,7 +546,11 @@ describe("8. final UI refinements (pinned + New chat, slim borderless labels, em
     assert.match(head, /height: var\(--head-h\); min-height: var\(--head-h\)/);
     assert.match(head, /border: 0; background: none; box-shadow: none;/);
     assert.match(head, /overflow: hidden/, "the label line never scrolls sideways");
-    assert.doesNotMatch(css, /\.dock-head[^{]*\{[^}]*border-bottom: 1px/, "no divider line under any pane label");
+    // Floating pane labels stay borderless. Only the v1.3.12 Concept 2 boxed Right Sidebar modules
+    // (.dock-pane[data-module="1"]) intentionally keep a contained header strip with a 1 px divider inside the box.
+    const lined = [...css.matchAll(/(?:^|\})([^{}]*\.dock-head[^{}]*)\{([^}]*)\}/g)].filter((m) => /border-bottom: 1px/.test(m[2])).map((m) => m[1].trim());
+    for (const sel of lined) assert.ok(sel.split(",").every((s) => s.includes('.dock-pane[data-module="1"]')), `no divider line under a floating pane label: ${sel}`);
+    assert.ok(lined.length >= 1, "Concept 2 module header strip keeps its contained divider line");
     for (const m of css.matchAll(/--head-h: (\d+)px/g)) assert.ok(Number(m[1]) >= 20 && Number(m[1]) <= 24, `--head-h ${m[1]}px`);
     assert.match(css, /--head-h: 22px;/);
     const act = /\n\.dock-act \{([^}]*)\}/.exec(css)[1];

@@ -671,8 +671,10 @@ try {
   // PC's real browsers); restored right after. The vault holds synthetic example.com logins (DPAPI-encrypted in the demo
   // data folder) imported through the real CSV API; the repeated GitHub login shows the duplicate-conflict tag.
   const fakeLocal = path.join(demo.homeDir, "AppData", "Local"); const fakeRoaming = path.join(demo.homeDir, "AppData", "Roaming");
-  // one profile each: a "Detected · 2 profiles" tag truncates long names like "Google Chrome" in the 210 px grid cell
+  // two synthetic Chrome profiles: proves the v1.3.18 fix — "Google Chrome" stays whole and the "Detected · 2 profiles"
+  // pill wraps to its own line in the 210 px grid cell (the "no truncated names" check below fails on any clipping)
   write(path.join(fakeLocal, "Google", "Chrome", "User Data", "Default", "Bookmarks"), "{}");
+  write(path.join(fakeLocal, "Google", "Chrome", "User Data", "Profile 1", "Bookmarks"), "{}");
   write(path.join(fakeLocal, "Microsoft", "Edge", "User Data", "Default", "Bookmarks"), "{}");
   write(path.join(fakeRoaming, "Mozilla", "Firefox", "Profiles", "demo.default-release", "places.sqlite"), "");
   const csv = ["name,url,username,password", "github.com,https://github.com,demo-dev@example.com,demo-pass-1",
