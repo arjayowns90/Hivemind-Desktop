@@ -6,12 +6,23 @@ import { setProviderColors, withToken } from "./api.js";
 export const DEFAULT_APPEARANCE = Object.freeze({
   dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0,
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
-  bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
+  bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", bgColor: "",
   cliIcons: Object.freeze({}), // v1.2.4: custom chat icons per CLI (data:image URLs, validated by the server too)
   chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0, // v1.2.34: feathered reading column behind the chat text
 });
 /** v1.2.34: reading column darkness 0..1 for --chat-scrim-a (null = off). */
 export const chatBackdropAlpha = (a) => (a && a.chatBackdrop !== false && Number(a.chatBackdropOpacity) > 0 ? Math.min(100, Number(a.chatBackdropOpacity)) / 100 : null);
+export const SOLID_BG_PRESETS = Object.freeze([
+  Object.freeze(["", "Theme Default", ""]),
+  Object.freeze(["#111318", "Obsidian", "#111318"]),
+  Object.freeze(["#17191f", "Carbon", "#17191f"]),
+  Object.freeze(["#0f172a", "Midnight", "#0f172a"]),
+  Object.freeze(["#1e293b", "Slate", "#1e293b"]),
+  Object.freeze(["#1c1714", "Espresso", "#1c1714"]),
+  Object.freeze(["#0f1f1a", "Forest", "#0f1f1a"]),
+  Object.freeze(["#1d1424", "Plum", "#1d1424"]),
+  Object.freeze(["#f4f5f7", "Chalk", "#f4f5f7"]),
+]);
 export const PATTERN_LABELS = Object.freeze({
   none: "None", hex: "Hex Grid", dots: "Dot Matrix", carbon: "Carbon Weave", topo: "Topographic",
   circuit: "Circuit", grid: "Blueprint Grid", diagonal: "Diagonal Lines", honeyfine: "Fine Honeycomb", waves: "Waves", stars: "Starfield",
@@ -52,6 +63,8 @@ export function applyAppearance(input, doc = document) {
   b.dataset.winEffect = a.windowEffect || "none";
   b.classList.toggle("edge-borders", Boolean(a.edgeBorders));
   if (a.edgeBorderColor) root.setProperty("--edge-border", a.edgeBorderColor); else root.removeProperty("--edge-border");
+  if (a.bgColor) { root.setProperty("--bg-solid", a.bgColor); b.dataset.bgSolid = "1"; }
+  else { root.removeProperty("--bg-solid"); delete b.dataset.bgSolid; }
   const scrim = chatBackdropAlpha(a); // v1.2.34 feathered reading column (live; sized by chat_backdrop.js)
   b.classList.toggle("chat-backdrop", scrim != null);
   if (scrim != null) root.setProperty("--chat-scrim-a", String(scrim)); else root.removeProperty("--chat-scrim-a");

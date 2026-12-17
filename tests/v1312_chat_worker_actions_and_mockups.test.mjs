@@ -1,4 +1,4 @@
-// v1.3.12: broad capability-first routing (image_gen, media_analysis, pdf_analysis, data_viz), mockup detection,
+// v1.3.13: broad capability-first routing (image_gen, media_analysis, pdf_analysis, data_viz), mockup detection,
 // WORKER_ACTIONS chat controls (stop, steer, cancel_queued, undo_checkpoint), and AGENTS.md UI Mockups Rule.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ const PROVIDERS = () => ({
   codex: { id: "codex", runner: "codex", tier: "flagship", capabilities: ["code", "fix", "build", "test", "media_analysis", "data_viz"], quotaGroup: "codex", available: true },
 });
 
-describe("v1.3.12 broad capability-first task routing & mockup detection", () => {
+describe("v1.3.13 broad capability-first task routing & mockup detection", () => {
   test("specialized tasks route to capable seats respecting drag order & SAVE, never silently falling back to Opus", () => {
     for (const k of ["image_gen", "media_analysis", "pdf_analysis", "data_viz"]) {
       assert.ok(TASK_TYPES.includes(k), `${k} in TASK_TYPES`);
@@ -72,7 +72,7 @@ describe("v1.3.12 broad capability-first task routing & mockup detection", () =>
   });
 });
 
-describe("v1.3.12 chat WORKER_ACTIONS (stop, steer, cancel_queued, undo_checkpoint)", () => {
+describe("v1.3.13 chat WORKER_ACTIONS (stop, steer, cancel_queued, undo_checkpoint)", () => {
   test("parseQueenOutput & cleanWorkerActions parse all 4 action types cleanly", () => {
     const parsed = parseQueenOutput(`REPLY_TO_USER:\n- Stopped it.\n\nDISPATCH_PLAN:\n\`\`\`json\n[]\n\`\`\`\n\nWORKER_ACTIONS:\n\`\`\`json\n[{"action":"stop","workerId":"Settings mocks"},{"action":"steer","workerId":"w_1","text":"also check light mode","kind":"followup"},{"action":"cancel_queued","queueId":"all"},{"action":"undo_checkpoint","checkpointId":"latest"}]\n\`\`\``);
     assert.equal(parsed.workerActions.length, 4);

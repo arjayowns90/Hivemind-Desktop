@@ -36,9 +36,15 @@ export function parseRepo(v) {
 export function normalizeUpdateSettings(patch = {}, cur = DEFAULT_UPDATE_SETTINGS, { allowCustomRepo = true } = {}) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("updates must be an object");
   const out = { check: Boolean(cur?.check), repo: typeof cur?.repo === "string" ? cur.repo : "" };
+  if (cur?.autoInstallOnLaunch === false) out.autoInstallOnLaunch = false;
   if ("check" in patch) {
     if (typeof patch.check !== "boolean") throw new Error("updates.check must be true or false");
     out.check = patch.check;
+  }
+  if ("autoInstallOnLaunch" in patch) {
+    if (typeof patch.autoInstallOnLaunch !== "boolean") throw new Error("updates.autoInstallOnLaunch must be true or false");
+    if (patch.autoInstallOnLaunch === false) out.autoInstallOnLaunch = false;
+    else delete out.autoInstallOnLaunch;
   }
   if ("repo" in patch) {
     if (patch.repo === "" || patch.repo == null) out.repo = "";

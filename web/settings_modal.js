@@ -2,9 +2,9 @@
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
 import { aboutUpdateHtml, wireAboutUpdate } from "./update_ui.js"; // v1.2.34
-import { api, apiDelete, apiPatch, apiPut, esc, longName, providerColor, toast } from "./api.js";
+import { api, apiDelete, apiPatch, apiPut, esc, longName, providerColor, toast, withToken } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
-import { PATTERN_LABELS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
+import { PATTERN_LABELS, SOLID_BG_PRESETS, FONT_LABELS, DENSITY_LABELS, PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, BG_SCOPE_LABELS, WINDOW_EFFECT_LABELS } from "./customizer.js";
 import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
@@ -22,29 +22,35 @@ const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout 
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
 /**
- * v1.3.12 Layout A1: nested Category -> Subcategory tree for the Options dialog.
- * Every existing setting maps to exactly one focused leaf so only one small group is visible at a time.
+ * v1.3.13 Options Style 2: true 3-level nested Category -> Subcategory -> Sub-subcategory tree.
+ * Every existing setting maps to one focused leaf; Backgrounds is nested inside Appearance.
  */
 export const OPTIONS_TREE = Object.freeze([
   Object.freeze({
-    id: "cat_appearance", label: "Appearance", children: Object.freeze([
-      Object.freeze({ id: "appearance::theme", sec: "appearance", label: "Theme & Colors", keywords: "style minimal command codex claude palette theme color provider icons season weather" }),
-      Object.freeze({ id: "appearance::chrome", sec: "appearance", label: "Typography & Chrome", keywords: "font density scale divider thickness glass opacity blur border aspect profile gap padding radius" }),
-      Object.freeze({ id: "appearance::backdrop", sec: "appearance", label: "Chat Reading Backdrop", keywords: "chat reading backdrop darkness feather softness width shading" }),
+    id: "cat_general", label: "General", children: Object.freeze([
+      Object.freeze({ id: "window", sec: "window", label: "Window & Startup", keywords: "window tray startup minimize close start login hardware acceleration gpu spelling autocorrect dictionary live folder sync chat import folders" }),
+      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates check now" }),
+      Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),
   Object.freeze({
-    id: "cat_backgrounds", label: "Backgrounds", children: Object.freeze([
-      Object.freeze({ id: "appearance::bg_global", sec: "appearance", label: "Global", keywords: "global background wallpaper surface pattern image slideshow folder pan zoom animation dim window effect mica acrylic" }),
-      Object.freeze({ id: "appearance::bg_left", sec: "appearance", label: "Left Side Panel", keywords: "left sidebar side panel background image slideshow pan zoom animation" }),
-      Object.freeze({ id: "appearance::bg_right", sec: "appearance", label: "Right Side Panel", keywords: "right sidebar side panel background image slideshow pan zoom animation" }),
-      Object.freeze({ id: "appearance::bg_chat", sec: "appearance", label: "Main Chat", keywords: "main chat zone project background image slideshow pan zoom animation" }),
+    id: "cat_appearance", label: "Appearance", children: Object.freeze([
+      Object.freeze({ id: "appearance::theme", sec: "appearance", label: "Theme & Colors", keywords: "style minimal command codex claude palette theme color provider icons season weather" }),
+      Object.freeze({ id: "appearance::chrome", sec: "appearance", label: "Typography & Chrome", keywords: "font density scale divider thickness glass opacity blur border gap padding radius window effect mica acrylic" }),
+      Object.freeze({ id: "appearance::backdrop", sec: "appearance", label: "Chat Reading Backdrop", keywords: "chat reading backdrop darkness feather softness width shading" }),
+      Object.freeze({
+        id: "cat_backgrounds", label: "Backgrounds", children: Object.freeze([
+          Object.freeze({ id: "appearance::bg_global", sec: "appearance", label: "Global", keywords: "global background wallpaper surface solid color pattern image slideshow folder pan zoom animation dim" }),
+          Object.freeze({ id: "appearance::bg_left", sec: "appearance", label: "Left Side Panel", keywords: "left sidebar side panel background image slideshow pan zoom animation" }),
+          Object.freeze({ id: "appearance::bg_right", sec: "appearance", label: "Right Side Panel", keywords: "right sidebar side panel background image slideshow pan zoom animation" }),
+          Object.freeze({ id: "appearance::bg_chat", sec: "appearance", label: "Main Chat", keywords: "main chat zone project background image slideshow pan zoom animation" }),
+        ]),
+      }),
     ]),
   }),
   Object.freeze({
     id: "cat_layout", label: "Layout & Sidebars", children: Object.freeze([
       Object.freeze({ id: "layout", sec: "layout", label: "Profiles & Docking", keywords: "layout profile lock auto-switch aspect auto-hide top bar browser bar panel visible collapsed rail min width height arrangement mirror" }),
-      Object.freeze({ id: "window", sec: "window", label: "Window, Tray & Startup", keywords: "window tray startup minimize close start login chat import folders hardware acceleration gpu" }),
     ]),
   }),
   Object.freeze({
@@ -57,7 +63,7 @@ export const OPTIONS_TREE = Object.freeze([
   }),
   Object.freeze({
     id: "cat_voice", label: "Voice & Shortcuts", children: Object.freeze([
-      Object.freeze({ id: "voice", sec: "voice", label: "Voice & Dictation", keywords: "voice realtime dictation push to talk ptt tts stt microphone edge openai key" }),
+      Object.freeze({ id: "voice", sec: "voice", label: "Voice & Dictation", keywords: "voice realtime dictation push to talk ptt tts stt microphone edge openai key offline models" }),
       Object.freeze({ id: "keybinds", sec: "keybinds", label: "Keybinds", keywords: "keybinds shortcuts hotkeys keyboard mouse gestures" }),
     ]),
   }),
@@ -68,15 +74,33 @@ export const OPTIONS_TREE = Object.freeze([
     ]),
   }),
   Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Skills", keywords: "extensions plugins skills mcp servers" }),
-  Object.freeze({
-    id: "cat_data", label: "Data, Sync & Updates", children: Object.freeze([
-      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Sync", keywords: "profile display name live sync export import backup data" }),
-      Object.freeze({ id: "appinfo", sec: "appinfo", label: "About & Updates", keywords: "about version license runtime updates check now automatic updates" }),
-    ]),
-  }),
 ]);
 
-/** Pure helper: resolve a section id or bgFocus hint into its Layout A1 leaf id + breadcrumb metadata. */
+/** Pure recursive walk over OPTIONS_TREE returning { node, path } for every leaf. */
+function walkLeaves(nodes = OPTIONS_TREE, ancestors = []) {
+  const out = [];
+  for (const node of nodes) {
+    if (node.children?.length) out.push(...walkLeaves(node.children, [...ancestors, node]));
+    else out.push({ node, path: ancestors });
+  }
+  return out;
+}
+
+/** Find a branch node by id anywhere in OPTIONS_TREE, returning { node, parentIds, siblingIds }. */
+function findBranch(branchId, nodes = OPTIONS_TREE, parentIds = []) {
+  for (const node of nodes) {
+    if (!node.children?.length) continue;
+    if (node.id === branchId) {
+      const siblingIds = nodes.filter((x) => x.children?.length && x.id !== branchId).map((x) => x.id);
+      return { node, parentIds, siblingIds };
+    }
+    const sub = findBranch(branchId, node.children, [...parentIds, node.id]);
+    if (sub) return sub;
+  }
+  return null;
+}
+
+/** Pure helper: resolve a section id or bgFocus hint into its leaf id. */
 export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
   const bf = String(bgFocus || "").trim();
   if (bf === "global") return "appearance::bg_global";
@@ -84,23 +108,18 @@ export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
   if (bf === "right_sidebar") return "appearance::bg_right";
   if (bf === "main_chat" || bf.startsWith("project:")) return "appearance::bg_chat";
   if (sec === "appearance") return "appearance::theme";
-  for (const node of OPTIONS_TREE) {
-    if (node.sec === sec || node.id === sec) return node.id;
-    for (const ch of node.children || []) {
-      if (ch.id === sec || ch.sec === sec) return ch.id;
-    }
+  for (const { node } of walkLeaves()) {
+    if (node.id === sec || node.sec === sec) return node.id;
   }
-  return "appearance::theme";
+  return "window";
 }
 
 export function findOptionsLeaf(leafId) {
-  for (const node of OPTIONS_TREE) {
-    if (node.id === leafId) return { category: null, leaf: node };
-    for (const ch of node.children || []) {
-      if (ch.id === leafId) return { category: node, leaf: ch };
-    }
+  for (const { node, path } of walkLeaves()) {
+    if (node.id === leafId) return { path, category: path[path.length - 1] || null, leaf: node };
   }
-  return { category: OPTIONS_TREE[0], leaf: OPTIONS_TREE[0].children[0] };
+  const first = walkLeaves()[0];
+  return { path: first.path, category: first.path[first.path.length - 1] || null, leaf: first.node };
 }
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
 const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider", "opencode"];
@@ -143,7 +162,7 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
   return `<div class="set-sec" data-task-routing><h3>Task Routing · Queen Bee quota protection</h3><p class="desc">Big file scans, chat / history mining, repo-wide audits, heavy grepping and bulk copy / summarize jobs go to a cheap read-only <b>Scout</b> bee first. Queen Bee then plans and reviews from its compact brief instead of spending Fable quota. A Scout model on SAVE is never used: the cheapest available fast worker steps in.</p>
     <div class="scout-row">
       ${tog("data-autodelegate", on, "Auto-delegate bulky reads &amp; scouting", "On: Queen Bee always spawns a Scout bee for heavy reading. Off: she may read herself (scouts stay available).")}
-      <div class="scout-pick"><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
+      <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
         <label class="field">Effort<select data-scout-effort aria-label="Scout effort">${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
         <button type="button" class="btn sm ghost" data-scout-reset title="Back to Sonnet 5.5 Medium">Reset</button></div>
     </div></div>`;
@@ -163,7 +182,7 @@ export function coordinatorRoutingHtml(s = {}, catalog = null) {
   return `<div class="set-sec" data-queen-speed><h3>Queen Speed · Fast Coordinator vs Deep Queen</h3><p class="desc"><b>Fast Coordinator</b> answers quick questions, short replies, status checks, protocol switches, simple dispatches and clean batch reviews in seconds. <b>Deep Queen</b> (Fable 5.2 High) still takes <code>/queen</code> (or <code>/deep</code>) messages, multi-step architecture and design, tough root-cause debugging, worker failure recovery and release / wave sign-off. Every reply shows which one answered.</p>
     <div class="scout-row">
       <label class="toggle"><span>Fast Coordinator for routine turns<small>Off: Deep Queen answers every turn (slower, deepest reasoning).</small></span><input type="checkbox" class="sw" data-fastcoord ${on ? "checked" : ""}></label>
-      <div class="scout-pick"><label class="field">Fast Coordinator model<select data-coord-model aria-label="Fast Coordinator model"${on ? "" : " disabled"}>${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
+      <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Fast Coordinator model<select data-coord-model aria-label="Fast Coordinator model"${on ? "" : " disabled"}>${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
         <label class="field">Effort<select data-coord-effort aria-label="Fast Coordinator effort"${on ? "" : " disabled"}>${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
         <button type="button" class="btn sm ghost" data-coord-reset title="Back to Sonnet 5.5 Medium">Reset</button></div>
     </div></div>`;
@@ -259,24 +278,23 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     };
     initialDraftJson = JSON.stringify(draft);
     let activeLeaf = resolveOptionsLeaf(sec, openOpts.bgFocus);
-    const expandedCats = new Set(["cat_appearance", "cat_backgrounds"]);
+    const expandedCats = new Set();
     const initMeta = findOptionsLeaf(activeLeaf);
-    if (initMeta.category) expandedCats.add(initMeta.category.id);
+    for (const anc of initMeta.path || []) expandedCats.add(anc.id);
 
-    const navHtml = OPTIONS_TREE.map((node) => {
-      if (!node.children) {
-        return `<button type="button" class="opt-leaf opt-top-leaf" data-leaf="${esc(node.id)}" data-sec="${esc(node.sec)}">${esc(node.label)}</button>`;
+    const renderTree = (nodes, depth = 0) => nodes.map((node) => {
+      if (!node.children?.length) {
+        const secAttr = node.id === node.sec || node.id === "appearance::theme" ? ` data-sec="${esc(node.sec)}"` : "";
+        const topCls = depth === 0 ? " opt-top-leaf" : "";
+        return `<button type="button" class="opt-leaf${topCls}" data-leaf="${esc(node.id)}" data-depth="${depth}"${secAttr}>${esc(node.label)}</button>`;
       }
       const openCat = expandedCats.has(node.id);
-      const kids = node.children.map((ch) => {
-        const secAttr = ch.id === ch.sec || ch.id === "appearance::theme" ? ` data-sec="${esc(ch.sec)}"` : "";
-        return `<button type="button" class="opt-leaf" data-leaf="${esc(ch.id)}" data-parent-cat="${esc(node.id)}"${secAttr}>${esc(ch.label)}</button>`;
-      }).join("");
-      return `<div class="opt-cat${openCat ? " open" : ""}" data-cat="${esc(node.id)}">
-        <button type="button" class="opt-cat-btn" data-cat-toggle="${esc(node.id)}" aria-expanded="${openCat ? "true" : "false"}"><span>${esc(node.label)}</span><span class="opt-chev" aria-hidden="true">${openCat ? "⌄" : "›"}</span></button>
-        <div class="opt-branch"${openCat ? "" : " hidden"}>${kids}</div>
+      return `<div class="opt-cat${openCat ? " open" : ""}" data-cat="${esc(node.id)}" data-depth="${depth}">
+        <button type="button" class="opt-cat-btn" data-cat-toggle="${esc(node.id)}" data-depth="${depth}" aria-expanded="${openCat ? "true" : "false"}"><span class="opt-chev" aria-hidden="true">${openCat ? "⌄" : "›"}</span><span>${esc(node.label)}</span></button>
+        <div class="opt-branch" data-depth="${depth + 1}"${openCat ? "" : " hidden"}>${renderTree(node.children, depth + 1)}</div>
       </div>`;
     }).join("");
+    const navHtml = renderTree(OPTIONS_TREE, 0);
 
     back.innerHTML = `<div class="modal options-a1" role="dialog" aria-modal="true" aria-label="Options">
       <header class="opt-head">
@@ -313,12 +331,13 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     const searchEl = back.querySelector("[data-opt-search]");
 
     const classifyAppearanceBlock = (el) => {
+      if (el.hasAttribute("data-bg-surface-shell")) return "appearance::hidden_shell";
       if (el.hasAttribute("data-chat-backdrop-sec")) return "appearance::backdrop";
       if (el.hasAttribute("data-bg-global")) return "appearance::bg_global";
       if (el.hasAttribute("data-bg-zones")) return "appearance::bg_zones";
       if (el.hasAttribute("data-bg-projects")) return "appearance::bg_chat";
       const h = (el.querySelector("h3")?.textContent || "").trim();
-      if (/^Background Surface/i.test(h)) return "appearance::bg_global";
+      if (/^Background Surface/i.test(h)) return "appearance::hidden_shell";
       if (/^(Typography|Dividers|Panes|Aspect-Ratio)/i.test(h)) return "appearance::chrome";
       return "appearance::theme";
     };
@@ -329,6 +348,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
       for (const blk of appWrap.querySelectorAll(":scope > .set-sec")) {
         const kind = classifyAppearanceBlock(blk);
+        if (kind === "appearance::hidden_shell") { blk.hidden = true; continue; }
         if (leafId === null) {
           blk.hidden = false;
           blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = false; });
@@ -348,8 +368,8 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       back.querySelectorAll(".opt-cat").forEach((catEl) => {
         const isOpen = expandedCats.has(catEl.dataset.cat);
         catEl.classList.toggle("open", isOpen);
-        const btn = catEl.querySelector("[data-cat-toggle]");
-        const br = catEl.querySelector(".opt-branch");
+        const btn = catEl.querySelector(":scope > [data-cat-toggle]");
+        const br = catEl.querySelector(":scope > .opt-branch");
         if (btn) btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
         const ch = btn?.querySelector(".opt-chev");
         if (ch) ch.textContent = isOpen ? "⌄" : "›";
@@ -359,10 +379,13 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
 
     const showLeaf = (leafId) => {
       activeLeaf = leafId;
-      const { category, leaf } = findOptionsLeaf(leafId);
-      if (category) expandedCats.add(category.id);
+      const { path, leaf } = findOptionsLeaf(leafId);
+      // Accordion auto-close: keep ONLY this leaf's exact ancestor path open.
+      expandedCats.clear();
+      for (const anc of path || []) expandedCats.add(anc.id);
       ensureSection(leaf.sec);
-      if (crumbEl) crumbEl.textContent = category ? `${category.label} › ${leaf.label}` : leaf.label;
+      const crumbs = [...(path || []).map((x) => x.label), leaf.label];
+      if (crumbEl) crumbEl.textContent = crumbs.join(" › ");
       if (titleEl) titleEl.textContent = leaf.label;
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
@@ -382,31 +405,26 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
         return;
       }
       const matchedSecs = new Set();
-      back.querySelectorAll(".opt-cat").forEach((catEl) => {
-        let anyKid = false;
-        catEl.querySelectorAll(".opt-leaf").forEach((b) => {
-          const info = findOptionsLeaf(b.dataset.leaf);
-          const hay = `${info.category?.label || ""} ${info.leaf?.label || ""} ${info.leaf?.keywords || ""}`.toLowerCase();
-          const secEl = back.querySelector(`[data-content="${info.leaf.sec}"]`);
-          const domText = secEl ? secEl.textContent.toLowerCase() : "";
-          const hit = hay.includes(q) || (info.leaf.sec !== "appearance" && domText.includes(q));
-          b.hidden = !hit;
-          if (hit) { anyKid = true; matchedSecs.add(info.leaf.sec); }
-        });
-        catEl.hidden = !anyKid;
-        if (anyKid) {
-          expandedCats.add(catEl.dataset.cat);
-          const br = catEl.querySelector(".opt-branch");
-          if (br) br.hidden = false;
-        }
-      });
-      back.querySelectorAll(".opt-top-leaf").forEach((b) => {
+      back.querySelectorAll(".opt-leaf").forEach((b) => {
         const info = findOptionsLeaf(b.dataset.leaf);
-        const hay = `${info.leaf?.label || ""} ${info.leaf?.keywords || ""}`.toLowerCase();
-        const hit = hay.includes(q);
+        const hay = `${(info.path || []).map((x) => x.label).join(" ")} ${info.leaf?.label || ""} ${info.leaf?.keywords || ""}`.toLowerCase();
+        const secEl = back.querySelector(`[data-content="${info.leaf.sec}"]`);
+        const domText = secEl ? secEl.textContent.toLowerCase() : "";
+        const hit = hay.includes(q) || (info.leaf.sec !== "appearance" && domText.includes(q));
         b.hidden = !hit;
         if (hit) matchedSecs.add(info.leaf.sec);
       });
+      // Reveal every ancestor category containing at least one matching visible leaf.
+      const cats = [...back.querySelectorAll(".opt-cat")].reverse();
+      for (const catEl of cats) {
+        const anyHit = [...catEl.querySelectorAll(".opt-leaf")].some((b) => !b.hidden);
+        catEl.hidden = !anyHit;
+        if (anyHit) {
+          expandedCats.add(catEl.dataset.cat);
+          const br = catEl.querySelector(":scope > .opt-branch");
+          if (br) br.hidden = false;
+        }
+      }
       if (crumbEl) crumbEl.textContent = "Search Results";
       if (titleEl) titleEl.textContent = matchedSecs.size ? `Matches for “${rawQuery.trim()}”` : `No settings matching “${rawQuery.trim()}”`;
       filterAppearanceLeaf(null);
@@ -423,16 +441,25 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     back.querySelectorAll("[data-cat-toggle]").forEach((btn) => {
       btn.onclick = () => {
         const cid = btn.dataset.catToggle;
-        if (expandedCats.has(cid)) expandedCats.delete(cid);
-        else {
-          expandedCats.add(cid);
-          const cat = OPTIONS_TREE.find((x) => x.id === cid);
-          if (cat?.children?.length) {
-            const cur = findOptionsLeaf(activeLeaf);
-            if (cur.category?.id !== cid) showLeaf(cat.children[0].id);
+        const info = findBranch(cid);
+        if (expandedCats.has(cid)) {
+          expandedCats.delete(cid);
+          // Also close nested descendant branches cleanly.
+          const sub = btn.closest(".opt-cat");
+          sub?.querySelectorAll(".opt-cat").forEach((d) => expandedCats.delete(d.dataset.cat));
+          syncTreeUi(activeLeaf);
+        } else if (info) {
+          // Accordion auto-close: keep ancestors, open this branch, close siblings/other branches.
+          const firstLeaf = walkLeaves(info.node.children)[0]?.node;
+          if (firstLeaf) {
+            showLeaf(firstLeaf.id);
+          } else {
+            expandedCats.clear();
+            for (const p of info.parentIds) expandedCats.add(p);
+            expandedCats.add(cid);
+            syncTreeUi(activeLeaf);
           }
         }
-        syncTreeUi(activeLeaf);
       };
     });
     back.querySelectorAll(".opt-leaf").forEach((b) => {
@@ -501,41 +528,38 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     const provs = getProviders();
     if (section === "appearance") {
       c.innerHTML = `<div class="set-sec"><h3>UI Style</h3><p class="desc">Switch instantly — the layout transforms live and the choice is remembered.</p>
-        <div class="style-cards">
+        <div class="opt-card opt-card-pad"><div class="style-cards">
           <button class="style-card" data-style="minimal"><div class="sc-prev min"><i></i><i></i><i></i></div><b>Minimalist Gen 1 (Default)</b><small>Frameless 3-column layout: sidebar, Queen Bee chat, classic dashboard.</small></button>
           <button class="style-card" data-style="command"><div class="sc-prev cmd"><i></i><i></i><i></i></div><b>Command Center (Gen 2)</b><small>2-column bento layout, top KPI strip, color themes and silk-wave tab transitions.</small></button>
           <button class="style-card" data-style="codex"><div class="sc-prev codex"><i></i><i></i><i></i></div><b>Codex / GPT</b><small>Deep neutral charcoal, blue right-aligned bubbles, round blue send button and an airy centered chat column.</small></button>
           <button class="style-card" data-style="claude"><div class="sc-prev claude"><i></i><i></i><i></i></div><b>Claude Code</b><small>Warm obsidian surfaces, terracotta accent, matte rounded bubbles with big image previews and a rounded composer.</small></button>
-        </div></div>
-        <div class="set-sec"><h3>Color Theme</h3><p class="desc">Theme presets (used by the Command Center style; the minimalist style keeps its matte look unless you pick another theme).</p>
-        <div class="swatches">${PALETTES.map(([id, n, col]) => `<button class="swatch" data-pal="${id}"><i style="background:${col}"></i>${n}</button>`).join("")}</div></div>
+        </div></div></div>
+        <div class="set-sec"><h3>Color Theme</h3><p class="desc">Accent palette presets across the workspace.</p>
+        <div class="opt-card opt-card-pad"><div class="swatches">${PALETTES.map(([id, n, col]) => `<button class="swatch" data-pal="${id}"><i style="background:${col}"></i>${n}</button>`).join("")}</div></div></div>
 ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() : ""}`;
-      if (L && customizer) { // Aspect-Ratio Auto-Profiles sit with the customizer (before Typography & Density)
-        const lay = L.layout; const bucket = L.bucket(); const names = profileNames(lay);
-        const opts = (sel) => names.map((n) => `<option value="${esc(n)}" ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
-        const typo = [...c.querySelectorAll(".set-sec")].find((x) => x.querySelector("h3")?.textContent.startsWith("Typography"));
-        typo?.insertAdjacentHTML("beforebegin", `<div class="set-sec"><h3>Aspect-Ratio Auto-Profiles</h3><p class="desc">Each window shape remembers the layout profile you last used in it${lay.autoSwitchByAspect ? "" : " (auto-switch is OFF — turn it on under Layout Profiles)"}. Current window: <b>${esc(ASPECT_LABELS[bucket])}</b>.</p>
-          <div class="grid5">${ASPECT_BUCKETS.map((b) => `<label class="field${b === bucket ? " cur" : ""}">${esc(ASPECT_LABELS[b])}<select data-abucket="${b}">${opts(lay.aspectProfiles[b])}</select><small>${BUCKET_HINT[b]}${b === bucket ? " · current" : ""}</small></label>`).join("")}</div></div>`);
-        c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => { L.setBucket(sel.dataset.abucket, sel.value); rerender("layout"); }));
-      }
       if (L && customizer) { // v1.2.3 Wave 2: pane gap / padding / radius / title + top bar height, per layout profile
         const o = L.opts; const lim = PROFILE_OPT_LIMITS;
         const typo = [...c.querySelectorAll(".set-sec")].find((x) => x.querySelector("h3")?.textContent.startsWith("Typography"));
         const orng = (k, label, lo, hi, hint, auto = false) => `<label class="field">${label} <b class="rv" data-lov="${k}">${auto && !o[k] ? "auto" : `${o[k]}px`}</b><input type="range" class="rng" data-lopt="${k}" data-auto="${auto ? 1 : ""}" min="${auto ? lo - 1 : lo}" max="${hi}" step="1" value="${auto && !o[k] ? lo - 1 : o[k]}"><small>${hint}</small></label>`;
-        typo?.insertAdjacentHTML("beforebegin", `<div class="set-sec"><h3>Panes &amp; Window Chrome</h3><p class="desc">Spacing and shape of the docked panes (saved with the active layout profile <b>${esc(L.layout.active)}</b>). Far left on a bar height = auto (follows Density).</p><div class="grid3">
+        typo?.insertAdjacentHTML("beforebegin", `<div class="set-sec"><h3>Panes &amp; Window Chrome</h3><p class="desc">Spacing and shape of the docked panes (saved with the active layout profile <b>${esc(L.layout.active)}</b>).</p><div class="grid3">
           ${orng("gap", "Pane gap", lim.gap[0], lim.gap[1], "0–32 px between panes")}
           ${orng("padding", "Outer layout padding", lim.padding[0], lim.padding[1], "0–32 px around the dock")}
           ${orng("radius", "Pane corner radius", lim.radius[0], lim.radius[1], "0–24 px")}
           ${orng("titleBarH", "Pane title bar height", lim.titleBarH[0], lim.titleBarH[1], "auto or 20–48 px", true)}
           ${orng("topBarH", "Top bar height", lim.topBarH[0], 96, "auto or 36–96 px", true)}</div>
-          <div class="grid3" style="margin-top:10px"><label class="toggle"><span>Edge borders<small>A thin outline around every pane.</small></span><input type="checkbox" class="sw" data-apb="edgeBorders" ${customizer.appearance.edgeBorders ? "checked" : ""}></label>
-          <label class="field">Border color<span class="key-row"><input type="color" class="clr" data-apc="edgeBorderColor" value="${esc(customizer.appearance.edgeBorderColor || "#3c4043")}"><code data-apv="edgeBorderColor">${esc(customizer.appearance.edgeBorderColor || "theme")}</code><button type="button" class="btn sm" data-apclr="edgeBorderColor">Theme</button></span><small>Empty = follows the color theme</small></label></div></div>`);
+          <div class="opt-card" style="margin-top:12px"><label class="toggle"><span>Edge borders<small>A thin outline around every pane.</small></span><input type="checkbox" class="sw" data-apb="edgeBorders" ${customizer.appearance.edgeBorders ? "checked" : ""}></label>
+          <label class="field" data-edge-color-row${customizer.appearance.edgeBorders ? "" : " hidden"}>Border color<span class="key-row"><input type="color" class="clr" data-apc="edgeBorderColor" value="${esc(customizer.appearance.edgeBorderColor || "#3c4043")}"><code data-apv="edgeBorderColor">${esc(customizer.appearance.edgeBorderColor || "theme")}</code><button type="button" class="btn sm" data-apclr="edgeBorderColor">Theme</button></span><small>Empty = follows the color theme</small></label>
+          <label class="field" data-win-effect-row>Window effect<select data-apsel="windowEffect">${Object.entries(WINDOW_EFFECT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Mica / Acrylic backdrop (Windows 11 desktop app; only active when using the default theme background)</small></label></div></div>`);
         c.querySelectorAll("[data-lopt]").forEach((r) => {
           const show = () => { const v = Number(r.value); const auto = r.dataset.auto && v < Number(r.min) + 1; c.querySelector(`[data-lov="${r.dataset.lopt}"]`).textContent = auto ? "auto" : `${v}px`; return auto ? 0 : v; };
           r.oninput = show;
           r.onchange = () => { L.setOpts({ [r.dataset.lopt]: show() }); };
         });
-        c.querySelectorAll("[data-apb]").forEach((i) => (i.onchange = () => customizer.set({ [i.dataset.apb]: i.checked })));
+        c.querySelectorAll("[data-apb]").forEach((i) => (i.onchange = () => {
+          customizer.set({ [i.dataset.apb]: i.checked });
+          const row = c.querySelector("[data-edge-color-row]");
+          if (row && i.dataset.apb === "edgeBorders") row.hidden = !i.checked;
+        }));
         c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => { customizer.set({ [b.dataset.apclr]: "" }); const v = c.querySelector(`[data-apv="${b.dataset.apclr}"]`); if (v) v.textContent = "theme"; }));
       }
       const sync = () => {
@@ -549,27 +573,33 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       if (backgrounds) backgrounds.wireSettings(c, { focus: openOpts.bgFocus || null }); // v1.2.30
     } else if (section === "layout") {
       if (!L) { c.innerHTML = ""; return; }
-      const lay = L.layout; const names = profileNames(lay); const o = L.opts;
+      const lay = L.layout; const names = profileNames(lay); const o = L.opts; const bucket = L.bucket();
       const closed = PANEL_IDS.filter((p) => !listPanels(activeTree(lay)).includes(p));
-      c.innerHTML = `<div class="set-sec"><h3>Layout Profiles</h3><p class="desc">Drag any panel's tab onto another pane: drop on an edge to split (left / right / top / bottom) or in the center to swap (Shift = stack as a tab). Drag splitters to resize. Every change is saved into the active profile. <b>Alt+L</b> opens the Visual Layout Editor.</p>
-        <div style="display:grid;gap:8px;margin-bottom:12px">
+      const opts = (sel) => names.map((n) => `<option value="${esc(n)}" ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
+      c.innerHTML = `<div class="set-sec"><h3>Docking &amp; Auto-Hide</h3><p class="desc">Drag splitters to resize. Every change is saved into the active profile. <b>Alt+L</b> opens the Visual Layout Editor.</p>
+        <div class="opt-card">
           ${tog("data-llock", lay.locked, "🔒 Lock Layout", "Hides drag handles and fixes the splitters so nothing moves by accident (also on the top-bar padlock).")}
-          ${tog("data-lauto", lay.autoSwitchByAspect, "Auto-switch by window aspect ratio", "Resizing the window or moving it to another monitor switches to the profile saved for that aspect bucket (200 ms debounce).")}
           ${L.getTopBarAutoHide ? tog("data-ah-topbar", Boolean(L.getTopBarAutoHide()), "Auto-Hide HMD Top Bar", "Collapses the app top bar to a thin top-edge strip (instant greet on Chat, 0.2 s edge hold on Browser).") : ""}
           ${L.getBrowserBarAutoHide ? tog("data-ah-browserbar", Boolean(L.getBrowserBarAutoHide()), "Auto-Hide Browser Bar", "Collapses the docked Browser bar edge(s) so pages go edge-to-edge (0.2 s edge hold to reveal).") : ""}
-          <label class="field">Auto-switch damping margin <b class="rv" data-lmv>${o.autoSwitchMargin}%</b><input type="range" class="rng" data-lmargin min="${PROFILE_OPT_LIMITS.autoSwitchMargin[0]}" max="${PROFILE_OPT_LIMITS.autoSwitchMargin[1]}" step="1" value="${o.autoSwitchMargin}"><small>The window must cross a ratio boundary by this much before the profile flips (stops flip-flopping near a boundary).</small></label>
-        </div>
+          ${tog("data-lauto", lay.autoSwitchByAspect, "Auto-switch by window aspect ratio", "Resizing the window or moving it to another monitor switches to the profile saved for that aspect bucket (200 ms debounce).")}
+          <label class="field" data-lmargin-row${lay.autoSwitchByAspect ? "" : " hidden"}>Auto-switch damping margin <b class="rv" data-lmv>${o.autoSwitchMargin}%</b><input type="range" class="rng" data-lmargin min="${PROFILE_OPT_LIMITS.autoSwitchMargin[0]}" max="${PROFILE_OPT_LIMITS.autoSwitchMargin[1]}" step="1" value="${o.autoSwitchMargin}"><small>Stops flip-flopping near a window ratio boundary.</small></label>
+        </div></div>
+        <div class="set-sec" data-aspect-profiles-sec${lay.autoSwitchByAspect ? "" : " hidden"}><h3>Aspect-Ratio Profiles</h3><p class="desc">Current window: <b>${esc(ASPECT_LABELS[bucket])}</b>.</p>
+          <div class="grid5">${ASPECT_BUCKETS.map((b) => `<label class="field${b === bucket ? " cur" : ""}">${esc(ASPECT_LABELS[b])}<select data-abucket="${b}">${opts(lay.aspectProfiles[b])}</select><small>${BUCKET_HINT[b]}${b === bucket ? " · current" : ""}</small></label>`).join("")}</div></div>
+        <div class="set-sec"><h3>Saved Profiles</h3>
+        <div class="opt-card opt-card-pad">
         <div class="prof-list">${names.map((n) => `<div class="prof-row${n === lay.active ? " on" : ""}" data-prow="${esc(n)}"><span class="pn">${n === lay.active ? "● " : ""}${esc(n)}</span><span class="muted pk">${isBuiltinProfile(n) ? (lay.profiles[n] ? "built-in · edited" : "built-in") : "custom"}</span>
           <button class="btn sm" data-puse="${esc(n)}" ${n === lay.active ? "disabled" : ""}>Use</button><button class="btn sm" data-pdup="${esc(n)}" title="Copy this profile (with its options)">Duplicate</button><button class="btn sm" data-pexp1="${esc(n)}" title="Export only this profile">Export</button><button class="btn sm" data-pren="${esc(n)}" title="${isBuiltinProfile(n) ? "Built-ins stay available: the renamed version is saved as a copy" : "Rename"}">Rename</button><button class="btn sm" data-pdel="${esc(n)}" ${isBuiltinProfile(n) && !lay.profiles[n] ? "disabled" : ""}>${isBuiltinProfile(n) ? "Reset" : "Delete"}</button></div>`).join("")}</div>
         <div class="key-row" style="margin-top:10px"><input type="text" data-pnew maxlength="48" placeholder="New profile name (saves the current layout)"><button class="btn sm primary" data-psave>+ Save Profile</button><button class="btn sm" data-pexport>Export all</button><button class="btn sm" data-pimport>Import JSON…</button><button class="btn sm danger" data-prestore title="Back to the built-in profiles, aspect mapping and options">Restore all defaults</button></div>
-        ${closed.length ? `<p class="desc" style="margin-top:12px">Closed panels: ${closed.map((p) => `<button class="btn sm" data-preopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join(" ")}</p>` : ""}</div>
+        ${closed.length ? `<p class="desc" style="margin-top:12px">Closed panels: ${closed.map((p) => `<button class="btn sm" data-preopen="${p}">+ ${esc(PANEL_TITLES[p])}</button>`).join(" ")}</p>` : ""}</div></div>
         <div class="set-sec"><h3>Panels <span class="muted" style="font-weight:400">· ${esc(lay.active)}</span></h3><p class="desc">Per-panel settings of the active profile. Minimum sizes stop a splitter from squeezing a pane (empty = default).</p>
-          <div class="ptable" role="table"><div class="ptr pth" role="row"><span>Panel</span><span>Visible</span><span>Collapsed</span><span>Icons only / Rail</span><span>Min width</span><span>Min height</span></div>${panelRows()}</div>
-          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-zoomreset>Reset all pane zoom</button><span class="muted">Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 zoom the pane under the mouse.</span></div></div>
-        <div class="set-sec"><h3>Arrangement</h3><p class="desc">The split tree of <b>${esc(lay.active)}</b>: rows split left → right, columns top → bottom, stacks hold tabs. ↑ / ↓ reorder a child inside its split.</p>
-          <div class="atree">${treeHtml(L.tree || activeTree(lay), [])}</div>
-          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-amirror>⇋ Mirror left / right</button><button class="btn sm" data-areset>↺ Reset this profile</button><button class="btn sm primary" data-aeditor>✎ Visual Layout Editor</button><label class="field inline">Snap<select data-asnap>${SNAP_STEPS.map((v) => `<option value="${v}" ${v === o.snapPct ? "selected" : ""}>${v ? `${v}%` : "Off"}</option>`).join("")}</select></label></div></div>`;
+          <div class="opt-card opt-card-pad"><div class="ptable" role="table"><div class="ptr pth" role="row"><span>Panel</span><span>Visible</span><span>Collapsed</span><span>Icons only / Rail</span><span>Min width</span><span>Min height</span></div>${panelRows()}</div>
+          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-zoomreset>Reset all pane zoom</button><span class="muted">Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 zoom the pane under the mouse.</span></div></div></div>
+        <div class="set-sec"><h3>Arrangement</h3><p class="desc">The split tree of <b>${esc(lay.active)}</b>: rows split left → right, columns top → bottom.</p>
+          <div class="opt-card opt-card-pad"><div class="atree">${treeHtml(L.tree || activeTree(lay), [])}</div>
+          <div class="key-row" style="margin-top:10px"><button class="btn sm" data-amirror>⇋ Mirror left / right</button><button class="btn sm" data-areset>↺ Reset this profile</button><button class="btn sm primary" data-aeditor>✎ Visual Layout Editor</button><label class="field inline">Snap<select data-asnap>${SNAP_STEPS.map((v) => `<option value="${v}" ${v === o.snapPct ? "selected" : ""}>${v ? `${v}%` : "Off"}</option>`).join("")}</select></label></div></div></div>`;
       const again = () => { rerender("layout"); rerender("appearance"); };
+      c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => { L.setBucket(sel.dataset.abucket, sel.value); rerender("layout"); }));
       c.querySelector("[data-llock]").onchange = (e) => { L.setLocked(e.target.checked); again(); };
       c.querySelector("[data-lauto]").onchange = (e) => { L.setAuto(e.target.checked); again(); };
       const ahTop = c.querySelector("[data-ah-topbar]");
@@ -622,23 +652,22 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const st = getState().settings || {}; const shell = Boolean(windowCtl?.inShell?.());
       const chatDirs = st.chatImportDirs && typeof st.chatImportDirs === "object" ? st.chatImportDirs : {};
       c.innerHTML = `<div class="set-sec"><h3>Window, Tray &amp; Startup</h3><p class="desc">${shell ? "Applies immediately." : "These switches take effect in the Hivemind Desktop app (this is a browser tab)."}</p>
-        <div style="display:grid;gap:8px">
-          ${tog('data-wflag="closeToTray"', st.closeToTray !== false, "Close to system tray", "The × button (and Alt+F4) hides Hivemind into the tray next to the clock — your bees keep working. Right-click the tray icon › Exit to quit.")}
-          ${tog('data-wflag="trayNotifications"', st.trayNotifications !== false, "Tray / desktop notifications", "A quiet Windows notification when a worker finishes, fails or needs your approval while Hivemind is hidden or in the background.")}
-          ${tog('data-wflag="startWithWindows"', Boolean(st.startWithWindows), "Start with Windows", "Launch Hivemind Desktop when you sign in (per-user Run entry; removed again by the uninstaller).")}
-          ${tog('data-wflag="hardwareAcceleration"', st.hardwareAcceleration !== false, "Hardware acceleration", "Use your GPU for smooth animations, glass blur and video. Turn off only for display-driver troubleshooting (restart to apply).")}
+        <div class="opt-card">
+          ${tog('data-wflag="closeToTray"', st.closeToTray !== false, "Close to system tray", "The × button (and Alt+F4) hides Hivemind into the tray next to the clock — your bees keep working.")}
+          ${tog('data-wflag="trayNotifications"', st.trayNotifications !== false, "Tray / desktop notifications", "A quiet Windows notification when a worker finishes, fails or needs your approval.")}
+          ${tog('data-wflag="startWithWindows"', Boolean(st.startWithWindows), "Start with Windows", "Launch Hivemind Desktop when you sign in.")}
+          ${tog('data-wflag="hardwareAcceleration"', st.hardwareAcceleration !== false, "Hardware acceleration", "Use your GPU for smooth animations and video (restart to apply).")}
         </div>
-        <div class="key-row" style="margin-top:14px"><button type="button" class="btn" data-wtour>▶ Replay Quick Tour</button><span class="muted">The Welcome card and the 6-step tour of the main window (also in Ctrl+K).</span></div>
-        <div class="key-row" style="margin-top:8px"><button type="button" class="btn danger" data-wquit>⏻ Exit Hivemind Desktop</button><span class="muted">Stops every worker and the local server, then quits.</span></div></div>
-        <div class="set-sec" data-spelling-sec><h3>Typing &amp; Spelling</h3><p class="desc">Offline English spell-check (American, British &amp; Australian spellings accepted). Right-click any misspelled word in a text box for suggestions, Add to dictionary, or Ignore.</p>
-          <div style="display:grid;gap:8px">
-            ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Skips code, slash commands, @mentions, URLs, paths and pasted text. Press Ctrl+Z or Backspace right away to undo.")}
-          </div>
-          <div class="key-row" style="margin-top:10px"><span class="muted" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
-        <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date: new chats and replies appear automatically (checked every few seconds, and instantly when you open a chat). Your pins, renames, projects and replies made here are never overwritten.</p><div data-ls-host></div></div>
-        <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Extra folders scanned by Import Chats (besides each CLI's default folder). Picked on the installer's "Import Chats" page or set here. Read-only — Hivemind never writes to a CLI's own files. Leave empty to use only the default folder.</p>
-          <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Absolute folder path · default: ${esc(hint)}</small></label>`).join("")}</div>
-          <div class="key-row" style="margin-top:8px"><button type="button" class="btn" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
+        <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-wtour>▶ Replay Quick Tour</button><button type="button" class="btn sm danger" data-wquit>⏻ Exit Hivemind Desktop</button></div></div>
+        <div class="set-sec" data-spelling-sec><h3>Typing &amp; Spelling</h3>
+          <div class="opt-card">
+            ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Press Ctrl+Z or Backspace to undo.")}
+            <div class="opt-row" data-spell-dict-row${(st.spellDictionary || []).length ? "" : " hidden"}><div class="opt-row-info"><span class="opt-row-title">Personal dictionary</span><span class="opt-row-hint" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span></div><div class="opt-row-ctl"><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
+          </div></div>
+        <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date automatically without overwriting your edits here.</p><div class="opt-card opt-card-pad"><div data-ls-host></div></div></div>
+        <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Optional extra folders scanned by Import Chats (read-only). Leave empty to use defaults.</p>
+          <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Default: ${esc(hint)}</small></label>`).join("")}</div>
+          <div class="key-row" style="margin-top:8px"><button type="button" class="btn sm" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
       c.querySelector("[data-wtour]").onclick = () => { closeNow(); tour?.replay(); };
       if (!deferApi) {
         liveSyncPanel?.destroy();
@@ -674,29 +703,30 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
       if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {
+      const localOpts = localModelOptions(provs);
       c.innerHTML = `<div class="set-sec"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
         <div class="grid2">
           ${num("maxParallelWorkers", "Max parallel workers", 1, 12, "1–12 · default 6 (Full Tilt never exceeds this)")}
           ${num("localMaxConcurrent", "Local model concurrency", 1, 4, "1–4 · default 1 (protects VRAM / RAM)")}
           ${num("claudeMaxConcurrent", "Claude CLI max concurrent", 1, 10, "1–10 · default 3 on consumer login")}
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
-        </div>
-        <h4 class="set-sub" data-stall-guard>Hang watchdog</h4>
-        <p class="desc">Stops a run that has gone completely silent, so a stuck model never blocks the hive. 0 turns a watchdog off.</p>
+        </div></div>
+        <div class="set-sec"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a silent stuck run automatically. 0 turns a watchdog off.</p>
         <div class="grid2">
-          ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360 without any output")}
-          ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240 without any output")}
-        </div>
-        <div style="display:grid;gap:8px;margin-top:12px">
+          ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360")}
+          ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240")}
+        </div></div>
+        <div class="set-sec"><h3>Permissions &amp; Isolation</h3>
+        <div class="opt-card">
           <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
-          ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice › Keys, or ANTHROPIC_API_KEY) for headless loops. Off = the key is stripped from claude.exe.")}
-          ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "In automated loops, consumer claude.exe is ranked after the other eligible seats.")}
-          ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees in a git project each work in their own worktree (branch hmd/&lt;bee&gt;) under the Hivemind data folder, so they never overwrite each other. Review, merge or discard them from Diffs / Bees. No effect outside git.")}
-        </div>
-        <div class="grid2" style="margin-top:12px"><label class="field">Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localModelOptions(provs)}</select><small>Discovered from Ollama / LM Studio.</small></label></div></div>`;
+          ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice & Dictation, or ANTHROPIC_API_KEY) for headless loops.")}
+          ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "In automated loops, consumer claude.exe is ranked after other eligible seats.")}
+          ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees work in their own branch worktree so they never overwrite each other.")}
+          <label class="field" data-localmodel-row${localOpts ? "" : " hidden"}>Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localOpts}</select><small>Discovered from Ollama / LM Studio.</small></label>
+        </div></div>`;
       c.querySelector("[data-permission-default]").onchange = e => { draft.safety.defaultPermissionMode = e.target.value; };
       c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
-      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; }));
+      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; if (i.dataset.safetyB === "claudeApiKeyMode") rerender("voice"); }));
       const sel = c.querySelector("[data-localmodel]"); sel.value = draft.localModel; sel.onchange = () => { draft.localModel = sel.value; };
     } else if (section === "hardware") {
       c.innerHTML = `<div class="set-sec"><h3>Hardware &amp; Anti-Lockup Guards</h3><p class="desc">Detected once at startup (generic specs only). Checked in code before every worker start; live CPU / RAM / GPU / VRAM is also given to Queen Bee before each dispatch.</p>
@@ -708,7 +738,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${num("maxVramPct", "Max VRAM use (%)", 50, 100, "50–100 · default 85 — GPU-heavy jobs &amp; local models only")}
         </div>
         <p class="desc hw-gpu-note" data-gpu-note>GPU / VRAM limits apply only to GPU-heavy jobs (Unreal / UE5 cooks, Blender, Ollama / LM Studio and other local LLMs, CUDA / ROCm / PyTorch training, ComfyUI / Stable Diffusion, NVENC / AMF encodes) and local models, so a game holding your GPU never pauses coding, build or test bees. CPU-heavy builds and tests keep the RAM and CPU guards.</p>
-        <div style="display:grid;gap:8px;margin-top:12px">
+        <div class="opt-card" style="margin-top:12px">
           ${tog('data-safety-b="singleHeavyTask"', draft.safety.singleHeavyTask !== false, "Single heavy task", "Only one heavy build / engine / GPU task at a time, so overlapping heavy jobs cannot lock up the machine.")}
         </div></div>`;
       c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
@@ -768,8 +798,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     } else if (section === "council") {
       const ids = (provs?.providers || []).map((p) => p.id);
       const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${esc(providerColor(id))}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
-      c.innerHTML = `<div class="set-sec"><h3>Review Council seats</h3><p class="desc">Models that independently score finished work (scorecards appear in the Board &amp; Graph inspector).</p><div class="seats">${ids.map((id) => seatToggle("seats", id)).join("")}</div></div>
-        <div class="set-sec"><h3>Quick Decision seats</h3><p class="desc">Fast single-seat checks used for small changes.</p><div class="seats">${ids.map((id) => seatToggle("quick", id)).join("")}</div></div>`;
+      c.innerHTML = `<div class="set-sec"><h3>Review Council seats</h3><p class="desc">Models that independently score finished work.</p><div class="opt-card">${ids.map((id) => seatToggle("seats", id)).join("")}</div></div>
+        <div class="set-sec"><h3>Quick Decision seats</h3><p class="desc">Fast single-seat checks used for small changes.</p><div class="opt-card">${ids.map((id) => seatToggle("quick", id)).join("")}</div></div>`;
       for (const list of ["seats", "quick"]) c.querySelectorAll(`[data-${list}]`).forEach((i) => (i.onchange = () => {
         const id = i.getAttribute(`data-${list}`);
         draft.council[list] = i.checked ? [...new Set([...draft.council[list], id])] : draft.council[list].filter((x) => x !== id);
@@ -781,10 +811,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const list = rows.length
         ? `<div class="cap-rows">${rows.map((r) => `<div class="cap-row" data-cap-default="${esc(r.capability)}"><span class="cap-row-t"><b>${esc(r.label)}</b> → ${esc(r.optionLabel)}</span><button type="button" class="btn sm" data-cap-reset="${esc(r.capability)}">Reset</button></div>`).join("")}</div>${rows.length >= 2 ? `<div class="key-row" style="margin-top:8px"><button type="button" class="btn sm ghost" data-cap-clear>Clear all</button></div>` : ""}`
         : `<p class="desc" data-cap-none>No remembered choices yet — tick “Remember my choice” on a model picker card to add one.</p>`;
-      c.innerHTML = `<div class="set-sec" data-routing-sec><h3>Smart Capability Routing</h3><p class="desc">Messages that need a tool only some models have (YouTube / video / PDF reading, image generation, interactive charts, code review, live web research) go straight to a model that has it. Slash commands and pinned models always win, and a model on SAVE is never used without asking.</p>
-        ${tog("data-smartrouting", s.smartRouting !== false, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
-        ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt; it shows as a ghost in the empty chat box — press Tab to use it, Esc to dismiss.")}
-        <h3 style="margin-top:14px">Remembered choices</h3>${list}</div>
+      const smartOn = s.smartRouting !== false;
+      c.innerHTML = `<div class="set-sec" data-routing-sec><h3>Smart Capability Routing</h3><p class="desc">Messages needing CLI-only tools go straight to a capable model (respecting pace and SAVE locks).</p>
+        <div class="opt-card">
+          ${tog("data-smartrouting", smartOn, "Smart capability routing (auto-route CLI-only tools &amp; prompt when multiple models fit)", "Off: every message goes to Queen Bee (or the pinned model) as before.")}
+          ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt — press Tab to use it.")}
+        </div>
+        <div data-cap-block${smartOn ? "" : " hidden"}><h3 style="margin-top:14px">Remembered choices</h3><div class="opt-card opt-card-pad">${list}</div></div></div>
         ${coordinatorRoutingHtml(s, getState().modelCatalog)}
         ${scoutRoutingHtml(s, getState().modelCatalog)}`;
       const persist = async (patch) => {
@@ -820,21 +853,28 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-coord-effort]").onchange = coordPick;
       c.querySelector("[data-coord-reset]").onclick = () => persist({ taskModels: { coordinator: null } });
     } else if (section === "voice") {
-      const keyField = (prov, label, hint) => `<label class="field">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted, never shown again" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
-      c.innerHTML = `<div class="set-sec"><h3>Voice Agent</h3><p class="desc">Hold ${esc(draft.voice.pushToTalkKey || "Space")} in the chat to talk to Queen Bee, or click the mic for hands-free (auto-mutes after silence).</p>
-        <div class="grid2"><label class="field">Voice Engine<select data-vtts>${TTS_ENGINE_IDS.map((id) => `<option value="${id}">${esc(TTS_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vtts-hint></small></label>
-        <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
-        <label class="field">Edge Online voice<select data-vedge></select><small>Used by Edge Online (and by GPT Voice's no-key fallback).</small></label>
-        <label class="field">Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used only in OpenAI Realtime mode.</small></label>
-        <label class="field">Auto-mute after silence (seconds)<input type="number" min="5" max="300" step="1" data-vmute value="${esc(draft.voice.autoMuteSec)}"><small>5–300 · default 20 (hands-free mode)</small></label>
-        <label class="field">Push-to-talk key<select data-vkey>${PTT_KEYS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Works while the chat tab is open and no text field is focused.</small></label>
-        <label class="field">Microphone input<select data-vmic><option value="">System default</option></select><div class="vmic-test-row"><button type="button" class="btn sm" data-vmic-test>Test Mic</button><div class="vmic-meter" aria-label="Microphone level"><i data-vmic-bar></i></div></div><small data-vmic-hint>Choose which microphone dictation and voice use. Falls back to System default if unplugged.</small></label></div>
-        <div style="display:grid;gap:8px;margin-top:12px">${tog("data-vptt", draft.voice.pushToTalk, "Push-to-Talk", "Hold the key to talk; release to send.")}</div></div>
-        <div class="set-sec"><h3>Offline Voice Models</h3><p class="desc">One-click downloads for the offline engines. Saved in your Hivemind app data folder (models), not in the installer. The runtime is shared by every offline engine and is fetched automatically the first time.</p>
-        <div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div>
-        <div class="set-sec"><h3>API Keys (encrypted)</h3><p class="desc">Stored only on this computer, encrypted with Windows DPAPI (your user account). Never written to settings files, never logged, never sent to the browser.</p>
-        <div class="grid2">${keyField("openai", "OpenAI API key", "for GPT Voice")}${keyField("anthropic", "Anthropic API key", "for Anthropic API key mode only")}</div></div>`;
-      // v1.2.34 engine switchers + one-click offline models
+      const keyField = (prov, label, hint) => `<label class="field" data-keyrow="${prov}">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
+      c.innerHTML = `<div class="set-sec"><h3>Speech Engines</h3>
+        <div class="opt-card">
+          <label class="field">Voice Engine<select data-vtts>${TTS_ENGINE_IDS.map((id) => `<option value="${id}">${esc(TTS_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vtts-hint></small></label>
+          <label class="field" data-vmodel-row>Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used in OpenAI Realtime mode.</small></label>
+          <label class="field" data-vedge-row>Edge Online voice<select data-vedge></select><small>Used by Edge Online and GPT Voice fallback.</small></label>
+          <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
+        </div></div>
+        <div class="set-sec" data-vmodels-sec><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
+        <div class="opt-card opt-card-pad"><div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div></div>
+        <div class="set-sec"><h3>Microphone &amp; Input</h3>
+        <div class="opt-card">
+          <label class="field">Microphone input<select data-vmic><option value="">System default</option></select><div class="vmic-test-row"><button type="button" class="btn sm" data-vmic-test>Test Mic</button><div class="vmic-meter" aria-label="Microphone level"><i data-vmic-bar></i></div></div><small data-vmic-hint>Falls back to System default if unplugged.</small></label>
+          ${tog("data-vptt", draft.voice.pushToTalk, "Push-to-Talk", "Hold the key to talk; off = hands-free mic.")}
+          <label class="field" data-vkey-row>Push-to-talk key<select data-vkey>${PTT_KEYS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Works while the chat tab is open and no text field is focused.</small></label>
+          <label class="field" data-vmute-row>Auto-mute after silence (seconds)<input type="number" min="5" max="300" step="1" data-vmute value="${esc(draft.voice.autoMuteSec)}"><small>5–300 · default 20 (hands-free mode)</small></label>
+        </div></div>
+        <div class="set-sec" data-vkeys-sec><h3>API Keys (encrypted)</h3><p class="desc">Stored only on this computer, encrypted with Windows DPAPI.</p>
+        <div class="opt-card">${keyField("openai", "OpenAI API key", "for GPT Voice")}${keyField("anthropic", "Anthropic API key", "for Anthropic API key mode")}</div></div>`;
+      // v1.2.34 engine switchers + one-click offline models + v1.3.13 dynamic visibility
+      const OFFLINE_DL_TTS = new Set(["kokoro", "piper"]);
+      const OFFLINE_DL_STT = new Set(["parakeet", "whisper", "zipformer", "moonshine"]);
       let vmodels = []; let vready = {};
       const fmtSize = (m) => fmtBytes(m.state === "installed" && m.diskBytes ? m.diskBytes : m.bytes);
       const engineHint = (sel, info, kind) => {
@@ -849,7 +889,23 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
       const tts = c.querySelector("[data-vtts]"); tts.value = TTS_ENGINE_IDS.includes(draft.voice.ttsEngine) ? draft.voice.ttsEngine : (draft.voice.mode === "local" ? "windows" : "gpt");
       const stt = c.querySelector("[data-vstt]"); stt.value = STT_ENGINE_IDS.includes(draft.voice.sttEngine) ? draft.voice.sttEngine : "windows";
-      const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); };
+      const syncVoiceVisibility = () => {
+        const isGpt = tts.value === "gpt";
+        const needsEdge = tts.value === "edge" || isGpt;
+        const needsOffline = OFFLINE_DL_TTS.has(tts.value) || OFFLINE_DL_STT.has(stt.value);
+        const isPtt = Boolean(draft.voice.pushToTalk);
+        const needsAnthropicKey = Boolean(draft.safety?.claudeApiKeyMode);
+        const setH = (sel, hide) => { const el = c.querySelector(sel); if (el) el.hidden = Boolean(hide); };
+        setH("[data-vmodel-row]", !isGpt);
+        setH("[data-vedge-row]", !needsEdge);
+        setH("[data-vmodels-sec]", !needsOffline);
+        setH("[data-vkey-row]", !isPtt);
+        setH("[data-vmute-row]", isPtt);
+        setH('[data-keyrow="openai"]', !isGpt);
+        setH('[data-keyrow="anthropic"]', !needsAnthropicKey);
+        setH("[data-vkeys-sec]", !isGpt && !needsAnthropicKey);
+      };
+      const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); syncVoiceVisibility(); };
       tts.onchange = () => { draft.voice.ttsEngine = tts.value; draft.voice.mode = tts.value === "gpt" ? "realtime" : "local"; hints(); };
       stt.onchange = () => { draft.voice.sttEngine = stt.value; hints(); };
       const edge = c.querySelector("[data-vedge]");
@@ -885,7 +941,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const md = c.querySelector("[data-vmodel]"); md.value = draft.voice.realtimeModel || "gpt-realtime-mini"; md.onchange = () => { draft.voice.realtimeModel = md.value; };
       const k = c.querySelector("[data-vkey]"); k.value = draft.voice.pushToTalkKey || "Space"; k.onchange = () => { draft.voice.pushToTalkKey = k.value; };
       c.querySelector("[data-vmute]").oninput = (e) => { draft.voice.autoMuteSec = Number(e.target.value); };
-      c.querySelector("[data-vptt]").onchange = (e) => { draft.voice.pushToTalk = e.target.checked; };
+      c.querySelector("[data-vptt]").onchange = (e) => { draft.voice.pushToTalk = e.target.checked; syncVoiceVisibility(); };
+      syncVoiceVisibility();
       // v1.3.0: Voice Microphone selector + live AnalyserNode Test Mic level meter (clean track teardown on stop/close)
       const micSel = c.querySelector("[data-vmic]");
       const micTestBtn = c.querySelector("[data-vmic-test]");
@@ -972,26 +1029,29 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });
     } else {
       const st = getState();
-      c.innerHTML = `<div class="set-sec"><h3>Display name</h3><p class="desc">Shown on your chat messages (stays on this computer).</p><div class="grid2"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"></label></div></div>
-        <div class="set-sec"><h3>Data &amp; Sync</h3><p class="desc">Storage mode: <b>${esc(st.storage || "standalone")}</b>. Toggle Sync Antigravity from the top bar (↻).</p>
-        <p class="desc">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p></div>
+      c.innerHTML = `<div class="set-sec"><h3>Display name</h3><div class="opt-card"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"><small>Shown on your chat messages (stays on this computer).</small></label></div></div>
+        <div class="set-sec"><h3>Data &amp; Sync</h3><div class="opt-card opt-card-pad"><p class="desc" style="margin:0 0 6px">Storage mode: <b>${esc(st.storage || "standalone")}</b>. Toggle Sync Antigravity from the top bar (↻).</p>
+        <p class="desc" style="margin:0">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p></div></div>
         ${updatesHtml(st.settings?.updates)}`;
       c.querySelector("[data-name]").oninput = (e) => { draft.displayName = e.target.value; };
       wireUpdates(c);
     }
   }
 
-  // v1.3.3 automatic updates ON by default (single opt-out toggle; official repo built in, zero manual setup)
+  // v1.3.13 automatic updates + auto-install on launch ON by default (both toggleable off in Options)
   function updatesHtml(u = {}) {
     const disabled = u?.check === false;
-    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks automatically in the background every 5 minutes for newer Hivemind Desktop releases. Nothing is downloaded or installed by itself — an <b>Update</b> button appears in the top bar automatically, and one click installs it and restarts the app.</p>
-      <div class="grid2">${tog("data-upd-disable", disabled, "Disable automatic updates", "Automatic update checks are on by default")}</div>
-      <div class="set-actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button><span class="set-msg" data-upd-msg></span></div></div>`;
+    const noAutoInstall = u?.autoInstallOnLaunch === false;
+    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks on launch and every 5 minutes for newer verified Hivemind Desktop releases.</p>
+      <div class="opt-card">${tog("data-upd-disable", disabled, "Disable automatic updates", "Automatic update checks are on by default")}
+      <div data-upd-autoinstall-row${disabled ? " hidden" : ""}>${tog("data-upd-no-autoinstall", noAutoInstall, "Disable auto-update on launch", "Off = automatically downloads, verifies and installs newer releases on launch")}</div>
+      <div class="opt-row"><div class="opt-row-info"><span class="opt-row-title">Manual check</span><span class="opt-row-hint set-msg" data-upd-msg></span></div><div class="opt-row-ctl"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button></div></div></div></div>`;
   }
   function wireUpdates(c) {
     const box = c.querySelector("[data-updates]"); if (!box) return;
     const msg = box.querySelector("[data-upd-msg]");
     const go = box.querySelector("[data-upd-go]");
+    const autoRow = box.querySelector("[data-upd-autoinstall-row]");
     const show = (s) => {
       onUpdateStatus(s);
       if (go) {
@@ -1003,11 +1063,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Automatic updates are disabled") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
     };
     const save = async (patch) => {
-      try { const r = await api("/api/updates/settings", patch); const st = getState(); if (st?.settings) st.settings.updates = r.settings; show(r.status); }
+      try { const r = await api("/api/updates/settings", patch); const st = getState(); if (st?.settings) st.settings.updates = r.settings; if (autoRow) autoRow.hidden = r.settings?.check === false; show(r.status); }
       catch (e) { msg.classList.add("err"); msg.textContent = e.message; }
     };
     if (go) go.onclick = () => onInstallUpdate();
     box.querySelector("[data-upd-disable]").onchange = (e) => save({ check: !e.target.checked });
+    const noAuto = box.querySelector("[data-upd-no-autoinstall]");
+    if (noAuto) noAuto.onchange = (e) => save({ autoInstallOnLaunch: !e.target.checked });
     box.querySelector("[data-upd-now]").onclick = async () => { msg.classList.remove("err"); msg.textContent = "Checking…"; try { show(await api("/api/updates/check?force=1&manual=1")); } catch (e) { msg.classList.add("err"); msg.textContent = e.message; } };
   }
 
@@ -1036,33 +1098,46 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const ap = customizer.appearance;
     const rng = (k, label, min, max, unit, hint) => `<label class="field">${label} <b class="rv" data-apv="${k}">${ap[k]}${unit}</b><input type="range" class="rng" data-ap="${k}" data-unit="${unit}" min="${min}" max="${max}" step="1" value="${ap[k]}"><small>${hint}</small></label>`;
     const pc = { ...DEFAULT_PROVIDER_COLORS, ...ap.providerColors };
+    const bgUrl = ap.bgImage ? withToken(`/api/appearance/background?v=${encodeURIComponent(ap.bgImage.version)}`) : "";
+    const bannerStyle = bgUrl ? ` style="background-image:url('${esc(bgUrl)}')"` : "";
     return `<div class="set-sec"><h3>Seasonal Weather &amp; Critters</h3><p class="desc">Same as the top-bar season swapper. Off = no animation at all (0% CPU).</p>
-      <div class="swatches">${SEASONS.map((s) => `<button class="swatch" data-seasonpick="${s}"><span>${SEASON_ICON[s]}</span>${SEASON_LABEL[s]}</button>`).join("")}</div></div>
-      <div class="set-sec"><h3>Dividers &amp; Panel Glass</h3><p class="desc">Splitter lines between docked panes, and frosted panels over patterns / images (text stays on a tinted panel, so it remains legible).</p><div class="grid3">
+      <div class="opt-card opt-card-pad"><div class="swatches">${SEASONS.map((s) => `<button class="swatch" data-seasonpick="${s}"><span>${SEASON_ICON[s]}</span>${SEASON_LABEL[s]}</button>`).join("")}</div></div></div>
+      <div class="set-sec"><h3>Dividers &amp; Panel Glass</h3><p class="desc">Splitter lines between docked panes, and frosted panels over patterns or images.</p><div class="grid3">
         <label class="field">Divider line color<span class="key-row"><input type="color" class="clr" data-apc="dividerColor" value="${esc(ap.dividerColor)}"><code data-apv="dividerColor">${esc(ap.dividerColor)}</code><button type="button" class="btn sm" data-apreset="dividerColor">Theme</button></span><small>#3c4043 default (follows the color theme)</small></label>
         ${rng("dividerWidth", "Divider thickness", 1, 4, "px", "1–4 px")}
         ${rng("panelAlpha", "Panel opacity (glass)", 0, 100, "%", "100% = solid · lower = see-through")}
-        ${rng("panelBlur", "Backdrop blur", 0, 24, "px", "0–24 px")}
-        ${rng("bgDim", "Background dimming", 0, 90, "%", "0–90% darker behind the panels")}</div></div>
-      <div class="set-sec"><h3>Background Surface</h3><p class="desc">Solid theme color, a subtle pattern, or your own image (stored only in this computer's app-data folder).</p>
+        ${rng("panelBlur", "Backdrop blur", 0, 24, "px", "0–24 px")}</div></div>
+      <div class="set-sec" data-bg-surface-shell hidden><h3>Background Surface</h3>
         <div class="swatches" data-surfaces>${[["solid", "Solid"], ["pattern", "Pattern"], ["image", "Custom Image"]].map(([k, l]) => `<button class="swatch" data-surface="${k}">${l}</button>`).join("")}</div>
-        <div class="pat-grid">${Object.entries(PATTERN_LABELS).map(([k, l]) => `<button class="pat" data-pattern="${k}"><i class="pat-prev" data-pat="${k}"></i>${l}</button>`).join("")}</div>
-        <div class="grid3" style="margin-top:10px"><label class="field">Background shows<span class="swatches" data-scopes>${Object.entries(BG_SCOPE_LABELS).map(([k, l]) => `<button type="button" class="swatch" data-bgscope="${k}">${esc(l)}</button>`).join("")}</span><small>Chat only = the pattern / image sits behind the chat, every other pane stays solid</small></label>
-          ${rng("bgDim", "Background dimming", 0, 90, "%", "0–90% darker").replace('data-ap="bgDim"', 'data-ap="bgDim" data-dup="1"').replace('data-apv="bgDim"', 'data-apv2="bgDim"')}
-          <label class="field">Window effect<select data-apsel="windowEffect">${Object.entries(WINDOW_EFFECT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Mica / Acrylic backdrop (Windows 11 desktop app; Windows 10 keeps the solid look)</small></label></div>
-        <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-bgpick>Choose image…</button><button type="button" class="btn sm" data-bgclear>Clear</button><span class="muted" data-bgstat>${ap.bgImage ? `Custom image set (${esc(ap.bgImage.ext.toUpperCase())})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB"}</span><input type="file" data-bgfile accept="image/png,image/jpeg,image/webp,image/gif" hidden></div></div>
+        <div data-bg-solid-block>
+          <div class="opt-solid-grid">${SOLID_BG_PRESETS.map(([hex, label, sw]) => `<button type="button" class="opt-solid-btn" data-bgsolid="${esc(hex)}"><i style="background:${sw ? esc(sw) : "var(--bg)"}"></i><span>${esc(label)}</span></button>`).join("")}</div>
+          <label class="field" style="border-top:1px solid var(--line-soft);margin-top:8px">Custom Color<span class="key-row"><input type="color" class="clr" data-apc="bgColor" value="${esc(ap.bgColor || "#111318")}"><code data-apv="bgColor">${esc(ap.bgColor || "theme")}</code><button type="button" class="btn sm" data-apclr="bgColor">Theme</button></span><small>Solid background hex color (Theme = follow active color theme)</small></label>
+        </div>
+        <div class="pat-grid" data-bg-pattern-block>${Object.entries(PATTERN_LABELS).map(([k, l]) => `<button class="pat" data-pattern="${k}"><i class="pat-prev" data-pat="${k}"></i>${l}</button>`).join("")}</div>
+        <div data-bg-image-block style="margin-top:12px">
+          <div class="opt-img-banner" data-bg-banner${bannerStyle}>
+            <span class="opt-img-meta" data-bgstat>${ap.bgImage ? `Custom image set (${esc(ap.bgImage.ext.toUpperCase())})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB"}</span>
+            <span class="opt-img-acts"><button type="button" class="btn sm" data-bgpick>Choose image…</button><button type="button" class="btn sm" data-bgclear${ap.bgImage ? "" : " hidden"}>Clear</button></span>
+          </div>
+          <input type="file" data-bgfile accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+        </div>
+        <div data-bg-display-block>
+          <label class="field" data-bgscope-row>Show Background In<span class="swatches opt-seg-sm" data-scopes>${Object.entries(BG_SCOPE_LABELS).map(([k, l]) => `<button type="button" class="swatch" data-bgscope="${k}">${esc(l)}</button>`).join("")}</span><small>Chat only = background sits behind chat, every other pane stays solid</small></label>
+          ${rng("bgDim", "Dimming", 0, 90, "%", "0–90% darker behind panels")}
+        </div></div>
       <div class="set-sec"><h3>Provider Bar Colors</h3><p class="desc">Usage bars, model cards and bee badges.</p>
-        <div class="prov-colors">${PROVIDER_COLOR_KEYS.map((k) => `<label class="pcol"><input type="color" class="clr" data-pcolor="${k}" value="${esc(pc[k])}"><span>${esc(PROVIDER_COLOR_NAMES[k])}</span></label>`).join("")}<button type="button" class="btn sm" data-pcreset>Reset Defaults</button></div></div>
-      <div class="set-sec"><h3>Custom Chat Icons</h3><p class="desc">Optional: replace a CLI's built-in badge (imported chats, thread groups, bee cards) with your own image. PNG / JPEG / WebP / SVG up to 128 KB, stored only in this computer's settings.</p>
-        <div class="cli-icons" data-cliicons>${cliIconRowsHtml(ap)}</div><input type="file" data-clifile accept="${CLI_ICON_ACCEPT}" hidden></div>
-      <div class="set-sec" data-chat-backdrop-sec><h3>Chat Reading Backdrop</h3><p class="desc">A soft dark column behind the chat text, so it stays easy to read over bright wallpapers. It fades out on every edge and ends with the newest message.</p><div class="grid3">
+        <div class="opt-card opt-card-pad"><div class="prov-colors">${PROVIDER_COLOR_KEYS.map((k) => `<label class="pcol"><input type="color" class="clr" data-pcolor="${k}" value="${esc(pc[k])}"><span>${esc(PROVIDER_COLOR_NAMES[k])}</span></label>`).join("")}<button type="button" class="btn sm" data-pcreset>Reset Defaults</button></div></div></div>
+      <div class="set-sec"><h3>Custom Chat Icons</h3><p class="desc">Optional: replace a CLI's built-in badge with your own image (up to 128 KB).</p>
+        <div class="opt-card opt-card-pad"><div class="cli-icons" data-cliicons>${cliIconRowsHtml(ap)}</div><input type="file" data-clifile accept="${CLI_ICON_ACCEPT}" hidden></div></div>
+      <div class="set-sec" data-chat-backdrop-sec><h3>Chat Reading Backdrop</h3><p class="desc">A soft dark column behind chat text so it stays readable over bright wallpapers.</p><div class="opt-card">
         <label class="toggle"><span>Chat reading backdrop<small>Off = text straight on the background.</small></span><input type="checkbox" class="sw" data-apbackdrop ${ap.chatBackdrop !== false ? "checked" : ""}></label>
-        ${rng("chatBackdropOpacity", "Darkness", 0, 100, "%", "0–100% · 55% default")}
-        ${rng("chatBackdropFeather", "Edge softness", 12, 80, "px", "12–80 px fade · 40 px default")}
-        ${rng("chatBackdropWidth", "Width", 0, 100, "%", "0% = chat text width · 100% = full pane")}</div></div>
+        <div data-backdrop-sliders${ap.chatBackdrop === false ? " hidden" : ""}>
+          ${rng("chatBackdropOpacity", "Darkness", 0, 100, "%", "0–100% · 55% default")}
+          ${rng("chatBackdropFeather", "Edge softness", 12, 80, "px", "12–80 px fade · 40 px default")}
+          ${rng("chatBackdropWidth", "Width", 0, 100, "%", "0% = chat text width · 100% = full pane")}</div></div></div>
       <div class="set-sec"><h3>Typography &amp; Density</h3><div class="grid3">
         <label class="field">Font family<select data-apsel="font">${Object.entries(FONT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>UI text (code stays monospace)</small></label>
-        <label class="field">Density<select data-apsel="density">${Object.entries(DENSITY_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Pane headers & spacing</small></label>
+        <label class="field">Density<select data-apsel="density">${Object.entries(DENSITY_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Pane headers &amp; spacing</small></label>
         ${rng("scale", "UI scale", 85, 120, "%", "85–120%")}</div></div>`;
   }
 
@@ -1086,27 +1161,60 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   }
 
   function wireCustomizer(c) {
+    // Mount Solid / Pattern / Custom Image / Display blocks directly into the unified Global Background card slots
+    const mountSlot = (slotName, srcSel) => {
+      const slot = c.querySelector(`[data-bg-slot="${slotName}"]`);
+      const src = c.querySelector(srcSel);
+      if (slot && src) slot.appendChild(src);
+    };
+    mountSlot("solid", "[data-bg-solid-block]");
+    mountSlot("pattern", "[data-bg-pattern-block]");
+    mountSlot("image", "[data-bg-image-block]");
+    mountSlot("display", "[data-bg-display-block]");
     const ap = () => customizer.appearance;
+    let activeBgMode = getState().settings?.bgMode || (ap().surface === "solid" ? "none" : ap().surface);
     const sync = () => {
       const a = ap();
       c.querySelectorAll("[data-seasonpick]").forEach((b) => b.classList.toggle("on", b.dataset.seasonpick === a.season));
       c.querySelectorAll("[data-surface]").forEach((b) => b.classList.toggle("on", b.dataset.surface === (a.surface === "image" && !a.bgImage ? "image" : a.surface)));
       c.querySelectorAll("[data-pattern]").forEach((b) => b.classList.toggle("on", b.dataset.pattern === a.pattern));
+      c.querySelectorAll("[data-bgsolid]").forEach((b) => b.classList.toggle("on", (a.bgColor || "").toLowerCase() === (b.dataset.bgsolid || "").toLowerCase()));
       c.querySelectorAll("[data-apsel]").forEach((s) => { s.value = a[s.dataset.apsel]; });
       const st = c.querySelector("[data-bgstat]"); if (st) st.textContent = a.bgImage ? `Custom image set (${a.bgImage.ext.toUpperCase()})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB";
+      const clr = c.querySelector("[data-bgclear]"); if (clr) clr.hidden = !a.bgImage;
+      const ban = c.querySelector("[data-bg-banner]");
+      if (ban) ban.style.backgroundImage = a.bgImage ? `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")` : "";
       const dv = c.querySelector('[data-apv="dividerColor"]'); if (dv) dv.textContent = a.dividerColor;
+      const bgc = c.querySelector('[data-apv="bgColor"]'); if (bgc) bgc.textContent = a.bgColor || "theme";
+      const bgcIn = c.querySelector('[data-apc="bgColor"]'); if (bgcIn && a.bgColor) bgcIn.value = a.bgColor;
       c.querySelectorAll("[data-bgscope]").forEach((b) => b.classList.toggle("on", b.dataset.bgscope === (a.bgScope || "app")));
+      const scopeRow = c.querySelector("[data-bgscope-row]"); if (scopeRow) scopeRow.hidden = activeBgMode === "slideshow";
+      const winRow = c.querySelector("[data-win-effect-row]");
+      if (winRow) {
+        const validWinEffect = activeBgMode === "none" && a.surface === "solid" && !a.bgColor;
+        winRow.hidden = !validWinEffect;
+      }
       const eb = c.querySelector('[data-apv="edgeBorderColor"]'); if (eb) eb.textContent = a.edgeBorderColor || "theme";
+      const edgeRow = c.querySelector("[data-edge-color-row]"); if (edgeRow) edgeRow.hidden = !a.edgeBorders;
       c.querySelectorAll('[data-ap="bgDim"]').forEach((r) => { r.value = a.bgDim; });
       c.querySelectorAll("[data-apbackdrop]").forEach((i) => { i.checked = a.chatBackdrop !== false; });
+      const bdSliders = c.querySelector("[data-backdrop-sliders]"); if (bdSliders) bdSliders.hidden = a.chatBackdrop === false;
       c.querySelectorAll('[data-ap^="chatBackdrop"]').forEach((r) => { r.disabled = a.chatBackdrop === false; });
       c.querySelectorAll('[data-apv="bgDim"], [data-apv2="bgDim"]').forEach((v) => { v.textContent = `${a.bgDim}%`; });
     };
+    c.addEventListener("hmd:bgmode", (ev) => { activeBgMode = ev.detail?.mode || "none"; sync(); });
+    c.querySelectorAll("[data-bgsolid]").forEach((b) => (b.onclick = () => {
+      const hex = b.dataset.bgsolid || "";
+      customizer.set({ surface: "solid", bgColor: hex });
+      api("/api/settings", { bgMode: "none" }).catch(() => {});
+      sync();
+    }));
     c.querySelectorAll("[data-bgscope]").forEach((b) => (b.onclick = () => { customizer.set({ bgScope: b.dataset.bgscope }); sync(); }));
     c.querySelectorAll("[data-apbackdrop]").forEach((i) => (i.onchange = () => { customizer.set({ chatBackdrop: i.checked }); sync(); })); // v1.2.34
     c.querySelectorAll("[data-seasonpick]").forEach((b) => (b.onclick = () => { customizer.setSeason(b.dataset.seasonpick); sync(); }));
     c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => { const k = r.dataset.ap; c.querySelectorAll(`[data-apv="${k}"], [data-apv2="${k}"]`).forEach((v) => { v.textContent = `${r.value}${r.dataset.unit}`; }); customizer.set({ [k]: Number(r.value) }); c.querySelectorAll(`[data-ap="${k}"]`).forEach((o) => { if (o !== r) o.value = r.value; }); }));
     c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => { customizer.set({ [i.dataset.apc]: i.value }); sync(); }));
+    c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => { customizer.set({ [b.dataset.apclr]: "" }); sync(); }));
     c.querySelectorAll("[data-apreset]").forEach((b) => (b.onclick = () => { const k = b.dataset.apreset; customizer.set({ [k]: DEFAULT_APPEARANCE[k] }); const i = c.querySelector(`[data-apc="${k}"]`); if (i) i.value = DEFAULT_APPEARANCE[k]; sync(); }));
     c.querySelectorAll("[data-apsel]").forEach((s) => (s.onchange = () => customizer.set({ [s.dataset.apsel]: s.value })));
     const ensureVisibleSurface = (nextSurface) => {
@@ -1126,7 +1234,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       customizer.set({ surface: k, ...(k === "pattern" && ap().pattern === "none" ? { pattern: "hex" } : {}), ...ensureVisibleSurface(k) }); sync();
     }));
     c.querySelectorAll("[data-pattern]").forEach((b) => (b.onclick = () => {
-      customizer.set({ pattern: b.dataset.pattern, surface: "pattern", ...ensureVisibleSurface("pattern") }); sync();
+      customizer.set({ pattern: b.dataset.pattern, surface: "pattern", ...ensureVisibleSurface("pattern") });
+      api("/api/settings", { bgMode: "pattern" }).catch(() => {});
+      sync();
     }));
     c.querySelector("[data-bgpick]").onclick = () => c.querySelector("[data-bgfile]").click();
     c.querySelector("[data-bgfile]").onchange = async (e) => {
@@ -1136,6 +1246,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const vis = ensureVisibleSurface("image");
         if (Object.keys(vis).length) customizer.set(vis);
         else toast("Background image set");
+        api("/api/settings", { bgMode: "image" }).catch(() => {});
       } catch (err) { toast(err.message, { error: true }); }
       sync();
     };
@@ -1143,6 +1254,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       try {
         await customizer.clearBackground();
         if (ap().surface === "solid" && ap().panelAlpha === 84) customizer.set({ panelAlpha: 100 });
+        api("/api/settings", { bgMode: "none" }).catch(() => {});
         toast("Background image cleared");
       } catch (err) { toast(err.message, { error: true }); }
       sync();

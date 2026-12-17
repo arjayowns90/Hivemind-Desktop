@@ -522,11 +522,31 @@ export async function startServer({
     ? updatePollMs
     : (!process.env.NODE_TEST_CONTEXT ? UPDATE_CACHE_MS : 0);
   let updatePollTimer = null;
+  let launchAutoUpdateTried = false;
+  const maybeAutoInstallOnLaunch = (st) => {
+    if (launchAutoUpdateTried || closed) return;
+    const cfg = store.getUpdateSettings();
+    if (cfg.check === false || cfg.autoInstallOnLaunch === false) return;
+    if (!st?.updateAvailable || !st?.assetUrl) return;
+    if (process.platform !== "win32") return;
+    if (process.env.NODE_TEST_CONTEXT && !updateInstallOptions.allowAutoInstallInTest) return;
+    if (updateInstaller.progress().stage !== "idle") return;
+    if (orchestrator?.activeWorkers?.size > 0) return;
+    launchAutoUpdateTried = true;
+    try { updateInstaller.install(); } catch { /* manual Update button stays available */ }
+  };
+  const runUpdatePoll = (isLaunch = false) => {
+    if (closed || store.getUpdateSettings().check === false) return;
+    updates.check({ force: true }).then((st) => {
+      if (closed) return;
+      pushUpdateStatus(st);
+      if (isLaunch) maybeAutoInstallOnLaunch(st);
+    }).catch(() => {});
+  };
   if (pollIntervalMs > 0) {
-    updatePollTimer = setInterval(() => {
-      if (closed || store.getUpdateSettings().check === false) return;
-      updates.check({ force: true }).then((st) => { if (!closed) pushUpdateStatus(st); }).catch(() => {});
-    }, pollIntervalMs);
+    // v1.3.13: check immediately on launch (non-blocking) and auto-install verified updates unless disabled
+    setImmediate(() => runUpdatePoll(true));
+    updatePollTimer = setInterval(() => runUpdatePoll(false), pollIntervalMs);
     updatePollTimer.unref?.();
   }
 
@@ -2316,6 +2336,8 @@ export async function startServer({
         res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
         const curUpd = updates.status();
         if (curUpd.updateAvailable) res.write(`event: update_status\ndata: ${JSON.stringify({ type: "update_status", at: Date.now(), data: updateView(curUpd) })}\n\n`);
+        const curProg = updateInstaller.progress();
+        if (curProg && curProg.stage !== "idle") res.write(`event: update_progress\ndata: ${JSON.stringify({ type: "update_progress", at: Date.now(), data: curProg })}\n\n`);
         clients.add(res);
         req.on("close", () => clients.delete(res));
         return;

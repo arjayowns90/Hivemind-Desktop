@@ -131,13 +131,13 @@ describe("4. native audio / video routing", () => {
 });
 
 describe("5. hard constraints", () => {
-  test("version 1.3.12 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.13 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.12");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.12");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.12"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.12"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.12/);
+    assert.equal(pkg.version, "1.3.13");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.13");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.13"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.13"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.13/);
     assert.match(read("CHANGELOG.md"), /## v1\.2\.27[\s\S]*GPT-6\.3 Astra[\s\S]*## v1\.2\.26/);
     assert.match(pkg.scripts.test, /tests\/v1227_astra_63\.test\.mjs/);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);

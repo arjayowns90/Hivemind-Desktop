@@ -1,4 +1,4 @@
-// v1.3.12: no character limits on the chat composer or question-card custom answers (frontend + backend).
+// v1.3.13: no character limits on the chat composer or question-card custom answers (frontend + backend).
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +8,7 @@ import { formatQuestionAnswers, STEER_TEXT_MAX } from "../server/orchestrator.mj
 
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
 
-describe("v1.3.12 no character limits on chat composer or question box answers", () => {
+describe("v1.3.13 no character limits on chat composer or question box answers", () => {
   test("chat composer textarea in web/index.html has no maxlength attribute", () => {
     const html = read("web", "index.html");
     const m = html.match(/<textarea[^>]*id="composer"[^>]*>/i);

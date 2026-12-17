@@ -4999,9 +4999,9 @@ async function checkUpdates({ force = false } = {}) {
   setInterval(() => { if (!document.hidden) refreshProviders(); }, 60_000);
   bus.emit("ready", true);
   loadQueue();
-  // v1.3.5: never blocks startup; checks every 5 min (ETag 304 = 0 quota), on focus, and receives live SSE update_status pushes
+  // v1.3.13: check immediately on launch (non-blocking), every 5 min (ETag 304 = 0 quota), on focus, and via live SSE push
   if (!POPOUT) {
-    setTimeout(() => checkUpdates(), 5000);
+    checkUpdates();
     setInterval(() => checkUpdates(), 5 * 60 * 1000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdates(); });
   }

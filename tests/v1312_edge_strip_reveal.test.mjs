@@ -1,4 +1,4 @@
-// v1.3.12 guard: a tucked edge (left/right sidebar, top bar, Quick Launch, Browser bar) reveals ONLY from its own
+// v1.3.13 guard: a tucked edge (left/right sidebar, top bar, Quick Launch, Browser bar) reveals ONLY from its own
 // thin edge strip, in every tab. Controls beside the strip (Sketchpad colour, arcade game canvas, chat turn scrubber,
 // Schedule / Board & Graph buttons) never pull a panel out. One generic rule in web/auto_hide.js, no tab or id list.
 // Pure DOM-free fakes + node:test mock timers: runs in milliseconds, no browser.
@@ -70,7 +70,7 @@ const SCRUBBER_DOTS = { rect: { left: 14, top: 340, right: 34, bottom: 520 }, el
 const GAME_CANVAS = { rect: { left: 400, top: 60, right: W - STRIP_PX, bottom: 860 }, el: el("canvas") }; // arcade game
 const TOP_TOOLBAR = { rect: { left: 0, top: 6, right: W, bottom: 40 }, el: el("[role=toolbar]") };
 
-describe("v1.3.12 edge-strip-only reveal (one rule for every tab)", () => {
+describe("v1.3.13 edge-strip-only reveal (one rule for every tab)", () => {
   beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
   afterEach(() => mock.timers.reset());
 
@@ -185,9 +185,9 @@ describe("v1.3.12 edge-strip-only reveal (one rule for every tab)", () => {
   });
 });
 
-// v1.3.12b: the Chat tab keeps the OLD mouse-cursor sidebar hover (opens anywhere in the panel's old footprint);
+// v1.3.13b: the Chat tab keeps the OLD mouse-cursor sidebar hover (opens anywhere in the panel's old footprint);
 // every other tab keeps the strict edge strip. Mode is read live on every pointer event and re-synced on tab switch.
-describe("v1.3.12b Chat = cursor-zone sidebar hover, every other tab = edge strip", () => {
+describe("v1.3.13b Chat = cursor-zone sidebar hover, every other tab = edge strip", () => {
   beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
   afterEach(() => mock.timers.reset());
   const REACH = 260;

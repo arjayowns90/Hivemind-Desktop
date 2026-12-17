@@ -546,9 +546,9 @@ describe("v1.2.3 Wave 3: docs, version and privacy", () => {
 
   test("version stays 1.3.0 everywhere; zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.12");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.12");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.12"$/m);
+    assert.equal(pkg.version, "1.3.13");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.13");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.13"$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v123_installer_tour\.test\.mjs/);
   });

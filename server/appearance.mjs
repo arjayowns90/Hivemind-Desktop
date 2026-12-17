@@ -34,6 +34,8 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   providerColors: Object.freeze({}), font: "system", density: "balanced", scale: 100, season: "off", bgImage: null,
   // v1.2.3 Wave 2 (visual layout controls): background scope, window effect, pane edge borders ("" = theme color)
   bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "",
+  // v1.3.13: optional solid background color override ("" = theme default, or #rrggbb)
+  bgColor: "",
   // v1.2.4: optional custom chat icons per CLI (key -> data:image/...;base64 URL, <= 128 KB each)
   cliIcons: Object.freeze({}),
   // v1.2.34: feathered dark reading column behind the chat text (darkness %, edge softness px, width 0-100% from text to full pane)
@@ -115,6 +117,11 @@ export function normalizeAppearance(patch, cur = DEFAULT_APPEARANCE) {
     const v = patch.edgeBorderColor;
     if (v !== "" && v !== null && (typeof v !== "string" || !HEX.test(v))) throw new Error("appearance.edgeBorderColor must be a #rrggbb color (or empty for the theme color)");
     out.edgeBorderColor = v ? v.toLowerCase() : "";
+  }
+  if ("bgColor" in patch) {
+    const v = patch.bgColor;
+    if (v !== "" && v !== null && (typeof v !== "string" || !HEX.test(v))) throw new Error("appearance.bgColor must be a #rrggbb color (or empty for the theme color)");
+    out.bgColor = v ? v.toLowerCase() : "";
   }
   if ("providerColors" in patch) {
     const pc = patch.providerColors;

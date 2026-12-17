@@ -1,4 +1,4 @@
-// v1.3.12 built-in Browser page memory: video second + scroll offset survive an app restart / discarded tab.
+// v1.3.13 built-in Browser page memory: video second + scroll offset survive an app restart / discarded tab.
 // Fast unit tests only: the pure tab model, the real page script (src-tauri/src/page_state_init.js) driven by a tiny
 // fake DOM with a fake clock, and source wiring checks for the Rust bridge and the Browser panel.
 import { describe, test } from "node:test";

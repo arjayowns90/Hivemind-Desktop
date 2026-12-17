@@ -17,7 +17,7 @@ import { edgeSideOf } from "./auto_hide.js";
 
 export const HANG_PRESETS = Object.freeze([[15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"], [900, "15m"], [1800, "30m"], [3600, "1h"]]);
 export const TRANSITIONS = Object.freeze([["crossfade", "Crossfade"], ["kenburns", "Ken Burns zoom"], ["slide", "Slide"], ["blur", "Blur dissolve"], ["instant", "Instant"]]);
-export const BG_MODE_LABELS = Object.freeze([["none", "None"], ["pattern", "Pattern"], ["image", "Image"], ["slideshow", "Folder slideshow"]]);
+export const BG_MODE_LABELS = Object.freeze([["none", "Solid"], ["pattern", "Pattern"], ["image", "Custom Image"], ["slideshow", "Folder slideshow"]]);
 export const DEFAULT_SLIDESHOW = Object.freeze({ folder: "", intervalSec: 60, transition: "crossfade", transitionMs: 1200, order: "shuffle", paused: false, includeSubfolders: true, animation: "none", animationSec: 32 });
 /** v1.3.10 Image animations (id, label). Each one glides back and forth (alternate, ease-in-out) without a hard jump. */
 export const BG_ANIMATIONS = Object.freeze([["none", "None (static)"], ["pan_zoom", "Pan & Zoom (Left ↔ Right)"], ["pan_lr", "Pan Left → Right"], ["pan_rl", "Pan Right → Left"], ["pan_tb", "Pan Top → Bottom"], ["pan_bt", "Pan Bottom → Top"], ["pan_diag_lr", "Pan Diagonal ↘"], ["pan_diag_rl", "Pan Diagonal ↙"], ["zoom_in", "Slow Zoom In"], ["zoom_out", "Slow Zoom Out"]]);
@@ -505,45 +505,110 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
   function zoneRowsHtml(s) {
     return BG_ZONES.map(([id, label]) => {
       const e = effectiveZoneBg(id, s); const on = e.source === "zone";
-      return `<div class="pbg-row${on ? " on" : ""}" data-zbg-row="${id}"><span class="pbg-name">${esc(label)}</span><span class="pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(zoneBgSummary(id, s))}</span>
-        <span class="pbg-acts">${zoneAnimSelectHtml(id, s)}<button type="button" class="btn sm" data-zbg-img="${id}">Image…</button><button type="button" class="btn sm" data-zbg-folder="${id}">Folder…</button><button type="button" class="btn sm ghost" data-zbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}"${on ? "" : " disabled"} title="Back to the global background">Reset</button></span></div>`;
+      const srcMode = !on ? "global" : e.mode;
+      const hasMedia = on && (e.mode === "image" || e.mode === "slideshow");
+      const imgUrl = e.mode === "image" ? withToken(zoneImageUrl(id, e.imageVersion)) : "";
+      const safeImg = imgUrl ? ` style="background-image:url('${esc(imgUrl)}')"` : "";
+      return `<div class="pbg-row opt-zone-wrap${on ? " on" : ""}" data-zbg-row="${id}">
+        <div class="opt-kicker">Panel Background</div>
+        <div class="opt-card opt-zone-card">
+          <div class="opt-seg" data-zbg-seg="${id}">
+            <button type="button" class="swatch${srcMode === "global" ? " on" : ""}" data-zbg-reset="${id}"${on ? "" : " disabled"} title="Follow the global background">Follow Global</button>
+            <button type="button" class="swatch${srcMode === "none" ? " on" : ""}" data-zbg-none="${id}"${on && e.mode === "none" ? " disabled" : ""}>Solid</button>
+            <button type="button" class="swatch${srcMode === "image" ? " on" : ""}" data-zbg-img="${id}">Custom Image</button>
+            <button type="button" class="swatch${srcMode === "slideshow" ? " on" : ""}" data-zbg-folder="${id}">Slideshow</button>
+          </div>
+          <div class="opt-img-banner opt-zone-banner"${safeImg}${srcMode === "image" ? "" : " hidden"}>
+            <span class="opt-img-meta pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(zoneBgSummary(id, s))}</span>
+            <span class="opt-img-acts"><button type="button" class="btn sm" data-zbg-img="${id}">Change Image</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}">Clear</button></span>
+          </div>
+          <div class="opt-zone-folder"${srcMode === "slideshow" ? "" : " hidden"}>
+            <div class="opt-row-info"><span class="opt-row-title">Slideshow Folder</span><span class="opt-row-hint" title="${esc(e.folder || "")}">${esc(e.folder || "No folder selected")}</span></div>
+            <span class="opt-row-ctl"><button type="button" class="btn sm" data-zbg-folder="${id}">Change Folder…</button><button type="button" class="btn sm ghost" data-zbg-reset="${id}">Clear</button></span>
+          </div>
+          <div class="opt-zone-status"${srcMode === "image" ? " hidden" : ""}><span class="pbg-name" hidden>${esc(label)}</span><span class="pbg-state" title="${esc(on && e.folder ? e.folder : "")}">${esc(zoneBgSummary(id, s))}</span></div>
+        </div>
+        <div class="opt-zone-motion" data-zbg-motion="${id}"${hasMedia ? "" : " hidden"}>
+          <div class="opt-kicker">Motion</div>
+          <div class="opt-card">
+            <div class="opt-row">
+              <div class="opt-row-info"><span class="opt-row-title">Image Animation</span><span class="opt-row-hint">Slow pan or zoom across this panel's background</span></div>
+              <div class="opt-row-ctl">${zoneAnimSelectHtml(id, s)}</div>
+            </div>
+          </div>
+        </div>
+      </div>`;
     }).join("");
   }
   function projectRowsHtml(s) {
     const list = (() => { try { return getProjects() || []; } catch { return []; } })();
-    if (!list.length) return `<div class="muted">No projects yet — add one from the sidebar.</div>`;
+    if (!list.length) return `<div class="muted" style="padding:12px 0">No projects yet — add one from the sidebar.</div>`;
     return list.map((p) => {
       const o = scopedEntry(s, "projectBackgrounds", p.id); const on = Boolean(o);
       return `<div class="pbg-row${on ? " on" : ""}" data-prbg-row="${esc(p.id)}"><span class="pbg-name">${esc(p.name || p.id)}</span><span class="pbg-state" title="${esc(on && o.folder ? o.folder : "")}">${esc(projectBgSummary(p.id, s))}</span>
-        <span class="pbg-acts"><button type="button" class="btn sm" data-prbg-img="${esc(p.id)}">Image…</button><button type="button" class="btn sm" data-prbg-folder="${esc(p.id)}">Folder…</button><button type="button" class="btn sm ghost" data-prbg-none="${esc(p.id)}"${on && o.mode === "none" ? " disabled" : ""}>None</button><button type="button" class="btn sm ghost" data-prbg-reset="${esc(p.id)}"${on ? "" : " disabled"} title="Back to the Main Chat zone / global background">Reset</button></span></div>`;
+        <span class="pbg-acts"><button type="button" class="btn sm" data-prbg-img="${esc(p.id)}">Image…</button><button type="button" class="btn sm" data-prbg-folder="${esc(p.id)}">Folder…</button><button type="button" class="btn sm ghost" data-prbg-none="${esc(p.id)}"${on && o.mode === "none" ? " disabled" : ""}>Solid</button><button type="button" class="btn sm ghost" data-prbg-reset="${esc(p.id)}"${on ? "" : " disabled"} title="Back to the Main Chat zone / global background">Reset</button></span></div>`;
     }).join("");
   }
   function settingsHtml() {
     const s = getSettings() || {}; const g = slideshowOf(s); const mode = currentMode(s);
     const preset = HANG_PRESETS.some(([v]) => v === g.intervalSec);
-    return `<div class="set-sec bgs-sec" data-bg-global><h3>Global Background &amp; Folder Slideshow</h3><p class="desc">One background for the whole app: none, a pattern, one image, or a slideshow of a local image folder (PNG / JPEG / WebP / AVIF). The slideshow pauses while the window is hidden or minimised.</p>
-      <div class="swatches" data-bgmodes>${BG_MODE_LABELS.map(([k, l]) => `<button type="button" class="swatch${k === mode ? " on" : ""}" data-bgmode="${k}">${l}</button>`).join("")}</div>
-      <div class="bgs-folder"><label class="field">Slideshow folder<span class="key-row"><input type="text" data-bgs-folder spellcheck="false" placeholder="C:\\Pictures\\Wallpapers" value="${esc(g.folder)}"><button type="button" class="btn sm" data-bgs-browse>${pickFolder ? "Choose folder…" : "Use folder"}</button></span><small data-bgs-count>${g.folder ? "Folder set" : "No folder picked yet"}</small></label></div>
-      <div class="grid3">
-        <label class="field">Hang time <b class="rv" data-bgs-hangv>${fmtHang(g.intervalSec)}</b><span class="swatches bgs-hang">${HANG_PRESETS.map(([v, l]) => `<button type="button" class="swatch${v === g.intervalSec ? " on" : ""}" data-bgs-hang="${v}">${l}</button>`).join("")}<input type="number" class="bgs-custom" data-bgs-custom min="5" max="86400" step="1" value="${preset ? "" : g.intervalSec}" placeholder="custom s" aria-label="Custom hang time in seconds"></span></label>
-        <label class="field">Transition<select data-bgs-trans>${TRANSITIONS.map(([k, l]) => `<option value="${k}"${k === g.transition ? " selected" : ""}>${l}</option>`).join("")}</select><small>How one image hands over to the next</small></label>
-        <label class="field">Transition speed <b class="rv" data-bgs-msv>${(g.transitionMs / 1000).toFixed(1)}s</b><input type="range" class="rng" data-bgs-ms min="0" max="5000" step="100" value="${g.transitionMs}"><small>0–5 s</small></label>
+    const anim = bgAnimId(g.animation);
+    const isSlide = mode === "slideshow";
+    const isMedia = mode === "image" || isSlide;
+    return `<div class="set-sec bgs-sec" data-bg-global>
+        <div class="opt-kicker">Background Source</div>
+        <div class="opt-card opt-card-pad">
+          <div class="swatches opt-seg" data-bgmodes>${BG_MODE_LABELS.map(([k, l]) => `<button type="button" class="swatch${k === mode ? " on" : ""}" data-bgmode="${k}">${l}</button>`).join("")}</div>
+          <div data-bg-slot="solid"${mode === "none" ? "" : " hidden"}></div>
+          <div data-bg-slot="pattern"${mode === "pattern" ? "" : " hidden"}></div>
+          <div data-bg-slot="image"${mode === "image" ? "" : " hidden"}></div>
+          <div data-bgs-panel="slideshow"${isSlide ? "" : " hidden"}>
+            <div class="bgs-folder"><label class="field">Slideshow folder<span class="key-row"><input type="text" data-bgs-folder spellcheck="false" placeholder="C:\\Pictures\\Wallpapers" value="${esc(g.folder)}"><button type="button" class="btn sm" data-bgs-browse>${pickFolder ? "Choose folder…" : "Use folder"}</button></span><small data-bgs-count>${g.folder ? "Folder set" : "No folder picked yet"}</small></label></div>
+            <div class="opt-row" data-bgs-playback${g.folder ? "" : " hidden"}>
+              <div class="opt-row-info"><span class="opt-row-title">Playback</span><span class="opt-row-hint" data-bgs-status></span></div>
+              <div class="opt-row-ctl"><span class="bgs-transport"><button type="button" class="btn sm" data-bgs-prev aria-label="Previous image">⏮ Prev</button><button type="button" class="btn sm" data-bgs-pause aria-pressed="${g.paused}">${g.paused ? "▶ Play" : "⏸ Pause"}</button><button type="button" class="btn sm" data-bgs-next aria-label="Next image">Next ⏭</button></span></div>
+            </div>
+          </div>
+        </div>
+        <div data-bgs-timing${isSlide ? "" : " hidden"}>
+          <div class="opt-kicker">Timing &amp; Transition</div>
+          <div class="opt-card">
+            <label class="field">Hang time <b class="rv" data-bgs-hangv>${fmtHang(g.intervalSec)}</b><span class="swatches bgs-hang">${HANG_PRESETS.map(([v, l]) => `<button type="button" class="swatch${v === g.intervalSec ? " on" : ""}" data-bgs-hang="${v}">${l}</button>`).join("")}<input type="number" class="bgs-custom" data-bgs-custom min="5" max="86400" step="1" value="${preset ? "" : g.intervalSec}" placeholder="custom s" aria-label="Custom hang time in seconds"></span></label>
+            <label class="field">Transition<select data-bgs-trans>${TRANSITIONS.map(([k, l]) => `<option value="${k}"${k === g.transition ? " selected" : ""}>${l}</option>`).join("")}</select><small>How one image hands over to the next</small></label>
+            <label class="field" data-bgs-trans-speed${g.transition === "instant" ? " hidden" : ""}>Transition speed <b class="rv" data-bgs-msv>${(g.transitionMs / 1000).toFixed(1)}s</b><input type="range" class="rng" data-bgs-ms min="0" max="5000" step="100" value="${g.transitionMs}"><small>0–5 s</small></label>
+            <div class="opt-row">
+              <div class="opt-row-info"><span class="opt-row-title">Order &amp; Subfolders</span><span class="opt-row-hint">Shuffle order and scan nested folders</span></div>
+              <div class="opt-row-ctl"><span class="swatches opt-seg-sm">${[["shuffle", "Shuffle"], ["sequential", "In order"]].map(([k, l]) => `<button type="button" class="swatch${k === g.order ? " on" : ""}" data-bgs-order="${k}">${l}</button>`).join("")}</span><label class="chk bgs-sub"><input type="checkbox" data-bgs-sub${g.includeSubfolders !== false ? " checked" : ""}> Include subfolders</label></div>
+            </div>
+          </div>
+        </div>
+        <div data-bgs-display${mode === "none" ? " hidden" : ""}>
+          <div class="opt-kicker" data-bgs-display-kicker>${isMedia ? "Display &amp; Motion" : "Display"}</div>
+          <div class="opt-card">
+            <div data-bg-slot="display"></div>
+            <label class="field" data-bgs-anim-wrap${isMedia ? "" : " hidden"}>Image animation<select data-bgs-anim>${BG_ANIMATIONS.map(([k, l]) => `<option value="${k}"${k === anim ? " selected" : ""}>${esc(l)}</option>`).join("")}</select><small>Slow pan or zoom of the background image</small></label>
+            <label class="field" data-bgs-pan-wrap${isMedia && anim !== "none" ? "" : " hidden"}>Pan speed <b class="rv" data-bgs-animv>${bgAnimSec(g.animationSec)}s</b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90" step="1" value="${Math.min(90, Math.max(10, bgAnimSec(g.animationSec)))}"><small>One sweep, 10–90 s</small></label>
+          </div>
+        </div>
       </div>
-      <div class="grid3 bgs-anim-row">
-        <label class="field">Image animation<select data-bgs-anim>${BG_ANIMATIONS.map(([k, l]) => `<option value="${k}"${k === bgAnimId(g.animation) ? " selected" : ""}>${esc(l)}</option>`).join("")}</select><small>Slow pan / zoom of the single image or slideshow (Main Chat, projects and chats follow it)</small></label>
-        <label class="field">Pan speed <b class="rv" data-bgs-animv>${bgAnimSec(g.animationSec)}s</b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90" step="1" value="${Math.min(90, Math.max(10, bgAnimSec(g.animationSec)))}"><small>One sweep, 10–90 s</small></label>
-      </div>
-      <div class="bgs-ctl"><span class="swatches">${[["shuffle", "Shuffle"], ["sequential", "In order"]].map(([k, l]) => `<button type="button" class="swatch${k === g.order ? " on" : ""}" data-bgs-order="${k}">${l}</button>`).join("")}</span>
-        <label class="chk bgs-sub"><input type="checkbox" data-bgs-sub${g.includeSubfolders !== false ? " checked" : ""}> Include subfolders</label>
-        <span class="bgs-transport"><button type="button" class="btn sm" data-bgs-prev aria-label="Previous image">⏮ Prev</button><button type="button" class="btn sm" data-bgs-pause aria-pressed="${g.paused}">${g.paused ? "▶ Play" : "⏸ Pause"}</button><button type="button" class="btn sm" data-bgs-next aria-label="Next image">Next ⏭</button></span><span class="muted" data-bgs-status></span></div></div>
-      <div class="set-sec pbg-sec" data-bg-zones><h3>Zone Backgrounds</h3><p class="desc">Give a whole zone its own image or folder slideshow: the <b>Left Sidebar</b> and <b>Right Sidebar</b> backgrounds span every panel docked in that column (also while it is Auto-Hidden), the <b>Main Chat</b> background sits behind the chat. Zones set to <b>Global</b> share the background above. Right-click anywhere in a sidebar or the chat › <b>Background</b> for the same options.</p>
+      <div class="set-sec pbg-sec" data-bg-zones>
         <div class="pbg-list" data-zbg-list>${zoneRowsHtml(s)}</div></div>
-      <div class="set-sec pbg-sec" data-bg-projects><h3>Project Backgrounds</h3><p class="desc">Give every chat inside a project the same Main Chat image or folder slideshow (e.g. your game's <b>ConceptArt</b> folder; subfolders included). Order: this chat (right-click the chat › <b>Background</b> › <b>This chat</b>) &gt; its project &gt; <b>Main Chat</b> zone &gt; <b>Global</b>.</p>
-        <div class="pbg-list" data-prbg-list>${projectRowsHtml(s)}</div></div>`;
+      <div class="set-sec pbg-sec" data-bg-projects><h3>Project Backgrounds</h3><p class="desc">Give every chat inside a project the same Main Chat image or folder slideshow (e.g. your game's <b>ConceptArt</b> folder; subfolders included).</p>
+        <div class="opt-card"><div class="pbg-list" data-prbg-list>${projectRowsHtml(s)}</div></div></div>`;
   }
   function wireSettings(c, { focus = null } = {}) {
     const q = (sel) => c.querySelector(sel);
-    const redrawPanels = () => { const l = q("[data-zbg-list]"); if (l) l.innerHTML = zoneRowsHtml(getSettings() || {}); const pl = q("[data-prbg-list]"); if (pl) pl.innerHTML = projectRowsHtml(getSettings() || {}); };
+    let uiMode = currentMode(getSettings() || {});
+    const redrawPanels = () => {
+      const l = q("[data-zbg-list]");
+      if (l) {
+        const hid = new Set([...l.querySelectorAll("[data-zbg-row]")].filter((r) => r.hidden).map((r) => r.dataset.zbgRow));
+        l.innerHTML = zoneRowsHtml(getSettings() || {});
+        if (hid.size) l.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = hid.has(r.dataset.zbgRow); });
+      }
+      const pl = q("[data-prbg-list]"); if (pl) pl.innerHTML = projectRowsHtml(getSettings() || {});
+      c.dispatchEvent(new CustomEvent("hmd:bgredraw"));
+    };
     const syncStatus = () => {
       const st = q("[data-bgs-status]"); if (!st) return;
       const x = global?.status();
@@ -552,26 +617,52 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     };
     statusCb = () => { if (c.isConnected) syncStatus(); else statusCb = null; };
     const markGlobal = () => {
-      const s = getSettings() || {}; const g = slideshowOf(s); const mode = currentMode(s);
+      const s = getSettings() || {}; const g = slideshowOf(s); const actual = currentMode(s);
+      const mode = uiMode || actual;
+      const isSlide = mode === "slideshow";
+      const isMedia = mode === "image" || isSlide;
+      const anim = bgAnimId(g.animation);
       c.querySelectorAll("[data-bgmode]").forEach((b) => b.classList.toggle("on", b.dataset.bgmode === mode));
       c.querySelectorAll("[data-bgs-hang]").forEach((b) => b.classList.toggle("on", Number(b.dataset.bgsHang) === g.intervalSec));
       c.querySelectorAll("[data-bgs-order]").forEach((b) => b.classList.toggle("on", b.dataset.bgsOrder === g.order));
       const hv = q("[data-bgs-hangv]"); if (hv) hv.textContent = fmtHang(g.intervalSec);
       const pz = q("[data-bgs-pause]"); if (pz) { pz.textContent = g.paused ? "▶ Play" : "⏸ Pause"; pz.setAttribute("aria-pressed", String(g.paused)); }
+      const setHide = (sel, hide) => { const el = q(sel); if (el) el.hidden = Boolean(hide); };
+      setHide('[data-bg-slot="solid"]', mode !== "none");
+      setHide('[data-bg-slot="pattern"]', mode !== "pattern");
+      setHide('[data-bg-slot="image"]', mode !== "image");
+      setHide('[data-bgs-panel="slideshow"]', !isSlide);
+      setHide("[data-bgs-playback]", !isSlide || !g.folder);
+      setHide("[data-bgs-timing]", !isSlide);
+      setHide("[data-bgs-trans-speed]", !isSlide || g.transition === "instant");
+      setHide("[data-bgs-display]", mode === "none");
+      setHide("[data-bgs-anim-wrap]", !isMedia);
+      setHide("[data-bgs-pan-wrap]", !isMedia || anim === "none");
+      const dk = q("[data-bgs-display-kicker]"); if (dk) dk.textContent = isMedia ? "Display & Motion" : "Display";
+      c.dispatchEvent(new CustomEvent("hmd:bgmode", { detail: { mode } }));
       syncStatus();
     };
     const saveShow = async (patch) => { await setGlobal({ bgSlideshow: patch }); markGlobal(); };
     const useFolder = async (f) => {
       if (!f) return;
+      uiMode = "slideshow";
       const inp = q("[data-bgs-folder]"); if (inp) inp.value = f;
       try { await save({ bgSlideshow: { folder: f }, bgMode: "slideshow" }); if ((getAppearance()?.panelAlpha ?? 100) >= 98) setAppearance({ panelAlpha: 84 }); toast("Folder slideshow on"); } catch (e) { toast(e.message, { error: true }); }
       markGlobal();
     };
     c.querySelectorAll("[data-bgmode]").forEach((b) => (b.onclick = async () => {
       const k = b.dataset.bgmode;
-      if (k === "slideshow") { const f = slideshowOf(getSettings()).folder || q("[data-bgs-folder]")?.value.trim() || await chooseFolder("Background slideshow folder"); if (f) await useFolder(f); return; }
-      if (k === "image" && !getAppearance()?.bgImage) { const f = await pickImageFile(); if (!f) return; try { await uploadGlobalImage?.(f); } catch (e) { toast(e.message, { error: true }); return; } }
-      setAppearance({ surface: k === "none" ? "solid" : k });
+      uiMode = k;
+      markGlobal();
+      if (k === "slideshow") {
+        const f = slideshowOf(getSettings()).folder || q("[data-bgs-folder]")?.value.trim();
+        if (f) await useFolder(f);
+        return;
+      }
+      if (k === "image" && !getAppearance()?.bgImage) {
+        return; // stays cleanly on Custom Image panel so user can click Choose Image…
+      }
+      setAppearance({ surface: k === "none" ? "solid" : k, ...(k === "pattern" && getAppearance()?.pattern === "none" ? { pattern: "hex" } : {}) });
       await setGlobal({ bgMode: k }); markGlobal();
     }));
     q("[data-bgs-browse]")?.addEventListener("click", async () => {
