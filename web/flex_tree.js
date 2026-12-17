@@ -28,6 +28,16 @@ export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", 
 /** v1.3.12: Right-sidebar docked modules (Concept 2 — self-contained tab-free boxes, never tab-stacked). Left sidebar ("threads") is intentionally excluded and untouched. */
 export const SIDEBAR_MODULE_PANELS = Object.freeze(["charts", "protocol", "models", "bees", "metrics"]);
 export const isSidebarModule = (id) => SIDEBAR_MODULE_PANELS.includes(id);
+/** v1.3.24: every sidebar panel (left Projects & Threads + the right-sidebar modules). A sidebar is NEVER removed from
+ *  the layout: its most-closed state is docked shut (edge tab) - a "remove" (× / Close panel) docks it instead. */
+export const SIDEBAR_PANELS = Object.freeze(["threads", ...SIDEBAR_MODULE_PANELS]);
+export const isSidebarPanel = (id) => SIDEBAR_PANELS.includes(id);
+/** v1.3.24: the only panel a pane-close gesture (Ctrl+middle-click -> flex_dock "closePane") may remove. */
+export const GESTURE_CLOSABLE_PANELS = Object.freeze(["browser"]);
+/** v1.3.24: Chat is on screen (the Chat tab): its stack is open, not collapsed and shows Chat. */
+export function chatOnScreen(tree) { return visiblePanels(tree).includes("chat") && !isPanelClosed(tree, "chat"); }
+/** v1.3.24: Chat's stack is still open and expanded (a tab switch inside it is fine; removed / docked / collapsed is not). */
+function chatStackOpen(tree) { const f = findTabs(tree, "chat"); return Boolean(f) && !isPanelClosed(tree, "chat") && !(f.node.collapsed && f.path.length); }
 
 /**
  * v1.2.1: a Commands-only tab stack sitting directly above a stack holding Chat (in a column split) is rendered
@@ -1440,7 +1450,10 @@ export function applyLayoutOp(layout, op) {
   let next;
   switch (op.kind) {
     case "move": next = movePanel(tree, op.panel, op.target, op.zone); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; break;
-    case "remove": next = removePanel(tree, op.panel); if (!next) return { layout, tree, changed: false, reason: "last panel" }; break;
+    case "remove":
+      // v1.3.24: a sidebar is never closed - its most-closed state is docked shut
+      if (isSidebarPanel(op.panel)) { next = dockPanel(tree, op.panel); if (next === tree) return { layout, tree, changed: false, reason: "last panel" }; break; }
+      next = removePanel(tree, op.panel); if (!next) return { layout, tree, changed: false, reason: "last panel" }; break;
     case "add": next = addPanel(tree, op.panel, op.near); if (next === tree) return { layout, tree, changed: false, reason: "limit" }; break;
     case "sizes": next = setSizes(tree, op.path, op.sizes); break;
     case "activate": next = activatePanel(tree, op.panel); break;
@@ -1462,6 +1475,9 @@ export function applyLayoutOp(layout, op) {
     default: throw new Error(`unknown layout op '${op.kind}'`);
   }
   if (JSON.stringify(next) === JSON.stringify(tree)) return { layout, tree, changed: false, reason: "no change" };
+  // v1.3.24: on the Chat tab, Chat can never be closed, docked shut or collapsed by ANY op (× / Close panel, dock,
+  // divider double-click / dock menu, drag-to-dock, Ctrl+middle-click). Splits, moves and tab switches stay allowed.
+  if (chatOnScreen(tree) && !chatStackOpen(next)) return { layout, tree, changed: false, reason: "chat stays open" };
   const out = clone(layout);
   out.profiles[out.active] = next;
   if (op.kind === "mirror") out.profileOpts = { ...(out.profileOpts || {}), [out.active]: { ...(out.profileOpts?.[out.active] || {}), mirror: !profileOptions(layout).mirror } };

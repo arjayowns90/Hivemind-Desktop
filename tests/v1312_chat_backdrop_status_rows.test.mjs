@@ -6,7 +6,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { isShadedRow, createChatBackdrop, BACKDROP_TAIL_PX } from "../web/chat_backdrop.js";
+import { isShadedRow, createChatBackdrop, BACKDROP_TAIL_PX, BACKDROP_BOTTOM_PAD_PX } from "../web/chat_backdrop.js";
 
 // ---- tiny fake DOM: tag, classes, attrs, children, text, offset geometry; selectors: tag / .a.b / [attr] / "A B" / ","
 function E(tag, { cls = "", attrs = {}, text = "", h = 20, top = 0 } = {}, kids = []) {
@@ -53,20 +53,22 @@ describe("v1.3.17 backdrop: live status rows below the newest text are shaded", 
     finally { g.requestAnimationFrame = saved.raf; g.getComputedStyle = saved.gcs; g.addEventListener = saved.ael; }
   };
   const bottom = (el) => parseFloat(el.style.top) + parseFloat(el.style.height);
+  const PAD = BACKDROP_BOTTOM_PAD_PX + BACKDROP_TAIL_PX; // v1.3.24: fixed pad below the last real row (thinking line never measured)
 
 
   test("the screenshot case: bee row + thinking line under the reply sit inside the column", () => {
     const el = mount([userMsg("Q", { top: 40, h: 40 }), queenMsg("Answer", { top: 120, h: 80 }), liveBee({ top: 214, h: 30 }), typing({ top: 260, h: 22 })]);
     assert.equal(el.hidden, false);
-    assert.equal(bottom(el), 282 + BACKDROP_TAIL_PX, "ends past the thinking line (282), not at the reply (200)");
+    assert.equal(bottom(el), 244 + PAD, "ends a fixed pad past the bee row (244), covering the thinking line (282)");
+    assert.ok(bottom(el) - BACKDROP_TAIL_PX * 2 >= 282, "fully opaque past the thinking line");
   });
   test("pill / permission rows under the reply are covered too", () => {
     const el = mount([queenMsg("Answer", { top: 40, h: 80 }), cpRow({ top: 130, h: 30 }), permRow({ top: 170, h: 60 })]);
-    assert.equal(bottom(el), 230 + BACKDROP_TAIL_PX);
+    assert.equal(bottom(el), 230 + PAD);
   });
   test("split chat panes (.sp-msg + shared thinking row) behave the same", () => {
     const el = mount([spMsg("user", "Hi", { top: 10, h: 40 }), spMsg("queen", "Reply", { top: 60, h: 60 }), typing({ top: 130, h: 22 })]);
-    assert.equal(bottom(el), 152 + BACKDROP_TAIL_PX);
+    assert.equal(bottom(el), 120 + PAD);
   });
   test("status rows alone still never start a column (no empty dark box before real text)", () => {
     assert.equal(mount([typing({ top: 40, h: 22 })]).hidden, true);
@@ -75,7 +77,7 @@ describe("v1.3.17 backdrop: live status rows below the newest text are shaded", 
   test("the column still starts at the first real text, not a status row above it", () => {
     const el = mount([permRow({ top: 10, h: 30 }), userMsg("Q", { top: 60, h: 40 }), typing({ top: 110, h: 22 })]);
     assert.equal(parseFloat(el.style.top), 20);
-    assert.equal(bottom(el), 132 + BACKDROP_TAIL_PX);
+    assert.equal(bottom(el), 100 + PAD);
   });
   test("hidden rows, the empty-chat hint and blank rows never stretch it", () => {
     assert.equal(isShadedRow(typing({ h: 0 })), false, "collapsed thinking row");
@@ -83,15 +85,16 @@ describe("v1.3.17 backdrop: live status rows below the newest text are shaded", 
     assert.equal(isShadedRow(E("div", { cls: "msg", text: "   " })), false);
     assert.equal(isShadedRow(null), false);
     const el = mount([queenMsg("Answer", { top: 40, h: 80 }), typing({ top: 130, h: 0 })]);
-    assert.equal(bottom(el), 120 + BACKDROP_TAIL_PX);
+    assert.equal(bottom(el), 120 + PAD);
   });
 });
 
 describe("v1.3.17 backdrop: source guards", () => {
-  test("start = first reading message, end = last shaded row after it (v1.3.22: the thinking line only adds a fixed offset)", () => {
+  test("start = first reading message, end = last shaded row after it (v1.3.24: the thinking line is never measured)", () => {
     const src = readFileSync(new URL("../web/chat_backdrop.js", import.meta.url), "utf8");
     assert.match(src, /rows\.findIndex\(isReadingMessage\)/);
-    assert.match(src, /filter\(\(r\) => !isThinkingRow\(r\)\)\.filter\(isShadedRow\)/);
+    assert.match(src, /\.filter\(\(r\) => !isThinkingRow\(r\)\)/);
+    assert.match(src, /filter\(isShadedRow\)\.pop\(\)/);
     assert.match(src, /columnBottom\(/);
   });
   test("thinking row + bee cards are rendered inside the measured #chatList", () => {

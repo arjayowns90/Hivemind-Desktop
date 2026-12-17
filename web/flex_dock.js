@@ -7,11 +7,11 @@
 // v1.2.3 (layout v2): push-through splitters with never-pull, per-pane minimums, live drag-to-dock at
 // 24 px (edge first; dragging back re-opens in the same drag), 64 / 40 px icon rails, snap (Alt skips), 6 px line
 // catching, whole pixels, Esc cancels; edge tabs (10 x 56) where docked panes went, 26 px collapsed strips,
-// Ctrl+middle-click docks a pane, press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
+// Ctrl+middle-click docks a pane (closes the Browser), press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
 // 20-step undo history with an 8 s Undo chip, and chat-thread panes ("chat:<threadId>").
 import {
   PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage, isPanelClosed, isSidebarModule,
-  isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
+  isPanelId, isChatPane, panelTitle, isOpenNode, GESTURE_CLOSABLE_PANELS, isSidebarPanel, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
 import { canBodyDrag, onScrollbar, clearResizeCursor, cssZoom } from "./hold_move.js";
@@ -31,6 +31,7 @@ export const DOCK_ACTIONS = Object.freeze({
   stepDown: "Step the outer pane down (icons → slim → docked)",
   equalize: "Split the two neighbours evenly",
   dockClosed: "Dock the pane closed (edge tab)",
+  closePane: "Close the pane (same as its × button)",
   undo: "Undo the last layout change",
   none: "Do nothing",
 });
@@ -85,6 +86,14 @@ export function mergeEdgeTabs(items, gap = EDGE_TAB.merge) {
   }
   return out;
 }
+/** Pure: start offset (px, along the split axis) of an edge tab `size` px thick whose docked run sits at `pos`:
+ *  a leading run (left / top) starts AT the box edge, a trailing run (right / bottom) ends at it, a middle run is
+ *  centred in the line's reserved gutter. */
+export function edgeTabOffset(side, pos, size) {
+  if (side === "left" || side === "top") return pos;
+  if (side === "right" || side === "bottom") return pos - size;
+  return pos - size / 2;
+}
 /** Pure: the tooltip of an edge tab: "Show X (then Y, Z)". */
 export const edgeTabLabel = (names) => `Show ${names[0]}${names.length > 1 ? ` (then ${names.slice(1).join(", ")})` : ""}`;
 /** Pure: insertion slot among tab midpoints (`mids` in strip order) for pointer coordinate `x`. */
@@ -106,6 +115,20 @@ export const insertSlot = (mids, x) => { let k = 0; while (k < mids.length && x 
  *   bindings,                      // v1.2.3: gesture -> action overrides (DEFAULT_BINDINGS)
  * })
  */
+/** v1.3.24: per-panel override of the middle-click DOCK action. Ctrl+middle-click CLOSES the Browser (never docks it into
+ *  an edge tab); every other pane still docks. A user who re-binds the gesture to another action keeps that action. */
+export const MIDDLE_DOCK_OVERRIDES = Object.freeze(Object.fromEntries(GESTURE_CLOSABLE_PANELS.map((p) => [p, "closePane"])));
+/** Pure: the dock action a middle-click `combo` on a pane showing `panelId` runs. `gestures` = Settings › Keybinds map
+ *  (null = defaults), `binds` = DEFAULT_BINDINGS-style map. Single source of truth for the main UI pointer path AND
+ *  the live Browser page relay (native_browser.rs `hmd_pane_middle` -> app.js onPaneMiddleClick). */
+export function paneMiddleAction(panelId, combo, { gestures = null, binds = DEFAULT_BINDINGS } = {}) {
+  const ctrl = /(^|\+)(Ctrl|Meta)\+/.test(String(combo || ""));
+  const name = gestures ? gestures.pane?.[combo] || null : (ctrl ? binds["pane.ctrlMiddle"] || null : null);
+  return name === "dockClosed" && MIDDLE_DOCK_OVERRIDES[panelId] ? MIDDLE_DOCK_OVERRIDES[panelId] : name;
+}
+/** Pure: thickness (px) of an edge tab holding `count` docked panes; the line next to a docked run reserves exactly
+ *  this much room, so the tab sits flush in its own gutter and never covers pane content. */
+export const edgeTabThick = (count) => (count >= 3 ? 16 : count === 2 ? 14 : 11);
 /** "Ctrl+Shift+MiddleClick" style combo of a mouse event (same grammar as web/keybinds.js). */
 export const gestureCombo = (e, gesture) => [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta", gesture].filter(Boolean).join("+");
 export function createDock(root, { store, getLayout, commit, fixedTree = null, onVisibility, onPopout, onRedock, notify, inlineSlot = null, headExtras = {}, createPanel = null, titleOf = null, onBarReorder = null, bindings = {}, onRender = null } = {}) {
@@ -177,7 +200,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const b = document.createElement("button");
       b.type = "button"; b.className = `dock-tab${p === node.active ? " on" : ""}`; b.dataset.panel = p;
       b.title = `${titleFor(p)} — drag to dock anywhere`;
-      b.innerHTML = `<span class="grip" aria-hidden="true"></span><span class="t">${esc(titleFor(p))}</span>${fixedTree ? "" : `<span class="x" data-close="${esc(p)}" title="Close ${esc(titleFor(p))} (re-open from the Layout menu)">×</span>`}`;
+      b.innerHTML = `<span class="grip" aria-hidden="true"></span><span class="t">${esc(titleFor(p))}</span>${fixedTree || p === "chat" ? "" : `<span class="x" data-close="${esc(p)}" title="${isSidebarPanel(p) ? `Dock ${esc(titleFor(p))} shut (sidebars never close)` : `Close ${esc(titleFor(p))} (re-open from the Layout menu)`}">×</span>`}`; // v1.3.24: Chat has no ×; a sidebar × docks it
       strip.appendChild(b);
     }
     if (box) { const g = document.createElement("span"); g.className = "dock-box-grip"; g.dataset.dragPanel = node.active; g.title = `Drag to move the ${titleFor(node.active)} box`; g.setAttribute("aria-label", g.title); g.textContent = "⋮⋮"; head.appendChild(g); }
@@ -233,7 +256,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     box.dataset.path = JSON.stringify(path);
     let flexible = 0; const cells = [];
     groups.forEach((g, k) => {
-      if (k) { const sp = div("dock-splitter"); sp.dataset.index = String(k); sp.setAttribute("role", "separator"); sp.setAttribute("aria-orientation", node.type === "row" ? "vertical" : "horizontal"); box.appendChild(sp); }
+      if (k) {
+        const sp = div("dock-splitter"); sp.dataset.index = String(k); sp.setAttribute("role", "separator"); sp.setAttribute("aria-orientation", node.type === "row" ? "vertical" : "horizontal");
+        // v1.3.24: a docked-shut run between the two cells -> this line becomes the edge tab's own gutter
+        const docked = dockedBetween(node, groups[k - 1].idx[groups[k - 1].idx.length - 1], g.idx[0]);
+        if (docked) { sp.dataset.edgeTab = String(docked); sp.style.setProperty("--edge-tab-w", `${edgeTabThick(docked)}px`); }
+        box.appendChild(sp);
+      }
       const cell = div("dock-cell");
       cell.dataset.idx = JSON.stringify(g.idx);
       const ch = g.child;
@@ -246,6 +275,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       cell.appendChild(build(ch, g.path, restore, { withCommands: g.withCommands, parentDir: node.type }));
       box.appendChild(cell); cells.push(cell);
     });
+    if (!fixedTree) { // v1.3.24: docked runs before the first / after the last cell get a gutter on that outer side
+      const lead = dockedBetween(node, -1, groups[0].idx[0]); const tail = dockedBetween(node, groups[groups.length - 1].idx.slice(-1)[0], node.children.length);
+      if (lead) { box.dataset.edgeStart = String(lead); box.style.setProperty("--edge-start-w", `${edgeTabThick(lead)}px`); }
+      if (tail) { box.dataset.edgeEnd = String(tail); box.style.setProperty("--edge-end-w", `${edgeTabThick(tail)}px`); }
+    }
     if (!flexible) { // something must take the room that is left: the largest fixed-px member, else the last cell
       const pick = cells.filter((c) => c.dataset.px).sort((a, b) => Number(b.dataset.px) - Number(a.dataset.px))[0] || cells.filter((c) => c.dataset.fixed !== "collapsed").pop();
       if (pick) pick.style.flexGrow = "1";
@@ -258,6 +292,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       if ((immovable(all[j - 1]) && immovable(all[j + 1])) || !flexBefore || !flexAfter) sp.dataset.fixed = "1";
     });
     return box;
+  }
+  /** v1.3.24: how many docked-shut (not open) children lie strictly between child indexes `a` and `b` (0 in a pop-out). */
+  function dockedBetween(node, a, b) {
+    if (fixedTree) return 0;
+    let n = 0; for (let i = a + 1; i < b; i++) if (!isOpenNode(node.children[i])) n++;
+    return n;
   }
   /** Tree sizes of a split from its rendered cells (a merged cell's grow is shared by its children pro rata). */
   function cellSizes(box, grows) {
@@ -394,7 +434,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const count = entries.length;
       const side = it.side || (row ? "left" : "top");
       const len = Math.max(12, Math.min(EDGE_TAB.h, it.crossLen - 8));
-      const thick = count >= 3 ? 16 : count === 2 ? 14 : 11;
+      const thick = edgeTabThick(count);
       const b = document.createElement("button");
       b.type = "button"; b.className = "dock-edge-tab"; b.dataset.dir = row ? "v" : "h";
       b.dataset.side = side;
@@ -405,8 +445,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const arrowSide = side === "mid-v" ? "left" : side === "mid-h" ? "top" : side;
       b.innerHTML = chevronSvg(count, arrowSide);
       const w = row ? thick : len; const h = row ? len : thick;
-      const left = row ? (side === "left" ? 0 : side === "right" ? rr.width - w : it.pos - w / 2) : it.cross - w / 2;
-      const top = row ? it.cross - h / 2 : (side === "top" ? 0 : side === "bottom" ? rr.height - h : it.pos - h / 2);
+      // v1.3.24: flush on the docked run's OWN edge (its split box side, or the middle of the line's reserved gutter),
+      // never the root edge of an unrelated box and never centred over pane content
+      const left = row ? edgeTabOffset(side, it.pos, w) : it.cross - w / 2;
+      const top = row ? it.cross - h / 2 : edgeTabOffset(side, it.pos, h);
       Object.assign(b.style, { left: `${Math.round(Math.max(0, Math.min(rr.width - w, left)))}px`, top: `${Math.round(Math.max(0, Math.min(rr.height - h, top)))}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
       if (it.sp) edgeSplitters.set(b, it.sp);
       edgeLayer.appendChild(b);
@@ -430,6 +472,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const r = applyLayoutOp(before, op);
     if (r.reason === "locked") { notify?.("Layout is locked — unlock it (padlock) to rearrange panels"); return false; }
     if (r.reason === "last panel" && (op.kind === "dock" || op.kind === "resize" || op.kind === "remove")) { notify?.("At least one pane always stays open"); return false; }
+    if (r.reason === "chat stays open") { notify?.("Chat always stays open on the Chat tab — split other panes in beside it"); return false; }
     if (r.reason === "limit") { notify?.("That drop would nest the layout too deeply (max 8 levels / 12 panes per split)"); return false; }
     if (!r.changed) return false;
     // v1.2.18: a manual drag of a root-level line ends the temporary Annotate sizes (the drag commits what is on screen)
@@ -439,7 +482,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (op.kind !== "activate" && !stageSwitchOnly && op.kind !== "hidePanel" && op.kind !== "showPanel") undoStack = pushUndo(undoStack, profileSnapshot(before));
     commit(r.layout, { render: rerender });
     if (rerender) render(); else tree = r.tree; // live resizes keep the DOM, but the model must not go stale
-    const text = chip === undefined ? CHIP_OPS[op.kind] : chip;
+    const text = chip === undefined ? (op.kind === "remove" && isSidebarPanel(op.panel) ? "Docked" : CHIP_OPS[op.kind]) : chip;
     if (text && !(op.kind === "resize" && !op.close?.length && !Object.keys(op.rail || {}).length)) showUndoChip(text);
     if (animate && opts.animateLayout && !reducedMotion()) {
       for (const p of root.querySelectorAll(".dock-pane")) if (p.dataset.active === animate || (p.dataset.path && JSON.stringify(op.path || []) === p.dataset.path)) { p.classList.add("opening"); setTimeout(() => p.classList.remove("opening"), 220); }
@@ -644,12 +687,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return true;
   }
   root.addEventListener("pointerdown", (e) => {
-    if (e.button === 1 && !fixedTree) { // middle-click gestures (default Ctrl+middle-click: dock this pane closed)
+    if (e.button === 1 && !fixedTree) { // middle-click gestures (default Ctrl+middle-click: dock this pane closed; the Browser closes)
       const combo = gestureCombo(e, "MiddleClick");
       const sp = e.target.closest(".dock-splitter");
       if (sp && root.contains(sp) && gestures?.divider?.[combo]) { e.preventDefault(); if (!locked() && !sp.dataset.fixed) runAction(gestures.divider[combo], { splitter: sp }); return; }
       const pane = e.target.closest(".dock-pane"); if (!pane || !root.contains(pane)) return;
-      const name = gestures ? gestures.pane?.[combo] : (e.ctrlKey || e.metaKey ? binds["pane.ctrlMiddle"] : null);
+      const name = paneMiddleAction(pane.dataset.active, combo, { gestures, binds });
       if (!name) return;
       e.preventDefault();
       runAction(name, { pane });
@@ -903,6 +946,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     switch (name) {
       case "none": return false;
       case "undo": return undo();
+      case "closePane": { // the pane's × path (layout op "remove") - ONLY the Browser may be closed by a gesture
+        const id = ctx.pane?.dataset.active;
+        return GESTURE_CLOSABLE_PANELS.includes(id) && apply({ kind: "remove", panel: id });
+      }
       case "dockClosed": {
         const pane = ctx.pane || null; const path = pane?.dataset.path ? JSON.parse(pane.dataset.path) : null;
         if (!path || !path.length) { notify?.("At least one pane always stays open"); return false; }
@@ -1072,6 +1119,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       binds["pane.ctrlMiddle"] = gestures ? gestures.pane["Ctrl+MiddleClick"] || "none" : DEFAULT_BINDINGS["pane.ctrlMiddle"];
     },
     get gestures() { return gestures ? { divider: { ...gestures.divider }, pane: { ...gestures.pane } } : null; },
+    /** v1.3.24: the action a middle-click `combo` on `pane` runs (live Browser page relay uses this too). */
+    paneMiddleAction: (pane, combo) => paneMiddleAction(pane?.dataset?.active, combo, { gestures, binds }),
     apply: (op, o) => apply(op, o),
     runAction,
     /** v1.2.5: divider context menu support (titles of both neighbours) + its actions. */

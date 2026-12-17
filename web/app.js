@@ -181,8 +181,7 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   onPaneMiddleClick: (combo) => {
     const pane = $("#view-browser")?.closest(".dock-pane");
     if (!pane) return;
-    const g = dock.gestures;
-    const name = g ? g.pane?.[combo] : (combo === "Ctrl+MiddleClick" ? dock.bindings["pane.ctrlMiddle"] : null);
+    const name = dock.paneMiddleAction(pane, combo); // same resolver as the main UI: Ctrl+middle-click closes the Browser
     if (name) dock.runAction(name, { pane });
   },
   paneMenu: () => (!POPOUT ? panelMenu("browser", menuCtx) : null),

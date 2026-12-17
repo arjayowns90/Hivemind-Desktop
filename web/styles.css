@@ -1759,6 +1759,17 @@ body.dock-resizing iframe, body.dock-resizing canvas, body.dock-resizing .dock-b
 body[data-palette="light"] .dock-edge-tab { background: rgba(24,28,38,.82); color: rgba(255,255,255,.94); }
 body[data-palette="light"] .dock-edge-tab:hover, body[data-palette="light"] .dock-edge-tab:focus-visible { background: var(--accent); color: #111; }
 .dock-root.fixed .dock-edges { display: none; }
+/* v1.3.24: a docked-shut pane owns a gutter exactly as thick as its edge tab (flex_dock edgeTabThick), so the tab sits
+   flush on that edge instead of floating over chat text: a line between two open panes widens into the gutter (the
+   1 px divider stays centred in it), a run before the first / after the last pane pads that outer side of its split. */
+.dock-root .dock-split > .dock-splitter[data-edge-tab] { flex-basis: max(var(--edge-tab-w, 11px), var(--dock-gap, 0px)); background: transparent; box-shadow: none; }
+.dock-root .dock-split > .dock-splitter[data-edge-tab]::before { content: ""; position: absolute; inset: 0; margin: auto; background: var(--divider); }
+.dock-root .dock-split.row > .dock-splitter[data-edge-tab]::before { width: var(--divider-w); }
+.dock-root .dock-split.col > .dock-splitter[data-edge-tab]::before { height: var(--divider-w); }
+.dock-root .dock-split > .dock-splitter[data-edge-tab]:hover::before, .dock-root .dock-split > .dock-splitter[data-edge-tab].drag::before { background: var(--accent); }
+.dock-split[data-edge-start], .dock-split[data-edge-end] { box-sizing: border-box; }
+.dock-split.row[data-edge-start] { padding-left: var(--edge-start-w); } .dock-split.row[data-edge-end] { padding-right: var(--edge-end-w); }
+.dock-split.col[data-edge-start] { padding-top: var(--edge-start-w); } .dock-split.col[data-edge-end] { padding-bottom: var(--edge-end-w); }
 
 /* collapsed strip: 26 px with the title (written vertically in a row) */
 .dock-pane.dock-strip { background: color-mix(in srgb, var(--panel) var(--panel-alpha-pct), transparent); }

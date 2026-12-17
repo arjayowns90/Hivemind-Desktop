@@ -19,7 +19,7 @@ import { startServer } from "../server/index.mjs";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage, WIDE_CHAT_JS } from "../scripts/v1210_scrubber_proof.mjs";
-import { backdropBox, BACKDROP_TAIL_PX } from "../web/chat_backdrop.js";
+import { backdropBox, BACKDROP_TAIL_PX, BACKDROP_BOTTOM_PAD_PX } from "../web/chat_backdrop.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -228,16 +228,16 @@ describe("v1.2.34 chat reading backdrop: real headless Chrome", { skip: BROWSER 
   });
   test("stops inline with the newest message: never in the empty scroll room below it", async () => {
     const g = await geo();
-    assert.ok(g.bottom - g.lastBottom >= 0 && g.bottom - g.lastBottom <= BACKDROP_TAIL_PX + 1, JSON.stringify(g));
+    assert.ok(g.bottom - g.lastBottom >= 0 && g.bottom - g.lastBottom <= BACKDROP_BOTTOM_PAD_PX + BACKDROP_TAIL_PX + 1, JSON.stringify(g));
     assert.ok(g.cushion > g.view * 0.4, "there is a tall empty room below"); assert.ok(g.listBottom - g.bottom > g.view * 0.4, "and the column stays out of it");
   });
   test("follows a new reply, a reply that grows in place, and deleted messages", async () => {
     const a = await geo();
     st.addMessage(tid, { role: "queen", text: Array.from({ length: 12 }, (_, i) => `Paragraph ${i}`).join("\n\n") });
     await page.waitFor(`document.querySelectorAll("#chatList > .msg").length === 3`); const b = await geo();
-    assert.ok(b.bottom - b.top > a.bottom - a.top + 200); assert.ok(b.bottom - b.lastBottom <= BACKDROP_TAIL_PX + 1 && b.bottom >= b.lastBottom);
+    assert.ok(b.bottom - b.top > a.bottom - a.top + 200); assert.ok(b.bottom - b.lastBottom <= BACKDROP_BOTTOM_PAD_PX + BACKDROP_TAIL_PX + 1 && b.bottom >= b.lastBottom);
     await page.evaluate(`(() => { const d = document.createElement("div"); d.id = "grow"; d.style.height = "180px"; document.querySelector("#chatList > .msg:last-child .msg-body").appendChild(d); return true; })()`);
-    const c = await geo(); assert.ok(c.bottom - c.top >= b.bottom - b.top + 178, "grew with the message"); assert.ok(c.bottom - c.lastBottom <= BACKDROP_TAIL_PX + 1);
+    const c = await geo(); assert.ok(c.bottom - c.top >= b.bottom - b.top + 178, "grew with the message"); assert.ok(c.bottom - c.lastBottom <= BACKDROP_BOTTOM_PAD_PX + BACKDROP_TAIL_PX + 1);
     await page.evaluate(`document.getElementById("grow").remove(); true`);
     const d = await geo(); assert.ok(Math.abs((d.bottom - d.top) - (b.bottom - b.top)) <= 2, "and shrinks again");
   });

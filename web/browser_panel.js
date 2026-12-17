@@ -1906,7 +1906,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let pressed = 0;
   canvas.addEventListener("pointerdown", (e) => {
     if (!st.running) return;
-    if (e.button === 1 && (e.ctrlKey || e.metaKey)) return; // let flex_dock handle Ctrl+Middle-click pane docking
+    if (e.button === 1 && (e.ctrlKey || e.metaKey)) return; // let flex_dock handle Ctrl+Middle-click (closes the Browser pane)
     e.preventDefault(); canvas.focus({ preventScroll: true });
     try { canvas.setPointerCapture(e.pointerId); } catch { /* */ }
     flushMove(); pressed = e.buttons || 1;

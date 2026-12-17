@@ -20,7 +20,7 @@ export const KEYBIND_ACTIONS = Object.freeze([
   { id: "divider.equalize", group: "layout", label: "Divider double-click: split evenly", kind: "divider", dock: "equalize" },
   { id: "layout.editor", group: "layout", label: "Toggle Visual Layout Editor", kind: "key" },
   { id: "layout.emergencyReset", group: "layout", label: "Emergency Layout Reset", kind: "key" },
-  { id: "layout.dockPane", group: "layout", label: "Dock focused pane closed", kind: "pane", dock: "dockClosed" },
+  { id: "layout.dockPane", group: "layout", label: "Dock focused pane closed (middle-click closes the Browser)", kind: "pane", dock: "dockClosed" },
   { id: "layout.undo", group: "layout", label: "Undo layout change", kind: "key", text: false },
   { id: "layout.mirror", group: "layout", label: "Mirror layout (left ⇄ right)", kind: "key" },
   { id: "layout.lock", group: "layout", label: "Toggle lock layout", kind: "key" },

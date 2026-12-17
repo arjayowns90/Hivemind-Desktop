@@ -7,20 +7,22 @@
 // start the column, so it never hangs as an empty dark box with no real text in it.
 // v1.3.12: once real text has started the column, every visible status row BELOW it (the "Queen is thinking" line, live /
 // finished bee cards, pill / permission / choice rows) stretches the column down to cover it (isShadedRow), so live
-// status text never sits unshaded on a bright wallpaper right under the newest message.
-// v1.3.22: the column's bottom is anchored to the last real row ABOVE the "Queen Bee is thinking" line (columnBottom),
-// never to the thinking row's own box: its measured height could grow (or go stale) and drag the column far below the
-// visible text into empty space. A visible thinking line adds only a fixed one-line offset from its TOP edge, capped.
+// status text never sits unshaded on a bright wallpaper right under the newest message. (v1.3.24: the thinking line is now
+// covered by the fixed bottom pad instead of being measured; bee cards / pill rows still extend the column.)
+// v1.3.24: the column is fully DECOUPLED from the "Queen Bee is thinking" line. The thinking row is never measured (no
+// presence, visibility, top or height check). The bottom edge = the last real row (message / bee card / pill row) + one
+// fixed BACKDROP_BOTTOM_PAD_PX, always, so it already sits below where the thinking line would be. Showing, hiding,
+// updating or animating the thinking line can never move or resize the column (v1.3.22 still flickered: the line's
+// arrival added an offset, its removal took it away).
 
 /** px the fade may run past the newest message's bottom edge. The fade is centred on that edge (half in, half out),
  *  like the side fades, so the column ends right at the text instead of hanging below it. */
 export const BACKDROP_TAIL_PX = 12;
 
-/** px of the one-line "Queen Bee is thinking" row (.typing min-height). Only this fixed line is added past the anchor. */
-export const THINKING_LINE_PX = 22;
-/** Most px the thinking line may sit below the anchored row (largest chat row gap 26 px + slack). */
-export const THINKING_GAP_MAX_PX = 32;
-/** The live thinking indicator row (main chat + split panes). */
+/** Fixed px the column always runs past the last real row, thinking line shown or not. It clears the largest chat row
+ *  gap (26 px) + the one-line thinking row (.typing min-height 22 px) + the 12 px bottom fade, so the line stays fully shaded. */
+export const BACKDROP_BOTTOM_PAD_PX = 64;
+/** The live thinking indicator row (main chat + split panes). Only used to SKIP it: it is never measured. */
 export const isThinkingRow = (el) => Boolean(el?.hasAttribute?.("data-typing") || el?.classList?.contains("typing"));
 
 /** Chat rows that are status / activity, never reading text (main #chatList and split-pane .cp-list). */
@@ -87,16 +89,11 @@ export function backdropBox({ first, last, textL, textR, width, feather = 40, wi
   };
 }
 
-/**
- * Bottom edge (scroller px) of the column. `anchor` = { bottom } of the last real row above the thinking line;
- * `thinking` = { top } of a visible thinking line, or null. The thinking line only adds a fixed one-line offset from
- * its top edge, and that top is capped just under the anchor, so the column can never grow into empty space below it.
- */
-export function columnBottom(anchor, thinking) {
-  if (!anchor) return null;
-  if (!thinking || !(thinking.top >= anchor.bottom - THINKING_LINE_PX)) return anchor.bottom;
-  return Math.max(anchor.bottom, Math.min(thinking.top, anchor.bottom + THINKING_GAP_MAX_PX) + THINKING_LINE_PX);
-}
+/** Bottom edge (scroller px) of the column: the last real row's bottom + the fixed pad. Takes no thinking-line input. */
+export const columnBottom = (anchor) => (anchor ? anchor.bottom + BACKDROP_BOTTOM_PAD_PX : null);
+
+/** True when a #chatList childList mutation only adds / removes the thinking line (nothing the column depends on). */
+export const onlyThinkingChange = (records) => [...records].every((r) => [...r.addedNodes, ...r.removedNodes].every(isThinkingRow));
 
 /** Keeps the reading column sized to the messages. sync() is cheap and coalesced to one measure per frame. */
 export function createChatBackdrop({ scroller, list, options = () => ({}), doc = document } = {}) {
@@ -107,18 +104,16 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
   const measure = () => {
     raf = 0;
     const o = options() || {};
-    const rows = o.on === false ? [] : [...list.children];
+    const rows = o.on === false ? [] : [...list.children].filter((r) => !isThinkingRow(r)); // the thinking line is never read
     const start = rows.findIndex(isReadingMessage); // only real text starts the column
     const a = start < 0 ? null : rows[start];
-    const after = a ? rows.slice(start) : [];
-    const z = after.filter((r) => !isThinkingRow(r)).filter(isShadedRow).pop() || null; // anchor: last real row (never the thinking line)
-    const think = after.filter(isThinkingRow).filter(isShadedRow).pop() || null; // visible thinking line: fixed offset only
+    const z = a ? rows.slice(start).filter(isShadedRow).pop() || null : null; // anchor: last real row / bee card
     if (z !== watched) { if (watched) ro?.unobserve(watched); watched = z || null; if (z) ro?.observe(z); } // a reply / bee card that grows while it streams
     let box = null;
     if (z && scroller.clientWidth) {
       const cs = getComputedStyle(list);
       box = backdropBox({
-        first: { top: a.offsetTop }, last: { bottom: columnBottom({ bottom: z.offsetTop + z.offsetHeight }, think && { top: think.offsetTop }) },
+        first: { top: a.offsetTop }, last: { bottom: columnBottom({ bottom: z.offsetTop + z.offsetHeight }) },
         textL: list.offsetLeft + (parseFloat(cs.paddingLeft) || 0), textR: list.offsetLeft + list.offsetWidth - (parseFloat(cs.paddingRight) || 0),
         width: scroller.clientWidth, feather: o.feather, widthPct: o.widthPct,
       });
@@ -131,7 +126,7 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
   };
   function sync() { if (!raf) raf = requestAnimationFrame(measure); }
   ro?.observe(scroller); ro?.observe(list);
-  if (typeof MutationObserver === "function") new MutationObserver(sync).observe(list, { childList: true });
+  if (typeof MutationObserver === "function") new MutationObserver((recs) => { if (!onlyThinkingChange(recs)) sync(); }).observe(list, { childList: true });
   addEventListener("hmd:appearance", sync);
   sync();
   return { el, sync };
