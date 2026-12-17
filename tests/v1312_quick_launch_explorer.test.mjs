@@ -1,4 +1,4 @@
-// v1.3.13 Quick Launch right-click > "Open in File Explorer": menu visibility (file / folder / pattern / URL / empty bar),
+// v1.3.14 Quick Launch right-click > "Open in File Explorer": menu visibility (file / folder / pattern / URL / empty bar),
 // reveal resolution (newest match, folder fallback, file select, folder open, missing, web), safe argv and the click-only API.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ async function loaded(items, calls) {
 }
 const labels = (m) => m.filter((x) => x && x !== "-").map((x) => x.label);
 
-describe("v1.3.13 Quick Launch menu: Open in File Explorer visibility", () => {
+describe("v1.3.14 Quick Launch menu: Open in File Explorer visibility", () => {
   const items = [
     { id: "ql_file", label: "Notes", target: "C:\\Work\\notes.txt", kind: "file" },
     { id: "ql_dir", label: "Builds", target: "C:\\Work\\Builds", kind: "folder" },
@@ -64,7 +64,7 @@ describe("v1.3.13 Quick Launch menu: Open in File Explorer visibility", () => {
   });
 });
 
-describe("v1.3.13 revealPlan", () => {
+describe("v1.3.14 revealPlan", () => {
   let dir;
   before(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd ql reveal "));
@@ -99,7 +99,7 @@ describe("v1.3.13 revealPlan", () => {
   });
 });
 
-describe("v1.3.13 API: POST /api/quick-launch/:id/reveal", () => {
+describe("v1.3.14 API: POST /api/quick-launch/:id/reveal", () => {
   let demo; const opened = []; let call;
   before(async () => {
     demo = await startDemo({ port: 0, serverOptions: { requireAuth: true, openLocal: async (c) => { opened.push(c); return { ok: true }; } } });

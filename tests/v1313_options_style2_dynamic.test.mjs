@@ -66,12 +66,23 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
     assert.doesNotMatch(scoutRoutingHtml({ autoDelegateReads: true }, []), /class="scout-pick" hidden/);
   });
 
-  test("3-level nested tree puts Backgrounds inside Appearance with indented left arrows and accordion auto-close", () => {
+  test("balanced 3-level tree splits all tall screens under Subcategories with zero top-level orphans", () => {
+    assert.ok(OPTIONS_TREE.every((n) => Array.isArray(n.children) && n.children.length > 0), "every top-level item is a Category");
     const app = OPTIONS_TREE.find((x) => x.id === "cat_appearance");
-    assert.ok(app.children.some((x) => x.id === "cat_backgrounds"));
+    assert.deepEqual(app.children.map((x) => x.label), ["Theme & Colors", "Chrome & Reading", "Backgrounds"]);
+    assert.ok(app.children.every((x) => Array.isArray(x.children) && x.children.length >= 3), "every Appearance subcategory expands into focused Pages");
+    const gen = OPTIONS_TREE.find((x) => x.id === "cat_general");
+    assert.ok(gen.children.find((x) => x.id === "sub_window")?.children?.length === 3, "Window & Startup splits into 3 focused Pages");
+    const lay = OPTIONS_TREE.find((x) => x.id === "cat_layout");
+    assert.ok(lay.children.find((x) => x.id === "sub_docking")?.children?.length === 3, "Profiles & Docking splits into 3 focused Pages");
     assert.equal(OPTIONS_TREE.some((x) => x.id === "cat_backgrounds"), false, "Backgrounds is not a top-level header");
+
     const globalMeta = findOptionsLeaf("appearance::bg_global");
     assert.deepEqual(globalMeta.path.map((x) => x.label), ["Appearance", "Backgrounds"]);
+    const styleMeta = findOptionsLeaf("appearance::style");
+    assert.deepEqual(styleMeta.path.map((x) => x.label), ["Appearance", "Theme & Colors"]);
+    const dockMeta = findOptionsLeaf("layout::docking");
+    assert.deepEqual(dockMeta.path.map((x) => x.label), ["Layout & Sidebars", "Profiles & Docking"]);
 
     const sm = read("web", "settings_modal.js");
     // Indented left-side disclosure arrow before label + nested opt-branch depths + accordion auto-close

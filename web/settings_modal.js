@@ -22,22 +22,40 @@ const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout 
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
 /**
- * v1.3.13 Options Style 2: true 3-level nested Category -> Subcategory -> Sub-subcategory tree.
- * Every existing setting maps to one focused leaf; Backgrounds is nested inside Appearance.
+ * v1.3.14 Options Style 2: balanced natural-depth 3-level Category -> Subcategory -> Page tree.
+ * Tall multi-section screens split into focused zero-scroll Pages under Subcategories; short screens stay 2-level.
  */
 export const OPTIONS_TREE = Object.freeze([
   Object.freeze({
     id: "cat_general", label: "General", children: Object.freeze([
-      Object.freeze({ id: "window", sec: "window", label: "Window & Startup", keywords: "window tray startup minimize close start login hardware acceleration gpu spelling autocorrect dictionary live folder sync chat import folders" }),
-      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates check now" }),
+      Object.freeze({
+        id: "sub_window", label: "Window & Startup", children: Object.freeze([
+          Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit" }),
+          Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck" }),
+          Object.freeze({ id: "window::sync", sec: "window", label: "Chat Sync & Imports", keywords: "live folder sync chat import folders claude codex antigravity" }),
+        ]),
+      }),
+      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates auto-update launch check now" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),
   Object.freeze({
     id: "cat_appearance", label: "Appearance", children: Object.freeze([
-      Object.freeze({ id: "appearance::theme", sec: "appearance", label: "Theme & Colors", keywords: "style minimal command codex claude palette theme color provider icons season weather" }),
-      Object.freeze({ id: "appearance::chrome", sec: "appearance", label: "Typography & Chrome", keywords: "font density scale divider thickness glass opacity blur border gap padding radius window effect mica acrylic" }),
-      Object.freeze({ id: "appearance::backdrop", sec: "appearance", label: "Chat Reading Backdrop", keywords: "chat reading backdrop darkness feather softness width shading" }),
+      Object.freeze({
+        id: "sub_theme", label: "Theme & Colors", children: Object.freeze([
+          Object.freeze({ id: "appearance::style", sec: "appearance", label: "Style & Palette", keywords: "ui style minimal command codex claude color theme palette accent" }),
+          Object.freeze({ id: "appearance::colors", sec: "appearance", label: "Provider Colors & Icons", keywords: "provider bar colors custom chat icons cli badge" }),
+          Object.freeze({ id: "appearance::weather", sec: "appearance", label: "Seasonal Weather", keywords: "seasonal weather critters winter spring summer autumn" }),
+        ]),
+      }),
+      Object.freeze({
+        id: "sub_chrome", label: "Chrome & Reading", children: Object.freeze([
+          Object.freeze({ id: "appearance::typography", sec: "appearance", label: "Typography & Density", keywords: "font family density ui scale" }),
+          Object.freeze({ id: "appearance::dividers", sec: "appearance", label: "Dividers & Glass", keywords: "divider line color thickness panel opacity glass backdrop blur" }),
+          Object.freeze({ id: "appearance::panes", sec: "appearance", label: "Panes & Window Chrome", keywords: "pane gap padding corner radius title bar top bar height edge borders border color window effect mica acrylic" }),
+          Object.freeze({ id: "appearance::backdrop", sec: "appearance", label: "Chat Reading Backdrop", keywords: "chat reading backdrop darkness feather softness width shading" }),
+        ]),
+      }),
       Object.freeze({
         id: "cat_backgrounds", label: "Backgrounds", children: Object.freeze([
           Object.freeze({ id: "appearance::bg_global", sec: "appearance", label: "Global", keywords: "global background wallpaper surface solid color pattern image slideshow folder pan zoom animation dim" }),
@@ -50,7 +68,13 @@ export const OPTIONS_TREE = Object.freeze([
   }),
   Object.freeze({
     id: "cat_layout", label: "Layout & Sidebars", children: Object.freeze([
-      Object.freeze({ id: "layout", sec: "layout", label: "Profiles & Docking", keywords: "layout profile lock auto-switch aspect auto-hide top bar browser bar panel visible collapsed rail min width height arrangement mirror" }),
+      Object.freeze({
+        id: "sub_docking", label: "Profiles & Docking", children: Object.freeze([
+          Object.freeze({ id: "layout::docking", sec: "layout", label: "Docking & Auto-Hide", keywords: "lock layout auto-hide top bar browser bar auto-switch aspect ratio damping margin" }),
+          Object.freeze({ id: "layout::profiles", sec: "layout", label: "Saved Profiles", keywords: "saved layout profiles duplicate export import rename restore defaults closed panels" }),
+          Object.freeze({ id: "layout::panels", sec: "layout", label: "Panels & Arrangement", keywords: "panel visible collapsed rail min width height zoom split arrangement mirror visual layout editor snap" }),
+        ]),
+      }),
     ]),
   }),
   Object.freeze({
@@ -59,6 +83,7 @@ export const OPTIONS_TREE = Object.freeze([
       Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Local Models", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label" }),
       Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
       Object.freeze({ id: "rules", sec: "rules", label: "User Rules", keywords: "user rules global rules.md instructions" }),
+      Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Skills", keywords: "extensions plugins skills mcp servers" }),
     ]),
   }),
   Object.freeze({
@@ -73,7 +98,6 @@ export const OPTIONS_TREE = Object.freeze([
       Object.freeze({ id: "hardware", sec: "hardware", label: "Hardware & Anti-Lockup", keywords: "hardware anti-lockup ram cpu gpu vram limits" }),
     ]),
   }),
-  Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Skills", keywords: "extensions plugins skills mcp servers" }),
 ]);
 
 /** Pure recursive walk over OPTIONS_TREE returning { node, path } for every leaf. */
@@ -107,11 +131,13 @@ export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
   if (bf === "left_sidebar") return "appearance::bg_left";
   if (bf === "right_sidebar") return "appearance::bg_right";
   if (bf === "main_chat" || bf.startsWith("project:")) return "appearance::bg_chat";
-  if (sec === "appearance") return "appearance::theme";
+  if (sec === "appearance") return "appearance::style";
+  if (sec === "window") return "window::tray";
+  if (sec === "layout") return "layout::docking";
   for (const { node } of walkLeaves()) {
     if (node.id === sec || node.sec === sec) return node.id;
   }
-  return "window";
+  return "window::tray";
 }
 
 export function findOptionsLeaf(leafId) {
@@ -227,6 +253,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let closingConfirm = false;
   let navResizeObs = null;
   let navPinTimer = 0;
+  let reapplyLeafFilter = null;
 
   const isDirty = () => Boolean(draft) && JSON.stringify(draft) !== initialDraftJson;
 
@@ -284,7 +311,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
 
     const renderTree = (nodes, depth = 0) => nodes.map((node) => {
       if (!node.children?.length) {
-        const secAttr = node.id === node.sec || node.id === "appearance::theme" ? ` data-sec="${esc(node.sec)}"` : "";
+        const secAttr = node.id === node.sec || node.id === "appearance::style" || node.id === "window::tray" || node.id === "layout::docking" ? ` data-sec="${esc(node.sec)}"` : "";
         const topCls = depth === 0 ? " opt-top-leaf" : "";
         return `<button type="button" class="opt-leaf${topCls}" data-leaf="${esc(node.id)}" data-depth="${depth}"${secAttr}>${esc(node.label)}</button>`;
       }
@@ -330,38 +357,64 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     const titleEl = back.querySelector("[data-opt-title]");
     const searchEl = back.querySelector("[data-opt-search]");
 
-    const classifyAppearanceBlock = (el) => {
-      if (el.hasAttribute("data-bg-surface-shell")) return "appearance::hidden_shell";
-      if (el.hasAttribute("data-chat-backdrop-sec")) return "appearance::backdrop";
-      if (el.hasAttribute("data-bg-global")) return "appearance::bg_global";
-      if (el.hasAttribute("data-bg-zones")) return "appearance::bg_zones";
-      if (el.hasAttribute("data-bg-projects")) return "appearance::bg_chat";
-      const h = (el.querySelector("h3")?.textContent || "").trim();
-      if (/^Background Surface/i.test(h)) return "appearance::hidden_shell";
-      if (/^(Typography|Dividers|Panes|Aspect-Ratio)/i.test(h)) return "appearance::chrome";
-      return "appearance::theme";
+    const classifyBlock = (secId, el) => {
+      if (secId === "appearance") {
+        if (el.hasAttribute("data-bg-surface-shell")) return "appearance::hidden_shell";
+        if (el.hasAttribute("data-chat-backdrop-sec")) return "appearance::backdrop";
+        if (el.hasAttribute("data-bg-global")) return "appearance::bg_global";
+        if (el.hasAttribute("data-bg-zones")) return "appearance::bg_zones";
+        if (el.hasAttribute("data-bg-projects")) return "appearance::bg_chat";
+        const h = (el.querySelector("h3")?.textContent || "").trim();
+        if (/^Background Surface/i.test(h)) return "appearance::hidden_shell";
+        if (/^(UI Style|Color Theme)/i.test(h)) return "appearance::style";
+        if (/^(Provider Bar|Custom Chat Icons)/i.test(h)) return "appearance::colors";
+        if (/^Seasonal Weather/i.test(h)) return "appearance::weather";
+        if (/^Typography/i.test(h)) return "appearance::typography";
+        if (/^Dividers/i.test(h)) return "appearance::dividers";
+        if (/^Panes/i.test(h)) return "appearance::panes";
+        return "appearance::style";
+      }
+      if (secId === "window") {
+        if (el.hasAttribute("data-spelling-sec")) return "window::spelling";
+        if (el.hasAttribute("data-livesync") || el.hasAttribute("data-chatdirs")) return "window::sync";
+        return "window::tray";
+      }
+      if (secId === "layout") {
+        if (el.hasAttribute("data-aspect-profiles-sec")) return "layout::docking";
+        const h = (el.querySelector("h3")?.textContent || "").trim();
+        if (/^Saved Profiles/i.test(h)) return "layout::profiles";
+        if (/^(Panels|Arrangement)/i.test(h)) return "layout::panels";
+        return "layout::docking";
+      }
+      return secId;
     };
 
-    const filterAppearanceLeaf = (leafId) => {
-      const appWrap = back.querySelector('[data-content="appearance"]');
-      if (!appWrap) return;
-      const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
-      for (const blk of appWrap.querySelectorAll(":scope > .set-sec")) {
-        const kind = classifyAppearanceBlock(blk);
-        if (kind === "appearance::hidden_shell") { blk.hidden = true; continue; }
-        if (leafId === null) {
-          blk.hidden = false;
-          blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = false; });
-        } else if (kind === "appearance::bg_zones") {
-          blk.hidden = !zoneTarget;
-          if (zoneTarget) {
-            blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = r.dataset.zbgRow !== zoneTarget; });
+    const filterLeafContent = (leafId) => {
+      for (const secId of ["appearance", "window", "layout"]) {
+        const wrap = back.querySelector(`[data-content="${secId}"]`);
+        if (!wrap) continue;
+        const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
+        for (const blk of wrap.querySelectorAll(":scope > .set-sec")) {
+          const kind = classifyBlock(secId, blk);
+          if (kind === "appearance::hidden_shell") { blk.hidden = true; continue; }
+          if (leafId === null || !leafId.startsWith(`${secId}::`)) {
+            if (blk.hasAttribute("data-aspect-profiles-sec")) blk.hidden = blk.dataset.autoOn === "0";
+            else blk.hidden = false;
+            if (secId === "appearance") blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = false; });
+          } else if (kind === "appearance::bg_zones") {
+            blk.hidden = !zoneTarget;
+            if (zoneTarget) {
+              blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = r.dataset.zbgRow !== zoneTarget; });
+            }
+          } else if (blk.hasAttribute("data-aspect-profiles-sec")) {
+            blk.hidden = kind !== leafId || blk.dataset.autoOn === "0";
+          } else {
+            blk.hidden = kind !== leafId;
           }
-        } else {
-          blk.hidden = kind !== leafId;
         }
       }
     };
+    reapplyLeafFilter = () => { if (!searchEl?.value) filterLeafContent(activeLeaf); };
 
     const syncTreeUi = (leafId) => {
       back.querySelectorAll(".opt-leaf").forEach((b) => b.classList.toggle("on", b.dataset.leaf === leafId));
@@ -380,7 +433,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     const showLeaf = (leafId) => {
       activeLeaf = leafId;
       const { path, leaf } = findOptionsLeaf(leafId);
-      // Accordion auto-close: keep ONLY this leaf's exact ancestor path open.
+      // Strict accordion auto-close: keep ONLY this leaf's exact ancestor path open.
       expandedCats.clear();
       for (const anc of path || []) expandedCats.add(anc.id);
       ensureSection(leaf.sec);
@@ -391,8 +444,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
         const el = back.querySelector(`[data-content="${id}"]`);
         if (el) el.hidden = id !== leaf.sec;
       }
-      if (leaf.sec === "appearance") filterAppearanceLeaf(leaf.id);
-      else filterAppearanceLeaf(null);
+      filterLeafContent(leaf.id);
       syncTreeUi(leaf.id);
       body.scrollTop = 0;
     };
@@ -427,7 +479,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       }
       if (crumbEl) crumbEl.textContent = "Search Results";
       if (titleEl) titleEl.textContent = matchedSecs.size ? `Matches for “${rawQuery.trim()}”` : `No settings matching “${rawQuery.trim()}”`;
-      filterAppearanceLeaf(null);
+      filterLeafContent(null);
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
         if (!el) continue;
@@ -481,6 +533,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     micTestStop?.(); micTestStop = null;
     navResizeObs?.disconnect(); navResizeObs = null;
     clearTimeout(navPinTimer); navPinTimer = 0;
+    reapplyLeafFilter = null;
     kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null;
     loadedSections = new Set();
     draft = null; initialDraftJson = "";
@@ -519,7 +572,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     if (!back.querySelector(`[data-content="${id}"]`)) return;
     const prev = section; const prevDefer = deferApi;
     section = id; deferApi = API_SECTIONS.has(id) && !loadedSections.has(id);
-    try { render(); } finally { deferApi = prevDefer; section = prev; }
+    try { render(); } finally { deferApi = prevDefer; section = prev; reapplyLeafFilter?.(); }
   };
   const tog = (attr, checked, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${checked ? "checked" : ""}></label>`;
 
@@ -584,7 +637,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${tog("data-lauto", lay.autoSwitchByAspect, "Auto-switch by window aspect ratio", "Resizing the window or moving it to another monitor switches to the profile saved for that aspect bucket (200 ms debounce).")}
           <label class="field" data-lmargin-row${lay.autoSwitchByAspect ? "" : " hidden"}>Auto-switch damping margin <b class="rv" data-lmv>${o.autoSwitchMargin}%</b><input type="range" class="rng" data-lmargin min="${PROFILE_OPT_LIMITS.autoSwitchMargin[0]}" max="${PROFILE_OPT_LIMITS.autoSwitchMargin[1]}" step="1" value="${o.autoSwitchMargin}"><small>Stops flip-flopping near a window ratio boundary.</small></label>
         </div></div>
-        <div class="set-sec" data-aspect-profiles-sec${lay.autoSwitchByAspect ? "" : " hidden"}><h3>Aspect-Ratio Profiles</h3><p class="desc">Current window: <b>${esc(ASPECT_LABELS[bucket])}</b>.</p>
+        <div class="set-sec" data-aspect-profiles-sec data-auto-on="${lay.autoSwitchByAspect ? "1" : "0"}"${lay.autoSwitchByAspect ? "" : " hidden"}><h3>Aspect-Ratio Profiles</h3><p class="desc">Current window: <b>${esc(ASPECT_LABELS[bucket])}</b>.</p>
           <div class="grid5">${ASPECT_BUCKETS.map((b) => `<label class="field${b === bucket ? " cur" : ""}">${esc(ASPECT_LABELS[b])}<select data-abucket="${b}">${opts(lay.aspectProfiles[b])}</select><small>${BUCKET_HINT[b]}${b === bucket ? " · current" : ""}</small></label>`).join("")}</div></div>
         <div class="set-sec"><h3>Saved Profiles</h3>
         <div class="opt-card opt-card-pad">

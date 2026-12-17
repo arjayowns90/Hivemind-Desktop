@@ -355,11 +355,11 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
     assert.match(runners, /reapTree: true/, "v1.2.24: every bee run gets kernel kill-on-close Job Object reaping");
   });
 
-  test("version 1.3.13 everywhere; zero npm dependencies; this suite is part of npm test", () => {
+  test("version 1.3.14 everywhere; zero npm dependencies; this suite is part of npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.13");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.13");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.13"$/m);
+    assert.equal(pkg.version, "1.3.14");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.14");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.14"$/m);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.ok(pkg.scripts.test.includes("tests/v124_polish.test.mjs"));
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.4$/m);

@@ -226,8 +226,8 @@ describe("UI wiring: tab, panel, toolbar, hold-safety, link menu, server routes"
   test("toolbar, idle state, canvas + stream only while visible", () => {
     for (const must of ['data-br="back"', 'data-br="forward"', 'data-br="reload"', 'class="br-url"', 'placeholder="Search Google or type a URL..."', 'data-br="capture"', "📷", "To Chat", 'data-br="annotate"', "✏", "Annotate",
       'data-br="external"', 'data-br="stop"', 'class="br-idle"', 'class="br-canvas" tabindex="0"', "ResizeObserver", "/api/browser/stream", "/api/browser/input", "/api/browser/viewport", "setPointerCapture", "{ passive: false }"]) assert.ok(panel.includes(must), must);
-    assert.deepEqual([...QUICK_LAUNCH], ["localhost:3000", "localhost:5173", "localhost:8080", "localhost:1420"]); // v1.3.13: home Local Dev strip
-    assert.ok(fs.readFileSync(new URL("../web/browser_home.js", import.meta.url), "utf8").includes("isolated profile"), "v1.3.13: the idle note moved into the home page markup");
+    assert.deepEqual([...QUICK_LAUNCH], ["localhost:3000", "localhost:5173", "localhost:8080", "localhost:1420"]); // v1.3.14: home Local Dev strip
+    assert.ok(fs.readFileSync(new URL("../web/browser_home.js", import.meta.url), "utf8").includes("isolated profile"), "v1.3.14: the idle note moved into the home page markup");
     assert.match(app, /import \{ createBrowserPanel \} from "\.\/browser_panel\.js"/);
     assert.match(app, /if \(id === "browser"\) browserPanel\.setActive\(on\);/);
     assert.match(app, /on\("browser_opened", /);

@@ -1,4 +1,4 @@
-// v1.3.13 Browser New Tab / Home page (web/browser_home.js): pure helpers, a fake-DOM run of the component
+// v1.3.14 Browser New Tab / Home page (web/browser_home.js): pure helpers, a fake-DOM run of the component
 // (search submit -> go(), Speed Dial add / edit / remove persistence, Recent sites tracking, clock interval lifecycle),
 // panel wiring (same go() as the address bar, live-picture toggle + privacy note kept) and the GPU CSS guard.
 import { test, describe } from "node:test";
@@ -41,7 +41,7 @@ function fakeHome(opts = {}) {
   return { home, node, calls, timers, storage, click, submitDialog };
 }
 
-describe("v1.3.13 browser home: pure helpers", () => {
+describe("v1.3.14 browser home: pure helpers", () => {
   test("shortcut URLs normalise like a browser and refuse junk", () => {
     assert.equal(normalizeShortcutUrl("github.com"), "https://github.com");
     assert.equal(normalizeShortcutUrl("example.com/docs"), "https://example.com/docs");
@@ -86,7 +86,7 @@ describe("v1.3.13 browser home: pure helpers", () => {
   });
 });
 
-describe("v1.3.13 browser home: component (fake DOM)", () => {
+describe("v1.3.14 browser home: component (fake DOM)", () => {
   test("renders Speed Dial cards with + Add shortcut, monogram tiles and data-br-go links", () => {
     const { node } = fakeHome();
     const grid = node(".bh-grid").innerHTML;
@@ -150,7 +150,7 @@ describe("v1.3.13 browser home: component (fake DOM)", () => {
   });
 });
 
-describe("v1.3.13 browser home: panel wiring + markup + GPU CSS guard", () => {
+describe("v1.3.14 browser home: panel wiring + markup + GPU CSS guard", () => {
   const panel = read("web/browser_panel.js");
   test("markup keeps every panel hook (idle, sub, resume, live-picture toggle, note, dev chips)", () => {
     const html = homeMarkup({ esc, globe: "<svg></svg>", nativeToggle: true });
@@ -176,7 +176,7 @@ describe("v1.3.13 browser home: panel wiring + markup + GPU CSS guard", () => {
   });
   test("home CSS: no backdrop-filter / will-change / endless animation, 980px column, max 6 columns", () => {
     const css = read("web/styles.css");
-    const a = css.indexOf("/* v1.3.13 Browser New Tab / Home page"); const b = css.indexOf("@media (prefers-reduced-motion: reduce) { .bh-card", a);
+    const a = css.indexOf("/* v1.3.14 Browser New Tab / Home page"); const b = css.indexOf("@media (prefers-reduced-motion: reduce) { .bh-card", a);
     assert.ok(a > 0 && b > a); const block = css.slice(a, b).replace(/\/\*[\s\S]*?\*\//g, "");
     assert.doesNotMatch(block, /backdrop-filter|will-change|animation\s*:|filter\s*:/);
     assert.match(block, /\.bh-wrap \{ max-width: 980px;/);

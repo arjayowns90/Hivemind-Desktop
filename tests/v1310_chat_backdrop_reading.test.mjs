@@ -113,7 +113,7 @@ describe("v1.3.10 backdrop: the column ends at the newest real text (symptom 1)"
     const el = mount([userMsg("Q", { top: 40, h: 40 }), queenMsg("Answer", { top: 120, h: 80 })]);
     assert.equal(el.hidden, false);
     assert.equal(bottom(el), 200 + BACKDROP_TAIL_PX);
-    // v1.3.13: live status rows BELOW real text now extend it (tests/v1312_chat_backdrop_status_rows.test.mjs)
+    // v1.3.14: live status rows BELOW real text now extend it (tests/v1312_chat_backdrop_status_rows.test.mjs)
   });
   test("main chat: only status rows (thinking, bee, empty reply) -> no column at all until real text lands", () => {
     assert.equal(mount([typing({ top: 40, h: 22 })]).hidden, true, "thinking alone");
@@ -126,7 +126,7 @@ describe("v1.3.10 backdrop: the column ends at the newest real text (symptom 1)"
   });
   test("split chat pane markup (.sp-msg + shared typing row) sizes the same way", () => {
     const el = mount([spMsg("user", "Hi", { top: 10, h: 40 }), spMsg("queen", "Reply", { top: 60, h: 60 }), typing({ top: 130, h: 22 })]);
-    assert.equal(bottom(el), 152 + BACKDROP_TAIL_PX, "v1.3.13: covers the shared thinking row under the reply");
+    assert.equal(bottom(el), 152 + BACKDROP_TAIL_PX, "v1.3.14: covers the shared thinking row under the reply");
   });
 });
 

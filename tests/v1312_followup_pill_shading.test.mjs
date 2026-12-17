@@ -1,4 +1,4 @@
-// v1.3.13: queued follow-up pill ('QUEUED FOR QUEEN BEE', numbered preview pill, 'Send now') has opaque/high-opacity
+// v1.3.14: queued follow-up pill ('QUEUED FOR QUEEN BEE', numbered preview pill, 'Send now') has opaque/high-opacity
 // themed surface shading over bright wallpapers in dark & light themes with zero GPU-unsafe blur/layer churn.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import path from "node:path";
 
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
 
-describe("v1.3.13 queued follow-up pill shading (GPU-safe, dark & light)", () => {
+describe("v1.3.14 queued follow-up pill shading (GPU-safe, dark & light)", () => {
   test(".qchip-h, .qchip and .qchip-send use solid/high-opacity themed surfaces without backdrop-filter or will-change", () => {
     const css = read("web", "styles.css");
     const rule = (sel) => {
