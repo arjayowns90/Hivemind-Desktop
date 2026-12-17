@@ -27,6 +27,8 @@
     "allow-win-set-window-effect",
     "allow-win-notify",
     "allow-win-pick-folder",
+    "allow-win-pick-files",
+    "allow-win-pick-image-or-folder",
     "allow-win-set-tray-busy",
     "allow-browser-native-open",
     "allow-browser-native-switch",

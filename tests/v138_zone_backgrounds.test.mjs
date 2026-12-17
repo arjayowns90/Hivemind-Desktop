@@ -253,12 +253,12 @@ describe("v1.3.8 (d) zone UI wiring", () => {
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => settings, doc: fakeDoc(root) });
     bg.watchDock(root);
     const labels = (id) => panelMenu(id, { panelBackground: (x) => bg.menu(x), paneState: () => ({}) })[0].submenu.filter((x) => x !== "-" && !x.hidden && !x.disabled).map((x) => x.label);
-    for (const id of ["bees", "models"]) assert.deepEqual(labels(id), ["Right Sidebar: Set image…", "Right Sidebar: Set slideshow folder…", "Right Sidebar: None (solid)", "Background & slideshow settings…", "Global: Set image / slideshow…"], id);
-    assert.deepEqual(labels("threads").slice(0, 3), ["Left Sidebar: Set image…", "Left Sidebar: Set slideshow folder…", "Left Sidebar: None (solid)"]);
-    assert.deepEqual(labels("protocol"), ["Global: Set image / slideshow…"], "centre panels have no per-card background");
+    for (const id of ["bees", "models"]) assert.deepEqual(labels(id), ["Select image or folder…", "Background settings…"], id);
+    assert.deepEqual(labels("threads"), ["Select image or folder…", "Background settings…"]);
+    assert.equal(bg.menu("protocol"), null, "centre panels have no per-card background");
     settings = { zoneBackgrounds: { right_sidebar: { mode: "none" } } };
-    assert.ok(labels("bees").includes("Clear Right Sidebar background"));
-    assert.ok(labels("chat").includes("Main Chat: Set image…"));
+    assert.ok(labels("bees").includes("Clear background"));
+    assert.ok(labels("chat").includes("Main Chat: Select image or folder…"));
   });
   test("Settings › Zone Backgrounds lists exactly Left Sidebar, Right Sidebar, Main Chat (no per-card rows)", () => {
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => ({ zoneBackgrounds: { right_sidebar: { mode: "none" } } }), doc: fakeDoc(null) });

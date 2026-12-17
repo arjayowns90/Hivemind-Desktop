@@ -242,7 +242,7 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
  * createBackgrounds({ api, withToken, getSettings, onSettings(settings), toast, pickFolder(title), openSettings(opts),
  *   getAppearance, setAppearance(patch), uploadGlobalImage(file), doc })
  */
-export function createBackgrounds({ api, withToken = (u) => u, getSettings = () => ({}), onSettings = () => {}, toast = () => {}, pickFolder = null, openSettings = () => {}, getAppearance = () => ({}), setAppearance = () => {}, uploadGlobalImage = null, getChatContext = () => ({}), getProjects = () => [], doc = globalThis.document } = {}) {
+export function createBackgrounds({ api, withToken = (u) => u, getSettings = () => ({}), onSettings = () => {}, toast = () => {}, pickFolder = null, pickImageOrFolder = null, openSettings = () => {}, getAppearance = () => ({}), setAppearance = () => {}, uploadGlobalImage = null, getChatContext = () => ({}), getProjects = () => [], doc = globalThis.document } = {}) {
   const loadList = async (folder, sub = true) => (await api(`/api/bg/folder?folder=${encodeURIComponent(folder)}${sub ? "&sub=1" : ""}`)).images || [];
   /** { threadId, projectId, projectName } of a chat pane ("chat" = the main chat, "chat:<threadId>" = an extra pane). */
   const chatCtx = (paneId = "chat") => { try { return getChatContext(paneId) || {}; } catch { return {}; } };
@@ -383,6 +383,42 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
   });
   const readDataUrl = (file) => new Promise((r, j) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => j(new Error("could not read the file")); fr.readAsDataURL(file); });
 
+  async function pickAndApplyMedia(title, { onImageFile, onFolder }) {
+    if (pickImageOrFolder) {
+      let res;
+      try { res = await pickImageOrFolder(title); } catch (e) { toast(e?.message || String(e), { error: true }); return; }
+      if (!res?.path) return;
+      if (res.kind === "folder") { await onFolder(res.path); return; }
+      try {
+        const resolved = await api("/api/attachments/resolve-paths", { paths: [res.path] });
+        const it = Array.isArray(resolved?.items) ? resolved.items[0] : null;
+        if (!it) { toast("Could not read selected file", { error: true }); return; }
+        if (it.kind === "folder_ref") { await onFolder(it.path); return; }
+        if (it.kind === "image" && it.dataUrl) {
+          const m = /^data:([^;]+);base64,(.+)$/.exec(it.dataUrl);
+          if (m) {
+            const bin = atob(m[2]); const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            await onImageFile(new File([bytes], it.name, { type: m[1] || "image/png" }));
+            return;
+          }
+        }
+        toast(it.category === "image" ? "Image is larger than 25 MB" : "Please choose an image (PNG, JPG, WebP, GIF) or click Use this folder for a slideshow", { error: true });
+      } catch (e) { toast(e?.message || String(e), { error: true }); }
+      return;
+    }
+    const f = await pickImageFile();
+    if (f) await onImageFile(f);
+  }
+  const setZoneMedia = (zone) => pickAndApplyMedia(`Background for ${zoneLabel(zone)}`, {
+    onImageFile: (f) => setZoneImage(zone, f),
+    onFolder: (dir) => setZoneFolder(zone, dir),
+  });
+  const setScopedMedia = (scope, id, name = "") => pickAndApplyMedia(`Background for ${scopeName(scope, name)}`, {
+    onImageFile: (f) => setScopedImage(scope, id, name, f),
+    onFolder: (dir) => setScopedFolder(scope, id, name, dir),
+  });
+
   // ---- v1.3.x whole-zone backgrounds (left_sidebar / right_sidebar / main_chat)
   async function setZoneImage(zoneId, file = null) {
     const id = bgZoneId(zoneId); if (!id) return;
@@ -435,53 +471,45 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     } catch (e) { toast(e.message, { error: true }); }
   }
 
-  /** The "<Zone>: Set image / Set slideshow folder / None / Clear" items for one whole zone. */
+  /** v1.3.19: context-sensitive, minimal Background items for one zone (single image/folder picker + Clear when set). */
   function zoneItems(zone) {
-    const has = effectiveZoneBg(zone, getSettings() || {}).source === "zone"; const L = zoneLabel(zone);
+    const has = effectiveZoneBg(zone, getSettings() || {}).source === "zone";
     return [
-      { label: `${L}: Set image…`, icon: "▣", action: () => setZoneImage(zone) },
-      { label: `${L}: Set slideshow folder…`, icon: "▤", action: () => setZoneFolder(zone) },
-      { label: `${L}: None (solid)`, icon: "□", action: () => setZoneMode(zone, "none") },
-      { label: `Clear ${L} background`, icon: "↺", hidden: !has, action: () => setZoneMode(zone, "global") },
+      { label: "Select image or folder…", icon: "▣", action: () => setZoneMedia(zone) },
+      { label: "Clear background", icon: "↺", hidden: !has, action: () => setZoneMode(zone, "global") },
     ];
   }
-  /** Right-click "Background ▸" on a chat pane: This chat > This project > Main Chat zone > Global. */
+  /** Right-click "Background ▸" on a chat pane: This chat > This project > Main Chat zone (context-sensitive, unified picker). */
   function chatMenu(paneId) {
     const s = getSettings() || {};
     const { threadId = null, projectId = null, projectName = "" } = chatCtx(paneId);
     const hasChat = Boolean(scopedEntry(s, "threadBackgrounds", threadId));
     const hasProj = Boolean(scopedEntry(s, "projectBackgrounds", projectId));
+    const hasMain = effectiveZoneBg("main_chat", s).source === "zone";
     const pn = String(projectName || "Project").slice(0, 40);
     return { label: "Background", icon: "🖼", submenu: [
-      { label: "This chat: Set image…", icon: "▣", hidden: !threadId, action: () => setScopedImage("thread", threadId) },
-      { label: "This chat: Set slideshow folder…", icon: "▤", hidden: !threadId, action: () => setScopedFolder("thread", threadId) },
+      { label: "This chat: Select image or folder…", icon: "▣", hidden: !threadId, action: () => setScopedMedia("thread", threadId) },
       { label: "Clear this chat background", icon: "↺", hidden: !hasChat, action: () => setScopedMode("thread", threadId, "global") },
       ...(projectId ? ["-",
-        { label: `This project (${pn}): Set image…`, icon: "▣", action: () => setScopedImage("project", projectId, pn) },
-        { label: "This project: Set slideshow folder…", icon: "▤", action: () => setScopedFolder("project", projectId, pn) },
+        { label: `This project (${pn}): Select image or folder…`, icon: "▣", action: () => setScopedMedia("project", projectId, pn) },
         { label: "Clear project background", icon: "↺", hidden: !hasProj, action: () => setScopedMode("project", projectId, "global", pn) }] : []),
       "-",
-      ...zoneItems("main_chat"),
+      { label: "Main Chat: Select image or folder…", icon: "▣", action: () => setZoneMedia("main_chat") },
+      { label: "Clear Main Chat background", icon: "↺", hidden: !hasMain, action: () => setZoneMode("main_chat", "global") },
       "-",
-      { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
-      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: projectId ? `project:${projectId}` : "main_chat" }) },
+      { label: "Background settings…", icon: "⚙", action: () => openSettings({ focus: projectId ? `project:${projectId}` : "main_chat" }) },
     ] };
   }
 
-  /** Right-click "Background ▸" for a dock panel: it edits the WHOLE zone the panel sits in (never one card). */
+  /** Right-click "Background ▸" for a dock panel: edits ONLY the zone the panel sits in (never one card). */
   function menu(panelId) {
     if (isChatPanel(panelId)) return chatMenu(panelId);
     if (!panelId) return null;
     const zone = zoneOfPanel(panelId, rootEl());
-    if (!zone) return { label: "Background", icon: "🖼", submenu: [
-      { label: "Only sidebars, the Main Chat and the whole app have backgrounds", disabled: true },
-      { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
-    ] };
+    if (!zone) return null;
     return { label: "Background", icon: "🖼", submenu: [
       ...zoneItems(zone),
-      { label: "Background & slideshow settings…", icon: "⚙", action: () => openSettings({ focus: zone }) },
-      "-",
-      { label: "Global: Set image / slideshow…", icon: "◎", action: () => openSettings({ focus: "global" }) },
+      { label: "Background settings…", icon: "⚙", action: () => openSettings({ focus: zone }) },
     ] };
   }
 

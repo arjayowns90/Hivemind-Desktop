@@ -557,6 +557,7 @@ const backgrounds = createBackgrounds({
   getSettings: () => S.st?.settings || {},
   onSettings: (s) => { if (S.st) S.st.settings = s; },
   pickFolder: IN_SHELL ? (title) => shellInvoke("win_pick_folder", { title }) : null,
+  pickImageOrFolder: IN_SHELL ? (title) => shellInvoke("win_pick_image_or_folder", { title }) : null,
   openSettings: ({ focus } = {}) => settings.open("appearance", { bgFocus: focus || "global" }),
   getAppearance: () => appearance, setAppearance: (patch) => persistAppearance(patch),
   uploadGlobalImage: (file) => customizer.uploadBackground(file),
@@ -3458,50 +3459,68 @@ async function attachLocalPathsTo(targetList, rawPaths, onRender) {
   onRender();
   if (imageFiles.length) await attachFilesTo(targetList, imageFiles, onRender);
 }
-// v1.3.17: Listen to Tauri native file drag-drop events (Windows Explorer drops into the desktop window).
+// v1.3.17/v1.3.19: Listen to native file drag-drop events (both our window-targeted `hmd-file-drop` AND Tauri v2's `tauri://drag-*`).
 if (IN_SHELL && typeof shellIpc?.transformCallback === "function") {
   let activeDropEl = null;
+  let lastDropKey = "";
+  let lastDropAt = 0;
   const clearNativeDrop = () => {
     if (activeDropEl) { activeDropEl.classList.remove("drop-on"); activeDropEl = null; }
   };
   const dropZoneAt = (x, y, sf) => {
-    const scale = Number(sf) > 0 ? Number(sf) : (window.devicePixelRatio || 1);
+    const scale = (Number(sf) > 0 ? Number(sf) : (window.devicePixelRatio || 1)) * (cssZoom(document.documentElement) || 1);
     const lx = Number(x) / scale; const ly = Number(y) / scale;
     const hit = Number.isFinite(lx) && Number.isFinite(ly) ? document.elementFromPoint(lx, ly) : null;
     const pane = hit?.closest?.(".chat-pane");
     if (pane && pane._dropTarget) return { el: pane, target: pane._dropTarget };
     const chat = $("#view-chat");
     if (chat && !chat.hidden) {
-      const onChat = hit?.closest?.("#view-chat") || (!hit?.closest?.("#view-browser, .modal, .set-modal"));
-      if (onChat) return { el: chat, target: { list: S.attachments, onRender: renderAttachments, focus: () => composer.focus() } };
+      if (!hit || !hit.closest?.("#view-browser, .modal, .set-modal")) {
+        return { el: chat, target: { list: S.attachments, onRender: renderAttachments, focus: () => composer.focus() } };
+      }
     }
     return null;
   };
   const myWinLabel = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "";
+  const handleNativeDrop = (kind, { paths = [], x = 0, y = 0, scaleFactor = 0, label = "" } = {}) => {
+    if (label && myWinLabel && label !== myWinLabel) return;
+    if (kind === "leave") { clearNativeDrop(); return; }
+    const z = dropZoneAt(x, y, scaleFactor);
+    if (kind === "enter" || kind === "over") {
+      if (activeDropEl && activeDropEl !== z?.el) activeDropEl.classList.remove("drop-on");
+      activeDropEl = z?.el || null;
+      if (activeDropEl) activeDropEl.classList.add("drop-on");
+      return;
+    }
+    if (kind === "drop") {
+      clearNativeDrop();
+      const list = Array.isArray(paths) ? paths.map((s) => String(s || "").trim()).filter(Boolean) : [];
+      if (!list.length || !z?.target) return;
+      const key = list.join("\0");
+      const now = Date.now();
+      if (key === lastDropKey && now - lastDropAt < 400) return;
+      lastDropKey = key; lastDropAt = now;
+      attachLocalPathsTo(z.target.list, list, z.target.onRender).then(() => z.target.focus?.());
+    }
+  };
   shellInvoke("plugin:event|listen", {
     event: "hmd-file-drop",
     target: { kind: "Any" },
     handler: shellIpc.transformCallback((ev) => {
       const p = ev?.payload;
-      if (!p || typeof p !== "object") return;
-      if (p.label && myWinLabel && p.label !== myWinLabel) return;
-      if (p.kind === "leave") { clearNativeDrop(); return; }
-      const z = dropZoneAt(p.x, p.y, p.scaleFactor);
-      if (p.kind === "enter" || p.kind === "over") {
-        if (activeDropEl && activeDropEl !== z?.el) activeDropEl.classList.remove("drop-on");
-        activeDropEl = z?.el || null;
-        if (activeDropEl) activeDropEl.classList.add("drop-on");
-        return;
-      }
-      if (p.kind === "drop") {
-        clearNativeDrop();
-        const paths = Array.isArray(p.paths) ? p.paths : [];
-        if (paths.length && z?.target) {
-          attachLocalPathsTo(z.target.list, paths, z.target.onRender).then(() => z.target.focus?.());
-        }
-      }
+      if (p && typeof p === "object") handleNativeDrop(p.kind, p);
     }),
   }).catch(() => {});
+  for (const [evName, kind] of [["tauri://drag-enter", "enter"], ["tauri://drag-over", "over"], ["tauri://drag-drop", "drop"], ["tauri://drag-leave", "leave"]]) {
+    shellInvoke("plugin:event|listen", {
+      event: evName,
+      target: myWinLabel ? { kind: "WebviewWindow", label: myWinLabel } : { kind: "Any" },
+      handler: shellIpc.transformCallback((ev) => {
+        const p = ev?.payload || {};
+        handleNativeDrop(kind, { paths: p.paths, x: p.position?.x, y: p.position?.y });
+      }),
+    }).catch(() => {});
+  }
 }
 // v1.2.5 Ctrl+V: an image on the clipboard is attached right away (plain text pastes normally)
 composer.addEventListener("paste", (e) => {

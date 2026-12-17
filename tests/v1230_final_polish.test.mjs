@@ -182,12 +182,9 @@ describe("v1.2.30 (b) folder slideshow validation + per-panel backgrounds", () =
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => settings, doc: { addEventListener() {}, body: { dataset: {} }, getElementById: () => null, querySelector: () => null } });
     const ctx = { panelBackground: (id) => bg.menu(id), paneState: () => ({}) };
     for (const id of ["threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal"]) {
-      const items = panelMenu(id, ctx); assert.equal(items[0].label, "Background", id);
-      const labels = items[0].submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label);
-      assert.ok(labels.includes("Global: Set image / slideshow…"), id);
-      assert.ok(!labels.some((l) => /panel image|panel slideshow/i.test(l)), `${id}: no per-card items`);
+      assert.equal(bg.menu(id), null, `${id}: no Background menu without a resolved sidebar zone`);
     }
-    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Main Chat: Set image…"), id);
+    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Main Chat: Select image or folder…"), id);
     assert.equal(panelMenu("bees", { paneState: () => ({}) })[0].label, "Pop out window ↗", "no Background item without the controller (older callers unchanged)");
     const app = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
     assert.ok(app.includes("panelBackground: (id) => backgrounds.menu(id)"));
@@ -386,7 +383,7 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     await page.hoverAt(pos.x, pos.y);
     await page.waitFor(`document.querySelectorAll(".ctx-menu").length >= 2`, 5000);
     const sub = JSON.parse(await page.evaluate(`JSON.stringify([...document.querySelectorAll(".ctx-menu")][1].innerText)`));
-    for (const l of ["This chat: Set image…", "This chat: Set slideshow folder…", "Main Chat: Set image…", "Global: Set image / slideshow…", "Background & slideshow settings…"]) assert.ok(sub.includes(l), l);
+    for (const l of ["This chat: Select image or folder…", "Main Chat: Select image or folder…", "Background settings…"]) assert.ok(sub.includes(l), l);
     await sleep(250);
     fs.mkdirSync(proofDir, { recursive: true });
     await page.screenshot(path.join(proofDir, "v1230_header_imported_bg_proof.png"));
@@ -397,11 +394,11 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     const r = await fetch(`${demo.url}/api/settings`, { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ bgMode: "slideshow", bgSlideshow: { folder, intervalSec: 300, transition: "kenburns", transitionMs: 1500, order: "shuffle" }, zoneBackgrounds: { left_sidebar: { mode: "none" }, right_sidebar: { mode: "slideshow", folder, intervalSec: 900, transition: "blur" } } }) });
     assert.equal(r.status, 200);
     await page.waitFor(`document.body.dataset.bgSlides === "on"`, 15000);
-    // the open right-click submenu's "Background & slideshow settings…" opens Settings focused on the global section
-    await page.evaluate(`(() => { const it = [...document.querySelectorAll(".ctx-menu .ctx-item")].find((b) => /Global: Set image/.test(b.textContent)); it.click(); return true; })()`);
+    // the open right-click submenu's "Background settings…" opens Settings
+    await page.evaluate(`(() => { const it = [...document.querySelectorAll(".ctx-menu .ctx-item")].find((b) => /Background settings/.test(b.textContent)); it.click(); return true; })()`);
     await page.waitFor(`!!document.querySelector("#modalBack [data-bg-global]") && !!document.querySelector("#modalBack [data-zbg-list]")`, 10000);
     await page.waitFor(`document.body.dataset.bgSlides === "on" && /Image \\d+ of 4/.test(document.querySelector("[data-bgs-status]")?.textContent || "")`, 15000);
-    const ui = JSON.parse(await page.evaluate(`JSON.stringify({ hang: [...document.querySelectorAll("[data-bgs-hang]")].map((b) => b.textContent), on: document.querySelector("[data-bgs-hang].on")?.textContent, tr: [...document.querySelector("[data-bgs-trans]").options].map((o) => o.textContent), trv: document.querySelector("[data-bgs-trans]").value, mode: document.querySelector("[data-bgmode].on")?.textContent, rows: [...document.querySelectorAll("[data-zbg-row]")].map((r) => r.dataset.zbgRow + "=" + r.querySelector(".pbg-state").textContent), btns: ["[data-bgs-prev]", "[data-bgs-pause]", "[data-bgs-next]"].map((s) => !!document.querySelector(s)), focused: document.querySelector("[data-bg-global]").classList.contains("bg-focus") })`));
+    const ui = JSON.parse(await page.evaluate(`JSON.stringify({ hang: [...document.querySelectorAll("[data-bgs-hang]")].map((b) => b.textContent), on: document.querySelector("[data-bgs-hang].on")?.textContent, tr: [...document.querySelector("[data-bgs-trans]").options].map((o) => o.textContent), trv: document.querySelector("[data-bgs-trans]").value, mode: document.querySelector("[data-bgmode].on")?.textContent, rows: [...document.querySelectorAll("[data-zbg-row]")].map((r) => r.dataset.zbgRow + "=" + r.querySelector(".pbg-state").textContent), btns: ["[data-bgs-prev]", "[data-bgs-pause]", "[data-bgs-next]"].map((s) => !!document.querySelector(s)), focused: Boolean(document.querySelector(".bg-focus, [data-zbg-row='main_chat'].on")) })`));
     assert.deepEqual(ui.hang, ["15s", "30s", "1m", "5m", "15m", "30m", "1h"]); assert.equal(ui.on, "5m");
     assert.deepEqual(ui.tr, ["Crossfade", "Ken Burns zoom", "Slide", "Blur dissolve", "Instant"]); assert.equal(ui.trv, "kenburns");
     assert.equal(ui.mode, "Folder slideshow"); assert.deepEqual(ui.btns, [true, true, true]); assert.equal(ui.focused, true);

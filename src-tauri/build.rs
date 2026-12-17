@@ -18,6 +18,8 @@ fn main() {
                 "win_set_window_effect",
                 "win_notify",
                 "win_pick_folder",
+                "win_pick_files",
+                "win_pick_image_or_folder",
                 "win_set_tray_busy",
                 "browser_native_open",
                 "browser_native_switch",

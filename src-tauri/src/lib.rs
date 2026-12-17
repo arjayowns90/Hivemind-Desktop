@@ -489,6 +489,156 @@ fn pick_files_native(_owner: isize, _title: &str) -> Result<Vec<String>, String>
     Err("the native file picker is only available on Windows".into())
 }
 
+/// v1.3.19: single native Windows Explorer dialog with an inline "Use this folder" button.
+/// Picking an image + Open returns { kind: "file", path }; clicking "Use this folder" returns { kind: "folder", path }
+/// (selected subfolder if highlighted, else the currently open folder). Zero extra popup before Explorer opens.
+#[derive(Serialize)]
+struct PickedMedia {
+    kind: &'static str,
+    path: String,
+}
+
+#[tauri::command]
+async fn win_pick_image_or_folder(window: tauri::Window, title: Option<String>) -> Result<Option<PickedMedia>, String> {
+    let title: String = title
+        .as_deref()
+        .unwrap_or("Select image or folder")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(80)
+        .collect();
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0isize
+    };
+    tauri::async_runtime::spawn_blocking(move || pick_image_or_folder_native(owner, &title))
+        .await
+        .map_err(|e| format!("image/folder picker failed: {e}"))?
+}
+
+#[cfg(windows)]
+fn pick_image_or_folder_native(owner: isize, title: &str) -> Result<Option<PickedMedia>, String> {
+    use std::sync::Arc;
+    use windows::core::{implement, w, BOOL, HSTRING, Interface, Ref, Result as WinResult};
+    use windows::Win32::Foundation::{E_NOTIMPL, ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileDialog, IFileDialogControlEvents, IFileDialogControlEvents_Impl, IFileDialogCustomize,
+        IFileDialogEvents, IFileDialogEvents_Impl, IFileOpenDialog, IShellItem, FDE_OVERWRITE_RESPONSE,
+        FDE_SHAREVIOLATION_RESPONSE, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+
+    const BTN_USE_FOLDER: u32 = 1001;
+
+    unsafe fn shell_item_path(item: &IShellItem) -> Option<String> {
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        s.filter(|p| !p.is_empty())
+    }
+
+    #[implement(IFileDialogEvents, IFileDialogControlEvents)]
+    struct UseFolderEvents {
+        chosen: Arc<Mutex<Option<String>>>,
+    }
+
+    impl IFileDialogEvents_Impl for UseFolderEvents_Impl {
+        fn OnFileOk(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+        fn OnFolderChanging(&self, _pfd: Ref<'_, IFileDialog>, _psi: Ref<'_, IShellItem>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+        fn OnFolderChange(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> { Ok(()) }
+        fn OnSelectionChange(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> { Ok(()) }
+        fn OnShareViolation(&self, _pfd: Ref<'_, IFileDialog>, _psi: Ref<'_, IShellItem>) -> WinResult<FDE_SHAREVIOLATION_RESPONSE> { Err(E_NOTIMPL.into()) }
+        fn OnTypeChange(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> { Ok(()) }
+        fn OnOverwrite(&self, _pfd: Ref<'_, IFileDialog>, _psi: Ref<'_, IShellItem>) -> WinResult<FDE_OVERWRITE_RESPONSE> { Err(E_NOTIMPL.into()) }
+    }
+
+    impl IFileDialogControlEvents_Impl for UseFolderEvents_Impl {
+        fn OnItemSelected(&self, _pfdc: Ref<'_, IFileDialogCustomize>, _id: u32, _item: u32) -> WinResult<()> { Ok(()) }
+        fn OnButtonClicked(&self, pfdc: Ref<'_, IFileDialogCustomize>, id: u32) -> WinResult<()> {
+            if id != BTN_USE_FOLDER {
+                return Ok(());
+            }
+            if let Some(cust) = pfdc.as_ref() {
+                if let Ok(fd) = cust.cast::<IFileDialog>() {
+                    unsafe {
+                        let picked = fd
+                            .GetCurrentSelection()
+                            .ok()
+                            .and_then(|it| shell_item_path(&it))
+                            .filter(|p| std::path::Path::new(p).is_dir())
+                            .or_else(|| fd.GetFolder().ok().and_then(|it| shell_item_path(&it)));
+                        if let Some(folder) = picked {
+                            if let Ok(mut g) = self.chosen.lock() {
+                                *g = Some(folder);
+                            }
+                            let _ = fd.Close(ERROR_CANCELLED.to_hresult());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn OnCheckButtonToggled(&self, _pfdc: Ref<'_, IFileDialogCustomize>, _id: u32, _checked: BOOL) -> WinResult<()> { Ok(()) }
+        fn OnControlActivating(&self, _pfdc: Ref<'_, IFileDialogCustomize>, _id: u32) -> WinResult<()> { Ok(()) }
+    }
+
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let result = (|| -> Result<Option<PickedMedia>, String> {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+            let opts = dlg.GetOptions().map_err(|e| e.message())?;
+            dlg.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+                .map_err(|e| e.message())?;
+            let _ = dlg.SetTitle(&HSTRING::from(title));
+            let filters = [
+                COMDLG_FILTERSPEC { pszName: w!("Images (PNG, JPG, WebP, GIF)"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.gif") },
+                COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
+            ];
+            let _ = dlg.SetFileTypes(&filters);
+            if let Ok(cust) = dlg.cast::<IFileDialogCustomize>() {
+                let _ = cust.AddPushButton(BTN_USE_FOLDER, w!("Use this folder"));
+            }
+            let chosen = Arc::new(Mutex::new(None::<String>));
+            let handler: IFileDialogEvents = UseFolderEvents { chosen: chosen.clone() }.into();
+            let cookie = dlg.Advise(&handler).ok();
+            let parent = if owner != 0 { Some(HWND(owner as *mut core::ffi::c_void)) } else { None };
+            let show_res = dlg.Show(parent);
+            if let Some(c) = cookie {
+                let _ = dlg.Unadvise(c);
+            }
+            if let Some(folder) = chosen.lock().ok().and_then(|mut g| g.take()) {
+                return Ok(Some(PickedMedia { kind: "folder", path: folder }));
+            }
+            if let Err(e) = show_res {
+                if e.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(e.message());
+            }
+            let item = dlg.GetResult().map_err(|e| e.message())?;
+            let Some(p) = shell_item_path(&item) else { return Ok(None) };
+            let kind = if std::path::Path::new(&p).is_dir() { "folder" } else { "file" };
+            Ok(Some(PickedMedia { kind, path: p }))
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_image_or_folder_native(_owner: isize, _title: &str) -> Result<Option<PickedMedia>, String> {
+    Err("the native picker is only available on Windows".into())
+}
+
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
 fn valid_panel_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -2332,6 +2482,7 @@ pub fn run() {
             win_notify,
             win_pick_folder,
             win_pick_files,
+            win_pick_image_or_folder,
             win_set_tray_busy,
             native_browser::browser_native_open,
             native_browser::browser_native_switch,
@@ -2381,7 +2532,7 @@ pub fn run() {
                     _ => None,
                 };
                 if let Some(p) = payload {
-                    let _ = window.emit("hmd-file-drop", p);
+                    let _ = window.app_handle().emit_to(label, "hmd-file-drop", p);
                 }
             }
             if let tauri::WindowEvent::Moved(_) = event {
