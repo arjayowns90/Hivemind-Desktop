@@ -1120,8 +1120,15 @@ fn restore_resize_borders(win: &WebviewWindow) {
 
 /// v1.2.16: explicitly (re-)register a window with the Windows taskbar + Alt+Tab through the shell's ITaskbarList.
 /// Windows 10 Explorer skips a window whose HSHELL_WINDOWCREATED arrived while it was DWM-cloaked, and a later
-/// uncloak + style refresh alone never adds it back; DeleteTab + AddTab forces a fresh, lit-up taskbar button and
-/// ActivateTab / SetActiveAlt mark it as the active one. Works on any thread (STA, MTA or none) and on a foreign HWND.
+/// uncloak + style refresh alone never adds it back; DeleteTab + AddTab forces a fresh taskbar button. Works on any
+/// thread (STA, MTA or none) and on a foreign HWND.
+///
+/// v1.3.25 taskbar click minimize: NEVER call ITaskbarList::ActivateTab or ::SetActiveAlt here. Both fake Explorer's
+/// "active button" state apart from the real foreground window, and it sticks: the button stays drawn pressed whatever
+/// window is in front, so every click takes Explorer's "minimize the active window" branch, which then never reaches
+/// `main` - clicking the taskbar icon neither minimizes nor restores it. Verified live on Windows 10 by bisecting:
+/// DeleteTab + AddTab alone = click minimizes / restores; ActivateTab alone or SetActiveAlt alone = broken. The real
+/// activation that always follows (set_focus / SetForegroundWindow) gives Explorer the active button the normal way.
 #[cfg(windows)]
 fn register_taskbar_tab(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -1138,8 +1145,6 @@ fn register_taskbar_tab(hwnd: windows::Win32::Foundation::HWND) {
                 if taskbar.HrInit().is_ok() {
                     let _ = taskbar.DeleteTab(hwnd);
                     let _ = taskbar.AddTab(hwnd);
-                    let _ = taskbar.ActivateTab(hwnd);
-                    let _ = taskbar.SetActiveAlt(hwnd);
                 }
             }
         }

@@ -27,13 +27,14 @@ const typing = (o = {}) => { const n = E("div", { cls: "typing", attrs: { "data-
   for (const k of ["offsetTop", "offsetHeight", "getBoundingClientRect", "textContent"]) Object.defineProperty(n, k, { configurable: true, get() { if (o.strict !== false) throw new Error(`thinking row ${k} read`); return 0; } });
   return n; };
 
-// live harness: mutable list children, manual rAF flush, captured MutationObserver / ResizeObserver callbacks, style-write count
+// live harness: mutable list children, captured MutationObserver / ResizeObserver callbacks, manual frame flush
+// (rAF callbacks, then the ResizeObserver notifications queued by observe(): v1.3.25 measures there), style-write count
 const harness = (kids) => {
   const g = globalThis; const saved = { raf: g.requestAnimationFrame, gcs: g.getComputedStyle, ael: g.addEventListener, mo: g.MutationObserver, ro: g.ResizeObserver };
-  const q = []; let mo = null; let writes = 0;
+  const q = []; let mo = null; let writes = 0; let roCb = null; let roDue = 0;
   g.requestAnimationFrame = (f) => { q.push(f); return q.length; }; g.getComputedStyle = () => ({ paddingLeft: "20", paddingRight: "20" }); g.addEventListener = () => {};
   g.MutationObserver = class { constructor(cb) { mo = cb; } observe() {} };
-  g.ResizeObserver = class { observe() {} unobserve() {} };
+  g.ResizeObserver = class { constructor(cb) { roCb = cb; } observe() { roDue++; } unobserve() {} };
   const style = new Proxy({ setProperty() {} }, { set(t, k, v) { if (t[k] !== v) writes++; t[k] = v; return true; } });
   const doc = { createElement: () => ({ className: "", id: "", hidden: false, style, setAttribute() {} }) };
   const list = { children: kids, offsetLeft: 0, offsetWidth: 800 };
@@ -41,11 +42,11 @@ const harness = (kids) => {
   const restore = () => { Object.assign(g, { requestAnimationFrame: saved.raf, getComputedStyle: saved.gcs, addEventListener: saved.ael, MutationObserver: saved.mo, ResizeObserver: saved.ro }); };
   const fake = { requestAnimationFrame: g.requestAnimationFrame, getComputedStyle: g.getComputedStyle, addEventListener: g.addEventListener, MutationObserver: g.MutationObserver, ResizeObserver: g.ResizeObserver };
   const run = (fn) => { Object.assign(g, fake); try { return fn(); } finally { restore(); } }; // fakes only while the column code runs
-  const drain = () => { while (q.length) q.shift()(); };
+  const drain = () => { while (q.length || roDue) { while (q.length) q.shift()(); if (roDue) { roDue = 0; roCb?.([]); } } };
   try {
     const bd = createChatBackdrop({ scroller, list, doc, options: () => ({ feather: 40 }) });
     drain();
-    return { el: bd.el, list, pending: () => q.length, writes: () => writes,
+    return { el: bd.el, list, pending: () => q.length + roDue, writes: () => writes,
       mutate: (recs) => run(() => mo?.(recs)), sync: () => run(() => { bd.sync(); drain(); }), flush: () => run(drain) };
   } finally { restore(); }
 };

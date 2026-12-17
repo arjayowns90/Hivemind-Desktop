@@ -14,6 +14,12 @@
 // fixed BACKDROP_BOTTOM_PAD_PX, always, so it already sits below where the thinking line would be. Showing, hiding,
 // updating or animating the thinking line can never move or resize the column (v1.3.22 still flickered: the line's
 // arrival added an offset, its removal took it away).
+// v1.3.25: the column is measured only once layout is FINAL. Every chat row is `content-visibility: auto;
+// contain-intrinsic-size: auto 120px`, so a row renderChat() just inserted / replaced is a 120 px placeholder until the
+// browser's first content-visibility sizing. Per the HTML "update the rendering" steps that sizing runs AFTER
+// requestAnimationFrame callbacks and BEFORE ResizeObserver callbacks. The old rAF measure read the placeholder and
+// painted a wrong bottom edge for a frame (the live bee card is replaced every ~200 ms while Queen works, so the edge
+// kept jumping under the thinking line). Now the ResizeObserver callback measures, post-layout, in the same frame.
 
 /** px the fade may run past the newest message's bottom edge. The fade is centred on that edge (half in, half out),
  *  like the side fades, so the column ends right at the text instead of hanging below it. */
@@ -95,12 +101,15 @@ export const columnBottom = (anchor) => (anchor ? anchor.bottom + BACKDROP_BOTTO
 /** True when a #chatList childList mutation only adds / removes the thinking line (nothing the column depends on). */
 export const onlyThinkingChange = (records) => [...records].every((r) => [...r.addedNodes, ...r.removedNodes].every(isThinkingRow));
 
-/** Keeps the reading column sized to the messages. sync() is cheap and coalesced to one measure per frame. */
+/**
+ * Keeps the reading column sized to the messages. sync() is cheap and coalesced to one measure per frame. The measure
+ * runs inside the ResizeObserver callback (layout final, content-visibility placeholders already sized, before paint);
+ * a rAF is only the fallback where ResizeObserver does not exist.
+ */
 export function createChatBackdrop({ scroller, list, options = () => ({}), doc = document } = {}) {
   const el = doc.createElement("div"); el.className = "chat-scrim"; el.id = "chatScrim"; el.setAttribute("aria-hidden", "true"); el.hidden = true;
   scroller.prepend(el);
   let raf = 0; let watched = null; let key = "";
-  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => sync()) : null;
   const measure = () => {
     raf = 0;
     const o = options() || {};
@@ -124,7 +133,10 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
     s.top = `${box.top}px`; s.left = `${box.left}px`; s.width = `${box.width}px`; s.height = `${box.height}px`;
     s.setProperty("--fl", `${box.fadeL}px`); s.setProperty("--fr", `${box.fadeR}px`); s.setProperty("--ft", `${box.fadeT}px`); s.setProperty("--fb", `${box.fadeB}px`);
   };
-  function sync() { if (!raf) raf = requestAnimationFrame(measure); }
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null; // post-layout: never a placeholder size
+  // Re-observing the list queues one initial ResizeObserver notification for this frame (after layout, before paint),
+  // so a DOM / option change is measured on final geometry even when no observed size changes.
+  function sync() { if (ro) { ro.unobserve(list); ro.observe(list); } else if (!raf) raf = requestAnimationFrame(measure); }
   ro?.observe(scroller); ro?.observe(list);
   if (typeof MutationObserver === "function") new MutationObserver((recs) => { if (!onlyThinkingChange(recs)) sync(); }).observe(list, { childList: true });
   addEventListener("hmd:appearance", sync);

@@ -94,6 +94,35 @@ export function edgeTabOffset(side, pos, size) {
   if (side === "right" || side === "bottom") return pos - size;
   return pos - size / 2;
 }
+/** v1.3.25 pure: the part of a cell the user SEES along the split axis. A tucked auto-hide column (`ah` = its window
+ *  side) shows only its thin strip (its own rect) or, while open, an overlay `size` px wide growing in from that side. */
+export function visibleSpan({ start, end, ah = "", open = false, size = 0 }) {
+  if (!ah || !open || !(size > 0)) return { start, end, tucked: Boolean(ah) };
+  if (ah === "right" || ah === "bottom") return { start: end - size, end, tucked: true };
+  return { start, end: start + size, tucked: true };
+}
+/** v1.3.25 pure: where a docked run's edge tab anchors along the split axis (`prev` / `next` = visibleSpan of the open
+ *  cells around it, null at the box ends). A run beside a tucked auto-hide column hugs that column's VISIBLE edge (its
+ *  strip, or its open overlay), so the tab follows the sidebar and is never covered by it; otherwise the v1.3.24 rules.
+ *  `arrow` keeps the chevron pointing the way it always did; `gutter` = the line between is a real draggable gutter. */
+export function edgeRunAnchor({ row = true, prev = null, next = null, boxStart = 0, boxEnd = 0 }) {
+  const [a, b, mid] = row ? ["left", "right", "mid-v"] : ["top", "bottom", "mid-h"];
+  if (prev && next) {
+    if (next.tucked && !prev.tucked) return { pos: next.start, side: b, arrow: mid, gutter: false };
+    if (prev.tucked && !next.tucked) return { pos: prev.end, side: a, arrow: mid, gutter: false };
+    return { pos: (prev.end + next.start) / 2, side: mid, arrow: mid, gutter: !prev.tucked && !next.tucked };
+  }
+  if (prev) return { pos: boxEnd, side: b, arrow: b, gutter: false };
+  return { pos: boxStart, side: a, arrow: a, gutter: false };
+}
+/** visibleSpan of a dock cell, `o` = the root's client left (row) / top (col)'s client rect (reads the auto-hide state auto_hide.js writes). */
+function seenSpan(cell, row, o) {
+  const r = cell.getBoundingClientRect();
+  const ah = cell.classList.contains("ah-cell") ? cell.dataset.ah || "" : "";
+  const zoom = (r.width && cell.offsetWidth ? r.width / cell.offsetWidth : 1) || 1;
+  const size = (parseFloat(cell.style.getPropertyValue("--ah-size")) || 0) * zoom;
+  return visibleSpan({ start: (row ? r.left : r.top) - o, end: (row ? r.right : r.bottom) - o, ah, open: cell.classList.contains("ah-open"), size });
+}
 /** Pure: the tooltip of an edge tab: "Show X (then Y, Z)". */
 export const edgeTabLabel = (names) => `Show ${names[0]}${names.length > 1 ? ` (then ${names.slice(1).join(", ")})` : ""}`;
 /** Pure: insertion slot among tab midpoints (`mids` in strip order) for pointer coordinate `x`. */
@@ -407,18 +436,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const cellOf = new Map();
       kids.forEach((c) => { if (c.classList.contains("dock-cell")) for (const i of JSON.parse(c.dataset.idx)) cellOf.set(i, c); });
       const emit = (run, prev, next) => {
-        const pr = prev?.getBoundingClientRect(); const nr = next?.getBoundingClientRect();
-        const pos = row
-          ? (pr && nr ? (pr.right + nr.left) / 2 : pr ? br.right : br.left) - rr.left
-          : (pr && nr ? (pr.bottom + nr.top) / 2 : pr ? br.bottom : br.top) - rr.top;
+        const o = row ? rr.left : rr.top;
+        const anchor = edgeRunAnchor({ row, prev: prev && seenSpan(prev, row, o), next: next && seenSpan(next, row, o), boxStart: (row ? br.left : br.top) - o, boxEnd: (row ? br.right : br.bottom) - o });
+        const pos = anchor.pos;
         const cross = row ? br.top + br.height / 2 - rr.top : br.left + br.width / 2 - rr.left;
         const crossLen = row ? br.height : br.width;
         const order = prev ? run : [...run].reverse(); // the docked pane next to the open one comes back first
-        const sp = prev && next ? kids[kids.indexOf(next) - 1] : null;
-        const side = row
-          ? (!prev && next ? "left" : prev && !next ? "right" : "mid-v")
-          : (!prev && next ? "top" : prev && !next ? "bottom" : "mid-h");
-        items.push({ dir: node.type, side, pos, cross, crossLen, sp, entries: order.map((i) => ({ path: [...path, i], name: listPanels(node.children[i]).map(titleFor).join(" + "), dockedAt: Number(node.children[i].dockedAt) || 0 })) });
+        const sp = anchor.gutter ? kids[kids.indexOf(next) - 1] : null; // no drag-the-line through a tucked column
+        const side = anchor.side;
+        items.push({ dir: node.type, side, arrow: anchor.arrow, pos, cross, crossLen, sp, entries: order.map((i) => ({ path: [...path, i], name: listPanels(node.children[i]).map(titleFor).join(" + "), dockedAt: Number(node.children[i].dockedAt) || 0 })) });
       };
       let run = []; let prev = null;
       node.children.forEach((c, i) => {
@@ -442,7 +468,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const label = edgeTabLabel(entries.map((e) => e.name));
       b.title = label; b.setAttribute("aria-label", label);
       if (count > 1) b.dataset.count = String(count);
-      const arrowSide = side === "mid-v" ? "left" : side === "mid-h" ? "top" : side;
+      const arrow = it.arrow || side;
+      const arrowSide = arrow === "mid-v" ? "left" : arrow === "mid-h" ? "top" : arrow;
       b.innerHTML = chevronSvg(count, arrowSide);
       const w = row ? thick : len; const h = row ? len : thick;
       // v1.3.24: flush on the docked run's OWN edge (its split box side, or the middle of the line's reserved gutter),
@@ -458,6 +485,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   let edgeRaf = 0;
   const redrawEdges = () => { if (!edgeRaf) edgeRaf = requestAnimationFrame(() => { edgeRaf = 0; drawEdges(); }); };
   if (typeof ResizeObserver === "function") new ResizeObserver(redrawEdges).observe(root);
+  // v1.3.25: auto-hide tucks / untucks / opens / closes a column AFTER render() drew the tabs, without resizing the
+  // root (no ResizeObserver tick). Its one state broadcast (auto_hide.js syncOpenState) re-anchors every tab at once.
+  root.addEventListener("hmd-autohide", () => { if (!edgeRaf) drawEdges(); });
   function openEdgeTab(b) {
     const paths = JSON.parse(b.dataset.paths || "[]");
     if (!paths.length) return;

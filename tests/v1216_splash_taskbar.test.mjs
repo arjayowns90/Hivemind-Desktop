@@ -154,7 +154,7 @@ describe("BUG 2: main is registered with the Windows 10 taskbar and Alt+Tab", ()
     for (const f of ["Win32_UI_Shell", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"]) assert.match(cargo, new RegExp(`"${f}"`), f);
   });
 
-  test("register_taskbar_tab: balanced STA COM init + ITaskbarList HrInit -> DeleteTab -> AddTab -> ActivateTab -> SetActiveAlt", () => {
+  test("register_taskbar_tab: balanced STA COM init + ITaskbarList HrInit -> DeleteTab -> AddTab (v1.3.25: no ActivateTab / SetActiveAlt)", () => {
     const body = fnBody("register_taskbar_tab");
     assert.match(LIB, /#\[cfg\(windows\)\]\nfn register_taskbar_tab\(hwnd: windows::Win32::Foundation::HWND\)/);
     assert.match(body, /CoInitializeEx\(None, COINIT_APARTMENTTHREADED\)/);
@@ -162,7 +162,9 @@ describe("BUG 2: main is registered with the Windows 10 taskbar and Alt+Tab", ()
     assert.match(body, /if owns_init \|\| init == RPC_E_CHANGED_MODE \{/, "an MTA thread still registers the tab");
     assert.match(body, /if owns_init \{\n\s+CoUninitialize\(\);/, "CoUninitialize only for our own successful init");
     assert.match(body, /CoCreateInstance::<_, ITaskbarList>\(&TaskbarList, None, CLSCTX_INPROC_SERVER\)/);
-    assertOrder(body, ["taskbar.HrInit()", "taskbar.DeleteTab(hwnd)", "taskbar.AddTab(hwnd)", "taskbar.ActivateTab(hwnd)", "taskbar.SetActiveAlt(hwnd)", "CoUninitialize()"], "ITaskbarList sequence");
+    assertOrder(body, ["taskbar.HrInit()", "taskbar.DeleteTab(hwnd)", "taskbar.AddTab(hwnd)", "CoUninitialize()"], "ITaskbarList sequence");
+    // v1.3.25: ActivateTab / SetActiveAlt pin Explorer's active button and break taskbar click minimize / restore.
+    assert.doesNotMatch(body, /\.(ActivateTab|SetActiveAlt)\(/);
   });
 
   test("ensure_app_window_style: WS_EX_APPWINDOW, never WS_EX_TOOLWINDOW, and a WS_SYSMENU", () => {

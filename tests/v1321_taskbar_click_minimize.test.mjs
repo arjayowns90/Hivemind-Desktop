@@ -56,3 +56,33 @@ describe("taskbar click minimize / restore", () => {
     assert.doesNotMatch(LIB, /&\s*!\s*\(?\s*WS_MINIMIZEBOX|&\s*!\s*\(?\s*WS_SYSMENU|&\s*!\s*\(?\s*WS_CAPTION/, "no code strips the minimize / system menu / caption styles");
   });
 });
+
+// v1.3.25 root cause (the v1.3.21 AUMID fix alone did not fix it): register_taskbar_tab called ITaskbarList::ActivateTab
+// and ::SetActiveAlt after DeleteTab + AddTab. Both fake Explorer's "active button" state apart from the real foreground
+// window and it sticks: the button stays pressed whatever window is in front, so every click takes Explorer's
+// "minimize the active window" branch, which never reaches `main`. Bisected live on Windows 10 with real taskbar clicks:
+// DeleteTab + AddTab alone -> click minimizes / restores; ActivateTab alone or SetActiveAlt alone -> broken.
+describe("v1.3.25 taskbar click minimize: Explorer's active button is never faked", () => {
+  const RUST = ["lib.rs", "native_browser.rs", "main.rs"].map((f) => [f, read("src-tauri", "src", f)]);
+
+  test("no Rust code calls ITaskbarList::ActivateTab or ::SetActiveAlt", () => {
+    for (const [file, src] of RUST) {
+      assert.doesNotMatch(src, /\.\s*(ActivateTab|SetActiveAlt)\s*\(/, `${file} must not fake the active taskbar button`);
+    }
+  });
+
+  test("register_taskbar_tab only re-adds the button: HrInit -> DeleteTab -> AddTab, nothing else on the taskbar list", () => {
+    const body = fnBody("register_taskbar_tab");
+    const calls = [...body.matchAll(/taskbar\.(\w+)\(/g)].map((m) => m[1]);
+    assert.deepEqual(calls, ["HrInit", "DeleteTab", "AddTab"]);
+  });
+
+  test("every re-registration is followed by a REAL activation (Explorer learns the active button from it)", () => {
+    const show = fnBody("show_main");
+    assert.ok(show.indexOf("ensure_taskbar_presence(&main)") < show.indexOf("main.set_focus()"), "tray restore focuses after registering");
+    const boot = fnBody("boot");
+    assert.ok(boot.lastIndexOf("ensure_taskbar_presence(&main);") < boot.lastIndexOf("main.set_focus();"), "boot focuses after registering");
+    const surface = fnBody("surface_running_instance");
+    assert.ok(surface.indexOf("register_taskbar_tab(hwnd)") < surface.indexOf("SetForegroundWindow(hwnd)"), "single-instance restore activates after registering");
+  });
+});
