@@ -501,7 +501,8 @@ describe("v1.2.3 Welcome card + Quick Tour", () => {
     assert.match(app, /markTourCompleted\(\); \/\/ shown exactly once/);
     assert.match(app, /api\("\/api\/settings", \{ tourCompleted: true \}\)/);
     const demo = read("scripts", "demo_server.mjs");
-    assert.match(demo, /store\.updateSettings\(\{ displayName: N\.user, tourCompleted: true \}\)/, "demo + every screenshot script (they all use startDemo) stay clean");
+    // v1.3.18: the same call also marks First-Time Setup done (tests/first_launch_setup.test.mjs guards that part)
+    assert.match(demo, /store\.updateSettings\(\{ displayName: N\.user, tourCompleted: true[,}]/, "demo + every screenshot script (they all use startDemo) stay clean");
     for (const f of ["v12_docs_screenshots.mjs", "ui_screenshots.mjs", "m4_screenshots.mjs", "v11_screenshots.mjs"]) assert.match(read("scripts", f), /startDemo\(/, f);
   });
 

@@ -915,7 +915,8 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
   // file in docs/screenshots is shown somewhere in the docs (no orphans), and every in-repo anchor link resolves.
   const SHOT_DIR = path.join(ROOT, "docs", "screenshots");
   const README_GALLERY = ["01-main-workspace", "03-horizontal-dock-custom", "04-extensions-bridges", "05-chat-import-modal", "06-visual-customizer",
-    "07-zone-backgrounds", "08-plan-and-browser", "09-background-settings", "10-bees-live-status"];
+    "07-zone-backgrounds", "08-plan-and-browser", "09-background-settings", "10-bees-live-status",
+    "11-first-time-setup", "12-browser-import-passwords"]; // v1.3.18 docs: First-Time Setup + v1.3.16 Browser Import & Passwords
   const pngSize = (buf) => ({ png: buf.subarray(1, 4).toString("latin1") === "PNG", width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) });
   const ghSlug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s/g, "-"); // GitHub heading anchors
   test("README: hero screenshot first, then the captioned gallery; every screenshot is a full 1440x900 window", () => {
@@ -926,7 +927,7 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
     assert.ok(readme.indexOf("docs/screenshots/01-main-workspace.png") < readme.indexOf("## What it is"), "hero sits above the first section");
     for (const m of readme.matchAll(/<img [^>]*>/g)) assert.match(m[0], /alt="[^"]{20,}"/, `meaningful alt text: ${m[0].slice(0, 60)}`);
     const files = fs.readdirSync(SHOT_DIR).filter((f) => f.endsWith(".png"));
-    assert.ok(files.length >= 8 && files.length <= 11, `8-11 screenshots (${files.length})`);
+    assert.ok(files.length >= 8 && files.length <= 12, `8-12 screenshots (${files.length})`);
     const docs = ["README.md", "docs/TUTORIAL.md"].map((f) => read(...f.split("/"))).join("\n");
     for (const f of files) {
       const buf = fs.readFileSync(path.join(SHOT_DIR, f)); const s = pngSize(buf);

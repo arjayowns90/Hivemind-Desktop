@@ -76,7 +76,16 @@ floor, with electric flashes inside it, dripping honey, pixel bees and a quiet h
 corner mutes it). When the app is ready, the main window opens behind the splash with a quick honeycomb reveal, and the
 splash fades away about a second and a half later.
 
-**Welcome & Quick Tour.** The very first time, a **Welcome to Hivemind Desktop** card appears. Click
+**First-Time Setup.** On a fresh install, a full-window **Welcome to Hivemind Desktop** setup screen opens first. The
+left side lists three steps (**AI Tools**, **Queen & Workers**, **Preferences**) and a **Quick Start: Smart Default** card.
+Smart Default is picked from the AI Model Rankings for the tools found on your PC: it shows your Queen Bee, worker order,
+scout and image model, and parks missing tools on SAVE. Click **Use Smart Default** to accept it in one click, walk the
+three steps to choose your own Queen, worker order, theme and protocol, or click **Skip**. Run it again any time from
+**Options → General → Window & Startup → Window & Tray → Run First-Time Setup**.
+
+![First-Time Setup](screenshots/11-first-time-setup.png)
+
+**Welcome & Quick Tour.** After setup, a **Welcome to Hivemind Desktop** card appears. Click
 **Start Quick Tour** for a 6-step walkthrough: each step dims the window and lights up the real panel it describes
 (Projects & Threads, the Chat & Commands strip, Live Usage & Model Controls, Protocol & Wave + Bees, Docking & the
 Layout Editor, and Quick Search, Keybinds & the System Tray). Use **Back**, **Next** / **Finish** or the arrow keys;
@@ -440,6 +449,20 @@ off, along with tray notifications, in **Settings → Window, Tray & Startup**.
 
 **Start with Windows.** The same Settings page has a **Start with Windows** switch (off by default). It adds a
 per-user startup entry, which the uninstaller removes again.
+
+## 14. Browser Import & Password Vault
+
+Open **Options → General → Browser Import & Passwords**.
+
+- **Import bookmarks and history.** Hivemind lists Chrome, Edge, Opera GX, Opera, Brave, Vivaldi and Firefox and marks
+  the ones it finds on your PC. Tick the browsers you want, choose **Bookmarks** and/or **Browsing History**, then click
+  **Import Selected**. Exact duplicates merge; near-duplicates are kept and tagged.
+- **Local password vault.** Import a password export (.csv) from your browser or password manager, or click
+  **+ Add Login**. Passwords are encrypted on this PC with Windows DPAPI and stay hidden until you click **Reveal**.
+  Two logins for the same site and username with different passwords get a **Duplicate** tag. Delete the exported
+  .csv file afterwards; Hivemind keeps only the encrypted copy.
+
+![Browser Import & Passwords](screenshots/12-browser-import-passwords.png)
 
 ---
 

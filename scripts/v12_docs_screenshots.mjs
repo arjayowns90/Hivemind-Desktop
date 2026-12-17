@@ -14,6 +14,10 @@
 //   08-plan-and-browser.png       dockable Plan (planned.md) checklist next to the Built-in Browser panel
 //   09-background-settings.png    Options › Backgrounds › Global page (Image animation + Pan speed), zone pages in the nav
 //   10-bees-live-status.png       Right Sidebar Bees panel: running bee cards with their live single-line status
+//   11-first-time-setup.png       v1.3.18 First-Time Setup (Split-Screen Welcome) re-opened from Options: detected demo CLIs
+//                                 and the live Use Smart Default card (Queen / Worker preview). 01-10 never show it.
+//   12-browser-import-passwords.png v1.3.16 Options › Browser Import & Passwords: synthetic detected browser profiles and
+//                                 a synthetic encrypted password vault (masked, one duplicate-conflict tag)
 //
 // PRIVACY: the server's homeDir is a synthetic folder seeded below (never the real ~/.claude, ~/.codex or ~/.gemini), the
 // throwaway data folder lives in the Windows *Public* profile (so no visible path contains a personal user folder or the
@@ -31,7 +35,7 @@ import { seedRichCodexChat, RICH_CODEX_TITLE } from "./rich_chat_fixture.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HARD_TIMEOUT_MS = 300_000;
-const SHOTS = 10;
+const SHOTS = 12;
 const isWin = process.platform === "win32";
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440; const VH = 900;
@@ -349,6 +353,8 @@ try {
     await settle();
     await evaluate(FREEZE(freezeMs)); // spinners, glows and background pans stop on one fixed frame
     await settle();
+    // v1.3.18: First-Time Setup covers the whole window -> only 11 may show it (01-10 run with setup done)
+    if (name !== "11-first-time-setup.png") check(await evaluate("!document.querySelector('.fls-root')"), `${name}: First-Time Setup overlay not shown`);
     const html = await evaluate("document.documentElement.outerHTML");
     const hit = leaks(html);
     check(hit.length === 0, `${name}: DOM privacy scan clean${hit.length ? ` (${hit.join(", ")})` : ""}`);
@@ -636,6 +642,79 @@ try {
   check(bgMissing.length === 0, `Image animation and Pan speed visible in one view${bgMissing.length ? ` (missing: ${bgMissing.join(", ")})` : ""}`);
   await park();
   await shot("09-background-settings.png");
+
+  // ---- 11 v1.3.18 First-Time Setup (Split-Screen Welcome), opened through the real Options › Window & Tray button (the
+  // demo keeps onboarding.completed === true, so nothing is changed or saved). Smart Default is built by the server from
+  // the demo server's fake discovery (synthetic CLIs only).
+  await evaluate("document.querySelector('.modal [data-leaf=\"window::tray\"]').click(); true");
+  await waitFor("!!document.querySelector('.modal [data-wsetup]')", 8000);
+  await evaluate("document.querySelector('.modal [data-wsetup]').click(); true");
+  await waitFor("!!document.querySelector('.fls-root [data-fls-tool]') && document.querySelectorAll('.fls-root [data-fls-summary] li').length >= 2 && !/Scanning/.test(document.querySelector('.fls-root [data-fls-summary]').textContent)", 10000);
+  await waitFor("!document.querySelector('.modal [data-wsetup]')", 5000);
+  await settle();
+  const fls = await evaluate(`(() => { const root = document.querySelector('.fls-root'); const r = root.getBoundingClientRect(); const apply = root.querySelector('[data-fls-smart-apply]'); const ar = apply.getBoundingClientRect();
+    const clipped = [...root.querySelectorAll('h1, h2, p, li, b, span, button, small')].filter((e) => e.getBoundingClientRect().height > 0 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible').map((e) => e.textContent.trim().slice(0, 24));
+    const scrolls = [...root.querySelectorAll('.fls-rail, .fls-body')].filter((e) => e.scrollHeight > e.clientHeight + 1).map((e) => e.className);
+    return { full: r.left === 0 && r.top === 0 && Math.round(r.width) === ${VW} && Math.round(r.height) === ${VH}, step: root.querySelector('[data-fls-step][aria-current]')?.dataset.flsStep,
+      tools: root.querySelectorAll('[data-fls-tool]').length, ready: root.querySelectorAll('[data-fls-tool].ok').length, summary: [...root.querySelectorAll('[data-fls-summary] li')].map((l) => l.textContent),
+      apply: apply.textContent.trim(), applyOn: !apply.disabled && ar.height > 0 && ar.bottom <= ${VH}, clipped, scrolls }; })()`);
+  check(fls.full && fls.step === "tools", `First-Time Setup covers the full ${VW}x${VH} window on step 1 (${fls.step})`);
+  check(fls.tools >= 5 && fls.ready >= 4, `detected synthetic AI tools: ${fls.ready} ready of ${fls.tools}`);
+  check(fls.apply === "Use Smart Default" && fls.applyOn && fls.summary.some((l) => /queen/i.test(l)), `live Smart Default card: ${fls.summary.join(" | ")}`);
+  check(fls.clipped.length === 0 && fls.scrolls.length === 0, `no clipped text and no scrolled column${fls.clipped.length || fls.scrolls.length ? ` (${[...fls.clipped, ...fls.scrolls].join(", ")})` : ""}`);
+  await park();
+  await shot("11-first-time-setup.png");
+  check((await apiCall("/api/state")).settings.onboarding?.completed === true, "capturing 11 saved nothing: onboarding stays completed");
+
+  // ---- 12 v1.3.16 Options › Browser Import & Passwords. Browser detection reads %LOCALAPPDATA% / %APPDATA% at request time,
+  // so for this one capture both point at SYNTHETIC browser profile folders inside the throwaway demo folder (never this
+  // PC's real browsers); restored right after. The vault holds synthetic example.com logins (DPAPI-encrypted in the demo
+  // data folder) imported through the real CSV API; the repeated GitHub login shows the duplicate-conflict tag.
+  const fakeLocal = path.join(demo.homeDir, "AppData", "Local"); const fakeRoaming = path.join(demo.homeDir, "AppData", "Roaming");
+  // one profile each: a "Detected · 2 profiles" tag truncates long names like "Google Chrome" in the 210 px grid cell
+  write(path.join(fakeLocal, "Google", "Chrome", "User Data", "Default", "Bookmarks"), "{}");
+  write(path.join(fakeLocal, "Microsoft", "Edge", "User Data", "Default", "Bookmarks"), "{}");
+  write(path.join(fakeRoaming, "Mozilla", "Firefox", "Profiles", "demo.default-release", "places.sqlite"), "");
+  const csv = ["name,url,username,password", "github.com,https://github.com,demo-dev@example.com,demo-pass-1",
+    "github.com,https://github.com,demo-dev@example.com,demo-pass-2", "acme staging,https://staging.acme.example,qa-bot@example.com,demo-pass-3",
+    "Linear,https://linear.app/login,demo-dev@example.com,demo-pass-4", "npm,https://www.npmjs.com/login,acme-ci,demo-pass-5"].join("\n");
+  const vimp = await apiCall("/api/browser-data/vault/import-csv", { csv, sourceLabel: "Chrome export (demo)" });
+  check((vimp.added ?? vimp.imported ?? 0) >= 4 || (await apiCall("/api/browser-data/vault")).items?.length >= 4, `synthetic vault: ${JSON.stringify(vimp).slice(0, 120)}`);
+  // leave the app first: re-navigating to the same URL with only a new #token is a same-document jump (no reload), which
+  // would keep the 11 overlay on screen
+  await S("Page.navigate", { url: "about:blank" });
+  await waitFor("location.href === 'about:blank' && document.readyState === 'complete'", 5000);
+  await load();
+  check(await evaluate("!document.querySelector('.fls-root')"), "fresh page load after 11: First-Time Setup closed");
+  const realEnv = { LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA };
+  try {
+    process.env.LOCALAPPDATA = fakeLocal; process.env.APPDATA = fakeRoaming;
+    await evaluate("document.querySelector('#btnSettings').click(); true");
+    await waitFor("!!document.querySelector('.modal [data-leaf=\"browser_import\"]')", 8000);
+    await evaluate("document.querySelector('.modal [data-leaf=\"browser_import\"]').click(); true");
+    await waitFor("document.querySelectorAll('.modal .bi-brow').length >= 7 && document.querySelectorAll('.modal .bi-vrow').length >= 4", 10000);
+  } finally {
+    for (const [k, v] of Object.entries(realEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  // end the view exactly under the 3rd vault login: the 4th starts behind the sticky Close / Save bar (the visible bottom of
+  // .set-body), so no row is shown cut in half
+  const VIS_BOTTOM = "Math.min(document.querySelector('.set-body').getBoundingClientRect().bottom, document.querySelector('.modal .set-actions').getBoundingClientRect().top)";
+  await evaluate(`(() => { const b = document.querySelector('.set-body'); b.scrollTop = 0; const v = document.querySelectorAll('.modal .bi-vrow')[3].getBoundingClientRect();
+    b.scrollTop = Math.max(0, Math.floor(v.top - ${VIS_BOTTOM})); return true; })()`);
+  await settle();
+  const bi = await evaluate(`(() => { const sb = document.querySelector('.set-body').getBoundingClientRect(); const b = { top: sb.top, bottom: ${VIS_BOTTOM} }; const inView = (e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom - 4; };
+    const rows = [...document.querySelectorAll('.modal .bi-brow')]; const v = [...document.querySelectorAll('.modal .bi-vrow')];
+    return { detected: rows.filter((r) => !r.classList.contains('missing')).map((r) => r.querySelector('.bi-bname').textContent + (r.querySelector('.bi-tag')?.textContent.includes('profiles') ? ' (' + r.querySelector('.bi-tag').textContent.split('· ')[1] + ')' : '')),
+      rows: rows.length, rowsIn: rows.filter(inView).length, vault: v.length, vaultIn: v.filter(inView).length, conflict: document.querySelectorAll('.modal .bi-conflict').length,
+      plain: document.querySelectorAll('.modal .bi-vpw').length, cut: [...document.querySelectorAll('.modal .bi-bname, .modal .bi-vsite, .modal .bi-vsub, .modal .bi-tag')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+      partial: [...v, ...document.querySelectorAll('.modal .set-body h3, .modal .set-body .opt-crumb, .modal [data-opt-title]')].filter((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.bottom > b.top && r.top < b.bottom && !inView(e); }).map((e) => e.textContent.trim().slice(0, 20)), title: document.querySelector('.modal [data-opt-title]')?.textContent.trim() }; })()`);
+  check(bi.detected.length === 3 && bi.rows === 7 && bi.rowsIn === 7, `synthetic browsers: ${bi.detected.join(", ")} detected · ${bi.rowsIn}/${bi.rows} rows in view`);
+  check(bi.cut.length === 0 && bi.partial.length === 0, `no truncated names and no half-shown rows${bi.cut.length || bi.partial.length ? ` (${[...bi.cut, ...bi.partial].join(", ")})` : ""}`);
+  check(bi.vault >= 4 && bi.vaultIn >= 3 && bi.conflict >= 1 && bi.plain === 0, `password vault: ${bi.vaultIn}/${bi.vault} logins in view, ${bi.conflict} conflict tag, 0 revealed passwords`);
+  const vhtml = await evaluate("document.documentElement.outerHTML");
+  check(!/demo-pass-\d/.test(vhtml), "no vault password text anywhere in the page");
+  await park();
+  await shot("12-browser-import-passwords.png");
 } catch (e) {
   errors.push(`script: ${e.message}`);
 } finally {

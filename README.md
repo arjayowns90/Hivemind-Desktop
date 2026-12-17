@@ -56,6 +56,10 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 
 <table>
   <tr>
+    <td width="50%"><img src="docs/screenshots/11-first-time-setup.png" alt="First-Time Setup welcome screen: detected AI tools on the right, and a Smart Default card on the left that picks Fable 5.2 as Queen Bee with Claude Code, Codex and Google Claude as workers"><br><sub>First-time setup: found AI tools and a one-click Smart Default.</sub></td>
+    <td width="50%"><img src="docs/screenshots/12-browser-import-passwords.png" alt="Options showing Browser Import and Passwords: Chrome, Edge and Firefox detected for import, and a local password vault with masked logins and a duplicate tag"><br><sub>Browser import and the encrypted local password vault.</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/10-bees-live-status.png" alt="Bees panel with four running bees, each showing a one-line status such as Reading session_verify.js, Editing badge.html or Running tests"><br><sub>Running bees, each with a live status line.</sub></td>
     <td width="50%"><img src="docs/screenshots/07-zone-backgrounds.png" alt="Workspace with a different background image behind the left sidebar, the chat and the right sidebar"><br><sub>A separate background for each sidebar and the chat.</sub></td>
   </tr>
