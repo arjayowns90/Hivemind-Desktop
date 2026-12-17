@@ -22,6 +22,12 @@ Run `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src
 
 Every Windows installer build must be moved (not copied) to `dist\Hivemind Desktop Setup.exe`, overwriting the previous one. Then delete the temporary `src-tauri\target\release\bundle\nsis\*.exe` file, so no extra installer copies remain in other folders.
 
+## GitHub Release Publishing Rule
+
+- **NEVER run raw `gh release create` directly** (retrying it after a transient GitHub HTTP 500 leaves duplicate empty draft releases pinned above the latest release).
+- **ALWAYS publish via `node scripts/publish_release.mjs --tag v<ver> --notes-file <path>`** — it prunes empty/duplicate drafts, creates or reuses a single release, retries asset uploads with `--clobber` against that same release, cleans up on failure, and verifies `0` drafts, `0` duplicate tags, and both canonical assets before exiting `0`.
+- Run `node scripts/publish_release.mjs --audit-only` anytime to verify live releases are clean without changing anything.
+
 ## UI Mockups Rule
 
 All UI and design concept mockups must use Gemini (with Nano Banana image generation when available) via `taskType: "image_gen"` first so layouts can be compared visually before spending coding tokens on HTML/CSS screens. Never silently fall back to hand-coding full HTML mockups on a coding model without asking first.

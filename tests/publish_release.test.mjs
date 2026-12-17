@@ -1,0 +1,70 @@
+// Permanent offline guard tests for scripts/publish_release.mjs.
+// Ensures failed-upload empty drafts and duplicate drafts are always cleaned up,
+// and that verification catches any leftover draft, duplicate tag, or missing asset.
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS } from "../scripts/publish_release.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("publish_release cleanup & verification guards", () => {
+  test("deletes all empty leftover drafts across the repo and reuses published release for the tag", () => {
+    const releases = [
+      { id: 1, tag_name: "v1.3.17", draft: true, assets: [], created_at: "2026-12-17T15:59:06Z" },
+      { id: 2, tag_name: "v1.3.17", draft: true, assets: [], created_at: "2026-12-17T15:59:07Z" },
+      { id: 3, tag_name: "v1.3.19", draft: true, assets: [], created_at: "2026-12-17T19:00:00Z" },
+      { id: 4, tag_name: "v1.3.19", draft: false, assets: CANONICAL_ASSETS.map((name) => ({ name })), created_at: "2026-12-17T19:03:00Z" },
+    ];
+    const plan = planReleaseCleanup(releases, "v1.3.19");
+    assert.deepEqual(plan.deleteIds.sort((a, b) => a - b), [1, 2, 3]);
+    assert.equal(plan.reuse?.id, 4);
+  });
+
+  test("deletes non-empty draft copies when a published release already exists for the tag", () => {
+    const releases = [
+      { id: 10, tag_name: "v1.3.20", draft: true, assets: [{ name: CANONICAL_ASSETS[0] }], created_at: "2026-12-18T10:00:00Z" },
+      { id: 11, tag_name: "v1.3.20", draft: false, assets: CANONICAL_ASSETS.map((name) => ({ name })), created_at: "2026-12-18T10:05:00Z" },
+    ];
+    const plan = planReleaseCleanup(releases, "v1.3.20");
+    assert.deepEqual(plan.deleteIds, [10]);
+    assert.equal(plan.reuse?.id, 11);
+  });
+
+  test("keeps only the newest non-empty draft when retrying an unpublished tag", () => {
+    const releases = [
+      { id: 20, tag_name: "v1.3.20", draft: true, assets: [{ name: CANONICAL_ASSETS[0] }], created_at: "2026-12-18T10:00:00Z" },
+      { id: 21, tag_name: "v1.3.20", draft: true, assets: [{ name: CANONICAL_ASSETS[0] }], created_at: "2026-12-18T10:02:00Z" },
+    ];
+    const plan = planReleaseCleanup(releases, "v1.3.20");
+    assert.deepEqual(plan.deleteIds, [20]);
+    assert.equal(plan.reuse?.id, 21);
+  });
+
+  test("verifyReleasesClean flags leftover drafts, duplicate tags, and missing canonical assets", () => {
+    const bad = [
+      { id: 1, tag_name: "v1.3.17", draft: true, assets: [] },
+      { id: 2, tag_name: "v1.3.17", draft: false, assets: CANONICAL_ASSETS.map((name) => ({ name })) },
+      { id: 3, tag_name: "v1.3.19", draft: false, assets: [{ name: CANONICAL_ASSETS[0] }] },
+    ];
+    const res = verifyReleasesClean(bad, "v1.3.19");
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /draft/.test(e)));
+    assert.ok(res.errors.some((e) => /duplicate/.test(e)));
+    assert.ok(res.errors.some((e) => /missing asset/.test(e)));
+
+    const good = [
+      { id: 2, tag_name: "v1.3.17", draft: false, assets: CANONICAL_ASSETS.map((name) => ({ name })) },
+      { id: 3, tag_name: "v1.3.19", draft: false, assets: CANONICAL_ASSETS.map((name) => ({ name })) },
+    ];
+    assert.deepEqual(verifyReleasesClean(good, "v1.3.19"), { ok: true, errors: [] });
+  });
+
+  test("publish_release.mjs never calls raw `gh release create`", () => {
+    const src = fs.readFileSync(path.join(ROOT, "scripts", "publish_release.mjs"), "utf8");
+    const codeOnly = src.replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(codeOnly, /release["']?\s*,\s*["']?create/);
+  });
+});

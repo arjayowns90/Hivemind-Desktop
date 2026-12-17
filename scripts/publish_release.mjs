@@ -1,0 +1,255 @@
+#!/usr/bin/env node
+// Idempotent GitHub Release publisher for Hivemind Desktop.
+// Why this exists: retrying `gh release create` after a transient GitHub HTTP 500 creates
+// duplicate empty draft releases pinned above the real latest release.
+// This script:
+//   1. Checks for and deletes any empty leftover drafts (and duplicate drafts for the same tag).
+//   2. Reuses an existing release for the tag if one already exists; otherwise creates ONE draft.
+//   3. Uploads canonical assets via `gh release upload --clobber` with retries against the SAME tag.
+//   4. Publishes the single release (`draft: false`, `make_latest: "true"`).
+//   5. On unrecoverable failure of a brand-new empty draft, deletes that draft before exiting.
+//   6. Re-reads all releases and fails if ANY draft remains, ANY duplicate tag exists, or the
+//      target release is missing either canonical asset.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_REPO } from "../server/updater.mjs";
+
+export const CANONICAL_ASSETS = ["Hivemind-Desktop-Setup.exe", "Hivemind-Desktop-Setup.exe.sig"];
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Decide which existing releases to delete (empty/duplicate drafts) and which single release to
+ * reuse for `tag` (if any). Pure function for offline testing.
+ */
+export function planReleaseCleanup(releases, tag) {
+  const list = Array.isArray(releases) ? releases : [];
+  const deleteIds = new Set();
+
+  // 1. Every empty draft (0 assets) across the whole repo is a broken failed upload — remove it.
+  for (const r of list) {
+    const assetCount = Array.isArray(r.assets) ? r.assets.length : Number(r.assets) || 0;
+    if (r.draft && assetCount === 0) deleteIds.add(r.id);
+  }
+
+  // 2. For the target tag, keep a published release if one exists (deleting any draft copies of it).
+  //    Otherwise keep at most the single newest surviving draft for that tag.
+  const forTag = list.filter((r) => r.tag_name === tag && !deleteIds.has(r.id));
+  const published = forTag.filter((r) => !r.draft);
+  const drafts = forTag
+    .filter((r) => r.draft)
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+
+  let reuse = null;
+  if (published.length > 0) {
+    reuse = published[0];
+    for (const d of drafts) deleteIds.add(d.id);
+  } else if (drafts.length > 0) {
+    reuse = drafts[0];
+    for (const d of drafts.slice(1)) deleteIds.add(d.id);
+  }
+
+  return { deleteIds: [...deleteIds], reuse };
+}
+
+/**
+ * Verify the final live release list has zero drafts, zero duplicate tags, and (when `tag` is
+ * provided) that `tag` is published with every required canonical asset.
+ */
+export function verifyReleasesClean(releases, tag = null, expectedAssets = CANONICAL_ASSETS) {
+  const list = Array.isArray(releases) ? releases : [];
+  const errors = [];
+
+  const drafts = list.filter((r) => r.draft);
+  if (drafts.length > 0) {
+    errors.push(`found ${drafts.length} leftover draft release(s): ${drafts.map((d) => `${d.tag_name || "untagged"}#${d.id}`).join(", ")}`);
+  }
+
+  const byTag = new Map();
+  for (const r of list) {
+    const key = String(r.tag_name || "");
+    if (!key) continue;
+    byTag.set(key, (byTag.get(key) || 0) + 1);
+  }
+  const dupes = [...byTag.entries()].filter(([, n]) => n > 1);
+  if (dupes.length > 0) {
+    errors.push(`found duplicate release tag(s): ${dupes.map(([t, n]) => `${t} (${n}x)`).join(", ")}`);
+  }
+
+  if (tag) {
+    const match = list.find((r) => r.tag_name === tag && !r.draft);
+    if (!match) {
+      errors.push(`published release ${tag} not found`);
+    } else {
+      const names = new Set((match.assets || []).map((a) => (typeof a === "string" ? a : a?.name)));
+      const missing = expectedAssets.filter((n) => !names.has(n));
+      if (missing.length > 0) {
+        errors.push(`release ${tag} is missing asset(s): ${missing.join(", ")}`);
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+function gh(args, opts = {}) {
+  return execFileSync("gh", args, {
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+    ...opts,
+  }).trim();
+}
+
+function listAllReleases(repo) {
+  const raw = gh(["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`]);
+  if (!raw) return [];
+  const parsed = JSON.parse(raw);
+  return Array.isArray(parsed[0]) ? parsed.flat() : parsed;
+}
+
+function deleteRelease(repo, id) {
+  gh(["api", "-X", "DELETE", `repos/${repo}/releases/${id}`]);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function uploadWithRetry(repo, tag, files, attempts = 3) {
+  let lastErr = null;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      gh(["release", "upload", tag, ...files, "--repo", repo, "--clobber"]);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts) sleepSync(2000 * i);
+    }
+  }
+  throw lastErr;
+}
+
+function parseArgs(argv) {
+  const out = {
+    repo: DEFAULT_REPO,
+    tag: "",
+    title: "",
+    notesFile: "",
+    installer: path.join(ROOT, "dist", "Hivemind Desktop Setup.exe"),
+    auditOnly: false,
+    pruneEmptyDrafts: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--repo") out.repo = argv[++i];
+    else if (a === "--tag") out.tag = argv[++i];
+    else if (a === "--title") out.title = argv[++i];
+    else if (a === "--notes-file") out.notesFile = argv[++i];
+    else if (a === "--installer") out.installer = argv[++i];
+    else if (a === "--audit-only") out.auditOnly = true;
+    else if (a === "--prune-empty-drafts") out.pruneEmptyDrafts = true;
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  return out;
+}
+
+function main() {
+  const cfg = parseArgs(process.argv.slice(2));
+
+  if (cfg.auditOnly) {
+    const releases = listAllReleases(cfg.repo);
+    const check = verifyReleasesClean(releases, cfg.tag || null);
+    if (!check.ok) {
+      console.error(`RELEASE AUDIT FAILED:\n- ${check.errors.join("\n- ")}`);
+      process.exit(1);
+    }
+    console.log(`RELEASE AUDIT OK: ${releases.length} published releases, 0 drafts, 0 duplicates`);
+    return;
+  }
+
+  if (!cfg.tag) throw new Error("--tag is required (e.g. --tag v1.3.20)");
+  if (!cfg.notesFile || !fs.existsSync(cfg.notesFile)) throw new Error("--notes-file must point to an existing file");
+  const sigPath = `${cfg.installer}.sig`;
+  if (!fs.existsSync(cfg.installer)) throw new Error(`installer not found: ${cfg.installer}`);
+  if (!fs.existsSync(sigPath)) throw new Error(`signature not found: ${sigPath}`);
+
+  const title = cfg.title || `Hivemind Desktop ${cfg.tag}`;
+  const body = fs.readFileSync(cfg.notesFile, "utf8");
+
+  // 1. Clean any leftover empty or duplicate drafts first.
+  const initial = listAllReleases(cfg.repo);
+  const plan = planReleaseCleanup(initial, cfg.tag);
+  for (const id of plan.deleteIds) {
+    deleteRelease(cfg.repo, id);
+    console.log(`Removed leftover draft release #${id}`);
+  }
+
+  // 2. Reuse existing release for tag, or create ONE draft.
+  let releaseId = plan.reuse?.id || null;
+  let createdNew = false;
+  if (!releaseId) {
+    const payload = JSON.stringify({
+      tag_name: cfg.tag,
+      name: title,
+      body,
+      draft: true,
+      prerelease: false,
+    });
+    const created = JSON.parse(gh(["api", "-X", "POST", `repos/${cfg.repo}/releases`, "--input", "-"], { input: payload }));
+    releaseId = created.id;
+    createdNew = true;
+    console.log(`Created draft release ${cfg.tag} (#${releaseId})`);
+  } else {
+    const payload = JSON.stringify({ name: title, body });
+    gh(["api", "-X", "PATCH", `repos/${cfg.repo}/releases/${releaseId}`, "--input", "-"], { input: payload });
+    console.log(`Reusing existing release ${cfg.tag} (#${releaseId})`);
+  }
+
+  // 3. Stage canonical filenames and upload with retry against this single release.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-rel-"));
+  const stagedExe = path.join(tmpDir, CANONICAL_ASSETS[0]);
+  const stagedSig = path.join(tmpDir, CANONICAL_ASSETS[1]);
+  try {
+    fs.copyFileSync(cfg.installer, stagedExe);
+    fs.copyFileSync(sigPath, stagedSig);
+    uploadWithRetry(cfg.repo, cfg.tag, [stagedExe, stagedSig], 3);
+
+    // 4. Publish and mark latest.
+    const pubPayload = JSON.stringify({ draft: false, make_latest: "true" });
+    const pub = JSON.parse(gh(["api", "-X", "PATCH", `repos/${cfg.repo}/releases/${releaseId}`, "--input", "-"], { input: pubPayload }));
+    console.log(`Published ${pub.html_url || cfg.tag}`);
+  } catch (err) {
+    // 5. Never leave a newly created broken draft sitting on GitHub.
+    if (createdNew && releaseId) {
+      try {
+        deleteRelease(cfg.repo, releaseId);
+        console.error(`Cleaned up failed draft release #${releaseId}`);
+      } catch { /* best-effort cleanup */ }
+    }
+    throw err;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 6. Hard post-publish verification: 0 drafts, 0 duplicates, both canonical assets present.
+  const after = listAllReleases(cfg.repo);
+  const check = verifyReleasesClean(after, cfg.tag);
+  if (!check.ok) {
+    console.error(`POST-PUBLISH VERIFICATION FAILED:\n- ${check.errors.join("\n- ")}`);
+    process.exit(1);
+  }
+  console.log(`VERIFIED OK: ${cfg.tag} published with ${CANONICAL_ASSETS.join(" + ")}, 0 drafts, 0 duplicates`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err?.stderr?.toString?.() || err?.message || String(err));
+    process.exit(1);
+  }
+}
