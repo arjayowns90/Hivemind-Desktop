@@ -537,7 +537,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       const hasMedia = on && (e.mode === "image" || e.mode === "slideshow");
       const imgUrl = e.mode === "image" ? withToken(zoneImageUrl(id, e.imageVersion)) : "";
       const safeImg = imgUrl ? ` style="background-image:url('${esc(imgUrl)}')"` : "";
-      return `<div class="pbg-row opt-zone-wrap${on ? " on" : ""}" data-zbg-row="${id}">
+      return `<div class="opt-zone-wrap${on ? " on" : ""}" data-zbg-row="${id}">
         <div class="opt-kicker">Panel Background</div>
         <div class="opt-card opt-zone-card">
           <div class="opt-seg" data-zbg-seg="${id}">
@@ -727,7 +727,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.zbgImg) await setZoneImage(b.dataset.zbgImg);
       else if (b.dataset.zbgFolder) {
-        const typed = pickFolder ? null : await askInline(b.closest(".pbg-row"));
+        const typed = pickFolder ? null : await askInline(b.closest(".opt-zone-wrap"));
         await setZoneFolder(b.dataset.zbgFolder, typed);
       } else if (b.dataset.zbgNone) await setZoneMode(b.dataset.zbgNone, "none");
       else if (b.dataset.zbgReset) await setZoneMode(b.dataset.zbgReset, "global");

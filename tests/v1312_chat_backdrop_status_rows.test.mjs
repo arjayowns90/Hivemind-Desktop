@@ -88,10 +88,11 @@ describe("v1.3.17 backdrop: live status rows below the newest text are shaded", 
 });
 
 describe("v1.3.17 backdrop: source guards", () => {
-  test("start = first reading message, end = last shaded row after it (one shared filter pair)", () => {
+  test("start = first reading message, end = last shaded row after it (v1.3.22: the thinking line only adds a fixed offset)", () => {
     const src = readFileSync(new URL("../web/chat_backdrop.js", import.meta.url), "utf8");
     assert.match(src, /rows\.findIndex\(isReadingMessage\)/);
-    assert.match(src, /rows\.slice\(start\)\.filter\(isShadedRow\)/);
+    assert.match(src, /filter\(\(r\) => !isThinkingRow\(r\)\)\.filter\(isShadedRow\)/);
+    assert.match(src, /columnBottom\(/);
   });
   test("thinking row + bee cards are rendered inside the measured #chatList", () => {
     const app = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");

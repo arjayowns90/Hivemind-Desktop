@@ -8,10 +8,20 @@
 // v1.3.12: once real text has started the column, every visible status row BELOW it (the "Queen is thinking" line, live /
 // finished bee cards, pill / permission / choice rows) stretches the column down to cover it (isShadedRow), so live
 // status text never sits unshaded on a bright wallpaper right under the newest message.
+// v1.3.22: the column's bottom is anchored to the last real row ABOVE the "Queen Bee is thinking" line (columnBottom),
+// never to the thinking row's own box: its measured height could grow (or go stale) and drag the column far below the
+// visible text into empty space. A visible thinking line adds only a fixed one-line offset from its TOP edge, capped.
 
 /** px the fade may run past the newest message's bottom edge. The fade is centred on that edge (half in, half out),
  *  like the side fades, so the column ends right at the text instead of hanging below it. */
 export const BACKDROP_TAIL_PX = 12;
+
+/** px of the one-line "Queen Bee is thinking" row (.typing min-height). Only this fixed line is added past the anchor. */
+export const THINKING_LINE_PX = 22;
+/** Most px the thinking line may sit below the anchored row (largest chat row gap 26 px + slack). */
+export const THINKING_GAP_MAX_PX = 32;
+/** The live thinking indicator row (main chat + split panes). */
+export const isThinkingRow = (el) => Boolean(el?.hasAttribute?.("data-typing") || el?.classList?.contains("typing"));
 
 /** Chat rows that are status / activity, never reading text (main #chatList and split-pane .cp-list). */
 export const BACKDROP_STATUS_ROWS = ["empty", "typing", "cp-row", "perm-row", "choice-row", "msg-omitted", "approval-card"];
@@ -77,6 +87,17 @@ export function backdropBox({ first, last, textL, textR, width, feather = 40, wi
   };
 }
 
+/**
+ * Bottom edge (scroller px) of the column. `anchor` = { bottom } of the last real row above the thinking line;
+ * `thinking` = { top } of a visible thinking line, or null. The thinking line only adds a fixed one-line offset from
+ * its top edge, and that top is capped just under the anchor, so the column can never grow into empty space below it.
+ */
+export function columnBottom(anchor, thinking) {
+  if (!anchor) return null;
+  if (!thinking || !(thinking.top >= anchor.bottom - THINKING_LINE_PX)) return anchor.bottom;
+  return Math.max(anchor.bottom, Math.min(thinking.top, anchor.bottom + THINKING_GAP_MAX_PX) + THINKING_LINE_PX);
+}
+
 /** Keeps the reading column sized to the messages. sync() is cheap and coalesced to one measure per frame. */
 export function createChatBackdrop({ scroller, list, options = () => ({}), doc = document } = {}) {
   const el = doc.createElement("div"); el.className = "chat-scrim"; el.id = "chatScrim"; el.setAttribute("aria-hidden", "true"); el.hidden = true;
@@ -89,13 +110,15 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
     const rows = o.on === false ? [] : [...list.children];
     const start = rows.findIndex(isReadingMessage); // only real text starts the column
     const a = start < 0 ? null : rows[start];
-    const z = a ? rows.slice(start).filter(isShadedRow).pop() : null; // ...but live status rows below it extend it
+    const after = a ? rows.slice(start) : [];
+    const z = after.filter((r) => !isThinkingRow(r)).filter(isShadedRow).pop() || null; // anchor: last real row (never the thinking line)
+    const think = after.filter(isThinkingRow).filter(isShadedRow).pop() || null; // visible thinking line: fixed offset only
     if (z !== watched) { if (watched) ro?.unobserve(watched); watched = z || null; if (z) ro?.observe(z); } // a reply / bee card that grows while it streams
     let box = null;
     if (z && scroller.clientWidth) {
       const cs = getComputedStyle(list);
       box = backdropBox({
-        first: { top: a.offsetTop }, last: { bottom: z.offsetTop + z.offsetHeight },
+        first: { top: a.offsetTop }, last: { bottom: columnBottom({ bottom: z.offsetTop + z.offsetHeight }, think && { top: think.offsetTop }) },
         textL: list.offsetLeft + (parseFloat(cs.paddingLeft) || 0), textR: list.offsetLeft + list.offsetWidth - (parseFloat(cs.paddingRight) || 0),
         width: scroller.clientWidth, feather: o.feather, widthPct: o.widthPct,
       });
