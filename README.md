@@ -152,7 +152,7 @@ service.
 
 - [Tutorial](docs/TUTORIAL.md): a full walkthrough of setup and every feature.
 - [FAQ](docs/FAQ.md): account safety, SmartScreen, privacy and security, hardware guards and chat import.
-- [Changelog](CHANGELOG.md): what changed in each release, v1.1.0 through v1.3.10.
+- [Changelog](CHANGELOG.md): what changed in each release, v1.1.0 through v1.3.11.
 - [Third-party licenses](THIRD_PARTY_LICENSES.md): Tauri and Rust crates, WebView2, and the vendor CLI notice.
 
 ## License

@@ -8,6 +8,67 @@ export const MAX_SKETCH_STROKES = 600;
 const BG_LIGHT = "#ffffff";
 const BG_DARK = "#141821";
 
+/**
+ * v1.3.11 SINGLE SOURCE OF TRUTH for pointer -> canvas-bitmap mapping (every Sketchpad tool uses it).
+ * Pure geometry (Node-testable): accounts for
+ *  - the canvas border + padding (getBoundingClientRect is the BORDER box; the bitmap paints in the CONTENT box),
+ *  - object-fit (contain / cover / fill / none / scale-down) + object-position letterboxing inside that content box,
+ *  - CSS zoom (.app-root --ui-scale) and scale transforms: rect (visual px) vs layoutW/H (offsetWidth/Height, layout px),
+ *  - any backing size (bitmapW x bitmapH) — independent of devicePixelRatio, since the bitmap size is explicit.
+ * Returns { x, y, inside } in bitmap pixels; `inside` = the point lands on the painted bitmap (not the letterbox).
+ */
+export function mapClientToCanvas(clientX, clientY, {
+  rect, layoutW, layoutH, bitmapW, bitmapH,
+  border = [0, 0, 0, 0], padding = [0, 0, 0, 0], fit = "fill", position = "50% 50%",
+} = {}) {
+  const rw = Math.max(0, Number(rect?.width) || 0); const rh = Math.max(0, Number(rect?.height) || 0);
+  const lw = Number(layoutW) > 0 ? Number(layoutW) : rw; const lh = Number(layoutH) > 0 ? Number(layoutH) : rh;
+  const zx = lw > 0 && rw > 0 ? rw / lw : 1; const zy = lh > 0 && rh > 0 ? rh / lh : 1;
+  // client px -> layout px relative to the border-box origin
+  const lx = (clientX - (Number(rect?.left) || 0)) / zx; const ly = (clientY - (Number(rect?.top) || 0)) / zy;
+  const [bt, br, bb, bl] = border.map((n) => Number(n) || 0); const [pt, pr, pb, pl] = padding.map((n) => Number(n) || 0);
+  const cw = Math.max(1, lw - bl - br - pl - pr); const ch = Math.max(1, lh - bt - bb - pt - pb);
+  const W = Math.max(1, Number(bitmapW) || 1); const H = Math.max(1, Number(bitmapH) || 1);
+  let dw = cw; let dh = ch; // "fill"
+  const contain = Math.min(cw / W, ch / H);
+  if (fit === "contain") { dw = W * contain; dh = H * contain; }
+  else if (fit === "cover") { const k = Math.max(cw / W, ch / H); dw = W * k; dh = H * k; }
+  else if (fit === "none") { dw = W; dh = H; }
+  else if (fit === "scale-down") { const k = Math.min(1, contain); dw = W * k; dh = H * k; }
+  const [posX, posY] = parseObjectPosition(position);
+  const ox = posX.pct != null ? (cw - dw) * posX.pct : posX.px; const oy = posY.pct != null ? (ch - dh) * posY.pct : posY.px;
+  const x = (lx - bl - pl - ox) * W / dw; const y = (ly - bt - pt - oy) * H / dh;
+  return { x, y, inside: x >= 0 && y >= 0 && x <= W && y <= H };
+}
+
+function parseObjectPosition(value) {
+  const kw = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+  const parts = String(value || "").trim().split(/\s+/).filter(Boolean);
+  const one = (t) => {
+    if (t == null) return { pct: 0.5 };
+    if (t in kw) return { pct: kw[t] };
+    if (/%$/.test(t)) return { pct: (parseFloat(t) || 0) / 100 };
+    const n = parseFloat(t); return Number.isFinite(n) ? { px: n } : { pct: 0.5 };
+  };
+  let [a, b] = parts;
+  if (a === "top" || a === "bottom") [a, b] = [b, a]; // "top left" -> x=left, y=top
+  return [one(a), one(b)];
+}
+
+/** DOM wrapper: reads live geometry on EVERY event, so sidebar toggles / window resizes / tab switches never go stale. */
+export function canvasPointFromEvent(canvas, e) {
+  const view = canvas.ownerDocument?.defaultView;
+  const cs = view?.getComputedStyle ? view.getComputedStyle(canvas) : {};
+  const px = (k) => parseFloat(cs[k]) || 0;
+  return mapClientToCanvas(e.clientX, e.clientY, {
+    rect: canvas.getBoundingClientRect(), layoutW: canvas.offsetWidth, layoutH: canvas.offsetHeight,
+    bitmapW: canvas.width, bitmapH: canvas.height,
+    border: [px("borderTopWidth"), px("borderRightWidth"), px("borderBottomWidth"), px("borderLeftWidth")],
+    padding: [px("paddingTop"), px("paddingRight"), px("paddingBottom"), px("paddingLeft")],
+    fit: cs.objectFit || "fill", position: cs.objectPosition || "50% 50%",
+  });
+}
+
 function renderStrokesToLayer(layerCtx, strokes, width, height) {
   layerCtx.save();
   layerCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -184,18 +245,15 @@ export function openSketchpad(attach) {
     dialog.querySelector(".swatches").append(b);
     if (name === "Ink") b.click();
   }
-  const point = (e) => {
-    const r = canvas.getBoundingClientRect();
-    return [(e.clientX - r.left) * canvas.width / Math.max(1, r.width), (e.clientY - r.top) * canvas.height / Math.max(1, r.height)];
-  };
   canvas.onpointerdown = (e) => {
     if (pointer !== null) return;
+    const { x, y, inside } = canvasPointFromEvent(canvas, e);
+    if (!inside) return; // letterbox margin: not on the drawing surface
     pointer = e.pointerId;
     try { canvas.setPointerCapture(pointer); } catch { /* synthetic */ }
-    const [x, y] = point(e);
     board.beginStroke({ tool: tool.value, color, width: Number(width.value) || 4, x, y });
   };
-  canvas.onpointermove = (e) => { if (pointer === e.pointerId) { const [x, y] = point(e); board.extendStroke(x, y); } };
+  canvas.onpointermove = (e) => { if (pointer === e.pointerId) { const { x, y } = canvasPointFromEvent(canvas, e); board.extendStroke(x, y); } };
   const finish = () => { if (pointer !== null) { pointer = null; board.endStroke(); } };
   canvas.onlostpointercapture = finish;
   canvas.onpointerup = finish;
@@ -245,20 +303,17 @@ export function createSketchpadPanel(root, { attach = () => {}, toast = () => {}
     if (name === "Ink") b.click();
   }
 
-  const point = (e) => {
-    const r = canvas.getBoundingClientRect();
-    return [(e.clientX - r.left) * canvas.width / Math.max(1, r.width), (e.clientY - r.top) * canvas.height / Math.max(1, r.height)];
-  };
-
+  // v1.3.11: the canvas is object-fit: contain inside the stage, so it letterboxes; map via the shared helper.
   canvas.addEventListener("pointerdown", (e) => {
     if (pointer !== null) return;
+    const { x, y, inside } = canvasPointFromEvent(canvas, e);
+    if (!inside) return; // letterbox margin: not on the drawing surface
     pointer = e.pointerId;
     try { canvas.setPointerCapture(pointer); } catch { /* synthetic event */ }
-    const [x, y] = point(e);
     board.beginStroke({ tool: tool.value, color, width: Number(width.value) || 4, x, y });
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (pointer === e.pointerId) { const [x, y] = point(e); board.extendStroke(x, y); }
+    if (pointer === e.pointerId) { const { x, y } = canvasPointFromEvent(canvas, e); board.extendStroke(x, y); }
   });
   const finish = () => { if (pointer !== null) { pointer = null; board.endStroke(); } };
   canvas.addEventListener("lostpointercapture", finish);

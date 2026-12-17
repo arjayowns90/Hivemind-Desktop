@@ -2,6 +2,11 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.11
+
+**Sketchpad Cursor Alignment Fix**
+- **Fixed:** Sketchpad strokes, shapes and comment pins now land exactly under the cursor in both the docked Sketchpad panel and the pop-up Sketchpad window, even when the canvas is letterboxed (for example after collapsing sidebars), zoomed with the UI scale, or resized. Every tool now uses one shared pointer-to-canvas mapping that accounts for the canvas border, padding and fit.
+
 ## v1.3.10
 
 **Background Panning, Chat Shading Fix, Faster Dispatch, Live Bee Status & Automatic Skill Guards**
