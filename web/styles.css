@@ -3768,6 +3768,41 @@ body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--
 .br-more-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1.5px var(--panel); }
 .br-more-dot[hidden] { display: none; }
 .br-more-dot.warn { background: #f59e0b; }
+/* v1.3.16 Chrome-style circular Google profile badge & 1-click autofill key button */
+.br-profile-btn { width: 26px; height: 26px; min-width: 26px; padding: 0; border-radius: 50%; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+.br-profile-btn:hover { border-color: var(--accent); color: var(--text); }
+.br-profile-btn.signed-in { border-color: rgba(245,185,66,.55); padding: 0; }
+.br-profile-btn.is-private { border-color: rgba(168,85,247,.55); color: #c084fc; }
+.br-profile-img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; pointer-events: none; }
+.br-profile-init { font-size: 11px; font-weight: 700; color: var(--accent); line-height: 1; }
+.br-profile-priv { font-size: 13px; line-height: 1; }
+.br-vault-btn { min-width: 26px; height: 26px; padding: 0 5px; font-size: 13px; color: var(--accent); border-color: rgba(245,185,66,.4); }
+.br-vault-btn[hidden] { display: none; }
+/* v1.3.16 Options › Browser Import & Passwords (Style 2 Grouped Minimalist Cards) */
+.bi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 10px; margin-bottom: 12px; }
+.bi-brow { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; cursor: pointer; }
+.bi-brow.missing { opacity: .55; cursor: default; }
+.bi-bname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bi-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.bi-tag.ok { background: rgba(52,211,153,.14); color: #34d399; }
+.bi-tag.muted { background: var(--panel-2); color: var(--muted); }
+.bi-opts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bi-chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
+.bi-summary { margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: rgba(245,185,66,.1); border: 1px solid rgba(245,185,66,.3); font-size: 12px; color: var(--text); }
+.bi-vbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.bi-vsearch { flex: 1; min-width: 180px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 12.5px; }
+.bi-add-form { display: grid; grid-template-columns: 1.3fr 1fr 1fr auto; gap: 6px; margin-bottom: 10px; }
+.bi-add-form input { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 12px; min-width: 0; }
+.bi-vlist { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+.bi-vrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); }
+.bi-vmain { flex: 1; min-width: 0; }
+.bi-vhead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bi-vsite { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.bi-conflict { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: rgba(245,158,11,.16); color: #f59e0b; border: 1px solid rgba(245,158,11,.35); }
+.bi-vsub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.bi-vorig { opacity: .8; }
+.bi-vpw { margin-top: 4px; font-size: 12px; color: var(--accent); word-break: break-all; }
+.bi-vacts { display: flex; gap: 5px; flex-shrink: 0; }
 
 /* Vertical Tabs strip (docked on Left or Right) */
 .br-tabs[data-orient="vertical"] { flex-direction: column; align-items: stretch; height: 100%; padding: 6px; gap: 4px; background: var(--bg); }

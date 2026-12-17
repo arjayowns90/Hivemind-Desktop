@@ -9,6 +9,7 @@ import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
+import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes } from "./voice_engines.js"; // v1.2.34
@@ -17,7 +18,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["browser_import", "Browser Import & Passwords"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -36,6 +37,7 @@ export const OPTIONS_TREE = Object.freeze([
         ]),
       }),
       Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates auto-update launch check now" }),
+      Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser Import & Passwords", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),
@@ -265,7 +267,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate, skipInitialFetch: true });
       return;
     }
-    if (id === "extensions") return;
+    if (id === "extensions" || id === "browser_import") return;
     const prev = section;
     const prevDefer = deferApi;
     section = id;
@@ -1077,6 +1079,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-keyclear]").forEach((b) => (b.onclick = async () => {
         try { badges(await api("/api/voice/key", { provider: b.dataset.keyclear, clear: true })); toast("Key removed"); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
       }));
+    } else if (section === "browser_import") { // v1.3.16 Unified Browser Import & Encrypted Local Password Vault
+      mountBrowserImportPanel(c);
     } else if (section === "appinfo") { // v1.2.34 About (last section)
       c.innerHTML = aboutHtml(null);
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });

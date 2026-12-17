@@ -89,7 +89,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   EventSourceImpl = globalThis.EventSource, native = null, attachShot = null,
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
-  onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null } = {}) {
+  onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -189,6 +189,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         <button type="button" class="br-btn" data-br="zoom-in" aria-label="Zoom in" data-tip="Zoom in">+</button>
       </span>` : ""}
       <button type="button" class="br-btn br-wide" data-br="annotate" data-tip="Annotate page" disabled>✏<span class="lbl"> Annotate</span></button>
+      <button type="button" class="br-btn br-vault-btn" data-br="vault-fill" aria-label="Autofill saved login" data-tip="Autofill saved login" hidden>🔑</button>
+      <button type="button" class="br-btn br-profile-btn" data-br="profile" aria-label="Google profile" aria-haspopup="menu" aria-expanded="false" data-tip="Google profile"></button>
       <button type="button" class="br-btn br-more-btn" data-br="more" aria-label="Browser menu" aria-haspopup="menu" aria-expanded="false" data-tip="Browser tools">•••<span class="br-more-dot" hidden aria-hidden="true"></span></button>
       <button type="button" class="br-btn br-stopbtn" data-br="stop" aria-label="Stop browser" data-tip="Stop browser" disabled>■</button>
     </span>`;
@@ -214,8 +216,15 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let page = { running: false, url: "", title: "", error: null }; let pageTab = null; let ownerless = null; let navBusy = 0; let navCount = 0;
   let editingUrl = false;
   let moreOpen = false;
+  let morePopMode = "more"; // "more" | "profile"
   let moreCtxOpen = false;
   let moreCtxJustClosed = false;
+  let profileCtxOpen = false;
+  let profileCtxJustClosed = false;
+  let googleProfile = { signedIn: false, name: "", email: "", avatarUrl: "", updatedAt: 0 };
+  let originLogins = [];
+  let lastVaultOrigin = "";
+  let vaultReqSeq = 0;
   let stripDragging = false;
   let overlayMenuCbs = null;
   const downloadingIds = new Set(); // tab ids with active downloads (protected from LRU eviction & sleep)
@@ -522,8 +531,187 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     updateMoreDot();
   }
 
-  function positionMoreMenu() {
-    const moreBtn = addrBarEl.querySelector('[data-br="more"]');
+  const PROFILE_OUTLINE_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M5.2 19.2c1.4-3.1 4.1-4.7 6.8-4.7s5.4 1.6 6.8 4.7"/></svg>';
+
+  function renderProfileBadge() {
+    const pbtn = addrBarEl.querySelector('[data-br="profile"]');
+    if (!pbtn) return;
+    const isPriv = Boolean(front()?.private);
+    pbtn.classList.toggle("signed-in", !isPriv && Boolean(googleProfile.signedIn));
+    pbtn.classList.toggle("is-private", isPriv);
+    if (isPriv) {
+      pbtn.innerHTML = '<span class="br-profile-priv" aria-hidden="true">🕶</span>';
+      pbtn.dataset.tip = "Private tab (signed-out profile)";
+      return;
+    }
+    if (googleProfile.signedIn) {
+      const label = [googleProfile.name, googleProfile.email ? `(${googleProfile.email})` : ""].filter(Boolean).join(" ") || "Google account";
+      pbtn.dataset.tip = `Google: ${label}`;
+      if (googleProfile.avatarUrl) {
+        pbtn.innerHTML = `<img class="br-profile-img" src="${esc(googleProfile.avatarUrl)}" alt="" referrerpolicy="no-referrer">`;
+        const img = pbtn.querySelector("img");
+        if (img) img.addEventListener("error", () => {
+          const ch = (googleProfile.name || googleProfile.email || "G").trim().charAt(0).toUpperCase() || "G";
+          pbtn.innerHTML = `<span class="br-profile-init">${esc(ch)}</span>`;
+        }, { once: true });
+      } else {
+        const ch = (googleProfile.name || googleProfile.email || "G").trim().charAt(0).toUpperCase() || "G";
+        pbtn.innerHTML = `<span class="br-profile-init">${esc(ch)}</span>`;
+      }
+    } else {
+      pbtn.innerHTML = PROFILE_OUTLINE_SVG;
+      pbtn.dataset.tip = "Sign in to Google";
+    }
+  }
+
+  function renderVaultBtn() {
+    const vbtn = addrBarEl.querySelector('[data-br="vault-fill"]');
+    if (!vbtn) return;
+    const show = Boolean(usesNative() && st.running && originLogins.length > 0);
+    vbtn.hidden = !show;
+    if (show) {
+      vbtn.dataset.tip = originLogins.length === 1
+        ? `Autofill ${originLogins[0].username || originLogins[0].name}`
+        : `Autofill saved login (${originLogins.length} saved)`;
+    }
+  }
+
+  function refreshVaultForCurrentUrl(rawUrl) {
+    const u = String(rawUrl || "");
+    let origin = "";
+    try {
+      const parsed = new URL(u);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") origin = parsed.origin;
+    } catch { /* ignore */ }
+    if (!origin) {
+      lastVaultOrigin = "";
+      originLogins = [];
+      renderVaultBtn();
+      return;
+    }
+    if (origin === lastVaultOrigin) { renderVaultBtn(); return; }
+    lastVaultOrigin = origin;
+    const seq = ++vaultReqSeq;
+    api("/api/browser-data/vault/for-origin", { method: "POST", body: { url: origin, includeSecrets: false } })
+      .then((res) => {
+        if (seq !== vaultReqSeq) return;
+        originLogins = Array.isArray(res?.items) ? res.items : [];
+        renderVaultBtn();
+      })
+      .catch(() => {
+        if (seq !== vaultReqSeq) return;
+        originLogins = [];
+        renderVaultBtn();
+      });
+  }
+
+  async function autofillLoginById(id) {
+    if (!usesNative() || !st.running || !id) return;
+    try {
+      const rev = await api("/api/browser-data/vault/reveal", { method: "POST", body: { id } });
+      await view.nav("autofill", { query: JSON.stringify({ username: rev.username || "", password: rev.password || "" }) });
+      toast(`🔑 Filled login${rev.username ? ` for ${rev.username}` : ""}`, { ms: 1600 });
+    } catch (err) {
+      toast(`Autofill failed: ${String(err?.message || err)}`, { error: true });
+    }
+  }
+
+  function loadGoogleProfile() {
+    api("/api/browser-data/profile")
+      .then((res) => {
+        if (res?.profile) {
+          googleProfile = res.profile;
+          renderProfileBadge();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function buildProfileMenuItems() {
+    const isPriv = Boolean(front()?.private);
+    const items = [];
+    if (isPriv) {
+      items.push({ label: "Private tab (separate session)", icon: "🕶", disabled: true });
+    } else if (googleProfile.signedIn) {
+      const hdr = googleProfile.name || googleProfile.email || "Signed in to Google";
+      items.push({ label: hdr, icon: "●", disabled: true });
+      if (googleProfile.email && googleProfile.name) {
+        items.push({ label: googleProfile.email, disabled: true });
+      }
+      items.push("-");
+      items.push({ label: "Manage your Google Account", icon: "⚙", action: () => go("https://myaccount.google.com/") });
+      items.push({ label: "Switch Google account", icon: "⇄", action: () => go("https://accounts.google.com/AccountChooser") });
+      items.push({
+        label: "Sign out of Google",
+        icon: "↪",
+        action: () => {
+          googleProfile = { signedIn: false, name: "", email: "", avatarUrl: "", updatedAt: Date.now() };
+          renderProfileBadge();
+          api("/api/browser-data/profile", { method: "POST", body: googleProfile }).catch(() => {});
+          go("https://accounts.google.com/Logout");
+        },
+      });
+    } else {
+      items.push({ label: "Not signed in to Google", icon: "○", disabled: true });
+      items.push({ label: "Sign in to Google", icon: "→", action: () => go("https://accounts.google.com/") });
+    }
+    if (usesNative() && st.running && originLogins.length > 0) {
+      items.push("-");
+      for (const entry of originLogins.slice(0, 6)) {
+        const tag = entry.conflict ? " (Duplicate)" : "";
+        items.push({
+          label: `Autofill: ${entry.username || entry.name}${tag}`,
+          icon: "🔑",
+          action: () => autofillLoginById(entry.id),
+        });
+      }
+    }
+    items.push("-");
+    items.push({ label: "Passwords & Autofill…", icon: "🔑", action: () => openOptionsPage?.("browser_import") });
+    items.push({ label: "Import from other browsers…", icon: "⬇", action: () => openOptionsPage?.("browser_import") });
+    items.push({ label: "New Private Tab", icon: "🕶", hint: "Ctrl+Shift+N", action: () => runBrAction("private") });
+    return items;
+  }
+
+  function renderProfilePopover() {
+    const items = buildProfileMenuItems();
+    const rows = items.map((it, idx) => {
+      if (it === "-") return '<div class="br-mp-sep"></div>';
+      const dis = it.disabled ? " disabled" : "";
+      const ico = it.icon ? `<span class="br-mp-ico">${esc(it.icon)}</span>` : '<span class="br-mp-ico"></span>';
+      const hint = it.hint ? `<span class="br-mp-hint">${esc(it.hint)}</span>` : "";
+      return `<button type="button" class="br-mp-item" role="menuitem" data-br-pitem="${idx}"${dis}>${ico}<span class="br-mp-lbl">${esc(it.label)}</span>${hint}</button>`;
+    }).join("");
+    morePop.innerHTML = `<div class="br-mp-sec">${rows}</div>`;
+    morePop._profileItems = items;
+  }
+
+  function openProfileMenu() {
+    if (profileCtxJustClosed) { profileCtxJustClosed = false; return; }
+    if (moreOpen && morePopMode === "profile") { closeMoreMenu(); return; }
+    closeMoreMenu();
+    data.closeAllOverlays({ keepFind: true });
+    if (typeof openOverlayMenu === "function" && liveStageInfo()) {
+      const pbtn = addrBarEl.querySelector('[data-br="profile"]');
+      const br = pbtn?.getBoundingClientRect?.();
+      const x = br ? Math.round(br.right - 252) : 120;
+      const y = br ? Math.round(barLayout.addrEdge === "bottom" ? Math.max(8, br.top - 320) : br.bottom + 4) : 72;
+      if (openOverlayMenu(buildProfileMenuItems(), x, y)) {
+        profileCtxOpen = true;
+        return;
+      }
+    }
+    morePopMode = "profile";
+    moreOpen = true;
+    renderProfilePopover();
+    morePop.hidden = false;
+    addrBarEl.querySelector('[data-br="profile"]')?.setAttribute("aria-expanded", "true");
+    positionMoreMenu(addrBarEl.querySelector('[data-br="profile"]'));
+    if (view?.loaded) airspace?.soon();
+  }
+
+  function positionMoreMenu(anchorBtn = null) {
+    const moreBtn = anchorBtn || addrBarEl.querySelector('[data-br="more"]');
     if (!moreBtn || morePop.hidden) return;
     const z = cssZoom(root) || 1;
     const rr = root.getBoundingClientRect();
@@ -563,6 +751,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const had = Boolean(overlayMenuCbs);
     overlayMenuCbs = null;
     moreCtxOpen = false;
+    profileCtxOpen = false;
     if (had && usesNative() && view?.loaded) {
       view.nav("hide_menu").catch(() => {});
     }
@@ -663,7 +852,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   function openMoreMenu() {
     if (moreCtxJustClosed) { moreCtxJustClosed = false; return; }
-    if (moreOpen) { closeMoreMenu(); return; }
+    if (moreOpen && morePopMode === "more") { closeMoreMenu(); return; }
+    closeMoreMenu();
     data.closeAllOverlays({ keepFind: true });
     if (typeof openOverlayMenu === "function" && liveStageInfo()) {
       const moreBtn = addrBarEl.querySelector('[data-br="more"]');
@@ -675,6 +865,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         return;
       }
     }
+    morePopMode = "more";
     moreOpen = true;
     renderMoreMenu();
     morePop.hidden = false;
@@ -688,6 +879,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     moreOpen = false;
     morePop.hidden = true;
     addrBarEl.querySelector('[data-br="more"]')?.setAttribute("aria-expanded", "false");
+    addrBarEl.querySelector('[data-br="profile"]')?.setAttribute("aria-expanded", "false");
     if (view?.loaded) airspace?.soon();
   }
 
@@ -1268,7 +1460,20 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const cb = overlayMenuCbs;
       overlayMenuCbs = null;
       moreCtxOpen = false;
+      profileCtxOpen = false;
       cb?.onClose?.();
+    } else if (ev.kind === "google_profile") {
+      if (!t.private) {
+        googleProfile = {
+          signedIn: Boolean(ev.signedIn),
+          name: String(ev.name || ""),
+          email: String(ev.email || ""),
+          avatarUrl: String(ev.avatarUrl || ""),
+          updatedAt: Date.now(),
+        };
+        renderProfileBadge();
+        api("/api/browser-data/profile", { method: "POST", body: googleProfile }).catch(() => {});
+      }
     } else if (ev.kind === "pane_middle" && typeof ev.combo === "string") {
       onPaneMiddleClick?.(ev.combo);
     } else if (ev.kind === "lens") {
@@ -1493,7 +1698,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   document.addEventListener("pointerdown", (e) => {
     pointerInside = root.contains(e.target);
     if (moreCtxOpen && e.target.closest('[data-br="more"]')) { moreCtxOpen = false; moreCtxJustClosed = true; }
-    if (moreOpen && !morePop.contains(e.target) && !e.target.closest('[data-br="more"]')) closeMoreMenu();
+    if (profileCtxOpen && e.target.closest('[data-br="profile"]')) { profileCtxOpen = false; profileCtxJustClosed = true; }
+    if (moreOpen && !morePop.contains(e.target) && !e.target.closest('[data-br="more"]') && !e.target.closest('[data-br="profile"]')) closeMoreMenu();
   }, { capture: true, passive: true });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && active && moreOpen) { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); return; }
@@ -1616,7 +1822,9 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     errBox.hidden = !st.error;
     errBox.textContent = st.error || "";
     root.dataset.running = st.running ? "1" : "0";
-    renderMoreMenu();
+    renderProfileBadge();
+    refreshVaultForCurrentUrl(st.url || tab.url);
+    if (morePopMode === "more") renderMoreMenu();
   }
 
   // ---- frames (latest wins; a frame arriving mid-decode replaces the queued one)
@@ -1851,9 +2059,23 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       setBarLayout({ tabsEdge: curEdge, addrEdge: curEdge, stacked: wantStack, stackOrder: "tabs-first", splitPct: 50 });
       return;
     }
+    const pitem = e.target.closest("[data-br-pitem]");
+    if (pitem && morePop._profileItems) {
+      const idx = Number(pitem.dataset.brPitem);
+      const it = morePop._profileItems[idx];
+      closeMoreMenu();
+      it?.action?.();
+      return;
+    }
     const b = e.target.closest("[data-br]"); if (!b || b.disabled || b.type === "submit") return;
     const k = b.dataset.br;
     if (k === "more") { openMoreMenu(); return; }
+    if (k === "profile") { openProfileMenu(); return; }
+    if (k === "vault-fill") {
+      if (originLogins.length === 1) { autofillLoginById(originLogins[0].id); return; }
+      openProfileMenu();
+      return;
+    }
     const fromMore = morePop.contains(b);
     if (fromMore && k !== "toggle-bbar" && k !== "toggle-bar-autohide" && k !== "toggle-top-autohide" && k !== "toggle-page-dock" && k !== "reset-bar" && k !== "unshut-tabs" && k !== "unshut-addr") closeMoreMenu();
     await runBrAction(k);
@@ -1882,14 +2104,19 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   applyBarLayout({ persistLayout: false });
   render();
   data.loadAll();
+  renderProfileBadge();
+  loadGoogleProfile();
 
   return {
     /** Panel shown / hidden: the live stream only runs while visible. */
     setActive(on) {
       active = Boolean(on);
       syncHome();
-      if (active) document.body.dataset.browserVisible = "1";
-      else delete document.body.dataset.browserVisible;
+      if (active) {
+        document.body.dataset.browserVisible = "1";
+        lastVaultOrigin = "";
+        refreshVaultForCurrentUrl(st.url || front()?.url);
+      } else delete document.body.dataset.browserVisible;
       if (!active && fullscreen && usesNative()) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
       if (!active) { closeMoreMenu(); data.closeAllOverlays(); }
       if (view) view.setActive(active && nativeOn);

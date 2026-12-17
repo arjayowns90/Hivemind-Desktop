@@ -171,4 +171,71 @@
 
   Object.defineProperty(window, '__hmdPageState', { value: Object.freeze({ flush, restore, doc }), configurable: false, writable: false });
   post('hmd_page_hello:' + JSON.stringify({ doc, url: location.href }));
+
+  // ---- v1.3.16 live Google profile badge sync (top-level Google / YouTube / Gmail pages only; public DOM only)
+  const isGoogleSurface = () => /(^|\.)(google|youtube|gmail)\.com$/i.test(location.hostname);
+  if (isGoogleSurface()) {
+    let lastGp = '';
+    const isGoogleAvatar = (src) => /^https:\/\/([a-z0-9-]+\.)*(googleusercontent\.com|ggpht\.com)\//i.test(String(src || ''));
+    const parseAria = (aria) => {
+      const s = String(aria || '').replace(/\s+/g, ' ').trim();
+      const emailM = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/.exec(s);
+      const email = emailM ? emailM[1] : '';
+      let name = s.replace(/^Google Account:\s*/i, '').replace(/\([^)]*@[^)]*\)/g, '').replace(email, '').trim();
+      if (/^account$/i.test(name)) name = '';
+      return { name: name.slice(0, 120), email: email.slice(0, 160) };
+    };
+    const scanGoogleProfile = () => {
+      try {
+        if (/^accounts\.google\.com$/i.test(location.hostname) && /^\/Logout\b/i.test(location.pathname)) {
+          const payload = JSON.stringify({ signedIn: false, name: '', email: '', avatarUrl: '' });
+          if (payload !== lastGp) { lastGp = payload; post('hmd_google_profile:' + payload); }
+          return;
+        }
+        let avatarUrl = '';
+        let name = '';
+        let email = '';
+        const acctEl = document.querySelector('a[aria-label*="Google Account:"], button[aria-label*="Google Account:"]');
+        if (acctEl) {
+          const parsed = parseAria(acctEl.getAttribute('aria-label'));
+          name = parsed.name; email = parsed.email;
+          const img = acctEl.querySelector('img[src]');
+          if (img && isGoogleAvatar(img.src)) avatarUrl = img.src;
+        }
+        if (!avatarUrl) {
+          const ytImg = document.querySelector('#avatar-btn img[src], ytd-topbar-menu-button-renderer #img[src], a.gb_B img[src], img.gbii[src]');
+          if (ytImg && isGoogleAvatar(ytImg.src)) {
+            avatarUrl = ytImg.src;
+            const parentAria = ytImg.closest('[aria-label]')?.getAttribute('aria-label') || ytImg.getAttribute('alt') || '';
+            if (!name && !email && parentAria) {
+              const p = parseAria(parentAria);
+              if (p.email || (p.name && !/avatar|profile|account/i.test(p.name))) { name = p.name; email = p.email; }
+            }
+          }
+        }
+        if (avatarUrl || email) {
+          const payload = JSON.stringify({ signedIn: true, name, email, avatarUrl });
+          if (payload !== lastGp) { lastGp = payload; post('hmd_google_profile:' + payload); }
+          return;
+        }
+        const signInBtn = document.querySelector('a[href*="accounts.google.com/ServiceLogin"], ytd-button-renderer a[href*="ServiceLogin"], a.gb_Ta[href*="ServiceLogin"]');
+        if (signInBtn && signInBtn.offsetParent !== null) {
+          const payload = JSON.stringify({ signedIn: false, name: '', email: '', avatarUrl: '' });
+          if (payload !== lastGp) { lastGp = payload; post('hmd_google_profile:' + payload); }
+        }
+      } catch {}
+    };
+    let gpTimer = 0;
+    const scheduleGp = (ms) => { clearTimeout(gpTimer); gpTimer = setTimeout(scanGoogleProfile, ms); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => scheduleGp(300), { once: true });
+    else scheduleGp(300);
+    window.addEventListener('load', () => scheduleGp(500), { once: true });
+    window.addEventListener('yt-navigate-finish', () => scheduleGp(400));
+    try {
+      const gpMo = new MutationObserver(() => scheduleGp(600));
+      const rootNode = document.documentElement || document;
+      gpMo.observe(rootNode, { childList: true, subtree: true });
+      setTimeout(() => { try { gpMo.disconnect(); } catch {} }, 25000);
+    } catch {}
+  }
 })();

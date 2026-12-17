@@ -51,15 +51,20 @@
   ${EndIf}
 !macroend
 
+; Append "ID" to the JSON array body in VAR_JSON when CB is checked (comma only between items).
+!macro HMD_APPEND_JSON VAR_JSON CB ID
+  ${NSD_GetState} ${CB} $R0
+  ${If} $R0 == ${BST_CHECKED}
+    ${If} ${VAR_JSON} != ""
+      StrCpy ${VAR_JSON} "${VAR_JSON},"
+    ${EndIf}
+    StrCpy ${VAR_JSON} '${VAR_JSON}"${ID}"'
+  ${EndIf}
+!macroend
+
 ; Append "ID" to the JSON array body in $HmdJson when VAR is checked (comma only between items).
 !macro HMD_APPEND_CLI VAR ID
-  ${NSD_GetState} ${VAR} $R0
-  ${If} $R0 == ${BST_CHECKED}
-    ${If} $HmdJson != ""
-      StrCpy $HmdJson "$HmdJson,"
-    ${EndIf}
-    StrCpy $HmdJson '$HmdJson"${ID}"'
-  ${EndIf}
+  !insertmacro HMD_APPEND_JSON $HmdJson ${VAR} "${ID}"
 !macroend
 
 ; OUT = 1 when the folder DIR exists (read-only IfFileExists on DIR\*.*).
@@ -193,6 +198,7 @@
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom CliSelectPageCreate CliSelectPageLeave
   Page custom ChatImportPageCreate ChatImportPageLeave
+  Page custom BrowserImportPageCreate BrowserImportPageLeave
 
   Var HmdDialog
   Var HmdJson
@@ -233,6 +239,27 @@
   Var HmdImpPathClaude
   Var HmdImpPathCodex
   Var HmdImpPathAgy
+  ; v1.3.16 "Import Browser Data" page (pre-selected detected desktop browsers)
+  Var HmdBrDialog
+  Var HmdBrJson
+  Var HmdBrBm
+  Var HmdBrHist
+  Var HmdBrDetChrome
+  Var HmdBrDetEdge
+  Var HmdBrDetOperaGx
+  Var HmdBrDetOpera
+  Var HmdBrDetBrave
+  Var HmdBrDetVivaldi
+  Var HmdBrDetFirefox
+  Var HmdBrCbChrome
+  Var HmdBrCbEdge
+  Var HmdBrCbOperaGx
+  Var HmdBrCbOpera
+  Var HmdBrCbBrave
+  Var HmdBrCbVivaldi
+  Var HmdBrCbFirefox
+  Var HmdBrCbBm
+  Var HmdBrCbHist
 
   ; Pure-NSIS JSON string escape. Usage: Push "text" / Call HmdJsonEscape / Pop $out.
   ; Backslash becomes two backslashes, a double quote becomes backslash + quote; everything else is copied as is.
@@ -292,13 +319,19 @@
     ${If} $HmdLocal != "true"
       StrCpy $HmdLocal "false"
     ${EndIf}
+    ${If} $HmdBrBm != "false"
+      StrCpy $HmdBrBm "true"
+    ${EndIf}
+    ${If} $HmdBrHist != "false"
+      StrCpy $HmdBrHist "true"
+    ${EndIf}
     !insertmacro HMD_USER_CONTEXT
     CreateDirectory "$APPDATA\HivemindDesktop"
     ClearErrors
     FileOpen $R2 "$APPDATA\HivemindDesktop\installer_preset.json" w
     ${IfNot} ${Errors}
       FileWriteWord $R2 0xFEFF
-      FileWriteUTF16LE $R2 '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"}}$\r$\n'
+      FileWriteUTF16LE $R2 '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"},"browserImport":{"browsers":[$HmdBrJson],"bookmarks":$HmdBrBm,"history":$HmdBrHist}}$\r$\n'
       FileClose $R2
     ${EndIf}
     !insertmacro HMD_RESTORE_CONTEXT
@@ -605,6 +638,84 @@
     !insertmacro HMD_IMPORT_READ $HmdImpPathAgy $HmdImpCbAgy $HmdImpTxAgy
     Call HmdWritePreset
     Pop $R1
+    Pop $R0
+  FunctionEnd
+
+  Function BrowserImportPageCreate
+    IfSilent 0 +2
+      Abort
+    ${If} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      Abort
+    ${EndIf}
+    !insertmacro MUI_HEADER_TEXT "Import Browser Data" "Merge bookmarks and history from your other browsers into Hivemind Desktop's built-in browser."
+
+    !insertmacro HMD_USER_CONTEXT
+    !insertmacro HMD_DETECT_DIR $HmdBrDetChrome "$LOCALAPPDATA\Google\Chrome\User Data"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetEdge "$LOCALAPPDATA\Microsoft\Edge\User Data"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetOperaGx "$APPDATA\Opera Software\Opera GX Stable"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetOpera "$APPDATA\Opera Software\Opera Stable"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetBrave "$LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetVivaldi "$LOCALAPPDATA\Vivaldi\User Data"
+    !insertmacro HMD_DETECT_DIR $HmdBrDetFirefox "$APPDATA\Mozilla\Firefox\Profiles"
+    !insertmacro HMD_RESTORE_CONTEXT
+
+    nsDialogs::Create 1018
+    Pop $HmdBrDialog
+    ${If} $HmdBrDialog == error
+      Abort
+    ${EndIf}
+
+    ${NSD_CreateLabel} 0 0 100% 14u "Detected browsers are pre-selected. Untick any browser you do not want to import:"
+    Pop $R0
+
+    !insertmacro HMD_CHECKBOX $HmdBrCbChrome $HmdBrDetChrome 0 18u 146u "Google Chrome"
+    !insertmacro HMD_CHECKBOX $HmdBrCbEdge $HmdBrDetEdge 0 33u 146u "Microsoft Edge"
+    !insertmacro HMD_CHECKBOX $HmdBrCbOperaGx $HmdBrDetOperaGx 0 48u 146u "Opera GX"
+    !insertmacro HMD_CHECKBOX $HmdBrCbOpera $HmdBrDetOpera 0 63u 146u "Opera"
+    !insertmacro HMD_CHECKBOX $HmdBrCbBrave $HmdBrDetBrave 150u 18u 146u "Brave"
+    !insertmacro HMD_CHECKBOX $HmdBrCbVivaldi $HmdBrDetVivaldi 150u 33u 146u "Vivaldi"
+    !insertmacro HMD_CHECKBOX $HmdBrCbFirefox $HmdBrDetFirefox 150u 48u 146u "Mozilla Firefox"
+
+    ${NSD_CreateCheckbox} 0 84u 146u 12u "Import Bookmarks"
+    Pop $HmdBrCbBm
+    ${NSD_Check} $HmdBrCbBm
+    ${NSD_CreateCheckbox} 150u 84u 146u 12u "Import Browsing History"
+    Pop $HmdBrCbHist
+    ${NSD_Check} $HmdBrCbHist
+
+    ${NSD_CreateLabel} 0 102u 100% 30u "All ticked browsers merge into one unified browser experience on first launch (duplicates with different info stay tagged). Saved passwords can be imported via CSV anytime in Options > Browser Import & Passwords."
+    Pop $R0
+
+    nsDialogs::Show
+  FunctionEnd
+
+  Function BrowserImportPageLeave
+    Push $R0
+    StrCpy $HmdBrJson ""
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbChrome "chrome"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbEdge "edge"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbOperaGx "opera_gx"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbOpera "opera"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbBrave "brave"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbVivaldi "vivaldi"
+    !insertmacro HMD_APPEND_JSON $HmdBrJson $HmdBrCbFirefox "firefox"
+
+    ${NSD_GetState} $HmdBrCbBm $R0
+    ${If} $R0 == ${BST_CHECKED}
+      StrCpy $HmdBrBm "true"
+    ${Else}
+      StrCpy $HmdBrBm "false"
+    ${EndIf}
+
+    ${NSD_GetState} $HmdBrCbHist $R0
+    ${If} $R0 == ${BST_CHECKED}
+      StrCpy $HmdBrHist "true"
+    ${Else}
+      StrCpy $HmdBrHist "false"
+    ${EndIf}
+
+    Call HmdWritePreset
     Pop $R0
   FunctionEnd
 !macroend

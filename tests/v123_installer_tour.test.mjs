@@ -71,9 +71,10 @@ function customChatDirs() {
 const nsisEscape = (s) => { let out = ""; for (const ch of s) out += ch === BS ? BS + BS : ch === '"' ? BS + '"' : ch; return out; };
 /** The exact FileWriteUTF16LE template from hooks.nsh, filled the way NSIS fills it. */
 const presetTemplate = () => nsh.match(/FileWriteUTF16LE \$R2 '([^']+)\$\\r\$\\n'/)[1];
-const fillTemplate = ({ ids = [], local = false, claude = "", codex = "", antigravity = "", upgrade = false } = {}) => presetTemplate()
+const fillTemplate = ({ ids = [], local = false, claude = "", codex = "", antigravity = "", upgrade = false, browsers = [], bookmarks = true, history = true } = {}) => presetTemplate()
   .replace("$HmdJson", ids.map((i) => `"${i}"`).join(",")).replace("$HmdLocal", local ? "true" : "false").replace("$R6", upgrade ? "true" : "false")
-  .replace("$R3", nsisEscape(claude)).replace("$R4", nsisEscape(codex)).replace("$R5", nsisEscape(antigravity));
+  .replace("$R3", nsisEscape(claude)).replace("$R4", nsisEscape(codex)).replace("$R5", nsisEscape(antigravity))
+  .replace("$HmdBrJson", browsers.map((b) => `"${b}"`).join(",")).replace("$HmdBrBm", bookmarks ? "true" : "false").replace("$HmdBrHist", history ? "true" : "false");
 const utf16File = (file, text) => fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text + "\r\n", "utf16le")]));
 
 // ============================================================ NSIS page
@@ -134,7 +135,7 @@ describe("v1.2.3 installer: NSIS 'Import Chats from Other CLIs' page", () => {
     assert.match(w, /FileOpen \$R2 "\$APPDATA\\HivemindDesktop\\installer_preset\.json" w/);
     assert.match(w, /FileWriteWord \$R2 0xFEFF\s+FileWriteUTF16LE \$R2 '/);
     for (const [v, r] of [["Claude", "R3"], ["Codex", "R4"], ["Agy", "R5"]]) assert.match(w, new RegExp(`Push \\$HmdImpPath${v}\\s+Call HmdJsonEscape\\s+Pop \\$${r}`));
-    assert.equal(presetTemplate(), '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"}}');
+    assert.equal(presetTemplate(), '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"},"browserImport":{"browsers":[$HmdBrJson],"bookmarks":$HmdBrBm,"history":$HmdBrHist}}');
   });
 
   test("pure-NSIS JSON escape helper: backslash -> \\\\, quote -> \\\", balanced stack", () => {
@@ -521,7 +522,7 @@ describe("v1.2.3 Welcome card + Quick Tour", () => {
   });
 
   test("Replay Quick Tour: Settings › Window, Tray & Startup button + Quick Search (Ctrl+K) action", () => {
-    assert.match(settingsJs, /<button type="button" class="btn" data-wtour>▶ Replay Quick Tour<\/button>/);
+    assert.match(settingsJs, /<button type="button" class="btn(?: sm)?" data-wtour>▶ Replay Quick Tour<\/button>/);
     assert.match(settingsJs, /c\.querySelector\("\[data-wtour\]"\)\.onclick = \(\) => \{ close(?:Now)?\(\); tour\?\.replay\(\); \};/);
     assert.match(app, /tour: \{ replay: \(\) => replayTour\(\) \}/);
     assert.match(app, /\{ kind: "action", label: "Replay Quick Tour", keywords: "[^"]*tour[^"]*", run: \(\) => replayTour\(\) \}/);
@@ -546,9 +547,9 @@ describe("v1.2.3 Wave 3: docs, version and privacy", () => {
 
   test("version stays 1.3.0 everywhere; zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.15");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.15");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.15"$/m);
+    assert.equal(pkg.version, "1.3.16");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.16");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.16"$/m);
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) assert.equal(pkg[k], undefined, k);
     assert.match(pkg.scripts.test, /tests\/v123_installer_tour\.test\.mjs/);
   });

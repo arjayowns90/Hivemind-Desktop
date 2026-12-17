@@ -175,6 +175,7 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   openOverlayMenu: (items, x, y) => (OVERLAY_MENU_SUPPORTED() ? ctxMenu.open(items, x, y) : false),
   getTopBarAutoHide: () => Boolean(topBarAutoHide?.enabled),
   toggleTopBarAutoHide: () => topBarAutoHide?.toggle(),
+  openOptionsPage: (id) => settings.open(id),
   onPaneDrag: (e, handle) => dock?.beginDrag("browser", e, handle, { body: true }),
   onPaneMiddleClick: (combo) => {
     const pane = $("#view-browser")?.closest(".dock-pane");

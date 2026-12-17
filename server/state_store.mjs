@@ -1307,10 +1307,25 @@ export const PRESET_PROVIDER_MAP = Object.freeze({
   aider: Object.freeze(["aider"]), opencode: Object.freeze(["opencode"]), local: Object.freeze(["ollama", "lmstudio"]),
 });
 
+/** Browser ids the Windows installer's "Import Browser Data" page can select (v1.3.16). */
+export const PRESET_BROWSER_KEYS = Object.freeze(["chrome", "edge", "opera_gx", "opera", "brave", "vivaldi", "firefox"]);
+
+function normalizePresetBrowserImport(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const browsers = Array.isArray(v.browsers)
+    ? PRESET_BROWSER_KEYS.filter((k) => v.browsers.includes(k))
+    : [];
+  return {
+    browsers,
+    bookmarks: v.bookmarks !== false,
+    history: v.history !== false,
+  };
+}
+
 /**
- * Validate a parsed installer preset. Returns { selectedClis, localModels, applied, chatImport? } or null when unusable.
+ * Validate a parsed installer preset. Returns { selectedClis, localModels, applied, chatImport?, browserImport? } or null when unusable.
  * v1.2.3: optional chatImport { claude, codex, antigravity } folder paths from the "Import Chats from Other CLIs" page;
- * unusable paths become "" (never fatal), and the key is only present when the installer wrote it.
+ * v1.3.16: optional browserImport { browsers, bookmarks, history } from the "Import Browser Data" page.
  */
 export function parseInstallerPreset(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.selectedClis)) return null;
@@ -1318,6 +1333,8 @@ export function parseInstallerPreset(raw) {
   const out = { selectedClis, localModels: raw.localModels === true, applied: raw.applied === true };
   if (raw.upgrade === true) out.upgrade = true; // v1.2.3: in-place upgrade -> keep the user's routing, apply chatImport only
   if (raw.chatImport && typeof raw.chatImport === "object" && !Array.isArray(raw.chatImport)) out.chatImport = migrateChatImportDirs(raw.chatImport);
+  const bimp = normalizePresetBrowserImport(raw.browserImport);
+  if (bimp && bimp.browsers.length && (bimp.bookmarks || bimp.history)) out.browserImport = bimp;
   return out;
 }
 
@@ -1393,10 +1410,11 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
     st.settings.chatImportDirs = dirs;
     st.setupPreset = { ...st.setupPreset, chatImport: { sources: IMPORT_SOURCES.filter((k) => chatImport[k]), imported: 0, skipped: 0, pending: true } };
   }
+  const browserImport = preset.browserImport && preset.browserImport.browsers.length ? preset.browserImport : null;
   store.save();
   let markError = null;
   try { writeJsonAtomic(presetPath, { ...raw, version: raw.version ?? 1, applied: true, appliedAt }); } catch (e) { markError = String(e?.message || e); }
-  return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, markError };
+  return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, ...(browserImport ? { browserImport } : {}), markError };
 }
 
 export class StateStore {

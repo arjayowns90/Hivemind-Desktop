@@ -165,7 +165,9 @@ export function createBrowserData(root, {
       ...rootItems.map((b) => {
         const fav = b.favicon ? faviconSrc(b.favicon, withToken) : "";
         const ico = fav ? `<img src="${esc(fav)}" alt="" referrerpolicy="no-referrer">` : "★";
-        return `<button type="button" class="br-bchip" data-bm-id="${esc(b.id)}" data-bm-url="${esc(b.url)}" title="${esc(b.title)} — ${esc(b.url)}">${ico}<span>${esc(b.title || hostOf(b.url) || b.url)}</span></button>`;
+        const tip = `${b.title} — ${b.url}${b.conflict ? ` (${b.conflict}${b.conflictSource ? ` · ${b.conflictSource}` : ""})` : ""}`;
+        const badge = b.conflict ? `<span class="bi-conflict" style="margin-left:4px">${esc(b.conflict)}</span>` : "";
+        return `<button type="button" class="br-bchip" data-bm-id="${esc(b.id)}" data-bm-url="${esc(b.url)}" title="${esc(tip)}">${ico}<span>${esc(b.title || hostOf(b.url) || b.url)}</span>${badge}</button>`;
       }),
     ];
     bbar.innerHTML = chips.join("");
@@ -182,7 +184,7 @@ export function createBrowserData(root, {
       <div class="br-pop-head"><span>📁 ${esc(folderName)}</span><button type="button" class="br-pop-x" data-brd="close-pop">×</button></div>
       <div class="br-pop-list">${list.length ? list.map((b) => `
         <div class="br-pop-row">
-          <button type="button" class="br-pop-link" data-bm-open="${esc(b.url)}">${esc(b.title || hostOf(b.url))}</button>
+          <button type="button" class="br-pop-link" data-bm-open="${esc(b.url)}" title="${esc(b.url)}">${esc(b.title || hostOf(b.url))}${b.conflict ? ` <span class="bi-conflict">${esc(b.conflict)}</span>` : ""}</button>
           <button type="button" class="br-pop-del" data-bm-del="${esc(b.id)}" title="Delete">×</button>
         </div>`).join("") : '<div class="br-empty">Empty folder</div>'}
       </div>`;

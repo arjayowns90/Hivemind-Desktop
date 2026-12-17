@@ -71,7 +71,8 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
   test("every CLI gets a checkbox (detected ones pre-checked + tagged) and its id in the JSON", () => {
     assert.match(nsh, /"\$\{LABEL\} \(detected\)"[\s\S]*?\$\{NSD_Check\}/);
     for (const id of PRESET_CLI_KEYS) assert.match(nsh, new RegExp(`HMD_APPEND_CLI \\$HmdCb\\w+ "${id}"`), id);
-    assert.equal((nsh.match(/!insertmacro HMD_CHECKBOX /g) || []).length, 8);
+    const cliPage = nsh.match(/Function CliSelectPageCreate([\s\S]*?)FunctionEnd/)[1];
+    assert.equal((cliPage.match(/!insertmacro HMD_CHECKBOX /g) || []).length, 8);
     assert.deepEqual([...PRESET_CLI_KEYS].sort(), [...KNOWN_CLIS].sort(), "installer ids == discovery's CLI ids");
   });
 
@@ -85,15 +86,15 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
   });
 
   test("JSON written is valid for 0, 1 and all checked boxes (simulates the NSIS comma logic)", () => {
-    // v1.2.3: one shared writer (HmdWritePreset, UTF-16LE + BOM) also carries the optional chatImport folders.
+    // v1.3.16: one shared writer (HmdWritePreset, UTF-16LE + BOM) carries chatImport + browserImport.
     const tpl = nsh.match(/FileWriteUTF16LE \$R2 '([^']+)\$\\r\$\\n'/)[1];
-    assert.equal(tpl, '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"}}');
-    const append = nsh.match(/!macro HMD_APPEND_CLI VAR ID([\s\S]*?)!macroend/)[1];
-    assert.match(append, /\$\{If\} \$HmdJson != ""\s+StrCpy \$HmdJson "\$HmdJson,"\s+\$\{EndIf\}\s+StrCpy \$HmdJson '\$HmdJson"\$\{ID\}"'/);
-    const build = (ids, local) => { let j = ""; for (const id of ids) { if (j !== "") j += ","; j += `"${id}"`; } return tpl.replace("$HmdJson", j).replace("$HmdLocal", local ? "true" : "false").replace(/\$R[345]/g, "").replace("$R6", "false"); };
+    assert.equal(tpl, '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"},"browserImport":{"browsers":[$HmdBrJson],"bookmarks":$HmdBrBm,"history":$HmdBrHist}}');
+    const appendJson = nsh.match(/!macro HMD_APPEND_JSON VAR_JSON CB ID([\s\S]*?)!macroend/)[1];
+    assert.match(appendJson, /\$\{If\} \$\{VAR_JSON\} != ""\s+StrCpy \$\{VAR_JSON\} "\$\{VAR_JSON\},"\s+\$\{EndIf\}\s+StrCpy \$\{VAR_JSON\} '\$\{VAR_JSON\}"\$\{ID\}"'/);
+    const build = (ids, local) => { let j = ""; for (const id of ids) { if (j !== "") j += ","; j += `"${id}"`; } return tpl.replace("$HmdJson", j).replace("$HmdLocal", local ? "true" : "false").replace(/\$R[345]/g, "").replace("$R6", "false").replace("$HmdBrJson", "").replace("$HmdBrBm", "true").replace("$HmdBrHist", "true"); };
     for (const [ids, local] of [[[], false], [["claude"], true], [[...PRESET_CLI_KEYS], true]]) {
       const parsed = JSON.parse(build(ids, local));
-      assert.deepEqual(parsed, { version: 1, applied: false, upgrade: false, selectedClis: ids, localModels: local, chatImport: { claude: "", codex: "", antigravity: "" } });
+      assert.deepEqual(parsed, { version: 1, applied: false, upgrade: false, selectedClis: ids, localModels: local, chatImport: { claude: "", codex: "", antigravity: "" }, browserImport: { browsers: [], bookmarks: true, history: true } });
       assert.deepEqual(parseInstallerPreset(parsed), { selectedClis: ids, localModels: local, applied: false, chatImport: { claude: "", codex: "", antigravity: "" } });
     }
   });

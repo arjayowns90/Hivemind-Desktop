@@ -602,6 +602,87 @@ fn parse_page_msg(msg: &str) -> Option<Value> {
 
 /// v1.3.12 page memory: the host's restore plan `{doc, t, sx, sy}` -> the script that hands it to the page.
 /// Only checked numbers and the document token ever reach the page.
+fn is_trusted_google_source(url: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(url) else { return false };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else { return false };
+    let h = host.to_ascii_lowercase();
+    h == "google.com"
+        || h.ends_with(".google.com")
+        || h == "youtube.com"
+        || h.ends_with(".youtube.com")
+        || h == "gmail.com"
+        || h.ends_with(".gmail.com")
+}
+
+fn is_trusted_google_avatar(url: &str) -> bool {
+    if url.is_empty() {
+        return true;
+    }
+    if url.len() > 2048 {
+        return false;
+    }
+    let Ok(parsed) = tauri::Url::parse(url) else { return false };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else { return false };
+    let h = host.to_ascii_lowercase();
+    h == "googleusercontent.com" || h.ends_with(".googleusercontent.com") || h.ends_with(".ggpht.com")
+}
+
+/// v1.3.16: validate a live Google profile badge update from top-level Google/YouTube/Gmail pages only.
+fn parse_google_profile_msg(msg: &str, source_url: &str) -> Option<Value> {
+    let rest = msg.strip_prefix("hmd_google_profile:")?;
+    if rest.len() > 4096 || !is_trusted_google_source(source_url) {
+        return None;
+    }
+    let v: Value = serde_json::from_str(rest).ok()?;
+    let signed_in = v.get("signedIn").and_then(Value::as_bool)?;
+    if !signed_in {
+        return Some(json!({
+            "kind": "google_profile",
+            "signedIn": false,
+            "name": "",
+            "email": "",
+            "avatarUrl": "",
+        }));
+    }
+    let avatar = v.get("avatarUrl").and_then(Value::as_str).unwrap_or("").trim();
+    if !is_trusted_google_avatar(avatar) {
+        return None;
+    }
+    let name: String = v.get("name").and_then(Value::as_str).unwrap_or("").trim().chars().take(120).collect();
+    let email: String = v.get("email").and_then(Value::as_str).unwrap_or("").trim().chars().take(160).collect();
+    Some(json!({
+        "kind": "google_profile",
+        "signedIn": true,
+        "name": name,
+        "email": email,
+        "avatarUrl": avatar,
+    }))
+}
+
+/// v1.3.16: build safe 1-click autofill JS for visible username/email + password inputs on the active page.
+fn autofill_js(query: &str) -> Option<String> {
+    if query.len() > 4096 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(query).ok()?;
+    let user = v.get("username").and_then(Value::as_str).unwrap_or("");
+    let pass = v.get("password").and_then(Value::as_str).unwrap_or("");
+    if user.is_empty() && pass.is_empty() {
+        return None;
+    }
+    let u_json = serde_json::to_string(user).ok()?;
+    let p_json = serde_json::to_string(pass).ok()?;
+    Some(format!(
+        r#"(function(){{try{{var u={u_json},p={p_json};var setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');var setVal=function(el,val){{if(!el)return;el.focus();if(setter&&setter.set)setter.set.call(el,val);else el.value=val;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));}};var vis=function(el){{if(!el||el.disabled||el.readOnly)return false;var r=el.getBoundingClientRect();return r.width>10&&r.height>10&&getComputedStyle(el).visibility!=='hidden';}};var pws=[].slice.call(document.querySelectorAll('input[type="password"]')).filter(vis);var pw=pws[0]||null;var scope=(pw&&pw.form)||document;var users=[].slice.call(scope.querySelectorAll('input[type="email"],input[type="text"],input[type="tel"],input:not([type])')).filter(function(el){{if(!vis(el))return false;if(pw&&el===pw)return false;var t=(el.name+' '+el.id+' '+(el.autocomplete||'')+' '+(el.placeholder||'')).toLowerCase();return !/(search|query|captcha|otp|code|searchbox)/.test(t);}});var userEl=null;if(pw&&users.length){{for(var i=users.length-1;i>=0;i--){{if(users[i].compareDocumentPosition(pw)&Node.DOCUMENT_POSITION_FOLLOWING){{userEl=users[i];break;}}}}}}if(!userEl)userEl=users[0]||null;if(u&&userEl)setVal(userEl,u);if(p&&pw)setVal(pw,p);}}catch{{}}}})();"#,
+    ))
+}
+
 fn page_restore_js(query: &str) -> Option<String> {
     if query.len() > 512 {
         return None;
@@ -1291,6 +1372,15 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                                 );
                             }
                         }
+                    }
+                    return Ok(());
+                }
+                // v1.3.16 live Google profile badge sync (top-level Google/YouTube/Gmail only, validated host + avatar URL)
+                if msg.starts_with("hmd_google_profile:") {
+                    let mut src_p = PWSTR::null();
+                    let src_url = core.Source(&mut src_p).map(|_| webview2_com::take_pwstr(src_p)).unwrap_or_default();
+                    if let Some(ev) = parse_google_profile_msg(&msg, &src_url) {
+                        emit(&lens_app, &lens_id, ev);
                     }
                     return Ok(());
                 }
@@ -2239,6 +2329,10 @@ pub fn browser_native_nav(
             let js = page_restore_js(query.as_deref().unwrap_or("")).ok_or_else(|| "invalid page state".to_string())?;
             view.eval(js).map_err(|e| e.to_string())
         }
+        "autofill" => {
+            let js = autofill_js(query.as_deref().unwrap_or("")).ok_or_else(|| "invalid autofill payload".to_string())?;
+            view.eval(js).map_err(|e| e.to_string())
+        }
         "page_bar_docking" => {
             let on = enabled.unwrap_or(true);
             view.eval(format!("try {{ window.__hmdPageDock && window.__hmdPageDock.setEnabled({on}); }} catch {{}}"))
@@ -2907,5 +3001,30 @@ mod tests {
         let mut active2 = Some(("t1".to_string(), "cafebabe".to_string()));
         assert_eq!(verify_menu_msg(&mut active2, "t1", "hmd_menu_close:cafebabe"), Some(MenuWebMsg::Close));
         assert!(active2.is_none());
+    }
+
+    #[test]
+    fn google_profile_msg_requires_trusted_google_host_and_avatar() {
+        let ok_msg = r#"hmd_google_profile:{"signedIn":true,"name":"Alex","email":"alex@example.com","avatarUrl":"https://lh3.googleusercontent.com/a/xyz=s64"}"#;
+        let parsed = parse_google_profile_msg(ok_msg, "https://www.youtube.com/watch?v=abc").unwrap();
+        assert_eq!(parsed["kind"], "google_profile");
+        assert_eq!(parsed["signedIn"], true);
+        assert_eq!(parsed["email"], "alex@example.com");
+        // Untrusted source page rejected
+        assert_eq!(parse_google_profile_msg(ok_msg, "https://evil.example/"), None);
+        // Untrusted avatar host rejected
+        let bad_av = r#"hmd_google_profile:{"signedIn":true,"name":"Alex","email":"a@example.com","avatarUrl":"https://evil.example/x.png"}"#;
+        assert_eq!(parse_google_profile_msg(bad_av, "https://www.google.com/"), None);
+        // Signed-out update accepted from Google
+        let out = parse_google_profile_msg(r#"hmd_google_profile:{"signedIn":false}"#, "https://accounts.google.com/Logout").unwrap();
+        assert_eq!(out["signedIn"], false);
+    }
+
+    #[test]
+    fn autofill_js_escapes_credentials_and_rejects_empty() {
+        assert_eq!(autofill_js(r#"{"username":"","password":""}"#), None);
+        let js = autofill_js(r#"{"username":"a@b.com","password":"p\"'\\</script>"}"#).unwrap();
+        assert!(js.contains("HTMLInputElement.prototype"));
+        assert!(!js.contains("p\"'\\</script>"), "password must stay JSON-escaped");
     }
 }

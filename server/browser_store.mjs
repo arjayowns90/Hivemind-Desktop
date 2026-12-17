@@ -221,6 +221,35 @@ export function parseBookmarksImport(rawText) {
   return out;
 }
 
+function cleanGoogleAvatarUrl(raw) {
+  const u = cleanHttpUrl(raw, 2048);
+  if (!u || !u.startsWith("https://")) return "";
+  try {
+    const host = new URL(u).hostname.toLowerCase();
+    if (host.endsWith(".googleusercontent.com") || host === "googleusercontent.com" || host.endsWith(".ggpht.com")) {
+      return u;
+    }
+  } catch { /* ignore */ }
+  return "";
+}
+
+export function normalizeGoogleProfile(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { signedIn: false, name: "", email: "", avatarUrl: "", updatedAt: 0 };
+  }
+  const signedIn = raw.signedIn === true;
+  if (!signedIn) {
+    return { signedIn: false, name: "", email: "", avatarUrl: "", updatedAt: Number(raw.updatedAt) || 0 };
+  }
+  return {
+    signedIn: true,
+    name: cleanText(raw.name || "", 120),
+    email: cleanText(raw.email || "", 160),
+    avatarUrl: cleanGoogleAvatarUrl(raw.avatarUrl || ""),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+  };
+}
+
 function defaultData() {
   return {
     v: 1,
@@ -230,6 +259,7 @@ function defaultData() {
     siteZoom: {},
     sitePermissions: {},
     settings: { ...DEFAULT_BROWSER_SETTINGS },
+    googleProfile: normalizeGoogleProfile(null),
   };
 }
 
@@ -258,6 +288,7 @@ export function createBrowserStore({ dataDir }) {
         data.sitePermissions = normalizeSitePermissions(raw.sitePermissions, {});
         try { data.settings = normalizeBrowserSettings(raw.settings, DEFAULT_BROWSER_SETTINGS); }
         catch { data.settings = { ...DEFAULT_BROWSER_SETTINGS }; }
+        data.googleProfile = normalizeGoogleProfile(raw.googleProfile);
       }
     }
   } catch {
@@ -390,6 +421,132 @@ export function createBrowserStore({ dataDir }) {
       }
       if (added) save();
       return { added, skipped, total: data.bookmarks.length, bookmarks: data.bookmarks.slice() };
+    },
+
+    // ---- v1.3.16 Unified Multi-Browser Merge (single seamless experience + duplicate conflict labels)
+    mergeUnifiedImport({ bookmarks = [], history = [] } = {}) {
+      let bookmarksAdded = 0;
+      let bookmarksSkipped = 0;
+      let bookmarksConflicts = 0;
+      let historyAdded = 0;
+      let historyMerged = 0;
+      let historySkipped = 0;
+      let dirty = false;
+
+      // Bookmarks: exact (url + title) deduplicates silently; same URL w/ different title or same title in same folder w/ different URL is kept & tagged
+      for (const raw of Array.isArray(bookmarks) ? bookmarks : []) {
+        const url = cleanHttpUrl(raw?.url);
+        if (!url) { bookmarksSkipped++; continue; }
+        const title = cleanText(raw?.title || url, 200) || url;
+        const folder = cleanText(raw?.folder || "", 120);
+        const sourceLabel = cleanText(raw?.sourceLabel || "", 60);
+        const titleKey = title.toLowerCase();
+
+        const exact = data.bookmarks.find((b) => b.url === url && (b.title || "").toLowerCase() === titleKey);
+        if (exact) {
+          bookmarksSkipped++;
+          continue;
+        }
+        if (data.bookmarks.length >= BOOKMARKS_MAX) {
+          bookmarksSkipped++;
+          continue;
+        }
+        const sameUrl = data.bookmarks.find((b) => b.url === url);
+        const sameTitle = !sameUrl && title !== url
+          ? data.bookmarks.find((b) => (b.folder || "") === folder && (b.title || "").toLowerCase() === titleKey && b.url !== url)
+          : null;
+
+        let conflict = "";
+        if (sameUrl) {
+          conflict = "Duplicate · different title";
+          bookmarksConflicts++;
+        } else if (sameTitle) {
+          conflict = "Duplicate · different URL";
+          bookmarksConflicts++;
+        }
+
+        const item = {
+          id: newId("bm"),
+          title,
+          url,
+          folder,
+          favicon: cleanHttpUrl(raw?.favicon || "", 2048),
+          createdAt: Number(raw?.createdAt) || Date.now(),
+          ...(conflict ? { conflict, conflictSource: sourceLabel } : {}),
+        };
+        data.bookmarks.push(item);
+        bookmarksAdded++;
+        dirty = true;
+      }
+
+      // History: merge by exact URL (keep newest visit timestamp & best title)
+      const histByUrl = new Map(data.history.map((h) => [h.url, h]));
+      for (const raw of Array.isArray(history) ? history : []) {
+        const url = cleanHttpUrl(raw?.url);
+        if (!url) { historySkipped++; continue; }
+        const title = cleanText(raw?.title || "", 240);
+        const visitedAt = Number(raw?.visitedAt) || Date.now();
+        const visitCount = Math.max(1, Number(raw?.visitCount) || 1);
+        const existing = histByUrl.get(url);
+        if (existing) {
+          let changed = false;
+          if (!existing.title && title) { existing.title = title; changed = true; }
+          if (visitedAt > (existing.visitedAt || 0)) {
+            existing.visitedAt = visitedAt;
+            if (title) existing.title = title;
+            changed = true;
+          }
+          if (visitCount > (existing.visitCount || 1)) {
+            existing.visitCount = visitCount;
+            changed = true;
+          }
+          if (changed) { historyMerged++; dirty = true; }
+          else historySkipped++;
+        } else {
+          const item = { id: newId("h"), url, title, favicon: "", visitedAt, visitCount };
+          data.history.push(item);
+          histByUrl.set(url, item);
+          historyAdded++;
+          dirty = true;
+        }
+      }
+
+      if (historyAdded > 0 || historyMerged > 0) {
+        data.history.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+        if (data.history.length > HISTORY_MAX) data.history.length = HISTORY_MAX;
+      }
+
+      if (dirty) save();
+      return {
+        bookmarksAdded,
+        bookmarksSkipped,
+        bookmarksConflicts,
+        historyAdded,
+        historyMerged,
+        historySkipped,
+        totalBookmarks: data.bookmarks.length,
+        totalHistory: data.history.length,
+      };
+    },
+
+    // ---- v1.3.16 Cached Google Profile Badge (public avatar/name/email detected from live Google/YouTube pages)
+    getGoogleProfile() {
+      return { ...data.googleProfile };
+    },
+
+    setGoogleProfile(patch = {}) {
+      const next = normalizeGoogleProfile({
+        ...(patch && typeof patch === "object" ? patch : {}),
+        updatedAt: Date.now(),
+      });
+      const prev = data.googleProfile || normalizeGoogleProfile(null);
+      const changed = prev.signedIn !== next.signedIn
+        || prev.name !== next.name
+        || prev.email !== next.email
+        || prev.avatarUrl !== next.avatarUrl;
+      data.googleProfile = next;
+      if (changed) save();
+      return { ...data.googleProfile };
     },
 
     // ---- Downloads

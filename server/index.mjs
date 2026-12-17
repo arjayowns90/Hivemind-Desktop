@@ -44,6 +44,8 @@ import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
 import { createBrowserStore } from "./browser_store.mjs";
+import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
+import { createPasswordVault } from "./password_vault.mjs";
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
 import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
@@ -1039,6 +1041,23 @@ export async function startServer({
   const { autoBrowse = true, ...browserEngineOpts } = browserOptions || {};
   const browserEngine = createBrowserEngine({ dataDir, blockedPort: () => boundPort, ...browserEngineOpts });
   const browserStore = createBrowserStore({ dataDir });
+  const passwordVault = createPasswordVault({ dataDir });
+  // v1.3.16: one-time unified browser data import selected on the installer's "Import Browser Data" page (non-blocking)
+  let browserImportTimer = null;
+  if (installerPreset?.status === "applied" && installerPreset.browserImport?.browsers?.length) {
+    const bimp = installerPreset.browserImport;
+    browserImportTimer = setTimeout(() => {
+      browserImportTimer = null;
+      try {
+        importFromBrowsers(browserStore, {
+          browsers: bimp.browsers,
+          bookmarks: bimp.bookmarks !== false,
+          history: bimp.history !== false,
+        });
+      } catch { /* best effort, user can re-run anytime in Options */ }
+    }, 0);
+    browserImportTimer.unref?.();
+  }
   const browserStreams = new Set();
   const saveBrowserShot = (shot) => {
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(shot?.dataUrl || ""));
@@ -2342,6 +2361,52 @@ export async function startServer({
           const img = await fetchSafeFavicon(body?.url, { ...faviconOptions, maxBytes: 8 * 1024 * 1024 });
           return send(res, 200, { ok: true, contentType: img.contentType, dataUrl: `data:${img.contentType};base64,${img.body.toString("base64")}` });
         }
+        // ---- v1.3.16 Google Profile Badge, Unified Browser Import, and Encrypted Local Password Vault
+        if (r === "profile") {
+          if (m === "GET") return send(res, 200, { profile: browserStore.getGoogleProfile() });
+          if (m === "POST" || m === "PATCH") {
+            const body = await readBody(req, 16 * 1024);
+            return send(res, 200, { profile: browserStore.setGoogleProfile(body) });
+          }
+          return send(res, 405, { error: "method not allowed" });
+        }
+        if (r === "import/detect" && m === "GET") {
+          return send(res, 200, { browsers: detectInstalledBrowsers().map(({ profileDirs, ...pub }) => pub) });
+        }
+        if (r === "import" && m === "POST") {
+          const body = await readBody(req, 32 * 1024);
+          const summary = importFromBrowsers(browserStore, {
+            browsers: Array.isArray(body?.browsers) ? body.browsers : null,
+            bookmarks: body?.bookmarks !== false,
+            history: body?.history !== false,
+          });
+          return send(res, 200, summary);
+        }
+        if (r === "vault" && m === "GET") {
+          return send(res, 200, await passwordVault.listMeta({ q: url.searchParams.get("q") || "" }));
+        }
+        if (r === "vault/entry" && m === "POST") {
+          const body = await readBody(req, 32 * 1024);
+          return send(res, 200, { entry: await passwordVault.upsert(body) });
+        }
+        if (r.startsWith("vault/entry/") && m === "DELETE") {
+          const id = decodeURIComponent(r.slice("vault/entry/".length));
+          if (!id || id.includes("/")) return send(res, 400, { error: "invalid entry id" });
+          return send(res, 200, await passwordVault.remove(id));
+        }
+        if (r === "vault/import-csv" && m === "POST") {
+          const body = await readBody(req, 8 * 1024 * 1024);
+          return send(res, 200, await passwordVault.importCsv(body?.csv ?? body?.content ?? "", { sourceLabel: body?.sourceLabel || "CSV import" }));
+        }
+        if (r === "vault/reveal" && m === "POST") {
+          const body = await readBody(req, 8 * 1024);
+          return send(res, 200, await passwordVault.reveal(String(body?.id || "")));
+        }
+        if (r === "vault/for-origin" && m === "POST") {
+          const body = await readBody(req, 16 * 1024);
+          const includeSecrets = body?.includeSecrets === true;
+          return send(res, 200, await passwordVault.forOrigin(body?.url || body?.origin || "", { includeSecrets }));
+        }
         return send(res, 404, { error: "not found" });
       }
       if (m === "GET" && p === "/api/events") {
@@ -2407,6 +2472,7 @@ export async function startServer({
     try { updateInstaller.cancel(); } catch { /* no download running */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
     if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
+    if (browserImportTimer) { clearTimeout(browserImportTimer); browserImportTimer = null; }
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
