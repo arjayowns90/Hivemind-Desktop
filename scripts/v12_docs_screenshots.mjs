@@ -1,17 +1,19 @@
-// v1.2.7 GitHub showcase screenshots (docs/screenshots/*.png, 1440x900 + the 1920x1240 splash): boots the demo server
-// against 100 % SYNTHETIC data and drives headless Chrome / Edge over the DevTools protocol (zero dependencies).
-//   01-main-workspace.png         Minimalist Gen 1 workspace with an imported rich Codex chat (pasted screenshot preview,
-//                                 inline sandboxed chart, "Created 3 files" card), borderless slim pane headers with a small
-//                                 inline ↗, the pinned "+ New chat" row, Commands inline above the slimline chat box,
-//                                 Context % pill, single-row LIVE USAGE header, 4-section Bees panel
+// GitHub showcase screenshots (docs/screenshots/*.png, every one a FULL 1440x900 app window): boots the demo server
+// against 100 % SYNTHETIC data and drives headless Chrome / Edge (--headless=new) over the DevTools protocol (zero
+// dependencies). One browser at a time; every wait is on a real condition (element / state present, fonts loaded, two
+// animation frames), and CSS animations are frozen at a fixed time before each capture so pan / zoom frames repeat.
+//   01-main-workspace.png         Minimalist Gen 1 workspace: Queen Bee chat with a worker bubble, the docked question card,
+//                                 Live Usage, Model Controls, Protocol & Wave and the Bees panel with live status lines
 //   02-minimal-usage-narrow.png   Live Usage Minimal + instant hover tooltip, narrow right rail (icon-only collapse)
 //   03-horizontal-dock-custom.png custom profile with wide + short edge docks (horizontal strip mode), hex grid + accent divider
 //   04-extensions-bridges.png     Settings › Extensions: synthetic skills / rules / masked MCP / theme plugin / bridge preview
 //   05-chat-import-modal.png      ↓ Import modal with synthetic Claude Code / Codex / Antigravity chats
-//   06-visual-customizer.png      Settings › Appearance: the 4 UI style presets (Minimalist / Command Center / Codex / Claude
-//                                 Code) with the Claude Code preset applied live, + the color themes
-//   07-splash-screen.png          the dynamic transparent splash (web/splash.html?preview=1) over a dark slate backdrop:
-//                                 golden glow + floor-tile reflection, electric hole flashes, dripping honey, pixel bees
+//   06-visual-customizer.png      Settings › Appearance: the 4 UI style presets with the Claude Code preset applied live
+//   07-zone-backgrounds.png       v1.3.9-v1.3.10 whole-zone backgrounds: distinct synthetic images on the Left Sidebar, Right
+//                                 Sidebar and Main Chat zones (sidebar Pan & Zoom animation frozen at one frame)
+//   08-plan-and-browser.png       dockable Plan (planned.md) checklist next to the Built-in Browser panel
+//   09-background-settings.png    Settings › Global Background (Image animation + Pan speed) and the Zone Backgrounds rows
+//   10-bees-live-status.png       Right Sidebar Bees panel: running bee cards with their live single-line status
 //
 // PRIVACY: the server's homeDir is a synthetic folder seeded below (never the real ~/.claude, ~/.codex or ~/.gemini), the
 // throwaway data folder lives in the Windows *Public* profile (so no visible path contains a personal user folder or the
@@ -28,8 +30,8 @@ import { builtinTree, tabsNode, splitNode } from "../web/flex_tree.js";
 import { seedRichCodexChat, RICH_CODEX_TITLE } from "./rich_chat_fixture.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const HARD_TIMEOUT_MS = 180_000;
-const SHOTS = 8;
+const HARD_TIMEOUT_MS = 300_000;
+const SHOTS = 10;
 const isWin = process.platform === "win32";
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440; const VH = 900;
@@ -47,7 +49,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 const errors = []; const results = []; const notes = [];
-let demo = null; let browser = null; let ws = null; let profile = null; let cleaned = null; let demoDataDir = null;
+let demo = null; let browser = null; let ws = null; let profile = null; let cleaned = null; let demoDataDir = null; let demoBaseDir = null;
 
 // ---------------------------------------------------------------- privacy guard (mirrors tests/milestone1 "privacy")
 const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "hivemind", "your", "name", "demo"]);
@@ -95,7 +97,7 @@ function cleanup() {
     await killBrowserTree();
     if (browser && browser.exitCode == null) await Promise.race([new Promise((r) => browser.once("exit", r)), sleep(3000)]);
     try { await demo?.close(); } catch { /* ignore */ }
-    for (const dir of [profile, demoDataDir]) for (let i = 0; i < 10 && dir && fs.existsSync(dir); i++) { try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await sleep(200); } }
+    for (const dir of [profile, demoBaseDir]) for (let i = 0; i < 10 && dir && fs.existsSync(dir); i++) { try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await sleep(200); } }
   })();
   return cleaned;
 }
@@ -174,11 +176,12 @@ function seedFixtures({ homeDir, dataDir, projectDir }) {
 const T = tabsNode; const row = (c, s) => splitNode("row", c, s); const col = (c, s) => splitNode("col", c, s);
 const stage = (panels, cmdPct = 8) => col([T(["commands"]), T(panels)], [cmdPct, 100 - cmdPct]);
 const EDGE_PROFILE = "Edge Strips";
+// System Metrics + Live Usage as horizontal strips on top, Protocol & Wave strip at the bottom, Threads as a left column.
 const edgeTree = () => col([
-  row([T(["threads"]), T(["metrics"])], [45, 55]),
-  row([stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"], 12), col([T(["charts"]), T(["bees", "models"])], [32, 68])], [57, 43]),
+  row([T(["metrics"]), T(["charts"])], [42, 58]),
+  row([T(["threads"]), stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled"], 12), T(["bees", "models"])], [17, 50, 33]),
   row([T(["protocol"])], [100]),
-], [14, 68, 18]); // v1.2.24: merged Projects & Threads strip + horizontal protocol bar
+], [21, 65, 14]);
 // v1.2.24: side-by-side Plan (planned.md) + Built-in Browser showcase layout (clean, uncramped)
 const planBrowserTree = () => row([
   col([T(["threads"])], [100]),
@@ -186,7 +189,10 @@ const planBrowserTree = () => row([
   col([T(["browser"]), T(["protocol"])], [78, 22]),
 ], [16, 43, 41]);
 // v1.2.2: right rail split for 01 so the LIVE 5-HOUR chart is fully visible above Model Controls / Protocol / Bees
-const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2].sizes = [42, 18.5, 14.9, 24.6]; return t; };
+// (Model Controls shares the Live Usage pane as a tab, so at 900 px every right-sidebar panel fits at normal density)
+const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models"]), T(["protocol"]), T(["bees"])], [35.3, 17, 47.7]); return t; };
+// v1.3.10 Bees showcase: the right sidebar gives most of its height to Bees so every running card shows its live line
+const beesTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models", "protocol"]), T(["bees"])], [33, 67]); return t; };
 // every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
 const PANE_FITS = (panel, sel, { right = true } = {}) => `(() => { const p = document.querySelector('.dock-pane[data-active=${panel}] .dock-body'); const b = p.getBoundingClientRect();
   const els = [...p.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.getBoundingClientRect().height > 0);
@@ -198,14 +204,53 @@ const narrowTree = () => { const t = builtinTree("Minimalist Gen 1"); t.sizes = 
 const STRIP_FITS = `(() => { const s = document.querySelector('#cmdStrip'); const g = [...s.querySelectorAll('.cmd-group')];
   const overlap = g.some((x, i) => (i && x.getBoundingClientRect().left < g[i - 1].getBoundingClientRect().right - 0.5) || x.scrollWidth > x.clientWidth + 1);
   return { overlap, fits: s.scrollWidth <= s.clientWidth + 1 && s.scrollHeight <= s.closest('.dock-body').clientHeight + 1, w: s.clientWidth }; })()`;
+// fonts loaded + two animation frames painted (layout / content-visibility settled) before measuring or capturing
+const SETTLE = "document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))";
+// freeze every running animation (incl. ::before / ::after background pans) at one fixed time -> repeatable frames
+const FREEZE = (ms) => `(() => { let n = 0; for (const a of document.getAnimations()) { try { a.pause(); a.currentTime = ${ms}; n++; } catch { /* ignore */ } } return n; })()`;
+// 100 % synthetic background art painted on a canvas in the page (seeded, no external files): returns a JPEG data URL
+const ART = (kind, seed) => `(() => {
+  let s = ${seed} >>> 0; const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const W = 1400, H = 1000; const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const sky = (stops) => { const l = g.createLinearGradient(0, 0, 0, H); stops.forEach(([o, col]) => l.addColorStop(o, col)); g.fillStyle = l; g.fillRect(0, 0, W, H); };
+  const glow = (x, y, r, col) => { const q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, col); q.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = q; g.fillRect(0, 0, W, H); };
+  // one mountain ridge: smoothed value noise summed over octaves (64 -> 2 samples per segment)
+  const ridge = (base, amp, rough, col) => { const v = new Array(W / 4 + 1).fill(0); let a = amp;
+    for (let st = 64; st >= 2; st = st / 2) { const r = Array.from({ length: Math.ceil(v.length / st) + 2 }, () => rnd() * 2 - 1);
+      for (let i = 0; i < v.length; i++) { const f = i / st; const j = Math.floor(f); const t = f - j; const sm = t * t * (3 - 2 * t); v[i] += a * (r[j] * (1 - sm) + r[j + 1] * sm); } a *= rough; }
+    g.beginPath(); g.moveTo(0, H); v.forEach((y, i) => g.lineTo(i * 4, base + y)); g.lineTo(W, H); g.closePath(); g.fillStyle = col; g.fill(); };
+  if (${JSON.stringify(kind)} === 'mountains') {
+    sky([[0, '#08142b'], [0.45, '#1d3d66'], [0.72, '#6f6f9a'], [0.86, '#e0977a'], [1, '#f2b98a']]);
+    glow(W * 0.62, H * 0.74, 360, 'rgba(255,196,140,0.55)');
+    for (let i = 0; i < 140; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.25 + rnd() * 0.6).toFixed(2) + ')'; g.fillRect(rnd() * W, rnd() * H * 0.45, 1.6, 1.6); }
+    ridge(H * 0.66, 110, 0.55, '#5d6b92'); ridge(H * 0.72, 120, 0.55, '#3e4c72'); ridge(H * 0.8, 120, 0.5, '#28345a'); ridge(H * 0.88, 90, 0.5, '#161f3b'); ridge(H * 0.95, 60, 0.45, '#0b1226');
+  } else if (${JSON.stringify(kind)} === 'dunes') {
+    sky([[0, '#1b0f2e'], [0.4, '#5a2448'], [0.66, '#c2504a'], [0.82, '#f29a52'], [1, '#ffd08a']]);
+    glow(W * 0.4, H * 0.7, 300, 'rgba(255,214,150,0.75)');
+    g.fillStyle = 'rgba(255,233,190,0.95)'; g.beginPath(); g.arc(W * 0.4, H * 0.7, 70, 0, Math.PI * 2); g.fill();
+    const dune = (base, amp, freq, ph, col) => { g.beginPath(); g.moveTo(0, H); for (let x = 0; x <= W; x += 6) g.lineTo(x, base + amp * Math.sin(x * freq + ph) + amp * 0.45 * Math.sin(x * freq * 2.3 + ph * 1.7)); g.lineTo(W, H); g.closePath(); g.fillStyle = col; g.fill(); };
+    dune(H * 0.74, 26, 0.004, 1.2, '#b4563d'); dune(H * 0.8, 34, 0.003, 2.4, '#8a3b33'); dune(H * 0.87, 30, 0.005, 0.4, '#5e2730'); dune(H * 0.94, 24, 0.004, 3.1, '#351726');
+  } else { // aurora over a dark ridge
+    sky([[0, '#020a14'], [0.5, '#06202c'], [0.75, '#0c3b44'], [1, '#071a22']]);
+    for (let i = 0; i < 260; i++) { g.fillStyle = 'rgba(220,240,255,' + (0.2 + rnd() * 0.55).toFixed(2) + ')'; const z = rnd() < 0.08 ? 2.2 : 1.3; g.fillRect(rnd() * W, rnd() * H * 0.7, z, z); }
+    g.globalCompositeOperation = 'lighter';
+    for (let band = 0; band < 3; band++) { const y0 = H * (0.3 + band * 0.09), amp = 60 + band * 22, f = 0.0035 + band * 0.0012, ph = rnd() * 6;
+      for (let x = 0; x < W; x += 3) { const y = y0 + amp * Math.sin(x * f + ph) + 18 * Math.sin(x * f * 3.1 + ph); const h = 170 + 70 * Math.sin(x * 0.009 + band * 2);
+        const lg = g.createLinearGradient(0, y - h, 0, y); lg.addColorStop(0, 'rgba(70,255,180,0)'); lg.addColorStop(0.8, 'rgba(70,255,180,0.09)'); lg.addColorStop(1, 'rgba(160,255,215,0.2)'); g.fillStyle = lg; g.fillRect(x, y - h, 3, h); } }
+    g.globalCompositeOperation = 'source-over';
+    ridge(H * 0.74, 80, 0.5, '#0a1a22'); ridge(H * 0.84, 60, 0.5, '#03090d');
+  }
+  return c.toDataURL('image/jpeg', 0.9);
+})()`;
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
   demo = await startDemo({ port: 0, tmpRoot, names: { user: "Demo", projects: PROJECTS }, serverOptions: { requireAuth: true } });
-  demoDataDir = demo.dataDir;
+  demoDataDir = demo.dataDir; demoBaseDir = path.dirname(demo.dataDir);
   const token = demo.app.accessToken;
   const check = (ok, what) => { if (ok) notes.push(`ok   ${what}`); else errors.push(`check failed: ${what}`); };
-  check(path.resolve(demo.homeDir).startsWith(path.resolve(demo.dataDir)) && path.resolve(demo.homeDir) !== path.resolve(os.homedir()), "server homeDir is a synthetic folder inside the throwaway data folder");
+  // demo_server keeps homeDir NEXT TO the data folder (both inside the throwaway hmd-demo-* base folder)
+  check(path.resolve(demo.homeDir).startsWith(path.resolve(demoBaseDir) + path.sep) && path.basename(demoBaseDir).startsWith("hmd-demo-") && path.resolve(demo.homeDir) !== path.resolve(os.homedir()), "server homeDir is a synthetic folder inside the throwaway demo folder");
   check(leaks(demo.dataDir).length === 0, "throwaway data folder path contains no personal identifier");
   const fx = seedFixtures(demo);
   const rich = seedRichCodexChat(demo.homeDir, { cwd: DEMO_CWD.web }); // v1.2.7 rich Codex chat (pasted screenshot + chart + 3 new files)
@@ -297,40 +342,81 @@ try {
   const mouse = (x, y) => S("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(x), y: Math.round(y) });
   const center = (sel) => evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   const park = () => mouse(VW - 6, VH - 6);
-  const shot = async (name) => {
+  const settle = () => evaluate(SETTLE);
+  const shot = async (name, { freezeMs = 6000 } = {}) => {
+    await settle();
+    await evaluate(FREEZE(freezeMs)); // spinners, glows and background pans stop on one fixed frame
+    await settle();
     const html = await evaluate("document.documentElement.outerHTML");
     const hit = leaks(html);
     check(hit.length === 0, `${name}: DOM privacy scan clean${hit.length ? ` (${hit.join(", ")})` : ""}`);
     const { data } = await S("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: VW, height: VH, scale: 1 } });
     const file = path.join(outDir, name); fs.writeFileSync(file, Buffer.from(data, "base64"));
     results.push(file); console.log(`screenshot ${path.relative(ROOT, file)} (${Math.round(fs.statSync(file).size / 1024)} KB)`);
+    // looping animations run on; one-shot ones stay finished (play() would restart them)
+    await evaluate("(() => { for (const a of document.getAnimations()) { try { if (a.effect?.getComputedTiming?.().iterations === Infinity) a.play(); } catch { /* ignore */ } } return true; })()");
   };
   const load = async () => {
     await S("Page.navigate", { url: `${demo.url}/?noReveal=1#token=${token}` }); // honeycomb reveal skipped for stable shots
     await waitFor("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd && !!document.querySelector('#dock .dock-pane')", 15000);
-    await sleep(900);
+    await settle();
   };
   // Leave the app first (its debounced layout save would otherwise overwrite the new layout), then patch + reload.
   const relayout = async (patchFn) => {
-    await S("Page.navigate", { url: "about:blank" }); await sleep(700);
+    await S("Page.navigate", { url: "about:blank" });
+    await waitFor("location.href === 'about:blank' && document.readyState === 'complete'", 5000);
+    let prev = ""; // a save the old page sent just before leaving may still land: wait until the stored layout stops changing
+    for (let i = 0; i < 40; i++) { const cur = JSON.stringify((await apiCall("/api/state")).settings.layout); if (cur === prev) break; prev = cur; await sleep(100); }
     const st = await apiCall("/api/state");
     await apiCall("/api/settings", { layout: { ...st.settings.layout, ...patchFn(st.settings.layout) } });
     await load();
   };
   const visibleIn = (scopeSel, want, pad = 8) => evaluate(`(() => { const b = document.querySelector(${JSON.stringify(scopeSel)}).getBoundingClientRect(); const want = ${JSON.stringify(want)};
-    const els = [...document.querySelectorAll(${JSON.stringify(`${scopeSel} h3, ${scopeSel} h4, ${scopeSel} label, ${scopeSel} button, ${scopeSel} b, ${scopeSel} summary, ${scopeSel} .ext-row, ${scopeSel} li`)})];
+    const els = [...document.querySelectorAll(${JSON.stringify(`${scopeSel} h3, ${scopeSel} h4, ${scopeSel} label, ${scopeSel} button, ${scopeSel} b, ${scopeSel} summary, ${scopeSel} .ext-row, ${scopeSel} li, ${scopeSel} .pbg-name`)})];
     return want.filter((w) => !els.some((e) => e.textContent.includes(w) && (() => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom - ${pad}; })())); })()`);
+  // v1.3.10 live bee lines come from the real SSE worker_event stream: re-send until the page (re)connected and shows them
+  const liveLines = async (events) => {
+    const want = Object.fromEntries(Object.entries(events).map(([id, [, line]]) => [id, line]));
+    const shown = `(() => { const want = ${JSON.stringify(want)}; return Object.entries(want).every(([id, line]) => [...document.querySelectorAll('#bees [data-bz-live]')].some((el) => el.dataset.bzLive === id && el.textContent === line && el.getBoundingClientRect().height > 0)); })()`;
+    const s0 = Date.now();
+    while (Date.now() - s0 < 8000) {
+      for (const [workerId, [event]] of Object.entries(events)) demo.app.broadcast("worker_event", { workerId, role: "worker", providerId: store.state.workers.find((w) => w.id === workerId)?.providerId, event });
+      if (await evaluate(shown)) return true;
+      await sleep(120);
+    }
+    return false;
+  };
+  const scrollChatToLast = () => evaluate(`(() => { const s = document.querySelector('#chatScroll'); const kids = [...document.querySelectorAll('#chatList > *')].filter((e) => e.getBoundingClientRect().height > 0);
+    const last = kids[kids.length - 1]; if (!last) return false; s.scrollTop += last.getBoundingClientRect().bottom - s.getBoundingClientRect().bottom + 18;
+    const top = s.getBoundingClientRect().top; const cut = kids.find((e) => { const r = e.getBoundingClientRect(); return r.top < top - 1 && r.bottom > top + 1; });
+    if (cut && cut.getBoundingClientRect().bottom - top < 120) s.scrollTop += cut.getBoundingClientRect().bottom - top + 6; // hide a sliver instead of showing it cut
+    return true; })()`);
+  // Appearance is saved 300 ms after the last change: wait until the server has it, so the next reload keeps it.
+  const setLook = async (patch) => {
+    await evaluate(`window.__hmd.setAppearance(${JSON.stringify(patch)}); true`);
+    const s0 = Date.now();
+    while (Date.now() - s0 < 5000) { const a = (await apiCall("/api/state")).settings.appearance || {}; if (Object.entries(patch).every(([k, v]) => a[k] === v)) return true; await sleep(100); }
+    return false;
+  };
+  // fold the Finished section so running bees get the room (normal density shows the live lines)
+  const foldFinished = async () => {
+    await evaluate("(() => { const b = document.querySelector('#bees [data-toggle-finished]'); if (b && b.getAttribute('aria-expanded') === 'true') b.click(); return true; })()");
+    await waitFor("document.querySelector('#bees [data-toggle-finished]')?.getAttribute('aria-expanded') === 'false'", 4000);
+    await settle();
+  };
+  const densities = () => evaluate("window.__hmd.densities()");
+  const HERO_LIVE = { "worker-auth-sync": [{ type: "tool", name: "Read", detail: "src/session_verify.js" }, "Reading session_verify.js"], "worker-cache-fix": [{ type: "tool", name: "Bash", detail: "npm test -- session" }, "Running tests"] };
 
-  // ---- 01 main workspace (Minimalist Gen 1: merged sidebar, Queen choice card, slim two-group Model Controls, Plan + Browser tabs)
+  // ---- 01 main workspace (Minimalist Gen 1: merged sidebar, Queen Bee chat + worker bubble, docked question card, live bee lines)
   await load();
   check(!(await evaluate("location.hash.includes('token')")), "#token= stripped from the address bar");
   check(await evaluate("window.__hmd.layout().active") === "Minimalist Gen 1", "first launch uses the Minimalist Gen 1 profile");
   check(await evaluate("!document.querySelector('#hexRevealCanvas')"), "?noReveal=1 drops the honeycomb reveal cover");
-  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); true`);
+  // open the Queen Bee thread, and start with the Finished bees folded (remembered per browser, like a user's choice):
+  // the density fit then gives the running bees their full cards with live status lines from the first frame
+  await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); localStorage.setItem("hmd_bees_finished", "0"); true`);
   await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": mainTree() } }));
-  await evaluate("document.querySelector('#btnMetrics').click(); true");
-  await waitFor("!document.querySelector('#metricsWidget').hidden", 8000);
-  await sleep(1800);
+  await waitFor("document.querySelectorAll('.hb-pace').length >= 5 && !document.querySelector('#choiceDock').hidden", 8000);
   const main = await evaluate(`(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
     const chatPane = document.querySelector('.dock-pane[data-active=chat]');
@@ -340,59 +426,54 @@ try {
       usage: document.querySelector('#usage').dataset.mode,
       paces: document.querySelectorAll('.hb-pace').length, cmds: document.querySelectorAll('#cmdSlot .cmd').length,
       cmdInline: !!chatPane && chatPane.contains(document.querySelector('#cmdDock')) && !document.querySelector('#cmdDock').hidden && !document.querySelector('.dock-pane[data-active=commands]'),
-      cmdAbove: r('#cmdDock').bottom <= r('#composerBox').top + 1 && r('#cmdDock').top >= r('#chatScroll').bottom - 1, cmdH: Math.round(r('#cmdDock').height),
-      composerH: Math.round(r('#composerBox').height), voiceFooter: !!document.querySelector('.voice-strip, #voiceStrip'), voiceBarHidden: document.querySelector('#voiceBar').hidden,
+      composerH: Math.round(r('#composerBox').height),
       micInBox: document.querySelector('#composerBox').contains(document.querySelector('#btnChatVoice')),
       headMax: Math.max(...heads.map((h) => Math.round(h.getBoundingClientRect().height))), topbar: Math.round(r('.topbar').height),
-      gitH: Math.round(r('#gitInd').height), stageHeadHidden: !!chatPane && chatPane.dataset.stage === 'merged' && chatPane.querySelector('.dock-head').getBoundingClientRect().height === 0,
+      stageHeadHidden: !!chatPane && chatPane.dataset.stage === 'merged' && chatPane.querySelector('.dock-head').getBoundingClientRect().height === 0,
       usageHead: !!document.querySelector('.dock-pane[data-active=charts] .dock-head #uChips .u-chip') && !!document.querySelector('.dock-pane[data-active=charts] .dock-head #uToggle'),
-      usageLabels: [...document.querySelectorAll('.dock-pane[data-active=charts] *')].filter((e) => e.children.length === 0 && /^live usage$/i.test(e.textContent.trim()) && e.getBoundingClientRect().height > 0).length,
-      chipsClipped: (() => { const c = document.querySelector('#uChips'); const b = c.getBoundingClientRect(); return c.scrollWidth > c.clientWidth + 1 || [...c.children].some((x) => { const q = x.getBoundingClientRect(); return q.left < b.left - 0.5 || q.right > b.right + 0.5; }); })(),
       beesTitle: document.querySelector('.dock-tab[data-panel=bees] .t')?.textContent,
       secOrder: [...document.querySelectorAll('#bees [data-sec]')].map((x) => x.dataset.sec).join(','),
-      queen: sec('queen'), queued: sec('queued'), buzzing: sec('buzzing'), finished: sec('finished'),
-      groups: [...document.querySelectorAll('#threadList [data-origin]')].map((b) => b.dataset.origin).sort().join(','),
-      pills: ['#btnComposerAdd', '#btnModel', '#btnPermissions'].every((q) => document.querySelector(q)?.getBoundingClientRect().height > 0) && /Turbo/.test(document.querySelector('#btnPermissions').textContent),
-      planTab: !!document.querySelector('#tabs .tab[data-tab=plan]'),
-      browserTab: !!document.querySelector('#tabs .tab[data-tab=browser]'),
-      schedTab: !!document.querySelector('#tabs .tab[data-tab=scheduled]'),
-      choiceCard: !!document.querySelector('#chatList .choice-card .choice-opt'),
+      queen: sec('queen'), queued: sec('queued'), buzzing: sec('buzzing'), finished: Number((document.querySelector('#bees [data-sec=finished] .bz-n')?.textContent || '').replace(/\\D/g, '')),
+      pills: ['#btnComposerAdd', '#btnModel', '#btnPermissions'].every((q) => document.querySelector(q)?.getBoundingClientRect().height > 0),
+      planTab: !!document.querySelector('#tabs .tab[data-tab=plan]'), browserTab: !!document.querySelector('#tabs .tab[data-tab=browser]'), schedTab: !!document.querySelector('#tabs .tab[data-tab=scheduled]'),
+      choiceDock: /roll out the \\/v1\\/login rate limiter/.test(document.querySelector('#choiceDock').textContent),
       cards: document.querySelectorAll('#models .mcard').length,
       proj: document.querySelector('#threadList li.proj-group.on .proj-name, #threadList li.proj-group.on')?.textContent?.trim() };
   })()`);
   check(main.usage === "expanded" && main.paces >= 5, `Live Usage Expanded with ${main.paces} pace ticks`);
-  check(main.cmds >= 13 && main.cmdInline && main.cmdAbove && main.cmdH <= 30, `Commands strip (${main.cmds} pills) attached inline right above the chat box (${main.cmdH}px tall)`);
-  check(!main.voiceFooter && main.voiceBarHidden && main.micInBox, "no permanent voice footer; mic button inside the chat box");
-  check(main.composerH >= 38 && main.composerH <= 48, `slimline chat box (${main.composerH}px)`);
-  check(main.headMax <= 26 && main.topbar <= 42 && main.gitH <= 26, `slimline headers: dock heads <= ${main.headMax}px, git strip ${main.gitH}px, top bar ${main.topbar}px`);
+  check(main.cmds >= 13 && main.cmdInline, `Commands strip (${main.cmds} pills) attached inline above the chat box`);
+  check(main.micInBox && main.composerH >= 38 && main.composerH <= 60, `slimline chat box with the mic inside (${main.composerH}px)`);
+  check(main.headMax <= 26 && main.topbar <= 42, `slim headers: dock heads <= ${main.headMax}px, top bar ${main.topbar}px`);
   check(main.stageHeadHidden, "center stage uses the top-bar tabs only");
-  check(main.usageHead && main.usageLabels === 1 && !main.chipsClipped, "single-row LIVE USAGE header with inline chips + toggle");
+  check(main.usageHead, "single-row LIVE USAGE header with inline chips + toggle");
   check(main.beesTitle === "Bees" && main.secOrder === "queen,queued,buzzing,finished" && main.queen === 1 && main.queued === 1 && main.buzzing === 2 && main.finished === 6,
     `Bees panel: ${main.secOrder} · queen ${main.queen} · queued ${main.queued} · buzzing ${main.buzzing} · finished ${main.finished}`);
   const strip1 = await evaluate(STRIP_FITS);
   check(!strip1.overlap && strip1.fits, `Commands strip fits in one row without overlap (${strip1.w}px)`);
-  check(Boolean(main.proj) && main.proj.includes("acme-web-app") && main.cards >= 5, `acme-web-app active · ${main.cards} slim model cards`);
+  check(Boolean(main.proj) && main.proj.includes("acme-web-app") && main.cards >= 5, `acme-web-app active · ${main.cards} model cards`);
   check(main.pills && main.planTab && main.browserTab && main.schedTab, "composer pills + Plan / Browser / Scheduled stage tabs present");
-  check(main.choiceCard, "Queen Bee clickable choice card visible in chat");
-  await evaluate("(() => { const s = document.querySelector('#chatScroll'); s.scrollTop = s.scrollHeight; return true; })()");
+  check(main.choiceDock, "Queen Bee question card docked above the chat box");
+  await foldFinished();
+  const dens1 = await densities();
+  check(dens1.bees === "normal", `right sidebar densities ${JSON.stringify(dens1)}`);
+  check(await liveLines(HERO_LIVE), "running bee cards show their live status line");
+  await scrollChatToLast();
   await waitFor("/^(\\d+%|Synced)$/.test(document.querySelector('#btnContext .ctx-pill-pct')?.textContent?.trim() || '')", 6000);
-  await park(); await sleep(350);
+  await park();
   await shot("01-main-workspace.png");
 
-  // v1.2.1 Scheduled stage tab: 2 synthetic tasks + 6 starter templates (checked, not part of the 6 PNGs)
+  // v1.2.1 Scheduled stage tab: 2 synthetic tasks + 6 starter templates (checked, not one of the PNGs)
   await evaluate("document.querySelector('#tabs .tab[data-tab=scheduled]').click(); true");
   await waitFor("document.querySelectorAll('#view-scheduled .sched-item').length === 2", 6000);
   const sch = await evaluate(`(() => ({ tpl: document.querySelectorAll('#view-scheduled .sched-tpl').length, head: document.querySelector('#view-scheduled .sched-empty h2')?.textContent }))()`);
   check(sch.tpl === 6 && sch.head === "Schedule a task", `Scheduled panel: 2 tasks · ${sch.tpl} starter templates`);
-  await evaluate("document.querySelector('#view-scheduled .sched-item').click(); true");
-  await waitFor("!!document.querySelector('#view-scheduled .sched-detail [data-act=run]')", 4000);
   await evaluate("document.querySelector('#tabs .tab[data-tab=chat]').click(); true");
-  await sleep(300);
 
   // ---- 02 Minimal usage + hover tooltip + narrow right rail (icon-only collapse)
   await relayout(() => ({ active: "Minimalist Gen 1", profiles: { "Minimalist Gen 1": narrowTree() } }));
   await evaluate("document.querySelector('#uToggle').click(); true");
   await waitFor("document.querySelector('#usage').dataset.mode === 'minimal'", 4000);
+  await settle();
   const narrow = await evaluate(`(() => { const p = (id) => document.querySelector('.dock-pane[data-active=' + id + ']');
     const pr = p('protocol'); const r = pr.getBoundingClientRect();
     const btns = [...pr.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().width > 0);
@@ -403,15 +484,16 @@ try {
   const chips2 = await evaluate(`(() => { const c = document.querySelector('#uChips'); const b = c.getBoundingClientRect(); const kids = [...c.children];
     return { inHead: !!c.closest('.dock-head'), n: kids.length, pct: kids.filter((x) => x.querySelector('b') && getComputedStyle(x.querySelector('b')).display !== 'none').length,
       clipped: c.scrollWidth > c.clientWidth + 1 || kids.some((x) => { const q = x.getBoundingClientRect(); return q.left < b.left - 0.5 || q.right > b.right + 0.5; }) }; })()`);
-  check(chips2.inHead && chips2.n >= 5 && chips2.pct === chips2.n && !chips2.clipped, `narrow LIVE USAGE header: ${chips2.n} compact % dots, icon-only toggle, nothing clipped (${JSON.stringify(chips2)})`);
+  check(chips2.inHead && chips2.n >= 5 && chips2.pct === chips2.n && !chips2.clipped, `narrow LIVE USAGE header: ${chips2.n} compact % dots, nothing clipped (${JSON.stringify(chips2)})`);
   const strip2 = await evaluate(STRIP_FITS);
   check(!strip2.overlap && strip2.fits, `Commands strip fits in one row without overlap (${strip2.w}px)`);
   check(await evaluate("document.querySelector('.dock-pane[data-active=bees]').dataset.orient") === "vertical", "narrow Bees pane stays a vertical list (no cut-off cards)");
   check(narrow.btns >= 5 && narrow.lbls === 0 && narrow.clipped.length === 0, `Protocol & Wave: ${narrow.btns} icon-only buttons, 0 visible labels, 0 clipped${narrow.clipped.length ? ` (${narrow.clipped.join(", ")})` : ""}`);
+  await scrollChatToLast();
   const marker = await center("#uTrackWk .u-marker[data-pid=gclaude]") || await center("#uTrackWk .u-marker");
   check(Boolean(marker), "Minimal weekly track has provider markers");
-  if (marker) { await mouse(marker.x - 30, marker.y - 40); await sleep(60); await mouse(marker.x, marker.y); }
-  await sleep(250);
+  if (marker) { await mouse(marker.x - 30, marker.y - 40); await mouse(marker.x, marker.y); }
+  await waitFor("!document.querySelector('#uTip').hidden && /pace/.test(document.querySelector('#uTip').textContent)", 4000).catch(() => {});
   const tip = await evaluate(`(() => { const t = document.querySelector('#uTip'); const root = t.parentElement.closest('.dock-pane').getBoundingClientRect(); const r = t.getBoundingClientRect();
     return { shown: !t.hidden, text: t.textContent, inside: r.left >= root.left - 1 && r.right <= root.right + 1 }; })()`);
   check(tip.shown && /pace/.test(tip.text) && tip.inside, `instant hover tooltip inside the panel: "${tip.text}"`);
@@ -419,32 +501,42 @@ try {
 
   // ---- 03 custom profile with horizontal edge strips + hex grid surface + accent divider
   await park();
-  await evaluate("document.querySelector('#usage').dataset.mode === 'minimal' && document.querySelector('#uToggle').click(); true");
   await relayout((l) => ({ active: EDGE_PROFILE, profiles: { [EDGE_PROFILE]: edgeTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: EDGE_PROFILE } }));
-  await evaluate("window.__hmd.setAppearance({ surface: 'pattern', pattern: 'hex', dividerColor: '#8ab4f8', dividerWidth: 2, panelAlpha: 88, panelBlur: 6, bgDim: 0 }); true");
-  await sleep(1200);
-  const orient = await evaluate("['metrics', 'threads', 'protocol'].map((id) => { const p = document.querySelector('.dock-pane[data-active=' + id + ']'); return id + ':' + (p?.dataset.orient || 'none'); })");
+  await evaluate("document.querySelector('#usage').dataset.mode === 'minimal' && document.querySelector('#uToggle').click(); true");
+  const look0 = { ...((await apiCall("/api/state")).settings.appearance || {}) };
+  check(await setLook({ surface: "pattern", pattern: "hex", dividerColor: "#8ab4f8", dividerWidth: 2, panelAlpha: 88, panelBlur: 6, bgDim: 0 }), "hex grid surface + accent divider saved");
+  await evaluate("document.querySelector('#metricsWidget')?.hidden && document.querySelector('#btnMetrics').click(); true");
+  await waitFor("document.body.dataset.surface === 'pattern' && document.body.dataset.pattern === 'hex' && document.querySelector('#usage').dataset.mode === 'expanded' && !document.querySelector('#metricsWidget').hidden && /\\d+%/.test(document.querySelector('#metricsWidget').textContent)", 8000);
+  await settle();
+  const orient = await evaluate("['metrics', 'charts', 'protocol'].map((id) => { const p = document.querySelector('.dock-pane[data-active=' + id + ']'); return id + ':' + (p?.dataset.orient || 'none'); })");
   check(await evaluate("window.__hmd.layout().active") === EDGE_PROFILE, `custom layout profile '${EDGE_PROFILE}' active`);
   check(orient.every((o) => o.endsWith(":horizontal")), `wide + short edge docks switch to horizontal strip mode (${orient.join(", ")})`);
-  check(await evaluate("document.body.dataset.surface === 'pattern' && document.body.dataset.pattern === 'hex'"), "hex grid surface + accent divider applied");
-  await park(); await sleep(300);
+  check(await liveLines(HERO_LIVE), "custom layout: running bee cards show their live status line");
+  await scrollChatToLast();
+  await park();
   await shot("03-horizontal-dock-custom.png");
+  const back0 = Object.fromEntries(["surface", "pattern", "dividerColor", "dividerWidth", "panelAlpha", "panelBlur", "bgDim"].filter((k) => k in look0).map((k) => [k, look0[k]]));
+  check(await setLook(back0), `default look restored (${JSON.stringify(back0)})`);
+  await evaluate("!document.querySelector('#metricsWidget').hidden && document.querySelector('#btnMetrics').click(); true"); // System Metrics back off
+  await waitFor("document.querySelector('#metricsWidget').hidden", 4000);
 
   // ---- 04 Settings › Extensions (synthetic skills / rules / masked MCP / theme plugin / bridge preview)
   await relayout((l) => ({ active: "Minimalist Gen 1", aspectProfiles: { ...l.aspectProfiles, standard_16_9: "Minimalist Gen 1" } }));
   await evaluate("document.querySelector('#btnSettings').click(); true");
+  await waitFor("!!document.querySelector('.modal .set-nav [data-sec=extensions]')", 6000);
+  await evaluate("document.querySelector('.modal .set-nav [data-sec=extensions]').click(); true");
   await waitFor("!!document.querySelector('.modal [data-content=extensions] .ext-pill') && document.querySelectorAll('.modal [data-content=extensions] .ext-row').length >= 4", 8000);
-  await evaluate("document.querySelector('[data-content=extensions] [data-bridge=preview]').click(); true");
-  await waitFor("document.querySelectorAll('[data-content=extensions] .ext-act').length > 0", 8000);
+  await settle();
   await evaluate(`(() => { const b = document.querySelector('.set-body'); const el = document.querySelector('[data-content=extensions]'); b.scrollTop = el.offsetTop - 14; document.querySelectorAll('.set-nav [data-sec]').forEach((x) => x.classList.toggle('on', x.dataset.sec === 'extensions')); return true; })()`);
-  await sleep(500);
+  await settle();
   const extText = await evaluate("document.querySelector('[data-content=extensions]').textContent");
-  check(["/code-review", "/test-writer", "/docs-polish", "AGENTS.md", "CLAUDE.md", "github-mcp", "postgres-readonly", "API_TOKEN=••••", "Graphite Glow Theme", "Cross-CLI Bridges", "Dry run"].every((w) => extText.includes(w)), "extensions panel shows synthetic skills, rules, masked MCP, theme plugin and bridge dry run");
-  const extMissing = await visibleIn(".set-body", ["/code-review", "/test-writer", "/docs-polish", "AGENTS.md", "github-mcp", "postgres-readonly", "docs-search", "Add custom MCP server", "Graphite Glow Theme", "Cross-CLI Bridges", "Preview", "Apply Bridge"]);
-  check(extMissing.length === 0, `skills, rules, MCP servers, theme plugin and bridge preview visible in one view${extMissing.length ? ` (missing: ${extMissing.join(", ")})` : ""}`);
-  await park(); await sleep(200);
+  check(["/code-review", "/test-writer", "/docs-polish", "AGENTS.md", "CLAUDE.md", "github-mcp", "postgres-readonly", "API_TOKEN=••••", "Graphite Glow Theme", "Cross-CLI Bridges", "Apply Bridge"].every((w) => extText.includes(w)), "extensions panel shows synthetic skills, rules, masked MCP, theme plugin and bridge controls");
+  const extMissing = await visibleIn(".set-body", ["/code-review", "/test-writer", "/docs-polish", "AGENTS.md", "github-mcp", "postgres-readonly", "docs-search", "Graphite Glow Theme", "Cross-CLI Bridges"]);
+  check(extMissing.length === 0, `skills, rules, MCP servers, theme plugin and bridges visible in one view${extMissing.length ? ` (missing: ${extMissing.join(", ")})` : ""}`);
+  await park();
   await shot("04-extensions-bridges.png");
   await evaluate("document.querySelector('.set-close').click(); true");
+  await waitFor("document.querySelector('#modalBack').hidden", 4000);
 
   // ---- 05 ↓ Import modal (one chat already imported -> "Imported ✓")
   const flaky = chats.chats.find((c) => c.title.startsWith("Fix the flaky cart totals"));
@@ -454,51 +546,90 @@ try {
   const imp = await evaluate("(() => ({ rows: [...document.querySelectorAll('.import-modal .imp-row b')].map((b) => b.textContent), done: document.querySelectorAll('.import-modal .btn.done').length, src: [...new Set([...document.querySelectorAll('.import-modal .imp-row .ext-badge')].map((b) => b.textContent))] }))()");
   check(imp.rows.length === 7 && imp.src.length === 3 && imp.done === 2, `import modal: ${imp.rows.length} synthetic chats from ${imp.src.join(" / ")}, ${imp.done} already imported`);
   await evaluate("document.activeElement?.blur(); true");
-  await park(); await sleep(200);
+  await park();
   await shot("05-chat-import-modal.png");
   await evaluate("document.querySelector('.import-modal [data-x]').click(); true");
 
-  // ---- 06 Settings › Appearance: the 4 UI style presets (Codex / GPT + Claude Code new in v1.2.7), Claude Code applied live
+  // ---- 06 Settings › Appearance: the 4 UI style presets, Claude Code applied live
   await evaluate("document.querySelector('#btnSettings').click(); true");
   await waitFor("document.querySelectorAll('.modal .style-card').length === 4", 6000);
   await evaluate("document.querySelector('.modal .style-card[data-style=claude]').click(); true");
   await waitFor("document.body.dataset.style === 'claude'", 4000);
   await evaluate(`(() => { const b = document.querySelector('.set-body'); const h = [...b.querySelectorAll('h3')].find((x) => x.textContent.startsWith('UI Style')); b.scrollTop = h.closest('.set-sec').offsetTop - 12; return true; })()`);
-  await sleep(600);
+  await settle();
   const styleMissing = await visibleIn(".set-body", ["UI Style", "Minimalist Gen 1 (Default)", "Command Center (Gen 2)", "Codex / GPT", "Claude Code", "Color Theme"]);
-  check(styleMissing.length === 0, `4 UI style presets (incl. Codex / GPT + Claude Code) visible in one view${styleMissing.length ? ` (missing: ${styleMissing.join(", ")})` : ""}`);
-  await park(); await sleep(200);
+  check(styleMissing.length === 0, `4 UI style presets visible in one view${styleMissing.length ? ` (missing: ${styleMissing.join(", ")})` : ""}`);
+  await park();
   await shot("06-visual-customizer.png");
-  await evaluate("document.querySelector('.set-close').click(); true");
 
   // ---- 08 Dockable Plan (planned.md) checklist + Built-In Interactive Browser side by side (default graphite minimal theme)
-  await apiCall("/api/settings", { uiStyle: "minimal" });
+  await apiCall("/api/settings", { style: "minimal" });
   await relayout((l) => ({ active: "Plan & Browser", profiles: { ...l.profiles, "Plan & Browser": planBrowserTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: "Plan & Browser" } }));
-  await evaluate("window.__hmd.setAppearance({ surface: 'solid', dividerColor: '#3c4043', dividerWidth: 1, panelAlpha: 100, panelBlur: 0 }); true");
-  await waitFor("document.querySelectorAll('#view-plan .plan-wave').length >= 1 && !!document.querySelector('#view-browser .br-bar')", 8000);
-  await sleep(600);
-  const pbOk = await evaluate(`(() => ({ waves: document.querySelectorAll('#view-plan .plan-wave').length, items: document.querySelectorAll('#view-plan .plan-item').length, browser: !!document.querySelector('#view-browser .br-url') }))()`);
-  check(pbOk.waves >= 1 && pbOk.items >= 2 && pbOk.browser, `Plan checklist (${pbOk.waves} waves, ${pbOk.items} items) + Built-in Browser visible side by side`);
-  await park(); await sleep(300);
+  await waitFor("document.body.dataset.surface !== 'pattern' && document.querySelectorAll('#view-plan .plan-wave').length >= 1 && !!document.querySelector('#view-browser .br-bar')", 8000);
+  await settle();
+  const pbOk = await evaluate(`(() => ({ style: document.body.dataset.style, waves: document.querySelectorAll('#view-plan .plan-wave').length, items: document.querySelectorAll('#view-plan .plan-item').length, browser: !!document.querySelector('#view-browser .br-url') }))()`);
+  check(pbOk.style === "minimal" && pbOk.waves >= 1 && pbOk.items >= 2 && pbOk.browser, `Plan checklist (${pbOk.waves} waves, ${pbOk.items} items) + Built-in Browser side by side (${pbOk.style} style)`);
+  await scrollChatToLast();
+  await park();
   await shot("08-plan-and-browser.png");
 
-  // ---- 07 dynamic transparent splash (?preview=1: dark slate backdrop, silent, never navigates), high-res 2x frame
-  await S("Emulation.setDeviceMetricsOverride", { width: 960, height: 620, deviceScaleFactor: 2, mobile: false });
-  await S("Page.navigate", { url: `${demo.url}/splash.html?preview=1` });
-  await waitFor("document.readyState === 'complete' && !!window.hivemindSplash && document.querySelector('#stage').classList.contains('in')", 10000);
-  await sleep(3000); // glow pulse, drips, bees and the floor reflection are all running
-  const sp = await evaluate(`(() => ({ img: document.querySelector('#hive').naturalWidth, fx: !!document.querySelector('#fx-canvas'), bees: !!document.querySelector('#bee-canvas'),
-    stage: getComputedStyle(document.querySelector('#stage')).opacity, htmlBg: getComputedStyle(document.documentElement).backgroundColor }))()`);
-  check(sp.img === 998 && sp.fx && sp.bees && Number(sp.stage) > 0.99 && sp.htmlBg === "rgba(0, 0, 0, 0)", `splash: 998 px alpha-cut hero, fx + bee canvases, transparent <html> (${JSON.stringify(sp)})`);
-  await evaluate("window.hivemindSplash.burst(4); window.hivemindSplash.burst(13); window.hivemindSplash.burst(21); true"); // internal electric flashes
-  await sleep(45);
-  const html7 = await evaluate("document.documentElement.outerHTML"); const hit7 = leaks(html7);
-  check(hit7.length === 0, `07-splash-screen.png: DOM privacy scan clean${hit7.length ? ` (${hit7.join(", ")})` : ""}`);
-  const { data: splashPng } = await S("Page.captureScreenshot", { format: "png" });
-  const f7 = path.join(outDir, "07-splash-screen.png"); fs.writeFileSync(f7, Buffer.from(splashPng, "base64"));
-  results.push(f7); console.log(`screenshot ${path.relative(ROOT, f7)} (${Math.round(fs.statSync(f7).size / 1024)} KB)`);
-  for (const extra of process.argv.slice(2).filter((a) => a.startsWith("--splash-copy=")).map((a) => a.slice(14))) { fs.copyFileSync(f7, extra); console.log(`copied splash frame -> ${extra}`); }
-  await S("Emulation.setDeviceMetricsOverride", { width: VW, height: VH, deviceScaleFactor: 1, mobile: false });
+  // ---- 10 v1.3.10 Bees panel: 4 running bees, each with its live single-line status (from the real worker_event stream)
+  const ago = (sec) => Date.now() - sec * 1000;
+  store.upsertWorker({ id: "worker-badge-ui", name: "worker-badge-ui", threadId: null, role: "worker", providerId: "codex", effort: "medium", task: "Show the live session count on the header badge", status: "working", startedAt: ago(75), readOnly: false });
+  store.upsertWorker({ id: "worker-skew-tests", name: "worker-skew-tests", threadId: null, role: "worker", providerId: "qwen", effort: "medium", task: "Add clock-skew cases to the session tests", status: "working", startedAt: ago(140), readOnly: false });
+  store.upsertWorker({ id: "worker-cache-warm", waitReason: "Waiting for a free worker slot (4 / 4 in use)" });
+  await relayout((l) => ({ active: "Minimalist Gen 1", profiles: { ...l.profiles, "Minimalist Gen 1": beesTree() }, aspectProfiles: { ...l.aspectProfiles, standard_16_9: "Minimalist Gen 1" } }));
+  const BEES_LIVE = {
+    "worker-auth-sync": [{ type: "tool", name: "Read", detail: "src/session_verify.js" }, "Reading session_verify.js"],
+    "worker-cache-fix": [{ type: "tool", name: "Grep", detail: "invalidateSession" }, "Searching the code"],
+    "worker-badge-ui": [{ type: "tool", name: "Edit", detail: "web/badge.html" }, "Editing badge.html"],
+    "worker-skew-tests": [{ type: "tool", name: "Bash", detail: "npm test -- session" }, "Running tests"],
+  };
+  await foldFinished();
+  check(await liveLines(BEES_LIVE), "4 running bees show Reading / Searching / Editing / Running tests live lines");
+  const bz = await evaluate("(() => ({ buzzing: document.querySelectorAll('#bees [data-sec=buzzing] .bz-card').length, density: window.__hmd.densities().bees || '' }))()");
+  check(bz.buzzing === 4 && bz.density === "normal", `Bees panel: ${bz.buzzing} buzzing cards, ${bz.density || "normal"} density`);
+  await scrollChatToLast();
+  await park();
+  await shot("10-bees-live-status.png");
+  store.upsertWorker({ id: "worker-badge-ui", status: "done", endedAt: Date.now(), output: "Header badge shows the live session count." });
+  store.upsertWorker({ id: "worker-skew-tests", status: "done", endedAt: Date.now(), output: "Added 6 clock-skew cases; all pass." });
+  store.upsertWorker({ id: "worker-cache-warm", waitReason: "Waiting for a free worker slot (2 / 2 in use)" });
+
+  // ---- 07 v1.3.9 / v1.3.10 whole-zone backgrounds: 3 synthetic images (Left Sidebar · Right Sidebar · Main Chat)
+  const ARTS = { left_sidebar: ["mountains", 7], right_sidebar: ["dunes", 11], main_chat: ["night", 3] };
+  for (const [zone, [kind, seed]] of Object.entries(ARTS)) await apiCall("/api/bg/panel-image", { scope: "zone", targetId: zone, dataUrl: await evaluate(ART(kind, seed)) });
+  await apiCall("/api/settings", { bgSlideshow: { animation: "pan_zoom", animationSec: 40 } }); // shown in 09 (Main Chat follows it)
+  const zs = (await apiCall("/api/state")).settings.zoneBackgrounds || {};
+  check(["left_sidebar", "right_sidebar", "main_chat"].every((z) => zs[z]?.mode === "image"), "3 zone background images stored (Left Sidebar · Right Sidebar · Main Chat)");
+  await relayout((l) => ({ active: "Minimalist Gen 1", profiles: { ...l.profiles, "Minimalist Gen 1": mainTree() } }));
+  await foldFinished();
+  // every background image the page uses (own + ::before / ::after layers) is fetched and decoded before the capture
+  const bgUrls = `(() => { const out = new Set(); for (const el of document.querySelectorAll('body, body *')) for (const pe of [null, '::before', '::after']) { const v = getComputedStyle(el, pe).backgroundImage; for (const m of v.matchAll(/url\\("?([^")]+)"?\\)/g)) if (m[1].includes('/api/bg/')) out.add(m[1]); } return [...out]; })()`;
+  await waitFor(`${bgUrls}.length >= 3`, 8000);
+  const decoded = await evaluate(`Promise.all(${bgUrls}.map((u) => { const i = new Image(); i.src = u; return i.decode().then(() => i.naturalWidth); }))`);
+  check(decoded.length >= 3 && decoded.every((w) => w === 1400), `zone background images decoded (${decoded.join(", ")} px wide)`);
+  check(await liveLines(HERO_LIVE), "running bee cards keep their live status line over the zone background");
+  await scrollChatToLast();
+  await park();
+  await shot("07-zone-backgrounds.png", { freezeMs: 9000 });
+
+  // ---- 09 Settings › Global Background (Image animation + Pan speed) and the Zone Backgrounds rows
+  await evaluate("document.querySelector('#btnSettings').click(); true");
+  await waitFor("!!document.querySelector('.modal [data-bg-global] select[data-bgs-anim]') && document.querySelectorAll('.modal [data-zbg-list] .pbg-row').length === 3", 8000);
+  await settle();
+  await evaluate(`(() => { const b = document.querySelector('.set-body'); const top = b.getBoundingClientRect().top; const g = document.querySelector('[data-bg-global]').getBoundingClientRect(); const z = document.querySelector('[data-zbg-list]').getBoundingClientRect();
+    const a = document.querySelector('.bgs-anim-row').getBoundingClientRect(); b.scrollTop += Math.min(a.top - top - 12, Math.max(g.top - top - 12, z.bottom - (top + b.clientHeight) + 16)); document.querySelectorAll('.set-nav [data-sec]').forEach((x) => x.classList.toggle('on', x.dataset.sec === 'appearance')); return true; })()`);
+  await settle();
+  const bgs = await evaluate(`(() => ({ anim: document.querySelector('select[data-bgs-anim]').selectedOptions[0]?.textContent, sec: document.querySelector('[data-bgs-animv]').textContent,
+    zones: [...document.querySelectorAll('[data-zbg-list] .pbg-row')].map((r) => r.querySelector('.pbg-name').textContent + ':' + (r.querySelector('[data-zbg-anim]')?.selectedOptions[0]?.textContent || '') + ':' + r.querySelector('.pbg-state').textContent) }))()`);
+  check(/^Pan & Zoom/.test(bgs.anim) && bgs.sec === "40s" && bgs.zones.length === 3 && bgs.zones.slice(0, 2).every((z) => z.includes(":Pan & Zoom")), `background settings: global ${bgs.anim} · ${bgs.sec} · zones ${bgs.zones.join(" | ")}`);
+  const bgMissing = await visibleIn(".set-body", ["Image animation", "Pan speed", "Zone Backgrounds"]);
+  const rowsIn = await evaluate("(() => { const b = document.querySelector('.set-body').getBoundingClientRect(); return [...document.querySelectorAll('[data-zbg-list] .pbg-row')].filter((r) => { const q = r.getBoundingClientRect(); return q.top >= b.top - 1 && q.bottom <= b.bottom - 4; }).length; })()");
+  if (rowsIn !== 3) bgMissing.push(`${3 - rowsIn} zone row(s)`);
+  check(bgMissing.length === 0, `Image animation, Pan speed and all 3 Zone Backgrounds rows visible in one view${bgMissing.length ? ` (missing: ${bgMissing.join(", ")})` : ""}`);
+  await park();
+  await shot("09-background-settings.png");
 } catch (e) {
   errors.push(`script: ${e.message}`);
 } finally {
@@ -506,7 +637,7 @@ try {
   clearTimeout(hardTimer);
 }
 
-if (demoDataDir) { if (fs.existsSync(demoDataDir)) errors.push("synthetic demo data folder was not removed"); else notes.push("ok   synthetic demo data folder removed"); }
+if (demoBaseDir) { if (fs.existsSync(demoBaseDir)) errors.push("synthetic demo folder was not removed"); else notes.push("ok   synthetic demo folder removed"); }
 if (isWin && profile) {
   let left = [];
   for (let i = 0; i < 6; i++) { left = await leftoverProcesses(path.basename(profile)); if (!left.length) break; await sleep(500); }

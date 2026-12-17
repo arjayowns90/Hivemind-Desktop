@@ -911,18 +911,60 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
     const css = read("web", "styles.css");
     assert.doesNotMatch(css, /^\.swatches button \{/m); assert.match(css, /^\.sketchpad \.swatches button \{ padding: 0; width: 20px; height: 20px;/m);
   });
-  test("README gallery shows the refreshed 01-07 screenshots incl. the splash; CHANGELOG covers the splash overhaul", () => {
+  // v1.3.10 GitHub page redo: one hero + a captioned gallery; every screenshot is a full 1440x900 app window, every
+  // file in docs/screenshots is shown somewhere in the docs (no orphans), and every in-repo anchor link resolves.
+  const SHOT_DIR = path.join(ROOT, "docs", "screenshots");
+  const README_GALLERY = ["01-main-workspace", "03-horizontal-dock-custom", "04-extensions-bridges", "05-chat-import-modal", "06-visual-customizer",
+    "07-zone-backgrounds", "08-plan-and-browser", "09-background-settings", "10-bees-live-status"];
+  const pngSize = (buf) => ({ png: buf.subarray(1, 4).toString("latin1") === "PNG", width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) });
+  const ghSlug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s/g, "-"); // GitHub heading anchors
+  test("README: hero screenshot first, then the captioned gallery; every screenshot is a full 1440x900 window", () => {
     const readme = read("README.md");
-    for (let i = 1; i <= 7; i++) {
-      const f = fs.readdirSync(path.join(ROOT, "docs", "screenshots")).find((x) => x.startsWith(`0${i}-`));
-      assert.ok(f && readme.includes(`docs/screenshots/${f}`), `0${i} in README`);
-      assert.ok(fs.statSync(path.join(ROOT, "docs", "screenshots", f)).size > 50_000, `${f} is a real capture`);
+    const imgs = [...readme.matchAll(/(?:!\[[^\]]*\]\(|<img[^>]+src=")docs\/screenshots\/([^")]+)\.png/g)].map((m) => m[1]);
+    assert.equal(imgs[0], "01-main-workspace", "hero image comes first");
+    assert.deepEqual([...imgs].sort(), README_GALLERY, "README shows exactly the gallery images");
+    assert.ok(readme.indexOf("docs/screenshots/01-main-workspace.png") < readme.indexOf("## What it is"), "hero sits above the first section");
+    for (const m of readme.matchAll(/<img [^>]*>/g)) assert.match(m[0], /alt="[^"]{20,}"/, `meaningful alt text: ${m[0].slice(0, 60)}`);
+    const files = fs.readdirSync(SHOT_DIR).filter((f) => f.endsWith(".png"));
+    assert.ok(files.length >= 8 && files.length <= 11, `8-11 screenshots (${files.length})`);
+    const docs = ["README.md", "docs/TUTORIAL.md"].map((f) => read(...f.split("/"))).join("\n");
+    for (const f of files) {
+      const buf = fs.readFileSync(path.join(SHOT_DIR, f)); const s = pngSize(buf);
+      assert.ok(s.png && buf.length > 50_000, `${f} is a real PNG capture`);
+      assert.deepEqual([s.width, s.height], [1440, 900], `${f} is a full 1440x900 app window`);
+      assert.ok(docs.includes(`screenshots/${f}`), `${f} is shown in README or the Tutorial (no orphan image)`);
     }
-    const shot = decodeSplashPng(fs.readFileSync(path.join(ROOT, "docs", "screenshots", "07-splash-screen.png")));
-    assert.deepEqual([shot.width, shot.height], [1920, 1240], "high-res 2x splash frame");
+    assert.match(read("scripts", "v12_docs_screenshots.mjs"), new RegExp(`const SHOTS = ${files.length};`), "the generator makes every screenshot");
     const log = read("CHANGELOG.md"); const v = log.slice(log.indexOf("## v1.2.7"), log.indexOf("## v1.2.6"));
     for (const s of ["New launch splash and honeycomb window reveal", "stepped hexagonal layers", "Electric flashes", "Honey drops", "Honeycomb reveal", "Updated screenshots"]) assert.ok(v.includes(s), s);
-    assert.match(read("scripts", "v12_docs_screenshots.mjs"), /const SHOTS = 8;/);
+  });
+  test("README: every relative link and image resolves, and every #anchor matches a real heading", () => {
+    const readme = read("README.md");
+    const refs = [...readme.matchAll(/\]\(([^)\s]+)\)/g), ...readme.matchAll(/<img[^>]+src="([^"]+)"/g)].map((m) => m[1]).filter((r) => !/^(https?:|mailto:)/.test(r) && !r.startsWith("../../releases"));
+    assert.ok(refs.length >= 15, `README has its relative links (${refs.length})`);
+    for (const ref of refs) {
+      const [file, anchor] = ref.split("#");
+      const target = file ? path.join(ROOT, decodeURIComponent(file)) : path.join(ROOT, "README.md");
+      assert.ok(fs.existsSync(target), `README link '${ref}' resolves`);
+      if (anchor) {
+        const heads = fs.readFileSync(target, "utf8").split(/\r?\n/).filter((l) => /^#{1,6} /.test(l)).map((l) => ghSlug(l.replace(/^#+ /, "")));
+        assert.ok(heads.includes(anchor), `README anchor '${ref}' matches a heading`);
+      }
+    }
+  });
+  test("README stays a concise landing page: plain headings, short feature list, no hype", () => {
+    const readme = read("README.md");
+    const lines = readme.split("\n").length;
+    assert.ok(lines >= 110 && lines <= 175, `README is ${lines} lines`);
+    const heads = readme.split("\n").filter((l) => /^#{1,3} /.test(l));
+    for (const h of heads) assert.doesNotMatch(h, /\p{Extended_Pictographic}/u, `no emoji in heading: ${h}`);
+    assert.deepEqual(heads.filter((h) => h.startsWith("## ")), ["## What it is", "## Features", "## Screenshots", "## Install", "## Chat commands", "## Privacy and account safety", "## Documentation", "## License"]);
+    const feat = readme.slice(readme.indexOf("## Features"), readme.indexOf("## Screenshots"));
+    const items = feat.split("\n").filter((l) => l.startsWith("- **"));
+    assert.ok(items.length >= 8 && items.length <= 12, `${items.length} feature items`);
+    assert.ok(feat.split("\n").filter((l) => l.startsWith("### ")).length <= 4, "at most 4 feature groups");
+    assert.doesNotMatch(readme, /!(?=\s|$)/m, "no exclamation marks");
+    assert.doesNotMatch(readme, /\b(?:blazing|seamless(?:ly)?|revolutionary|supercharge|game-chang|cutting-edge|effortless(?:ly)?|powerful)\b/i, "no hype words");
   });
 });
 
