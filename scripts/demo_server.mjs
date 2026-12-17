@@ -140,8 +140,9 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const atlas = store.addProject({ name: mainName, path: atlasPath, extraFolders: [path.dirname(planned)], plannedPath: planned });
   for (const n of otherNames) store.addProject({ name: n, path: mk(n) });
   store.setActiveProject(atlas.id);
-  // tourCompleted: the Welcome / Quick Tour overlay never covers demo screenshots.
-  store.updateSettings({ displayName: N.user, tourCompleted: true });
+  // tourCompleted + onboarding.completed: neither the Welcome / Quick Tour nor the v1.3.18 First-Time Setup overlay
+  // ever covers demo screenshots (a throwaway data folder loads as a fresh install -> onboarding.completed === false).
+  store.updateSettings({ displayName: N.user, tourCompleted: true, onboarding: { completed: true, mode: "skip" } });
   store.setPriority({ order: ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "ollama", "copilot"] });
   store.setPriority({ id: "gclaude", prio: "burn" });
   for (const id of ["claude", "fable", "codex"]) store.setPriority({ id, prio: "normal" });

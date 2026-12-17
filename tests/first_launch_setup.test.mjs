@@ -242,3 +242,18 @@ describe("UI markup, Options re-launch button and GPU-safe surface", () => {
     assert.doesNotMatch(src, /window\.open\(|WebviewWindow|__TAURI__/);
   });
 });
+
+// Regression guard: after v1.3.18 the First-Time Setup overlay covered all 10 docs/screenshots/*.png captures, because the
+// demo server's throwaway data folder loads as a fresh install. Every demo / screenshot run must start with setup done.
+describe("demo server never opens First-Time Setup", () => {
+  test("startDemo() seeds onboarding.completed === true so no screenshot is covered by the wizard", async () => {
+    const { startDemo } = await import("../scripts/demo_server.mjs");
+    const demo = await startDemo({ port: 0, metricsOptions: { gpuSampler: { start() {}, stop() {}, latest: () => null }, intervalMs: 50 } });
+    try {
+      const s = demo.app.store.state.settings;
+      assert.equal(s.onboarding?.completed, true);
+      assert.equal(s.tourCompleted, true);
+      assert.equal(shouldAutoOpenSetup({ settings: s }), false);
+    } finally { await demo.close(); }
+  });
+});

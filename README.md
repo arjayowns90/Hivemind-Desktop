@@ -64,7 +64,7 @@ official CLIs you have installed and signed in to, and tracks each provider's us
     <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with System Metrics and Live Usage as strips along the top and Protocol and Wave along the bottom"><br><sub>A custom layout with panels docked along the edges.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Settings showing the Image animation menu, the Pan speed slider and the Zone Backgrounds rows"><br><sub>Background settings: image animation, pan speed and zones.</sub></td>
+    <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Options showing the Global background page with the Image animation menu and the Pan speed slider, next to the Left Side Panel, Right Side Panel and Main Chat background pages"><br><sub>Background settings: image animation, pan speed and zones.</sub></td>
     <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the four UI styles, color themes, seasonal effects and panel glass options"><br><sub>UI styles, color themes and panel options.</sub></td>
   </tr>
   <tr>

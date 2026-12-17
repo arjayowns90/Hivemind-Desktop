@@ -12,7 +12,7 @@
 //   07-zone-backgrounds.png       v1.3.9-v1.3.10 whole-zone backgrounds: distinct synthetic images on the Left Sidebar, Right
 //                                 Sidebar and Main Chat zones (sidebar Pan & Zoom animation frozen at one frame)
 //   08-plan-and-browser.png       dockable Plan (planned.md) checklist next to the Built-in Browser panel
-//   09-background-settings.png    Settings › Global Background (Image animation + Pan speed) and the Zone Backgrounds rows
+//   09-background-settings.png    Options › Backgrounds › Global page (Image animation + Pan speed), zone pages in the nav
 //   10-bees-live-status.png       Right Sidebar Bees panel: running bee cards with their live single-line status
 //
 // PRIVACY: the server's homeDir is a synthetic folder seeded below (never the real ~/.claude, ~/.codex or ~/.gemini), the
@@ -190,7 +190,9 @@ const planBrowserTree = () => row([
 ], [16, 43, 41]);
 // v1.2.2: right rail split for 01 so the LIVE 5-HOUR chart is fully visible above Model Controls / Protocol / Bees
 // (Model Controls shares the Live Usage pane as a tab, so at 900 px every right-sidebar panel fits at normal density)
-const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models"]), T(["protocol"]), T(["bees"])], [35.3, 17, 47.7]); return t; };
+// v1.3.12 Concept 2 modules (28 px heads + inner padding) cost the right column height: Protocol keeps just enough for its
+// compact row, Bees gets the rest so both running cards keep their live status line at normal density
+const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models"]), T(["protocol"]), T(["bees"])], [35.3, 15.9, 48.8]); return t; };
 // v1.3.10 Bees showcase: the right sidebar gives most of its height to Bees so every running card shows its live line
 const beesTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models", "protocol"]), T(["bees"])], [33, 67]); return t; };
 // every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
@@ -443,7 +445,7 @@ try {
   check(main.usage === "expanded" && main.paces >= 5, `Live Usage Expanded with ${main.paces} pace ticks`);
   check(main.cmds >= 13 && main.cmdInline, `Commands strip (${main.cmds} pills) attached inline above the chat box`);
   check(main.micInBox && main.composerH >= 38 && main.composerH <= 60, `slimline chat box with the mic inside (${main.composerH}px)`);
-  check(main.headMax <= 26 && main.topbar <= 42, `slim headers: dock heads <= ${main.headMax}px, top bar ${main.topbar}px`);
+  check(main.headMax <= 28 && main.topbar <= 42, `slim headers: dock heads ${main.headMax}px (<= 28, v1.3.12 module heads), top bar ${main.topbar}px`);
   check(main.stageHeadHidden, "center stage uses the top-bar tabs only");
   check(main.usageHead, "single-row LIVE USAGE header with inline chips + toggle");
   check(main.beesTitle === "Bees" && main.secOrder === "queen,queued,buzzing,finished" && main.queen === 1 && main.queued === 1 && main.buzzing === 2 && main.finished === 6,
@@ -614,20 +616,24 @@ try {
   await park();
   await shot("07-zone-backgrounds.png", { freezeMs: 9000 });
 
-  // ---- 09 Settings › Global Background (Image animation + Pan speed) and the Zone Backgrounds rows
+  // ---- 09 Options › Appearance › Backgrounds › Global (Image animation + Pan speed). Since v1.3.13 / v1.3.14 the Options
+  // tree gives every background its own page: Global here, Left Side Panel / Right Side Panel / Main Chat beside it in the nav.
+  // context-sensitive controls (v1.3.13): Image animation + Pan speed only show once the global background is an image ->
+  // a 4th synthetic canvas image through the real upload API (after 07, so the zone shot is unchanged)
+  await apiCall("/api/appearance/background", { dataUrl: await evaluate(ART("dunes", 5)) });
+  await waitFor("document.body.dataset.surface === 'image'", 8000);
   await evaluate("document.querySelector('#btnSettings').click(); true");
-  await waitFor("!!document.querySelector('.modal [data-bg-global] select[data-bgs-anim]') && document.querySelectorAll('.modal [data-zbg-list] .pbg-row').length === 3", 8000);
-  await settle();
-  await evaluate(`(() => { const b = document.querySelector('.set-body'); const top = b.getBoundingClientRect().top; const g = document.querySelector('[data-bg-global]').getBoundingClientRect(); const z = document.querySelector('[data-zbg-list]').getBoundingClientRect();
-    const a = document.querySelector('.bgs-anim-row').getBoundingClientRect(); b.scrollTop += Math.min(a.top - top - 12, Math.max(g.top - top - 12, z.bottom - (top + b.clientHeight) + 16)); document.querySelectorAll('.set-nav [data-sec]').forEach((x) => x.classList.toggle('on', x.dataset.sec === 'appearance')); return true; })()`);
+  await waitFor("!!document.querySelector('.modal [data-leaf=\"appearance::bg_global\"]')", 8000);
+  await evaluate("document.querySelector('.modal [data-leaf=\"appearance::bg_global\"]').click(); true");
+  await waitFor("document.querySelector('.modal [data-opt-title]')?.textContent.trim() === 'Global' && !document.querySelector('[data-bg-global]').hidden && !document.querySelector('[data-bgs-pan-wrap]').hidden", 8000);
+  await evaluate("document.querySelector('.set-body').scrollTop = 0; true");
   await settle();
   const bgs = await evaluate(`(() => ({ anim: document.querySelector('select[data-bgs-anim]').selectedOptions[0]?.textContent, sec: document.querySelector('[data-bgs-animv]').textContent,
-    zones: [...document.querySelectorAll('[data-zbg-list] .pbg-row')].map((r) => r.querySelector('.pbg-name').textContent + ':' + (r.querySelector('[data-zbg-anim]')?.selectedOptions[0]?.textContent || '') + ':' + r.querySelector('.pbg-state').textContent) }))()`);
-  check(/^Pan & Zoom/.test(bgs.anim) && bgs.sec === "40s" && bgs.zones.length === 3 && bgs.zones.slice(0, 2).every((z) => z.includes(":Pan & Zoom")), `background settings: global ${bgs.anim} · ${bgs.sec} · zones ${bgs.zones.join(" | ")}`);
-  const bgMissing = await visibleIn(".set-body", ["Image animation", "Pan speed", "Zone Backgrounds"]);
-  const rowsIn = await evaluate("(() => { const b = document.querySelector('.set-body').getBoundingClientRect(); return [...document.querySelectorAll('[data-zbg-list] .pbg-row')].filter((r) => { const q = r.getBoundingClientRect(); return q.top >= b.top - 1 && q.bottom <= b.bottom - 4; }).length; })()");
-  if (rowsIn !== 3) bgMissing.push(`${3 - rowsIn} zone row(s)`);
-  check(bgMissing.length === 0, `Image animation, Pan speed and all 3 Zone Backgrounds rows visible in one view${bgMissing.length ? ` (missing: ${bgMissing.join(", ")})` : ""}`);
+    title: document.querySelector('[data-opt-title]').textContent.trim(), active: document.querySelector('.opt-leaf.on, .opt-leaf[aria-current]')?.dataset.leaf || '',
+    nav: ['appearance::bg_global', 'appearance::bg_left', 'appearance::bg_right', 'appearance::bg_chat'].filter((id) => document.querySelector('[data-leaf="' + id + '"]')?.getBoundingClientRect().height > 0).length }))()`);
+  check(/^Pan & Zoom/.test(bgs.anim) && bgs.sec === "40s" && bgs.title === "Global" && bgs.nav === 4, `background settings: Global page · ${bgs.anim} · ${bgs.sec} · ${bgs.nav}/4 background pages in the nav`);
+  const bgMissing = await visibleIn(".set-body", ["Image animation", "Pan speed"]);
+  check(bgMissing.length === 0, `Image animation and Pan speed visible in one view${bgMissing.length ? ` (missing: ${bgMissing.join(", ")})` : ""}`);
   await park();
   await shot("09-background-settings.png");
 } catch (e) {
