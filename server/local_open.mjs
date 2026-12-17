@@ -153,7 +153,7 @@ export const VIZ_EXTENSIONS = Object.freeze([".html", ".htm"]);
 export const VIZ_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts";
 
 // v1.3.0 hardened app shell CSP: no inline scripts, no external images, no plugins/objects, no base-uri hijacking.
-export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'";
+export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'";
 
 /** Folders a visualization may live in: <home>/.codex/visualizations, <home>/.gemini/antigravity/brain + project folders. */
 export function vizRoots({ homeDir, projectPaths = [] } = {}) {

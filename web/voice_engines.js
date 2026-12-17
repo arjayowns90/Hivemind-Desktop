@@ -97,6 +97,9 @@ export function createSentenceStreamer({ synth, play, prefetch = 1, onFirstAudio
     }
   };
   const finish = () => { if (finished) return; finished = true; try { onDone(); } catch { /* ignore */ } };
+  // "retry" means the caller switched to a fallback engine: drop every clip prefetched with the failed engine so the
+  // queued sentences are synthesized again with the new one (a stale clip would fail again and stop the reply).
+  const resynthQueued = () => { for (const item of queue) { if (item.clip) { item.clip.then(dispose, () => {}); item.clip = null; } } };
   async function pump() {
     if (playing || cancelled) return;
     playing = true;
@@ -109,7 +112,7 @@ export function createSentenceStreamer({ synth, play, prefetch = 1, onFirstAudio
           if (cancelled) break;
           const verdict = onError(e, item.text);
           // "retry": synthesize this sentence once more (the caller switched to a fallback engine first)
-          if (verdict === "retry" && !item.retried) { item.retried = true; item.clip = null; continue; }
+          if (verdict === "retry" && !item.retried) { item.retried = true; resynthQueued(); continue; }
           queue.shift();
           if (verdict === "skip" || verdict === "retry") continue;
           cancel(); return;
@@ -119,8 +122,14 @@ export function createSentenceStreamer({ synth, play, prefetch = 1, onFirstAudio
         fill();
         if (!started) { started = true; try { onFirstAudio(); } catch { /* ignore */ } }
         try { onSentence(item.text); } catch { /* ignore */ }
-        try { await play(clip); } catch (e) { if (!cancelled && onError(e, item.text) !== "skip") { cancel(); return; } }
-        finally { dispose(clip); }
+        try { await play(clip); } catch (e) {
+          if (cancelled) break;
+          const verdict = onError(e, item.text);
+          // A clip that synthesized fine but could not PLAY (e.g. blocked audio source): the same "retry" contract as a
+          // synthesis error - put the sentence back and speak it with the fallback engine instead of ending the reply.
+          if (verdict === "retry" && !item.retried) { item.retried = true; item.clip = null; queue.unshift(item); resynthQueued(); continue; }
+          if (verdict !== "skip" && verdict !== "retry") { cancel(); return; }
+        } finally { dispose(clip); }
       }
     } finally { playing = false; }
     if (!cancelled && ended && !queue.length) finish();
@@ -171,6 +180,23 @@ export function planTts(engine, { ready = {}, hasSpeechSynthesis = true } = {}) 
     return winOr(`${TTS_ENGINE_INFO[want].label} is not downloaded yet - using the Windows voice. Download it in Settings › Voice.`);
   }
   return winOr(null);
+}
+
+/**
+ * The voice that will REALLY speak, with a plain reason when it is not the Settings choice. Single source for the
+ * voice bar label and the Settings › Voice hint. GPT Voice without a saved OpenAI key keeps free Edge Online as the
+ * default (never silent, never a paid call).
+ * Returns { engine, label, reason, fallback, text }.
+ */
+export function activeVoice(engine, { hasOpenAiKey = false, realtimeDown = false, ready = {}, hasSpeechSynthesis = true } = {}) {
+  const want = TTS_ENGINE_IDS.includes(engine) ? engine : "edge";
+  if (want === "gpt" && hasOpenAiKey && !realtimeDown) return { engine: "gpt", label: TTS_ENGINE_INFO.gpt.label, reason: null, fallback: false, text: TTS_ENGINE_INFO.gpt.label };
+  const plan = planTts(want, { ready, hasSpeechSynthesis });
+  const label = !plan.engine ? "No voice" : plan.engine === "edge" && want === "gpt" ? "Edge Online (free)" : TTS_ENGINE_INFO[plan.engine].label;
+  let reason = null;
+  if (want === "gpt") reason = hasOpenAiKey ? "GPT Voice is unavailable right now" : "no OpenAI key saved";
+  else if (plan.engine !== want) reason = offlineTts(want) && !ready[want] ? `${TTS_ENGINE_INFO[want].label} is not downloaded` : `${TTS_ENGINE_INFO[want].label} is unavailable`;
+  return { engine: plan.engine, label, reason, fallback: plan.engine !== want, text: reason ? `${label} - ${reason}` : label };
 }
 
 /** Which dictation engine really listens. hasSpeechRecognition: WebView2 SpeechRecognition exists. */

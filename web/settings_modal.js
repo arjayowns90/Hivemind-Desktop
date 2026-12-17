@@ -12,7 +12,7 @@ import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
-import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes } from "./voice_engines.js"; // v1.2.34
+import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes, activeVoice } from "./voice_engines.js"; // v1.2.34
 
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
@@ -931,11 +931,16 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       // v1.2.34 engine switchers + one-click offline models + v1.3.13 dynamic visibility
       const OFFLINE_DL_TTS = new Set(["kokoro", "piper"]);
       const OFFLINE_DL_STT = new Set(["parakeet", "whisper", "zipformer", "moonshine"]);
-      let vmodels = []; let vready = {};
+      let vmodels = []; let vready = {}; let vHasKey = null; // null = key status not loaded yet
       const fmtSize = (m) => fmtBytes(m.state === "installed" && m.diskBytes ? m.diskBytes : m.bytes);
       const engineHint = (sel, info, kind) => {
         const id = sel.value; const el = c.querySelector(`[data-v${kind}-hint]`); if (!el) return;
         const mm = vmodels.find((x) => x.id === id);
+        if (kind === "tts" && id === "gpt" && vHasKey === false) { // say which voice REALLY speaks without a key
+          const av = activeVoice("gpt", { hasOpenAiKey: false, ready: vready });
+          el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge warn" data-vactive="${esc(av.engine || "")}">Active: ${esc(av.label)}</span> ${esc(av.reason)} - save one below to use GPT Voice.`; return;
+        }
+        if (kind === "tts" && id === "gpt" && vHasKey) { el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge ok" data-vactive="gpt">Active: GPT Voice</span>`; return; }
         if (!mm) { el.innerHTML = esc(info[id]?.detail || ""); return; }
         if (vready[id]) { el.innerHTML = `${esc(info[id].detail)} · <span class="vm-badge ok">Ready</span>`; return; }
         const busy = mm.state === "downloading" || mm.state === "extracting" || mm.state === "queued";
@@ -1069,6 +1074,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           const b = c.querySelector(`[data-keybadge="${prov}"]`); if (!b) continue;
           b.textContent = has ? "Key saved (encrypted)" : "No key"; b.classList.toggle("ok", Boolean(has));
         }
+        vHasKey = Boolean(st.hasOpenAiKey); hints();
       };
       if (!deferApi) api("/api/voice/status").then((st) => { badges(st); fillEdge(st.edgeVoices); }).catch(() => {});
       c.querySelectorAll("[data-keysave]").forEach((b) => (b.onclick = async () => {

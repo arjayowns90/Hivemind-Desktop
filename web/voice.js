@@ -14,11 +14,11 @@
 //    An offline engine that is not downloaded falls back to the Windows engine with a clear inline notice.
 import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
-import { createSentenceStreamer, planTts, planStt, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
+import { createSentenceStreamer, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
 
 export const VOICE_STATUS = Object.freeze({
   ready: "Ready", listening: "Listening...", thinking: "Thinking...", speaking: "Speaking", muted: "Auto-Muted",
-  needsKey: "Needs API Key -> Using Local Fallback", connecting: "Connecting...", unsupported: "Voice unavailable",
+  needsKey: "No OpenAI Key -> Free Edge Online", connecting: "Connecting...", unsupported: "Voice unavailable",
 });
 const KEY_LABEL = (code) => (code === "Space" ? "Space" : String(code || "Space").replace(/^Key/, "").replace(/(Left|Right)$/, " $1"));
 const BARS = 24;
@@ -71,7 +71,9 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
   // ------------------------------------------------------------ status + labels
   // v1.2.34: the idle label names the engine that will really speak / listen (GPT Voice, else the local voice engine).
-  const modeLabel = () => (effectiveMode() === "realtime" ? "GPT Voice" : `${TTS_ENGINE_INFO[ttsPlan().engine]?.label || "Local Voice"} · ${STT_ENGINE_INFO[sttPlan().engine]?.label || "Local Voice"} dictation`);
+  // The active voice also says WHY it differs from the Settings choice (e.g. "Edge Online (free) - no OpenAI key saved").
+  const voiceNow = () => activeVoice(cfg.mode === "realtime" ? "gpt" : cfg.ttsEngine, { hasOpenAiKey: cfg.hasOpenAiKey, realtimeDown: Boolean(realtimeDown()), ready: cfg.modelsReady || {}, hasSpeechSynthesis: Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance) });
+  const modeLabel = () => (effectiveMode() === "realtime" ? "GPT Voice" : `${voiceNow().text} · ${STT_ENGINE_INFO[sttPlan().engine]?.label || "Local Voice"} dictation`);
   const ttsPlan = () => planTts(cfg.ttsEngine, { ready: cfg.modelsReady || {}, hasSpeechSynthesis: Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance) });
   const sttPlan = () => planStt(cfg.sttEngine, { ready: cfg.modelsReady || {}, hasSpeechRecognition: Boolean(SR) });
   /** v1.2.34 inline notice in the voice bar (plus a toast once per message so it is not missed when the bar closes). */
@@ -454,7 +456,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       const a = new Audio(url); curAudio = a;
       a.onended = () => { if (curAudio === a) curAudio = null; resolve(); };
       a.onerror = () => { if (curAudio === a) curAudio = null; reject(new Error("audio playback failed")); };
-      a.play().catch(reject);
+      a.play().catch((e) => { if (curAudio === a) curAudio = null; reject(e); });
     });
   }
   async function synthServer(text, engine) {
@@ -508,7 +510,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   // ------------------------------------------------------------ push-to-talk / toggle
   async function begin() {
     if (cfg.mode === "realtime" && !cfg.hasOpenAiKey) {
-      setStatus("needsKey", "Add an OpenAI key in Settings › Voice for GPT Voice"); await new Promise((r) => setTimeout(r, 900));
+      setStatus("needsKey", `${voiceNow().text}. Add an OpenAI key in Settings › Voice for GPT Voice.`); await new Promise((r) => setTimeout(r, 900));
       if (!held && !handsFree) { setStatus("ready"); return; } // closed (×) or released during the notice
     }
     if (effectiveMode() === "local") { startLocal(); return; }

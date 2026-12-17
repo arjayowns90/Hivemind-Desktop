@@ -725,7 +725,7 @@ describe("voice agent", () => {
     assert.equal(plainSpeech("## Status\n- **Done**: [login](http://x) fixed\n1. Next: `cache`"), "Status.\nDone: login fixed.\nNext: cache.");
     assert.equal(normalizeProtocol("Wind-Down"), "wind_down"); assert.equal(normalizeProtocol("END NOW"), "end_now"); assert.equal(normalizeProtocol("resume"), "normal"); assert.equal(normalizeProtocol("explode"), null);
     const web = fs.readFileSync(path.join(ROOT, "web", "voice.js"), "utf8");
-    for (const s of ["Ready", "Listening...", "Thinking...", "Speaking", "Auto-Muted", "Needs API Key -> Using Local Fallback"]) assert.ok(web.includes(`"${s}"`), s);
+    for (const s of ["Ready", "Listening...", "Thinking...", "Speaking", "Auto-Muted", "No OpenAI Key -> Free Edge Online"]) assert.ok(web.includes(`"${s}"`), s);
     for (const s of ["RTCPeerConnection", "oai-events", "response.function_call_arguments.done", "function_call_output", "/api/voice/session", "/api/voice/tool", "webkitSpeechRecognition", "speechSynthesis"]) assert.ok(web.includes(s), s);
     assert.doesNotMatch(web, /openaiApiKey|sk-/, "the browser never handles the real key");
   });
