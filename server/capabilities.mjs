@@ -113,7 +113,7 @@ export const extractMediaPaths = (text) => pathsIn(text, MEDIA_PATH_RE);
 /** Local .pdf paths mentioned in the text (URLs are ignored). */
 export const extractPdfPaths = (text) => pathsIn(text, PDF_PATH_RE);
 
-const attNames = (attachments) => (Array.isArray(attachments) ? attachments : []).map((a) => String(a?.name || a?.path || "")).filter(Boolean);
+const attNames = (attachments) => (Array.isArray(attachments) ? attachments : []).map((a) => String(a?.path || a?.name || "")).filter(Boolean);
 
 // Image generation: an explicit verb + (optional me / us) + a / an / some / a number + up to 4 describing words + an
 // image noun. "the / this / my ..." never match ("make the logo bigger" is a UI tweak), and a code-ish word right after

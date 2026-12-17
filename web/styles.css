@@ -3803,6 +3803,9 @@ body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--
 .bi-vorig { opacity: .8; }
 .bi-vpw { margin-top: 4px; font-size: 12px; color: var(--accent); word-break: break-all; }
 .bi-vacts { display: flex; gap: 5px; flex-shrink: 0; }
+/* v1.3.17 local file/folder reference attachment chip */
+.chip.chip-ref { border-color: rgba(245,185,66,.35); background: rgba(245,185,66,.07); }
+.chip.chip-ref .chip-ico { font-size: 13px; line-height: 1; }
 
 /* Vertical Tabs strip (docked on Left or Right) */
 .br-tabs[data-orient="vertical"] { flex-direction: column; align-items: stretch; height: 100%; padding: 6px; gap: 4px; background: var(--bg); }

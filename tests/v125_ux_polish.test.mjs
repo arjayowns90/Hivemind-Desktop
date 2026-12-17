@@ -251,11 +251,11 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
 });
 
 describe("v1.2.5 release", () => {
-  test("version 1.3.16 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
+  test("version 1.3.17 everywhere; this suite is part of npm test; CHANGELOG lists v1.2.5", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.16");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.16");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.16"$/m);
+    assert.equal(pkg.version, "1.3.17");
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.17");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.17"$/m);
     assert.ok(pkg.scripts.test.includes("tests/v125_ux_polish.test.mjs"));
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
     assert.match(read("CHANGELOG.md"), /^## v1\.2\.5$/m);

@@ -1079,7 +1079,17 @@ function createChatPane(id) {
   const attRow = el.querySelector(".cp-att"); const fileInp = form.querySelector(".cp-file");
   const paneAttachments = [];
   const renderPaneAtt = () => { renderAttachmentRow(attRow, paneAttachments); chatPanes.get(id)?.savePane?.(); };
-  form.querySelector(".cp-pick").onclick = () => fileInp.click();
+  el._dropTarget = { list: paneAttachments, onRender: renderPaneAtt, focus: () => ta.focus() };
+  form.querySelector(".cp-pick").onclick = async () => {
+    if (IN_SHELL) {
+      try {
+        const paths = await shellInvoke("win_pick_files", { title: "Attach files or photos" });
+        if (Array.isArray(paths) && paths.length) { await attachLocalPathsTo(paneAttachments, paths, renderPaneAtt); ta.focus(); }
+        return;
+      } catch { /* fallback to HTML input */ }
+    }
+    fileInp.click();
+  };
   fileInp.onchange = async (e) => { await attachFilesTo(paneAttachments, e.target.files, renderPaneAtt); e.target.value = ""; };
   attRow.addEventListener("click", (e) => {
     const v = e.target.closest("button[data-view]");
@@ -1113,7 +1123,8 @@ function createChatPane(id) {
     e.preventDefault();
     const now = sendNow; sendNow = false;
     if (!await waitPendingAttachments(paneAttachments)) return;
-    const text = [ta.value.trim(), ...paneAttachments.map((a) => a.text)].filter(Boolean).join("\n\n") || (paneAttachments.length ? "See attached images." : "");
+    const text = [ta.value.trim(), ...paneAttachments.map((a) => a.text)].filter(Boolean).join("\n\n")
+      || (paneAttachments.some((a) => a.localRef) ? "See linked local file(s)." : paneAttachments.length ? "See attached images." : "");
     if (!text) return;
     const sentAtt = [...paneAttachments];
     ta.disabled = true;
@@ -1121,6 +1132,8 @@ function createChatPane(id) {
       const body = { text, ...(now ? { now: true } : {}) };
       const atts = outgoingAttachments(sentAtt);
       if (atts.length) body.attachments = atts;
+      const lfiles = outgoingLocalFiles(sentAtt);
+      if (lfiles.length) body.localFiles = lfiles;
       const r = await api(`/api/threads/${encodeURIComponent(tid)}/message`, body);
       ta.value = "";
       for (const a of sentAtt) { const idx = paneAttachments.indexOf(a); if (idx >= 0) paneAttachments.splice(idx, 1); }
@@ -1286,7 +1299,8 @@ $("#importThreads").onclick = () => openChatImport({
   registerModal: (rec) => { activeModal = rec; },
 });
 $("#addThread").onclick = async () => {
-  try { if (S.st?.activeProjectId) { lsSet("hmd_fold_hivemind", "0"); toggleProjFold(S.st.activeProjectId, true); } const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
+  // v1.3.17: top "New chat" always creates a clean standalone chat (projectId: null); per-project `+` creates inside a project.
+  try { lsSet("hmd_fold_hivemind", "0"); const t = await api("/api/threads", { projectId: null, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
 };
 function addProjectModal() {
   // v1.2.4: placeholder only (never a pre-filled fake name); native folder picker (win_pick_folder) inside the desktop app.
@@ -1625,7 +1639,10 @@ function renderChat(force = false) {
         return;
       }
       const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
-      html.push(`<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${memoMsgMd(m, msgText(m))}${att.chips}</div><div class="msg-user-tools">${edited}<button type="button" class="mf-btn msg-edit-btn" data-edit-msg="${mi}" aria-label="Edit &amp; Resend" data-tip="Edit &amp; Resend">✎</button></div></div>`);
+      const refChips = Array.isArray(m.meta?.localFiles) && m.meta.localFiles.length
+        ? `<div class="msg-ref-row">${m.meta.localFiles.map((f) => `<span class="chip chip-ref" data-tip="${esc(f.path)}"><span class="chip-ico" aria-hidden="true">${localRefIcon(f.category)}</span><span>${esc(f.name)}</span>${f.size > 0 ? `<span class="chip-note">${esc(formatBytes(f.size))}</span>` : ""}</span>`).join("")}</div>`
+        : "";
+      html.push(`<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${memoMsgMd(m, msgText(m))}${att.chips}${refChips}</div><div class="msg-user-tools">${edited}<button type="button" class="mf-btn msg-edit-btn" data-edit-msg="${mi}" aria-label="Edit &amp; Resend" data-tip="Edit &amp; Resend">✎</button></div></div>`);
     } else if (m.role === "queen") {
       // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
@@ -3256,7 +3273,14 @@ function attach(file) {
   S.attachments.push(file); renderAttachments();
 }
 const composerMenu = createComposerMenu({ $, api, S, settings, project: activeProject, thread: currentThread,
-  applyExtensions, attach, toast, shortName, onRelayChange: () => renderHandoff(),
+  applyExtensions, attach,
+  pickFiles: IN_SHELL ? async () => {
+    try {
+      const paths = await shellInvoke("win_pick_files", { title: "Attach files or photos" });
+      if (Array.isArray(paths) && paths.length) { await attachLocalPathsTo(S.attachments, paths, renderAttachments); composer.focus(); }
+    } catch { $("#fileInput").click(); }
+  } : null,
+  toast, shortName, onRelayChange: () => renderHandoff(),
   openSketch: () => setTab("sketch"),
   openSlash() {
     browseCommands = true; slashSel = 0;
@@ -3330,6 +3354,10 @@ async function attachFilesTo(targetList, files, onRender, { pasted = false, imag
       toast(`${name} is not a supported image (PNG, JPEG, GIF or WebP)`, { error: true });
       continue;
     }
+    if (/^(?:video|audio)\//.test(f.type || "")) {
+      toast(`${name}: drop it into the Hivemind Desktop window or use Add files to link it directly from disk`, { error: true });
+      continue;
+    }
     if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); continue; }
     const content = await f.text();
     if (content.includes("\u0000")) { toast("Choose a text file or supported image", { error: true }); continue; }
@@ -3347,6 +3375,109 @@ async function waitPendingAttachments(list) {
 }
 async function attachFiles(files, { pasted = false } = {}) {
   await attachFilesTo(S.attachments, files, renderAttachments, { pasted });
+}
+/** v1.3.17: Attach real local disk paths from Windows Explorer drag-drop or native file picker.
+ *  Small images attach visually; videos/audio/PDFs/large files/folders attach instantly as local path reference chips (zero upload, no 25 MB limit). */
+async function attachLocalPathsTo(targetList, rawPaths, onRender) {
+  const paths = (Array.isArray(rawPaths) ? rawPaths : []).map((p) => String(p || "").trim()).filter(Boolean);
+  if (!paths.length) return;
+  const free = Math.max(0, 6 - targetList.length);
+  if (!free) { toast("Attach up to six files or folders per message", { error: true }); return; }
+  if (paths.length > free) toast("Attach up to six files or folders per message", { error: true });
+  let res;
+  try {
+    res = await api("/api/attachments/resolve-paths", { paths: paths.slice(0, free) });
+  } catch (err) {
+    toast(err?.message || "Could not read dropped file path", { error: true });
+    return;
+  }
+  const items = Array.isArray(res?.items) ? res.items : [];
+  const imageFiles = [];
+  for (const it of items) {
+    if (targetList.length + imageFiles.length >= 6) break;
+    if (it.kind === "image" && it.dataUrl) {
+      const m = /^data:([^;]+);base64,(.+)$/.exec(it.dataUrl);
+      if (m) {
+        const bin = atob(m[2]); const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        imageFiles.push(new File([bytes], it.name, { type: m[1] || "image/png" }));
+        continue;
+      }
+    }
+    if (it.kind === "folder_ref") {
+      const tag = `[context: ${it.path}]`;
+      targetList.push({
+        id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        name: it.name,
+        text: tag,
+        localRef: { kind: "folder_ref", name: it.name, path: it.path, category: "folder", size: 0 },
+      });
+      continue;
+    }
+    if (it.kind === "file_ref") {
+      targetList.push({
+        id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        name: it.name,
+        text: "",
+        localRef: { kind: "file_ref", name: it.name, path: it.path, category: it.category || "file", size: Number(it.size) || 0 },
+      });
+      continue;
+    }
+    if (it.kind === "text") {
+      targetList.push({
+        id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        name: it.name,
+        text: `Attached file: ${it.path}\n${it.content}\nEnd of attached file: ${it.path}`,
+      });
+    }
+  }
+  onRender();
+  if (imageFiles.length) await attachFilesTo(targetList, imageFiles, onRender);
+}
+// v1.3.17: Listen to Tauri native file drag-drop events (Windows Explorer drops into the desktop window).
+if (IN_SHELL && typeof shellIpc?.transformCallback === "function") {
+  let activeDropEl = null;
+  const clearNativeDrop = () => {
+    if (activeDropEl) { activeDropEl.classList.remove("drop-on"); activeDropEl = null; }
+  };
+  const dropZoneAt = (x, y, sf) => {
+    const scale = Number(sf) > 0 ? Number(sf) : (window.devicePixelRatio || 1);
+    const lx = Number(x) / scale; const ly = Number(y) / scale;
+    const hit = Number.isFinite(lx) && Number.isFinite(ly) ? document.elementFromPoint(lx, ly) : null;
+    const pane = hit?.closest?.(".chat-pane");
+    if (pane && pane._dropTarget) return { el: pane, target: pane._dropTarget };
+    const chat = $("#view-chat");
+    if (chat && !chat.hidden) {
+      const onChat = hit?.closest?.("#view-chat") || (!hit?.closest?.("#view-browser, .modal, .set-modal"));
+      if (onChat) return { el: chat, target: { list: S.attachments, onRender: renderAttachments, focus: () => composer.focus() } };
+    }
+    return null;
+  };
+  const myWinLabel = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "";
+  shellInvoke("plugin:event|listen", {
+    event: "hmd-file-drop",
+    target: { kind: "Any" },
+    handler: shellIpc.transformCallback((ev) => {
+      const p = ev?.payload;
+      if (!p || typeof p !== "object") return;
+      if (p.label && myWinLabel && p.label !== myWinLabel) return;
+      if (p.kind === "leave") { clearNativeDrop(); return; }
+      const z = dropZoneAt(p.x, p.y, p.scaleFactor);
+      if (p.kind === "enter" || p.kind === "over") {
+        if (activeDropEl && activeDropEl !== z?.el) activeDropEl.classList.remove("drop-on");
+        activeDropEl = z?.el || null;
+        if (activeDropEl) activeDropEl.classList.add("drop-on");
+        return;
+      }
+      if (p.kind === "drop") {
+        clearNativeDrop();
+        const paths = Array.isArray(p.paths) ? p.paths : [];
+        if (paths.length && z?.target) {
+          attachLocalPathsTo(z.target.list, paths, z.target.onRender).then(() => z.target.focus?.());
+        }
+      }
+    }),
+  }).catch(() => {});
 }
 // v1.2.5 Ctrl+V: an image on the clipboard is attached right away (plain text pastes normally)
 composer.addEventListener("paste", (e) => {
@@ -3441,8 +3572,22 @@ $("#queueRow").addEventListener("click", async (e) => {
   loadQueue(tid);
 });
 
+function localRefIcon(cat) {
+  if (cat === "video") return "🎬";
+  if (cat === "audio") return "🎵";
+  if (cat === "pdf") return "📄";
+  if (cat === "folder") return "📁";
+  if (cat === "image") return "🖼";
+  return "📎";
+}
 function chipHtml(a, i) {
   if (a.annotationTarget != null) return annotationChipHtml(a, i);
+  if (a.localRef) {
+    const r = a.localRef;
+    const ico = localRefIcon(r.category);
+    const note = r.size > 0 ? `${formatBytes(r.size)} · local link` : (r.kind === "folder_ref" ? "folder link" : "local link");
+    return `<span class="chip chip-ref" data-local-ref="1" data-tip="${esc(r.path)}"><span class="chip-ico" aria-hidden="true">${ico}</span><span>${esc(r.name)}</span><span class="chip-note">${esc(note)}</span><button type="button" data-i="${i}" aria-label="Remove">×</button></span>`;
+  }
   const tip = attachmentChipTip(a);
   if (a.busy) {
     return `<span class="chip chip-busy" data-busy="1" data-tip="${esc(tip)}"><span class="chip-spin" aria-hidden="true"></span><span>${esc(a.name)}</span><span class="chip-note">Shrinking…</span><button type="button" data-i="${i}" aria-label="Remove">×</button></span>`;
@@ -3486,6 +3631,7 @@ function sentNowToast(r) {
 }
 /** v1.2.18 Wave 3: the wire shape of composer attachments (annotation drafts send only their flattened PNG). */
 const outgoingAttachments = (list) => list.filter((a) => a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
+const outgoingLocalFiles = (list) => list.filter((a) => a.localRef).map((a) => a.localRef);
 /** v1.2.18 Wave 3: after a successful send, queued annotation drafts are done; an open Side Panel on them starts fresh. */
 function clearSentAnnotations(sent) { for (const a of sent) if (a.annotationTarget != null) dropAnnotationDraft(a.annotationTarget); }
 // v1.2.18: in-flight guard - a second Enter while the server checks capabilities / fetches YouTube context is ignored.
@@ -3501,7 +3647,8 @@ async function sendInner({ now = false } = {}) {
   spellCtl.flushBeforeSend();
   if (!await waitPendingAttachments(S.attachments)) return;
   const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
-  const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n") || (S.attachments.length ? "See attached images." : "");
+  const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n")
+    || (S.attachments.some((a) => a.localRef) ? "See linked local file(s)." : S.attachments.length ? "See attached images." : "");
   if (!text) {
     // v1.2.24: Alt+Enter on an empty chat box sends the open thread's OLDEST queued message now (the chip's Send now)
     const oldest = now && S.threadId ? (S.queue.get(S.threadId) || [])[0] : null;
@@ -3526,7 +3673,8 @@ async function sendInner({ now = false } = {}) {
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
     const sentAtt = [...S.attachments]; // snapshot: files added while the request / picker is open stay queued
-    const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt) };
+    const localFiles = outgoingLocalFiles(sentAtt);
+    const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt), ...(localFiles.length ? { localFiles } : {}) };
     const sent = await api(`/api/threads/${S.threadId}/message`, payload);
     // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
     if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: composer.value, attachments: sentAtt }); return; }

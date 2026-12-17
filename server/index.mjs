@@ -102,8 +102,86 @@ export function saveMessageAttachments(rawList, dataDir) {
 
 function send(res, status, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
   res.end(body);
+}
+
+const IMAGE_EXT_MIME = Object.freeze({
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+});
+const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".wmv", ".flv", ".mpg", ".mpeg", ".ts"]);
+const AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".opus", ".wma"]);
+const LOCAL_TEXT_INLINE_MAX = 256 * 1024;
+
+/**
+ * v1.3.17: Classify local dropped/picked disk paths without uploading large or binary files.
+ * - Directories -> folder_ref ([context: <path>])
+ * - Supported images <= 25 MB -> image (dataUrl for vision + auto-shrink)
+ * - Videos, audio, PDFs, >25 MB images, >256 KB text, or any binary -> file_ref (path reference only, ZERO size limit)
+ * - Small UTF-8 text files <= 256 KB -> text (inline content + full disk path)
+ */
+export function resolveLocalAttachmentPaths(rawPaths) {
+  if (!Array.isArray(rawPaths)) return [];
+  const items = [];
+  for (const raw of rawPaths.slice(0, 6)) {
+    const p = String(raw || "").trim();
+    if (!p || p.includes("\0") || !path.isAbsolute(p)) continue;
+    const resolved = path.resolve(p);
+    let st;
+    try { st = fs.statSync(resolved); } catch { continue; }
+    const name = path.basename(resolved) || resolved;
+    if (st.isDirectory()) {
+      items.push({ kind: "folder_ref", name, path: resolved });
+      continue;
+    }
+    if (!st.isFile()) continue;
+    const ext = path.extname(name).toLowerCase();
+    const imgMime = IMAGE_EXT_MIME[ext];
+    if (imgMime && st.size > 0 && st.size <= MAX_IMAGE_ATTACHMENT_BYTES) {
+      try {
+        const buf = fs.readFileSync(resolved);
+        items.push({ kind: "image", name, mime: imgMime, size: buf.length, path: resolved, dataUrl: `data:${imgMime};base64,${buf.toString("base64")}` });
+        continue;
+      } catch { /* fall through to path ref */ }
+    }
+    if (VIDEO_EXTS.has(ext)) {
+      items.push({ kind: "file_ref", category: "video", name, path: resolved, size: st.size });
+      continue;
+    }
+    if (AUDIO_EXTS.has(ext)) {
+      items.push({ kind: "file_ref", category: "audio", name, path: resolved, size: st.size });
+      continue;
+    }
+    if (ext === ".pdf") {
+      items.push({ kind: "file_ref", category: "pdf", name, path: resolved, size: st.size });
+      continue;
+    }
+    if (imgMime) {
+      // Oversized image (> 25 MB): link by path instead of rejecting
+      items.push({ kind: "file_ref", category: "image", name, path: resolved, size: st.size });
+      continue;
+    }
+    if (st.size <= LOCAL_TEXT_INLINE_MAX) {
+      try {
+        const buf = fs.readFileSync(resolved);
+        if (!buf.includes(0)) {
+          items.push({ kind: "text", name, path: resolved, size: buf.length, content: buf.toString("utf8") });
+          continue;
+        }
+      } catch { /* fall through to path ref */ }
+    }
+    items.push({ kind: "file_ref", category: "file", name, path: resolved, size: st.size });
+  }
+  return items;
 }
 
 /** Constant-time token comparison. */
@@ -1844,6 +1922,11 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         return send(res, 200, store.getMessages(mm[1]));
       }
+      // v1.3.17: classify dropped/picked local disk paths without uploading videos/audio/large files
+      if (m === "POST" && p === "/api/attachments/resolve-paths") {
+        const body = await readBody(req, 64 * 1024);
+        return send(res, 200, { items: resolveLocalAttachmentPaths(body?.paths) });
+      }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
         const body = await readBody(req, MAX_MESSAGE_BODY);
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
@@ -1854,10 +1937,24 @@ export async function startServer({
         let capRoute = null;
         const choice = body.capabilityChoice && typeof body.capabilityChoice === "object" && !Array.isArray(body.capabilityChoice) ? body.capabilityChoice : null;
         if (body.capabilityChoice != null && !choice) return send(res, 400, { error: "capabilityChoice must be an object" });
+        const localFiles = (Array.isArray(body.localFiles) ? body.localFiles : [])
+          .filter((f) => f && typeof f === "object" && typeof f.path === "string" && f.path.trim() && !f.path.includes("\0"))
+          .slice(0, 6)
+          .map((f) => ({
+            name: String(f.name || path.basename(f.path)).slice(0, 200),
+            path: String(f.path).trim().slice(0, 1024),
+            kind: f.kind === "folder_ref" ? "folder_ref" : "file_ref",
+            category: String(f.category || "file").slice(0, 32),
+            size: Math.max(0, Number(f.size) || 0),
+          }));
         if (body.draftToNotes !== true && body.handoffNotes !== true && choice?.bypass !== true) {
           let provs = {};
           try { provs = (await routerStateNow()).providers || {}; } catch { provs = {}; }
-          const ctx = { text: body.text, attachments: (Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({ name: String(a?.name || "") })), providers: provs, keys: capabilityKeys() };
+          const capAtts = [
+            ...(Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({ name: String(a?.name || "") })),
+            ...localFiles.map((f) => ({ name: f.name, path: f.path })),
+          ];
+          const ctx = { text: body.text, attachments: capAtts, providers: provs, keys: capabilityKeys() };
           if (choice) {
             capRoute = resolveCapabilityChoice(choice, ctx); // 400 on an unknown / unavailable option
             if (choice.remember === true && !capRoute.saveOverride) store.updateSettings({ capabilityDefaults: { ...(store.state.settings.capabilityDefaults || {}), [capRoute.capability]: capRoute.optionId } });
@@ -1900,6 +1997,7 @@ export async function startServer({
           }
         }
         const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
+        if (localFiles.length) meta.localFiles = localFiles;
         if (browsed) meta.browser = { url: browsed.url, title: browsed.title || "", screenshot: browsed.attachment?.url || null };
         let capabilityRoute = null;
         if (capRoute) {
@@ -1914,6 +2012,10 @@ export async function startServer({
         if (draftToNotes) meta.draftToNotes = true;
         if (handoff) meta.notesHandoff = { name: "notes.md", path: path.join(handoff.project.path, "notes.md") };
         let prompt = attachments.length ? `${body.text}\n\nAttached image file(s) (read them with your Read tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}` : body.text;
+        if (localFiles.length) {
+          const refs = localFiles.map((f) => `- ${f.path}${f.kind === "folder_ref" ? " (folder)" : f.category && f.category !== "file" ? ` (${f.category})` : ""}`).join("\n");
+          prompt += `\n\nLinked local file/folder reference(s) on disk (not uploaded — read or inspect directly from disk):\n${refs}`;
+        }
         if (handoff) {
           prompt += `\n\n## notes.md (attached: ${path.join(handoff.project.path, "notes.md")})\n\`\`\`\`markdown\n${handoff.notes}\n\`\`\`\``;
           let ticked = 0;

@@ -1,4 +1,4 @@
-// v1.3.16 regression & security suite:
+// v1.3.17 regression & security suite:
 // - Live Google Profile badge validation & persistence
 // - Unified multi-browser import (Chrome, Edge, Opera GX, Firefox) via JSON + built-in node:sqlite
 // - Seamless merge (no per-browser buckets) + duplicate conflict labeling
@@ -101,7 +101,7 @@ function makeFakeBrowserEnv(base) {
   return { localAppData, appData };
 }
 
-test("v1.3.16 unified browser import detects Chrome, Edge, Firefox and merges seamlessly with conflict tags", () => {
+test("v1.3.17 unified browser import detects Chrome, Edge, Firefox and merges seamlessly with conflict tags", () => {
   const base = mkTmp("hmd-v1316-imp-");
   try {
     const { localAppData, appData } = makeFakeBrowserEnv(base);
@@ -145,7 +145,7 @@ test("v1.3.16 unified browser import detects Chrome, Edge, Firefox and merges se
   }
 });
 
-test("v1.3.16 local encrypted password vault imports CSV, never stores plaintext on disk, and flags conflicts", async () => {
+test("v1.3.17 local encrypted password vault imports CSV, never stores plaintext on disk, and flags conflicts", async () => {
   const dir = mkTmp("hmd-v1316-vault-");
   try {
     const vault = createPasswordVault({ dataDir: dir, useDpapi: false });
@@ -202,7 +202,7 @@ test("v1.3.16 local encrypted password vault imports CSV, never stores plaintext
   }
 });
 
-test("v1.3.16 Google profile badge validates avatar host and persists cleanly", () => {
+test("v1.3.17 Google profile badge validates avatar host and persists cleanly", () => {
   const dir = mkTmp("hmd-v1316-gp-");
   try {
     // Rejects untrusted avatar host
@@ -227,7 +227,7 @@ test("v1.3.16 Google profile badge validates avatar host and persists cleanly", 
   }
 });
 
-test("v1.3.16 installer preset supports browserImport and hooks.nsh stays pure ASCII", () => {
+test("v1.3.17 installer preset supports browserImport and hooks.nsh stays pure ASCII", () => {
   const nsh = fs.readFileSync(path.join(ROOT, "src-tauri", "nsis", "hooks.nsh"), "utf8");
   assert.equal(/[^\x00-\x7F]/.test(nsh), false, "hooks.nsh must remain pure ASCII for makensis");
   assert.match(nsh, /Page custom BrowserImportPageCreate BrowserImportPageLeave/);

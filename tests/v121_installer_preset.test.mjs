@@ -86,7 +86,7 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
   });
 
   test("JSON written is valid for 0, 1 and all checked boxes (simulates the NSIS comma logic)", () => {
-    // v1.3.16: one shared writer (HmdWritePreset, UTF-16LE + BOM) carries chatImport + browserImport.
+    // v1.3.17: one shared writer (HmdWritePreset, UTF-16LE + BOM) carries chatImport + browserImport.
     const tpl = nsh.match(/FileWriteUTF16LE \$R2 '([^']+)\$\\r\$\\n'/)[1];
     assert.equal(tpl, '{"version":1,"applied":false,"upgrade":$R6,"selectedClis":[$HmdJson],"localModels":$HmdLocal,"chatImport":{"claude":"$R3","codex":"$R4","antigravity":"$R5"},"browserImport":{"browsers":[$HmdBrJson],"bookmarks":$HmdBrBm,"history":$HmdBrHist}}');
     const appendJson = nsh.match(/!macro HMD_APPEND_JSON VAR_JSON CB ID([\s\S]*?)!macroend/)[1];

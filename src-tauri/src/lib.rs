@@ -411,6 +411,84 @@ fn pick_folder_native(_owner: isize, _title: &str) -> Result<Option<String>, Str
     Err("the native folder picker is only available on Windows".into())
 }
 
+/// v1.3.17: native multi-file picker returning exact local disk paths (zero upload, no size limit).
+#[tauri::command]
+async fn win_pick_files(window: tauri::Window, title: Option<String>) -> Result<Vec<String>, String> {
+    let title: String = title
+        .as_deref()
+        .unwrap_or("Attach files")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(80)
+        .collect();
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0isize
+    };
+    tauri::async_runtime::spawn_blocking(move || pick_files_native(owner, &title))
+        .await
+        .map_err(|e| format!("file picker failed: {e}"))?
+}
+
+#[cfg(windows)]
+fn pick_files_native(owner: isize, title: &str) -> Result<Vec<String>, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let result = (|| -> Result<Vec<String>, String> {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+            let opts = dlg.GetOptions().map_err(|e| e.message())?;
+            dlg.SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+                .map_err(|e| e.message())?;
+            let _ = dlg.SetTitle(&HSTRING::from(title));
+            let parent = if owner != 0 { Some(HWND(owner as *mut core::ffi::c_void)) } else { None };
+            if let Err(e) = dlg.Show(parent) {
+                if e.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(Vec::new());
+                }
+                return Err(e.message());
+            }
+            let items = dlg.GetResults().map_err(|e| e.message())?;
+            let count = items.GetCount().map_err(|e| e.message())?;
+            let mut out = Vec::with_capacity(count.min(12) as usize);
+            for i in 0..count.min(12) {
+                if let Ok(item) = items.GetItemAt(i) {
+                    if let Ok(raw) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                        if let Ok(p) = raw.to_string() {
+                            if !p.is_empty() {
+                                out.push(p);
+                            }
+                        }
+                        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+                    }
+                }
+            }
+            Ok(out)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_files_native(_owner: isize, _title: &str) -> Result<Vec<String>, String> {
+    Err("the native file picker is only available on Windows".into())
+}
+
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
 fn valid_panel_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -568,21 +646,49 @@ struct BootUpdateResp {
     version: Option<String>,
 }
 
+/// Decode plain or HTTP/1.1 Transfer-Encoding: chunked response body cleanly.
+fn decode_http_response_body(raw: &str) -> Option<String> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let first_line = head.lines().next()?;
+    if !first_line.starts_with("HTTP/1.1 200") && !first_line.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    let is_chunked = head
+        .lines()
+        .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
+    if !is_chunked {
+        return Some(body.trim().to_string());
+    }
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let (size_line, after_size) = rest.split_once("\r\n")?;
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let len = usize::from_str_radix(hex, 16).ok()?;
+        if len == 0 {
+            break;
+        }
+        if after_size.len() < len {
+            return None;
+        }
+        out.push_str(&after_size[..len]);
+        rest = after_size[len..].strip_prefix("\r\n").unwrap_or(&after_size[len..]);
+    }
+    Some(out.trim().to_string())
+}
+
 fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+    let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
     let req = format!(
         "GET /api/updates/boot-status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).ok()?;
     let mut raw = String::new();
     let _ = s.read_to_string(&mut raw);
-    if !raw.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    let body = raw.split_once("\r\n\r\n")?.1.trim();
-    serde_json::from_str::<BootUpdateResp>(body).ok()
+    let body = decode_http_response_body(&raw)?;
+    serde_json::from_str::<BootUpdateResp>(&body).ok()
 }
 
 /// Pure helper: format splash status text + progress bar fraction during a splash auto-update.
@@ -2225,6 +2331,7 @@ pub fn run() {
             win_set_window_effect,
             win_notify,
             win_pick_folder,
+            win_pick_files,
             win_set_tray_busy,
             native_browser::browser_native_open,
             native_browser::browser_native_switch,
@@ -2241,6 +2348,42 @@ pub fn run() {
             native_browser::browser_native_view_source
         ])
         .on_window_event(|window, event| {
+            // v1.3.17: forward native Windows Explorer file drops to the frontend with exact local disk paths
+            if let tauri::WindowEvent::DragDrop(ev) = event {
+                use tauri::{DragDropEvent, Emitter};
+                let sf = window.scale_factor().unwrap_or(1.0);
+                let label = window.label();
+                let payload = match ev {
+                    DragDropEvent::Enter { paths, position } => Some(serde_json::json!({
+                        "kind": "enter",
+                        "label": label,
+                        "paths": paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+                        "x": position.x,
+                        "y": position.y,
+                        "scaleFactor": sf,
+                    })),
+                    DragDropEvent::Over { position } => Some(serde_json::json!({
+                        "kind": "over",
+                        "label": label,
+                        "x": position.x,
+                        "y": position.y,
+                        "scaleFactor": sf,
+                    })),
+                    DragDropEvent::Drop { paths, position } => Some(serde_json::json!({
+                        "kind": "drop",
+                        "label": label,
+                        "paths": paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+                        "x": position.x,
+                        "y": position.y,
+                        "scaleFactor": sf,
+                    })),
+                    DragDropEvent::Leave => Some(serde_json::json!({ "kind": "leave", "label": label })),
+                    _ => None,
+                };
+                if let Some(p) = payload {
+                    let _ = window.emit("hmd-file-drop", p);
+                }
+            }
             if let tauri::WindowEvent::Moved(_) = event {
                 native_browser::notify_moved(window);
             }
@@ -2503,5 +2646,16 @@ mod tests {
 
         let inst = BootUpdateResp { state: "updating".into(), stage: Some("installing".into()), pct: Some(100.0), version: Some("1.3.15".into()) };
         assert_eq!(splash_update_display(&inst).0, "Installing update v1.3.15...");
+    }
+
+    #[test]
+    fn decode_http_response_body_handles_plain_and_chunked() {
+        let plain = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{\"state\":\"done\"}";
+        assert_eq!(decode_http_response_body(plain).as_deref(), Some("{\"state\":\"done\"}"));
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"state\":\"done\"}\r\n0\r\n\r\n";
+        assert_eq!(decode_http_response_body(chunked).as_deref(), Some("{\"state\":\"done\"}"));
+        let parsed: BootUpdateResp = serde_json::from_str(&decode_http_response_body(chunked).unwrap()).unwrap();
+        assert_eq!(parsed.state, "done");
+        assert_eq!(decode_http_response_body("HTTP/1.1 401 Unauthorized\r\n\r\n{}"), None);
     }
 }

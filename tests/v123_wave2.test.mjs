@@ -359,7 +359,7 @@ describe("v1.2.3 Wave 2: tray / exit / notifications in the web UI", () => {
   });
   test("hard constraints: version 1.3.0, zero npm dependencies, this suite in npm test", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.16"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
+    assert.equal(pkg.version, "1.3.17"); assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
     assert.match(pkg.scripts.test, /tests\/v123_wave2\.test\.mjs/); assert.match(pkg.scripts.test, /tests\/v123_wave2_shell\.test\.mjs/);
   });
 });

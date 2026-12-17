@@ -79,7 +79,7 @@ export function groupThreadsByOrigin(threads) {
   return { native, groups };
 }
 
-export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, setDirectModel = async () => {}, attach, applyExtensions, openSlash, openSketch = null, toast, shortName = (p) => p, onRelayChange = () => {} }) {
+export function createComposerMenu({ $, api, S, settings, project, thread, setPermission, setDirectModel = async () => {}, attach, pickFiles = null, applyExtensions, openSlash, openSketch = null, toast, shortName = (p) => p, onRelayChange = () => {} }) {
   const pop = $("#composerMenu"), composer = $("#composer");
   const flags = { webSearch: false, deepResearch: false };
   // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
@@ -304,9 +304,14 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
       search.onkeydown = e => { if (e.key === "Enter") list.querySelector("button")?.click(); };
     } catch (e) { if (sequence === request) list.textContent = e.message; }
   }
+  function triggerFilePick() {
+    close();
+    if (typeof pickFiles === "function") pickFiles();
+    else $("#fileInput").click();
+  }
   function actions() {
     start("actions", "Add Context & Actions");
-    button("📎 Add files or photos", () => { close(); $("#fileInput").click(); }, "Ctrl+U");
+    button("📎 Add files or photos", () => triggerFilePick(), "Ctrl+U");
     button("📁 Add folder context", () => {
       start("folder", "Add folder context");
       const input = document.createElement("input");
@@ -343,7 +348,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && panel) { close(); composer.focus(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !$("#composerBox").closest("[hidden]")) {
-      e.preventDefault(); close(); $("#fileInput").click();
+      e.preventDefault(); triggerFilePick();
     }
   });
   sync();
