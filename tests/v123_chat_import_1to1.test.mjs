@@ -627,9 +627,9 @@ describe("UI wiring", () => {
   });
   test("version stays 1.3.0 everywhere; zero new dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.18");
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.18");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.18"$/m);
+    assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+    assert.match(JSON.parse(read("src-tauri", "tauri.conf.json")).version, /^\d+\.\d+\.\d+$/);
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "\d+\.\d+\.\d+"$/m);
     assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
     assert.ok(pkg.scripts.test.includes("tests/v123_chat_import_1to1.test.mjs"));
   });

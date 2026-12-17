@@ -176,7 +176,7 @@ describe("v1.3.17 browser home: panel wiring + markup + GPU CSS guard", () => {
   });
   test("home CSS: no backdrop-filter / will-change / endless animation, 980px column, max 6 columns", () => {
     const css = read("web/styles.css");
-    const a = css.indexOf("/* v1.3.17 Browser New Tab / Home page"); const b = css.indexOf("@media (prefers-reduced-motion: reduce) { .bh-card", a);
+    const a = css.indexOf("/* v1.3.12 Browser New Tab / Home page"); const b = css.indexOf("@media (prefers-reduced-motion: reduce) { .bh-card", a);
     assert.ok(a > 0 && b > a); const block = css.slice(a, b).replace(/\/\*[\s\S]*?\*\//g, "");
     assert.doesNotMatch(block, /backdrop-filter|will-change|animation\s*:|filter\s*:/);
     assert.match(block, /\.bh-wrap \{ max-width: 980px;/);
