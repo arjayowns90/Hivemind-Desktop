@@ -1204,9 +1204,16 @@ syncMuteBtn(muted);
 
 // ---------------------------------------------------------------- status + handoff
 let shown = 0;
+let inDownloadPhase = false;
 function setStatus(text, progress) {
   if (text) statusEl.textContent = text;
-  if (progress != null) { shown = Math.max(shown, progress); barFill.style.width = `${Math.round(shown * 100)}%`; }
+  if (progress != null) {
+    const downloading = typeof text === "string" && text.startsWith("Downloading update");
+    if (downloading && !inDownloadPhase) { inDownloadPhase = true; shown = progress; }
+    else if (!downloading) { inDownloadPhase = false; shown = Math.max(shown, progress); }
+    else { shown = Math.max(shown, progress); }
+    barFill.style.width = `${Math.round(shown * 100)}%`;
+  }
 }
 let fading = false;
 function fadeOut() {

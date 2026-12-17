@@ -97,19 +97,23 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
     assert.ok(sm.includes("data-opt-search"), "Search box permanently in Options header");
   });
 
-  test("app checks & auto-updates on launch with an Options toggle to disable auto-update on launch", () => {
+  test("Discord-style splash auto-update gate runs BEFORE main window opens, with an Options disable toggle", () => {
     assert.deepEqual(normalizeUpdateSettings({ autoInstallOnLaunch: false }), { check: true, repo: "", autoInstallOnLaunch: false });
     assert.deepEqual(normalizeUpdateSettings({ autoInstallOnLaunch: true }, { check: true, repo: "", autoInstallOnLaunch: false }), { check: true, repo: "" });
     assert.throws(() => normalizeUpdateSettings({ autoInstallOnLaunch: "no" }), /true or false/);
 
     const srv = read("server", "index.mjs");
+    const rs = read("src-tauri", "src", "lib.rs");
     const app = read("web", "app.js");
     const sm = read("web", "settings_modal.js");
-    assert.match(srv, /setImmediate\(\(\) => runUpdatePoll\(true\)\);/, "server kicks off launch check + auto-install");
-    assert.match(srv, /maybeAutoInstallOnLaunch/, "auto-install gate on launch present");
+    assert.match(srv, /GET" && p === "\/api\/updates\/boot-status"/, "server exposes /api/updates/boot-status splash gate");
+    assert.match(srv, /setImmediate\(runUpdatePoll\);/, "server kicks off background check at boot without killing an open window");
     assert.match(srv, /event: update_progress\\ndata:/, "SSE replays in-flight update progress on connect");
-    assert.doesNotMatch(app, /setTimeout\(\(\) => checkUpdates\(\), 5000\)/, "client no longer delays launch check by 5s");
-    assert.match(app, /if \(!POPOUT\) \{\s*checkUpdates\(\);/, "client checks updates immediately on boot");
+    const gateIdx = rs.indexOf("boot_update_status(port, &token)");
+    const mainIdx = rs.indexOf('let Some(mut cfg) = app.config().app.windows.iter().find(|w| w.label == "main")');
+    assert.ok(gateIdx > 0 && mainIdx > gateIdx, "Rust splash update gate runs BEFORE creating main window");
+    assert.match(rs, /"restarting" => \{[\s\S]*?kill_backend\(&app\);\s*app\.exit\(0\);\s*return;/, "Rust exits cleanly without opening main when update installer handoff is ready");
+    assert.doesNotMatch(app, /setTimeout\(\(\) => checkUpdates\(\), 5000\)/, "client checks updates immediately on boot");
     assert.ok(sm.includes("data-upd-no-autoinstall"), "Options has Disable auto-update on launch toggle");
     assert.ok(sm.includes("data-upd-autoinstall-row"), "Auto-update toggle hides when automatic updates are disabled");
   });

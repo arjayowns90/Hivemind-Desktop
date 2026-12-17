@@ -1,4 +1,4 @@
-// v1.3.14 Options Layout A1: collapsible nested Category -> Subcategory tree rail, Linear-style flat rows,
+// v1.3.15 Options Layout A1: collapsible nested Category -> Subcategory tree rail, Linear-style flat rows,
 // focused single-leaf view (e.g. Backgrounds > Left Side Panel), and live search with zero lost settings.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { OPTIONS_TREE, SETTINGS_SECTIONS, resolveOptionsLeaf, findOptionsLeaf } 
 
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
 
-describe("v1.3.14 Options Layout A1 nested tree & focused leaves", () => {
+describe("v1.3.15 Options Layout A1 nested tree & focused leaves", () => {
   test("OPTIONS_TREE organizes Backgrounds under Appearance into Global, Left Side Panel, Right Side Panel, Main Chat and covers every SETTINGS_SECTIONS id", () => {
     const appCat = OPTIONS_TREE.find((c) => c.id === "cat_appearance");
     assert.ok(appCat, "Appearance top category exists");

@@ -211,7 +211,7 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
     }
   });
 
-  // v1.3.14: the turnScrubber-only safe zone was folded into the generic strip-only reveal rule; see
+  // v1.3.15: the turnScrubber-only safe zone was folded into the generic strip-only reveal rule; see
   // tests/v1312_edge_strip_reveal.test.mjs (scrubber, Sketchpad colour, game controls all covered by one rule).
 
   test("invariants: zero overflow-x: auto|scroll in styles.css and zero inline onclick/onerror HTML attributes", () => {

@@ -983,14 +983,14 @@ describe("v1.2.18 streamlined installer (src-tauri/nsis/installer.nsi)", () => {
 });
 
 describe("v1.2.18 release hygiene", () => {
-  test("version 1.3.14 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
+  test("version 1.3.15 everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.equal(pkg.version, "1.3.14");
+    assert.equal(pkg.version, "1.3.15");
     assert.match(pkg.scripts.test, /tests\/v1218_blue_lightning\.test\.mjs/);
-    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.14");
-    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.14"$/m);
-    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.14"/);
-    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.14/);
+    assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).version, "1.3.15");
+    assert.match(read("src-tauri", "Cargo.toml"), /^version = "1\.3\.15"$/m);
+    assert.match(read("src-tauri", "Cargo.lock"), /name = "hivemind-desktop"\r?\nversion = "1\.3\.15"/);
+    assert.match(read("README.md"), /v1\.1\.0 through v1\.3\.15/);
     const cl = read("CHANGELOG.md");
     assert.ok(cl.indexOf("## v1.2.18") > 0 && cl.indexOf("## v1.2.18") < cl.indexOf("## v1.2.17"));
     const entry = cl.slice(cl.indexOf("## v1.2.18"), cl.indexOf("## v1.2.17"));

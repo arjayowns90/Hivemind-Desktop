@@ -1,4 +1,4 @@
-// v1.3.14 chat reading backdrop: the live status rows under the newest message must sit INSIDE the shading.
+// v1.3.15 chat reading backdrop: the live status rows under the newest message must sit INSIDE the shading.
 // Symptom: over a bright wallpaper the dark column stopped at the last reply's footer, leaving the live bee row
 // ("Claude Opus · 05:01 >") and "Queen is thinking · 5m 29s · Writing the reply" on raw wallpaper, nearly unreadable.
 // Root cause: chat_backdrop.js ended the column at the last READING message only. Rule now: real text STARTS the column,
@@ -40,7 +40,7 @@ const permRow = (o) => E("div", { cls: "msg perm-row", ...o }, [E("section", { c
 const cpRow = (o) => E("div", { cls: "msg queen cp-row", ...o }, [E("button", { text: "View turn diff" })]);
 const spMsg = (role, t, o) => E("div", { cls: `sp-msg ${role}`, ...o }, [E("div", { cls: "msg-body" }, [E("p", { text: t })])]);
 
-describe("v1.3.14 backdrop: live status rows below the newest text are shaded", () => {
+describe("v1.3.15 backdrop: live status rows below the newest text are shaded", () => {
   // createChatBackdrop end to end over a fake scroller / list (manual rAF flush)
   const mount = (kids) => {
     const g = globalThis; const saved = { raf: g.requestAnimationFrame, gcs: g.getComputedStyle, ael: g.addEventListener };
@@ -87,7 +87,7 @@ describe("v1.3.14 backdrop: live status rows below the newest text are shaded", 
   });
 });
 
-describe("v1.3.14 backdrop: source guards", () => {
+describe("v1.3.15 backdrop: source guards", () => {
   test("start = first reading message, end = last shaded row after it (one shared filter pair)", () => {
     const src = readFileSync(new URL("../web/chat_backdrop.js", import.meta.url), "utf8");
     assert.match(src, /rows\.findIndex\(isReadingMessage\)/);

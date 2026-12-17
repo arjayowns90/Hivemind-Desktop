@@ -555,6 +555,56 @@ fn health_ok(port: u16) -> bool {
     body.starts_with("HTTP/1.1 200") && body.contains("\"ok\":true") && body.contains("\"name\":\"hivemind-desktop\"")
 }
 
+/// GET /api/updates/boot-status over plain loopback TCP (v1.3.15 Discord-style splash update gate).
+#[derive(Debug, Clone, Deserialize)]
+struct BootUpdateResp {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default)]
+    pct: Option<f32>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+    let req = format!(
+        "GET /api/updates/boot-status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).ok()?;
+    let mut raw = String::new();
+    let _ = s.read_to_string(&mut raw);
+    if !raw.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let body = raw.split_once("\r\n\r\n")?.1.trim();
+    serde_json::from_str::<BootUpdateResp>(body).ok()
+}
+
+/// Pure helper: format splash status text + progress bar fraction during a splash auto-update.
+fn splash_update_display(resp: &BootUpdateResp) -> (String, f32) {
+    let ver = resp.version.as_deref().filter(|v| !v.is_empty());
+    let tag = ver.map(|v| format!(" v{v}")).unwrap_or_default();
+    match resp.stage.as_deref().unwrap_or("") {
+        "downloading" => {
+            let pct = resp.pct.unwrap_or(0.0).clamp(0.0, 100.0);
+            let msg = if pct >= 1.0 {
+                format!("Downloading update{tag}... {}%", pct.round() as u32)
+            } else {
+                format!("Downloading update{tag}...")
+            };
+            (msg, 0.08 + 0.78 * (pct / 100.0))
+        }
+        "verifying" => (format!("Verifying update{tag}..."), 0.90),
+        "installing" => (format!("Installing update{tag}..."), 0.96),
+        _ => ("Checking for updates...".into(), 0.84),
+    }
+}
+
 fn log_path() -> PathBuf {
     if let Some(dir) = data_dir() {
         let _ = std::fs::create_dir_all(&dir);
@@ -1788,6 +1838,43 @@ fn boot(app: AppHandle) {
         shell.set("Waking the hive...", progress);
         std::thread::sleep(Duration::from_millis(250));
     }
+    let bg_test = test_background_mode();
+    if !bg_test {
+        // v1.3.15: Discord-style seamless update check + install inside the splash screen BEFORE creating `main`.
+        shell.set("Checking for updates...", 0.84);
+        let upd_deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            if shell.exiting.load(Ordering::SeqCst) {
+                kill_backend(&app);
+                return;
+            }
+            let Some(resp) = boot_update_status(port, &token) else { break };
+            match resp.state.as_str() {
+                "updating" => {
+                    let (msg, prog) = splash_update_display(&resp);
+                    shell.set(&msg, prog);
+                    if Instant::now() >= upd_deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(160));
+                }
+                "restarting" => {
+                    let ver = resp.version.as_deref().filter(|v| !v.is_empty());
+                    let msg = match ver {
+                        Some(v) => format!("Installing update v{v}..."),
+                        None => "Installing update...".into(),
+                    };
+                    shell.set(&msg, 1.0);
+                    // Handoff helper is already staged and waiting for this process to exit; quit cleanly without opening `main`.
+                    shell.exiting.store(true, Ordering::SeqCst);
+                    kill_backend(&app);
+                    app.exit(0);
+                    return;
+                }
+                _ => break,
+            }
+        }
+    }
     shell.set("Queen Bee is ready", 0.88);
 
     // Never a jarring flash: the splash stays up for at least MIN_SPLASH.
@@ -1809,7 +1896,6 @@ fn boot(app: AppHandle) {
     if let Ok(mut g) = shell.painted.lock() {
         *g = Some(painted_tx);
     }
-    let bg_test = test_background_mode();
     let builder = match WebviewWindowBuilder::from_config(&app, &cfg) {
         Ok(b) => if bg_test { b.focused(false) } else { b },
         Err(e) => return fail(&app, format!("main window: {e}")),
@@ -2403,5 +2489,19 @@ mod tests {
         let frames = build_tray_spark_frames(&vec![0u8; (32 * 32 * 4) as usize], 32, 32);
         assert!(frames.len() >= 2 && frames.iter().all(|f| f.len() == 32 * 32 * 4));
         let _ = build_tray_spark_frames(&[], 0, 0); // degenerate icon: no panic
+    }
+
+    #[test]
+    fn splash_update_display_formats_stages_cleanly() {
+        let dl = BootUpdateResp { state: "updating".into(), stage: Some("downloading".into()), pct: Some(50.0), version: Some("1.3.15".into()) };
+        let (msg, prog) = splash_update_display(&dl);
+        assert_eq!(msg, "Downloading update v1.3.15... 50%");
+        assert!(prog > 0.4 && prog < 0.6);
+
+        let ver = BootUpdateResp { state: "updating".into(), stage: Some("verifying".into()), pct: None, version: Some("1.3.15".into()) };
+        assert_eq!(splash_update_display(&ver).0, "Verifying update v1.3.15...");
+
+        let inst = BootUpdateResp { state: "updating".into(), stage: Some("installing".into()), pct: Some(100.0), version: Some("1.3.15".into()) };
+        assert_eq!(splash_update_display(&inst).0, "Installing update v1.3.15...");
     }
 }

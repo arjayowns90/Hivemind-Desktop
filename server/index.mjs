@@ -523,30 +523,40 @@ export async function startServer({
     : (!process.env.NODE_TEST_CONTEXT ? UPDATE_CACHE_MS : 0);
   let updatePollTimer = null;
   let launchAutoUpdateTried = false;
-  const maybeAutoInstallOnLaunch = (st) => {
-    if (launchAutoUpdateTried || closed) return;
+  const ACTIVE_UPDATE_STAGES = new Set(["downloading", "verifying", "installing"]);
+  const bootUpdateStatus = async () => {
     const cfg = store.getUpdateSettings();
-    if (cfg.check === false || cfg.autoInstallOnLaunch === false) return;
-    if (!st?.updateAvailable || !st?.assetUrl) return;
-    if (process.platform !== "win32") return;
-    if (process.env.NODE_TEST_CONTEXT && !updateInstallOptions.allowAutoInstallInTest) return;
-    if (updateInstaller.progress().stage !== "idle") return;
-    if (orchestrator?.activeWorkers?.size > 0) return;
+    if (closed || cfg.check === false || cfg.autoInstallOnLaunch === false) return { state: "done" };
+    if (process.platform !== "win32" && !updateInstallOptions.allowAutoInstallInTest) return { state: "done" };
+    if (process.env.NODE_TEST_CONTEXT && !updateInstallOptions.allowAutoInstallInTest) return { state: "done" };
+    let prog = updateInstaller.progress();
+    if (prog.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version };
+    if (ACTIVE_UPDATE_STAGES.has(prog.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version };
+    if (launchAutoUpdateTried) return { state: "done", stage: prog.stage, error: prog.error || null };
+    const st = await updates.check();
+    if (closed) return { state: "done" };
+    pushUpdateStatus(st);
+    if (!st?.updateAvailable || !st?.assetUrl) return { state: "done" };
     launchAutoUpdateTried = true;
-    try { updateInstaller.install(); } catch { /* manual Update button stays available */ }
+    try {
+      prog = updateInstaller.install();
+    } catch (e) {
+      return { state: "done", error: e?.message || String(e) };
+    }
+    if (prog?.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version || st.latest };
+    if (ACTIVE_UPDATE_STAGES.has(prog?.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version || st.latest };
+    return { state: "done" };
   };
-  const runUpdatePoll = (isLaunch = false) => {
+  const runUpdatePoll = () => {
     if (closed || store.getUpdateSettings().check === false) return;
     updates.check({ force: true }).then((st) => {
-      if (closed) return;
-      pushUpdateStatus(st);
-      if (isLaunch) maybeAutoInstallOnLaunch(st);
+      if (!closed) pushUpdateStatus(st);
     }).catch(() => {});
   };
   if (pollIntervalMs > 0) {
-    // v1.3.13: check immediately on launch (non-blocking) and auto-install verified updates unless disabled
-    setImmediate(() => runUpdatePoll(true));
-    updatePollTimer = setInterval(() => runUpdatePoll(false), pollIntervalMs);
+    // v1.3.15: start non-blocking GitHub check at server boot (races with splash; /api/updates/boot-status gates main window)
+    setImmediate(runUpdatePoll);
+    updatePollTimer = setInterval(runUpdatePoll, pollIntervalMs);
     updatePollTimer.unref?.();
   }
 
@@ -1547,7 +1557,10 @@ export async function startServer({
         const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 30));
         return send(res, 200, { query: q, results: store.searchMessages(q, { limit }) });
       }
-      // ---- GitHub Releases update check (5 min ETag cache + live SSE push)
+      // ---- GitHub Releases update check (5 min ETag cache + live SSE push + v1.3.15 splash boot gate)
+      if (m === "GET" && p === "/api/updates/boot-status") {
+        return send(res, 200, await bootUpdateStatus());
+      }
       if (m === "GET" && (p === "/api/updates" || p === "/api/updates/check")) {
         const st = await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" });
         return send(res, 200, pushUpdateStatus(st));

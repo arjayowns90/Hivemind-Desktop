@@ -1,4 +1,4 @@
-// v1.3.14 Concept 2: Right Sidebar tab-free unified docked modules (Left Sidebar "threads" stays 100% untouched).
+// v1.3.15 Concept 2: Right Sidebar tab-free unified docked modules (Left Sidebar "threads" stays 100% untouched).
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,7 +16,7 @@ import {
 
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
 
-describe("v1.3.14 Concept 2 Right Sidebar tab-free docked modules", () => {
+describe("v1.3.15 Concept 2 Right Sidebar tab-free docked modules", () => {
   test("SIDEBAR_MODULE_PANELS covers right-sidebar modules only; Left Sidebar ('threads') is explicitly excluded", () => {
     for (const p of ["charts", "protocol", "models", "bees", "metrics"]) {
       assert.equal(isSidebarModule(p), true, `${p} is a sidebar module`);

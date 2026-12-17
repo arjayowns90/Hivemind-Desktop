@@ -232,7 +232,7 @@ describe("v1.2.34 real headless Chrome: Quick Launch bar + Auto-hide", { skip: B
   test("Chat tab: hovering the original sidebar footprint slides it out toward the cursor, preserves global wallpaper, and retracts after grace", async () => {
     await page.hoverAt(700, 400); await sleep(700);
     const p0 = await rect(CHAT);
-    // v1.3.14b: on Chat, x=165 (inside the ~202px original sidebar width, off the 8px strip) opens it — the old cursor hover
+    // v1.3.15b: on Chat, x=165 (inside the ~202px original sidebar width, off the 8px strip) opens it — the old cursor hover
     await page.hoverAt(165, 400); await sleep(450);
     const t = await rect('#dock .dock-pane[data-active="threads"]'); const p1 = await rect(CHAT);
     assert.equal((await units())[0].open, true, "Chat opens at the original divider footprint");
