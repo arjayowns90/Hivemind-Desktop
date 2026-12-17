@@ -31,7 +31,7 @@ export const OPTIONS_TREE = Object.freeze([
     id: "cat_general", label: "General", children: Object.freeze([
       Object.freeze({
         id: "sub_window", label: "Window & Startup", children: Object.freeze([
-          Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit" }),
+          Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit first-time setup wizard onboarding quick setup" }),
           Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck" }),
           Object.freeze({ id: "window::sync", sec: "window", label: "Chat Sync & Imports", keywords: "live folder sync chat import folders claude codex antigravity" }),
         ]),
@@ -241,7 +241,7 @@ export function aboutHtml(info) {
     <p class="desc muted">Runs locally on 127.0.0.1. Zero telemetry: nothing goes online here unless you check for updates.</p></div>`;
 }
 
-export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
+export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, setup = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -713,7 +713,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${tog('data-wflag="startWithWindows"', Boolean(st.startWithWindows), "Start with Windows", "Launch Hivemind Desktop when you sign in.")}
           ${tog('data-wflag="hardwareAcceleration"', st.hardwareAcceleration !== false, "Hardware acceleration", "Use your GPU for smooth animations and video (restart to apply).")}
         </div>
-        <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-wtour>▶ Replay Quick Tour</button><button type="button" class="btn sm danger" data-wquit>⏻ Exit Hivemind Desktop</button></div></div>
+        <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-wsetup>✦ Run First-Time Setup</button><button type="button" class="btn sm" data-wtour>▶ Replay Quick Tour</button><button type="button" class="btn sm danger" data-wquit>⏻ Exit Hivemind Desktop</button></div></div>
         <div class="set-sec" data-spelling-sec><h3>Typing &amp; Spelling</h3>
           <div class="opt-card">
             ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Press Ctrl+Z or Backspace to undo.")}
@@ -724,6 +724,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Default: ${esc(hint)}</small></label>`).join("")}</div>
           <div class="key-row" style="margin-top:8px"><button type="button" class="btn sm" data-chatdirs-save>Save folders</button><span class="muted" data-chatdirs-msg></span></div></div>`;
       c.querySelector("[data-wtour]").onclick = () => { closeNow(); tour?.replay(); };
+      c.querySelector("[data-wsetup]").onclick = () => { closeNow(); setup?.run(); }; // v1.3.18
       if (!deferApi) {
         liveSyncPanel?.destroy();
         liveSyncPanel = mountLiveSyncPanel(c.querySelector("[data-ls-host]"), { api, apiPatch, toast, pickFolder, onChange: () => onSaved?.() });

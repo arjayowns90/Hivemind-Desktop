@@ -13,6 +13,7 @@ import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
+import { onboardingPayload, recommendSetupFromProviders, buildSetupPlan, applySetupPlan } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout, USAGE_CACHE_FILE } from "./telemetry.mjs";
 import { claudeCredentialCandidates, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
 import { codexCredentialCandidates } from "./codex_oauth_usage.mjs";
@@ -1315,6 +1316,21 @@ export async function startServer({
         let slashProviders = null;
         try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
         return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+      }
+      // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
+      if (m === "GET" && p === "/api/onboarding") {
+        const d = await getDiscovery({ force: url.searchParams.get("refresh") === "1" });
+        return send(res, 200, onboardingPayload(d.providers, store.state.settings));
+      }
+      if (m === "POST" && p === "/api/onboarding/apply") {
+        const body = await readBody(req);
+        // The plan is rebuilt from the server's own live detection: a client can never route to a missing tool.
+        const d = await getDiscovery();
+        let plan;
+        try { plan = buildSetupPlan(recommendSetupFromProviders(d.providers), body, { palette: store.state.settings.palette }); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        const out = applySetupPlan(store, plan);
+        applySafety();
+        return send(res, 200, out);
       }
       if (m === "POST" && p === "/api/setup/dismiss") {
         await readBody(req);

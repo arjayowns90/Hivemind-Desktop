@@ -38,6 +38,7 @@ import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work 
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
+import { createFirstLaunchSetup, shouldAutoOpenSetup } from "./first_launch_setup.js"; // v1.3.18 First-Time Launch / Quick Setup
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
 import { createPriorityCycle } from "./priority_cycle.js";
@@ -584,6 +585,8 @@ const settings = createSettings({
   windowCtl: { inShell: () => IN_SHELL, setFlag: (k, v) => setWindowFlag(k, v), getStartWithWindows: () => (IN_SHELL ? shellInvoke("win_get_start_with_windows") : Promise.resolve(false)), quit: () => quitApp() },
   // v1.2.3 Wave 3: "Replay Quick Tour" button (Settings › Window, Tray & Startup)
   tour: { replay: () => replayTour() },
+  // v1.3.18: "Run First-Time Setup" button (Options › General › Window & Tray)
+  setup: { run: () => runFirstSetup() },
   // v1.2.8 Live Folder Sync: native folder picker for the watched CLI folders (desktop app only)
   pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null,
   onUpdateStatus: (s) => renderUpdatePill(s), // v1.2.5 GitHub Releases check
@@ -600,6 +603,27 @@ async function markTourCompleted() {
 }
 const quickTour = createQuickTour({ onDone: () => { markTourCompleted(); } });
 function replayTour() { if (settings.isOpen) settings.close(); quickTour.open(); }
+
+// ------------------------------------------------------------------ v1.3.18 First-Time Launch / Quick Setup
+// In-app overlay (unified host surface). Opens on a fresh install (settings.onboarding.completed === false), never on an
+// upgrade; re-run any time from Options › General. Saving updates the live UI at once, then the Quick Tour may follow.
+const firstSetup = createFirstLaunchSetup({
+  api, toast,
+  cliIcon: (id) => cliBadgeHtml(cliIconKey(id), appearance?.cliIcons || null, { size: 22, title: "" }),
+  onBrowserImport: () => { firstSetup.close(); settings.open("browser_import"); },
+  onApplied: (out) => {
+    if (S.st && out?.settings) S.st.settings = out.settings;
+    if (S.st && out?.protocol) S.st.protocol = out.protocol;
+    if (out?.settings) applyStyle(out.settings.style, out.settings.palette);
+    renderProtocol();
+    refreshAll();
+    if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
+      markTourCompleted();
+      if (!quickTour.isOpen && $("#modalBack").hidden) quickTour.open();
+    }
+  },
+});
+function runFirstSetup() { if (settings.isOpen) settings.close(); if (quickTour.isOpen) quickTour.close(); firstSetup.open(); }
 
 // ------------------------------------------------------------------ v1.2 extensions (skills autocomplete + plugin themes)
 // Enabled HMD UI plugins with a stylesheet get one <link data-hmd-plugin> each; disabling / uninstalling removes it.
@@ -5154,8 +5178,11 @@ async function checkUpdates({ force = false } = {}) {
     setInterval(() => checkUpdates(), 5 * 60 * 1000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdates(); });
   }
+  // v1.3.18: a fresh install opens First-Time Setup first (the Quick Tour follows when it is saved).
+  if (shouldAutoOpenSetup({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
+    firstSetup.open();
   // v1.2.3 Wave 3: first launch -> Welcome card (never in demo / screenshot runs or popped-out panel windows).
-  if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
+  } else if (shouldAutoOpenTour({ settings: S.st?.settings, search: location.search, skip: Boolean(window.__HMD_SKIP_TOUR__), popout: Boolean(POPOUT) })) {
     markTourCompleted(); // shown exactly once, even if the app is closed mid-tour
     setTimeout(() => { if (!quickTour.isOpen && $("#modalBack").hidden) quickTour.open(); }, 450);
   }

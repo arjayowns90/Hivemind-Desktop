@@ -12,7 +12,7 @@
 
 const DRAG_BODY = ".dock-dragging";
 const DRAG = ".dock-ghost, .mcard-ghost, .ql-drop, .br-dock-drop";
-const MODAL = "#modalBack, .qs-back, .qt-root, #lightbox, dialog[open], .le-bar";
+const MODAL = "#modalBack, .qs-back, .qt-root, .fls-root, #lightbox, dialog[open], .le-bar";
 const MENU = ".ctx-menu:not([data-overlay-mirror='1']), .menu, .slash-pop, .composer-menu, .context-pop, .br-drawer, .br-pop, .br-more-pop, .br-find, .br-omnibox, [role='menu']:not([data-overlay-mirror='1']), [role='listbox']";
 const NOTICE = ".upd-card, .ts-card, .lens-pill";
 const DODGE = "#toast, .dock-undo, .upd-card";

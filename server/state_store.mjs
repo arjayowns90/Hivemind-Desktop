@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS, TASK_MODEL_SLOTS, DEFAULT_TASK_MODELS } from "./router.mjs";
 import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
 import { normalizeCapabilityDefaults } from "./capabilities.mjs";
+import { normalizeOnboarding, migrateOnboarding } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
@@ -1081,6 +1082,8 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
   // v1.2.3 Wave 3: Welcome Quick Tour flag + custom chat-import folders.
   if ("tourCompleted" in patch) { if (typeof patch.tourCompleted !== "boolean") throw new Error("tourCompleted must be true or false"); out.tourCompleted = patch.tourCompleted; }
   if ("chatImportDirs" in patch) out.chatImportDirs = normalizeChatImportDirs(patch.chatImportDirs, cur.chatImportDirs);
+  // v1.3.18: First-Time Setup flag (Options › General › Run First-Time Setup re-opens the wizard any time)
+  if ("onboarding" in patch) out.onboarding = normalizeOnboarding(patch.onboarding, { strict: true });
   if ("voice" in patch) {
     const v = patch.voice; const base = migrateVoice(cur.voice || {});
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("voice must be an object");
@@ -1502,6 +1505,8 @@ export class StateStore {
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
     if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
+    // v1.3.18: fresh install -> the First-Time Setup opens; an upgrade with saved settings / threads is never ambushed
+    this.state.settings.onboarding = migrateOnboarding(saved);
     this.state.settings.chatImportDirs = migrateChatImportDirs(this.state.settings.chatImportDirs);
     const setupPreset = normalizeSetupPreset(this.state.setupPreset);
     if (setupPreset) this.state.setupPreset = setupPreset; else delete this.state.setupPreset;
@@ -1755,6 +1760,20 @@ export class StateStore {
       if (!PRIOS.includes(prio)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
       this.state.priorities[id] = prio;
     }
+    this.save();
+    this.emit("priority", { order: this.state.order, priorities: this.state.priorities });
+    return { order: this.state.order, priorities: this.state.priorities };
+  }
+
+  /** v1.3.18 First-Time Setup: replace the whole routing order + priorities in one save (validated ids / prios). */
+  applyRouting({ order, priorities } = {}) {
+    if (!Array.isArray(order) || !order.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))) throw new Error("order must be a list of provider ids");
+    if (!priorities || typeof priorities !== "object" || Array.isArray(priorities)) throw new Error("priorities must be an object");
+    for (const [id, prio] of Object.entries(priorities)) if (!PRIOS.includes(prio) || !/^[\w:.-]{1,64}$/.test(id)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
+    const clean = [...new Set(order)];
+    for (const x of this.state.order) if (!clean.includes(x)) clean.push(x);
+    this.state.order = clean;
+    this.state.priorities = { ...this.state.priorities, ...priorities };
     this.save();
     this.emit("priority", { order: this.state.order, priorities: this.state.priorities });
     return { order: this.state.order, priorities: this.state.priorities };
