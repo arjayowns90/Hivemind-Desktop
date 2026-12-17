@@ -2457,7 +2457,27 @@ fn spawn_audio_session_branding() {
 #[cfg(not(windows))]
 fn spawn_audio_session_branding() {}
 
+/// v1.3.21 taskbar click minimize / restore: the explicit Windows AppUserModelID of this process. It MUST equal the
+/// bundle `identifier` that the installer stamps on the Start-menu / desktop / pinned shortcuts (Tauri NSIS
+/// `SetLnkAppUserModelId`) and that toasts use. Without it, a launch that does not go through a shortcut (autostart Run
+/// key, installer "Run" after an update) gets an exe-path-derived ID, so the running window sits on its OWN taskbar
+/// button, separate from the pinned icon; clicking the pinned icon then starts a second process whose
+/// surface_running_instance only ever restores + focuses - it can never minimize the window like a normal app.
+const APP_USER_MODEL_ID: &str = "dev.hivemind.desktop";
+
+/// Must run before any window exists (Explorer groups a window by the process ID at creation time).
+#[cfg(windows)]
+fn set_app_user_model_id() {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    // SAFETY: plain process-wide shell property set with a live, NUL-terminated HSTRING; no window or handle involved.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_USER_MODEL_ID)) };
+}
+#[cfg(not(windows))]
+fn set_app_user_model_id() {}
+
 pub fn run() {
+    set_app_user_model_id();
     if another_instance_running() {
         return; // clean exit: the running instance keeps its backend, port and state untouched
     }
@@ -2753,6 +2773,14 @@ mod tests {
         assert!(serde_json::from_str::<WinState>(r#"{"x":"a"}"#).is_err());
         assert!(tracked_window("main") && tracked_window("popout-bees"));
         assert!(!tracked_window("splash") && !tracked_window("reveal"));
+    }
+
+    /// Taskbar click minimize / restore: the process AUMID must match the shortcut AUMID (= bundle identifier),
+    /// otherwise the running window gets its own taskbar button apart from the pinned icon.
+    #[test]
+    fn app_user_model_id_matches_bundle_identifier() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"].as_str(), Some(APP_USER_MODEL_ID));
     }
 
     #[test]
