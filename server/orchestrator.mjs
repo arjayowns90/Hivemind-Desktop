@@ -19,7 +19,7 @@ import { extractSteps, createBatchChecklist, resultStatus } from "./step_checkli
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
-export const STEER_TEXT_MAX = 8000;
+export const STEER_TEXT_MAX = Infinity;
 const QUEUED_STATUSES = ["queued", "starting"];
 const FINISHED_STATUSES = ["done", "failed", "stopped", "blocked"];
 /** v1.2.15: how many user-stopped worker ids are remembered (the sticky "never relaunch" flag). */
@@ -148,7 +148,7 @@ REPLY_TO_USER:
 
 DISPATCH_PLAN:
 \`\`\`json
-[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false}]
+[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|image_gen|media_analysis|pdf_analysis|data_viz", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false}]
 \`\`\`
 
 PLANNED_OPS:
@@ -157,6 +157,13 @@ PLANNED_OPS:
 \`\`\`
 
 Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work.
+
+Optional, when the user asks you to stop or redirect a running/queued bee, cancel a queued follow-up message, or undo the last turn's file changes via Checkpoint Undo, emit WORKER_ACTIONS (use the live bee id or name shown in Board):
+
+WORKER_ACTIONS:
+\`\`\`json
+[{"action": "stop|steer|cancel_queued|undo_checkpoint", "workerId": "<bee id or name for stop/steer>", "text": "<instruction for steer>", "kind": "interrupt|followup", "queueId": "<queued message id or all for cancel_queued>", "checkpointId": "<checkpoint id or latest for undo_checkpoint>"}]
+\`\`\`
 
 Optional, only when one of Hivemind's own gates blocks what the user asked for (web search off, END NOW / WIND DOWN, a folder outside the project, Read-Only mode), add this section so the user gets a one-click approval card instead of a silent failure:
 
@@ -204,6 +211,8 @@ export const WORKER_RULES_CHARS = 4000;
 const DELEGATION_RULES = [
   "Bulk reading, log digests, codebase scans, web research, doc drafting, simple formatting -> taskType read_heavy / web_research / summarize / boilerplate (routed to local or budget models first).",
   "Standard coding, UI, bug fixes, refactors, builds, tests -> taskType code / fix / build / test (routed in the user's left-to-right priority order).",
+  "Specialized non-coding tasks MUST use their capability-matched taskType so the right model runs them (respecting pace & SAVE): UI mockups / wireframes / concept art / images -> image_gen (never hand-code HTML mocks on Opus first); video/audio/YouTube -> media_analysis; PDF visual analysis -> pdf_analysis; charts/plots -> data_viz; live web lookups -> web_research.",
+  "Worker controls from chat: when the user asks to stop a specific bee, steer/redirect a running bee, cancel queued follow-up messages, swap a bee to another model (stop + dispatch new), or undo the last turn's file edits (undo_checkpoint), use WORKER_ACTIONS directly instead of asking them to click buttons manually.",
   "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
   "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
@@ -421,15 +430,19 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null }) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
+  const beeList = Array.isArray(liveBees) ? liveBees.filter((b) => b && b.id) : [];
+  const beeSummary = beeList.length ? `Live bees: ${beeList.slice(0, 8).map((b) => `${b.id} (${oneLine(b.name || b.taskType || "bee", 24)}, ${b.status}${b.providerId ? `, ${b.providerId}` : ""})`).join(" | ")}` : "";
   if (resuming) {
     const active = Number.isFinite(activeWorkers) ? activeWorkers : (board?.active?.length || 0);
     lines.push("# Hivemind Desktop — Queen Bee context (resumed session · live delta)");
     lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${oneLine(project.name, 60)}` : " · no project"}`);
     lines.push(liveUsageLine(routerState, telemetry));
+    if (beeSummary) lines.push(beeSummary);
+    if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
     if (autoDelegateReads !== false) lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
@@ -462,7 +475,11 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
   if (ext.length) lines.push("", "## Skills & rules", ...ext);
   if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
-  if (board) lines.push("", "## Board", `Active workers: ${board.active?.length || 0}${board.title ? ` · ${board.title}` : ""}`);
+  if (board || beeSummary || latestCheckpointId) {
+    lines.push("", "## Board", `Active workers: ${board?.active?.length ?? beeList.filter((b) => b.status === "working").length}${board?.title ? ` · ${board.title}` : ""}`);
+    if (beeSummary) lines.push(beeSummary);
+    if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
+  }
   if (Array.isArray(threadIndex) && threadIndex.length) lines.push(...threadIndex);
   const hist = maxHistory > 0 ? messages.slice(-maxHistory) : [];
   if (hist.length) {
@@ -502,13 +519,16 @@ function extractJson(seg) {
 export function parseQueenOutput(text) {
   const { text: s, steps } = extractSteps(text); // v1.2.34: the checklist is taken out first, wherever she put it
   const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS"];
-  const reply = sectionAfter(s, "REPLY_TO_USER", ["DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
-  const planSeg = sectionAfter(s, "DISPATCH_PLAN", ["PLANNED_OPS", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
-  const opsSeg = sectionAfter(s, "PLANNED_OPS", ["DISPATCH_PLAN", "REPLY_TO_USER", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
-  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH"]);
-  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "USER_QUESTIONS", "QUICK_LAUNCH"]);
-  const qSeg = sectionAfter(s, "USER_QUESTIONS", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "QUICK_LAUNCH"]);
-  const qlSeg = sectionAfter(s, "QUICK_LAUNCH", ["DISPATCH_PLAN", "REPLY_TO_USER", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS"]);
+  const allMarks = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS"];
+  const others = (k) => allMarks.filter((x) => x !== k);
+  const reply = sectionAfter(s, "REPLY_TO_USER", others("REPLY_TO_USER"));
+  const planSeg = sectionAfter(s, "DISPATCH_PLAN", others("DISPATCH_PLAN"));
+  const opsSeg = sectionAfter(s, "PLANNED_OPS", others("PLANNED_OPS"));
+  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", others("REVIEW_SCORES"));
+  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", others("PERMISSION_REQUESTS"));
+  const qSeg = sectionAfter(s, "USER_QUESTIONS", others("USER_QUESTIONS"));
+  const qlSeg = sectionAfter(s, "QUICK_LAUNCH", others("QUICK_LAUNCH"));
+  const actionsSeg = sectionAfter(s, "WORKER_ACTIONS", others("WORKER_ACTIONS"));
   let scoresRaw = extractJson(scoresSeg);
   if (scoresRaw && !Array.isArray(scoresRaw)) scoresRaw = Array.isArray(scoresRaw.reviews) ? scoresRaw.reviews : [];
   const reviews = (scoresRaw || [])
@@ -546,7 +566,39 @@ export function parseQueenOutput(text) {
     userQuestions: cleanUserQuestions(extractJson(qSeg)),
     quickLaunch: cleanQuickLaunchSuggestions(extractJson(qlSeg)), // v1.2.34
     steps, // v1.2.34 step checklist ([] under 3 steps)
+    workerActions: cleanWorkerActions(extractJson(actionsSeg)), // v1.3.12 chat worker controls
   };
+}
+
+/** v1.3.12: sanitize WORKER_ACTIONS items (stop | steer | cancel_queued | undo_checkpoint). */
+export const WORKER_ACTION_KINDS = Object.freeze(["stop", "steer", "cancel_queued", "undo_checkpoint"]);
+export function cleanWorkerActions(raw) {
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.actions) ? raw.actions : []);
+  const out = [];
+  for (const a of list) {
+    if (!a || typeof a !== "object") continue;
+    const action = String(a.action || a.type || "").trim().toLowerCase();
+    if (!WORKER_ACTION_KINDS.includes(action)) continue;
+    if (action === "stop") {
+      const target = oneLine(a.workerId || a.id || a.name || a.target || "", 120);
+      if (!target) continue;
+      out.push({ action, workerId: target });
+    } else if (action === "steer") {
+      const target = oneLine(a.workerId || a.id || a.name || a.target || "", 120);
+      const text = String(a.text || a.instruction || a.message || "").trim();
+      if (!target || !text) continue;
+      const kind = ["followup", "append", "interrupt"].includes(String(a.kind || "").toLowerCase()) ? String(a.kind).toLowerCase() : "interrupt";
+      out.push({ action, workerId: target, text, kind });
+    } else if (action === "cancel_queued") {
+      const queueId = oneLine(a.queueId || a.id || "all", 120) || "all";
+      out.push({ action, queueId });
+    } else if (action === "undo_checkpoint") {
+      const checkpointId = oneLine(a.checkpointId || a.id || "latest", 120) || "latest";
+      out.push({ action, checkpointId });
+    }
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 /**
@@ -594,7 +646,7 @@ export function formatQuestionAnswers(items, answers) {
     const q = cleanItems[i];
     const ans = list[i] && typeof list[i] === "object" ? list[i] : {};
     const sel = (Array.isArray(ans.selected) ? ans.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
-    const other = oneLine(ans.other, 400);
+    const other = String(ans.other ?? "").replace(/\s+/g, " ").trim();
     const chosen = [...sel, ...(other ? [other] : [])];
     if (!chosen.length) continue;
     lines.push(cleanItems.length === 1 ? chosen.join(", ") : `${i + 1}. ${q.question}: ${chosen.join(", ")}`);
@@ -712,7 +764,7 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null }) {
     // v1.2.34: endNow(reason) - the server's full END NOW (latch, stop turns, kill processes); used when the user types it
     this.endNowHook = typeof endNow === "function" ? endNow : null;
     // v1.2.24: max consecutive FULL TILT Queen auto-rework rounds per user turn (0 disables auto-rework).
@@ -761,6 +813,7 @@ export class Orchestrator {
     // parallel writable bee), checkpoints = per-turn tree snapshots (What Changed This Turn / Undo). Git runs there,
     // never in this module.
     this.worktrees = worktrees; this.checkpoints = checkpoints;
+    this.undoCheckpoint = typeof undoCheckpoint === "function" ? undoCheckpoint : null;
     // v1.2.15 Stop must stop: user-stopped workers (sticky: never launched / relaunched again), the run each worker
     // currently owns (stops always hit the live run, never a stale runId), the Queen / Direct runs per thread, every
     // running turn per thread (a thread Stop marks them stopped), threads whose message queue is held after a Stop,
@@ -1068,6 +1121,80 @@ export class Orchestrator {
   /** Number of heavy workers currently running (singleHeavyTask guard). */
   heavyActive() { return this.heavyWorkers.size; }
 
+  /** v1.3.12: snapshot of currently running / queued bees (excludes internal queen_* records). */
+  liveBeesSnapshot() {
+    const out = [];
+    const seen = new Set();
+    for (const w of this.store.state?.workers || []) {
+      if (!w || !w.id || String(w.id).startsWith("queen_")) continue;
+      if (w.status !== "working" && w.status !== "queued") continue;
+      seen.add(w.id);
+      out.push({ id: w.id, name: w.name || w.taskType || "bee", providerId: w.providerId || null, status: w.status, threadId: w.threadId || null });
+    }
+    for (const id of this.activeWorkers) {
+      if (seen.has(id) || String(id).startsWith("queen_")) continue;
+      out.push({ id, name: "bee", providerId: null, status: "working", threadId: null });
+    }
+    return out;
+  }
+
+  /** v1.3.12: resolve a workerId / bee name / provider fragment to a live running or queued worker id. */
+  resolveLiveBeeId(target, { runningOnly = false } = {}) {
+    const q = String(target || "").trim();
+    if (!q) return null;
+    const live = this.liveBeesSnapshot().filter((b) => !runningOnly || b.status === "working");
+    const exact = live.find((b) => b.id === q);
+    if (exact) return exact.id;
+    const ql = q.toLowerCase();
+    const byName = live.find((b) => String(b.name || "").toLowerCase() === ql);
+    if (byName) return byName.id;
+    const bySub = live.find((b) => String(b.name || "").toLowerCase().includes(ql) || String(b.providerId || "").toLowerCase() === ql);
+    return bySub ? bySub.id : null;
+  }
+
+  /** v1.3.12: execute Queen/Coordinator WORKER_ACTIONS (stop, steer, cancel_queued, undo_checkpoint). */
+  async executeWorkerActions(threadId, actions = [], { readOnly = false } = {}) {
+    const results = [];
+    for (const a of Array.isArray(actions) ? actions : []) {
+      if (a.action === "stop") {
+        const id = this.resolveLiveBeeId(a.workerId);
+        if (!id) { results.push({ action: "stop", target: a.workerId, ok: false, error: "no matching active or queued bee" }); continue; }
+        const r = await this.stopWorker(id, { reason: "chat" });
+        results.push({ action: "stop", workerId: id, ok: Boolean(r?.ok !== false), ...r });
+      } else if (a.action === "steer") {
+        if (readOnly) { results.push({ action: "steer", target: a.workerId, ok: false, error: "read-only mode" }); continue; }
+        const id = this.resolveLiveBeeId(a.workerId, { runningOnly: a.kind !== "append" });
+        if (!id) { results.push({ action: "steer", target: a.workerId, ok: false, error: "no matching live bee" }); continue; }
+        try {
+          const r = await this.steer(id, { mode: a.kind, text: a.text });
+          results.push({ action: "steer", workerId: id, ok: true, ...r });
+        } catch (e) {
+          results.push({ action: "steer", workerId: id, ok: false, error: String(e?.message || e) });
+        }
+      } else if (a.action === "cancel_queued") {
+        const q = this.messageQueues?.get(threadId) || [];
+        if (a.queueId === "all") {
+          const ids = q.map((x) => x.id);
+          for (const qid of ids) this.cancelQueuedMessage(threadId, qid);
+          results.push({ action: "cancel_queued", ok: true, cancelled: ids.length });
+        } else {
+          const ok = this.cancelQueuedMessage(threadId, a.queueId);
+          results.push({ action: "cancel_queued", queueId: a.queueId, ok: Boolean(ok) });
+        }
+      } else if (a.action === "undo_checkpoint") {
+        if (readOnly) { results.push({ action: "undo_checkpoint", ok: false, error: "read-only mode" }); continue; }
+        if (!this.undoCheckpoint) { results.push({ action: "undo_checkpoint", ok: false, error: "checkpoint undo unavailable" }); continue; }
+        try {
+          const r = await this.undoCheckpoint({ threadId, checkpointId: a.checkpointId });
+          results.push({ action: "undo_checkpoint", ok: Boolean(r?.ok !== false), ...r });
+        } catch (e) {
+          results.push({ action: "undo_checkpoint", ok: false, error: String(e?.message || e) });
+        }
+      }
+    }
+    return results;
+  }
+
   /** Wait until a worker finishes, retryMs passes, or cancelQueued() runs (rejects). */
   waitForGuard(info) {
     return new Promise((resolve, reject) => {
@@ -1130,7 +1257,7 @@ export class Orchestrator {
   async steer(workerId, { mode, text } = {}) {
     if (!STEER_MODES.includes(mode)) throw Object.assign(new Error(`mode must be one of ${STEER_MODES.join(", ")}`), { status: 400 });
     if (typeof text !== "string" || !text.trim()) throw Object.assign(new Error("text required"), { status: 400 });
-    if (text.length > STEER_TEXT_MAX) throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
+    if (Number.isFinite(STEER_TEXT_MAX) && text.length > STEER_TEXT_MAX) throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
     const w = this.store.getWorker(workerId);
     if (!w || w.role === "queen") throw Object.assign(new Error("unknown bee"), { status: 404 });
     if (w.role === "direct") throw Object.assign(new Error("Direct model chat: send your next message in its thread instead (it queues until this reply finishes)"), { status: 409 });
@@ -2280,7 +2407,7 @@ export class Orchestrator {
         const a = Array.isArray(answers) && answers[i] && typeof answers[i] === "object" ? answers[i] : {};
         const selRaw = (Array.isArray(a.selected) ? a.selected : []).map((s) => oneLine(s, 140)).filter((s) => s && q.options.includes(s));
         const selected = q.multiSelect ? [...new Set(selRaw)] : selRaw.slice(0, 1);
-        const other = oneLine(a.other, 400);
+        const other = String(a.other ?? "").replace(/\s+/g, " ").trim();
         return { question: q.question, selected, ...(other ? { other } : {}) };
       });
       const replyText = formatQuestionAnswers(card.items, normAnswers);
@@ -2710,12 +2837,14 @@ export class Orchestrator {
       // carries them)
       let messages = resuming ? [] : this.store.getMessages(threadId);
       if (excludeIds?.size) messages = messages.filter((m) => !excludeIds.has(m?.id));
+      const latestCp = [...(this.store.getThread(threadId)?.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null;
       return buildQueenContext({
         protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread,
         messages, board: this.store.sharedBoard?.() || null, hardware,
         extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkers.size,
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
+        liveBees: this.liveBeesSnapshot(), latestCheckpointId: latestCp,
       });
     };
     ctxFor.commit = (q) => {
@@ -2746,6 +2875,7 @@ export class Orchestrator {
         return { ok: false, error: q.error, messageId: msg.id, readOnly: true };
       }
       const parsed = parseQueenOutput(q.text);
+      if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
       this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
@@ -2773,6 +2903,7 @@ export class Orchestrator {
         return { ok: false, error: q.error, messageId: msg.id };
       }
       const parsed = parseQueenOutput(q.text);
+      if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards

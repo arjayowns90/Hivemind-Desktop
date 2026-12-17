@@ -1,0 +1,174 @@
+// v1.3.12 page memory: remembers the video second and the scroll offset of this tab's page so reopening the app (or a
+// discarded tab) brings the user back to the exact spot. Top-level document only. Zero DOM nodes, zero styles, zero
+// OS surfaces: it only reads media/scroll state and posts small JSON messages that Rust validates (`hmd_page_state:` /
+// `hmd_page_hello:`). Restoring is condition-based (media + layout events, bounded deadline) and yields to the user.
+(function () {
+  if (window !== window.top || window.__hmdPageState) return;
+  const post = (m) => { try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage(m); } catch {} };
+  const PLAY_EVERY_MS = 2500; // a playing video reports at most this often
+  const SCROLL_IDLE_MS = 400; // scroll reports once the page settles
+  const RESTORE_WAIT_MS = 20000; // the longest a restore waits for its media / layout to exist
+  const GUARD_MS = 12000; // after our seek, a late site seek (stale ?t=, server resume point) is undone for this long
+  const USER_SEEK_MS = 1500; // a seek this soon after real input is the user's own
+  const MAX_REAPPLY = 3;
+  const MIN_T = 2;
+  const doc = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  const now = () => Date.now();
+  let userAt = 0; // last trusted pointer / key / wheel / touch input
+  let navs = 0; // in-page (SPA) navigations seen since this document started
+  let mediaHold = false; // a media restore is pending: never report the not-yet-restored second
+  let scrollHold = false; // a scroll restore is pending: never report the not-yet-restored offset
+
+  const isYt = () => /(^|\.)youtube(-nocookie)?\.com$/i.test(location.hostname);
+  const urlYtId = () => {
+    try {
+      if (!isYt()) return '';
+      if (location.pathname === '/watch') return new URLSearchParams(location.search).get('v') || '';
+      const m = /^\/(?:shorts|live|embed|v)\/([^/?#]+)/.exec(location.pathname);
+      return m ? m[1] : '';
+    } catch { return ''; }
+  };
+  const ytPlayer = () => { try { return isYt() ? document.getElementById('movie_player') : null; } catch { return null; } };
+  const ytAd = () => { const p = ytPlayer(); return Boolean(p && p.classList && p.classList.contains('ad-showing')); };
+  const ytId = () => {
+    try { const d = ytPlayer()?.getVideoData?.(); return d && typeof d.video_id === 'string' ? d.video_id : ''; } catch { return ''; }
+  };
+  // which media the page is showing: YouTube's player knows its video id; elsewhere the address the media loaded under
+  const identity = () => { try { return location.origin + location.pathname + '|' + (urlYtId() || location.search); } catch { return ''; } };
+  let mediaIdentity = '';
+  const mediaMatchesPage = () => {
+    if (ytAd()) return false;
+    const pid = ytId();
+    if (pid) return pid === urlYtId();
+    return !mediaIdentity || mediaIdentity === identity();
+  };
+
+  /** The media the user cares about: playing first, then already started, then the biggest video. */
+  function primaryMedia() {
+    const list = [...document.querySelectorAll('video, audio')].filter((m) => m.readyState >= 1 && m.duration > 0 && Number.isFinite(m.duration));
+    if (list.length < 2) return list[0] || null;
+    let best = null; let bestScore = -1;
+    for (const m of list) {
+      let area = 1;
+      if (m.tagName === 'VIDEO') { const r = m.getBoundingClientRect(); area = Math.max(1, r.width * r.height); }
+      const score = (!m.paused && !m.ended ? 4e9 : 0) + (m.currentTime > 0 ? 2e9 : 0) + Math.min(area, 1e9);
+      if (score > bestScore) { best = m; bestScore = score; }
+    }
+    return best;
+  }
+
+  function snapshot() {
+    const m = primaryMedia();
+    let t = null; let d = null; let ended = false;
+    if (m && !mediaHold && mediaMatchesPage()) { t = m.currentTime; d = m.duration; ended = Boolean(m.ended); }
+    const sx = scrollHold ? null : Math.max(0, Math.round(window.scrollX || 0));
+    const sy = scrollHold ? null : Math.max(0, Math.round(window.scrollY || 0));
+    return { doc, url: location.href, t, d, ended, sx, sy, mid: ytId() };
+  }
+
+  let last = ''; let reported = false;
+  function report() {
+    const s = snapshot();
+    // nothing worth keeping yet (a redirect hop, a page never scrolled): stay silent so a pending restore survives
+    if (!reported && !((s.t || 0) >= MIN_T || s.sx > 0 || s.sy > 0)) return;
+    const j = JSON.stringify(s);
+    if (j === last) return;
+    last = j; reported = true;
+    post('hmd_page_state:' + j);
+  }
+
+  // ---- capture
+  let lastPlayPost = 0;
+  const onMedia = (e) => {
+    const m = e.target;
+    if (!m || (m.tagName !== 'VIDEO' && m.tagName !== 'AUDIO')) return;
+    if (e.type === 'loadedmetadata') { mediaIdentity = identity(); return; }
+    if (e.type === 'timeupdate' && now() - lastPlayPost < PLAY_EVERY_MS) return;
+    lastPlayPost = now();
+    report();
+  };
+  for (const type of ['timeupdate', 'pause', 'seeked', 'ended', 'loadedmetadata']) document.addEventListener(type, onMedia, true);
+  let scrollTimer = 0;
+  window.addEventListener('scroll', () => { clearTimeout(scrollTimer); scrollTimer = setTimeout(report, SCROLL_IDLE_MS); }, { passive: true });
+  const flush = () => { clearTimeout(scrollTimer); report(); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+  window.addEventListener('pagehide', flush);
+  window.addEventListener('popstate', () => { navs++; });
+  window.addEventListener('yt-navigate-start', () => { navs++; });
+  window.addEventListener('yt-navigate-finish', () => { if (ytId() && ytId() === urlYtId()) mediaIdentity = identity(); });
+  const onUser = (e) => { if (e.isTrusted) userAt = now(); };
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(type, onUser, { capture: true, passive: true });
+
+  // ---- restore (called by Rust once, only for the document whose hello matched the saved page)
+  function restore(plan) {
+    if (!plan || plan.doc !== doc || navs > 0) return false;
+    const started = now();
+    const want = Number(plan.t) >= MIN_T ? Number(plan.t) : 0;
+    const sx = Math.max(0, Math.round(Number(plan.sx) || 0)); const sy = Math.max(0, Math.round(Number(plan.sy) || 0));
+    let mediaDone = !want; let scrollDone = !(sx > 0 || sy > 0);
+    if (mediaDone && scrollDone) return false;
+    mediaHold = !mediaDone; scrollHold = !scrollDone;
+    let seekAt = 0; let expectSeek = 0; let lastGood = want; let reapplied = 0; let el = null;
+    const timers = []; let mo = null; let ro = null; let listeners = [];
+    const stopAll = () => {
+      for (const t of timers) clearTimeout(t);
+      try { mo && mo.disconnect(); } catch {}
+      try { ro && ro.disconnect(); } catch {}
+      for (const [type, fn, opt] of listeners) (type.startsWith('yt-') || type === 'load' ? window : document).removeEventListener(type, fn, opt);
+    };
+    const endMedia = () => { if (mediaDone) return; mediaDone = true; mediaHold = false; maybeEnd(); };
+    const endScroll = () => { if (scrollDone) return; scrollDone = true; scrollHold = false; maybeEnd(); };
+    function maybeEnd() { if (mediaDone && scrollDone) { stopAll(); report(); } }
+    const seekTo = (m, to) => { expectSeek++; m.currentTime = to; };
+
+    function tryMedia() {
+      if (mediaDone || seekAt) return;
+      if (navs > 0) return endMedia();
+      const m = primaryMedia();
+      if (!m || !mediaMatchesPage() || !(m.duration > want + 1)) return;
+      el = m; seekAt = now(); lastGood = want;
+      if (Math.abs(m.currentTime - want) > 1) seekTo(m, want);
+      timers.push(setTimeout(endMedia, GUARD_MS));
+    }
+    function trySync(final) {
+      if (scrollDone) return;
+      if (navs > 0 || userAt > started) return endScroll(); // the user scrolled / clicked / typed: theirs now
+      const se = document.scrollingElement || document.documentElement;
+      if (!se) return;
+      const maxX = Math.max(0, se.scrollWidth - window.innerWidth); const maxY = Math.max(0, se.scrollHeight - window.innerHeight);
+      if (!final && (maxX < sx || maxY < sy)) return; // the page is not tall enough yet
+      window.scrollTo(Math.min(sx, maxX), Math.min(sy, maxY));
+      endScroll();
+    }
+    const check = () => { tryMedia(); trySync(false); };
+
+    const onSeeking = (e) => {
+      if (mediaDone || e.target !== el) return;
+      if (expectSeek > 0) { expectSeek--; return; }
+      if (now() - userAt < USER_SEEK_MS) return endMedia(); // the user moved the playhead: theirs now
+      if (reapplied >= MAX_REAPPLY) return endMedia();
+      reapplied++; seekTo(el, lastGood); // a late site seek (stale ?t=, server resume point) never beats the fresher saved second
+    };
+    const onTime = (e) => {
+      if (mediaDone || e.target !== el || expectSeek > 0) return;
+      if (Math.abs(el.currentTime - lastGood) < 5) lastGood = el.currentTime; // natural playback moves our own mark
+    };
+    const onUserSeekEarly = (e) => { // before our seek: a user seek means they already chose a spot
+      if (!mediaDone && !seekAt && now() - userAt < USER_SEEK_MS && e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) endMedia();
+    };
+    listeners = [
+      ['loadedmetadata', check, true], ['durationchange', check, true], ['canplay', check, true], ['playing', check, true],
+      ['seeking', onSeeking, true], ['seeking', onUserSeekEarly, true], ['timeupdate', onTime, true],
+      ['DOMContentLoaded', check, false], ['load', check, false], ['yt-navigate-finish', check, false],
+    ];
+    for (const [type, fn, opt] of listeners) (type.startsWith('yt-') || type === 'load' ? window : document).addEventListener(type, fn, opt);
+    try { mo = new MutationObserver(check); mo.observe(document.documentElement || document, { childList: true, subtree: true }); } catch {}
+    try { if (typeof ResizeObserver === 'function' && document.documentElement) { ro = new ResizeObserver(check); ro.observe(document.documentElement); } } catch {}
+    timers.push(setTimeout(() => { trySync(true); if (!seekAt) endMedia(); }, RESTORE_WAIT_MS));
+    check();
+    return true;
+  }
+
+  Object.defineProperty(window, '__hmdPageState', { value: Object.freeze({ flush, restore, doc }), configurable: false, writable: false });
+  post('hmd_page_hello:' + JSON.stringify({ doc, url: location.href }));
+})();

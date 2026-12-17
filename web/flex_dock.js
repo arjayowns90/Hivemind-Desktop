@@ -10,7 +10,7 @@
 // Ctrl+middle-click docks a pane, press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
 // 20-step undo history with an 8 s Undo chip, and chat-thread panes ("chat:<threadId>").
 import {
-  PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage, isPanelClosed,
+  PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage, isPanelClosed, isSidebarModule,
   isPanelId, isChatPane, panelTitle, isOpenNode, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
   snapLine, doubleClickStep, outerSide, pushUndo, popUndo, profileSnapshot, restoreProfileSnapshot, COLLAPSED_PX, COMMANDS_BOX_PX, EDGE_DROP_PX, EDGE_STRIP_PX, EDGE_TAB, UNDO_CHIP_MS, MAX_CHAT_PANES, DEFAULT_PROFILE_OPTS, nudgeSizes,
 } from "./flex_tree.js";
@@ -163,6 +163,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     pane.dataset.path = JSON.stringify(path);
     if (!fixedTree && isMergedStage(node)) pane.dataset.stage = "merged"; // switched from the top-bar tabs: no inner tab bar
     else if (!fixedTree && node.panels.length === 1 && STAGE_PANELS.includes(node.active)) pane.dataset.stage = "solo"; // permanent rule: stage panels never show a redundant .dock-head tab strip; drag their own top bar to move/redock
+    else if (!fixedTree && node.panels.length === 1 && isSidebarModule(node.active)) pane.dataset.module = "1"; // v1.3.12 Concept 2: self-contained tab-free right-sidebar docked module (Left Sidebar "threads" untouched)
     if (withCommands) pane.dataset.attached = COMMANDS_PANEL;
     if (node.rail && parentDir === "row") pane.dataset.rail = node.rail;
     const box = !fixedTree && !withCommands && parentDir === "col" && isRigidNode(node);
@@ -505,16 +506,18 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return `Dock ${SIDE[h.zone]} ${t}`;
   }
   function tabStripHit(x, y, id) {
-    for (const strip of root.querySelectorAll(".dock-pane:not([data-stage]) .dock-tabs")) {
-      const r = strip.getBoundingClientRect();
-      if (x < r.left || x > r.right || y < r.top - TAB_STRIP_SLOP.above || y > r.bottom + TAB_STRIP_SLOP.below) continue;
-      const tabs = [...strip.querySelectorAll(".dock-tab")];
-      const mids = tabs.map((t) => { const b = t.getBoundingClientRect(); return (b.left + b.right) / 2; });
-      const slot = insertSlot(mids, x);
-      const at = slot < tabs.length ? tabs[slot].getBoundingClientRect().left - 2 : (tabs.length ? tabs[tabs.length - 1].getBoundingClientRect().right + 1 : r.left);
-      const pane = strip.closest(".dock-pane");
-      if (tabs.length === 1 && tabs[0].dataset.panel === id) return null; // its own single tab: a normal drop
-      return { kind: "reorder", target: pane.dataset.active, slot, marker: { left: at, top: r.top + 2, height: r.height - 4 } };
+    if (!isSidebarModule(id)) {
+      for (const strip of root.querySelectorAll(".dock-pane:not([data-stage]):not([data-module]) .dock-tabs")) {
+        const r = strip.getBoundingClientRect();
+        if (x < r.left || x > r.right || y < r.top - TAB_STRIP_SLOP.above || y > r.bottom + TAB_STRIP_SLOP.below) continue;
+        const tabs = [...strip.querySelectorAll(".dock-tab")];
+        const mids = tabs.map((t) => { const b = t.getBoundingClientRect(); return (b.left + b.right) / 2; });
+        const slot = insertSlot(mids, x);
+        const at = slot < tabs.length ? tabs[slot].getBoundingClientRect().left - 2 : (tabs.length ? tabs[tabs.length - 1].getBoundingClientRect().right + 1 : r.left);
+        const pane = strip.closest(".dock-pane");
+        if (tabs.length === 1 && tabs[0].dataset.panel === id) return null; // its own single tab: a normal drop
+        return { kind: "reorder", target: pane.dataset.active, slot, marker: { left: at, top: r.top + 2, height: r.height - 4 } };
+      }
     }
     for (const bar of document.querySelectorAll("[data-reorder-bar]")) {
       const r = bar.getBoundingClientRect();
@@ -548,7 +551,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const [z, v] = Object.entries(d).sort((a, b) => a[1] - b[1])[0];
       if (v < PANE_EDGE_FRAC) zone = z;
     }
-    return { target: pane.dataset.active, zone, stack: zone === "center" && shift, rect: zoneRect(pr, zone, 0.5), pane };
+    const noTabStack = isSidebarModule(id) || isSidebarModule(pane.dataset.active);
+    return { target: pane.dataset.active, zone, stack: !noTabStack && zone === "center" && shift, rect: zoneRect(pr, zone, 0.5), pane };
   }
   function stripRect(r, zone) {
     const s = EDGE_STRIP_PX;

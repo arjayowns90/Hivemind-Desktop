@@ -17,6 +17,7 @@ import { createReveal, makeStrip, BROWSER_EDGE_HOLD_MS } from "./auto_hide.js";
 import * as T from "./browser_tabs.js";
 import { createTabStrip, groupName, hostOf, tabTitle } from "./browser_strip.js";
 import { createBrowserData } from "./browser_data.js";
+import { DEV_SERVERS, homeMarkup, createBrowserHome } from "./browser_home.js";
 import {
   BAR_EDGES, BAR_EDGE_LABELS, BAR_LIMITS, DEFAULT_BAR_LAYOUT,
   normalizeBarLayout, readBarLayout, writeBarLayout, edgeAssignments,
@@ -26,7 +27,8 @@ import {
 } from "./browser_bar_layout.js";
 
 export { DEFAULT_HOMEPAGE };
-export const QUICK_LAUNCH = Object.freeze(["localhost:3000", "localhost:5173", "github.com"]);
+/** v1.3.12: the home page Local Dev strip (the general sites live in the Speed Dial). */
+export const QUICK_LAUNCH = DEV_SERVERS;
 export const MOVE_THROTTLE_MS = 33;
 export const VIEWPORT_DEBOUNCE_MS = 220;
 
@@ -108,15 +110,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
           <div class="br-stage" id="browserStage" data-no-hold>
             <canvas class="br-canvas" tabindex="0" aria-label="Web page (click to interact, type to send keys)" hidden></canvas>
             <img class="br-still" alt="" hidden>
-            <div class="br-idle">
-              <div class="br-idle-icon">${GLOBE}</div>
-              <div class="br-idle-title">Built-in Browser</div>
-              <div class="br-idle-sub">Open any web page or local dev server — you and every AI model in the hive can see and use it.</div>
-              <div class="br-chips">${QUICK_LAUNCH.map((u) => `<button type="button" class="br-chip" data-br-go="${esc(u)}">${esc(u)}</button>`).join("")}</div>
-              <button type="button" class="br-resume" data-br="resume" hidden></button>
-              ${native ? `<button type="button" class="br-mode" data-br="mode"></button>` : ""}
-              <div class="br-note">Runs a hidden Chrome / Edge with its own isolated profile — your personal browser logins, cookies and bookmarks stay untouched.</div>
-            </div>
+            <div class="br-idle">${homeMarkup({ esc, globe: GLOBE, nativeToggle: Boolean(native) })}</div>
             <div class="br-err" hidden></div>
           </div>
         </div>
@@ -235,6 +229,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let stackedTopBarH = 0;
   // Cross-layer LIFO dock stacks per edge (deduplicates collapsed Browser bar + docked webpage bar into ONE stacked chevron tab)
   const pageDockedByTab = new Map(); // tabId -> { top: bool, left: bool, right: bool }
+  // v1.3.12 page memory: tabId -> the saved spot to restore once, onto the first fresh document of that same page
+  const pendingRestore = new Map();
   const edgeDockStacks = { top: [], bottom: [], left: [], right: [] };
   let lastSuppressedKey = "";
 
@@ -448,6 +444,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     onDownloadsChange: () => { renderMoreMenu(); updateMoreDot(); },
     onPositionOmnibox: (el) => positionOmnibox(el),
   });
+  // ---- v1.3.12 New Tab / Home page (web/browser_home.js): lives inside .br-idle, navigates through go()
+  const home = createBrowserHome(idle, { esc, withToken, go: (v, o) => go(v, o) });
+  const engineLabel = () => { const e = data.settings?.searchEngine; return e === "custom" ? "the web" : (SEARCH_ENGINES[e]?.label || "Google"); };
+  const syncHome = () => home.sync({ visible: active && !idle.hidden, private: Boolean(front()?.private), engineLabel: engineLabel() });
+  function recordVisit(v) { data.recordVisit(v); home.recordVisit(v); }
+
 
   // ---- v1.3.0 Wave 6: ••• Overflow Menu
   function updateMoreDot() {
@@ -1178,6 +1180,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const t = T.tabById(tabs, id);
       const savedZoom = !t?.private ? data.getSiteZoom(hostOf(url)) : null;
       const targetZoom = savedZoom ?? (t?.zoom || 1);
+      // a page built from scratch (app start, discarded tab) resumes its saved video second / scroll offset
+      if (fresh && t?.pageState && !t.private) pendingRestore.set(id, t.pageState);
       if (!(await view.open(url, id, { muted: Boolean(t?.muted), private: Boolean(t?.private) }))) { patchTab(id, { loading: false }); return true; }
       if (fresh) {
         if (t?.muted) view.nav("mute", { tabId: id, muted: true }).catch(() => {});
@@ -1229,7 +1233,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     } else if (ev.kind === "title") {
       patchTab(id, { title: String(ev.title || "") });
       const cur = T.tabById(tabs, id);
-      if (cur?.url && !cur.private) data.recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
+      if (cur?.url && !cur.private) recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
     } else if (ev.kind === "zoom") {
       const z = Number(ev.zoom) || 1;
       patchTab(id, { zoom: z });
@@ -1287,6 +1291,20 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         lastSuppressedKey = "";
         syncEdgeDockUi();
       }
+    } else if (ev.kind === "page_state") {
+      // write-through: the latest video second / scroll offset is in the saved tabs the moment it arrives (no render)
+      const next = T.recordPageState(tabs, id, ev);
+      if (next !== tabs) {
+        tabs = next; persist();
+        const ps = T.tabById(tabs, id)?.pageState;
+        if (pendingRestore.has(id) && ps && ps.key !== pendingRestore.get(id).key) pendingRestore.delete(id); // the user moved on
+      }
+    } else if (ev.kind === "page_hello") {
+      const plan = T.restorePlan(pendingRestore.get(id), ev.url);
+      if (plan) {
+        pendingRestore.delete(id);
+        view.nav("restore_page_state", { tabId: id, query: JSON.stringify({ doc: ev.doc, ...plan }) }).catch(() => {});
+      }
     } else if (ev.kind === "download_confirm") {
       dlTabById.set(ev.id, id);
       downloadingIds.add(id);
@@ -1316,7 +1334,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       }
       patchTab(id, { loading: Boolean(next) });
       const cur = T.tabById(tabs, id);
-      if (ev.ok && cur?.url && !cur.private) data.recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
+      if (ev.ok && cur?.url && !cur.private) recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
     }
   }
 
@@ -1343,7 +1361,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const gone = tabs.tabs.filter((t) => !T.tabById(next, t.id)).map((t) => t.id); const moved = next.activeId !== tabs.activeId;
     tabs = T.setActiveTab(next, next.activeId, Date.now());
     for (const id of gone) {
-      attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); pageDockedByTab.delete(id);
+      attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); pageDockedByTab.delete(id); pendingRestore.delete(id);
       if (pageTab === id) { pageTab = null; ownerless = page.url; }
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
@@ -1590,6 +1608,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (!editingUrl && document.activeElement !== urlInput) urlInput.value = st.url || tab.url;
     rememberUrl();
     idle.hidden = st.running;
+    syncHome();
     btn("resume").hidden = !tab.url; btn("resume").textContent = `Open ${tabTitle(tab)}`;
     canvas.hidden = !st.running || nat;
     root.dataset.native = nat ? "1" : "0";
@@ -1868,6 +1887,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     /** Panel shown / hidden: the live stream only runs while visible. */
     setActive(on) {
       active = Boolean(on);
+      syncHome();
       if (active) document.body.dataset.browserVisible = "1";
       else delete document.body.dataset.browserVisible;
       if (!active && fullscreen && usesNative()) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }

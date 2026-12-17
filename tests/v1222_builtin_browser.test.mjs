@@ -176,7 +176,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
       assert.ok(F.findTabs(t, "browser").node.panels.includes("chat"), `${n}: Browser shares the Chat stage stack`);
       assert.deepEqual(F.validateTree(t), t);
     }
-    assert.equal(F.LAYOUT_VERSION, 7); assert.equal(F.defaultLayout().version, 7);
+    assert.equal(F.LAYOUT_VERSION, 8); assert.equal(F.defaultLayout().version, 8);
   });
   test("a saved v2 layout without 'browser' gains it in the stage stack next to the Terminal; nothing else moves", () => {
     const mine = { type: "row", sizes: [20, 50, 30], children: [
@@ -185,7 +185,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
       { type: "col", sizes: [50, 50], children: [{ type: "tabs", panels: ["charts", "models"], closed: true, back: 30 }, { type: "tabs", panels: ["bees", "protocol", "metrics"] }] },
     ] };
     const m = F.migrateLayout({ version: 2, active: "Mine", profiles: { Mine: mine } });
-    assert.equal(m.version, 7); assert.equal(m.active, "Mine");
+    assert.equal(m.version, F.LAYOUT_VERSION); assert.equal(m.active, "Mine");
     const t = m.profiles.Mine;
     const stage = F.findTabs(t, "browser").node;
     assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "sketch", "plan", "browser", "board", "arcade", "scheduled"]);
@@ -208,7 +208,7 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
     assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "sketch", "plan"]);
     const once = F.migrateLayout({ version: 2, profiles: { C: closedByUser } });
     const saved = F.normalizeLayout(once);
-    assert.equal(saved.version, 7);
+    assert.equal(saved.version, F.LAYOUT_VERSION);
     const removed = { ...saved, profiles: { C: F.removePanel(saved.profiles.C, "browser") } };
     assert.equal(F.hasPanel(F.migrateLayout(removed).profiles.C, "browser"), false);
   });
@@ -225,8 +225,9 @@ describe("UI wiring: tab, panel, toolbar, hold-safety, link menu, server routes"
   });
   test("toolbar, idle state, canvas + stream only while visible", () => {
     for (const must of ['data-br="back"', 'data-br="forward"', 'data-br="reload"', 'class="br-url"', 'placeholder="Search Google or type a URL..."', 'data-br="capture"', "📷", "To Chat", 'data-br="annotate"', "✏", "Annotate",
-      'data-br="external"', 'data-br="stop"', 'class="br-idle"', 'class="br-canvas" tabindex="0"', "isolated profile", "ResizeObserver", "/api/browser/stream", "/api/browser/input", "/api/browser/viewport", "setPointerCapture", "{ passive: false }"]) assert.ok(panel.includes(must), must);
-    assert.deepEqual(QUICK_LAUNCH, ["localhost:3000", "localhost:5173", "github.com"]);
+      'data-br="external"', 'data-br="stop"', 'class="br-idle"', 'class="br-canvas" tabindex="0"', "ResizeObserver", "/api/browser/stream", "/api/browser/input", "/api/browser/viewport", "setPointerCapture", "{ passive: false }"]) assert.ok(panel.includes(must), must);
+    assert.deepEqual([...QUICK_LAUNCH], ["localhost:3000", "localhost:5173", "localhost:8080", "localhost:1420"]); // v1.3.12: home Local Dev strip
+    assert.ok(fs.readFileSync(new URL("../web/browser_home.js", import.meta.url), "utf8").includes("isolated profile"), "v1.3.12: the idle note moved into the home page markup");
     assert.match(app, /import \{ createBrowserPanel \} from "\.\/browser_panel\.js"/);
     assert.match(app, /if \(id === "browser"\) browserPanel\.setActive\(on\);/);
     assert.match(app, /on\("browser_opened", /);
@@ -496,7 +497,7 @@ describe("v1.2.22 real headless Chrome: engine + /api/browser/* + agent browsing
     for (const k of ["capture", "bookmark", "private", "history", "downloads", "settings", "external"]) assert.ok(ui.moreBtns.includes(k), `overflow menu has ${k}`);
     assert.equal(ui.backDisabled, true); assert.equal(ui.captureDisabled, true);
     assert.equal(ui.placeholder, "Search Google or type a URL...");
-    assert.equal(ui.idle, true); assert.deepEqual(ui.chips, ["localhost:3000", "localhost:5173", "github.com"]); assert.equal(ui.canvas, true);
+    assert.equal(ui.idle, true); assert.deepEqual(ui.chips, ["localhost:3000", "localhost:5173", "localhost:8080", "localhost:1420"]); assert.equal(ui.canvas, true);
     assert.match(ui.note, /isolated profile/);
     // the stream is open only while the panel shows
     await waitFor(() => demo.app.browserEngine.status().viewers === 1, { what: "UI stream connected" });

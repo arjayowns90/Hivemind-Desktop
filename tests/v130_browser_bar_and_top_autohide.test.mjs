@@ -18,7 +18,7 @@ import { dockAt, openAt } from "../web/flex_tree.js";
 import { clampAvoidRect } from "../web/context_menu.js";
 import {
   TOPBAR_AUTOHIDE_KEY, readTopBarAutoHide, writeTopBarAutoHide,
-  autoHideTrigger, BROWSER_EDGE_HOLD_MS, SCRUBBER_SAFE_PAD, inSafeRect, inTurnScrubberSafeZone,
+  edgeRevealPlan, BROWSER_EDGE_HOLD_MS,
 } from "../web/auto_hide.js";
 import { isMemoryKey } from "../web/ui_memory.js";
 import { topBarMenu } from "../web/menu_items.js";
@@ -178,8 +178,8 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
     writeTopBarAutoHide(false, st);
     assert.equal(readTopBarAutoHide(st), false);
 
-    assert.deepEqual(autoHideTrigger({ browserActive: false }), { useDividerZone: true, holdMs: 0 });
-    assert.deepEqual(autoHideTrigger({ browserActive: true }), { useDividerZone: false, holdMs: BROWSER_EDGE_HOLD_MS });
+    assert.deepEqual(edgeRevealPlan({ onStrip: true, browserActive: false }), { reveal: true, holdMs: 0 });
+    assert.deepEqual(edgeRevealPlan({ onStrip: true, browserActive: true }), { reveal: true, holdMs: BROWSER_EDGE_HOLD_MS });
 
     let toggled = 0;
     const items = topBarMenu({ isLocked: () => false, topBarAutoHideState: () => true, toggleTopBarAutoHide: () => { toggled++; } });
@@ -211,35 +211,8 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
     }
   });
 
-  test("turnScrubber safe-zone suppresses closed side auto-hide over dots/tooltip/scrubbing, allows above & below", () => {
-    const railRect = { left: 18, top: 340, right: 38, bottom: 520, width: 20, height: 180 };
-    const cardRect = { left: 46, top: 380, right: 280, bottom: 470, width: 234, height: 90 };
-    assert.equal(SCRUBBER_SAFE_PAD.x, 36);
-    assert.equal(SCRUBBER_SAFE_PAD.y, 36);
-    assert.equal(inSafeRect({ x: 25, y: 420, rect: railRect }), true, "directly on dots");
-    assert.equal(inSafeRect({ x: 2, y: 420, rect: railRect }), true, "left edge strip beside dots");
-    assert.equal(inSafeRect({ x: 25, y: 318, rect: railRect }), true, "inside top safe pad");
-    assert.equal(inSafeRect({ x: 25, y: 280, rect: railRect }), false, "above safe-zone opens sidebar");
-    assert.equal(inSafeRect({ x: 25, y: 580, rect: railRect }), false, "below safe-zone opens sidebar");
-
-    const mkDoc = ({ hidden = false, scrubbing = false, hasMarks = true, cardHidden = true } = {}) => ({
-      getElementById: (id) => (id === "turnScrubber" ? {
-        hidden,
-        dataset: scrubbing ? { scrubbing: "1" } : {},
-        getBoundingClientRect: () => railRect,
-        querySelector: (s) => (s === ".ts-mark" ? (hasMarks ? {} : null) : s === ".ts-card" ? { hidden: cardHidden, getBoundingClientRect: () => cardRect } : null),
-      } : null),
-    });
-    assert.equal(inTurnScrubberSafeZone(mkDoc(), 25, 420), true, "suppressed on visible dots");
-    assert.equal(inTurnScrubberSafeZone(mkDoc(), 220, 420, { side: "left" }), true, "suppressed along ENTIRE horizontal approach corridor to left dots");
-    assert.equal(inTurnScrubberSafeZone(mkDoc(), 4, 420, { side: "left", hostRect: { left: 0, right: 8, top: 38, bottom: 900 } }), false, "pushing all the way onto the outer edge strip line is NOT suppressed");
-    assert.equal(inTurnScrubberSafeZone(mkDoc(), 25, 200, { side: "left" }), false, "not suppressed above dots");
-    assert.equal(inTurnScrubberSafeZone(mkDoc(), 25, 620, { side: "left" }), false, "not suppressed below dots");
-    assert.equal(inTurnScrubberSafeZone(mkDoc({ hidden: true }), 25, 420), false, "ignored when rail hidden");
-    assert.equal(inTurnScrubberSafeZone(mkDoc({ hasMarks: false }), 25, 420), false, "ignored with no marks");
-    assert.equal(inTurnScrubberSafeZone(mkDoc({ scrubbing: true }), 25, 100), true, "always suppressed while dragging/scrubbing");
-    assert.equal(inTurnScrubberSafeZone(mkDoc({ cardHidden: false }), 150, 420), true, "suppressed over visible preview tooltip card");
-  });
+  // v1.3.12: the turnScrubber-only safe zone was folded into the generic strip-only reveal rule; see
+  // tests/v1312_edge_strip_reveal.test.mjs (scrubber, Sketchpad colour, game controls all covered by one rule).
 
   test("invariants: zero overflow-x: auto|scroll in styles.css and zero inline onclick/onerror HTML attributes", () => {
     const css = read("web", "styles.css");
@@ -556,7 +529,7 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     const th = await rect(".topbar-ah");
     assert.ok(th && th.h >= 5 && th.h <= 8, `topbar auto-hide reserves slim 6px strip (${th?.h})`);
 
-    // On Chat tab: moving cursor to y=20 (divider zone) immediately glides Top Bar down!
+    // On Chat tab: y=20 is off the thin top strip (Sketchpad toolbars live there) so nothing happens; y=5 glides it down
     await ev(`window.__hmd.topBarAutoHide.open(); true`);
     await sleep(100);
     await click('.tab[data-tab="chat"]');
@@ -566,7 +539,10 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.equal(await ev(`window.__hmd.topBarAutoHide.isOpen`), false, "closed when pointer leaves");
     await page.hoverAt(700, 20);
     await sleep(120);
-    assert.equal(await ev(`window.__hmd.topBarAutoHide.isOpen`), true, "instant greet on Chat at y=20");
+    assert.equal(await ev(`window.__hmd.topBarAutoHide.isOpen`), false, "no reveal off the strip on Chat at y=20");
+    await page.hoverAt(700, 5);
+    await sleep(320);
+    assert.equal(await ev(`window.__hmd.topBarAutoHide.isOpen`), true, "reveals from the top strip on Chat");
 
     // Switch back to Browser tab with an open page
     await click('.tab[data-tab="browser"]');

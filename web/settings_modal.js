@@ -20,6 +20,88 @@ const PALETTES = [
 const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
+
+/**
+ * v1.3.12 Layout A1: nested Category -> Subcategory tree for the Options dialog.
+ * Every existing setting maps to exactly one focused leaf so only one small group is visible at a time.
+ */
+export const OPTIONS_TREE = Object.freeze([
+  Object.freeze({
+    id: "cat_appearance", label: "Appearance", children: Object.freeze([
+      Object.freeze({ id: "appearance::theme", sec: "appearance", label: "Theme & Colors", keywords: "style minimal command codex claude palette theme color provider icons season weather" }),
+      Object.freeze({ id: "appearance::chrome", sec: "appearance", label: "Typography & Chrome", keywords: "font density scale divider thickness glass opacity blur border aspect profile gap padding radius" }),
+      Object.freeze({ id: "appearance::backdrop", sec: "appearance", label: "Chat Reading Backdrop", keywords: "chat reading backdrop darkness feather softness width shading" }),
+    ]),
+  }),
+  Object.freeze({
+    id: "cat_backgrounds", label: "Backgrounds", children: Object.freeze([
+      Object.freeze({ id: "appearance::bg_global", sec: "appearance", label: "Global", keywords: "global background wallpaper surface pattern image slideshow folder pan zoom animation dim window effect mica acrylic" }),
+      Object.freeze({ id: "appearance::bg_left", sec: "appearance", label: "Left Side Panel", keywords: "left sidebar side panel background image slideshow pan zoom animation" }),
+      Object.freeze({ id: "appearance::bg_right", sec: "appearance", label: "Right Side Panel", keywords: "right sidebar side panel background image slideshow pan zoom animation" }),
+      Object.freeze({ id: "appearance::bg_chat", sec: "appearance", label: "Main Chat", keywords: "main chat zone project background image slideshow pan zoom animation" }),
+    ]),
+  }),
+  Object.freeze({
+    id: "cat_layout", label: "Layout & Sidebars", children: Object.freeze([
+      Object.freeze({ id: "layout", sec: "layout", label: "Profiles & Docking", keywords: "layout profile lock auto-switch aspect auto-hide top bar browser bar panel visible collapsed rail min width height arrangement mirror" }),
+      Object.freeze({ id: "window", sec: "window", label: "Window, Tray & Startup", keywords: "window tray startup minimize close start login chat import folders hardware acceleration gpu" }),
+    ]),
+  }),
+  Object.freeze({
+    id: "cat_ai", label: "AI Models & Routing", children: Object.freeze([
+      Object.freeze({ id: "routing", sec: "routing", label: "Routing & Queen Speed", keywords: "smart capability routing fast coordinator deep queen scout model effort prompt suggestions remembered choices" }),
+      Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Local Models", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label" }),
+      Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
+      Object.freeze({ id: "rules", sec: "rules", label: "User Rules", keywords: "user rules global rules.md instructions" }),
+    ]),
+  }),
+  Object.freeze({
+    id: "cat_voice", label: "Voice & Shortcuts", children: Object.freeze([
+      Object.freeze({ id: "voice", sec: "voice", label: "Voice & Dictation", keywords: "voice realtime dictation push to talk ptt tts stt microphone edge openai key" }),
+      Object.freeze({ id: "keybinds", sec: "keybinds", label: "Keybinds", keywords: "keybinds shortcuts hotkeys keyboard mouse gestures" }),
+    ]),
+  }),
+  Object.freeze({
+    id: "cat_safety", label: "Safety & Hardware", children: Object.freeze([
+      Object.freeze({ id: "safety", sec: "safety", label: "Account Safety Guards", keywords: "account safety claude concurrency cooldown api key mode worktrees parallel workers" }),
+      Object.freeze({ id: "hardware", sec: "hardware", label: "Hardware & Anti-Lockup", keywords: "hardware anti-lockup ram cpu gpu vram limits" }),
+    ]),
+  }),
+  Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Skills", keywords: "extensions plugins skills mcp servers" }),
+  Object.freeze({
+    id: "cat_data", label: "Data, Sync & Updates", children: Object.freeze([
+      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Sync", keywords: "profile display name live sync export import backup data" }),
+      Object.freeze({ id: "appinfo", sec: "appinfo", label: "About & Updates", keywords: "about version license runtime updates check now automatic updates" }),
+    ]),
+  }),
+]);
+
+/** Pure helper: resolve a section id or bgFocus hint into its Layout A1 leaf id + breadcrumb metadata. */
+export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
+  const bf = String(bgFocus || "").trim();
+  if (bf === "global") return "appearance::bg_global";
+  if (bf === "left_sidebar") return "appearance::bg_left";
+  if (bf === "right_sidebar") return "appearance::bg_right";
+  if (bf === "main_chat" || bf.startsWith("project:")) return "appearance::bg_chat";
+  if (sec === "appearance") return "appearance::theme";
+  for (const node of OPTIONS_TREE) {
+    if (node.sec === sec || node.id === sec) return node.id;
+    for (const ch of node.children || []) {
+      if (ch.id === sec || ch.sec === sec) return ch.id;
+    }
+  }
+  return "appearance::theme";
+}
+
+export function findOptionsLeaf(leafId) {
+  for (const node of OPTIONS_TREE) {
+    if (node.id === leafId) return { category: null, leaf: node };
+    for (const ch of node.children || []) {
+      if (ch.id === leafId) return { category: node, leaf: ch };
+    }
+  }
+  return { category: OPTIONS_TREE[0], leaf: OPTIONS_TREE[0].children[0] };
+}
 const PTT_KEYS = [["Space", "Space"], ["F8", "F8"], ["F9", "F9"], ["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"], ["Backquote", "` (backquote)"]];
 const CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider", "opencode"];
 
@@ -176,83 +258,192 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
     initialDraftJson = JSON.stringify(draft);
-    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Settings">
-      <nav class="set-nav"><h2>Settings</h2>${SECTIONS.map(([id, t]) => `<button data-sec="${id}">${t}</button>`).join("")}</nav>
-      <div class="set-body"><button class="set-close" aria-label="Close">×</button>${SECTIONS.map(([id, t]) => `<div data-content="${id}" data-lazy-sec="${id}"><div class="set-sec"><h3>${esc(t)}</h3><p class="desc muted">Open section to load…</p></div></div>`).join("")}
-        <div class="set-actions"><span class="set-msg" data-msg></span><button class="btn" data-cancel>Close</button><button class="btn primary" data-save>Save changes</button></div></div></div>`;
+    let activeLeaf = resolveOptionsLeaf(sec, openOpts.bgFocus);
+    const expandedCats = new Set(["cat_appearance", "cat_backgrounds"]);
+    const initMeta = findOptionsLeaf(activeLeaf);
+    if (initMeta.category) expandedCats.add(initMeta.category.id);
+
+    const navHtml = OPTIONS_TREE.map((node) => {
+      if (!node.children) {
+        return `<button type="button" class="opt-leaf opt-top-leaf" data-leaf="${esc(node.id)}" data-sec="${esc(node.sec)}">${esc(node.label)}</button>`;
+      }
+      const openCat = expandedCats.has(node.id);
+      const kids = node.children.map((ch) => {
+        const secAttr = ch.id === ch.sec || ch.id === "appearance::theme" ? ` data-sec="${esc(ch.sec)}"` : "";
+        return `<button type="button" class="opt-leaf" data-leaf="${esc(ch.id)}" data-parent-cat="${esc(node.id)}"${secAttr}>${esc(ch.label)}</button>`;
+      }).join("");
+      return `<div class="opt-cat${openCat ? " open" : ""}" data-cat="${esc(node.id)}">
+        <button type="button" class="opt-cat-btn" data-cat-toggle="${esc(node.id)}" aria-expanded="${openCat ? "true" : "false"}"><span>${esc(node.label)}</span><span class="opt-chev" aria-hidden="true">${openCat ? "⌄" : "›"}</span></button>
+        <div class="opt-branch"${openCat ? "" : " hidden"}>${kids}</div>
+      </div>`;
+    }).join("");
+
+    back.innerHTML = `<div class="modal options-a1" role="dialog" aria-modal="true" aria-label="Options">
+      <header class="opt-head">
+        <h2>Options</h2>
+        <div class="opt-head-r">
+          <input type="search" class="opt-search" data-opt-search placeholder="Search settings…" aria-label="Search settings" autocomplete="off">
+          <button type="button" class="set-close" aria-label="Close">×</button>
+        </div>
+      </header>
+      <div class="opt-main">
+        <nav class="set-nav opt-tree" aria-label="Options categories">${navHtml}</nav>
+        <div class="set-body opt-pane">
+          <div class="opt-pane-head">
+            <div class="opt-crumb" data-opt-crumb></div>
+            <h3 class="opt-leaf-title" data-opt-title></h3>
+          </div>
+          ${SECTIONS.map(([id, t]) => `<div data-content="${id}" data-lazy-sec="${id}" hidden><div class="set-sec"><h3>${esc(t)}</h3><p class="desc muted">Open section to load…</p></div></div>`).join("")}
+          <div class="set-actions"><span class="set-msg" data-msg></span><button class="btn" data-cancel>Close</button><button class="btn primary" data-save>Save changes</button></div>
+        </div>
+      </div>
+    </div>`;
     back.hidden = false;
     back.querySelector(".set-close").onclick = () => requestClose();
     back.querySelector("[data-cancel]").onclick = () => requestClose();
     back.querySelector("[data-save]").onclick = save;
     back.onmousedown = (e) => { if (e.target === back) requestClose(); };
-    // v1.3.0: render zero-API section DOM synchronously so controls exist in the scrollable sheet, while lazy-loading
-    // network API calls only for the active section (or when scrolled / clicked into view).
+    // Render zero-API section DOM synchronously so search & leaf switching are instant.
     SECTIONS.forEach(([id]) => { if (id !== sec) renderDeferredDom(id); });
     ensureSection(sec);
+
     const body = back.querySelector(".set-body");
-    const mark = (id) => back.querySelectorAll("[data-sec]").forEach((b) => b.classList.toggle("on", b.dataset.sec === id));
-    let pinnedTarget = null;
-    const clearPin = () => {
-      pinnedTarget = null;
-      clearTimeout(navPinTimer); navPinTimer = 0;
+    const crumbEl = back.querySelector("[data-opt-crumb]");
+    const titleEl = back.querySelector("[data-opt-title]");
+    const searchEl = back.querySelector("[data-opt-search]");
+
+    const classifyAppearanceBlock = (el) => {
+      if (el.hasAttribute("data-chat-backdrop-sec")) return "appearance::backdrop";
+      if (el.hasAttribute("data-bg-global")) return "appearance::bg_global";
+      if (el.hasAttribute("data-bg-zones")) return "appearance::bg_zones";
+      if (el.hasAttribute("data-bg-projects")) return "appearance::bg_chat";
+      const h = (el.querySelector("h3")?.textContent || "").trim();
+      if (/^Background Surface/i.test(h)) return "appearance::bg_global";
+      if (/^(Typography|Dividers|Panes|Aspect-Ratio)/i.test(h)) return "appearance::chrome";
+      return "appearance::theme";
     };
-    const alignTo = (id) => {
-      const el = back.querySelector(`[data-content="${id}"]`);
-      if (!el) return;
-      const maxTop = Math.max(0, body.scrollHeight - body.clientHeight);
-      body.scrollTop = Math.min(maxTop, Math.max(0, el.offsetTop - 14));
-      mark(id);
+
+    const filterAppearanceLeaf = (leafId) => {
+      const appWrap = back.querySelector('[data-content="appearance"]');
+      if (!appWrap) return;
+      const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
+      for (const blk of appWrap.querySelectorAll(":scope > .set-sec")) {
+        const kind = classifyAppearanceBlock(blk);
+        if (leafId === null) {
+          blk.hidden = false;
+          blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = false; });
+        } else if (kind === "appearance::bg_zones") {
+          blk.hidden = !zoneTarget;
+          if (zoneTarget) {
+            blk.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = r.dataset.zbgRow !== zoneTarget; });
+          }
+        } else {
+          blk.hidden = kind !== leafId;
+        }
+      }
     };
-    const pinTo = (id) => {
-      clearPin();
-      pinnedTarget = id;
-      alignTo(id);
-      // Keep the clicked section pinned across async layout shifts above it (e.g. lazy API sections settling)
-      // until the user manually scrolls or the short settle window expires.
-      navPinTimer = setTimeout(clearPin, 1500);
+
+    const syncTreeUi = (leafId) => {
+      back.querySelectorAll(".opt-leaf").forEach((b) => b.classList.toggle("on", b.dataset.leaf === leafId));
+      back.querySelectorAll(".opt-cat").forEach((catEl) => {
+        const isOpen = expandedCats.has(catEl.dataset.cat);
+        catEl.classList.toggle("open", isOpen);
+        const btn = catEl.querySelector("[data-cat-toggle]");
+        const br = catEl.querySelector(".opt-branch");
+        if (btn) btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        const ch = btn?.querySelector(".opt-chev");
+        if (ch) ch.textContent = isOpen ? "⌄" : "›";
+        if (br) br.hidden = !isOpen;
+      });
     };
-    body.addEventListener("wheel", clearPin, { passive: true });
-    body.addEventListener("touchstart", clearPin, { passive: true });
-    body.addEventListener("pointerdown", clearPin, { passive: true });
-    if (typeof ResizeObserver === "function") {
-      navResizeObs = new ResizeObserver(() => { if (pinnedTarget) alignTo(pinnedTarget); });
+
+    const showLeaf = (leafId) => {
+      activeLeaf = leafId;
+      const { category, leaf } = findOptionsLeaf(leafId);
+      if (category) expandedCats.add(category.id);
+      ensureSection(leaf.sec);
+      if (crumbEl) crumbEl.textContent = category ? `${category.label} › ${leaf.label}` : leaf.label;
+      if (titleEl) titleEl.textContent = leaf.label;
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
-        if (el) navResizeObs.observe(el);
+        if (el) el.hidden = id !== leaf.sec;
       }
-    }
-    back.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => {
-      const id = b.dataset.sec;
-      ensureSection(id);
-      pinTo(id);
-    }));
-    body.addEventListener("scroll", () => {
-      const viewTop = body.scrollTop - 120;
-      const viewBottom = body.scrollTop + body.clientHeight + 160;
-      if (pinnedTarget) {
-        // Only lazy-load sections actually visible at the destination (never intermediate ones skipped over)
-        const targetEl = back.querySelector(`[data-content="${pinnedTarget}"]`);
-        if (targetEl && !loadedSections.has(pinnedTarget)) ensureSection(pinnedTarget);
-        mark(pinnedTarget);
+      if (leaf.sec === "appearance") filterAppearanceLeaf(leaf.id);
+      else filterAppearanceLeaf(null);
+      syncTreeUi(leaf.id);
+      body.scrollTop = 0;
+    };
+
+    const applySearch = (rawQuery) => {
+      const q = String(rawQuery || "").trim().toLowerCase();
+      if (!q) {
+        back.querySelectorAll(".opt-cat, .opt-leaf").forEach((el) => { el.hidden = false; });
+        showLeaf(activeLeaf);
         return;
       }
-      let cur = SECTIONS[0][0];
-      const atBottom = body.scrollHeight > body.clientHeight + 2 && body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+      const matchedSecs = new Set();
+      back.querySelectorAll(".opt-cat").forEach((catEl) => {
+        let anyKid = false;
+        catEl.querySelectorAll(".opt-leaf").forEach((b) => {
+          const info = findOptionsLeaf(b.dataset.leaf);
+          const hay = `${info.category?.label || ""} ${info.leaf?.label || ""} ${info.leaf?.keywords || ""}`.toLowerCase();
+          const secEl = back.querySelector(`[data-content="${info.leaf.sec}"]`);
+          const domText = secEl ? secEl.textContent.toLowerCase() : "";
+          const hit = hay.includes(q) || (info.leaf.sec !== "appearance" && domText.includes(q));
+          b.hidden = !hit;
+          if (hit) { anyKid = true; matchedSecs.add(info.leaf.sec); }
+        });
+        catEl.hidden = !anyKid;
+        if (anyKid) {
+          expandedCats.add(catEl.dataset.cat);
+          const br = catEl.querySelector(".opt-branch");
+          if (br) br.hidden = false;
+        }
+      });
+      back.querySelectorAll(".opt-top-leaf").forEach((b) => {
+        const info = findOptionsLeaf(b.dataset.leaf);
+        const hay = `${info.leaf?.label || ""} ${info.leaf?.keywords || ""}`.toLowerCase();
+        const hit = hay.includes(q);
+        b.hidden = !hit;
+        if (hit) matchedSecs.add(info.leaf.sec);
+      });
+      if (crumbEl) crumbEl.textContent = "Search Results";
+      if (titleEl) titleEl.textContent = matchedSecs.size ? `Matches for “${rawQuery.trim()}”` : `No settings matching “${rawQuery.trim()}”`;
+      filterAppearanceLeaf(null);
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
         if (!el) continue;
-        if (el.offsetTop - 40 <= body.scrollTop) cur = id;
-        if (!loadedSections.has(id) && el.offsetTop <= viewBottom && el.offsetTop + el.offsetHeight >= viewTop) ensureSection(id);
+        const show = matchedSecs.has(id);
+        el.hidden = !show;
+        if (show) ensureSection(id);
       }
-      if (atBottom) cur = SECTIONS[SECTIONS.length - 1][0];
-      mark(cur);
+      body.scrollTop = 0;
+    };
+
+    back.querySelectorAll("[data-cat-toggle]").forEach((btn) => {
+      btn.onclick = () => {
+        const cid = btn.dataset.catToggle;
+        if (expandedCats.has(cid)) expandedCats.delete(cid);
+        else {
+          expandedCats.add(cid);
+          const cat = OPTIONS_TREE.find((x) => x.id === cid);
+          if (cat?.children?.length) {
+            const cur = findOptionsLeaf(activeLeaf);
+            if (cur.category?.id !== cid) showLeaf(cat.children[0].id);
+          }
+        }
+        syncTreeUi(activeLeaf);
+      };
     });
-    mark(sec);
-    if (sec !== SECTIONS[0][0]) pinTo(sec);
-    // v1.3.x: "Background & slideshow settings…" opens straight on the global slideshow, that zone's row or that project's row
-    const bgf = String(openOpts.bgFocus || "");
-    const bgEl = bgf ? back.querySelector(bgf === "global" ? "[data-bg-global]" : bgf.startsWith("project:") ? `[data-prbg-row="${CSS.escape(bgf.slice(8))}"]` : `[data-zbg-row="${CSS.escape(bgf)}"]`) || back.querySelector("[data-bg-zones]") : null;
-    if (bgEl) body.scrollTop = Math.max(0, bgEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 60);
+    back.querySelectorAll(".opt-leaf").forEach((b) => {
+      b.onclick = () => {
+        if (searchEl && searchEl.value) { searchEl.value = ""; back.querySelectorAll(".opt-cat, .opt-leaf").forEach((el) => { el.hidden = false; }); }
+        showLeaf(b.dataset.leaf);
+      };
+    });
+    if (searchEl) searchEl.oninput = () => applySearch(searchEl.value);
+
+    showLeaf(activeLeaf);
     try { back.querySelector(".set-close")?.focus({ preventScroll: true }); } catch { /* ignore */ }
   }
 

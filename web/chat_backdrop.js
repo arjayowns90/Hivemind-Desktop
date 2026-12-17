@@ -4,7 +4,10 @@
 // The size comes from the real message children only: the list's tall bottom padding (the 40 % rest room) never counts.
 // v1.3.10: only READING messages count (isReadingMessage). Status rows ("Queen Bee is thinking", live / finished bee
 // cards, diff / undo pill rows, permission + choice rows, the approval card) and a reply that has no text yet never
-// start or stretch the column, so it never hangs as an empty dark box below the newest real text.
+// start the column, so it never hangs as an empty dark box with no real text in it.
+// v1.3.12: once real text has started the column, every visible status row BELOW it (the "Queen is thinking" line, live /
+// finished bee cards, pill / permission / choice rows) stretches the column down to cover it (isShadedRow), so live
+// status text never sits unshaded on a bright wallpaper right under the newest message.
 
 /** px the fade may run past the newest message's bottom edge. The fade is centred on that edge (half in, half out),
  *  like the side fades, so the column ends right at the text instead of hanging below it. */
@@ -30,6 +33,17 @@ export function isReadingMessage(el) {
   let text = body.textContent || "";
   for (const s of body.querySelectorAll?.(".msg-steps, .msg-worked, .step-card") || []) text = text.replace(s.textContent || "", "");
   return text.trim().length > 0;
+}
+
+/**
+ * True for a laid-out row the column should still cover once it has started: real reading text, or any visible status /
+ * activity row that shows text (thinking line, bee card, pill / permission / choice row). The empty-chat hint never counts.
+ */
+export function isShadedRow(el) {
+  if (isReadingMessage(el)) return true;
+  const c = el?.classList;
+  if (!c || !(el.offsetHeight > 0) || c.contains("empty")) return false;
+  return (el.textContent || "").trim().length > 0;
 }
 
 /**
@@ -72,9 +86,11 @@ export function createChatBackdrop({ scroller, list, options = () => ({}), doc =
   const measure = () => {
     raf = 0;
     const o = options() || {};
-    const kids = o.on === false ? [] : [...list.children].filter(isReadingMessage);
-    const a = kids[0]; const z = kids[kids.length - 1];
-    if (z !== watched) { if (watched) ro?.unobserve(watched); watched = z || null; if (z) ro?.observe(z); } // a reply that grows while it streams
+    const rows = o.on === false ? [] : [...list.children];
+    const start = rows.findIndex(isReadingMessage); // only real text starts the column
+    const a = start < 0 ? null : rows[start];
+    const z = a ? rows.slice(start).filter(isShadedRow).pop() : null; // ...but live status rows below it extend it
+    if (z !== watched) { if (watched) ro?.unobserve(watched); watched = z || null; if (z) ro?.observe(z); } // a reply / bee card that grows while it streams
     let box = null;
     if (z && scroller.clientWidth) {
       const cs = getComputedStyle(list);

@@ -876,7 +876,7 @@ export function choicePanelHtml(m, state = {}) {
   const primaryAttr = isLast ? `data-choice-submit="${id}"` : `data-choice-continue="${id}"`;
   const primaryDisabled = !canProceed || submitting ? " disabled" : "";
 
-  const otherRowHtml = `<div class="choice-other-row${otherVal.trim() ? " has-val" : ""}"><span class="choice-num">${options.length + 1}</span><input type="text" class="choice-other" data-choice-other="${step}" placeholder="Other (write your answer)" maxlength="400" value="${e(otherVal)}" aria-label="Other answer for ${e(item.question)}"${disAttr}></div>`;
+  const otherRowHtml = `<div class="choice-other-row${otherVal.trim() ? " has-val" : ""}"><span class="choice-num">${options.length + 1}</span><input type="text" class="choice-other" data-choice-other="${step}" placeholder="Other (write your answer)" value="${e(otherVal)}" aria-label="Other answer for ${e(item.question)}"${disAttr}></div>`;
   const footHtml = `<div class="choice-foot"><button type="button" class="choice-skip" data-choice-skip${disAttr}>Skip</button><button type="button" class="choice-primary${canProceed ? "" : " is-dimmed"}" ${primaryAttr} data-choice-primary="${isLast ? "submit" : "continue"}"${primaryDisabled}><span>${primaryLabel}</span><span class="choice-enter-hint" aria-hidden="true">↵</span></button></div>`;
   const bottomHtml = `<div class="choice-bottom${multi ? "" : " is-inline"}">${otherRowHtml}${footHtml}</div>`;
 

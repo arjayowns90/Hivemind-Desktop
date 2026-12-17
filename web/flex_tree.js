@@ -25,6 +25,9 @@ export const PANEL_TITLES = Object.freeze({
 export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
 export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
+/** v1.3.12: Right-sidebar docked modules (Concept 2 — self-contained tab-free boxes, never tab-stacked). Left sidebar ("threads") is intentionally excluded and untouched. */
+export const SIDEBAR_MODULE_PANELS = Object.freeze(["charts", "protocol", "models", "bees", "metrics"]);
+export const isSidebarModule = (id) => SIDEBAR_MODULE_PANELS.includes(id);
 
 /**
  * v1.2.1: a Commands-only tab stack sitting directly above a stack holding Chat (in a column split) is rendered
@@ -522,8 +525,9 @@ const LEGACY_ASPECT_DEFAULTS = Object.freeze({
 // v4 (v1.2.24): saved v1..v3 profiles gain the new "plan" (planned.md) panel ONCE on load;
 // v5 (v1.2.34): saved v1..v4 profiles gain the new "sketch" (Sketchpad) panel ONCE on load;
 // v6 (v1.3.0): clear unsolicited legacy hardcoded aspect presets so every aspect mirrors the user's own layout until edited;
-// v7 (v1.3.1): also heal legacy forced presets saved to `profiles` by a tab-click (identical topology to the built-in).
-export const LAYOUT_VERSION = 7;
+// v7 (v1.3.1): also heal legacy forced presets saved to `profiles` by a tab-click (identical topology to the built-in);
+// v8 (v1.3.12): un-tab any right-sidebar modules (e.g. protocol + models) into separate visible Concept 2 docked modules.
+export const LAYOUT_VERSION = 8;
 export function defaultLayout() {
   return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
@@ -666,6 +670,35 @@ function treeTopologySig(n) {
   return `${n.type}(${(n.children || []).map(treeTopologySig).join("|")})`;
 }
 
+/**
+ * v1.3.12: un-tab any stack holding 2+ right-sidebar modules (e.g. ["protocol", "models"]) into separate visible
+ * panes stacked in a column, leaving the Left Sidebar ("threads"), stage tabs and all other panel sizes untouched.
+ */
+export function unstackSidebarModules(tree) {
+  if (!isObj(tree)) return tree;
+  let changed = false;
+  const walk = (n) => {
+    if (!isObj(n)) return n;
+    if (n.type === "tabs" && Array.isArray(n.panels) && n.panels.length > 1) {
+      const mods = n.panels.filter(isSidebarModule);
+      if (mods.length >= 2) {
+        changed = true;
+        const rest = n.panels.filter((p) => !isSidebarModule(p));
+        const kids = mods.map((p) => tabsNode([p], p));
+        if (rest.length) kids.push(tabsNode(rest, rest.includes(n.active) ? n.active : rest[0]));
+        return copyFlags(n, splitNode("col", kids));
+      }
+      return n;
+    }
+    if ((n.type === "row" || n.type === "col") && Array.isArray(n.children)) {
+      return { ...n, children: n.children.map(walk) };
+    }
+    return n;
+  };
+  const next = walk(clone(tree));
+  return changed ? (normalizeTree(next) || tree) : tree;
+}
+
 /** Lenient load of a stored layout: anything invalid falls back to defaults instead of throwing. */
 export function migrateLayout(stored) {
   const base = defaultLayout();
@@ -677,6 +710,7 @@ export function migrateLayout(stored) {
   const preV4 = !(Number(stored.version) >= 4);
   const preV5 = !(Number(stored.version) >= 5);
   const preV7 = !(Number(stored.version) >= 7);
+  const preV8 = !(Number(stored.version) >= 8);
   if (isObj(stored.profiles)) {
     for (const [n, t] of Object.entries(stored.profiles).slice(0, MAX_PROFILES)) {
       try {
@@ -684,6 +718,7 @@ export function migrateLayout(stored) {
         if (preV3) tree = addMissingStagePanel(tree, "browser");
         if (preV4) tree = addMissingStagePanel(tree, "plan");
         if (preV5) tree = addMissingStagePanel(tree, "sketch");
+        if (preV8) tree = unstackSidebarModules(tree);
         out.profiles[cleanProfileName(n)] = tree;
       } catch { /* skip a broken profile */ }
     }

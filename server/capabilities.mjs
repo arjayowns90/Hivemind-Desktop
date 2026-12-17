@@ -118,10 +118,10 @@ const attNames = (attachments) => (Array.isArray(attachments) ? attachments : []
 // Image generation: an explicit verb + (optional me / us) + a / an / some / a number + up to 4 describing words + an
 // image noun. "the / this / my ..." never match ("make the logo bigger" is a UI tweak), and a code-ish word right after
 // the noun ("create an icon component", "render an image tag") is refused.
-const IMG_VERB = String.raw`(?:generate|create|make|draw|render|design|paint|produce|illustrate)`;
-const IMG_NOUN = String.raw`(?:image|picture|photo|photograph|logo|icon|illustration|artwork|concept\s+art|wallpaper|poster|banner)s?`;
+const IMG_VERB = String.raw`(?:generate|create|make|draw|render|design|paint|produce|illustrate|mock\s+up|sketch)`;
+const IMG_NOUN = String.raw`(?:image|picture|photo|photograph|logo|icon|illustration|artwork|concept\s+art|wallpaper|poster|banner|mock-?up|wireframe|(?:ui|ux|design|layout|screen|page|settings|options)\s+(?:mock|mock-?up|concept|draft))s?`;
 const IMG_FILLER = String.raw`(?:(?!(?:the|this|that|these|those|my|our|your|its|their)\b)[a-z0-9'-]+\s+){0,4}?`;
-const IMG_CODE_AFTER = String.raw`(?!\s*(?:component|components|button|buttons|class|element|elements|tag|tags|prop|props|field|file\s+upload|upload|uploader|loader|cache|carousel|slider|gallery|viewer|picker|placeholder|sprite|font|set\s+in|library|css|style|styles|url|urls|path|paths|src|attribute|widget|module|function|endpoint|api|route|handler|grid|list|table|row|column|container|wrapper|for\s+the\s+(?:button|nav|navbar|header|footer|sidebar|menu|toolbar)|in\s+(?:react|vue|svelte|angular|css|html|the\s+(?:dom|ui|app|code|component))))`;
+const IMG_CODE_AFTER = String.raw`(?!\s*(?:component|components|button|buttons|class|element|elements|tag|tags|prop|props|field|file\s+upload|upload|uploader|loader|cache|carousel|slider|gallery|viewer|picker|placeholder|sprite|font|set\s+in|library|css|style|styles|url|urls|path|paths|src|attribute|widget|module|function|endpoint|api|route|handler|grid|list|table|row|column|container|wrapper|data|server|fetch|response|service|client|store|db|database|object|test|tests|http|backend|for\s+the\s+(?:button|nav|navbar|header|footer|sidebar|menu|toolbar)|in\s+(?:react|vue|svelte|angular|css|html|the\s+(?:dom|ui|app|code|component))))`;
 // Without a / an / some / a number / me, the noun must be followed by "of" ("generate image of a fox"), so "render
 // images lazily" or "make images smaller" never match.
 const IMAGE_GEN_RE = new RegExp(String.raw`\b${IMG_VERB}\s+(?:(?:(?:me|us)\s+)?(?:an?|some|\d+)\s+${IMG_FILLER}${IMG_NOUN}\b${IMG_CODE_AFTER}|(?:me|us)\s+${IMG_FILLER}${IMG_NOUN}\b${IMG_CODE_AFTER}|${IMG_FILLER}${IMG_NOUN}\s+of\b)`, "i");

@@ -12,6 +12,8 @@ export const DOCK_LABEL = Object.freeze({
 const KIND_ICON = { url: "🌐", folder: "📁", program: "🚀", file: "📄", missing: "⚠" };
 const sideOf = (dock) => dock.split("-")[1]; const scopeOf = (dock) => dock.split("-")[0];
 const APP_EDGE_PX = 36;
+/** v1.3.12: "Open in File Explorer" is offered only for local file / folder shortcuts (never web addresses). */
+export const canRevealInExplorer = (it) => Boolean(it && typeof it.target === "string" && it.target.trim() && it.kind !== "url" && !/^https?:\/\//i.test(it.target.trim()));
 
 /** Dock position for a drop at (x, y): hugging the app's edge wins, inside the chat pane its nearest side, else the app's nearest side. */
 export function dockForPoint(x, y, app, chat = null) {
@@ -62,9 +64,8 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
     host.classList.toggle("ah-cell", st.autoHide); bar.classList.toggle("ah-panel", st.autoHide);
     if (st.autoHide) {
       host.dataset.ah = side; strip = makeStrip(doc, side, "Quick Launch"); host.prepend(strip);
-      const reach = () => (side === "left" || side === "right" ? 46 : 38) * (zoomOf() || 1);
       reveal = createReveal({
-        host, panel: bar, side, getReach: reach, isBrowserMode, beforeOpen, afterClose, isMenuOpen, startOpen: wasOpen,
+        host, panel: bar, side, isBrowserMode, beforeOpen, afterClose, isMenuOpen, startOpen: wasOpen,
         onChange: (on) => {
           if (holder) { if (on) holder.dataset.qlOpen = "1"; else delete holder.dataset.qlOpen; }
           onLayout();
@@ -102,6 +103,9 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
     }
   }
 
+  /** v1.3.12 right-click > Open in File Explorer: the server resolves the newest match / file / folder and selects it. */
+  const revealInExplorer = (id) => run(async () => { await api(`/api/quick-launch/${encodeURIComponent(id)}/reveal`, { click: true }); }, "Could not open File Explorer");
+
   function openForm(it = null) {
     const { form: f, close } = modal(`<form class="modal small ql-form"><h3>${it ? "Edit shortcut" : "Add a shortcut"}</h3>
       <label class="field">File, folder, program or web address<span class="path-row"><input name="target" required maxlength="2048" autocomplete="off" placeholder="C:\\Folder\\App.exe or https://example.com" value="${esc(it?.target || "")}">${pickFolder ? '<button type="button" class="btn" data-pick>Folder…</button>' : ""}</span></label>
@@ -130,6 +134,7 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
       { label: "Add shortcut…", icon: "+", action: call(openForm) },
       ...(it ? [
         { label: `Edit "${it.label}"…`, icon: "✎", action: call(openForm, it) },
+        ...(canRevealInExplorer(it) ? [{ label: "Open in File Explorer", icon: "📂", action: call(revealInExplorer, it.id) }] : []),
         { label: "Remove shortcut", icon: "×", danger: true, action: call(remove, it.id) },
         { label: vertical ? "Move up" : "Move left", icon: vertical ? "↑" : "←", disabled: i === 0, action: call(move, it.id, -1) },
         { label: vertical ? "Move down" : "Move right", icon: vertical ? "↓" : "→", disabled: i === st.items.length - 1, action: call(move, it.id, 1) },

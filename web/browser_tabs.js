@@ -32,7 +32,85 @@ const makeTab = (id, t = {}) => ({
   id, url: webUrl(t.url), title: text(t.title, TITLE_MAX), favicon: webUrl(t.favicon, ICON_MAX), pinned: Boolean(t.pinned), groupId: t.groupId || null,
   muted: Boolean(t.muted), private: Boolean(t.private), sleeping: false, lastActiveAt: Number(t.lastActiveAt) || 0,
   playingAudio: false, loading: false, canGoBack: false, canGoForward: false, zoom: t.zoom >= 0.25 && t.zoom <= 5 ? Number(t.zoom) : 1,
+  pageState: cleanPageState(t.pageState),
 });
+
+// ------------------------------------------------------------------ page memory (video second + scroll offset)
+// v1.3.12: each tab remembers ONE page spot `{ key, t, sx, sy, at }`. `key` names the page (a YouTube video id, or the
+// address without hash / time / tracking parameters), so a spot is only ever restored onto the same page: switching from
+// video A to video B in one tab can never seek B to A's second, and a stale `&t=` in the address never changes the key.
+/** Seconds below this (just started) and within MEDIA_END_GAP_S of the end (finished) are not worth resuming. */
+export const MEDIA_MIN_S = 2;
+export const MEDIA_END_GAP_S = 5;
+const MEDIA_MAX_S = 1e6; const SCROLL_MAX = 1e7;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const YT_HOST_RE = /(^|\.)youtube(-nocookie)?\.com$/i;
+/** Address parameters that never change which page it is (media start times and ad tracking). */
+const KEY_DROP_PARAM_RE = /^(t|time_continue|utm_[a-z0-9_]+|fbclid|gclid|msclkid)$/i;
+const PAGE_KEY_RE = /^(yt:[A-Za-z0-9_-]{11}|https?:\/\/\S+)$/;
+
+/** The YouTube video id of an address (watch, youtu.be, shorts, live, embed), or "". */
+export function youTubeVideoId(url) {
+  let u; try { u = new URL(url); } catch { return ""; }
+  let id = "";
+  if (u.hostname.toLowerCase() === "youtu.be") id = u.pathname.split("/")[1] || "";
+  else if (YT_HOST_RE.test(u.hostname)) {
+    if (u.pathname === "/watch") id = u.searchParams.get("v") || "";
+    else id = /^\/(?:shorts|live|embed|v)\/([^/?#]+)/.exec(u.pathname)?.[1] || "";
+  }
+  return YT_ID_RE.test(id) ? id : "";
+}
+/** Which page an address shows, for page memory: `yt:<id>` for YouTube videos, else the address minus time/tracking params. */
+export function pageStateKey(url) {
+  if (typeof url !== "string" || !url || url.length > URL_MAX) return "";
+  const yt = youTubeVideoId(url); if (yt) return `yt:${yt}`;
+  let u; try { u = new URL(url); } catch { return ""; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+  const kept = [...u.searchParams].filter(([k]) => !KEY_DROP_PARAM_RE.test(k));
+  const q = kept.length ? `?${new URLSearchParams(kept)}` : "";
+  const h = /^#[/!]/.test(u.hash) ? u.hash : ""; // hash routes (#/inbox) are pages; plain anchors (#section) are not
+  return `${u.protocol}//${u.host}${u.pathname}${q}${h}`;
+}
+/** The second worth resuming from a media report `{ t, d, ended }`; 0 = nothing (not started, finished, or junk). */
+export function mediaSecond({ t, d, ended } = {}) {
+  const s = Number(t);
+  if (ended || t === null || t === undefined || !Number.isFinite(s) || s < MEDIA_MIN_S || s > MEDIA_MAX_S) return 0;
+  const dur = Number(d);
+  if (d !== null && d !== undefined && Number.isFinite(dur) && dur > 0 && s >= dur - MEDIA_END_GAP_S) return 0;
+  return Math.round(s * 10) / 10;
+}
+/** A saved page spot -> a clean one, or null (old saves without the field, junk, or nothing worth restoring). */
+export function cleanPageState(raw) {
+  if (!raw || typeof raw !== "object" || typeof raw.key !== "string" || raw.key.length > URL_MAX || !PAGE_KEY_RE.test(raw.key)) return null;
+  const num = (v, max) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0; };
+  const ps = { key: raw.key, t: num(raw.t, MEDIA_MAX_S), sx: Math.round(num(raw.sx, SCROLL_MAX)), sy: Math.round(num(raw.sy, SCROLL_MAX)), at: num(raw.at, 1e14) };
+  return ps.t || ps.sx || ps.sy ? ps : null;
+}
+const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
+const sameSpot = (a, b) => (a && b ? a.key === b.key && a.t === b.t && a.sx === b.sx && a.sy === b.sy : a === b);
+/**
+ * Take in a page report `{ url, t, d, ended, sx, sy, mid }` for tab `id`. Unknown values (null: media mid-restore or
+ * still loading, an ad, a YouTube player whose video id `mid` is not the address's video yet) keep the saved ones of
+ * the SAME page; a different page starts from nothing. Reports from another site than the tab shows are ignored.
+ */
+export function recordPageState(s, id, report, now = Date.now()) {
+  const t = tabById(s, id); if (!t || !report || typeof report !== "object") return s;
+  const key = pageStateKey(report.url);
+  if (!key || !t.url || originOf(report.url) !== originOf(t.url)) return s;
+  const prev = t.pageState?.key === key ? t.pageState : null;
+  const yt = key.startsWith("yt:") ? key.slice(3) : "";
+  const mediaKnown = report.t !== null && report.t !== undefined && !(yt && report.mid && report.mid !== yt);
+  const keep = (v, old) => (v === null || v === undefined ? old || 0 : v);
+  const next = cleanPageState({ key, t: mediaKnown ? mediaSecond(report) : prev?.t || 0, sx: keep(report.sx, prev?.sx), sy: keep(report.sy, prev?.sy), at: now });
+  if (sameSpot(next, t.pageState)) return s;
+  return { ...s, tabs: s.tabs.map((x) => (x === t ? { ...x, pageState: next } : x)) };
+}
+/** What to restore when a fresh document of `url` starts in a tab that saved `saved`; null = nothing / another page. */
+export function restorePlan(saved, url) {
+  const ps = cleanPageState(saved);
+  if (!ps || pageStateKey(url) !== ps.key) return null;
+  return { t: ps.t, sx: ps.sx, sy: ps.sy };
+}
 
 // ------------------------------------------------------------------ state
 /** One tab (blank by default; pass { url: DEFAULT_HOMEPAGE } for a pre-filled homepage tab). */
@@ -89,7 +167,7 @@ export function serializeTabsState(s) {
   const activeId = pubIds.has(s.activeId) ? s.activeId : (pubTabs[0]?.id || "t1");
   return JSON.stringify({
     v: 1, activeId, groups: s.groups.filter((g) => pubGroupIds.has(g.id)), closed: s.closed,
-    tabs: pubTabs.map(({ id, url, title, favicon, pinned, groupId, muted, zoom }) => ({ id, url, title, favicon, pinned, groupId, muted, zoom })),
+    tabs: pubTabs.map(({ id, url, title, favicon, pinned, groupId, muted, zoom, pageState }) => ({ id, url, title, favicon, pinned, groupId, muted, zoom, ...(pageState ? { pageState } : {}) })),
   });
 }
 

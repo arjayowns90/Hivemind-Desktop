@@ -24,7 +24,17 @@ export const CODE_TASKS = new Set(["code", "fix", "build", "test"]);
 export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
 /** v1.2.30: read-only "scout" work (bulky reads, history mining, repo-wide audits) routed to the Scout model slot. */
 export const SCOUT_TASKS = new Set(["scout", "read", "audit"]);
-export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS, ...SCOUT_TASKS];
+/**
+ * v1.3.12: capability-first specialized task types. Each routes ONLY to seats capable of that specialty, ranked by
+ * BURN / NORMAL pace / drag order (SAVE never bypassed, and never silently downgraded to an unqualified coding seat).
+ */
+export const SPECIALIZED_TASKS = Object.freeze({
+  image_gen: Object.freeze(["gemini"]),
+  media_analysis: Object.freeze(["gemini", "codex"]),
+  pdf_analysis: Object.freeze(["gemini", "claude", "gclaude"]),
+  data_viz: Object.freeze(["codex", "gemini"]),
+});
+export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS, ...SCOUT_TASKS, ...Object.keys(SPECIALIZED_TASKS)];
 /** v1.2.30: per-task routing slots (settings.taskModels) and their defaults. */
 export const TASK_MODEL_SLOTS = Object.freeze(["scout", "coordinator"]);
 export const TASK_MODEL_LABELS = Object.freeze({ scout: "Scout / Big Reads & Audits", coordinator: "Fast Coordinator" });
@@ -360,6 +370,12 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
 
   const workers = all.filter((p) => !p.queenOnly);
   const o = { loop };
+  if (Object.hasOwn(SPECIALIZED_TASKS, taskType)) {
+    const allowedIds = SPECIALIZED_TASKS[taskType];
+    const capable = workers.filter((p) => (p.capabilities || []).includes(taskType) || allowedIds.includes(p.id));
+    const r = pickFrom(state, capable, "worker", `${taskType} -> capability match`, o);
+    return r || { ok: false, providerId: null, reason: `no eligible ${taskType} provider (capable seats are SAVE, capped or missing — refusing to fall back to a plain coding seat)`, blocked: "capability" };
+  }
   if (CHEAP_TASKS.has(taskType)) {
     const has = (p) => (p.capabilities || []).includes(taskType);
     const local = pickFrom(state, workers.filter((p) => p.tier === "local" && has(p)), "worker", `${taskType} -> local first`, o);

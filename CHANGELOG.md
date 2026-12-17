@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v1.3.12
+
+**Options Nested Tree (Layout A1), Tab-Free Right Sidebar Modules (Concept 2), Chat Worker Controls, Capability-First Routing & Browser Upgrades**
+- **Redesigned (Options — Layout A1):** Settings now open in a clean, minimalist nested Category → Subcategory tree rail with live search, breadcrumbs, and Linear-style flat rows so only one focused group is visible at a time (e.g. **Backgrounds › Global / Left Side Panel / Right Side Panel / Main Chat**), with zero lost controls.
+- **Redesigned (Right Sidebar — Concept 2):** Right-sidebar panels (**Live Usage**, **Protocol & Wave**, **Model Controls**, **Bees**, **System Metrics**) are now self-contained, tab-free docked modules with their titles inside contained top header strips and dead-space drag — never hiding behind tiny Unreal-style tabs, auto-migrating any previously tabbed right-sidebar panels while leaving the Left Sidebar completely untouched.
+- **Added (Chat Worker Controls):** Chat (Queen Bee / Fast Coordinator) now sees live active/queued bees and undo checkpoints and can stop a specific running or queued bee, steer a running bee mid-flight, cancel queued follow-up messages, swap a bee's model, or trigger instant Checkpoint Undo via `WORKER_ACTIONS`.
+- **Improved (Broad Capability-First Routing):** Specialized worker tasks (`image_gen`, `media_analysis`, `pdf_analysis`, `data_viz`, `web_research`) route strictly to capable seats respecting `BURN / NORMAL` pace lines and `SAVE` locks — UI mockups and wireframes route to image generation instead of hand-coding HTML on Opus.
+- **Added (Built-in Browser & Quick Launch):** Rebuilt Browser Home Page (clock, search/URL bar, Speed Dial, Local Dev strip, Recent Sites), live YouTube playback time & page scroll memory across restarts, and **Open in File Explorer** on Quick Launch right-click menus.
+- **Fixed:** Restored mouse-cursor sidebar hover on **Chat** while keeping thin edge-strip reveal on non-Chat tabs (Sketchpad, Arcade, Browser, Plan, Diffs, Schedule, Board & Graph); extended chat reading backdrop down over live worker rows and *"Queen is thinking"*; added high-opacity shaded backing behind queued follow-up pills; and removed character limits on the chat input bar and question-card custom answers.
+
 ## v1.3.11
 
 **Sketchpad Cursor Alignment Fix**

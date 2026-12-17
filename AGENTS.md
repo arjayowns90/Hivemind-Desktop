@@ -17,3 +17,11 @@ Known banned examples (enforced by `tests/v131_gpu_design_rules.test.mjs`): `WS_
 ## Automated Guard
 
 Run `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src-tauri/`) after every change.
+
+## Installer Output Rule
+
+Every Windows installer build must be moved (not copied) to `dist\Hivemind Desktop Setup.exe`, overwriting the previous one. Then delete the temporary `src-tauri\target\release\bundle\nsis\*.exe` file, so no extra installer copies remain in other folders.
+
+## UI Mockups Rule
+
+All UI and design concept mockups must use Gemini (with Nano Banana image generation when available) via `taskType: "image_gen"` first so layouts can be compared visually before spending coding tokens on HTML/CSS screens. Never silently fall back to hand-coding full HTML mockups on a coding model without asking first.

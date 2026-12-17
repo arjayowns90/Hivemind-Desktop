@@ -105,8 +105,18 @@ const BROWSER_UX_INIT_JS: &str = concat!(
     "\n",
     include_str!("page_dock_init.js"),
     "\n",
-    include_str!("overlay_menu_init.js")
+    include_str!("overlay_menu_init.js"),
+    "\n",
+    include_str!("page_state_init.js")
 );
+
+/// v1.3.12 page memory: asks the page script for its latest video second / scroll offset (tab switch, tab close).
+const PAGE_STATE_FLUSH_JS: &str = "try { window.__hmdPageState && window.__hmdPageState.flush(); } catch {}";
+/// Longest page-memory message a page may post (an address of up to `URL_MAX` plus a few numbers).
+const PAGE_MSG_MAX: usize = URL_MAX + 512;
+/// Upper bounds for reported seconds and pixels (anything larger is junk from the page).
+const PAGE_MEDIA_MAX_S: f64 = 1_000_000.0;
+const PAGE_SCROLL_MAX_PX: f64 = 10_000_000.0;
 
 /// Executable / script / archive-mount extensions that require explicit user confirmation before downloading.
 const DANGEROUS_DOWNLOAD_EXTS: &[&str] = &[
@@ -537,6 +547,75 @@ fn step_lens_scale(cur: f64, cmd: &str) -> Option<f64> {
     }
 }
 
+/// The per-document token of `page_state_init.js` (base-36 letters and digits).
+fn clean_page_doc(v: &Value) -> Option<&str> {
+    v.get("doc")?.as_str().filter(|d| !d.is_empty() && d.len() <= 40 && d.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// A finite number in `0 ..= max` (else nothing).
+fn clean_page_num(v: &Value, key: &str, max: f64) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0 && *n <= max)
+}
+
+/// v1.3.12 page memory: `hmd_page_state:{json}` / `hmd_page_hello:{json}` from `page_state_init.js` -> a clean
+/// `page_state` / `page_hello` event for Hivemind's own page. Pages are untrusted: every field is re-built from
+/// checked values, anything else is dropped. `None` = not a page-memory message (or junk).
+fn parse_page_msg(msg: &str) -> Option<Value> {
+    let (kind, rest) = if let Some(r) = msg.strip_prefix("hmd_page_state:") {
+        ("page_state", r)
+    } else if let Some(r) = msg.strip_prefix("hmd_page_hello:") {
+        ("page_hello", r)
+    } else {
+        return None;
+    };
+    if rest.len() > PAGE_MSG_MAX {
+        return None;
+    }
+    let v: Value = serde_json::from_str(rest).ok()?;
+    let doc = clean_page_doc(&v)?;
+    let url = v
+        .get("url")?
+        .as_str()
+        .filter(|u| u.len() <= URL_MAX)
+        .and_then(|u| Url::parse(u).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    if kind == "page_hello" {
+        return Some(json!({ "kind": kind, "doc": doc, "url": url.as_str() }));
+    }
+    let mid = v
+        .get("mid")
+        .and_then(Value::as_str)
+        .filter(|m| m.len() == 11 && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        .unwrap_or("");
+    Some(json!({
+        "kind": kind,
+        "doc": doc,
+        "url": url.as_str(),
+        "t": clean_page_num(&v, "t", PAGE_MEDIA_MAX_S),
+        "d": clean_page_num(&v, "d", PAGE_MEDIA_MAX_S),
+        "ended": v.get("ended").and_then(Value::as_bool).unwrap_or(false),
+        "sx": clean_page_num(&v, "sx", PAGE_SCROLL_MAX_PX).map(f64::round),
+        "sy": clean_page_num(&v, "sy", PAGE_SCROLL_MAX_PX).map(f64::round),
+        "mid": mid,
+    }))
+}
+
+/// v1.3.12 page memory: the host's restore plan `{doc, t, sx, sy}` -> the script that hands it to the page.
+/// Only checked numbers and the document token ever reach the page.
+fn page_restore_js(query: &str) -> Option<String> {
+    if query.len() > 512 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(query).ok()?;
+    let plan = json!({
+        "doc": clean_page_doc(&v)?,
+        "t": clean_page_num(&v, "t", PAGE_MEDIA_MAX_S).unwrap_or(0.0),
+        "sx": clean_page_num(&v, "sx", PAGE_SCROLL_MAX_PX).unwrap_or(0.0).round(),
+        "sy": clean_page_num(&v, "sy", PAGE_SCROLL_MAX_PX).unwrap_or(0.0).round(),
+    });
+    Some(format!("try {{ window.__hmdPageState && window.__hmdPageState.restore({plan}); }} catch {{}}"))
+}
+
 fn origin_of(raw: &str) -> Option<String> {
     let u: Url = raw.trim().parse().ok()?;
     if !matches!(u.scheme(), "http" | "https") {
@@ -619,9 +698,10 @@ fn page(app: &AppHandle, tab_id: Option<&str>) -> Result<Webview, String> {
     id.and_then(|id| tab_view(app, &id)).ok_or_else(|| "no page is open".to_string())
 }
 
-/// Hide the page of a tab that is no longer in front.
+/// Hide the page of a tab that is no longer in front (its page memory is flushed first).
 fn hide_tab(app: &AppHandle, id: Option<String>) {
     if let Some(view) = id.and_then(|id| tab_view(app, &id)) {
+        let _ = view.eval(PAGE_STATE_FLUSH_JS);
         let _ = view.hide();
     }
 }
@@ -1211,6 +1291,13 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                                 );
                             }
                         }
+                    }
+                    return Ok(());
+                }
+                // v1.3.12 page memory: validated video second / scroll offset reports and fresh-document hellos
+                if msg.starts_with("hmd_page_") {
+                    if let Some(ev) = parse_page_msg(&msg) {
+                        emit(&lens_app, &lens_id, ev);
                     }
                     return Ok(());
                 }
@@ -2148,6 +2235,10 @@ pub fn browser_native_nav(
             ))
             .map_err(|e| e.to_string())
         }
+        "restore_page_state" => {
+            let js = page_restore_js(query.as_deref().unwrap_or("")).ok_or_else(|| "invalid page state".to_string())?;
+            view.eval(js).map_err(|e| e.to_string())
+        }
         "page_bar_docking" => {
             let on = enabled.unwrap_or(true);
             view.eval(format!("try {{ window.__hmdPageDock && window.__hmdPageDock.setEnabled({on}); }} catch {{}}"))
@@ -2737,6 +2828,51 @@ mod tests {
             assert_eq!(base64(raw.as_bytes()), enc);
         }
         assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn page_memory_messages_are_strictly_validated() {
+        assert!(BROWSER_UX_INIT_JS.contains("window.__hmdPageState"));
+        assert!(BROWSER_UX_INIT_JS.contains("hmd_page_state:"));
+        let ok = parse_page_msg(
+            r#"hmd_page_state:{"doc":"abc123","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30","t":512.4,"d":900,"ended":false,"sx":0,"sy":1200.6,"mid":"dQw4w9WgXcQ","evil":"<script>"}"#,
+        )
+        .expect("valid report");
+        assert_eq!(ok["kind"], "page_state");
+        assert_eq!(ok["t"], 512.4);
+        assert_eq!(ok["sy"], 1201.0);
+        assert_eq!(ok["mid"], "dQw4w9WgXcQ");
+        assert!(ok.get("evil").is_none(), "unknown fields never pass");
+        let held = parse_page_msg(r#"hmd_page_state:{"doc":"abc","url":"https://a.example/","t":null,"sx":null,"sy":null}"#).unwrap();
+        assert!(held["t"].is_null() && held["sx"].is_null(), "unknown values stay unknown (the host keeps the saved ones)");
+        let junk = parse_page_msg(r#"hmd_page_state:{"doc":"abc","url":"https://a.example/","t":-5,"sx":1e99,"mid":"<img>"}"#).unwrap();
+        assert!(junk["t"].is_null() && junk["sx"].is_null());
+        assert_eq!(junk["mid"], "");
+        let hello = parse_page_msg(r#"hmd_page_hello:{"doc":"k9","url":"https://example.com/a?b=1"}"#).unwrap();
+        assert_eq!(hello, json!({ "kind": "page_hello", "doc": "k9", "url": "https://example.com/a?b=1" }));
+        for bad in [
+            r#"hmd_page_hello:{"doc":"k9","url":"file:///C:/x"}"#,
+            r#"hmd_page_hello:{"doc":"k9","url":"javascript:alert(1)"}"#,
+            r#"hmd_page_hello:{"doc":"a b","url":"https://example.com/"}"#,
+            r#"hmd_page_hello:{"url":"https://example.com/"}"#,
+            "hmd_page_hello:not json",
+            "hmd_page_other:{}",
+        ] {
+            assert_eq!(parse_page_msg(bad), None, "{bad}");
+        }
+        let long = format!(r#"hmd_page_hello:{{"doc":"k","url":"https://e.com/{}"}}"#, "a".repeat(PAGE_MSG_MAX));
+        assert_eq!(parse_page_msg(&long), None, "oversized messages are dropped");
+    }
+
+    #[test]
+    fn page_memory_restore_only_passes_clean_numbers() {
+        let js = page_restore_js(r#"{"doc":"abc","t":512.5,"sx":0,"sy":900.4,"x":"</script>"}"#).unwrap();
+        assert!(js.contains(r#"restore({"doc":"abc","sx":0.0,"sy":900.0,"t":512.5})"#), "{js}");
+        assert!(!js.contains("</script>"));
+        assert_eq!(page_restore_js(r#"{"doc":"a');alert(1);//","t":5}"#), None);
+        assert_eq!(page_restore_js("nope"), None);
+        let neg = page_restore_js(r#"{"doc":"abc","t":-1,"sy":"9"}"#).unwrap();
+        assert!(neg.contains(r#""t":0.0"#) && neg.contains(r#""sy":0.0"#));
     }
 
     #[test]

@@ -46,7 +46,7 @@ import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from
 import { createBrowserStore } from "./browser_store.mjs";
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
-import { quickLaunchView, launchPlan } from "./quick_launch.mjs"; // v1.2.34
+import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
 import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -591,6 +591,7 @@ export async function startServer({
     worktrees, checkpoints, generateImage,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     endNow: (reason) => endNow(reason), // v1.2.34: "end now" typed in chat = the END NOW button
+    undoCheckpoint: ({ threadId, checkpointId }) => revertCheckpoint(threadId, checkpointId, { allowBusy: true }), // v1.3.12: instant Checkpoint Undo from chat
     onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive }),
@@ -950,6 +951,38 @@ export async function startServer({
   }
 
   const undoInFlight = new Set(); // v1.2.26 audit R3: threads with an Undo (checkpoint revert) in progress
+  async function revertCheckpoint(threadId, cid, { allowBusy = false } = {}) {
+    const th = store.getThread(threadId);
+    if (!th) throw httpErr("unknown thread", 404);
+    const targetId = (!cid || cid === "latest")
+      ? ([...(th.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null)
+      : cid;
+    const cp = targetId ? findCheckpoint(th, targetId) : null;
+    if (!cp) throw httpErr("unknown checkpoint", 404);
+    const root = await repoRoot(cp.root);
+    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase()) throw httpErr("the checkpoint's git repository is no longer available", 409);
+    if (!allowBusy && orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
+    if (undoInFlight.has(threadId)) throw httpErr("an Undo is already running for this thread", 409);
+    undoInFlight.add(threadId);
+    try {
+      const safety = await snapshotTree(root);
+      if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
+      if (!allowBusy && orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
+      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
+      const after = await snapshotTree(root);
+      let undo = null;
+      if (after.ok && after.tree !== safety.tree) {
+        const files = await changedFiles(root, safety.tree, after.tree);
+        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
+        pushCheckpoint(store, threadId, undo);
+        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+        patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
+      }
+      patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
+      broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
+      return { ok: !out.partial, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out };
+    } finally { undoInFlight.delete(threadId); }
+  }
   async function checkpointRoutes(req, res, m, threadId, cid, action) {
     const th = store.getThread(threadId);
     if (!th) throw httpErr("unknown thread", 404);
@@ -966,31 +999,7 @@ export async function startServer({
     }
     if (m === "POST" && action === "revert") {
       const body = await readBody(req, 4 * 1024); needConfirm(body);
-      if (orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
-      // v1.2.26 audit R3: one Undo per thread at a time (a double click must not run two restores over each other)
-      if (undoInFlight.has(threadId)) throw httpErr("an Undo is already running for this thread", 409);
-      undoInFlight.add(threadId);
-      try {
-        // 1. safety checkpoint of the current state FIRST, so the Undo itself can be undone
-        const safety = await snapshotTree(root);
-        if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
-        if (orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
-        // 2. restore only the files this turn touched (restored first, then added files are removed; a partial result
-        //    lists the files that could not be restored instead of failing the whole Undo)
-        const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
-        const after = await snapshotTree(root);
-        let undo = null;
-        if (after.ok && after.tree !== safety.tree) {
-          const files = await changedFiles(root, safety.tree, after.tree);
-          undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
-          pushCheckpoint(store, threadId, undo);
-          const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
-          patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
-        }
-        patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
-        broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
-        return send(res, 200, { ok: !out.partial, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out });
-      } finally { undoInFlight.delete(threadId); }
+      return send(res, 200, await revertCheckpoint(threadId, cid, { allowBusy: false }));
     }
     throw httpErr("not found", 404);
   }
@@ -1611,12 +1620,20 @@ export async function startServer({
         const r = store.addQuickLaunch(raw, { baseDir: linkBaseDir(null) });
         return send(res, r.updated || r.skipped ? 200 : 201, { ok: true, ...r, ...quickLaunchView(store.getQuickLaunch()) });
       }
-      const qlMatch = /^\/api\/quick-launch\/(ql_[\w-]{1,40})(\/launch)?$/.exec(p);
+      const qlMatch = /^\/api\/quick-launch\/(ql_[\w-]{1,40})(\/launch|\/reveal)?$/.exec(p);
       if (qlMatch && m === "DELETE" && !qlMatch[2]) {
         store.removeQuickLaunch(qlMatch[1]);
         return send(res, 200, { ok: true, ...quickLaunchView(store.getQuickLaunch()) });
       }
-      if (qlMatch && m === "POST" && qlMatch[2]) {
+      if (qlMatch && m === "POST" && qlMatch[2] === "/reveal") { // v1.3.12 right-click > Open in File Explorer (user click only)
+        const body = await readBody(req, 4 * 1024);
+        if (body?.click !== true) return send(res, 428, { error: "File Explorer only opens from a click in the Quick Launch bar" });
+        const item = store.getQuickLaunch().items.find((x) => x.id === qlMatch[1]);
+        if (!item) return send(res, 404, { error: "shortcut not found" });
+        const plan = revealPlan(item);
+        return runOpen(res, plan.command, { kind: plan.kind, path: plan.path });
+      }
+      if (qlMatch && m === "POST" && qlMatch[2] === "/launch") {
         // STRICT: only the user's own click in the bar sends { click: true }. No bee, Queen turn or timer calls this.
         const body = await readBody(req, 4 * 1024);
         if (body?.click !== true) return send(res, 428, { error: "shortcuts only open from a click in the Quick Launch bar" });

@@ -290,7 +290,10 @@ function panelShown(id, on) {
 }
 // v1.2.3 press-and-hold (500 ms) on a pane body picks the pane up and drags it (progress ring, 5 px slop).
 if (!POPOUT) createHoldMove($("#dock"), { enabled: () => !layoutNow().locked && !dock.dragging, onStart: (id, e) => dock.startHeldDrag(id, e) });
-function syncTabs() { $$(".tab").forEach((b) => b.classList.toggle("on", dock.isVisible(b.dataset.tab) && (b.dataset.tab === S.tab || !dock.isVisible(S.tab)))); }
+function syncTabs() {
+  $$(".tab").forEach((b) => b.classList.toggle("on", dock.isVisible(b.dataset.tab) && (b.dataset.tab === S.tab || !dock.isVisible(S.tab))));
+  autoHide?.syncHoverMode(); // v1.3.12: Chat = old cursor hover for tucked sidebars, other tabs = strict edge strip
+}
 
 // Built-in style cards (Minimalist Gen 1 / Command Center Gen 2) also switch to their matching layout profile.
 function switchProfile(name, { toastText } = {}) {
@@ -4787,6 +4790,7 @@ if (!POPOUT) {
     isMenuOpen: () => ctxMenu.isOpen,
     isHeld: (host) => browserPanel.holds(host),
     isBrowserMode: () => browserPanel.isActive(),
+    isChatMode: () => S.tab === "chat" && dock.isVisible("chat"), // v1.3.12: only the Chat tab uses the old cursor-zone sidebar hover
     titleOf: (id) => PANEL_TITLES[id] || chatPaneTitle(id),
     keep: ["chat"],
     syncFlex: () => dock.syncCellFlex(),

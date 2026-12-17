@@ -200,6 +200,24 @@ export function launchPlan(item, { confirm = false, platform = process.platform,
   return { command, resolved: r.resolved, kind: r.kind };
 }
 
+/**
+ * v1.3.12 "Open in File Explorer" for one shortcut (right-click menu). Same resolution as launchPlan: a latestPattern
+ * shortcut selects its newest matching file, or opens the folder it searches when nothing matches yet; a file is
+ * selected, a folder is opened. Web shortcuts throw 400, a gone target 404. Returns { command, path, kind }; never runs anything.
+ */
+export function revealPlan(item, { platform = process.platform, fsImpl = fs } = {}) {
+  if (isWebTarget(item.target)) throw httpError(400, "web shortcuts have no file to show in File Explorer");
+  let p = item.target;
+  if (item.latestPattern) { // no match yet: the searched folder, but only while the shortcut's own target still exists
+    const hit = newestMatch(patternFolder(item.target, fsImpl), item.latestPattern, { fsImpl });
+    let targetExists = true; try { fsImpl.statSync(item.target); } catch { targetExists = false; }
+    p = hit?.path || (targetExists ? patternFolder(item.target, fsImpl) : item.target);
+  }
+  let st; try { st = fsImpl.statSync(p); } catch { throw httpError(404, `not found: ${p}`); }
+  const isDir = st.isDirectory();
+  return { command: openCommand("explorer", p, { isDir, platform }), path: p, kind: isDir ? "folder" : "file" };
+}
+
 /** Sanitised QUICK_LAUNCH suggestions from Queen Bee's reply (bad rows dropped, at most QL_MAX_PER_TURN). */
 export function cleanQuickLaunchSuggestions(raw) {
   const list = Array.isArray(raw) ? raw : isPlain(raw) ? (Array.isArray(raw.items) ? raw.items : [raw]) : [];

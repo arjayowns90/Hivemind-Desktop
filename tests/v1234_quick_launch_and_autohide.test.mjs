@@ -7,7 +7,7 @@ import path from "node:path";
 import { normalizeQuickLaunch, upsertItem, removeItem, launchPlan, newestMatch, resolveItem, patternToRegExp, cleanQuickLaunchSuggestions, patchQuickLaunch, QL_MAX_PER_TURN } from "../server/quick_launch.mjs";
 import { QUEEN_FORMAT, parseQueenOutput, Orchestrator } from "../server/orchestrator.mjs";
 import { dockForPoint } from "../web/quick_launch.js";
-import { readAutoHide, stayOpenReason, inDividerZone, autoHideTrigger, BROWSER_EDGE_HOLD_MS } from "../web/auto_hide.js";
+import { readAutoHide, stayOpenReason, onEdgeStrip, edgeRevealPlan, BROWSER_EDGE_HOLD_MS } from "../web/auto_hide.js";
 import { METRICS_MIN_H_PX, DEFAULT_MIN_SIZES, STAGE_PANELS, LAYOUT_VERSION } from "../web/flex_tree.js";
 import { panelMenu } from "../web/menu_items.js";
 import { normalizeItems } from "../web/context_menu.js";
@@ -99,21 +99,21 @@ describe("v1.2.34 unit: docking + auto-hide rules", () => {
     assert.equal(stayOpenReason({ menuOpen: true }), "menu"); assert.equal(stayOpenReason({ dropdownOpen: true }), "dropdown"); assert.equal(stayOpenReason({ pressed: true }), "drag");
     assert.deepEqual(readAutoHide({ getItem: () => '["threads",5,"threads"]' }), ["threads"]); assert.deepEqual(readAutoHide({ getItem: () => "{" }), []);
   });
-  test("inDividerZone triggers as soon as the pointer crosses the panel's original divider line", () => {
+  test("a tucked edge reveals only from its own thin strip, never from the old divider-line footprint", () => {
     const left = { left: 0, top: 40, right: 8, bottom: 900 };
-    assert.equal(inDividerZone({ x: 180, y: 300, rect: left, side: "left", reach: 200 }), true);
-    assert.equal(inDividerZone({ x: 240, y: 300, rect: left, side: "left", reach: 200 }), false);
-    assert.equal(inDividerZone({ x: 180, y: 20, rect: left, side: "left", reach: 200 }), false);
+    assert.equal(onEdgeStrip({ x: 3, y: 300, rect: left, side: "left" }), true);
+    assert.equal(onEdgeStrip({ x: 180, y: 300, rect: left, side: "left" }), false, "old divider footprint no longer reveals");
+    assert.equal(onEdgeStrip({ x: 3, y: 20, rect: left, side: "left" }), false);
     const right = { left: 1432, top: 40, right: 1440, bottom: 900 };
-    assert.equal(inDividerZone({ x: 1200, y: 300, rect: right, side: "right", reach: 260 }), true);
-    assert.equal(inDividerZone({ x: 1100, y: 300, rect: right, side: "right", reach: 260 }), false);
+    assert.equal(onEdgeStrip({ x: 1437, y: 300, rect: right, side: "right" }), true);
+    assert.equal(onEdgeStrip({ x: 1200, y: 300, rect: right, side: "right" }), false);
     const bottom = { left: 0, top: 892, right: 1440, bottom: 900 };
-    assert.equal(inDividerZone({ x: 500, y: 868, rect: bottom, side: "bottom", reach: 38 }), true);
-    assert.equal(inDividerZone({ x: 500, y: 800, rect: bottom, side: "bottom", reach: 38 }), false);
+    assert.equal(onEdgeStrip({ x: 500, y: 897, rect: bottom, side: "bottom" }), true);
+    assert.equal(onEdgeStrip({ x: 500, y: 868, rect: bottom, side: "bottom" }), false);
   });
-  test("autoHideTrigger uses 0.2 s edge hold on Browser and fast wide divider-line greet on Chat", () => {
-    assert.deepEqual(autoHideTrigger({ browserActive: false }), { useDividerZone: true, holdMs: 0 });
-    assert.deepEqual(autoHideTrigger({ browserActive: true }), { useDividerZone: false, holdMs: BROWSER_EDGE_HOLD_MS });
+  test("edgeRevealPlan: instant on Chat, 0.2 s edge hold on Browser", () => {
+    assert.deepEqual(edgeRevealPlan({ onStrip: true, browserActive: false }), { reveal: true, holdMs: 0 });
+    assert.deepEqual(edgeRevealPlan({ onStrip: true, browserActive: true }), { reveal: true, holdMs: BROWSER_EDGE_HOLD_MS });
     assert.equal(BROWSER_EDGE_HOLD_MS, 200);
   });
   test("Sketchpad is a top-bar stage panel (layout v5) and System Metrics has a hard min height", () => {
@@ -229,13 +229,13 @@ describe("v1.2.34 real headless Chrome: Quick Launch bar + Auto-hide", { skip: B
     assert.ok(strip.w >= 6 && strip.w <= 8, `strip ${strip.w}`); assert.ok(p1.l <= 9 && p1.w > p0.w + 100, `${p0.w} -> ${p1.w}`);
     const q = await rect("#quickLaunch"); assert.ok(Math.abs(q.w - p1.w) < 1, "the Quick Launch bar grows with the chat");
   });
-  test("hovering the original divider line slides it out toward the cursor, preserves global wallpaper, and retracts after grace", async () => {
+  test("Chat tab: hovering the original sidebar footprint slides it out toward the cursor, preserves global wallpaper, and retracts after grace", async () => {
     await page.hoverAt(700, 400); await sleep(700);
     const p0 = await rect(CHAT);
-    // Move to x=165 (well inside the ~202px original sidebar width, far from the 8px edge)
+    // v1.3.12b: on Chat, x=165 (inside the ~202px original sidebar width, off the 8px strip) opens it — the old cursor hover
     await page.hoverAt(165, 400); await sleep(450);
     const t = await rect('#dock .dock-pane[data-active="threads"]'); const p1 = await rect(CHAT);
-    assert.equal((await units())[0].open, true, "opens at original divider line");
+    assert.equal((await units())[0].open, true, "Chat opens at the original divider footprint");
     assert.ok(Math.abs(t.l) < 1 && t.w >= 180, JSON.stringify(t)); assert.deepEqual(p1, p0, "nothing moved");
     assert.ok(await page.evaluate(`document.elementFromPoint(100, 400).closest(".ah-cell") !== null`), "the overlay is on top");
     // Verify global wallpaper mirror layer exists & keeps .ah-panel background transparent when surface=image
