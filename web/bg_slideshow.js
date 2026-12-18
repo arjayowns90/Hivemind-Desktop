@@ -182,12 +182,18 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
     else { delete el.dataset.bgsAnim; set("--bgs-anim-s", null); }
     syncSuspended();
   }
+  let firstShown = false;
+  let readyP = Promise.resolve();
   const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
   function show(url, tr = cfg?.transition || "crossfade", ms = cfg?.transitionMs ?? 1200) {
+    const instant = !firstShown;
+    firstShown = true;
+    const useTr = instant ? "instant" : tr;
+    const useMs = instant ? 0 : ms;
     const back = front === "a" ? "b" : "a";
     el.classList.add("bgs-host");
-    el.dataset.bgsTr = tr;
-    set("--bgs-ms", `${tr === "instant" ? 0 : ms}ms`);
+    el.dataset.bgsTr = useTr;
+    set("--bgs-ms", `${useTr === "instant" ? 0 : useMs}ms`);
     set("--bgs-hold", `${Math.max(5, cfg?.intervalSec || 60) + 2}s`);
     el.dataset[`bgs${back.toUpperCase()}`] = "wait"; // park the incoming layer (no transition) ...
     set(`--bgs-${back}`, `url("${String(url).replace(/"/g, "%22")}")`);
@@ -196,7 +202,14 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
     el.dataset[`bgs${front.toUpperCase()}`] = el.dataset[`bgs${front.toUpperCase()}`] ? "out" : "wait";
     front = back;
   }
-  const preload = (url) => new Promise((resolve) => { const img = new Image(); img.onload = img.onerror = () => resolve(); img.src = url; });
+  const preload = (url) => new Promise((resolve) => {
+    if (typeof Image === "undefined") { resolve(); return; }
+    const img = new Image();
+    const done = () => resolve();
+    img.onload = () => { if (typeof img.decode === "function") img.decode().then(done, done); else done(); };
+    img.onerror = done;
+    img.src = url;
+  });
   async function step(dir = 1) {
     if (!list.length) return;
     pos = (pos + dir + order.length) % order.length;
@@ -215,7 +228,8 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
     timer = setTimeout(() => step(1), Math.max(5, cfg.intervalSec) * 1000);
   }
   return {
-    async setSlideshow(next) {
+    setSlideshow(next) {
+      const run = (async () => {
       const same = mode === "slideshow" && cfg && cfg.folder === next.folder && (cfg.includeSubfolders !== false) === (next.includeSubfolders !== false);
       cfg = { ...DEFAULT_SLIDESHOW, ...next }; mode = "slideshow"; paused = Boolean(cfg.paused);
       set("--bgs-op", next.opacity != null ? String(next.opacity / 100) : null); set("--bgs-blur", next.blur ? `${next.blur}px` : null);
@@ -226,13 +240,18 @@ export function createSlideHost(el, { loadList, withToken = (u) => u, onChange =
       if (mode !== "slideshow") return;
       order = cfg.order === "shuffle" ? shuffledOrder(list.length) : list.map((_, i) => i); pos = -1;
       if (list.length) await step(1); else onChange();
+      })();
+      readyP = run;
+      return run;
     },
     setImage(url, { opacity = null, blur = 0, animation = "none", animationSec = BG_ANIM_SEC_DEFAULT } = {}) {
       stop(); seq++; mode = "image"; list = []; cfg = { ...DEFAULT_SLIDESHOW, transition: "crossfade", transitionMs: 400 };
       set("--bgs-op", opacity != null ? String(opacity / 100) : null); set("--bgs-blur", blur ? `${blur}px` : null);
       applyAnim(animation, animationSec);
+      readyP = preload(url);
       show(url, "crossfade", 400);
     },
+    whenReady: () => readyP,
     next: () => step(1), prev: () => step(-1),
     setPaused(b) { paused = Boolean(b); if (cfg) cfg.paused = paused; syncSuspended(); arm(); onChange(); },
     suspend(b) { suspended = Boolean(b); syncSuspended(); if (suspended) stop(); else arm(); },
@@ -811,5 +830,10 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     return { redraw: () => { redrawPanels(); markGlobal(); } };
   }
 
-  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneAnimation, setZoneAnimationSec, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
+  const whenReady = () => Promise.allSettled([
+    global?.whenReady?.(),
+    ...[...panels.values()].map((v) => v.player?.whenReady?.()),
+  ]);
+
+  return { apply, whenReady, watchDock, menu, settingsHtml, wireSettings, setZoneAnimation, setZoneAnimationSec, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
 }

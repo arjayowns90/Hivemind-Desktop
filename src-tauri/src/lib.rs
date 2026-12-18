@@ -60,8 +60,8 @@ const SPLASH_LINGER: Duration = Duration::ZERO;
 const SPLASH_FADE: Duration = Duration::from_millis(240);
 /// Marks the boot-created main window: app.js reports `main_painted` after its first real render (pop-outs never do).
 const REVEAL_INIT_JS: &str = "window.__HMD_REVEAL__ = 1;";
-/// v1.2.9 jigsaw: longest wait for app.js `main_painted` (app.js sends it after at most 5 s itself).
-const PAINT_TIMEOUT: Duration = Duration::from_millis(6000);
+/// v1.3.36 jigsaw: longest wait for app.js `main_painted` (app.js sends it after at most 14 s itself).
+const PAINT_TIMEOUT: Duration = Duration::from_millis(15000);
 /// Longest wait for WebView2 CapturePreview to deliver the PNG.
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// After uncloaking `main` under the finished jigsaw: let DWM present it before the reveal window goes away.

@@ -97,12 +97,13 @@ let lensZoom = null; // v1.3.31 declared up front so browserPanel cross-pane Lef
 // one underneath. There is NO cover canvas over this page any more — nothing in here can ever block or blank it.
 // Failsafe: the signal is sent after at most MAIN_PAINTED_FALLBACK_MS even if the first render never completes (and the
 // shell has its own timeout), so the window can never stay cloaked.
-const MAIN_PAINTED_FALLBACK_MS = 5000;
-// v1.3.35: the initial-panel gate gives up this long after app.js started, leaving room for the paint settle below
-// before the hard MAIN_PAINTED_FALLBACK_MS cut-off.
-const PANELS_GATE_BUDGET_MS = 4000;
+const MAIN_PAINTED_FALLBACK_MS = 14000;
+// v1.3.36: generous ceiling so heavy cold boots (large state.json + background image decode) finish before the jigsaw
+// screenshot; fast boots still fire immediately the moment all panels, fonts, and wallpapers settle.
+const PANELS_GATE_BUDGET_MS = 12000;
 const BOOT_T0 = typeof performance !== "undefined" ? performance.now() : 0;
 let mainPaintedSent = false;
+let initialStateReady = false;
 function revealMotionAllowed() {
   try {
     const q = new URLSearchParams(location.search);
@@ -113,14 +114,16 @@ function signalMainPainted(reason) {
   try {
     if (mainPaintedSent || !IN_SHELL || !window.__HMD_REVEAL__) return;
     mainPaintedSent = true;
-    shellInvoke("main_painted", { motion: revealMotionAllowed(), reason }).catch(() => {});
+    // v1.3.36: never play the hexagon jigsaw on a blank/timed-out frame — uncloak cleanly instead.
+    const motion = reason !== "fallback" && reason !== "gate-timeout" && initialStateReady && revealMotionAllowed();
+    shellInvoke("main_painted", { motion, reason }).catch(() => {});
   } catch { /* the shell's own timeout uncloaks the window */ }
 }
-// after the first COMPLETE render (every initial panel settled + fonts, see web/reveal_gate.js): two animation frames =
-// laid out AND painted (a timer covers a stalled frame clock; it only starts once the panels are in)
-function afterFirstPaint() {
-  try { requestAnimationFrame(() => requestAnimationFrame(() => signalMainPainted("painted"))); } catch { /* timer below */ }
-  setTimeout(() => signalMainPainted("painted-timer"), 600);
+// after the first COMPLETE render (every initial panel settled + fonts + backgrounds, see web/reveal_gate.js): two
+// animation frames = laid out AND painted (a timer covers a stalled frame clock; it only starts once everything is in)
+function afterFirstPaint(reason = "painted") {
+  try { requestAnimationFrame(() => requestAnimationFrame(() => signalMainPainted(reason))); } catch { /* timer below */ }
+  setTimeout(() => signalMainPainted(reason === "painted" ? "painted-timer" : reason), 600);
 }
 setTimeout(() => signalMainPainted("fallback"), MAIN_PAINTED_FALLBACK_MS);
 
@@ -5275,21 +5278,33 @@ async function checkUpdates({ force = false } = {}) {
     autosizeComposer();
   }
   await refreshState();
+  initialStateReady = Boolean(S.st);
   if (POPOUT) { S.tab = POPOUT; syncTabs(); } else setTab(localStorage.getItem("hmd_tab") || "chat");
   const voiceRefresh = voice.refresh();
   const quickLaunchLoad = quickLaunch?.load();
-  // v1.3.35: every panel visible at launch loads here (Live Usage + Model Controls = providers, System Metrics, git /
-  // project info, plan, extensions, timers, Quick Launch, voice). Each one renders itself when it settles and a failed
-  // or offline fetch only rejects its own entry. The shell captures the jigsaw frame only after ALL of them settled.
-  // Zero-flash: no git call at all while no project is selected (the server also skips non-git folders).
+  const appBgDecode = (() => {
+    try {
+      const bg = document.getElementById("appBg");
+      const raw = bg ? getComputedStyle(bg).backgroundImage : "";
+      const m = raw && raw.match(/url\(["']?([^"')]+)["']?\)/);
+      if (!m || !m[1] || typeof Image === "undefined") return Promise.resolve();
+      return new Promise((resolve) => {
+        const img = new Image(); const done = () => resolve();
+        img.onload = () => (typeof img.decode === "function" ? img.decode().then(done, done) : done());
+        img.onerror = done; img.src = m[1];
+      });
+    } catch { return Promise.resolve(); }
+  })();
+  // v1.3.36: wait for every panel visible at launch AND active global/zone/chat background images to finish decoding
+  // before CapturePreview snapshots the cloaked window for the hexagon reveal.
   const initialPanels = [
     api("/api/metrics").then((snap) => applyMetrics(snap), () => { /* offline */ }),
     refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions(), workTimersUi.load(),
-    quickLaunchLoad, voiceRefresh,
+    quickLaunchLoad, voiceRefresh, backgrounds?.whenReady?.(), appBgDecode,
   ];
   whenInitialPanelsReady(initialPanels, { deadlineMs: PANELS_GATE_BUDGET_MS - (performance.now() - BOOT_T0), fonts: document.fonts })
     .catch(() => null)
-    .then(() => { renderKpis(); afterFirstPaint(); }); // v1.2.9 + v1.3.35: the complete first screen -> the shell may capture it
+    .then((res) => { renderKpis(); afterFirstPaint(res?.timedOut ? "gate-timeout" : "painted"); });
   await Promise.allSettled(initialPanels);
   renderKpis();
   connect();

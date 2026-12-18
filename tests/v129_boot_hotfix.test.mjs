@@ -287,7 +287,7 @@ describe("v1.2.9 jigsaw shell wiring (src-tauri, web/reveal.*)", () => {
   });
   test("every failure uncloaks main: no cloak / reduced motion / no paint signal / capture failure -> at once; hard failsafe otherwise", () => {
     assert.match(lib, /let jigsaw = cloaked && motion == Ok\(true\) && start_jigsaw\(&app, &main\);\n {4}if !jigsaw \{\n {8}finish_reveal\(&app\);/);
-    assert.match(lib, /const PAINT_TIMEOUT: Duration = Duration::from_millis\(6000\);/);
+    assert.match(lib, /const PAINT_TIMEOUT: Duration = Duration::from_millis\(15000\);/);
     assert.match(lib, /const CAPTURE_TIMEOUT: Duration = Duration::from_millis\(2500\);/);
     assert.match(lib, /const REVEAL_FAILSAFE: Duration = Duration::from_millis\(4500\);/);
     assert.match(lib, /while !shell\.revealed\.load\(Ordering::SeqCst\) && reveal_t0\.elapsed\(\) < REVEAL_FAILSAFE/);

@@ -76,19 +76,24 @@ describe("v1.3.35 app.js boot wiring: main_painted only after the complete first
   const boot = app.slice(app.indexOf("(async function boot() {"), app.indexOf("// Automation hook (screenshots / diagnostics)"));
 
   test("afterFirstPaint() is called ONLY from the gate, not right after the sidebar / chat render", () => {
-    const calls = boot.match(/afterFirstPaint\(\)/g) || [];
+    const calls = boot.match(/afterFirstPaint\(/g) || [];
     assert.equal(calls.length, 1, "exactly one call in boot");
-    assert.match(boot, /whenInitialPanelsReady\(initialPanels, \{ deadlineMs: PANELS_GATE_BUDGET_MS - \(performance\.now\(\) - BOOT_T0\), fonts: document\.fonts \}\)\s*\.catch\(\(\) => null\)\s*\.then\(\(\) => \{ renderKpis\(\); afterFirstPaint\(\); \}\)/);
-    assert.ok(boot.indexOf("const initialPanels = [") < boot.indexOf("afterFirstPaint()"));
+    assert.match(boot, /whenInitialPanelsReady\(initialPanels, \{ deadlineMs: PANELS_GATE_BUDGET_MS - \(performance\.now\(\) - BOOT_T0\), fonts: document\.fonts \}\)\s*\.catch\(\(\) => null\)\s*\.then\(\(res\) => \{ renderKpis\(\); afterFirstPaint\(res\?\.timedOut \? "gate-timeout" : "painted"\); \}\)/);
+    assert.ok(boot.indexOf("const initialPanels = [") < boot.indexOf("afterFirstPaint("));
   });
 
-  test("the gate covers every panel loaded at launch", () => {
+  test("the gate covers every panel and background image loaded at launch", () => {
     const list = boot.slice(boot.indexOf("const initialPanels = ["), boot.indexOf("];", boot.indexOf("const initialPanels = [")));
-    for (const want of ['api("/api/metrics")', "applyMetrics", "refreshProviders()", "loadGit()", "loadPlanned()", "loadExtensions()", "workTimersUi.load()", "quickLaunchLoad", "voiceRefresh"]) {
+    for (const want of ['api("/api/metrics")', "applyMetrics", "refreshProviders()", "loadGit()", "loadPlanned()", "loadExtensions()", "workTimersUi.load()", "quickLaunchLoad", "voiceRefresh", "backgrounds?.whenReady?.()", "appBgDecode"]) {
       assert.ok(list.includes(want), `initialPanels includes ${want}`);
     }
     assert.match(boot, /const voiceRefresh = voice\.refresh\(\);/);
     assert.match(boot, /const quickLaunchLoad = quickLaunch\?\.load\(\);/);
+  });
+
+  test("fallback and gate-timeout disable jigsaw motion so a blank frame is never animated", () => {
+    assert.match(app, /const motion = reason !== "fallback" && reason !== "gate-timeout" && initialStateReady && revealMotionAllowed\(\);/);
+    assert.match(boot, /initialStateReady = Boolean\(S\.st\);/);
   });
 
   test("one failing panel can no longer abort boot (allSettled, not Promise.all)", () => {
@@ -96,10 +101,10 @@ describe("v1.3.35 app.js boot wiring: main_painted only after the complete first
     assert.doesNotMatch(boot, /await Promise\.all\(\[refreshProviders\(\)/);
   });
 
-  test("the gate budget stays inside the 5 s main_painted safety cut-off, which is unchanged", () => {
+  test("the gate budget stays inside the 14 s main_painted safety cut-off", () => {
     const budget = Number(/const PANELS_GATE_BUDGET_MS = (\d+);/.exec(app)?.[1]);
     const fallback = Number(/const MAIN_PAINTED_FALLBACK_MS = (\d+);/.exec(app)?.[1]);
-    assert.equal(fallback, 5000);
+    assert.equal(fallback, 14000);
     assert.ok(budget > 0 && budget <= fallback - 600 - 200, `gate budget ${budget} ms leaves room for the paint settle before ${fallback} ms`);
     assert.match(app, /setTimeout\(\(\) => signalMainPainted\("fallback"\), MAIN_PAINTED_FALLBACK_MS\);/);
     assert.match(app, /^import \{ whenInitialPanelsReady \} from "\.\/reveal_gate\.js";/m);

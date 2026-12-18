@@ -893,12 +893,13 @@ describe("v1.2.7 splash linger -> v1.2.9 transparent honeycomb jigsaw window ass
     assert.doesNotMatch(app, /function hexReveal\(|HEX_REVEAL_MS|window\.hivemindReveal/);
     assert.match(app, /q\.get\("noReveal"\) === "1" \|\| q\.has\("popout"\) \|\| window\.matchMedia\?\.\("\(prefers-reduced-motion: reduce\)"\)\.matches === true/);
     assert.match(app, /if \(mainPaintedSent \|\| !IN_SHELL \|\| !window\.__HMD_REVEAL__\) return;/, "boot-created shell window only, exactly once");
-    assert.match(app, /shellInvoke\("main_painted", \{ motion: revealMotionAllowed\(\), reason \}\)\.catch\(\(\) => \{\}\)/);
-    assert.match(app, /requestAnimationFrame\(\(\) => requestAnimationFrame\(\(\) => signalMainPainted\("painted"\)\)\)/, "double rAF = laid out and painted");
-    assert.match(app, /setTimeout\(\(\) => signalMainPainted\("painted-timer"\), 600\);/);
-    assert.match(app, /const MAIN_PAINTED_FALLBACK_MS = 5000;/); assert.match(app, /setTimeout\(\(\) => signalMainPainted\("fallback"\), MAIN_PAINTED_FALLBACK_MS\);/);
+    assert.match(app, /const motion = reason !== "fallback" && reason !== "gate-timeout" && initialStateReady && revealMotionAllowed\(\);/);
+    assert.match(app, /shellInvoke\("main_painted", \{ motion, reason \}\)\.catch\(\(\) => \{\}\)/);
+    assert.match(app, /requestAnimationFrame\(\(\) => requestAnimationFrame\(\(\) => signalMainPainted\(reason\)\)\)/, "double rAF = laid out and painted");
+    assert.match(app, /setTimeout\(\(\) => signalMainPainted\(reason === "painted" \? "painted-timer" : reason\), 600\);/);
+    assert.match(app, /const MAIN_PAINTED_FALLBACK_MS = 14000;/); assert.match(app, /setTimeout\(\(\) => signalMainPainted\("fallback"\), MAIN_PAINTED_FALLBACK_MS\);/);
     const bootIife = app.slice(app.indexOf("(async function boot() {"));
-    assert.ok(bootIife.indexOf("await refreshState();") < bootIife.indexOf("afterFirstPaint();"), "after the first state render (sidebar, chats, panes, theme)");
+    assert.ok(bootIife.indexOf("await refreshState();") < bootIife.indexOf("afterFirstPaint("), "after the first state render (sidebar, chats, panes, theme)");
   });
   test("jigsaw timing math: every piece lands and glints out well inside the 1.6 s splash linger", () => {
     const maxDelay = 520, maxFlight = 600, glint = 160;
