@@ -236,14 +236,14 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     head.appendChild(strip);
     if (!fixedTree) {
       const acts = div("dock-acts");
-      acts.innerHTML = isChatPane(node.active) ? "" : `<button type="button" class="dock-act" data-popout="${node.active}" data-tip="Pop out ${esc(titleFor(node.active))} into its own window (multi-monitor)" aria-label="Pop out">↗</button>`;
+      acts.innerHTML = isChatPane(node.active) ? "" : `<button type="button" class="dock-act" data-popout="${esc(node.active)}" data-tip="Pop out ${esc(titleFor(node.active))} into its own window (multi-monitor)" aria-label="Pop out">↗</button>`;
       const extra = extraHomes.get(node.active);
       if (extra && !popped.has(node.active)) { acts.prepend(extra.el); head.classList.add("has-extras"); }
       head.appendChild(acts);
     }
     const body = div(`dock-body ${kindOf(node.active)}`);
     if (popped.has(node.active) && !fixedTree) {
-      body.innerHTML = `<button type="button" class="dock-popped" data-redock="${node.active}"><span class="pi">↗</span><b>${esc(titleFor(node.active))}</b><span>Popped out — Click to re-dock</span></button>`;
+      body.innerHTML = `<button type="button" class="dock-popped" data-redock="${esc(node.active)}"><span class="pi">↗</span><b>${esc(titleFor(node.active))}</b><span>Popped out — Click to re-dock</span></button>`;
     } else {
       const el = elFor(node.active);
       if (el) body.appendChild(el);

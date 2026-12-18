@@ -856,9 +856,21 @@ struct BootUpdateResp {
     sha256: Option<String>,
 }
 
+/// Byte offset of the first `needle` in `hay` (None when absent).
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
 /// Decode plain or HTTP/1.1 Transfer-Encoding: chunked response body cleanly.
-fn decode_http_response_body(raw: &str) -> Option<String> {
-    let (head, body) = raw.split_once("\r\n\r\n")?;
+/// v1.3.35: works on raw bytes and converts to text only once at the end, so a chunk boundary that falls inside a
+/// multi-byte UTF-8 character can never panic (slicing a `&str` there did), and a non-UTF-8 body never aborts the read.
+fn decode_http_response_body(raw: &[u8]) -> Option<String> {
+    let split = find_bytes(raw, b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = &raw[split + 4..];
     let first_line = head.lines().next()?;
     if !first_line.starts_with("HTTP/1.1 200") && !first_line.starts_with("HTTP/1.0 200") {
         return None;
@@ -867,12 +879,14 @@ fn decode_http_response_body(raw: &str) -> Option<String> {
         .lines()
         .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
     if !is_chunked {
-        return Some(body.trim().to_string());
+        return Some(String::from_utf8_lossy(body).trim().to_string());
     }
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::new();
     let mut rest = body;
     loop {
-        let (size_line, after_size) = rest.split_once("\r\n")?;
+        let eol = find_bytes(rest, b"\r\n")?;
+        let size_line = std::str::from_utf8(&rest[..eol]).ok()?;
+        let after_size = &rest[eol + 2..];
         let hex = size_line.split(';').next().unwrap_or("").trim();
         let len = usize::from_str_radix(hex, 16).ok()?;
         if len == 0 {
@@ -881,10 +895,10 @@ fn decode_http_response_body(raw: &str) -> Option<String> {
         if after_size.len() < len {
             return None;
         }
-        out.push_str(&after_size[..len]);
-        rest = after_size[len..].strip_prefix("\r\n").unwrap_or(&after_size[len..]);
+        out.extend_from_slice(&after_size[..len]);
+        rest = after_size[len..].strip_prefix(b"\r\n").unwrap_or(&after_size[len..]);
     }
-    Some(out.trim().to_string())
+    Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
@@ -895,8 +909,8 @@ fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
         "GET /api/updates/boot-status?seamless=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).ok()?;
-    let mut raw = String::new();
-    let _ = s.read_to_string(&mut raw);
+    let mut raw: Vec<u8> = Vec::new();
+    let _ = s.read_to_end(&mut raw);
     let body = decode_http_response_body(&raw)?;
     serde_json::from_str::<BootUpdateResp>(&body).ok()
 }
@@ -3094,11 +3108,36 @@ mod tests {
     #[test]
     fn decode_http_response_body_handles_plain_and_chunked() {
         let plain = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{\"state\":\"done\"}";
-        assert_eq!(decode_http_response_body(plain).as_deref(), Some("{\"state\":\"done\"}"));
+        assert_eq!(decode_http_response_body(plain.as_bytes()).as_deref(), Some("{\"state\":\"done\"}"));
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"state\":\"done\"}\r\n0\r\n\r\n";
-        assert_eq!(decode_http_response_body(chunked).as_deref(), Some("{\"state\":\"done\"}"));
-        let parsed: BootUpdateResp = serde_json::from_str(&decode_http_response_body(chunked).unwrap()).unwrap();
+        assert_eq!(decode_http_response_body(chunked.as_bytes()).as_deref(), Some("{\"state\":\"done\"}"));
+        let parsed: BootUpdateResp = serde_json::from_str(&decode_http_response_body(chunked.as_bytes()).unwrap()).unwrap();
         assert_eq!(parsed.state, "done");
-        assert_eq!(decode_http_response_body("HTTP/1.1 401 Unauthorized\r\n\r\n{}"), None);
+        assert_eq!(decode_http_response_body(b"HTTP/1.1 401 Unauthorized\r\n\r\n{}"), None);
+    }
+
+    #[test]
+    fn decode_http_response_body_never_panics_on_split_multibyte_chars() {
+        // v1.3.35: a 4-byte emoji (U+1F600) and a 3-byte char split across chunk boundaries
+        let emoji = "\u{1F600}".as_bytes();
+        let euro = "\u{20AC}".as_bytes();
+        let mut raw: Vec<u8> = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let part1: Vec<u8> = [b"{\"version\":\"a".as_slice(), &emoji[..2]].concat();
+        let part2: Vec<u8> = [&emoji[2..], euro[..1].as_ref()].concat();
+        let part3: Vec<u8> = [&euro[1..], b"\",\"state\":\"done\"}".as_slice()].concat();
+        for part in [&part1, &part2, &part3] {
+            raw.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+            raw.extend_from_slice(part);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let body = decode_http_response_body(&raw).expect("decodes");
+        assert_eq!(body, "{\"version\":\"a\u{1F600}\u{20AC}\",\"state\":\"done\"}");
+        let parsed: BootUpdateResp = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed.state, "done");
+        assert_eq!(parsed.version.as_deref(), Some("a\u{1F600}\u{20AC}"));
+        // a truncated chunk and a garbage size line return None instead of panicking
+        assert_eq!(decode_http_response_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n\xF0\x9F"), None);
+        assert_eq!(decode_http_response_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabc\r\n"), None);
     }
 }

@@ -118,7 +118,7 @@ describe("v1.2.34 unit: docking + auto-hide rules", () => {
   });
   test("Sketchpad is a top-bar stage panel (layout v5) and System Metrics has a hard min height", () => {
     assert.ok(STAGE_PANELS.includes("sketch"));
-    assert.equal(LAYOUT_VERSION, 7);
+    assert.ok(LAYOUT_VERSION >= 5, "layout v5+ (sketch stage panel)");
     assert.equal(METRICS_MIN_H_PX, 192);
     assert.equal(DEFAULT_MIN_SIZES.metrics.h, 192);
   });

@@ -218,7 +218,7 @@ describe("v1.2.5 Antigravity-style centered chat", () => {
   test("user turn: no avatar / name header; tiles above the bubble; replies: steps on top, footer below", () => {
     // v1.2.5 Wave 2: the bubble is followed by the hover tools row (edited mark + Edit & Resend)
     // v1.2.18 Wave 4: a routed message carries its "⚡ Routed to ..." pill above the tiles
-    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${memoMsgMd(m, msgText(m))}${att.chips}</div><div class="msg-user-tools">'));
+    assert.ok(app.includes('<div class="msg user" data-mi="${mi}">${routedPillHtml(m.meta?.routed)}${att.tiles}<div class="msg-body msg-bubble"${when}>${memoMsgMd(m, msgText(m))}${att.chips}${refChips}</div><div class="msg-user-tools">')); // + reference chips inside the bubble
     assert.ok(!app.includes('<div class="avatar">${esc(me.slice(0, 1).toUpperCase())}</div>'), "no Y-You avatar");
     assert.ok(app.includes('<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${stepChecklistHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>'));
     assert.match(app, /const msgFootHtml = \(mi, m, badge(?:, \{ canRegen = false \} = \{\})?\) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg=/);

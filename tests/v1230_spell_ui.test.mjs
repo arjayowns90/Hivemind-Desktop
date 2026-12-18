@@ -379,6 +379,8 @@ describe("offline spelling: right-click menu + live auto-correct (real headless 
     await page.waitFor(`document.getElementById("composer").value === ""`, 5000);
     const userMsgs = store.getMessages(tid).filter((m) => m.role === "user").map((m) => m.text);
     assert.equal(userMsgs[userMsgs.length - 1], "the government", "Enter sends typed text plus final-word correction");
+    // the Queen run is dispatched asynchronously (~100 ms) after the message lands: wait for it (bounded, 5 s)
+    for (let i = 0; i < 100 && !fake.starts.length; i++) await sleep(50);
     assert.ok(fake.starts.length >= 1, "handled by fake runner only (zero real CLI processes)");
     assert.deepEqual(page.errors, [], "zero page errors");
   });

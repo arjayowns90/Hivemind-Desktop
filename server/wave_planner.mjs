@@ -75,6 +75,26 @@ function strictestEffort(a, b) {
   return ra >= rb ? a : b;
 }
 
+/** v1.3.35: task types / labels that mean "ship it" (build, package, release, publish) rather than "change code". */
+export const SHIP_TASK_TYPES = Object.freeze(["build", "release", "ship", "publish", "deploy"]);
+const SHIP_LABEL_RE = /\b(?:ship|shipping|release|publish|deploy|build (?:the )?installer|installer build|package (?:the )?app)\b/i;
+
+/**
+ * v1.3.35: true for a build / ship / release / publish job. Checked on the task type (taskType or type) and on the
+ * short name / role only (never the free-form task text, so "fix the release notes parser" stays a fix job).
+ */
+export function isShipOrBuild(item) {
+  if (!item || typeof item !== "object") return false;
+  for (const k of ["taskType", "type"]) {
+    const v = typeof item[k] === "string" ? item[k].trim().toLowerCase() : "";
+    if (v && SHIP_TASK_TYPES.includes(v)) return true;
+  }
+  for (const k of ["name", "role"]) {
+    if (typeof item[k] === "string" && SHIP_LABEL_RE.test(item[k])) return true;
+  }
+  return false;
+}
+
 class UnionFind {
   constructor(n) {
     this.p = Array.from({ length: n }, (_, i) => i);
@@ -136,12 +156,24 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
     const key = `${Math.min(i, j)}:${Math.max(i, j)}`;
     if (!reasons.has(key)) reasons.set(key, reason);
   };
+  // v1.3.35: a build / ship / release job is NEVER fused into a fix / code job (one Stop would kill both and the merged
+  // bee kept only the first job's name). The pair stays as two separate bees and the dependent one waits instead.
+  const ship = norm.map((n) => isShipOrBuild(n.item));
+  const seqEdges = []; // [waiter, target] original indices: waiter starts only after target settles cleanly
+  const sequence = (i, j) => {
+    let waiter;
+    if (norm[i].needs.includes(j) && !norm[j].needs.includes(i)) waiter = i;
+    else if (norm[j].needs.includes(i) && !norm[i].needs.includes(j)) waiter = j;
+    else waiter = ship[i] ? i : j; // overlap only (or a two-way needs): the ship / build job goes second
+    seqEdges.push([waiter, waiter === i ? j : i]);
+  };
 
   if (parallel) {
     for (let i = 0; i < norm.length; i++) {
       if (norm[i].readOnly) continue;
       for (let j = i + 1; j < norm.length; j++) {
         if (norm[j].readOnly) continue;
+        const mixedShip = ship[i] !== ship[j];
         // 1. Overlapping `owns`
         let hitPath = null;
         for (const a of norm[i].owns) {
@@ -150,14 +182,14 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
           }
           if (hitPath) break;
         }
-        if (hitPath) { link(i, j, `both edit ${hitPath}`); continue; }
+        if (hitPath) { if (mixedShip) sequence(i, j); else link(i, j, `both edit ${hitPath}`); continue; }
         // 2. Direct `needs` between writers (cycles naturally collapse into one component)
         if (norm[i].needs.includes(j) || norm[j].needs.includes(i)) {
-          link(i, j, "dependency link");
+          if (mixedShip) sequence(i, j); else link(i, j, "dependency link");
           continue;
         }
         // 3. Oversized contract shared between writers — never truncate, merge instead
-        if (norm[i].contract.length > CONTRACT_MAX_CHARS && norm[i].contract === norm[j].contract) {
+        if (!mixedShip && norm[i].contract.length > CONTRACT_MAX_CHARS && norm[i].contract === norm[j].contract) {
           link(i, j, `contract exceeded ${CONTRACT_MAX_CHARS} chars`);
         }
       }
@@ -234,6 +266,36 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
       combinedReason,
     };
   });
+
+  // v1.3.35: map ship <-> fix sequencing edges onto planned indices (writer waits; any edge that would close a cycle is
+  // dropped with a warning instead of deadlocking the wave).
+  const waitsOn = planned.map(() => new Set());
+  const reaches = (from, to) => {
+    const seen = new Set(); const stack = [from];
+    while (stack.length) {
+      const x = stack.pop();
+      if (x === to) return true;
+      if (seen.has(x)) continue;
+      seen.add(x);
+      for (const y of waitsOn[x]) stack.push(y);
+    }
+    return false;
+  };
+  for (const [w, t] of seqEdges) {
+    const pw = indexMap[w]; const pt = indexMap[t];
+    if (pw === pt || waitsOn[pw].has(pt)) continue;
+    if (reaches(pt, pw)) {
+      warnings.push(`${planned[pw].name || "Bee"} and ${planned[pt].name || "bee"} depend on each other; kept separate, not sequenced`);
+      continue;
+    }
+    waitsOn[pw].add(pt);
+  }
+  for (let p = 0; p < planned.length; p++) {
+    if (!waitsOn[p].size) continue;
+    const targets = [...waitsOn[p]].sort((a, b) => a - b);
+    planned[p] = { ...planned[p], waitForWriter: true, waitForIndices: targets, waitForIndex: targets[0] };
+    warnings.push(`${planned[p].name || "Ship bee"} kept as its own bee and waits for ${targets.map((t) => planned[t].name || `job ${t + 1}`).join(", ")}`);
+  }
 
   // Resolve read-only reviewer dependencies onto the remapped planned indices.
   for (let i = 0; i < norm.length; i++) {

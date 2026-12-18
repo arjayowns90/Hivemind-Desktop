@@ -450,7 +450,7 @@ const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {
   test("defaults", () => {
-    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", cliIcons: {}, chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0 });
+    assert.deepEqual({ ...DEFAULT_APPEARANCE, providerColors: {} }, { dividerColor: "#3c4043", dividerWidth: 1, surface: "solid", pattern: "hex", panelAlpha: 100, panelBlur: 0, bgDim: 0, providerColors: {}, font: "system", density: "balanced", scale: 100, season: "off", bgImage: null, bgScope: "app", windowEffect: "none", edgeBorders: false, edgeBorderColor: "", bgColor: "", cliIcons: {}, chatBackdrop: true, chatBackdropOpacity: 55, chatBackdropFeather: 40, chatBackdropWidth: 0 });
     assert.deepEqual([...PROVIDER_COLOR_KEYS], ["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
   });
   test("valid patches merge; colors are lower-cased; providerColors replace (empty = Reset Defaults)", () => {

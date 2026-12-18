@@ -623,7 +623,7 @@ describe("single instance (no double launch)", () => {
     assert.match(lib, /r"Local\\HivemindDesktopSingleInstance"/);
     assert.match(lib, /CreateMutexW\(None, false, PCWSTR\(name\.as_ptr\(\)\)\)/);
     assert.match(lib, /GetLastError\(\) \} == ERROR_ALREADY_EXISTS/);
-    assert.match(lib, /pub fn run\(\) \{\s*if another_instance_running\(\) \{\s*return;/);
+    assert.match(lib, /pub fn run\(\) \{\s*(?:set_app_user_model_id\(\);\s*)?if another_instance_running\(\) \{\s*return;/); // only the process-wide AUMID (no window, no thread) may precede the check
     assert.match(read("src-tauri", "Cargo.toml"), /"Win32_System_Threading"/);
   });
 });

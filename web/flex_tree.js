@@ -1149,8 +1149,10 @@ export const railPx = (kind) => (kind === "slim40" ? SLIM_PX : kind === "icon64"
 export const SIDEBAR_MIN_PX = 52;
 export const SIDEBAR_RAIL_PANELS = Object.freeze(["threads", "metrics"]);
 /** v1.2.30: shortest pane heights of the right-dock panels = their single-strip ultra-thin form (web/dock_density.js),
- *  title bar included: a splitter stops there, so the strip is never squeezed or clipped. */
-export const DENSITY_FLOOR_PX = Object.freeze({ charts: 42, models: 54, protocol: 50, bees: 50 });
+ *  title bar included: a splitter stops there, so the strip is never squeezed or clipped.
+ *  v1.3.35: sized for the v1.3.12 docked-module box (3 px margins + 1 px border + 28 px header strip = 36 px of chrome
+ *  around a 26 px strip body); the old 54 / 50 px floors clipped the 22 px chip / toolbar / Bees strips by ~8 px. */
+export const DENSITY_FLOOR_PX = Object.freeze({ charts: 42, models: 62, protocol: 62, bees: 62 });
 /** v1.2.34: System Metrics card minimum height (header + card, zero scrollbar). */
 export const METRICS_MIN_H_PX = 192;
 /** Smallest pane sizes (w, h in px): roughly one title bar high; list panes may be narrower. */

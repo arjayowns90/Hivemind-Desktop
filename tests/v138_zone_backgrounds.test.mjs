@@ -264,9 +264,12 @@ describe("v1.3.8 (d) zone UI wiring", () => {
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => ({ zoneBackgrounds: { right_sidebar: { mode: "none" } } }), doc: fakeDoc(null) });
     const html = bg.settingsHtml();
     assert.deepEqual([...html.matchAll(/data-zbg-row="([\w]+)"/g)].map((m) => m[1]), ["left_sidebar", "right_sidebar", "main_chat"]);
-    assert.ok(!/data-pbg-row|Per-Panel/.test(html)); assert.match(html, /<h3>Zone Backgrounds<\/h3>/);
-    assert.match(html, /data-zbg-row="right_sidebar"><span class="pbg-name">Right Sidebar<\/span><span class="pbg-state"[^>]*>None \(solid\)</);
-    const modal = read("web", "settings_modal.js"); assert.ok(modal.includes("[data-zbg-row=") && !modal.includes("[data-pbg-row="), "Settings focus targets zone rows");
+    // v1.3.22 Options layout: the zone list is its own [data-bg-zones] section of kicker + card rows (no <h3> heading)
+    assert.ok(!/data-pbg-row|Per-Panel/.test(html)); assert.match(html, /<div class="set-sec pbg-sec" data-bg-zones>\s*<div class="pbg-list" data-zbg-list>/);
+    assert.match(html, /data-zbg-row="right_sidebar">[\s\S]*?<span class="pbg-name"[^>]*>Right Sidebar<\/span><span class="pbg-state"[^>]*>None \(solid\)</);
+    // Settings focus: bg_slideshow scrolls to [data-zbg-row="<zone>"]; settings_modal shows only the matching zone row
+    assert.ok(read("web", "bg_slideshow.js").includes('q(`[data-zbg-row="${zf}"]`)'), "focus scrolls to the zone row");
+    const modal = read("web", "settings_modal.js"); assert.ok(/r\.hidden = r\.dataset\.zbgRow !== zoneTarget/.test(modal) && !modal.includes("[data-pbg-row"), "Settings focus targets zone rows");
   });
   test("CSS guard: zone layer is static (no hover will-change / backdrop-filter churn), spans the column, hides the mirrored global slice", () => {
     const css = read("web", "styles.css");

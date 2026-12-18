@@ -464,9 +464,12 @@ describe("v1.3.0 Real Headless Chrome: Metrics 1-Row Pills, Consistent Sidebar P
       document.querySelector('#tabs [data-tab="sketch"]')?.click();
       const canvas = document.querySelector('#view-sketch canvas');
       const r = canvas.getBoundingClientRect();
-      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: r.left + 40, clientY: r.top + 40, bubbles: true }));
-      canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: r.left + 120, clientY: r.top + 90, bubbles: true }));
-      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: r.left + 120, clientY: r.top + 90, bubbles: true }));
+      // v1.3.11: the canvas letterboxes (object-fit: contain) and ignores presses in the margin, so draw around the
+      // centre, which is always on the drawing surface
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: cx - 20, clientY: cy - 10, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: cx + 20, clientY: cy + 10, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: cx + 20, clientY: cy + 10, bubbles: true }));
       const beforeCount = window.__hmd.sketchPanel.strokeCount;
       const beforeDark = window.__hmd.sketchPanel.darkBoard;
       document.querySelector('#view-sketch [data-board]').click();

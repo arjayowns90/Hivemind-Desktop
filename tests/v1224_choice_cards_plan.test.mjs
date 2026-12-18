@@ -140,14 +140,14 @@ describe("v1.2.24 unit: planned.md atomic helpers & LAYOUT_VERSION 4", () => {
   });
 
   test("LAYOUT_VERSION 4 adds 'plan' to PANEL_IDS / STAGE_PANELS and migrates v1..v3 trees once", () => {
-    assert.equal(F.LAYOUT_VERSION, 7);
+    assert.ok(F.LAYOUT_VERSION >= 4, "v4+ layout model (later versions only add migrations on top)");
     assert.equal(F.PANEL_IDS.length, 16);
     assert.ok(F.PANEL_IDS.includes("plan"));
     assert.ok(F.STAGE_PANELS.includes("plan"));
     assert.equal(F.PANEL_TITLES.plan, "Plan");
     const v3Saved = { version: 3, active: "Custom", profiles: { Custom: { type: "tabs", panels: ["chat", "diffs", "browser"] } } };
     const migrated = F.migrateLayout(v3Saved);
-    assert.equal(migrated.version, 7);
+    assert.equal(migrated.version, F.LAYOUT_VERSION);
     assert.ok(F.hasPanel(migrated.profiles.Custom, "plan"), "v3 saved layout gains plan once");
     const v4Closed = { version: 4, active: "Custom", profiles: { Custom: { type: "tabs", panels: ["chat", "diffs", "browser"] } } };
     assert.ok(!F.hasPanel(F.migrateLayout(v4Closed).profiles.Custom, "plan"), "v4 layout with plan closed keeps it closed");

@@ -8,7 +8,7 @@ import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, d
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
-import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, cliPromptMaxBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
@@ -1688,7 +1688,12 @@ export class Orchestrator {
     // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
     // v1.3.31: the prompt builder learns which model really runs (its window caps the packed history)
     const runHint = { providerId: pick.providerId, runner: pick.provider?.runner || null, model: (typeof runModel === "string" && runModel) || pick.model || null, localContextLength: pick.provider?.contextLength ?? null };
-    const make = async (resuming) => { const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint }) : prompt; return this.suggestionsOn() ? `${p}\n\n${SUGGEST_PROMPT_HINT}` : p; };
+    // v1.3.35: the per-CLI byte cap is a HARD cap on the final prompt (builders already fit it; this is the safety net)
+    const make = async (resuming) => {
+      const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint }) : prompt;
+      const cap = cliPromptMaxBytes(runHint);
+      return this.suggestionsOn() ? fitPromptBytes(p, SUGGEST_PROMPT_HINT, cap) : clipMiddleBytes(p, Number.isFinite(cap) ? cap : Infinity, { headShare: 0.3 });
+    };
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
@@ -1833,18 +1838,24 @@ export class Orchestrator {
     const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
     const contractSuffix = formatContractSuffix(item.contract);
     const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
-    const prompt = [
+    const briefHead = [
       project ? `Project: ${project.name} at ${runCwd}` : "",
       extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
       worktree ? worktreeNote(worktree) : "",
       `Task type: ${item.taskType}`,
       "",
       item.brief ? `\n${item.brief}\n` : "",
+    ].filter((x) => x !== "").join("\n");
+    const briefTail = [
       item.task,
       speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
       contractSuffix,
     ].filter((x) => x !== "").join("\n");
+    // v1.3.35: hard per-CLI stdin byte cap (agy 48 KB) for worker briefs too: an oversized brief (e.g. a big combined
+    // job) is clipped in the MIDDLE so the task's end, speed rules, steering and contract always arrive intact.
+    // Larger-cap CLIs (claude / codex) are only touched past their own much larger cap.
+    const prompt = fitPromptBytes(briefHead, briefTail, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), briefHead ? "\n" : "");
     this.steerNotes.delete(workerId);
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
@@ -1867,18 +1878,21 @@ export class Orchestrator {
     const prior = String(previous?.text || "").trim();
     const extraDirs = this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
-    const prompt = resume
+    const steerCwd = item.reviewCwd || worktree?.cwd || project?.path;
+    const rawPrompt = resume
       ? [header, step.text].join("\n")
       : [
-        project ? `Project: ${project.name} at ${worktree?.cwd || project.path}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
+        project ? `Project: ${project.name} at ${steerCwd}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
         item.brief ? `\n${item.brief}\n` : "", item.task, isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         header, step.text,
       ].filter((x) => x !== "").join("\n");
+    // v1.3.35: same hard per-CLI byte cap; the steering text at the end is kept
+    const prompt = clipMiddleBytes(rawPrompt, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), { headShare: 0.3 });
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: worktree?.cwd || project?.path, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs });
   }
 
   /**
@@ -2004,27 +2018,36 @@ export class Orchestrator {
       let finalResult = null;
       const pushResult = (r) => { finalResult = r; results.push(r); };
       // v1.3.20: read-only reviewer waiting on a single writer pauses BEFORE taking any worker slot.
-      if (item.readOnly === true && Number.isInteger(item.waitForIndex) && item.waitForIndex >= 0 && item.waitForIndex < items.length) {
+      // v1.3.35: a build / ship job kept separate from its fix job (planWave waitForWriter) waits the same way.
+      const validDep = (d) => Number.isInteger(d) && d >= 0 && d < items.length && d !== idx;
+      const depIdxs = item.readOnly === true
+        ? (validDep(item.waitForIndex) ? [item.waitForIndex] : [])
+        : (item.waitForWriter === true ? [...new Set((Array.isArray(item.waitForIndices) ? item.waitForIndices : [item.waitForIndex]).filter(validDep))] : []);
+      if (depIdxs.length) {
         if (stopRequested() || this.store.getProtocol() === "end_now") {
           await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
         }
         this.safeUpsertWorker({ id: workerId, waitReason: "Waiting for writer bee to finish" });
-        let depRes = null;
-        try { depRes = await waitForDep(item.waitForIndex, workerId); } catch {
-          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+        const deps = [];
+        for (const d of depIdxs) {
+          let depRes = null;
+          try { depRes = await waitForDep(d, workerId); } catch {
+            await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+          }
+          deps.push(depRes);
         }
         if (stopRequested() || this.store.getProtocol() === "end_now") {
           await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
         }
-        if (!depRes?.ok || depRes.blocked || depRes.stopped) {
+        if (deps.some((depRes) => !depRes?.ok || depRes.blocked || depRes.stopped)) {
           done();
           blocked(item, workerId, "skipped: writer bee did not finish cleanly");
           settledSignals[idx]?.resolve(results[results.length - 1] || null);
           return;
         }
-        if (depRes.worktree?.cwd && fs.existsSync(depRes.worktree.cwd)) {
-          item = { ...item, reviewCwd: depRes.worktree.cwd };
-        }
+        // Run in the writer's (unmerged) worktree so a reviewer / ship bee sees the finished edits; only when unambiguous.
+        const depCwds = [...new Set(deps.map((r) => r?.worktree?.cwd).filter((c) => c && fs.existsSync(c)))];
+        if (depCwds.length === 1) item = { ...item, reviewCwd: depCwds[0] };
       }
       for (;;) {
         if (stopRequested()) { await bail(); return; }
@@ -2681,7 +2704,14 @@ export class Orchestrator {
     return text ? `${text}\n\n(${r.error})` : String(r.error);
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null, unmergedWorktrees = [] }) {
+  /** v1.3.35: byte budget for a Queen prompt body (the CLI's stdin cap minus the suggestion line runQueen appends). */
+  queenPromptBytes(runHint) {
+    const cap = cliPromptMaxBytes(runHint);
+    if (!Number.isFinite(cap)) return Infinity;
+    return Math.max(0, cap - (this.suggestionsOn() ? Buffer.byteLength(SUGGEST_PROMPT_HINT, "utf8") + 2 : 0));
+  }
+
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null, unmergedWorktrees = [], maxBytes = Infinity }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
@@ -2758,7 +2788,9 @@ export class Orchestrator {
         : "Any DISPATCH_PLAN here is NOT started automatically: use [] unless a real defect needs a fix, and then say so in REPLY_TO_USER so the user can ask for it.",
       QUEEN_FORMAT, "", REVIEW_SCORES_FORMAT,
     );
-    return parts.join("\n");
+    // v1.3.35: hard byte cap - the context frame is clipped first, the review digest + format rules stay at the end
+    const [ctxPart, ...rest] = parts;
+    return fitPromptBytes(ctxPart, rest.join("\n"), maxBytes, "\n");
   }
 
   applyOps(project, plannedOps, threadId) {
@@ -2923,7 +2955,7 @@ export class Orchestrator {
   stoppedQueen(threadId, q, turn) {
     const parsed = parseQueenOutput(q.text || "");
     const partial = String(parsed.reply || "").trim();
-    if (partial) this.store.addMessage(threadId, { role: "queen", text: `${partial}\n\n_(stopped)_`, meta: { providerId: q.providerId, raw: q.text, dispatch: [], stopped: true, ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+    if (partial) this.store.addMessage(threadId, { role: "queen", text: `${partial}\n\n_(stopped)_`, meta: { providerId: q.providerId, dispatch: [], stopped: true, ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
     else if (!turn?.stopped) this.store.addMessage(threadId, { role: "system", text: "Queen Bee stopped." });
     this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
     return { ok: false, stopped: true, dispatched: 0, ignoredDispatch: parsed.dispatch.length };
@@ -3041,7 +3073,7 @@ export class Orchestrator {
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
     let lastContext = null;
-    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => { lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") }); return `${lastContext}\n\n${tail}`; };
+    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => { lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") }); return fitPromptBytes(lastContext, tail, this.queenPromptBytes(runHint)); };
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
 
     let results = [];
@@ -3061,7 +3093,7 @@ export class Orchestrator {
       }
       const parsed = parseQueenOutput(q.text);
       if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
-      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, raw: q.text, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
       if (parsed.dispatch.length && this.store.getProtocol() === "end_now") blockedBy.push({ kind: "switch_protocol", label: "Switch END NOW back to Normal so the planned bees can start", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but END NOW blocks all new work.` });
@@ -3089,7 +3121,7 @@ export class Orchestrator {
       }
       const parsed = parseQueenOutput(q.text);
       if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
-      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, raw: q.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
       this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
@@ -3188,8 +3220,9 @@ export class Orchestrator {
       }
       lines.push("", "## New message from the user");
     }
-    lines.push(text);
-    return lines.join("\n");
+    // v1.3.35: hard per-CLI byte cap - the frame / history is clipped in the middle first, the user's message stays last
+    if (!lines.length) return String(text ?? "");
+    return fitPromptBytes(lines.join("\n"), String(text ?? ""), cliPromptMaxBytes(runHint), "\n");
   }
 
   /**
@@ -3419,7 +3452,7 @@ export class Orchestrator {
     const excludeIds = new Set(msgId ? [msgId] : []);
     const ctxBuild = typeof context === "function" ? ({ resuming, runHint }) => context({ resuming, runHint, excludeIds }) : async () => String(context || "");
     const tier = chooseQueenTier({ kind: "failure_review", text: userText, enabled: this.fastCoordinatorOn() });
-    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint }), userText, results: [result], failurePending: pending }) });
+    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
     if (turn?.stopped || (rv.stopped && !rv.text)) return;
     if (typeof context?.commit === "function") context.commit(rv);
     if (!rv.text) {
@@ -3428,7 +3461,7 @@ export class Orchestrator {
     }
     const parsed = parseQueenOutput(rv.text);
     result.earlyFailureDispatch = parsed.dispatch;
-    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, raw: rv.text, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv) }, usage: rv.usage });
+    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv) }, usage: rv.usage });
     this.recordReviews([result], parsed, rv.providerId);
   }
 
@@ -3535,7 +3568,7 @@ export class Orchestrator {
       buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({
         context: await ctxBuild({ resuming, runHint }), userText, results: reviewTargets, userStopped: userStoppedCount,
         autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
-        audit: results?.audit || null, unmergedWorktrees,
+        audit: results?.audit || null, unmergedWorktrees, maxBytes: this.queenPromptBytes(runHint),
       }),
     });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
@@ -3570,7 +3603,7 @@ export class Orchestrator {
       }
       const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false;
       const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
-      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, raw: rv.text, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
+      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
       this.recordReviews(reviewTargets, parsed, rv.providerId);
       if (repeatedBlocker) {

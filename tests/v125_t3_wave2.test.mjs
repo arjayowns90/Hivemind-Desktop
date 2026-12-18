@@ -608,7 +608,7 @@ describe("5. bonus fixes", () => {
         calls.push(opts);
         if (opts.provider.id === "codex") return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: `did ${opts.prompt.includes("Task A") ? "A" : "B"}`, steps: [] }) };
         if (!opts.prompt.includes("## Worker results")) return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: 'REPLY_TO_USER:\nGo.\nDISPATCH_PLAN:\n[{"task":"Task A","provider":"codex"},{"task":"Task B","provider":"codex"}]', steps: [] }) };
-        const wa = /### [^\n]+ · codex · ok\nWorker id: (w_\S+)\nTask: Task A/.exec(opts.prompt)[1]; // v1.2.15: the heading is the bee name, the id has its own line
+        const wa = /### [^\n]+ · codex · ok\nWorker id: (w_\S+)\n(?:Routing: [^\n]*\n)?Task: Task A/.exec(opts.prompt)[1]; // v1.2.15: the heading is the bee name, the id has its own line
         return { runId: `r${calls.length}`, promise: Promise.resolve({ ok: true, text: `REPLY_TO_USER:\nReviewed.\nDISPATCH_PLAN:\n[]\nREVIEW_SCORES:\n\`\`\`json\n[{"workerId":"${wa}","score":9,"verdict":"approve","notes":"clean diff"}]\n\`\`\``, steps: [] }) };
       },
     });

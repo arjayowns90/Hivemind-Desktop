@@ -331,7 +331,8 @@ test("Direct Bee Steering: append on a queued bee, follow-up & interrupt on a bu
   // B launches with the appended steering in its brief
   await waitFor(() => codexCalls().length === 4, { what: "B launch" });
   const bCall = codexCalls()[3];
-  assert.match(bCall.prompt, /Task B write docs\n\n## Extra instructions from the user \(steering\)\nAlso add a usage example/);
+  // v1.3.9: the worker speed rules sit between the task and the steering notes
+  assert.match(bCall.prompt, /Task B write docs\n(?:\n## SPEED & FOCUS RULES[^\n]*\n(?:- [^\n]*\n)+)?\n## Extra instructions from the user \(steering\)\nAlso add a usage example/);
   runs.get(bCall.runId)({ ok: true, text: "B done", steps: [] });
   await waitFor(() => calls.filter((c) => c.provider.id === "fable").length === 2, { what: "Queen review" });
   await waitFor(() => s.app.store.getWorker(B.id).status === "done" && s.app.store.getWorker(A.id).status === "done", { what: "both done" });

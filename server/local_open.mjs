@@ -93,6 +93,14 @@ export function resolveLocalPath(raw, { baseDir = null, attachmentsDir = null, p
   return abs;
 }
 
+/**
+ * v1.3.35: true for a UNC / network / device path (\\server\share, //server/share, \\?\UNC\..., \\.\...). Touching one
+ * makes Windows open an SMB connection (possible credential leak), so local-path routes refuse them outright.
+ */
+export function isUncPath(p) {
+  return typeof p === "string" && /^[\\/]{2}/.test(p.trim());
+}
+
 /** { isFile, isDir, size } or throws 404. */
 export function statTarget(abs, { statImpl = fs.statSync } = {}) {
   let st;
@@ -153,7 +161,7 @@ export const VIZ_EXTENSIONS = Object.freeze([".html", ".htm"]);
 export const VIZ_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts";
 
 // v1.3.0 hardened app shell CSP: no inline scripts, no external images, no plugins/objects, no base-uri hijacking.
-export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'";
+export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /** Folders a visualization may live in: <home>/.codex/visualizations, <home>/.gemini/antigravity/brain + project folders. */
 export function vizRoots({ homeDir, projectPaths = [] } = {}) {
@@ -327,8 +335,17 @@ export async function validateFaviconUrl(raw, { lookupImpl = dns.promises.lookup
   return u.toString();
 }
 
-/** Fetch an external favicon safely: validates initial URL + every redirect hop, raster image only, max 64 KB. */
-export async function fetchSafeFavicon(raw, { fetchImpl = globalThis.fetch, lookupImpl = dns.promises.lookup, timeoutMs = 5000 } = {}) {
+/** v1.3.35: hard ceiling for a caller-supplied fetchSafeFavicon maxBytes (the Browser image-fetch route asks for 8 MB). */
+export const FAVICON_FETCH_HARD_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Fetch an external favicon / image safely: validates initial URL + every redirect hop, raster image only. Size cap =
+ * `maxBytes` when given (a positive finite number, clamped to FAVICON_FETCH_HARD_MAX_BYTES), else 64 KB.
+ */
+export async function fetchSafeFavicon(raw, { fetchImpl = globalThis.fetch, lookupImpl = dns.promises.lookup, timeoutMs = 5000, maxBytes = FAVICON_MAX_BYTES } = {}) {
+  const want = Number(maxBytes);
+  const limit = Number.isFinite(want) && want > 0 ? Math.min(Math.floor(want), FAVICON_FETCH_HARD_MAX_BYTES) : FAVICON_MAX_BYTES;
+  const limitLabel = limit >= 1024 * 1024 ? `${Math.round(limit / (1024 * 1024))} MB` : `${Math.round(limit / 1024)} KB`;
   let cur = await validateFaviconUrl(raw, { lookupImpl });
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -356,9 +373,9 @@ export async function fetchSafeFavicon(raw, { fetchImpl = globalThis.fetch, look
         throw httpError(415, "favicon is not a supported image type");
       }
       const cl = Number(res.headers?.get?.("content-length"));
-      if (Number.isFinite(cl) && cl > FAVICON_MAX_BYTES) {
+      if (Number.isFinite(cl) && cl > limit) {
         try { await res.body?.cancel?.(); } catch { /* ignore */ }
-        throw httpError(413, "favicon exceeds 64 KB limit");
+        throw httpError(413, `favicon exceeds ${limitLabel} limit`);
       }
       const chunks = [];
       let total = 0;
@@ -368,15 +385,15 @@ export async function fetchSafeFavicon(raw, { fetchImpl = globalThis.fetch, look
           const { done, value } = await reader.read();
           if (done) break;
           total += value.byteLength;
-          if (total > FAVICON_MAX_BYTES) {
+          if (total > limit) {
             try { await reader.cancel(); } catch { /* ignore */ }
-            throw httpError(413, "favicon exceeds 64 KB limit");
+            throw httpError(413, `favicon exceeds ${limitLabel} limit`);
           }
           chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
         }
       } else {
         const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length > FAVICON_MAX_BYTES) throw httpError(413, "favicon exceeds 64 KB limit");
+        if (buf.length > limit) throw httpError(413, `favicon exceeds ${limitLabel} limit`);
         chunks.push(buf);
       }
       return { contentType: rawCt, body: Buffer.concat(chunks) };

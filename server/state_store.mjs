@@ -623,10 +623,11 @@ export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starti
 
 // ---------------------------------------------------------------- v1.2.30 unlimited finished bee history
 /**
- * Sanity ceiling for state.workers. Finished bee history used to be cut to the newest 200 records on every upsert;
- * it is now kept in full. Only a runaway list past this ceiling drops its oldest FINISHED records (never a live one).
+ * Ceiling for state.workers. Finished bee history used to be cut to the newest 200 records on every upsert; v1.2.30
+ * raised it to 25,000, which let state.json grow without bound (each record can hold 64 KB of output). v1.3.35 keeps
+ * the newest 500: past that, the oldest FINISHED records are dropped (never a live / queued one, never a chat message).
  */
-export const WORKER_HISTORY_MAX = 25_000;
+export const WORKER_HISTORY_MAX = 500; // v1.3.35: was 25_000 (state.json bloat); live / queued bees are never dropped
 export const WORKER_TIME_FIELDS = Object.freeze(["startedAt", "endedAt", "finishedAt", "updatedAt", "queuedAt"]);
 /** A worker timestamp (epoch ms number, digit string or ISO string) as epoch ms; 0 when missing / unparseable. */
 export function workerTimeMs(v) {
@@ -825,6 +826,40 @@ export function writeFileAtomic(p, data, renameOpts = {}) {
 }
 
 export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.stringify(obj, null, 2), renameOpts); }
+
+// ---------------------------------------------------------------- v1.3.35 state.json size + rolling last-good backup
+/** Suffix of the rolling last-good copy of state.json (refreshed at most once per LAST_GOOD_INTERVAL_MS). */
+export const LAST_GOOD_SUFFIX = ".last-good.bak";
+export const LAST_GOOD_INTERVAL_MS = 5 * 60 * 1000;
+/** Marker written by v2.0 after a verified SQLite migration; v1.x refuses to load/overwrite stale state.json when present. */
+export const V2_MARKER_FILE = "v2_migrated.marker";
+
+/**
+ * Before a new state.json replaces the current one, copy the current file to `<file>.last-good.bak` when that copy is
+ * missing or older than `intervalMs`. Only a file that still parses as a JSON object is copied, so a corrupt primary
+ * never overwrites a good backup. Best effort: never throws. Returns true when a copy was made.
+ */
+export function refreshLastGoodBackup(p, { now = Date.now, intervalMs = LAST_GOOD_INTERVAL_MS } = {}) {
+  const bak = `${p}${LAST_GOOD_SUFFIX}`;
+  try {
+    if (!fs.existsSync(p)) return false;
+    let age = Infinity;
+    try { age = now() - fs.statSync(bak).mtimeMs; } catch { age = Infinity; }
+    if (age >= 0 && age < intervalMs) return false;
+    const raw = fs.readFileSync(p, "utf8");
+    const data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+    writeFileAtomic(bak, raw);
+    return true;
+  } catch { return false; }
+}
+
+/** state.json is written compact (no indentation): the same data at a fraction of the bytes on every save. */
+export function writeStateJsonAtomic(p, obj, { renameOpts, now, intervalMs } = {}) {
+  const data = JSON.stringify(obj);
+  refreshLastGoodBackup(p, { now, intervalMs });
+  writeFileAtomic(p, data, renameOpts);
+}
 
 /** v1.2.7: placeholder titles a thread's first user message replaces (case-insensitive, trimmed). */
 export const PLACEHOLDER_TITLES = Object.freeze(["new chat", "untitled", "untitled chat", ""]);
@@ -1461,8 +1496,18 @@ export class StateStore {
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
+    // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
+    if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
+      throw new Error(`Data folder already migrated to Hivemind Desktop v2.0 (${V2_MARKER_FILE}). Launch v2.0+ instead of v1.x.`);
+    }
     const loaded = loadJsonWithRecovery(this.statePath);
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
+    // v1.3.35: a corrupt state.json (already copied to .corrupt.bak) falls back to the rolling last-good copy before
+    // starting empty, so a damaged write never silently costs the user their chats.
+    if (loaded.status === "corrupt") {
+      const lastGood = loadJsonWithRecovery(`${this.statePath}${LAST_GOOD_SUFFIX}`);
+      if (lastGood.status === "ok") { loaded.data = lastGood.data; this.recovery.restoredFromLastGood = true; }
+    }
     const saved = loaded.data;
     const base = freshState();
     // v1.2.26 audit R4: a non-object settings value ("abc" / [1, 2]) used to be spread in character by character
@@ -1657,7 +1702,12 @@ export class StateStore {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     this.saveDirty = false;
     const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
-    writeJsonAtomic(this.statePath, diskState);
+    try {
+      writeStateJsonAtomic(this.statePath, diskState);
+    } catch (e) {
+      this.saveDirty = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
+      throw e;
+    }
   }
 
   /** Coalesce rapid non-transition disk writes (e.g. streaming worker updates) into one atomic flush. */
@@ -1668,7 +1718,7 @@ export class StateStore {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       if (!this.saveDirty) return;
-      try { this.save(); } catch { /* reported on next explicit save */ }
+      try { this.save(); } catch { this.saveDirty = true; /* v1.3.35: kept dirty; retried by the next save / flush() */ }
     }, this.saveDebounceMs);
     this.saveTimer.unref?.();
   }

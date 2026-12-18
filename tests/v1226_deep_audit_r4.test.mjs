@@ -209,7 +209,8 @@ describe("R4-4. Tauri shell hardening (source guards; logic covered by `cargo te
   test("exit during boot reaps the backend; RunEvent::Exit sets the flag first", () => {
     assert.match(lib, /exiting: AtomicBool/);
     assert.match(lib, /RunEvent::Exit = event \{\s*handle\.state::<Shell>\(\)\.exiting\.store\(true/);
-    assert.ok((lib.match(/if shell\.exiting\.load\(Ordering::SeqCst\) \{\s*kill_backend\(&app\);\s*return;/g) || []).length >= 2);
+    // the boot gates now take `app: &AppHandle` (kill_backend(app)) and return None / Gate::Exited instead of a bare return
+    assert.ok((lib.match(/if shell\.exiting\.load\(Ordering::SeqCst\) \{\s*kill_backend\(&?app\);\s*return(?: None| Gate::Exited)?;/g) || []).length >= 2);
   });
   test("exec-hidden relay with no target exits 2 instead of launching the GUI; Rust unit tests exist", () => {
     assert.match(main, /fn parse_exec_hidden\(args: &\[std::ffi::OsString\]\)/);

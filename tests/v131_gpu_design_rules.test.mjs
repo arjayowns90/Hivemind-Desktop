@@ -30,6 +30,9 @@ describe("GPU Safety & Design Rules Bible Guard (docs/DESIGN_RULES.md)", () => {
       { name: "WM_NCPAINT override", re: /\bWM_NCPAINT\b/ },
       { name: "Input.synthesizePinchGesture", re: /Input\.synthesizePinchGesture/ },
       { name: "Global '*' WebResourceRequested filter", re: /AddWebResourceRequestedFilter\s*\(\s*w!\(\s*"\*"\s*\)/ },
+      // v1.3.35: the same global filter spelled through an HSTRING (inline or via a variable) is banned too
+      { name: "Global '*' WebResourceRequested filter (HSTRING)", re: /AddWebResourceRequestedFilter\s*\(\s*(?:&\s*)?(?:PCWSTR\s*\(\s*)?(?:&\s*)?HSTRING::from\(\s*"\*"\s*\)/ },
+      { name: "HSTRING::from(\"*\") wildcard (global resource filter)", re: /HSTRING::from\(\s*"\*"\s*\)/ },
     ];
     for (const file of rustFiles()) {
       for (const rule of banned) {
@@ -55,6 +58,26 @@ describe("GPU Safety & Design Rules Bible Guard (docs/DESIGN_RULES.md)", () => {
         assert.notEqual(w.transparent, true, "main window must stay opaque (never transparent: true)");
       }
     }
+  });
+
+  test("v1.3.35: no :hover rule in web/*.css toggles backdrop-filter or will-change (GPU layer churn)", () => {
+    const cssFiles = fs.readdirSync(path.join(ROOT, "web")).filter((f) => f.endsWith(".css"));
+    assert.ok(cssFiles.includes("styles.css"), "web/styles.css is scanned");
+    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+    const bad = [];
+    for (const f of cssFiles) {
+      const css = read("web", f).replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const m of css.matchAll(ruleRe)) {
+        const selector = m[1].trim();
+        if (!/:hover\b/.test(selector)) continue;
+        if (/(?:^|[;{\s])(?:-webkit-)?(?:backdrop-filter|will-change)\s*:/.test(m[2])) bad.push(`web/${f}: ${selector.replace(/\s+/g, " ").slice(0, 120)}`);
+      }
+    }
+    assert.deepEqual(bad, [], `BANNED hover layer churn (backdrop-filter / will-change on :hover):\n${bad.join("\n")}`);
+    // the scanner itself catches the pattern it guards against
+    const probe = ".x:hover { color: red; will-change: transform }\n.y { backdrop-filter: blur(4px) }\n@media (min-width: 1px) { .z:hover{backdrop-filter:blur(2px)} }";
+    const hits = [...probe.matchAll(ruleRe)].filter((m) => /:hover\b/.test(m[1]) && /(?:^|[;{\s])(?:-webkit-)?(?:backdrop-filter|will-change)\s*:/.test(m[2])).length;
+    assert.equal(hits, 2, "probe: both :hover rules flagged, the plain .y rule is not");
   });
 
   test("hardwareAcceleration defaults to true (never forced off)", () => {

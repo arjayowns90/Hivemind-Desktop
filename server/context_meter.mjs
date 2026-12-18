@@ -133,23 +133,104 @@ export function historyBudgetTokens(limitTokens, frameTokens = 0) {
 /** Largest single-message cost (tokens) inside a history budget. */
 export const messageCapTokens = (budgetTokens) => Math.min(Math.max(0, Math.floor(budgetTokens)), Math.max(MIN_MESSAGE_CAP_TOKENS, Math.floor(budgetTokens * MAX_MESSAGE_SHARE)));
 
+/**
+ * v1.3.35: String#slice that never splits a UTF-16 surrogate pair (an emoji cut in half turns into U+FFFD on the
+ * wire). A boundary that falls between a high and a low surrogate moves INWARD (the half pair is dropped), so the
+ * result is never longer than the plain slice. Same argument rules as String#slice (negative = from the end).
+ */
+export function safeSlice(str, start = 0, end = undefined) {
+  const t = String(str ?? "");
+  const len = t.length;
+  const norm = (v, dflt) => {
+    if (v === undefined) return dflt;
+    const n = Math.trunc(Number(v) || 0);
+    return n < 0 ? Math.max(0, len + n) : Math.min(n, len);
+  };
+  let a = norm(start, 0); let b = norm(end, len);
+  if (b <= a) return "";
+  const splits = (i) => i > 0 && i < len && /[\uD800-\uDBFF]/.test(t[i - 1]) && /[\uDC00-\uDFFF]/.test(t[i]);
+  if (splits(a)) a++;
+  if (splits(b)) b--;
+  return b > a ? t.slice(a, b) : "";
+}
+
 const CLIP_MARK = (n) => `\n…[${n.toLocaleString("en-US")} chars clipped to fit the Context budget]…\n`;
-/** Keep the head and tail of `text` so the result is exactly `maxChars` long (unchanged when it already fits). */
+/** Keep the head and tail of `text` so the result is at most `maxChars` long (unchanged when it already fits). */
 export function clipMiddle(text, maxChars) {
   const t = String(text || ""); const max = Math.max(0, Math.floor(maxChars));
   if (t.length <= max) return t;
   const mark = CLIP_MARK(t.length - max);
-  if (max <= mark.length + 2) return t.slice(0, max);
+  if (max <= mark.length + 2) return safeSlice(t, 0, max);
   const keep = max - mark.length; const head = Math.ceil(keep * 0.6);
-  return `${t.slice(0, head)}${mark}${t.slice(t.length - (keep - head))}`;
+  return `${safeSlice(t, 0, head)}${mark}${safeSlice(t, t.length - (keep - head))}`;
 }
 
-const flat = (v, max) => String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
+const utf8Len = (s) => Buffer.byteLength(s, "utf8");
+/** Longest prefix of `t` (surrogate-safe) whose UTF-8 size is <= maxBytes. */
+function prefixWithinBytes(t, maxBytes) {
+  if (maxBytes <= 0) return "";
+  if (utf8Len(t) <= maxBytes) return t;
+  let lo = 0; let hi = Math.min(t.length, maxBytes);
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (utf8Len(safeSlice(t, 0, mid)) <= maxBytes) lo = mid; else hi = mid - 1; }
+  return safeSlice(t, 0, lo);
+}
+/** Longest suffix of `t` (surrogate-safe) whose UTF-8 size is <= maxBytes. */
+function suffixWithinBytes(t, maxBytes) {
+  if (maxBytes <= 0) return "";
+  if (utf8Len(t) <= maxBytes) return t;
+  let lo = 0; let hi = Math.min(t.length, maxBytes);
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (utf8Len(safeSlice(t, t.length - mid)) <= maxBytes) lo = mid; else hi = mid - 1; }
+  return lo ? safeSlice(t, t.length - lo) : "";
+}
+
+const BYTE_CLIP_MARK = (n) => `\n…[${n.toLocaleString("en-US")} bytes clipped to fit this CLI's prompt size limit]…\n`;
+/**
+ * v1.3.35: byte-aware clipMiddle. Keeps `headShare` of the budget from the start and the rest from the end, so the
+ * UTF-8 size of the result is <= maxBytes (never splitting a character). Unchanged when it already fits.
+ */
+export function clipMiddleBytes(text, maxBytes, { headShare = 0.6 } = {}) {
+  const t = String(text ?? ""); const max = Math.max(0, Math.floor(Number(maxBytes) || 0));
+  const total = utf8Len(t);
+  if (total <= max) return t;
+  const mark = BYTE_CLIP_MARK(total - max);
+  const markBytes = utf8Len(mark);
+  if (max <= markBytes + 8) return prefixWithinBytes(t, max);
+  const keep = max - markBytes;
+  const share = Math.min(1, Math.max(0, Number(headShare) || 0));
+  const head = prefixWithinBytes(t, Math.floor(keep * share));
+  const tail = suffixWithinBytes(t, keep - utf8Len(head));
+  return `${head}${mark}${tail}`;
+}
+
+/**
+ * v1.3.35 HARD prompt byte cap. `head` = the context frame (rules, skills, board, history), `tail` = what must reach
+ * the model intact at the very end (the user's new message / review digest + format instructions). When the whole
+ * prompt is over `maxBytes`, the MIDDLE of the frame is clipped first (its opening header and its newest end stay);
+ * only a tail that alone cannot fit is middle-clipped itself (keeping its start and its trailing instructions).
+ * The UTF-8 size of the result is always <= maxBytes. Infinity / non-finite maxBytes returns the plain join.
+ */
+export function fitPromptBytes(head, tail, maxBytes, sep = "\n\n") {
+  const h = String(head ?? ""); const tl = String(tail ?? ""); const s = String(sep ?? "");
+  const joined = `${h}${s}${tl}`;
+  if (!Number.isFinite(maxBytes)) return joined;
+  const max = Math.max(0, Math.floor(maxBytes));
+  if (utf8Len(joined) <= max) return joined;
+  const sepBytes = utf8Len(s);
+  // the frame keeps at least a small header (protocol + format) when it can; the rest of the budget goes to the tail
+  const headMin = Math.min(utf8Len(h), Math.max(0, Math.min(4096, Math.floor(max * 0.15))));
+  let t2 = tl;
+  if (utf8Len(t2) > max - sepBytes - headMin) t2 = clipMiddleBytes(t2, Math.max(0, max - sepBytes - headMin), { headShare: 0.3 });
+  const h2 = clipMiddleBytes(h, Math.max(0, max - sepBytes - utf8Len(t2)), { headShare: 0.4 });
+  const out = `${h2}${s}${t2}`;
+  return utf8Len(out) <= max ? out : clipMiddleBytes(out, max, { headShare: 0.2 });
+}
+
+const flat = (v, max) => safeSlice(String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim(), 0, max);
 /** One Queen / Fast Coordinator history line ([worker] output clipped: the review digest carries the full batch). */
 export function queenHistoryLine(m) {
   if (m?.role !== "worker") return `[${m?.role}] ${String(m?.text ?? "")}`;
   const t = flat(m.text, HISTORY_WORKER_CHARS + 1);
-  return `[worker] ${t.length > HISTORY_WORKER_CHARS ? `${t.slice(0, HISTORY_WORKER_CHARS)} …[clipped - full output on the worker record]` : t}`;
+  return `[worker] ${t.length > HISTORY_WORKER_CHARS ? `${safeSlice(t, 0, HISTORY_WORKER_CHARS)} …[clipped - full output on the worker record]` : t}`;
 }
 /** One Direct-model handoff history line ("[role · model] text"). */
 export const directHistoryLine = (m) => `[${m?.role}${m?.meta?.modelLabel ? ` · ${flat(m.meta.modelLabel, 60)}` : ""}] ${String(m?.text ?? "")}`;
@@ -216,7 +297,7 @@ export function packHistory(messages, { budgetTokens = 0, maxBytes = Infinity, r
       if (lb > byteCap && byteCap >= 256) {
         if (!costsOnly) {
           line = clipMiddle(line, Math.max(64, Math.floor(byteCap * 0.85)));
-          while (Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0) > byteCap && line.length > 16) line = line.slice(0, Math.floor(line.length * 0.85));
+          while (Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0) > byteCap && line.length > 16) line = safeSlice(line, 0, Math.floor(line.length * 0.85));
         }
         lb = Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0);
         clipped++;
@@ -311,7 +392,7 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
 
 const oneLine = (s, max = 160) => {
   const t = String(s || "").replace(/\s+/g, " ").trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  return t.length > max ? `${safeSlice(t, 0, max - 1)}…` : t;
 };
 export const COMPACT_MAX_BULLETS = 40;
 const BULLET_RE = /^- \[[a-z]+\] /;

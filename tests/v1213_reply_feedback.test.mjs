@@ -127,7 +127,8 @@ describe("v1.2.13 static: reply path + indicator wiring", () => {
   });
   test("SSE message -> immediate insert + render; Queen events never re-render the chat", () => {
     // v1.2.32: a live message for another (docked) thread re-renders the chat panes instead of the main chat
-    assert.match(app, /on\("message", \(m\) => \{ if \(insertLiveMessage\(S\.st\?\.messages, m\)\) whenIdle\("live", \(\) => \{ if \(m\.threadId === S\.threadId\) renderChat\(\); else renderChatPanes\(\); \}\); refreshSoon\(\); \}\);/);
+    // v1.3.29: the insert branch also marks an off-screen chat unread (multi-line block); render + refresh order unchanged
+    assert.match(app, /on\("message", \(m\) => \{\s*if \(insertLiveMessage\(S\.st\?\.messages, m\)\) \{\s*whenIdle\("live", \(\) => \{ if \(m\.threadId === S\.threadId\) renderChat\(\); else renderChatPanes\(\); \}\);\s*(?:\/\/[^\n]*\n\s*)?if \(!POPOUT && shouldMarkUnread\(m, [^\n]*\) setThreadUnread\(m\.threadId, true\);\s*\}\s*refreshSoon\(\);\s*\}\);/);
     assert.doesNotMatch(app, /\["approval", "message",/);
     assert.match(app, /if \(d\.role !== "queen" && d\.threadId === S\.threadId\)/);
     assert.match(read("server", "orchestrator.mjs"), /this\.emit\("worker_event", \{ workerId, threadId, providerId: provider\.id, (?:model: [^,]+, )?role, event:/);

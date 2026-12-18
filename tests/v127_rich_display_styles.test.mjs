@@ -560,7 +560,7 @@ describe("8. final UI refinements (pinned + New chat, slim borderless labels, em
     assert.match(css, /\.dock-head:not\(\[data-single\]\) \.dock-tab\.on \{ color: var\(--text\); \}/, "2+ stacked tabs keep slim inline labels");
     const dock = read("web", "flex_dock.js");
     assert.match(dock, /if \(node\.panels\.length === 1\) head\.dataset\.single = "";/);
-    assert.match(dock, /class="dock-act" data-popout="\$\{node\.active\}"[^>]*>↗<\/button>/);
+    assert.match(dock, /class="dock-act" data-popout="\$\{esc\(node\.active\)\}"[^>]*>↗<\/button>/);
     // Live Usage chips + Minimal toggle + ↗ stay inline on the same slim line
     assert.match(css, /\.dock-head\.has-extras \.dock-acts \{ flex: 1 1 auto; min-width: 0; justify-content: flex-end;/);
     assert.match(dock, /acts\.prepend\(extra\.el\); head\.classList\.add\("has-extras"\)/);

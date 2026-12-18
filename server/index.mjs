@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -135,8 +135,9 @@ export function resolveLocalAttachmentPaths(rawPaths) {
   const items = [];
   for (const raw of rawPaths.slice(0, 6)) {
     const p = String(raw || "").trim();
-    if (!p || p.includes("\0") || !path.isAbsolute(p)) continue;
+    if (!p || p.includes("\0") || !path.isAbsolute(p) || isUncPath(p)) continue; // v1.3.35: never touch UNC paths
     const resolved = path.resolve(p);
+    if (isUncPath(resolved)) continue;
     let st;
     try { st = fs.statSync(resolved); } catch { continue; }
     const name = path.basename(resolved) || resolved;
@@ -1951,6 +1952,8 @@ export async function startServer({
       // v1.3.17: classify dropped/picked local disk paths without uploading videos/audio/large files
       if (m === "POST" && p === "/api/attachments/resolve-paths") {
         const body = await readBody(req, 64 * 1024);
+        // v1.3.35: a UNC / network path would make Windows open an SMB connection; refuse the whole request
+        if (Array.isArray(body?.paths) && body.paths.slice(0, 6).some((x) => isUncPath(String(x || "")))) return send(res, 400, { error: "network (UNC) paths are not allowed" });
         return send(res, 200, { items: resolveLocalAttachmentPaths(body?.paths) });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
@@ -2451,7 +2454,9 @@ export async function startServer({
           const rawPath = String(body?.path || "").trim();
           const mode = body?.mode === "reveal" ? "reveal" : "open";
           if (!rawPath || !path.isAbsolute(rawPath)) return send(res, 400, { error: "absolute file path required" });
+          if (isUncPath(rawPath)) return send(res, 400, { error: "network (UNC) paths are not allowed" }); // v1.3.35
           const resolved = path.resolve(rawPath);
+          if (isUncPath(resolved)) return send(res, 400, { error: "network (UNC) paths are not allowed" });
           if (!fs.existsSync(resolved)) return send(res, 404, { error: "downloaded file no longer exists on disk" });
           if (mode === "open" && isBlockedTarget(resolved)) {
             return send(res, 403, { error: "executable downloads cannot be auto-launched; use Show in folder instead" });

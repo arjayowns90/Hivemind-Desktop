@@ -68,7 +68,9 @@ describe("v1.2.29 attached images wrap along a row (real headless Chrome 1440x90
 
       page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1440, height: 900 });
       await page.evaluate(WIDE_CHAT_JS);
-      await page.waitFor(`document.querySelectorAll("#chatList .att-tiles.att-large").length === 2 && [...document.querySelectorAll("#chatList .att-tiles img")].every((i) => i.complete && i.naturalWidth > 0)`, 20000);
+      // the chat rests near the newest turn, so the oldest tiles sit above the nested scroller where loading="lazy"
+      // never fetches them: flip the tiles to eager (re-applied each poll, survives a re-render) before measuring
+      await page.waitFor(`(() => { const imgs = [...document.querySelectorAll("#chatList .att-tiles img")]; for (const i of imgs) if (i.loading !== "eager") i.loading = "eager"; return document.querySelectorAll("#chatList .att-tiles.att-large").length === 2 && imgs.every((i) => i.complete && i.naturalWidth > 0); })()`, 20000);
       await page.evaluate(`(() => { document.querySelectorAll(".dock-undo").forEach((c) => { c.hidden = true; }); const t = document.getElementById("tooltip"); if (t) t.hidden = true; return true; })()`);
       await sleep(400);
 

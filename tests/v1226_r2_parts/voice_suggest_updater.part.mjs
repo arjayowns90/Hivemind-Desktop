@@ -6,7 +6,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareVersions, parseRepo, normalizeUpdateSettings, safeReleaseUrl, createUpdateChecker, UPDATE_CACHE_MS } from "../../server/updater.mjs";
+import { compareVersions, parseRepo, normalizeUpdateSettings, safeReleaseUrl, createUpdateChecker, UPDATE_CACHE_MS, UPDATE_ERROR_RETRY_MS } from "../../server/updater.mjs";
 import { createSuggestionStreamFilter, extractNextSuggestion } from "../../server/prompt_suggest.mjs";
 import { createVoiceService } from "../../server/voice.mjs";
 
@@ -65,7 +65,7 @@ describe("R2-C. voice + prompt suggest + updater: semver pre-release/build compa
     const local = `http://127.0.0.1:${srv.address().port}`;
     const fetchImpl = (url, opts) => { const u = new URL(url); return fetch(`${local}${u.pathname}`, opts); };
     let now = 5_000_000;
-    const u = createUpdateChecker({ currentVersion: "1.2.26", getSettings: () => ({ check: true, repo: "o/r" }), fetchImpl, now: () => now, env: {} });
+    const u = createUpdateChecker({ currentVersion: "1.2.26", getSettings: () => ({ check: true, repo: "o/r" }), fetchImpl, now: () => now, env: {}, cacheMs: 6 * 60 * 60 * 1000 }); // explicit long cache: errors still retry after UPDATE_ERROR_RETRY_MS
     const a = await u.check();
     assert.match(a.error, /503/); assert.equal(a.updateAvailable, false);
     now += 10 * 60 * 1000; // 10 minutes later
@@ -73,7 +73,7 @@ describe("R2-C. voice + prompt suggest + updater: semver pre-release/build compa
     assert.equal(hits, 2, "the error result was retried");
     assert.equal(b.error, null); assert.equal(b.updateAvailable, true); assert.equal(b.latest, "9.0.0");
     now += 10 * 60 * 1000; await u.check(); assert.equal(hits, 2, "a successful result keeps the full cache");
-    assert.ok(UPDATE_CACHE_MS > 10 * 60 * 1000);
+    assert.ok(UPDATE_ERROR_RETRY_MS <= 10 * 60 * 1000 && UPDATE_ERROR_RETRY_MS <= UPDATE_CACHE_MS, "errors never cache longer than successes");
   });
 
   test("suggestion stream filter is linear (a long reply in tiny chunks no longer blocks the event loop) and still never leaks a tag", () => {

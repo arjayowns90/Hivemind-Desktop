@@ -227,9 +227,14 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
 // ====================================================================================== 2. Headless Chrome E2E
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const SHELL_JS = `(() => {
-  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, bounds: null, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } }; let cb = null;
-  window.__fire = (payload) => cb && cb({ payload });
-  window.__TAURI_INTERNALS__ = { transformCallback: (f) => { cb = f; return 1; }, invoke: async (c, a = {}) => {
+  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, bounds: null, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } };
+  // every transformCallback gets its own id and plugin:event|listen keeps an ARRAY of handlers per event, like Tauri:
+  // the v1.3.19 drag-drop listeners register after the browser's and must not replace it
+  const cbs = new Map(); const listeners = {}; let nextCb = 1;
+  window.__listeners = listeners;
+  window.__fire = (payload) => { for (const id of listeners["browser-native-event"] || []) cbs.get(id)?.({ event: "browser-native-event", payload }); return true; };
+  window.__TAURI_INTERNALS__ = { transformCallback: (f) => { const id = nextCb++; cbs.set(id, f); return id; }, invoke: async (c, a = {}) => {
+    if (c === "plugin:event|listen") { (listeners[a.event] ||= []).push(a.handler); return a.handler; }
     if (!c.startsWith("browser_native_")) return c === "win_get_start_with_windows" ? false : null;
     const k = c.slice(15); n.calls.push([k, a]);
     if (k === "open") { n.pages[a.tabId] = { url: a.url, private: Boolean(a.private) }; n.active = a.tabId; n.wanted = a.visible !== false; n.bounds = { x: a.x, y: a.y, width: a.width, height: a.height }; return null; }
@@ -281,7 +286,9 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
 
     // Always-shown buttons ONLY (NO Go, NO inline star, NO overflow clutter)
     const barBtns = await ev(`[...document.querySelectorAll(".br-bar [data-br]")].map((b) => b.dataset.br)`);
-    assert.deepEqual(barBtns, ["back", "forward", "reload", "zoom-out", "zoom-reset", "zoom-in", "annotate", "more", "stop"]);
+    // v1.3.16: + the saved-login key (hidden until a vault entry matches the page) and the Google profile badge
+    assert.deepEqual(barBtns, ["back", "forward", "reload", "zoom-out", "zoom-reset", "zoom-in", "annotate", "vault-fill", "profile", "more", "stop"]);
+    assert.equal(await ev(`document.querySelector(".br-bar [data-br='vault-fill']").hidden`), true, "no saved login -> key hidden");
     assert.equal(await ev(`!!document.querySelector(".br-bar [data-br='go']")`), false, "Go button hidden");
     assert.equal(await ev(`!!document.querySelector(".br-bar .br-star")`), false, "inline star moved to •••");
 

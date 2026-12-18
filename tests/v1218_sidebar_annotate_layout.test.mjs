@@ -27,9 +27,9 @@ const APP = read("web", "app.js"); const CSS = read("web", "styles.css"); const 
 describe("v1.2.18 sidebar narrow / icon-rail markup + CSS", () => {
   test("group pills: chevron, badge and label are separate spans with a full-name tooltip; divider label wrapped", () => {
     assert.match(APP, /<button data-origin="hivemind" aria-expanded="\$\{!folded\}" data-tip="Hivemind \(\$\{model\.nativeCount\}\)"><span class="tg-chev" aria-hidden="true">/);
-    assert.match(APP, /<span class="tg-lbl">Hivemind \(\$\{model\.nativeCount\}\)<\/span><\/button>/);
+    assert.match(APP, /<span class="tg-lbl">Hivemind \(\$\{model\.nativeCount\}\)<\/span>(?:\$\{foldedUnreadHtml\([^\n]*?\)\})?<\/button>/); // v1.3.29: optional folded-unread dot
     assert.match(APP, /<button data-origin="\$\{esc\(origin\)\}" aria-expanded="\$\{!folded\}" data-tip="\$\{esc\(label\)\} \(\$\{items\.length\}\)"><span class="tg-chev"/);
-    assert.match(APP, /<span class="tg-lbl">\$\{esc\(label\)\} \(\$\{items\.length\}\)<\/span><\/button>/);
+    assert.match(APP, /<span class="tg-lbl">\$\{esc\(label\)\} \(\$\{items\.length\}\)<\/span>(?:\$\{foldedUnreadHtml\([^\n]*?\)\})?<\/button>/); // v1.3.29: optional folded-unread dot
     assert.match(APP, /<li class="sidebar-divider" role="separator" aria-label="Imported chats" data-tip="Imported chats"><span class="sd-lbl">Imported chats<\/span><\/li>/);
     assert.match(APP, /data-tip="\$\{esc\(p\.name\)\} \(\$\{threads\.length\} chat/, "project rows: name + chat count tooltip");
     assert.match(APP, /<span class="thr-ico" aria-hidden="true"><\/span>/, "thread rows carry the icon-rail dot");

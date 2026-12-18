@@ -34,7 +34,7 @@ describe("collapsible Hivemind (N) thread group", () => {
     // v1.2.18: chevron + label wrapped (.tg-chev / .tg-lbl) so narrow sidebars ellipsize inside the pill; full-name tooltip
     assert.match(RENDER, /<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="\$\{!folded\}" data-tip="Hivemind \(\$\{model\.nativeCount\}\)"><span class="tg-chev" aria-hidden="true">\$\{folded \? "▸" : "▾"\}<\/span><span class="cli-badge" data-cli="hivemind"/);
     // v1.2.18: a fixed gradient id keeps an unchanged sidebar byte-identical, so setHtml does not rebuild it
-    assert.match(RENDER, /\$\{cliIconSvg\("hivemind", \{ size: 14, id: "hmdcli-side-hivemind" \}\)\}<\/span><span class="tg-lbl">Hivemind \(\$\{model\.nativeCount\}\)<\/span><\/button><\/li>/);
+    assert.match(RENDER, /\$\{cliIconSvg\("hivemind", \{ size: 14, id: "hmdcli-side-hivemind" \}\)\}<\/span><span class="tg-lbl">Hivemind \(\$\{model\.nativeCount\}\)<\/span>(?:\$\{foldedUnreadHtml\([^\n]*?\)\})?<\/button><\/li>/); // v1.3.29: optional folded-unread dot
     assert.match(RENDER, /rows\.push\(\.\.\.model\.loose\.map\(\(t\) => threadRow\(t\)\)\);/, "v1.2.18: loose native threads inside the (unfolded) Hivemind group");
     assert.ok(RENDER.indexOf('data-origin="hivemind"') < RENDER.indexOf("for (const [origin, items] of model.groups)"), "Hivemind group is first");
     assert.doesNotMatch(RENDER, /const rows = native\.map\(threadRow\);/, "native threads are no longer ungrouped");
@@ -88,7 +88,9 @@ describe("full-monitor click-through splash", () => {
     assert.match(body, /splash\.set_position\(PhysicalPosition::new\(pos\.x, pos\.y\)\)/);
     assert.match(body, /splash\.set_size\(PhysicalSize::new\(size\.width, size\.height\)\)/);
     assert.ok(!LIB.includes("fit_splash_to_work_area"), "old work-area clamp removed");
-    assert.match(LIB, /WebviewWindowBuilder::from_config\(&handle, &splash_cfg\)[\s\S]{0,220}fit_splash_to_monitor\(&splash\);[\s\S]{0,120}std::thread::spawn\(move \|\| boot\(handle\)\);/, "runs at startup before boot");
+    // v1.3.30: built in create_splash() (same from_config + webview_args path), called right before boot
+    assert.match(fnBody("create_splash"), /WebviewWindowBuilder::from_config\(app, &splash_cfg\)[\s\S]{0,220}fit_splash_to_monitor\(&splash\);/, "fitted as soon as it is built");
+    assert.match(LIB, /create_splash\(&handle\);[\s\S]{0,40}std::thread::spawn\(move \|\| boot\(handle\)\);/, "runs at startup before boot");
   });
 
   test("click-through on startup, mute button hit-zone clickable, clickable again in fail() for the Quit button", () => {

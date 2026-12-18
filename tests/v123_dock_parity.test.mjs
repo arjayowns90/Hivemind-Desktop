@@ -21,10 +21,10 @@ const labels = (items) => normalizeItems(items).map((i) => (i === SEPARATOR ? "-
 describe("v1.2.3 layout model v2", () => {
   test("v1 trees and layouts stay byte-identical; defaults carry version 3 (v1.2.22) + profileOpts", () => {
     for (const n of F.BUILTIN_PROFILE_NAMES) { const t = F.builtinTree(n); assert.deepEqual(F.validateTree(t), t); assert.equal(JSON.stringify(t).includes("closed"), false); }
-    const d = F.defaultLayout(); assert.equal(d.version, 7); assert.deepEqual(d.profileOpts, {});
+    const d = F.defaultLayout(); assert.equal(d.version, F.LAYOUT_VERSION); assert.deepEqual(d.profileOpts, {});
     const m = F.migrateLayout({ locked: true, profiles: { Mine: minimal } }); // a v1 layout (no version)
-    assert.equal(m.version, 7); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan" & "sketch": nothing added
-    assert.equal(F.normalizeLayout({}).version, 7);
+    assert.equal(m.version, F.LAYOUT_VERSION); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan" & "sketch": nothing added
+    assert.equal(F.normalizeLayout({}).version, F.LAYOUT_VERSION); assert.ok(F.LAYOUT_VERSION >= 3);
   });
   test("strict validation of the new node flags", () => {
     const ok = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["threads"], closed: true, back: 20, rail: "icon64" }, { type: "tabs", panels: ["chat"], collapsed: false, px: 300 }] };

@@ -10,6 +10,9 @@
 //   5. On unrecoverable failure of a brand-new empty draft, deletes that draft before exiting.
 //   6. Re-reads all releases and fails if ANY draft remains, ANY duplicate tag exists, or the
 //      target release is missing either canonical asset.
+//   0. (v1.3.35) Before touching GitHub, a git preflight refuses to publish from a dirty tree, with unpushed
+//      commits, unmerged hmd/* bee branches, extra worktrees, or a tag that does not match the app version; the
+//      release is then pinned to the exact local HEAD commit via target_commitish.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -95,6 +98,80 @@ export function verifyReleasesClean(releases, tag = null, expectedAssets = CANON
   return { ok: errors.length === 0, errors };
 }
 
+/** Read the app version from package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml ([package] only). */
+export function readAppVersions(root = ROOT, readFile = (p) => fs.readFileSync(p, "utf8")) {
+  const out = {};
+  try { out["package.json"] = JSON.parse(readFile(path.join(root, "package.json"))).version || null; } catch { out["package.json"] = null; }
+  try { out["src-tauri/tauri.conf.json"] = JSON.parse(readFile(path.join(root, "src-tauri", "tauri.conf.json"))).version || null; } catch { out["src-tauri/tauri.conf.json"] = null; }
+  try {
+    const toml = readFile(path.join(root, "src-tauri", "Cargo.toml"));
+    const pkg = /^\[package\][^\[]*/m.exec(toml)?.[0] || "";
+    out["src-tauri/Cargo.toml"] = /^\s*version\s*=\s*"([^"]+)"/m.exec(pkg)?.[1] || null;
+  } catch { out["src-tauri/Cargo.toml"] = null; }
+  return out;
+}
+
+function defaultGitRunner(root) {
+  return (args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, maxBuffer: 8 * 1024 * 1024 }).trim();
+}
+
+/**
+ * v1.3.35 git preflight (run before ANY GitHub release call). `git(args)` returns trimmed stdout or throws; it is
+ * injectable so the checks are testable offline. Returns { ok, errors, headSha }. Checks:
+ *   1. clean working tree (`git status --porcelain` empty)
+ *   2. 0 unpushed commits when an upstream is configured (`git rev-list --count @{u}..HEAD`)
+ *   3. 0 unmerged hmd/* bee branches and no extra git worktrees
+ *   4. tag vX.Y.Z == package.json == tauri.conf.json == Cargo.toml version
+ *   5. a local tag of the same name (if any) points at HEAD
+ */
+export function gitPreflight({ tag, root = ROOT, git = defaultGitRunner(root), versions = null } = {}) {
+  const errors = [];
+  const run = (args) => { try { return { ok: true, out: git(args) }; } catch (e) { return { ok: false, out: "", err: String(e?.stderr || e?.message || e).trim() }; } };
+
+  const head = run(["rev-parse", "HEAD"]);
+  const headSha = head.ok && /^[0-9a-f]{40}$/i.test(head.out) ? head.out : null;
+  if (!headSha) errors.push(`cannot resolve HEAD commit${head.err ? `: ${head.err}` : ""}`);
+
+  const status = run(["status", "--porcelain"]);
+  if (!status.ok) errors.push(`git status failed${status.err ? `: ${status.err}` : ""}`);
+  else if (status.out) errors.push(`working tree is not clean (${status.out.split(/\r?\n/).filter(Boolean).length} changed path(s)); commit or stash first`);
+
+  const upstream = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (upstream.ok && upstream.out) {
+    const ahead = run(["rev-list", "--count", "@{u}..HEAD"]);
+    const n = Number(ahead.out);
+    if (!ahead.ok || !Number.isFinite(n)) errors.push("cannot count unpushed commits");
+    else if (n > 0) errors.push(`${n} unpushed commit(s) on the current branch; push first`);
+  }
+
+  const unmerged = run(["branch", "--no-merged", "HEAD", "--list", "hmd/*"]);
+  if (!unmerged.ok) errors.push("cannot list unmerged hmd/* branches");
+  else {
+    const names = unmerged.out.split(/\r?\n/).map((l) => l.replace(/^[*+]?\s*/, "").trim()).filter(Boolean);
+    if (names.length) errors.push(`${names.length} unmerged hmd/* bee branch(es): ${names.slice(0, 5).join(", ")}${names.length > 5 ? ", …" : ""}`);
+  }
+
+  const wts = run(["worktree", "list", "--porcelain"]);
+  if (!wts.ok) errors.push("cannot list git worktrees");
+  else {
+    const count = wts.out.split(/\r?\n/).filter((l) => l.startsWith("worktree ")).length;
+    if (count > 1) errors.push(`${count - 1} extra git worktree(s) exist; merge or remove them first`);
+  }
+
+  const want = String(tag || "").trim().replace(/^v/i, "");
+  if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(want)) errors.push(`tag ${tag || "(empty)"} is not vX.Y.Z`);
+  else {
+    const v = versions || readAppVersions(root);
+    for (const [file, ver] of Object.entries(v)) {
+      if (ver !== want) errors.push(`tag ${tag} does not match ${file} version ${ver ?? "(missing)"}`);
+    }
+    const localTag = run(["rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`]);
+    if (localTag.ok && localTag.out && headSha && localTag.out !== headSha) errors.push(`local tag ${tag} points at ${localTag.out.slice(0, 12)}, not HEAD ${headSha.slice(0, 12)}`);
+  }
+
+  return { ok: errors.length === 0, errors, headSha };
+}
+
 function gh(args, opts = {}) {
   return execFileSync("gh", args, {
     encoding: "utf8",
@@ -142,6 +219,7 @@ function parseArgs(argv) {
     installer: path.join(ROOT, "dist", "Hivemind Desktop Setup.exe"),
     auditOnly: false,
     pruneEmptyDrafts: false,
+    skipGitCheck: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -152,6 +230,7 @@ function parseArgs(argv) {
     else if (a === "--installer") out.installer = argv[++i];
     else if (a === "--audit-only") out.auditOnly = true;
     else if (a === "--prune-empty-drafts") out.pruneEmptyDrafts = true;
+    else if (a === "--skip-git-check") out.skipGitCheck = true; // isolated tests only: never for a real release
     else throw new Error(`unknown argument: ${a}`);
   }
   return out;
@@ -180,6 +259,20 @@ function main() {
   const title = cfg.title || `Hivemind Desktop ${cfg.tag}`;
   const body = fs.readFileSync(cfg.notesFile, "utf8");
 
+  // 0. v1.3.35 git preflight: never publish from a dirty / unpushed / unmerged tree or a mismatched version.
+  let targetCommitish = null;
+  if (cfg.skipGitCheck) {
+    console.warn("WARNING: --skip-git-check set; git preflight skipped (isolated tests only)");
+  } else {
+    const pre = gitPreflight({ tag: cfg.tag });
+    if (!pre.ok) {
+      console.error(`GIT PREFLIGHT FAILED:\n- ${pre.errors.join("\n- ")}`);
+      process.exit(1);
+    }
+    targetCommitish = pre.headSha;
+    console.log(`Git preflight OK: clean tree at ${pre.headSha.slice(0, 12)}, versions match ${cfg.tag}`);
+  }
+
   // 1. Clean any leftover empty or duplicate drafts first.
   const initial = listAllReleases(cfg.repo);
   const plan = planReleaseCleanup(initial, cfg.tag);
@@ -194,6 +287,7 @@ function main() {
   if (!releaseId) {
     const payload = JSON.stringify({
       tag_name: cfg.tag,
+      ...(targetCommitish ? { target_commitish: targetCommitish } : {}),
       name: title,
       body,
       draft: true,
@@ -204,7 +298,8 @@ function main() {
     createdNew = true;
     console.log(`Created draft release ${cfg.tag} (#${releaseId})`);
   } else {
-    const payload = JSON.stringify({ name: title, body });
+    // a reused DRAFT has no tag yet: pin it to the verified HEAD too (a published release's tag is never moved)
+    const payload = JSON.stringify({ name: title, body, ...(targetCommitish && plan.reuse?.draft ? { target_commitish: targetCommitish } : {}) });
     gh(["api", "-X", "PATCH", `repos/${cfg.repo}/releases/${releaseId}`, "--input", "-"], { input: payload });
     console.log(`Reusing existing release ${cfg.tag} (#${releaseId})`);
   }

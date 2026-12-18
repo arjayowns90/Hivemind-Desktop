@@ -57,12 +57,13 @@ describe("v1.2.34 real headless Chrome: chat pills, protocol buttons, watchdog s
   });
   after(async () => { await page?.close(); await demo?.close(); await rmDirRetry(demo?.dataDir); });
 
-  test("a reply that lands in view: no scroll, no pill", async () => {
+  test("a reply that lands in view: follows smoothly when parked at bottom, no pill (v1.3.29 smart auto-scroll)", async () => {
     const a = await view(); assert.equal(a.pill, false);
     say(`Short\n\n${long(12)}`); await sleep(500);
-    const b = await view(); assert.equal(b.top, a.top, "the view did not move"); assert.equal(b.pill, false, "its first line is on screen");
+    const b = await view(); assert.ok(b.top >= a.top, "smart auto-scroll follows when parked at bottom"); assert.equal(b.pill, false, "no pill when already at bottom");
   });
-  test("replies below the view: the view stays put and the pill shows above the chat box", async () => {
+  test("replies below the view (when scrolled up): the view stays put and the pill shows above the chat box", async () => {
+    await page.evaluate(`document.getElementById("chatScroll").scrollTop = 200`); await sleep(200);
     const a = await view();
     say(`Below\n\n${long(40)}`, "worker"); say(`Newest reply\n\n${long(40)}`); await sleep(600);
     const b = await view(); assert.equal(b.top, a.top, "zero surprise scrolling"); assert.equal(b.pill, true); assert.equal(b.text, "▾ new messages ▾");

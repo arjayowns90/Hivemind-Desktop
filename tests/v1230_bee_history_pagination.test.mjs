@@ -42,31 +42,32 @@ function finishedBees(n, { base = T0, prefix = "w_hist" } = {}) {
 }
 
 describe("v1.2.30 state store: finished bee history is never trimmed", () => {
-  test("upsertWorker keeps all 650 workers (the old 200-record cut is gone) and they survive a reload", () => {
+  test("upsertWorker keeps all 480 workers (the old 200-record cut is gone) and they survive a reload", () => {
     const d = tmp();
     try {
       const s = new StateStore({ dataDir: d, swarmStatePath: path.join(d, "shared.json") });
-      for (let i = 0; i < 650; i++) s.upsertWorker({ id: `w_keep_${i}`, role: "worker", providerId: "codex", task: `task ${i}`, status: "done", startedAt: T0 + i, endedAt: T0 + i + 5 });
-      assert.equal(s.state.workers.length, 650, "all 650 kept in memory");
+      for (let i = 0; i < 480; i++) s.upsertWorker({ id: `w_keep_${i}`, role: "worker", providerId: "codex", task: `task ${i}`, status: "done", startedAt: T0 + i, endedAt: T0 + i + 5 });
+      assert.equal(s.state.workers.length, 480, "all 480 kept in memory");
       assert.equal(s.state.workers[0].id, "w_keep_0", "the oldest record is still there");
       s.upsertWorker({ id: "w_keep_3", summary: "updated in place" });
-      assert.equal(s.state.workers.length, 650, "an update never duplicates or trims");
+      assert.equal(s.state.workers.length, 480, "an update never duplicates or trims");
       assert.equal(s.getWorker("w_keep_3").summary, "updated in place");
       const again = new StateStore({ dataDir: d, swarmStatePath: path.join(d, "shared.json") });
-      assert.equal(again.state.workers.length, 650, "all 650 on disk");
+      assert.equal(again.state.workers.length, 480, "all 480 on disk");
       assert.equal(again.recovery.repaired, 0); assert.equal(again.recovery.workerTimesNormalized, 0, "numeric records untouched");
     } finally { fs.rmSync(d, { recursive: true, force: true }); }
   });
-  test("no 200 cap anywhere in the store; only a 25,000 sanity ceiling that drops the oldest FINISHED bees", () => {
+  test("no 200 cap anywhere in the store; only a 500 ceiling (v1.3.35) that drops the oldest FINISHED bees", () => {
     const src = read("server", "state_store.mjs");
     assert.doesNotMatch(src, /workers\.length > 200|workers\.slice\(-200\)/);
-    assert.ok(WORKER_HISTORY_MAX >= 10_000, `ceiling is huge (${WORKER_HISTORY_MAX})`);
+    assert.equal(WORKER_HISTORY_MAX, 500, `v1.3.35 ceiling (${WORKER_HISTORY_MAX})`);
     const st = { workers: [{ id: "live", status: "working", startedAt: 1 }, { id: "old", status: "done", endedAt: 2 }, { id: "q", status: "queued" }, { id: "new", status: "done", endedAt: 9 }] };
     assert.equal(capWorkerHistory(st, 2), 2);
     assert.deepEqual(st.workers.map((w) => w.id), ["live", "q"], "live / queued bees are never dropped");
     const st2 = { workers: [{ id: "a", status: "done", endedAt: 5 }, { id: "b", status: "done", endedAt: 1 }, { id: "c", status: "done", endedAt: 9 }] };
     assert.equal(capWorkerHistory(st2, 2), 1); assert.deepEqual(st2.workers.map((w) => w.id), ["a", "c"], "oldest finished first");
-    assert.equal(capWorkerHistory({ workers: finishedBees(650) }), 0, "650 is nowhere near the ceiling");
+    assert.equal(capWorkerHistory({ workers: finishedBees(480) }), 0, "480 is under the ceiling");
+    assert.equal(capWorkerHistory({ workers: finishedBees(650) }), 150, "650 drops the 150 oldest finished");
   });
   test("ISO string timestamps load as epoch ms; numeric records stay byte-identical; garbage is left alone", () => {
     const d = tmp();

@@ -219,9 +219,14 @@ describe("browser tabs: markup", () => {
 const BROWSER = findBrowser();
 // the desktop shell as native_browser.rs behaves with tabs
 const SHELL_JS = `(() => {
-  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } }; let cb = null;
-  window.__fire = (payload) => cb && cb({ payload });
-  window.__TAURI_INTERNALS__ = { transformCallback: (f) => { cb = f; return 1; }, invoke: async (c, a = {}) => {
+  const n = window.__native = { calls: [], pages: {}, active: null, wanted: false, get onScreen() { return this.wanted && this.active in this.pages ? this.active : null; } };
+  // every transformCallback gets its own id and plugin:event|listen keeps an ARRAY of handlers per event, like Tauri:
+  // the v1.3.19 drag-drop listeners register after the browser's and must not replace it
+  const cbs = new Map(); const listeners = {}; let nextCb = 1;
+  window.__listeners = listeners;
+  window.__fire = (payload) => { for (const id of listeners["browser-native-event"] || []) cbs.get(id)?.({ event: "browser-native-event", payload }); return true; };
+  window.__TAURI_INTERNALS__ = { transformCallback: (f) => { const id = nextCb++; cbs.set(id, f); return id; }, invoke: async (c, a = {}) => {
+    if (c === "plugin:event|listen") { (listeners[a.event] ||= []).push(a.handler); return a.handler; }
     if (!c.startsWith("browser_native_")) return c === "win_get_start_with_windows" ? false : null;
     const k = c.slice(15); n.calls.push([k, a]);
     if (k === "open") { n.pages[a.tabId] = a.url; n.active = a.tabId; n.wanted = true; return null; }

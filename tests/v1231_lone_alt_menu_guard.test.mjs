@@ -63,8 +63,11 @@ describe("lone Alt shell guard (static verification of Rust subclass)", () => {
     const lib = read("src-tauri", "src", "lib.rs");
     assert.match(lib, /fn alt_menu_subclass_proc\(/);
     assert.match(lib, /msg == WM_SYSCOMMAND && \(wparam\.0 & 0xFFF0\) == SC_KEYMENU as usize && lparam\.0 == 0/);
-    assert.match(lib, /msg == WM_NCACTIVATE && !IsIconic\(hwnd\)\.as_bool\(\)/);
-    assert.match(lib, /DefSubclassProc\(hwnd, msg, wparam, LPARAM\(-1\)\)/);
+    // v1.3.1 GPU design rules: the old WM_NCACTIVATE / LPARAM(-1) repaint trick is banned (competing non-client paint over
+    // a live GPU WebView2); everything else falls through to DefSubclassProc untouched
+    assert.doesNotMatch(lib, /WM_NCACTIVATE/);
+    assert.doesNotMatch(lib, /LPARAM\(-1\)/);
+    assert.match(lib, /DefSubclassProc\(hwnd, msg, wparam, lparam\)/);
     assert.match(lib, /RemoveWindowSubclass\(hwnd, Some\(alt_menu_subclass_proc\), subclass_id\)/);
     assert.match(lib, /install_alt_menu_guard\(&main\);/);
     assert.match(lib, /install_alt_menu_guard\(&win\);/);

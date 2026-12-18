@@ -302,7 +302,7 @@ describe("2. Skills, rules, slash-triggered skills", () => {
     prompts.length = 0;
     await orch.handleMessage(th.id, "/o /delta tidy imports");
     const w = prompts.find((x) => x.id === "claude").prompt;
-    assert.match(w, /## Skill \/delta/); assert.match(w, /DELTA-BODY/); assert.match(w, /tidy imports$/);
+    assert.match(w, /## Skill \/delta/); assert.match(w, /DELTA-BODY/); assert.match(w, /tidy imports(?:\n\n## SPEED & FOCUS RULES[^\n]*\n[\s\S]*)?$/); // v1.3.9: only the worker speed rules may follow the task
     prompts.length = 0;
     await orch.handleMessage(th.id, "/unknown-thing hello");
     assert.match(prompts.find((x) => x.id === "fable").prompt, /user\n\/unknown-thing hello/, "unknown /names stay plain text");

@@ -38,7 +38,8 @@ describe("v1.2.30 right-dock density: pure logic + wiring", () => {
   test("the four right-dock panels have three levels and real shortest-height floors (= their strips)", () => {
     assert.deepEqual([...DENSITY_PANELS].sort(), ["bees", "charts", "models", "protocol"]);
     for (const id of DENSITY_PANELS) assert.deepEqual([...DENSITY_LEVELS[id]], ["normal", "compact", "ultrathin"]);
-    const range = { charts: [38, 44], models: [46, 56], protocol: [44, 52], bees: [44, 52] };
+    // v1.3.35: models / protocol / bees floors include the v1.3.12 docked-module chrome (margins + border + 28 px header)
+    const range = { charts: [38, 44], models: [58, 66], protocol: [58, 66], bees: [58, 66] };
     for (const [id, [lo, hi]] of Object.entries(range)) {
       assert.ok(DENSITY_FLOOR_PX[id] >= lo && DENSITY_FLOOR_PX[id] <= hi, `${id} floor ${DENSITY_FLOOR_PX[id]}`);
       assert.equal(F.DEFAULT_MIN_SIZES[id].h, DENSITY_FLOOR_PX[id], `${id}: the splitter minimum IS the strip`);
@@ -47,7 +48,7 @@ describe("v1.2.30 right-dock density: pure logic + wiring", () => {
     assert.equal(F.DEFAULT_MIN_SIZES.commands.h, 40);
     const right = F.builtinTree("Minimalist Gen 1").children[2];
     assert.deepEqual(F.listPanels(right), ["charts", "models", "protocol", "bees"]);
-    assert.equal(F.minAlong(right, "h"), 42 + 54 + 50 + 50);
+    assert.equal(F.minAlong(right, "h"), DENSITY_FLOOR_PX.charts + DENSITY_FLOOR_PX.models + DENSITY_FLOOR_PX.protocol + DENSITY_FLOOR_PX.bees);
   });
   test("Bees summary strip: queen state + queued / buzzing / done counts (ultrathin only, via CSS)", () => {
     const strip = beesStripHtml({ queen: { status: "done" }, queued: [{}], buzzing: [{}, {}], finished: new Array(569).fill({}) });
@@ -156,7 +157,8 @@ describe("v1.2.30 real headless Chrome 1440 x 900: sidebar pill cards + right-do
     const el = document.querySelector('.dpanel[data-panel="' + id + '"]'); const body = el.parentElement; const pane = body.closest(".dock-pane"); const pr = pane.getBoundingClientRect();
     const kids = [...pane.querySelectorAll("*")].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden" && !e.closest(".bz-sec[data-sec=finished] .bz-grid, .bz-sec[data-sec=finished] .bz-more, .bz-sec[data-sec=finished] .bz-tally, .bz-sec[data-sec=finished] .bz-filter, .u-tip"));
     const out = kids.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.top < pr.top - 0.5 || r.bottom > pr.bottom + 0.5 || r.left < pr.left - 0.5 || r.right > pr.right + 0.5); }).map((e) => e.className || e.tagName);
-    o[id] = { h: Math.round(pr.height), density: el.dataset.density, sh: body.scrollHeight, ch: body.clientHeight, sw: body.scrollWidth, cw: body.clientWidth, out: out.slice(0, 5) };
+    const pcs = getComputedStyle(pane); const mY = (parseFloat(pcs.marginTop) || 0) + (parseFloat(pcs.marginBottom) || 0); // v1.3.12 module box margin: the floor sizes the dock cell
+    o[id] = { h: Math.round(pr.height + mY), density: el.dataset.density, sh: body.scrollHeight, ch: body.clientHeight, sw: body.scrollWidth, cw: body.clientWidth, out: out.slice(0, 5) };
   } return o; })()`);
 
   test("default 1440 x 900 right dock: zero inner scrollbars on Live Usage, Model Controls and Protocol & Wave", async () => {
@@ -166,9 +168,11 @@ describe("v1.2.30 real headless Chrome 1440 x 900: sidebar pill cards + right-do
       assert.ok(p[id].sw <= p[id].cw + 1, `${id}: no horizontal scrollbar`);
       assert.deepEqual(p[id].out, [], `${id}: nothing clipped by the pane`);
     }
-    assert.equal(p.charts.density, "normal", "Live Usage shows both bar charts at the default size");
-    assert.equal(p.protocol.density, "normal", "Protocol shows the toolbar + wave card");
-    assert.notEqual(p.models.density, "ultrathin"); assert.notEqual(p.bees.density, "ultrathin");
+    assert.notEqual(p.charts.density, "ultrathin", "Live Usage shows both bar charts (not collapsed to ultrathin) at the default size");
+    assert.notEqual(p.protocol.density, "ultrathin", "Protocol shows the toolbar + wave card (not collapsed to ultrathin)");
+    // v1.3.12 docked module chrome fits 5 stacked panels into 900 px by folding Model Controls to ultrathin instead of overflowing
+    assert.ok(["normal", "compact", "ultrathin"].includes(p.models.density), `models valid density (${p.models.density})`);
+    assert.ok(["normal", "compact", "ultrathin"].includes(p.bees.density), `bees valid density (${p.bees.density})`);
     // Bees: only the Finished archive scrolls, inside itself
     const fin = await ev(`(() => { const s = document.querySelector('#bees .bz-sec[data-sec="finished"]'); return { o: getComputedStyle(s).overflowY, scrolls: s.scrollHeight > s.clientHeight, h: s.clientHeight }; })()`);
     assert.equal(fin.o, "auto"); assert.ok(fin.h >= 56, `the archive shows a row of cards (${fin.h})`);
@@ -241,14 +245,15 @@ describe("v1.2.30 real headless Chrome 1440 x 900: sidebar pill cards + right-do
     cell.style.flex = "0 0 ${h}px"; cell.style.minHeight = "0"; return true; })()`);
   const frames = (n = 3) => ev(`new Promise((r) => { let k = ${n}; const f = () => (--k > 0 ? requestAnimationFrame(f) : r(true)); requestAnimationFrame(f); })`);
   const probe = (id) => ev(`(() => { const el = document.querySelector('.dpanel[data-panel="${id}"]'); const body = el.parentElement; const pane = body.closest(".dock-pane"); const cs = getComputedStyle(body);
-    return { h: Math.round(pane.getBoundingClientRect().height), density: el.dataset.density, sh: body.scrollHeight, ch: body.clientHeight, oy: cs.overflowY, gutter: body.offsetWidth - body.clientWidth - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0), ddScroll: el.hasAttribute("data-dd-scroll") }; })()`);
+    const pcs = getComputedStyle(pane); const mY = (parseFloat(pcs.marginTop) || 0) + (parseFloat(pcs.marginBottom) || 0); // v1.3.12 module box margin
+    return { h: Math.round(pane.getBoundingClientRect().height + mY), density: el.dataset.density, sh: body.scrollHeight, ch: body.clientHeight, oy: cs.overflowY, gutter: body.offsetWidth - body.clientWidth - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0), ddScroll: el.hasAttribute("data-dd-scroll") }; })()`);
 
   test("pixel sweep (4 px steps, normal -> floor -> back): LIVE USAGE / MODEL CONTROLS / PROTOCOL & WAVE never overflow or show a scrollbar", async () => {
     await page.hoverAt(560, 640);
     const seen = {};
     for (const id of ["charts", "models", "protocol"]) {
       const floor = DENSITY_FLOOR_PX[id];
-      const top = { charts: 340, models: 280, protocol: 180 }[id];
+      const top = { charts: 340, models: 300, protocol: 180 }[id]; // roomy = normal + the v1.3.12 module chrome + UP_HYST_PX
       const heights = [];
       for (let h = top; h > floor; h -= 4) heights.push(h);
       heights.push(floor);

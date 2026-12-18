@@ -675,7 +675,10 @@ describe("R3-9. checkpoint Undo: restore before delete, per-file retry, partial 
 
   test("route: busy thread -> 409, double Undo -> 409, safety snapshot first, partial surfaces in the message / toast", () => {
     const idx = read("server", "index.mjs");
-    const route = idx.slice(idx.indexOf('if (m === "POST" && action === "revert")'), idx.indexOf("let boundPort = port;"));
+    // the route body moved into revertCheckpoint() (shared with Choice Card reopen); the POST route keeps allowBusy: false
+    assert.match(idx, /if \(m === "POST" && action === "revert"\) \{[\s\S]{0,200}revertCheckpoint\(threadId, cid, \{ allowBusy: false \}\)/);
+    const route = idx.slice(idx.indexOf("async function revertCheckpoint("), idx.indexOf("let boundPort = port;"));
+    assert.ok(route.length > 500, "revertCheckpoint found");
     assert.ok(route.indexOf("isThreadBusy(threadId)") < route.indexOf("snapshotTree(root)"), "busy refusal first");
     assert.ok(route.indexOf("snapshotTree(root)") < route.indexOf("restoreFiles(root"), "pre-undo snapshot before the restore");
     assert.match(route, /undoInFlight\.has\(threadId\)\) throw httpErr\([^)]*409\)/);

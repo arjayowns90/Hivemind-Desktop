@@ -33,7 +33,8 @@ describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () 
       assert.ok(cargo.includes(`"${f}"`), f);
     }
     const deps = /\[dependencies\]([\s\S]*?)\[profile/.exec(cargo)[1].split(/\r?\n/).filter((l) => /^[a-z0-9_-]+\s*=/i.test(l)).map((l) => l.split("=")[0].trim());
-    assert.deepEqual(deps.sort(), ["getrandom", "serde", "serde_json", "tauri", "webview2-com", "windows"].sort(), "no new crates");
+    // later releases added exactly two reviewed crates: sha2 (v1.3.30 installer re-verify) and windows-core (v1.3.19 COM)
+    assert.deepEqual(deps.sort(), ["getrandom", "serde", "serde_json", "sha2", "tauri", "webview2-com", "windows", "windows-core"].sort(), "no unreviewed crates");
     assert.match(read("src-tauri", "Cargo.lock"), /name = "tauri"\r?\nversion = "2\.13\./);
   });
 });

@@ -54,6 +54,9 @@ describe("Live Usage small-panel + narrow day-label geometry (headless Chrome)",
     const head = pane.querySelector(':scope > .dock-head');
     const pr = pane.getBoundingClientRect();
     const hr = head.getBoundingClientRect();
+    // v1.3.12 docked modules float inside their dock cell with a small margin; the cell edge is what the divider moves
+    const pcs = getComputedStyle(pane);
+    const mL = parseFloat(pcs.marginLeft) || 0, mR = parseFloat(pcs.marginRight) || 0;
 
     const checkChart = (sel) => {
       const plot = document.querySelector(sel + ' .hb-plot');
@@ -105,8 +108,8 @@ describe("Live Usage small-panel + narrow day-label geometry (headless Chrome)",
 
     return {
       density: panel.dataset.density,
-      paneW: pr.width,
-      rightGap: innerWidth - pr.right,
+      paneW: pr.width + mL + mR,
+      rightGap: innerWidth - (pr.right + mR),
       headTopOff: Math.abs(hr.top - pr.top),
       headH: head.offsetHeight,
       wk: checkChart('#wkChart'),
@@ -174,7 +177,11 @@ describe("Live Usage small-panel + narrow day-label geometry (headless Chrome)",
     await waitTwoFrames(page);
     const measure = () => page.evaluate(`(() => {
       const R = (el) => el.getBoundingClientRect();
-      const charts = R(document.querySelector('.dpanel[data-panel="charts"]').closest('.dock-pane'));
+      // v1.3.12 docked modules float inside their dock cell with a small margin: measure the cell's outer box
+      const cp = document.querySelector('.dpanel[data-panel="charts"]').closest('.dock-pane');
+      const cr = R(cp); const ccs = getComputedStyle(cp);
+      const cmL = parseFloat(ccs.marginLeft) || 0, cmR = parseFloat(ccs.marginRight) || 0;
+      const charts = { left: cr.left - cmL, right: cr.right + cmR, width: cr.width + cmL + cmR };
       const chat = R(document.querySelector('.dpanel[data-panel="chat"]').closest('.dock-pane'));
       const sps = [...document.querySelectorAll('#dock .dock-splitter[aria-orientation="vertical"]')].filter((s) => s.offsetParent).map((s) => { const r = R(s); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; });
       const sp = sps.filter((s) => s.r <= charts.left + 2).sort((a, b) => b.r - a.r)[0];

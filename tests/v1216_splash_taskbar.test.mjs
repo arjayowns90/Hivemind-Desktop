@@ -194,7 +194,9 @@ describe("BUG 2: main is registered with the Windows 10 taskbar and Alt+Tab", ()
     const body = fnBody("fit_splash_to_monitor");
     assert.match(body, /splash\.primary_monitor\(\)/);
     assert.match(body, /splash\.set_size\(PhysicalSize::new\(size\.width, size\.height\)\)/);
-    assert.match(LIB, /if let Some\(splash\) = app\.get_webview_window\("splash"\) \{\n\s+(?:if test_background_mode\(\) \{\n\s+let _ = splash\.close\(\);\n\s+\} else \{\n\s+)?fit_splash_to_monitor\(&splash\);\n(?:\s+\}\n)?\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/);
+    // v1.3.30: the splash is built in create_splash() (skipped in test-background mode and for a seamless-handoff child)
+    assert.match(fnBody("create_splash"), /\.additional_browser_args\(webview_args\(\)\)\.build\(\) \{\n\s+fit_splash_to_monitor\(&splash\);/);
+    assert.match(LIB, /if !test_background_mode\(\) && handoff_args\(\)\.is_none\(\) \{\n\s+create_splash\(&handle\);\n\s+\}\n\s+std::thread::spawn\(move \|\| boot\(handle\)\);/);
   });
 });
 

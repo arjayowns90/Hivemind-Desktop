@@ -107,7 +107,8 @@ describe("v1.2.3 Wave 2: settings persisted + validated in state.json", () => {
     const dir = tmp();
     const s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
     assert.deepEqual(s.state.settings.keybinds, K.defaultKeybinds());
-    assert.deepEqual(DEFAULT_WINDOW_SETTINGS, { closeToTray: true, trayNotifications: true, startWithWindows: false });
+    // v1.3.1 GPU design rules: hardwareAcceleration defaults ON (default-off is banned)
+    assert.deepEqual(DEFAULT_WINDOW_SETTINGS, { closeToTray: true, trayNotifications: true, startWithWindows: false, hardwareAcceleration: true });
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) assert.equal(s.state.settings[k], v, k);
   });
   test("updateSettings validates strictly and survives a reload; old state files get the defaults", () => {

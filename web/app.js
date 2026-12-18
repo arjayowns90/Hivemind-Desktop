@@ -275,21 +275,38 @@ dockDensity = createDockDensity({
   contents: { charts: [$("#usage")], models: [$("#models")], protocol: [$("#waveBox"), $("#workTimers")], bees: [$("#bees")] },
   // an opened ⏱ timer panel always shows (the ultrathin toolbar row has no room for it)
   // a card / chip drag owns #models: its density stays put until the drop (no reflow under the pointer)
-  // Live Usage only folds into its ultrathin header-pill strip when genuinely dragged below 100 px tall AND wide enough
+  // Live Usage only folds into its ultrathin header-pill strip when even compact no longer fits AND it is wide enough
   // (> 220 px) for the header % chips to stay visible; otherwise keep the charts visible (scrolling vertically if needed).
   levels: {
     charts: () => {
       const el = document.querySelector('.dpanel[data-panel="charts"]');
       const pane = el?.closest(".dock-pane");
       if (!pane) return null;
-      const h = pane.clientHeight; const w = pane.clientWidth;
-      el.toggleAttribute("data-wide-short", h < 170 && w >= 260);
-      return h < 100 && w > 220 ? null : ["normal", "compact"];
+      const w = pane.clientWidth;
+      // v1.3.35: side-by-side ("wide-short") exactly when the stacked compact charts would not fit the body. The old fixed
+      // h < 170 predates the v1.3.12 module header, which left a ~12 px band where the stacked bars were clipped.
+      el.toggleAttribute("data-wide-short", w >= 260 && stackedChartsOverflow(el));
+      // v1.3.35: wide enough for the header % chips -> every level is allowed and dock_density keeps "compact" for as long
+      // as it really fits. The old fixed h < 100 gate predates the module chrome and left a band where compact overflowed.
+      return w > 220 ? null : ["normal", "compact"];
     },
     protocol: () => ($("#wtPanel")?.hidden === false ? ["normal", "compact"] : null),
     models: () => (modelDrag?.isDragging() ? [document.querySelector('.dpanel[data-panel="models"]')?.dataset.density || "normal"] : null),
   },
 });
+/** Would Live Usage's stacked compact layout overflow its pane body? (measured like dock_density's needOf, state restored) */
+function stackedChartsOverflow(el) {
+  const body = el.parentElement;
+  if (!body) return false;
+  const wasDensity = el.dataset.density; const wasWide = el.hasAttribute("data-wide-short");
+  el.dataset.density = "compact"; el.removeAttribute("data-wide-short"); el.classList.add("dd-measure");
+  const cs = getComputedStyle(body);
+  const need = Math.ceil(el.offsetHeight + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0));
+  const room = body.clientHeight;
+  el.classList.remove("dd-measure"); el.toggleAttribute("data-wide-short", wasWide);
+  if (wasDensity === undefined) delete el.dataset.density; else el.dataset.density = wasDensity;
+  return need + 1 > room;
+}
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
   if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); loadHivePlans(); } else board.hide(); }
@@ -4998,17 +5015,19 @@ window.addEventListener("keydown", (e) => {
 
 // ---- per-pane zoom: Ctrl+wheel / Ctrl+= / Ctrl+- / Ctrl+0 on the hovered (or focused) pane, saved per pane
 const ZOOM_KEY = "hmd_pane_zoom"; const ZOOM = { min: 50, max: 200, step: 10 };
-let paneZoom = (() => { try { const o = JSON.parse(localStorage.getItem(ZOOM_KEY) || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } })();
+// v1.3.35: a saved zoom is a finite percentage inside ZOOM.min..max (anything else from localStorage falls back to 100)
+const cleanZoom = (v) => { const n = Number(v); return Number.isFinite(n) && n >= ZOOM.min && n <= ZOOM.max ? Math.round(n) : 100; };
+let paneZoom = (() => { try { const o = JSON.parse(localStorage.getItem(ZOOM_KEY) || "{}"); const out = {}; if (o && typeof o === "object" && !Array.isArray(o)) for (const [k, v] of Object.entries(o)) { const z = cleanZoom(v); if (z !== 100) out[k] = z; } return out; } catch { return {}; } })();
 function applyZoom(id) {
   const el = dock.panelElement(id); if (!el) return;
-  const z = Number(paneZoom[id]) || 100;
+  const z = cleanZoom(paneZoom[id]);
   el.style.zoom = z === 100 ? "" : String(z / 100);
   el.dataset.zoomed = z === 100 ? "" : String(z);
 }
 function zoomPane(dir, pane = targetPane()) {
   const id = pane?.dataset.active;
   if (!id) { toast("Hover a pane to zoom it (Ctrl+wheel works too)", { ms: 1600 }); return false; }
-  const cur = Number(paneZoom[id]) || 100;
+  const cur = cleanZoom(paneZoom[id]);
   const next = dir === 0 ? 100 : Math.max(ZOOM.min, Math.min(ZOOM.max, cur + dir * ZOOM.step));
   if (next === 100) delete paneZoom[id]; else paneZoom[id] = next;
   try { localStorage.setItem(ZOOM_KEY, JSON.stringify(paneZoom)); } catch { /* storage blocked */ }
@@ -5130,7 +5149,7 @@ function drawEditorCards() {
   for (const pane of $$("#dock .dock-pane[data-active]:not(.dock-strip)")) {
     const id = pane.dataset.active; const st = dock.paneState(id); const r = pane.getBoundingClientRect();
     const card = document.createElement("div"); card.className = "le-card"; card.dataset.lePanel = id;
-    card.innerHTML = `<b class="le-name">${esc(PANEL_TITLES[id] || chatPaneTitle(id))}</b><span class="le-size">${Math.round(r.width)} × ${Math.round(r.height)}${paneZoom[id] ? ` · ${paneZoom[id]}%` : ""}</span>
+    card.innerHTML = `<b class="le-name">${esc(PANEL_TITLES[id] || chatPaneTitle(id))}</b><span class="le-size">${Math.round(r.width)} × ${Math.round(r.height)}${paneZoom[id] ? ` · ${cleanZoom(paneZoom[id])}%` : ""}</span>
       <div class="le-acts"><button type="button" data-le="dock" title="Dock closed to an edge tab">Dock</button><button type="button" data-le="collapse" title="Collapse to a slim strip">Collapse</button>${st.canRail ? `<button type="button" data-le="rail" title="Icons only → slim rail → full">Rail</button>` : ""}${isChatPane(id) ? "" : `<button type="button" data-le="pop" title="Pop out into its own window">Popout</button>`}</div>`;
     pane.appendChild(card);
   }
