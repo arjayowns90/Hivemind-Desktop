@@ -19,21 +19,28 @@
 //!
 //! On exit the whole Node process tree is killed (taskkill /T /F), so no orphan survives the app.
 //!
+//! v1.3.30: honest 5-step splash bar (boot_progress.rs) and the seamless single-splash update handoff (handoff.rs):
+//! a launch that installs an update keeps ONE splash on screen from Launch to the new version's reveal.
+//!
 //! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
 //! close-to-tray for the main window (state.json `settings.closeToTray`, live toggle via `win_set_close_to_tray`),
 //! Start with Windows (HKCU Run value "HivemindDesktop"), per-window bounds in `<data dir>/window_state.json`
 //! (validated against the connected monitors), Mica / Acrylic backdrops (DWM) and native toast notifications.
 
 mod audio_branding;
+mod boot_progress;
+mod handoff;
 mod native_browser;
+
+use boot_progress::{BootPath, BootStep};
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +67,15 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_millis(2500);
 const REVEAL_UNCLOAK_SETTLE: Duration = Duration::from_millis(40);
 /// Hard failsafe: `main` is uncloaked at the latest this long after the reveal window was opened.
 const REVEAL_FAILSAFE: Duration = Duration::from_millis(4500);
+/// v1.3.30 seamless handoff: longest silent install before the splash gives up on it.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// v1.3.30: longest wait for the new version's ready signal (its own boot allows up to 45 s for Node + 10 s page load +
+/// 6 s first paint). On timeout the old splash steps aside; the new version still opens its window by itself.
+const HANDOFF_READY_TIMEOUT: Duration = Duration::from_secs(90);
+/// v1.3.30: how long the new version waits for the old splash process to be gone before taking the focus.
+const HANDOFF_OLD_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// One bounded wait slice: the splash bar is refreshed between slices (the waits themselves are event-driven).
+const WAIT_SLICE: Duration = Duration::from_millis(200);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -68,6 +84,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 struct SplashStatus {
     text: String,
     progress: f32,
+    /// v1.3.30 honest steps: "2/5" (0 = no step label).
+    step: u8,
+    steps: u8,
     ready: bool,
     fade: bool,
     error: Option<String>,
@@ -116,10 +135,14 @@ struct WinState {
 }
 
 impl Shell {
-    fn set(&self, text: &str, progress: f32) {
+    /// v1.3.30: one real boot step on the honest bar (boot_progress.rs). The bar only ever moves forward.
+    fn step(&self, step: BootStep, path: BootPath, sub: f32, text: &str) {
+        let v = boot_progress::view(step, path, sub);
         if let Ok(mut s) = self.status.lock() {
             s.text = text.to_string();
-            s.progress = progress.clamp(0.0, 1.0);
+            s.step = v.step;
+            s.steps = v.steps;
+            s.progress = s.progress.max(v.progress).clamp(0.0, 1.0);
         }
     }
     fn update(&self, f: impl FnOnce(&mut SplashStatus)) {
@@ -795,6 +818,11 @@ struct BootUpdateResp {
     pct: Option<f32>,
     #[serde(default)]
     version: Option<String>,
+    /// v1.3.30 "staged": the verified installer the shell runs itself (seamless single-splash handoff).
+    #[serde(default)]
+    installer: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 /// Decode plain or HTTP/1.1 Transfer-Encoding: chunked response body cleanly.
@@ -833,7 +861,7 @@ fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
     let req = format!(
-        "GET /api/updates/boot-status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
+        "GET /api/updates/boot-status?seamless=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).ok()?;
     let mut raw = String::new();
@@ -842,23 +870,29 @@ fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
     serde_json::from_str::<BootUpdateResp>(&body).ok()
 }
 
-/// Pure helper: format splash status text + progress bar fraction during a splash auto-update.
-fn splash_update_display(resp: &BootUpdateResp) -> (String, f32) {
-    let ver = resp.version.as_deref().filter(|v| !v.is_empty());
-    let tag = ver.map(|v| format!(" v{v}")).unwrap_or_default();
+/// " v1.2.3" for status texts (empty when the version is unknown).
+fn version_tag(resp: &BootUpdateResp) -> String {
+    resp.version.as_deref().filter(|v| !v.is_empty()).map(|v| format!(" v{v}")).unwrap_or_default()
+}
+
+/// Pure helper (v1.3.30 honest bar): status text + real boot step + sub-progress for one boot-status answer.
+/// Downloading follows the real percentage inside step 3/5; verifying ends step 3; installing / staged is step 4/5.
+fn splash_update_step(resp: &BootUpdateResp) -> (String, BootStep, f32) {
+    let tag = version_tag(resp);
     match resp.stage.as_deref().unwrap_or("") {
         "downloading" => {
-            let pct = resp.pct.unwrap_or(0.0).clamp(0.0, 100.0);
+            let pct = resp.pct.unwrap_or(0.0);
+            let pct = if pct.is_nan() { 0.0 } else { pct.clamp(0.0, 100.0) };
             let msg = if pct >= 1.0 {
                 format!("Downloading update{tag}... {}%", pct.round() as u32)
             } else {
                 format!("Downloading update{tag}...")
             };
-            (msg, 0.08 + 0.78 * (pct / 100.0))
+            (msg, BootStep::Downloading, boot_progress::download_sub(pct, false))
         }
-        "verifying" => (format!("Verifying update{tag}..."), 0.90),
-        "installing" => (format!("Installing update{tag}..."), 0.96),
-        _ => ("Checking for updates...".into(), 0.84),
+        "verifying" => (format!("Verifying update{tag}..."), BootStep::Downloading, boot_progress::download_sub(100.0, true)),
+        "installing" | "staged" => (format!("Installing update{tag}..."), BootStep::Installing, 0.0),
+        _ => ("Checking for updates...".into(), BootStep::Checking, 0.5),
     }
 }
 
@@ -1999,6 +2033,19 @@ fn fail(app: &AppHandle, msg: String) {
             s.text = "Hivemind Desktop could not start".into();
         });
     }
+    // v1.3.30: a handoff child has no splash of its own. Tell the old splash to step aside, then show the error here
+    // (Quit button) so a failed new version is never an invisible process.
+    if let Some(h) = handoff_args() {
+        #[cfg(windows)]
+        {
+            let _ = handoff::signal(&h.token, handoff::Signal::Failed);
+            let _ = handoff::wait_pid_exit(h.old_pid, HANDOFF_OLD_EXIT_TIMEOUT);
+        }
+        let _ = h;
+        if app.get_webview_window("splash").is_none() {
+            create_splash(app);
+        }
+    }
     if let Some(splash) = app.get_webview_window("splash") {
         // v1.2.17: the full-monitor splash is click-through while booting; make it clickable again for the Quit button.
         let _ = splash.set_ignore_cursor_events(false);
@@ -2006,9 +2053,26 @@ fn fail(app: &AppHandle, msg: String) {
     }
 }
 
+/// The transparent full-monitor splash (setup, or a handoff child that must show an error).
+fn create_splash(app: &AppHandle) {
+    if let Some(splash_cfg) = app.config().app.windows.iter().find(|w| w.label == "splash").cloned() {
+        if let Ok(builder) = WebviewWindowBuilder::from_config(app, &splash_cfg) {
+            if let Ok(splash) = builder.additional_browser_args(webview_args()).build() {
+                fit_splash_to_monitor(&splash);
+            }
+        }
+    }
+}
+
 /// True when launched as an automated test copy: opens strictly behind all other windows and never steals focus.
 fn test_background_mode() -> bool {
     std::env::var("HMD_TEST_BACKGROUND").ok().as_deref() == Some("1")
+}
+
+/// v1.3.30: `--seamless-handoff <token> <old pid>` of this process (parsed once in run()).
+static HANDOFF: OnceLock<Option<handoff::HandoffArgs>> = OnceLock::new();
+fn handoff_args() -> Option<&'static handoff::HandoffArgs> {
+    HANDOFF.get().and_then(Option::as_ref)
 }
 
 #[cfg(windows)]
@@ -2042,47 +2106,43 @@ fn boot_background(app: &AppHandle, main: &tauri::Window, painted_rx: mpsc::Rece
     app.state::<Shell>().revealed.store(true, Ordering::SeqCst);
 }
 
-fn boot(app: AppHandle) {
-    let t0 = Instant::now();
+/// Spawn the Node server on a fresh port + token and wait for /api/health (step `step` of the honest bar).
+/// None = boot cannot continue (fail() already showed why, or the app is exiting).
+fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, path: BootPath) -> Option<(u16, String)> {
     let shell = app.state::<Shell>();
-    shell.set("Starting Queen Bee & CLI bridge...", 0.08);
-
-    let Some(node) = find_node() else {
-        return fail(&app, "Node.js 22+ was not found. Install Node.js (nodejs.org), then relaunch Hivemind Desktop.".into());
-    };
-    let Some(entry) = find_server_entry(&app) else {
-        return fail(&app, "The local server (server/index.mjs) was not found next to Hivemind Desktop.".into());
-    };
+    let t0 = Instant::now();
     let port = pick_port();
     let token = random_token();
     if let Ok(mut g) = shell.endpoint.lock() {
         *g = Some((port, token.clone()));
     }
-    shell.set("Starting Queen Bee & CLI bridge...", 0.18);
-    match spawn_backend(&node, &entry, port, &token) {
+    let label = if step == BootStep::Launch { "Starting Queen Bee & CLI bridge..." } else { "Starting app..." };
+    shell.step(step, path, 0.05, label);
+    match spawn_backend(node, entry, port, &token) {
         Ok(child) => {
             if let Ok(mut g) = shell.backend.lock() {
                 *g = Some(child);
             }
         }
-        Err(e) => return fail(&app, format!("Could not start Node.js: {e}")),
+        Err(e) => {
+            fail(app, format!("Could not start Node.js: {e}"));
+            return None;
+        }
     }
     // v1.2.26 audit R4: the app began exiting (tray Exit) while the backend was being spawned: its Exit handler may have
     // run before the child was stored, so reap it here instead of leaving an orphan node.exe on the port.
     if shell.exiting.load(Ordering::SeqCst) {
-        kill_backend(&app);
-        return;
+        kill_backend(app);
+        return None;
     }
-
     // Poll /api/health until the server answers (or dies / times out).
-    let mut progress = 0.2f32;
     loop {
         if shell.exiting.load(Ordering::SeqCst) {
-            kill_backend(&app);
-            return;
+            kill_backend(app);
+            return None;
         }
         if health_ok(port) {
-            break;
+            return Some((port, token));
         }
         let exited = shell
             .backend
@@ -2090,54 +2150,274 @@ fn boot(app: AppHandle) {
             .ok()
             .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()));
         if let Some(code) = exited {
-            return fail(&app, format!("The local server exited ({code}). Log: {}", log_path().display()));
+            fail(app, format!("The local server exited ({code}). Log: {}", log_path().display()));
+            return None;
         }
         if t0.elapsed() > HEALTH_TIMEOUT {
-            kill_backend(&app);
-            return fail(&app, format!("The local server did not answer within {} s. Log: {}", HEALTH_TIMEOUT.as_secs(), log_path().display()));
+            kill_backend(app);
+            fail(app, format!("The local server did not answer within {} s. Log: {}", HEALTH_TIMEOUT.as_secs(), log_path().display()));
+            return None;
         }
-        progress = (progress + 0.035).min(0.8);
-        shell.set("Waking the hive...", progress);
+        let text = if step == BootStep::Launch { "Waking the hive..." } else { "Starting app..." };
+        shell.step(step, path, 0.05 + boot_progress::wait_sub(t0.elapsed(), Duration::from_millis(1500)), text);
         std::thread::sleep(Duration::from_millis(250));
     }
-    let bg_test = test_background_mode();
-    if !bg_test {
-        // v1.3.15: Discord-style seamless update check + install inside the splash screen BEFORE creating `main`.
-        shell.set("Checking for updates...", 0.84);
-        let upd_deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            if shell.exiting.load(Ordering::SeqCst) {
-                kill_backend(&app);
-                return;
+}
+
+/// Result of the splash update gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// Open the current version (up to date, offline, check off / failed, or an update that could not start).
+    Continue,
+    /// This process is done (it quit for the legacy helper, handed off, or shows an error).
+    Exited,
+    /// The backend was stopped for a seamless install that did not happen: start it again and open this version.
+    RestartBackend,
+}
+
+/// v1.3.15 Discord-style update gate inside the splash, BEFORE `main` exists; v1.3.30 honest steps 2-4 + seamless handoff.
+fn update_gate(app: &AppHandle, port: u16, token: &str, path: &mut BootPath) -> Gate {
+    let shell = app.state::<Shell>();
+    shell.step(BootStep::Checking, *path, 0.1, &format!("{}...", boot_progress::label(BootStep::Checking)));
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if shell.exiting.load(Ordering::SeqCst) {
+            kill_backend(app);
+            return Gate::Exited;
+        }
+        let Some(resp) = boot_update_status(port, token) else {
+            *path = BootPath::NoUpdate;
+            return Gate::Continue;
+        };
+        match resp.state.as_str() {
+            "updating" => {
+                *path = BootPath::Update;
+                let (msg, step, sub) = splash_update_step(&resp);
+                shell.step(step, *path, sub, &msg);
+                if Instant::now() >= deadline {
+                    *path = BootPath::NoUpdate;
+                    return Gate::Continue;
+                }
+                std::thread::sleep(Duration::from_millis(160)); // server-side download progress poll
             }
-            let Some(resp) = boot_update_status(port, &token) else { break };
-            match resp.state.as_str() {
-                "updating" => {
-                    let (msg, prog) = splash_update_display(&resp);
-                    shell.set(&msg, prog);
-                    if Instant::now() >= upd_deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(160));
-                }
-                "restarting" => {
-                    let ver = resp.version.as_deref().filter(|v| !v.is_empty());
-                    let msg = match ver {
-                        Some(v) => format!("Installing update v{v}..."),
-                        None => "Installing update...".into(),
-                    };
-                    shell.set(&msg, 1.0);
-                    // Handoff helper is already staged and waiting for this process to exit; quit cleanly without opening `main`.
-                    shell.exiting.store(true, Ordering::SeqCst);
-                    kill_backend(&app);
-                    app.exit(0);
-                    return;
-                }
-                _ => break,
+            "staged" => {
+                *path = BootPath::Update;
+                return seamless_install(app, &resp);
+            }
+            "restarting" => {
+                // Legacy helper path (a non-seamless install is already waiting for this process to exit).
+                shell.step(BootStep::Installing, *path, 0.5, &format!("Installing update{}...", version_tag(&resp)));
+                shell.exiting.store(true, Ordering::SeqCst);
+                kill_backend(app);
+                app.exit(0);
+                return Gate::Exited;
+            }
+            _ => {
+                *path = BootPath::NoUpdate;
+                return Gate::Continue;
             }
         }
     }
-    shell.set("Queen Bee is ready", 0.88);
+}
+
+/// v1.3.30 seamless single-splash install (see handoff.rs): stop the server, re-verify, rename the running exe aside,
+/// run the installer silently, then hand off to the new version - all while this splash stays open.
+#[cfg(windows)]
+fn seamless_install(app: &AppHandle, resp: &BootUpdateResp) -> Gate {
+    let shell = app.state::<Shell>();
+    let tag = version_tag(resp);
+    let say = |sub: f32, text: &str| shell.step(BootStep::Installing, BootPath::Update, sub, text);
+    say(0.02, &format!("Preparing update{tag}..."));
+    let installer = resp.installer.as_deref().filter(|s| !s.is_empty()).map(PathBuf::from);
+    let expected = resp.sha256.clone().unwrap_or_default();
+    let (Some(installer), Some(root), Ok(exe)) = (installer, data_dir().map(|d| d.join("updates")), std::env::current_exe()) else {
+        return Gate::Continue; // the server still runs: simply open this version
+    };
+    if !handoff::staged_installer_ok(&installer, &root) {
+        return Gate::Continue;
+    }
+    // 1. Stop the local server: frees the port for the new version and its hold on the install folder.
+    say(0.06, &format!("Installing update{tag}..."));
+    kill_backend(app);
+    let stage_dir = installer.parent().map(Path::to_path_buf);
+    let drop_stage = || {
+        if let Some(d) = &stage_dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    };
+    // 2. Re-verify the pinned SHA-256 right before running it.
+    let sum_ok = handoff::sha256_file(&installer).map(|s| handoff::sha256_matches(&s, &expected)).unwrap_or(false);
+    if !sum_ok {
+        drop_stage();
+        return Gate::RestartBackend;
+    }
+    // 3. Rename the running exe aside so the installer can place the new one while this splash stays alive.
+    let pid = std::process::id();
+    let Ok(aside) = handoff::rename_aside(&exe, pid) else {
+        drop_stage();
+        return Gate::RestartBackend;
+    };
+    // 4. Silent install (/HMDHANDOFF: the installer skips killing this still-running splash).
+    say(0.12, &format!("Installing update{tag}..."));
+    let _code = run_installer_silently(&installer, |t| say(0.12 + 0.78 * boot_progress::wait_sub(t, Duration::from_secs(6)), &format!("Installing update{tag}...")));
+    drop_stage();
+    match handoff::plan_after_install(exe.is_file()) {
+        handoff::AfterInstall::RestoreAndContinue => {
+            let _ = handoff::restore_aside(&exe, &aside);
+            Gate::RestartBackend
+        }
+        handoff::AfterInstall::Handoff => {
+            say(1.0, &format!("Starting Hivemind{tag}..."));
+            handoff_to_new_version(app, &exe, &tag)
+        }
+    }
+}
+#[cfg(not(windows))]
+fn seamless_install(_app: &AppHandle, _resp: &BootUpdateResp) -> Gate {
+    Gate::Continue // the server only stages Windows installers
+}
+
+/// Run the staged installer hidden and wait for it (event-driven, bounded by INSTALL_TIMEOUT). Exit code, or None.
+#[cfg(windows)]
+fn run_installer_silently(installer: &Path, mut tick: impl FnMut(Duration)) -> Option<i32> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(installer);
+    cmd.args(["/S", handoff::INSTALLER_HANDOFF_SWITCH])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = installer.parent() {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let t0 = Instant::now();
+    while t0.elapsed() < INSTALL_TIMEOUT {
+        if handoff::wait_child(&child, WAIT_SLICE) {
+            return child.wait().ok().and_then(|s| s.code());
+        }
+        tick(t0.elapsed());
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Start the freshly installed exe in handoff mode and keep this splash up until it is ready (step 5/5).
+#[cfg(windows)]
+fn handoff_to_new_version(app: &AppHandle, exe: &Path, tag: &str) -> Gate {
+    let shell = app.state::<Shell>();
+    let token = random_token();
+    let events = handoff::HandoffEvents::create(&token).ok();
+    // The new version must be able to take the single-instance lock (the port was freed with the server).
+    release_single_instance();
+    let mut cmd = Command::new(exe);
+    if events.is_some() {
+        cmd.args(handoff::handoff_cli_args(&token, std::process::id())).env(handoff::HANDOFF_ARGS_ENV, webview_args());
+    }
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    let Ok(child) = cmd.spawn() else {
+        fail(app, "The update was installed, but the new version could not be started. Please start Hivemind Desktop again.".into());
+        return Gate::Exited;
+    };
+    handoff::allow_foreground(child.id());
+    let Some(events) = events else {
+        // No ready signal possible: the new version opens with its own splash.
+        close_splash_and_exit(app, false);
+        return Gate::Exited;
+    };
+    let t0 = Instant::now();
+    let outcome = loop {
+        let sub = boot_progress::wait_sub(t0.elapsed(), Duration::from_secs(4));
+        shell.step(BootStep::Opening, BootPath::Update, sub, &format!("Opening Hivemind{tag}..."));
+        if let Some(o) = events.wait(&child, WAIT_SLICE) {
+            break o;
+        }
+        if t0.elapsed() >= HANDOFF_READY_TIMEOUT {
+            break handoff::HandoffOutcome::TimedOut;
+        }
+    };
+    match outcome {
+        handoff::HandoffOutcome::Ready => close_splash_and_exit(app, true),
+        // Failed: the new version shows its own error. TimedOut: it keeps booting and opens its window by itself.
+        handoff::HandoffOutcome::Failed | handoff::HandoffOutcome::TimedOut => close_splash_and_exit(app, false),
+        handoff::HandoffOutcome::ChildExited => {
+            // The new version quit before it was ready: start it the normal way (its own splash shows any error).
+            if Command::new(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().is_ok() {
+                close_splash_and_exit(app, false);
+            } else {
+                fail(app, "The update was installed, but the new version could not be started. Please start Hivemind Desktop again.".into());
+            }
+        }
+    }
+    Gate::Exited
+}
+
+/// Old splash, end of the handoff: 5/5 + fade (when the new window is ready), then this process exits.
+#[cfg(windows)]
+fn close_splash_and_exit(app: &AppHandle, ready: bool) {
+    let shell = app.state::<Shell>();
+    if ready {
+        shell.step(BootStep::Opening, BootPath::Update, 1.0, "Ready");
+        shell.update(|s| s.ready = true);
+    }
+    shell.update(|s| s.fade = true);
+    std::thread::sleep(SPLASH_FADE); // the splash's own CSS fade-out
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
+    }
+    shell.exiting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+fn boot(app: AppHandle) {
+    let t0 = Instant::now();
+    let shell = app.state::<Shell>();
+    let bg_test = test_background_mode();
+    let handoff = handoff_args();
+    // Steps 1-2 are the same on every path; a handoff child / test copy never runs the update gate (4 steps).
+    let mut path = if bg_test || handoff.is_some() { BootPath::NoUpdate } else { BootPath::Unknown };
+    shell.step(BootStep::Launch, path, 0.0, "Starting Queen Bee & CLI bridge...");
+
+    // v1.3.30: one WebView2 browser process per user-data folder means one identical webview_args() across BOTH
+    // processes of a handoff. If the new version's args differ, let the old splash finish first, then show our own.
+    #[cfg(windows)]
+    if let Some(h) = handoff {
+        let parent_args = std::env::var(handoff::HANDOFF_ARGS_ENV).ok();
+        if !handoff::webview_args_match(parent_args.as_deref(), webview_args()) {
+            let _ = handoff::signal(&h.token, handoff::Signal::Ready);
+            let _ = handoff::wait_pid_exit(h.old_pid, HANDOFF_OLD_EXIT_TIMEOUT);
+            create_splash(&app);
+        }
+    }
+
+    let Some(node) = find_node() else {
+        return fail(&app, "Node.js 22+ was not found. Install Node.js (nodejs.org), then relaunch Hivemind Desktop.".into());
+    };
+    let Some(entry) = find_server_entry(&app) else {
+        return fail(&app, "The local server (server/index.mjs) was not found next to Hivemind Desktop.".into());
+    };
+    let mut gate_on = !bg_test && handoff.is_none();
+    let mut launch_step = BootStep::Launch;
+    let (port, token) = loop {
+        let Some((port, token)) = start_backend(&app, &node, &entry, launch_step, path) else { return };
+        if !gate_on {
+            break (port, token);
+        }
+        match update_gate(&app, port, &token, &mut path) {
+            Gate::Continue => break (port, token),
+            Gate::Exited => return,
+            Gate::RestartBackend => {
+                // The seamless install did not happen (checksum / rename / installer): open this version instead.
+                gate_on = false;
+                path = BootPath::NoUpdate;
+                launch_step = BootStep::StartingApp;
+            }
+        }
+    };
+    shell.step(BootStep::StartingApp, path, 0.1, &format!("{}...", boot_progress::label(BootStep::StartingApp)));
 
     // Never a jarring flash: the splash stays up for at least MIN_SPLASH.
     if let Some(rest) = MIN_SPLASH.checked_sub(t0.elapsed()) {
@@ -2184,8 +2464,9 @@ fn boot(app: AppHandle) {
     restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
     // From here on as a plain window: looking up a WebviewWindow finds nothing once the Browser page is a second webview.
     let main = AsRef::<tauri::Webview>::as_ref(&main).window();
-    shell.set("Opening Hivemind...", 0.96);
+    shell.step(BootStep::StartingApp, path, 0.4, "Starting app...");
     let _ = rx.recv_timeout(Duration::from_secs(10));
+    shell.step(BootStep::Opening, path, 0.0, &format!("{}...", boot_progress::label(BootStep::Opening)));
 
     if bg_test {
         boot_background(&app, &main, painted_rx);
@@ -2199,11 +2480,13 @@ fn boot(app: AppHandle) {
     // app.js reports its first real render (sidebar, chats, panes, theme); never waits longer than PAINT_TIMEOUT.
     let motion = painted_rx.recv_timeout(PAINT_TIMEOUT);
     reveal_trace(&format!("main_painted {motion:?}"));
-    shell.update(|s| {
-        s.ready = true;
-        s.progress = 1.0;
-        s.text = "Ready".into();
-    });
+    shell.step(BootStep::Opening, path, 1.0, "Ready");
+    shell.update(|s| s.ready = true);
+    // v1.3.30 handoff child: the new window is painted -> the old splash fills 5/5, fades and exits.
+    #[cfg(windows)]
+    if let Some(h) = handoff {
+        let _ = handoff::signal(&h.token, handoff::Signal::Ready);
+    }
     // Honeycomb jigsaw handoff: the splash stays topmost while the real window assembles piece by piece behind it.
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.set_always_on_top(true);
@@ -2214,11 +2497,22 @@ fn boot(app: AppHandle) {
     }
     let reveal_t0 = Instant::now();
     // Linger so the pieces fly in behind the still-animated splash, then fade the splash out and close it.
-    std::thread::sleep(SPLASH_LINGER);
-    shell.update(|s| s.fade = true);
-    std::thread::sleep(SPLASH_FADE);
-    if let Some(splash) = app.get_webview_window("splash") {
-        let _ = splash.close();
+    if app.get_webview_window("splash").is_some() {
+        std::thread::sleep(SPLASH_LINGER);
+        shell.update(|s| s.fade = true);
+        std::thread::sleep(SPLASH_FADE);
+        if let Some(splash) = app.get_webview_window("splash") {
+            let _ = splash.close();
+        }
+    }
+    // v1.3.30 handoff child: the old splash (another process) is gone before we take the focus; then its renamed exe
+    // is no longer locked and can be deleted right away.
+    #[cfg(windows)]
+    if let Some(h) = handoff {
+        let _ = handoff::wait_pid_exit(h.old_pid, HANDOFF_OLD_EXIT_TIMEOUT);
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = handoff::cleanup_leftovers(&exe);
+        }
     }
     // Failsafe: `main` is uncloaked no later than REVEAL_FAILSAFE after the jigsaw started (normally long before).
     while !shell.revealed.load(Ordering::SeqCst) && reveal_t0.elapsed() < REVEAL_FAILSAFE {
@@ -2256,6 +2550,11 @@ fn mutex_name_for(data_dir: Option<&str>) -> String {
     }
 }
 
+/// v1.3.30: raw handle of this process's single-instance mutex (0 = none). Kept open for the whole process lifetime,
+/// except that a seamless update handoff releases it right before starting the new version.
+#[cfg_attr(not(windows), allow(dead_code))]
+static SINGLE_INSTANCE_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
 /// True when another Hivemind Desktop is already running in this session. The first instance keeps the named mutex
 /// handle open for its whole lifetime (Windows releases it when the process exits), so a second launch never starts a
 /// second backend or overwrites the running instance's state.
@@ -2272,8 +2571,10 @@ fn another_instance_running() -> bool {
             if already {
                 surface_running_instance(); // e.g. hidden in the tray: show it again instead of doing nothing
             }
-            // Intentionally never closed: the handle must live as long as this process.
-            let _ = handle;
+            // Never closed while we run (only release_single_instance does, for the seamless update handoff).
+            if !already {
+                SINGLE_INSTANCE_HANDLE.store(handle.0 as isize, Ordering::SeqCst);
+            }
             already
         }
         Err(_) => false, // cannot tell: start normally rather than refuse to launch
@@ -2282,6 +2583,19 @@ fn another_instance_running() -> bool {
 #[cfg(not(windows))]
 fn another_instance_running() -> bool {
     false
+}
+
+/// v1.3.30 seamless handoff: let the freshly installed version take the single-instance lock while this splash is
+/// still on screen (idempotent).
+#[cfg(windows)]
+fn release_single_instance() {
+    let raw = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        // SAFETY: `raw` is the mutex handle stored by another_instance_running; swap(0) guarantees one close only.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void));
+        }
+    }
 }
 
 /// A second launch while the first instance sits hidden in the tray: bring its main window back (restore + focus)
@@ -2357,6 +2671,12 @@ pub fn run() {
     set_app_user_model_id();
     if another_instance_running() {
         return; // clean exit: the running instance keeps its backend, port and state untouched
+    }
+    // v1.3.30: a seamless update handoff child (no splash of its own) + leftover renamed exes from earlier updates.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let _ = HANDOFF.set(handoff::parse_handoff_args(&argv));
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = handoff::cleanup_leftovers(&exe);
     }
     let app = tauri::Builder::default()
         .manage(Shell::default())
@@ -2482,14 +2802,9 @@ pub fn run() {
             if tray_ok {
                 spawn_tray_spark_loop(handle.clone());
             }
-            if !test_background_mode() {
-                if let Some(splash_cfg) = app.config().app.windows.iter().find(|w| w.label == "splash").cloned() {
-                    if let Ok(builder) = WebviewWindowBuilder::from_config(&handle, &splash_cfg) {
-                        if let Ok(splash) = builder.additional_browser_args(webview_args()).build() {
-                            fit_splash_to_monitor(&splash);
-                        }
-                    }
-                }
+            // v1.3.30: a seamless-handoff child never opens a second splash - the old one stays up until we are ready.
+            if !test_background_mode() && handoff_args().is_none() {
+                create_splash(&handle);
             }
             std::thread::spawn(move || boot(handle));
             audio_branding::start();
@@ -2690,18 +3005,54 @@ mod tests {
         let _ = build_tray_spark_frames(&[], 0, 0); // degenerate icon: no panic
     }
 
+    fn resp(state: &str, stage: Option<&str>, pct: Option<f32>, version: Option<&str>) -> BootUpdateResp {
+        BootUpdateResp { state: state.into(), stage: stage.map(Into::into), pct, version: version.map(Into::into), installer: None, sha256: None }
+    }
+
     #[test]
-    fn splash_update_display_formats_stages_cleanly() {
-        let dl = BootUpdateResp { state: "updating".into(), stage: Some("downloading".into()), pct: Some(50.0), version: Some("1.3.15".into()) };
-        let (msg, prog) = splash_update_display(&dl);
-        assert_eq!(msg, "Downloading update v1.3.15... 50%");
-        assert!(prog > 0.4 && prog < 0.6);
+    fn splash_update_step_maps_real_stages_onto_the_honest_bar() {
+        let at = |r: &BootUpdateResp| {
+            let (_, step, sub) = splash_update_step(r);
+            boot_progress::view(step, BootPath::Update, sub)
+        };
+        let dl = resp("updating", Some("downloading"), Some(50.0), Some("1.3.15"));
+        assert_eq!(splash_update_step(&dl).0, "Downloading update v1.3.15... 50%");
+        let v = at(&dl);
+        assert_eq!((v.step, v.steps), (3, 5));
+        assert!(v.progress > 0.4 && v.progress < 0.6, "50 % sits inside step 3/5");
+        assert!(at(&resp("updating", Some("downloading"), Some(10.0), None)).progress < v.progress, "real % moves the bar");
+        assert_eq!(splash_update_step(&resp("updating", Some("downloading"), Some(0.0), None)).0, "Downloading update...");
 
-        let ver = BootUpdateResp { state: "updating".into(), stage: Some("verifying".into()), pct: None, version: Some("1.3.15".into()) };
-        assert_eq!(splash_update_display(&ver).0, "Verifying update v1.3.15...");
+        let ver = resp("updating", Some("verifying"), None, Some("1.3.15"));
+        assert_eq!(splash_update_step(&ver).0, "Verifying update v1.3.15...");
+        assert!(at(&ver).progress > at(&resp("updating", Some("downloading"), Some(100.0), None)).progress);
 
-        let inst = BootUpdateResp { state: "updating".into(), stage: Some("installing".into()), pct: Some(100.0), version: Some("1.3.15".into()) };
-        assert_eq!(splash_update_display(&inst).0, "Installing update v1.3.15...");
+        for stage in ["installing", "staged"] {
+            let r = resp("updating", Some(stage), Some(100.0), Some("1.3.15"));
+            assert_eq!(splash_update_step(&r).0, "Installing update v1.3.15...");
+            assert_eq!((at(&r).step, at(&r).steps), (4, 5));
+            assert!(at(&r).progress >= at(&ver).progress, "installing never moves the bar back");
+        }
+        let unknown = resp("updating", None, None, None);
+        assert_eq!(splash_update_step(&unknown).1, BootStep::Checking);
+        assert!(at(&resp("updating", Some("downloading"), Some(f32::NAN), None)).progress.is_finite());
+    }
+
+    #[test]
+    fn staged_boot_status_carries_the_installer_for_the_seamless_handoff() {
+        let body = r#"{"state":"staged","stage":"staged","pct":100,"version":"9.9.9","installer":"C:\\data\\updates\\upd-9.9.9-a\\hivemind-update-9.9.9.exe","sha256":"ab"}"#;
+        let r: BootUpdateResp = serde_json::from_str(body).unwrap();
+        assert_eq!(r.state, "staged");
+        assert!(r.installer.as_deref().unwrap().ends_with("hivemind-update-9.9.9.exe"));
+        assert_eq!(r.sha256.as_deref(), Some("ab"));
+        let legacy: BootUpdateResp = serde_json::from_str(r#"{"state":"done"}"#).unwrap();
+        assert!(legacy.installer.is_none() && legacy.sha256.is_none());
+    }
+
+    #[test]
+    fn boot_status_request_asks_for_seamless_mode() {
+        let src = include_str!("lib.rs");
+        assert!(src.contains("GET /api/updates/boot-status?seamless=1 HTTP/1.1"));
     }
 
     #[test]

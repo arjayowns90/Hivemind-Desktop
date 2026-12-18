@@ -15,6 +15,7 @@
 //  same-origin GET /api/health and hands off to "/". ?preview=1 adds a dark backdrop, stays silent and never
 //  navigates away (screenshot verification).
 
+import { nextShown, stepLabel } from "./splash_progress.js";
 const params = new URLSearchParams(location.search);
 const PREVIEW = params.get("preview") === "1";
 const ipc = window.__TAURI_INTERNALS__ || null;
@@ -31,6 +32,7 @@ const canvas = document.getElementById("bee-canvas");
 const ctx = canvas.getContext("2d");
 const barFill = document.getElementById("barFill");
 const statusEl = document.getElementById("status");
+const stepEl = document.getElementById("stepNo");
 const errEl = document.getElementById("errText");
 const muteBtn = document.getElementById("mute");
 
@@ -1203,17 +1205,13 @@ muteBtn.addEventListener("click", (e) => { e.stopPropagation(); setMuted(!muted)
 syncMuteBtn(muted);
 
 // ---------------------------------------------------------------- status + handoff
+// v1.3.30 honest bar (see splash_progress.js): one bar for the whole boot, it only ever moves forward.
 let shown = 0;
-let inDownloadPhase = false;
-function setStatus(text, progress) {
+function setStatus(text, progress, step, steps) {
   if (text) statusEl.textContent = text;
-  if (progress != null) {
-    const downloading = typeof text === "string" && text.startsWith("Downloading update");
-    if (downloading && !inDownloadPhase) { inDownloadPhase = true; shown = progress; }
-    else if (!downloading) { inDownloadPhase = false; shown = Math.max(shown, progress); }
-    else { shown = Math.max(shown, progress); }
-    barFill.style.width = `${Math.round(shown * 100)}%`;
-  }
+  if (step !== undefined && stepEl) stepEl.textContent = stepLabel(step, steps);
+  const next = nextShown(shown, progress);
+  if (next !== shown || progress === 0) { shown = next; barFill.style.width = `${(shown * 100).toFixed(1)}%`; }
 }
 let fading = false;
 function fadeOut() {
@@ -1236,7 +1234,7 @@ async function pollShell() {
     let s = null;
     try { s = await ipc.invoke("splash_status"); } catch { s = null; }
     if (s) {
-      setStatus(s.text, s.progress);
+      setStatus(s.text, s.progress, s.step, s.steps);
       if (s.error) { showError(s.error); stopHum(); return; }
       if (s.fade) { fadeOut(); return; }
     }
@@ -1266,7 +1264,7 @@ function boot() {
   layout();
   try { if (hiveImg.naturalWidth) { floorMask = buildFloorMask(); reflectBmp = buildReflection(); } } catch { floorMask = null; reflectBmp = null; }
   stage.classList.add("in");
-  setStatus("Starting Queen Bee & CLI bridge...", 0.06);
+  setStatus("Starting Queen Bee & CLI bridge...", 0.02, 1, 5);
   requestAnimationFrame((t) => { last = t; frame(t); });
   startHum();
   if (ipc?.invoke) pollShell(); else pollHealth();

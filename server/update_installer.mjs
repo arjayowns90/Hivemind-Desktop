@@ -25,7 +25,8 @@ const MAX_REDIRECTS = 5;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 /** Hosts GitHub redirects release downloads to (their paths are opaque ids, so only the host can be checked). */
 const ASSET_HOSTS = new Set(["objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
-const ACTIVE = new Set(["downloading", "verifying", "installing"]);
+/** v1.3.30: "staged" = verified installer handed to the desktop shell (seamless single-splash handoff); not cancellable. */
+const ACTIVE = new Set(["downloading", "verifying", "installing", "staged"]);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -138,6 +139,8 @@ export function createUpdateInstaller({
   const updatesBase = dataDir ? path.join(dataDir, "updates") : (tmpDir || path.join(os.tmpdir(), "hivemind-updates"));
   let state = { stage: "idle", pct: 0, downloadedBytes: 0, totalBytes: 0, version: null, error: null, restart: false };
   let ac = null; let job = null; let lastEmit = 0; let late = null; let cancelled = false;
+  /** v1.3.30 seamless mode: { installer, sha256, version, stageDir } of the verified installer the shell will run. */
+  let staged = null;
   const set = (patch, { throttle = false } = {}) => {
     state = { ...state, ...patch };
     const wait = throttle ? PROGRESS_EVERY_MS - (now() - lastEmit) : 0;
@@ -227,7 +230,7 @@ export function createUpdateInstaller({
     } catch (e) { rmTree(self); throw e; }
   }
 
-  async function run(st) {
+  async function run(st, { seamless = false } = {}) {
     const version = st.latest;
     fs.mkdirSync(updatesBase, { recursive: true, mode: 0o700 });
     const stageDir = fs.mkdtempSync(path.join(updatesBase, `upd-${version}-`));
@@ -246,6 +249,14 @@ export function createUpdateInstaller({
       if (cancelled) throw new Error("cancelled");
       // Re-verify SHA-256 on disk right before launching the handoff helper
       if (hashFileSha256Sync(file) !== got.sha256) throw new Error("the staged installer changed before launch");
+      if (seamless) {
+        // v1.3.30 seamless single-splash handoff: the desktop shell (still showing the splash) stops this server,
+        // re-verifies the SHA-256, renames its running exe aside, runs the installer silently and hands off to the new
+        // version. No helper script, no requestExit: the shell owns the rest of the update.
+        staged = { installer: file, sha256: got.sha256, version, stageDir };
+        set({ stage: "staged" });
+        return;
+      }
       set({ stage: "installing" }); // from here on the update can no longer be cancelled
       await handoff({ installer: file, sha256: got.sha256, version, stageDir });
       set({ restart: true });
@@ -259,11 +270,17 @@ export function createUpdateInstaller({
 
   return {
     progress: () => ({ ...state }),
+    /** v1.3.30: the verified installer waiting for the shell (seamless mode only), else null. */
+    staged: () => (staged ? { ...staged } : null),
     /** Resolves when the running job (if any) has settled. */
     done: () => job || Promise.resolve(),
-    /** The user clicked Update. Throws (409) when there is nothing safe to install. */
-    install() {
-      if (ACTIVE.has(state.stage)) return { ...state };
+    /** The user clicked Update. Throws (409) when there is nothing safe to install.
+     *  seamless (v1.3.30, splash boot gate only): stop at "staged" and let the desktop shell install + hand off. */
+    install({ seamless = false } = {}) {
+      // A staged installer the shell did not take (it opened this version instead): a normal click starts over with the
+      // helper path, so the in-app Update button can never get stuck on "staged".
+      const restage = state.stage === "staged" && !seamless;
+      if (ACTIVE.has(state.stage) && !restage) return { ...state };
       if (platform !== "win32") throw httpError(409, "one-click updates are for the Windows app - use the release page instead");
       const st = getStatus() || {};
       if (!st.updateAvailable || !st.latest) throw httpError(409, "no newer version is known yet - check for updates first");
@@ -271,7 +288,9 @@ export function createUpdateInstaller({
       if (!st.assetUrl || !safeAssetUrl(st.assetUrl, st.repo)) throw httpError(409, "this release has no Windows installer");
       ac = new AbortController(); cancelled = false; lastEmit = 0;
       set({ stage: "downloading", pct: 0, downloadedBytes: 0, totalBytes: st.assetSize || 0, version: st.latest, error: null, restart: false });
-      job = run(st);
+      if (staged?.stageDir) rmTree(staged.stageDir);
+      staged = null;
+      job = run(st, { seamless: Boolean(seamless) });
       return { ...state };
     },
     cancel() {

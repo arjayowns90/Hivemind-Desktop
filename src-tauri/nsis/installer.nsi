@@ -445,7 +445,15 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ; v1.3.30 seamless single-splash update: the running app passes /HMDHANDOFF only after it stopped its server and
+  ; renamed its own exe aside (hivemind-desktop.exe.<pid>.old), so nothing holds the path below. Restart Manager must
+  ; NOT force-kill that process: it is the splash the user is watching, and it starts the new version when we finish.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/HMDHANDOFF" $R9
+  ${If} ${Errors}
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${EndIf}
+  ClearErrors
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"

@@ -111,10 +111,13 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
     assert.match(srv, /GET" && p === "\/api\/updates\/boot-status"/, "server exposes /api/updates/boot-status splash gate");
     assert.match(srv, /setImmediate\(runUpdatePoll\);/, "server kicks off background check at boot without killing an open window");
     assert.match(srv, /event: update_progress\\ndata:/, "SSE replays in-flight update progress on connect");
-    const gateIdx = rs.indexOf("boot_update_status(port, &token)");
-    const mainIdx = rs.indexOf('let Some(mut cfg) = app.config().app.windows.iter().find(|w| w.label == "main")');
+    // v1.3.30: the gate lives in update_gate(); boot() runs it right after the backend is healthy, before `main` exists.
+    const bootBody = rs.slice(rs.indexOf("fn boot(app: AppHandle)"));
+    const gateIdx = bootBody.indexOf("update_gate(&app, port, &token, &mut path)");
+    const mainIdx = bootBody.indexOf('let Some(mut cfg) = app.config().app.windows.iter().find(|w| w.label == "main")');
     assert.ok(gateIdx > 0 && mainIdx > gateIdx, "Rust splash update gate runs BEFORE creating main window");
-    assert.match(rs, /"restarting" => \{[\s\S]*?kill_backend\(&app\);\s*app\.exit\(0\);\s*return;/, "Rust exits cleanly without opening main when update installer handoff is ready");
+    assert.ok(rs.includes("boot_update_status(port, token)"), "update_gate asks the server's boot-status");
+    assert.match(rs, /"restarting" => \{[\s\S]*?kill_backend\(app\);\s*app\.exit\(0\);\s*return Gate::Exited;/, "Rust exits cleanly without opening main when a legacy update helper is waiting");
     assert.doesNotMatch(app, /setTimeout\(\(\) => checkUpdates\(\), 5000\)/, "client checks updates immediately on boot");
     assert.ok(sm.includes("data-upd-no-autoinstall"), "Options has Disable auto-update on launch toggle");
     assert.ok(sm.includes("data-upd-autoinstall-row"), "Auto-update toggle hides when automatic updates are disabled");

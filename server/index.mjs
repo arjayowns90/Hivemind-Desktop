@@ -605,13 +605,20 @@ export async function startServer({
   let updatePollTimer = null;
   let launchAutoUpdateTried = false;
   const ACTIVE_UPDATE_STAGES = new Set(["downloading", "verifying", "installing"]);
-  const bootUpdateStatus = async () => {
+  // v1.3.30 seamless single-splash handoff: the shell asks with ?seamless=1, so a verified installer stops at "staged"
+  // and its path + SHA-256 go back to the shell (token-authenticated loopback only), which installs and hands off.
+  const stagedBootView = () => {
+    const s = updateInstaller.staged?.();
+    return s ? { state: "staged", stage: "staged", pct: 100, version: s.version, installer: s.installer, sha256: s.sha256 } : { state: "done", error: "staged installer missing" };
+  };
+  const bootUpdateStatus = async ({ seamless = false } = {}) => {
     const cfg = store.getUpdateSettings();
     if (closed || cfg.check === false || cfg.autoInstallOnLaunch === false) return { state: "done" };
     if (process.platform !== "win32" && !updateInstallOptions.allowAutoInstallInTest) return { state: "done" };
     if (process.env.NODE_TEST_CONTEXT && !updateInstallOptions.allowAutoInstallInTest) return { state: "done" };
     let prog = updateInstaller.progress();
     if (prog.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version };
+    if (prog.stage === "staged") return stagedBootView();
     if (ACTIVE_UPDATE_STAGES.has(prog.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version };
     if (launchAutoUpdateTried) return { state: "done", stage: prog.stage, error: prog.error || null };
     const st = await updates.check();
@@ -620,10 +627,11 @@ export async function startServer({
     if (!st?.updateAvailable || !st?.assetUrl) return { state: "done" };
     launchAutoUpdateTried = true;
     try {
-      prog = updateInstaller.install();
+      prog = updateInstaller.install({ seamless });
     } catch (e) {
       return { state: "done", error: e?.message || String(e) };
     }
+    if (prog?.stage === "staged") return stagedBootView();
     if (prog?.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version || st.latest };
     if (ACTIVE_UPDATE_STAGES.has(prog?.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version || st.latest };
     return { state: "done" };
@@ -1672,7 +1680,7 @@ export async function startServer({
       }
       // ---- GitHub Releases update check (5 min ETag cache + live SSE push + v1.3.15 splash boot gate)
       if (m === "GET" && p === "/api/updates/boot-status") {
-        return send(res, 200, await bootUpdateStatus());
+        return send(res, 200, await bootUpdateStatus({ seamless: url.searchParams.get("seamless") === "1" }));
       }
       if (m === "GET" && (p === "/api/updates" || p === "/api/updates/check")) {
         const st = await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" });
