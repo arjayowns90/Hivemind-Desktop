@@ -393,6 +393,7 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
   const personal = new Set();
   const ignored = new Set();
   const restored = new Set(); // words the user explicitly undid in this session (never re-corrected)
+  const learned = new Map(); // typo -> correction (lowercase) learned from right-click spelling picks
   // v1.3.26: change feed - anything that can flip isKnown() (load, Add to dictionary, Ignore, personal list sync)
   // bumps `version` and notifies listeners, so every red underline redraws from this one source of truth.
   const listeners = new Set();
@@ -576,9 +577,14 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
    *  6. Non-structural edit-2 matches (lowercase len >= 6, same first letter, band >= 9): accept only when unique
    *     or >= 3 bands ahead of the runner-up.
    *  7. Otherwise return null and leave it to the right-click suggestion menu.
+   * A learned pair (the user's own right-click pick) is checked FIRST and wins over rules 2-7, so it fires even when
+   * the guesser is unsure (recive -> receive). It still respects session undo, known/personal/ignored words and the
+   * code/URL/path skip rules, and keeps the typed casing (Recive -> Receive, RECIVE -> RECEIVE).
    */
   function autoCorrect(word, text = word, start = 0, end = word.length) {
     if (!dict) return null;
+    const learnedFix = learnedFor(word, text, start, end);
+    if (learnedFix) return learnedFix;
     if (shouldSkipWord(text, start, end, { forAutoCorrect: true })) return null;
     const orig = String(word || "");
     const lower = normalizeSpellToken(orig);
@@ -672,6 +678,47 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     return null;
   }
 
+  function learnedFor(word, text, start, end) {
+    if (!learned.size) return null;
+    const orig = String(word || "");
+    const lower = normalizeSpellToken(orig);
+    const fix = learned.get(lower);
+    if (!fix || restored.has(lower) || isKnown(lower)) return null;
+    // Same skip rules as the right-click menu the pair was learned from (code, URLs, paths, CamelCase, short acronyms)
+    if (shouldSkipWord(String(text ?? orig), start, end, { forAutoCorrect: false })) return null;
+    return { replacement: applyCase(fix, orig), original: orig, dist: 0, band: 0, reason: "learned" };
+  }
+
+  /** Normalize a learned pair; null for invalid or same-word (no-op) pairs. */
+  function learnedPair(typo, correction) {
+    const t = normalizeSpellToken(typo); const c = normalizeSpellToken(correction);
+    if (!t || !c || t === c || !ALPHA_WORD_RE.test(t) || !ALPHA_WORD_RE.test(c)) return null;
+    return { typo: t, correction: c };
+  }
+
+  /** Remember typo -> correction. Returns the normalized pair when it is new or changed, else null. */
+  function learnCorrection(typo, correction) {
+    const p = learnedPair(typo, correction);
+    if (!p || learned.get(p.typo) === p.correction) return null;
+    learned.delete(p.typo);
+    learned.set(p.typo, p.correction);
+    return p;
+  }
+
+  function forgetCorrection(typo) {
+    return learned.delete(normalizeSpellToken(typo));
+  }
+
+  /** Replace the learned map from saved settings ({ typo: correction }). */
+  function setLearnedCorrections(map) {
+    learned.clear();
+    if (!map || typeof map !== "object") return;
+    for (const [t, c] of Object.entries(map)) {
+      const p = learnedPair(t, c);
+      if (p) learned.set(p.typo, p.correction);
+    }
+  }
+
   function setPersonalWords(words) {
     const next = new Set();
     for (const w of Array.isArray(words) ? words : []) {
@@ -731,6 +778,7 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
       validOnlyCount: dict?.validOnlyCount || 0,
       personalCount: personal.size,
       ignoredCount: ignored.size,
+      learnedCount: learned.size,
     }),
     isKnown,
     suggest,
@@ -742,6 +790,10 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     markRestored,
     isRestored: (w) => restored.has(normalizeSpellToken(w)),
     setPersonalWords,
+    learnCorrection,
+    forgetCorrection,
+    setLearnedCorrections,
+    getLearnedCorrections: () => Object.fromEntries(learned),
     getPersonalWords: () => [...personal],
     getIgnoredWords: () => [...ignored],
   };

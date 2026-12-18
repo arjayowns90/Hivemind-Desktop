@@ -1179,6 +1179,7 @@ function freshState() {
       spellAutoCorrect: true,
       spellCheck: true, // v1.3.26: Hivemind's own red underlines in the chat boxes (native WebView2 spellcheck stays off there)
       spellDictionary: [],
+      spellLearned: {}, // learned auto-corrections { typo: correction } from right-click spelling picks
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1216,6 +1217,27 @@ export function normalizeSpellDictionary(v, { strict = false } = {}) {
     if (out.length >= SPELL_DICT_MAX) break;
   }
   return out;
+}
+
+/**
+ * Learned auto-corrections (typo -> correction, both lowercase words; saved in <dataDir>/state.json only).
+ * Same-word pairs are dropped. strict: anything invalid throws (PATCH /api/settings -> 400); lenient drops it.
+ */
+export function normalizeSpellLearned(v, { strict = false } = {}) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) {
+    if (strict) throw new Error("spellLearned must be an object of typo: correction pairs");
+    return {};
+  }
+  const entries = Object.entries(v);
+  if (strict && entries.length > SPELL_DICT_MAX) throw new Error(`spellLearned supports at most ${SPELL_DICT_MAX} pairs`);
+  const out = new Map();
+  for (const [rawTypo, rawFix] of entries) {
+    const typo = normalizeSpellWord(rawTypo); const fix = normalizeSpellWord(rawFix);
+    if (!typo || !fix || typo === fix) { if (strict) throw new Error("spellLearned entries must be two different valid words"); continue; }
+    out.delete(typo); out.set(typo, fix);
+    if (out.size >= SPELL_DICT_MAX) break;
+  }
+  return Object.fromEntries(out);
 }
 
 /**
@@ -1502,6 +1524,7 @@ export class StateStore {
     if (typeof this.state.settings.spellAutoCorrect !== "boolean") this.state.settings.spellAutoCorrect = true;
     if (typeof this.state.settings.spellCheck !== "boolean") this.state.settings.spellCheck = true; // v1.3.26
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
+    this.state.settings.spellLearned = normalizeSpellLearned(this.state.settings.spellLearned); // corruption-safe
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1827,6 +1850,24 @@ export class StateStore {
       if (!w) throw new Error("spellDictionaryRemove must be a valid word");
       const cur = ui.spellDictionary || this.state.settings.spellDictionary || [];
       ui.spellDictionary = cur.filter((x) => x !== w);
+    }
+    // Learned auto-corrections: full replace ({} clears), set/update one pair, or remove one typo (server-side merge)
+    if ("spellLearned" in patch) ui.spellLearned = normalizeSpellLearned(patch.spellLearned, { strict: true });
+    if ("spellLearnedSet" in patch) {
+      const p = patch.spellLearnedSet;
+      const typo = normalizeSpellWord(p?.typo); const fix = normalizeSpellWord(p?.correction);
+      if (!typo || !fix || typo === fix) throw new Error("spellLearnedSet needs a typo and a different correction word");
+      const cur = { ...(ui.spellLearned || this.state.settings.spellLearned || {}) };
+      delete cur[typo];
+      cur[typo] = fix;
+      ui.spellLearned = normalizeSpellLearned(cur, { strict: true });
+    }
+    if ("spellLearnedRemove" in patch) {
+      const typo = normalizeSpellWord(patch.spellLearnedRemove);
+      if (!typo) throw new Error("spellLearnedRemove must be a valid word");
+      const cur = { ...(ui.spellLearned || this.state.settings.spellLearned || {}) };
+      delete cur[typo];
+      ui.spellLearned = cur;
     }
     // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist); v1.3.x whole-zone overrides (null = follow global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);

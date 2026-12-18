@@ -764,6 +764,15 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 .modal.options-a1 .opt-row-title { font-size: 13px; font-weight: 500; color: var(--text); }
 .modal.options-a1 .opt-row-hint { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
 .modal.options-a1 .opt-row-ctl { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+/* Options > Typing & Spelling: learned auto-corrections list (plain in-DOM rows; no layer/filter churn on hover) */
+.modal.options-a1 .spell-learned-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.modal.options-a1 .spell-learned-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.modal.options-a1 .spell-learned-item { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--panel); font-size: 12.5px; min-width: 0; }
+.modal.options-a1 .spell-learned-item .sl-typo { color: var(--muted); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal.options-a1 .spell-learned-item .sl-arrow { color: var(--muted); flex: 0 0 auto; }
+.modal.options-a1 .spell-learned-item .sl-fix { color: var(--text); font-weight: 500; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal.options-a1 .spell-learned-item .sl-remove { flex: 0 0 auto; min-width: 26px; padding: 0 6px; }
+.modal.options-a1 .spell-learned-empty { margin: 0; font-size: 11.5px; color: var(--muted); }
 .modal.options-a1 .opt-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; padding: 3px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); }
 .modal.options-a1 .opt-seg .swatch { border: 0; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; color: var(--text-2); background: transparent; justify-content: center; }
 .modal.options-a1 .opt-seg .swatch:hover { color: var(--text); background: color-mix(in srgb, var(--surface) 65%, transparent); }
@@ -1657,6 +1666,13 @@ body[data-palette="light"] .sp-comment-pop .scp-hint { color: var(--muted); }
 .sb-list li .unread-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #60a5fa; box-shadow: 0 0 0 2px rgba(96,165,250,.18), 0 0 6px rgba(96,165,250,.55); }
 body[data-palette="amber"] .sb-list li .unread-dot, body[data-palette="obsidian"] .sb-list li .unread-dot { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), 0 0 6px var(--accent-border); }
 .sb-list li.unread .li-t { color: var(--text); font-weight: 600; }
+/* v1.3.29: a collapsed folder / group holding unread chats shows a small static count pill (no animation, no layer churn) */
+#threadList .pg-unread, #threadList .tg-unread { display: inline-block; flex: none; min-width: 16px; padding: 0 5px; border-radius: 8px; background: #60a5fa; color: #0b1220; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; box-shadow: 0 0 0 2px rgba(96,165,250,.18); }
+body[data-palette="amber"] #threadList .pg-unread, body[data-palette="obsidian"] #threadList .pg-unread, body[data-palette="amber"] #threadList .tg-unread, body[data-palette="obsidian"] #threadList .tg-unread { background: var(--accent); color: #1a1205; box-shadow: 0 0 0 2px var(--accent-soft); }
+#threadList li.proj-group .pg-unread { margin-left: auto; }
+#threadList li.proj-group .pg-unread + .pg-count { margin-left: 4px; }
+#threadList .thread-group button .tg-unread { margin-left: 6px; }
+#threadList li.proj-group.has-unread .li-t { color: var(--text); font-weight: 600; }
 .sb-list li.archived { opacity: .62; }
 .thread-archived-toggle { padding: 2px 0 !important; cursor: default !important; }
 .thread-archived-toggle:hover { background: none !important; }
@@ -2619,6 +2635,10 @@ body[data-style="claude"][data-palette="light"] .choice-panel { background: #fff
   .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-count,
   .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-add { display: none; }
   .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group > .fold-ico { width: 15px; height: 15px; margin: 0; }
+  /* v1.3.29: a collapsed folder with unread chats keeps a small corner dot on its icon pill */
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group.has-unread { position: relative; }
+  .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group .pg-unread { position: absolute; top: 3px; right: 4px; min-width: 0; width: 7px; height: 7px; padding: 0; margin: 0; font-size: 0; line-height: 0; border-radius: 50%; }
+  .dock-pane:not([data-orient="horizontal"]) .thread-group button .tg-unread { min-width: 0; width: 7px; height: 7px; padding: 0; margin: 0 0 0 2px; font-size: 0; line-height: 0; border-radius: 50%; }
   /* thread rows: a small centered dot pill (accent when open, blue when unread) */
   .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] { width: 30px; height: 24px; margin: 0 auto; padding: 0; justify-content: center; gap: 0; border-radius: 7px; }
   .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] .li-t,

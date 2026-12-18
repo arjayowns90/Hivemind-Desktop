@@ -9,6 +9,7 @@ import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
+import { learnedCorrectionsHtml, wireLearnedCorrections } from "./spell_learned_ui.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
@@ -719,6 +720,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
             ${tog("data-spell-check", st.spellCheck !== false, "Underline misspelled words", "Red wavy underlines in the chat boxes. Right-click a word for suggestions, Add to dictionary or Ignore.")}
             ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Press Ctrl+Z or Backspace to undo.")}
             <div class="opt-row" data-spell-dict-row${(st.spellDictionary || []).length ? "" : " hidden"}><div class="opt-row-info"><span class="opt-row-title">Personal dictionary</span><span class="opt-row-hint" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span></div><div class="opt-row-ctl"><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
+            ${learnedCorrectionsHtml(st.spellLearned)}
           </div></div>
         <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date automatically without overwriting your edits here.</p><div class="opt-card opt-card-pad"><div data-ls-host></div></div></div>
         <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Optional extra folders scanned by Import Chats (read-only). Leave empty to use defaults.</p>
@@ -764,6 +766,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           onSaved?.();
         } catch (err) { toast(err.message, { error: true }); }
       };
+      wireLearnedCorrections(c, {
+        save: (patch) => api("/api/settings", patch),
+        onSaved: (saved) => { const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved; rerender("window"); onSaved?.(); },
+        onError: (err) => toast(err.message, { error: true }),
+      });
       c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
       if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {

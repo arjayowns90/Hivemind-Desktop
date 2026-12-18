@@ -1,6 +1,7 @@
 import { uiMemory } from "./ui_memory.js"; // v1.2.34 FIRST: brings the saved hmd_* state back before anything below reads it
 import { createComposerMenu, steerRequest } from "./composer_menu.js";
 import { buildSidebarModel, byPinThenRecent, projFoldKey, folderButtonTip, FOLDER_SVG } from "./sidebar_tree.js"; // v1.2.18 merged sidebar
+import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_tracker.js"; // v1.3.29 unread chat badges
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
@@ -43,6 +44,8 @@ import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
 import { createPriorityCycle } from "./priority_cycle.js";
 import { createTurnScrubber } from "./turn_scrubber.js";
+import { installChatPaneFocus } from "./chat_pane_focus.js"; // v1.3.29 click anywhere in Chat -> caret in the chat box
+import { createChatFollow, followToEnd, isAtBottom } from "./chat_autoscroll.js"; // v1.3.29 smart stick-to-bottom
 import { stepChecklistHtml, patchStepCards } from "./step_checklist.js"; // v1.2.34 live step checklist
 import { createUpdateUi } from "./update_ui.js"; // v1.2.34 one-click update
 import { createChatBackdrop } from "./chat_backdrop.js"; // v1.2.34 feathered reading column behind the chat text
@@ -288,6 +291,7 @@ function panelShown(id, on) {
   if (on && id === "terminal") loadTerminal();
   if (on && id === "chat") { const at = readThreadScroll(S.threadId); if (!(at && restoreChatScroll(at))) scrollChat(true); } // v1.2.34: back where it was
   if (on && isChatPane(id)) renderChatPane(id, true);
+  if (on && (id === "chat" || isChatPane(id))) readThreadsOnScreen(); // v1.3.29: back on a chat -> its badge clears
   syncTabs();
 }
 // v1.2.3 press-and-hold (500 ms) on a pane body picks the pane up and drags it (progress ring, 5 px slop).
@@ -857,11 +861,11 @@ function renderSidebar() {
   // folded state persisted under hmd_fold_hivemind). v1.2.18: shown whenever there is any project or native chat.
   if (model.folders.length || model.loose.length) {
     const folded = lsGet("hmd_fold_hivemind") === "1";
-    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}" data-tip="Hivemind (${model.nativeCount})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14, id: "hmdcli-side-hivemind" })}</span><span class="tg-lbl">Hivemind (${model.nativeCount})</span></button></li>`);
+    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}" data-tip="Hivemind (${model.nativeCount})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14, id: "hmdcli-side-hivemind" })}</span><span class="tg-lbl">Hivemind (${model.nativeCount})</span>${foldedUnreadHtml([...model.loose, ...model.folders.flatMap((f) => f.threads)], { open: !folded, cls: "tg-unread" })}</button></li>`);
     if (!folded) {
       for (const { project: p, threads } of model.folders) {
         const open = lsGet(projFoldKey(p.id)) !== "1";
-        rows.push(`<li class="proj-group${projOn(p) ? " on" : ""}${p.pinned ? " pinned" : ""}" data-proj-id="${esc(p.id)}" aria-expanded="${open}" data-tip="${esc(p.name)} (${threads.length} chat${threads.length === 1 ? "" : "s"})${p.pinned ? " · pinned" : ""} · right-click for more"><button type="button" class="pg-chev" data-proj-toggle="${esc(p.id)}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${open ? "▾" : "▸"}</button>${FOLDER_SVG}${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span>${threads.length ? `<span class="pg-count">${threads.length}</span>` : ""}<button type="button" class="pg-add" data-new-proj-thread="${esc(p.id)}" data-tip="New chat in ${esc(p.name)}" aria-label="New chat in ${esc(p.name)}">+</button></li>`);
+        rows.push(`<li class="proj-group${projOn(p) ? " on" : ""}${p.pinned ? " pinned" : ""}${!open && threads.some((t) => t.unread) ? " has-unread" : ""}" data-proj-id="${esc(p.id)}" aria-expanded="${open}" data-tip="${esc(p.name)} (${threads.length} chat${threads.length === 1 ? "" : "s"})${p.pinned ? " · pinned" : ""} · right-click for more"><button type="button" class="pg-chev" data-proj-toggle="${esc(p.id)}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${open ? "▾" : "▸"}</button>${FOLDER_SVG}${p.pinned ? '<span class="pin-ico" aria-label="Pinned">✦</span>' : ""}<span class="li-t">${esc(p.name)}</span>${foldedUnreadHtml(threads, { open })}${threads.length ? `<span class="pg-count">${threads.length}</span>` : ""}<button type="button" class="pg-add" data-new-proj-thread="${esc(p.id)}" data-tip="New chat in ${esc(p.name)}" aria-label="New chat in ${esc(p.name)}">+</button></li>`);
         if (open) rows.push(...threads.map((t) => threadRow(t, true)));
       }
       rows.push(...model.loose.map((t) => threadRow(t)));
@@ -871,7 +875,7 @@ function renderSidebar() {
   for (const [origin, items] of model.groups) {
     const folded = lsGet("hmd_fold_" + origin) === "1";
     const label = new Map([["codex","GPT / Codex"],["claude","Claude Code"],["antigravity","Antigravity"]]).get(origin) || origin.charAt(0).toUpperCase() + origin.slice(1);
-    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}" data-tip="${esc(label)} (${items.length})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="${esc(cliIconKey(origin))}" style="--cc:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}">${cliBadgeHtml(cliIconKey(origin), appearance.cliIcons, { size: 14, id: `hmdcli-side-${esc(origin)}` })}</span><span class="tg-lbl">${esc(label)} (${items.length})</span></button></li>`);
+    rows.push(`<li class="thread-group"><button data-origin="${esc(origin)}" aria-expanded="${!folded}" data-tip="${esc(label)} (${items.length})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="${esc(cliIconKey(origin))}" style="--cc:${esc(providerColor(origin === "antigravity" ? "gclaude" : origin))}">${cliBadgeHtml(cliIconKey(origin), appearance.cliIcons, { size: 14, id: `hmdcli-side-${esc(origin)}` })}</span><span class="tg-lbl">${esc(label)} (${items.length})</span>${foldedUnreadHtml(items, { open: !folded, cls: "tg-unread" })}</button></li>`);
     if (!folded) rows.push(...items.map((t) => threadRow(t)));
   }
   if (!rows.length) rows.push('<li class="muted">No threads</li>');
@@ -1276,9 +1280,29 @@ function openThread(id) {
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   syncOpenedThread(id);
-  const t = S.st?.threads?.find((x) => x.id === id);
-  if (t?.unread) api(`/api/threads/${encodeURIComponent(id)}/update`, { unread: false }).then(() => { t.unread = false; renderSidebar(); }).catch(() => {});
+  setThreadUnread(id, false); // v1.3.29: the badge clears the moment the thread opens (after renderChat read the flag)
 }
+/** v1.3.29: set a thread's saved unread flag (the single source of truth); the sidebar updates at once, the server follows. */
+function setThreadUnread(id, unread) {
+  const t = S.st?.threads?.find((x) => x.id === id);
+  if (!t || Boolean(t.unread) === unread) return;
+  t.unread = unread; renderSidebar();
+  api(`/api/threads/${encodeURIComponent(id)}/update`, { unread }).catch(() => refreshSoon());
+}
+/** v1.3.29: which chats the user can see right now. Options (or any modal) covering the window counts as off-chat. */
+function unreadView() {
+  const back = document.getElementById("modalBack");
+  if (back && !back.hidden) return { activeThreadId: S.threadId, mainChatVisible: false, paneThreadIds: [] };
+  const shown = (pid) => dock.isVisible(pid) || dock.isPopped(pid);
+  return { activeThreadId: S.threadId, mainChatVisible: shown("chat"), paneThreadIds: [...chatPanes.keys()].filter(shown).map(threadOfPane) };
+}
+/** v1.3.29: returning to a chat (chat panel / pane shown again, Options closed) reads the unread threads now on screen. */
+function readThreadsOnScreen() {
+  if (POPOUT) return;
+  for (const id of threadsToMarkRead({ threads: S.st?.threads, ...unreadView() })) setThreadUnread(id, false);
+}
+// v1.3.29: closing Options (or any modal over the window) is a return to the chat too -> read what is now on screen
+{ const back = document.getElementById("modalBack"); if (back && !POPOUT) new MutationObserver(() => { if (back.hidden) readThreadsOnScreen(); }).observe(back, { attributes: true, attributeFilter: ["hidden"] }); }
 /** v1.2.5: the project's most recently updated (non-archived) thread, or null. */
 function latestThreadOf(projectId) {
   return [...(S.st?.threads || [])].filter((t) => t.projectId === projectId && !t.archived).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0] || null;
@@ -1454,7 +1478,16 @@ syncChatCushion();
 let stickBottom = true;
 let chatAtEnd = true; // exactly at the content end (a settled pin): a reflow keeps it there, like the old max-scroll clamp did
 let chatLastTop = 0;
+// v1.3.29 smart auto-scroll: follow new / streaming content only while the reader sits at the end; any scroll up stops it
+const chatFollow = createChatFollow();
+const chatMetrics = () => ({ scrollHeight: chatScroll.scrollHeight, scrollTop: chatScroll.scrollTop, clientHeight: chatScroll.clientHeight, tail: chatTail() });
+/** content grew while following: rest the newest message at the pin (true when the view moved) */
+const followChatEnd = () => {
+  if (chatRestoring || !followToEnd(chatScroll, chatFollow, { tail: chatTail })) return false;
+  chatLastTop = chatScroll.scrollTop; chatAtEnd = true; return true;
+};
 chatScroll.addEventListener("scroll", () => {
+  if (chatScroll.clientHeight) chatFollow.onScroll(chatMetrics());
   const g = chatScroll.scrollHeight - chatTail() - chatScroll.scrollTop - chatScroll.clientHeight;
   stickBottom = g < 60;
   // only a real move re-decides "at the end" (a layout change can fire scroll with the same scrollTop before the
@@ -1506,20 +1539,21 @@ function restoreChatScroll(entry) {
     const el = find();
     if (stopped || !el) { cancel(); return; }
     const t = anchorScrollTop(chatScroll.scrollTop, el.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top, entry.off);
-    if (Math.abs(chatScroll.scrollTop - t) > 1) chatScroll.scrollTop = t;
+    if (Math.abs(chatScroll.scrollTop - t) > 1) { chatScroll.scrollTop = t; chatFollow.noteProgrammatic(chatScroll.scrollTop); }
     chatLastTop = chatScroll.scrollTop;
     const g = chatScroll.scrollHeight - chatTail() - chatScroll.scrollTop - chatScroll.clientHeight;
     stickBottom = g < 60; chatAtEnd = Math.abs(g) <= 2;
-    if (++n >= 8) cancel(); else requestAnimationFrame(apply); // content-visibility estimates above settle over a few frames
+    if (++n >= 8) { if (isAtBottom(chatMetrics())) chatFollow.engage(); cancel(); } else requestAnimationFrame(apply); // content-visibility estimates above settle over a few frames
   };
   for (const k of STOP) chatScroll.addEventListener(k, cancel, { passive: true });
   chatRestoring = { cancel };
-  stickBottom = false; chatAtEnd = false; // a ResizeObserver re-anchor must not yank the view to the end mid-restore
+  stickBottom = false; chatAtEnd = false; chatFollow.release(); // a ResizeObserver re-anchor must not yank the view to the end mid-restore
   requestAnimationFrame(apply);
   return true;
 }
 // a re-wrap / resize / late-loading image changes heights without a scroll event: re-anchor a reader who sat at the end
 const keepChatEnd = () => {
+  if (followChatEnd()) return; // v1.3.29: streaming growth / late images follow a reader who sits at the end
   if (!chatAtEnd) return;
   const t = Math.max(0, chatScroll.scrollHeight - chatScroll.clientHeight - chatTail());
   // never pull down a user who scrolled the newest message higher into the cushion (moved since the last known spot);
@@ -1540,6 +1574,7 @@ let unpinChat = null;
 // background render (force = false) does nothing here. A reply that lands out of view raises the new-messages pill.
 function scrollChat(force = false) {
   if (!force) { requestAnimationFrame(() => requestAnimationFrame(updateNewPill)); return; }
+  chatFollow.engage(); // v1.3.29: send / open a chat at its newest message = follow again
   requestAnimationFrame(() => {
     unpinChat?.(); unpinChat = pinToBottom(chatScroll, { tail: chatTail });
     // the pin's own move: late height changes above (content-visibility) re-anchor instead of reading as "scrolled away"
@@ -1728,7 +1763,8 @@ function renderChat(force = false) {
   if (switched) { chatRestoring?.cancel(); if (chatRendered.threadId) saveChatScrollNow(chatRendered.threadId); pendingChatRestore = S.threadId ? { threadId: S.threadId, entry: readThreadScroll(S.threadId) } : null; }
   // v1.2.34: what arrived while this thread is open (a thread opens with everything seen, unless it is marked unread)
   const replies = !switched && S.threadId && newestUnseen(msgs, chatRendered.count) >= 0;
-  if (replies) { if (!unseenFrom.has(S.threadId)) unseenFrom.set(S.threadId, chatRendered.count); unpinChat?.(); chatAtEnd = false; }
+  const followNow = !switched && !force && !chatRestoring && chatFollow.following; // v1.3.29: reader sits at the end
+  if (replies && !followNow) { if (!unseenFrom.has(S.threadId)) unseenFrom.set(S.threadId, chatRendered.count); unpinChat?.(); chatAtEnd = false; }
   if (switched && S.threadId && msgs.length && thr?.unread && !unseenFrom.has(S.threadId) && pendingChatRestore?.entry) unseenFrom.set(S.threadId, msgs.length - 1);
   if (switched) chatPills.showNew(false);
   const prev = !force && chatRendered.threadId === S.threadId && list.children.length === chatRendered.sigs.length ? chatRendered.sigs : null;
@@ -1769,7 +1805,8 @@ function renderChat(force = false) {
   tickTyping();
   // v1.2.34: a remembered spot wins over the rest pin (kept pending until its message is rendered, e.g. at boot)
   const pend = pendingChatRestore && pendingChatRestore.threadId === S.threadId ? pendingChatRestore : null;
-  if (!switched && !force && !pend && domMutated && keepTop != null && Math.abs(chatScroll.scrollTop - keepTop) > 2) {
+  if (followNow && !pend) { if (domMutated) followChatEnd(); } // v1.3.29: new / streamed content lands in view
+  else if (!switched && !force && !pend && domMutated && keepTop != null && Math.abs(chatScroll.scrollTop - keepTop) > 2) {
     if (!(keepAnchor && restoreChatScroll(keepAnchor))) chatScroll.scrollTop = keepTop;
   }
   if (pend?.entry && restoreChatScroll(pend.entry)) pendingChatRestore = null;
@@ -2882,6 +2919,15 @@ const spellCtl = createSpellController({
       })
       .catch((err) => toast(err.message, { error: true }));
   },
+  // Right-click suggestion picks become learned auto-corrections (merged server-side; never clobbers other settings)
+  onLearnCorrection: (typo, correction) => {
+    api("/api/settings", { spellLearnedSet: { typo, correction } })
+      .then((saved) => {
+        if (S.st && saved && typeof saved === "object") S.st.settings = saved;
+        if (saved && saved.spellLearned && typeof saved.spellLearned === "object") spellEngine.setLearnedCorrections(saved.spellLearned);
+      })
+      .catch((err) => toast(err.message, { error: true }));
+  },
   onOpenMenuRefresh: (target, evt) => {
     if (!ctxMenu.isOpen || !target?.isConnected) return;
     if (menuSelectTarget !== target && !target.contains(menuSelectTarget)) return;
@@ -3549,6 +3595,12 @@ composer.addEventListener("paste", (e) => {
   });
   window.addEventListener("dragend", off); window.addEventListener("drop", off);
 }
+// v1.3.29 click-anywhere-to-focus: a plain click on empty / non-interactive Chat space puts the caret in the chat box
+// (preventScroll, draft untouched); controls, selections, drags, right / modifier clicks and open menus are left alone.
+installChatPaneFocus({
+  pane: $("#view-chat"), composer,
+  isBlocked: () => settings.isOpen || ctxMenu.isOpen || quickSearch.isOpen || quickTour.isOpen,
+});
 $("#fileInput").onchange = async (e) => {
   await attachFiles(e.target.files);
   e.target.value = "";
@@ -4589,6 +4641,7 @@ async function refreshState() {
   S.st = st;
   spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
   spellMarks.refresh(); // v1.3.26: Settings "Underline misspelled words" switch on/off takes effect at once
+  spellEngine.setLearnedCorrections(S.st.settings?.spellLearned); // Options removals stop auto-correcting at once
   applyStyle(S.st.settings?.style, S.st.settings?.palette);
   if (!S.layout) { // first load: the stored layout + appearance + season become the client's working copy
     S.layout = migrateLayout(S.st.settings?.layout);
@@ -4654,7 +4707,14 @@ function connect() {
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
-  on("message", (m) => { if (insertLiveMessage(S.st?.messages, m)) whenIdle("live", () => { if (m.threadId === S.threadId) renderChat(); else renderChatPanes(); }); refreshSoon(); });
+  on("message", (m) => {
+    if (insertLiveMessage(S.st?.messages, m)) {
+      whenIdle("live", () => { if (m.threadId === S.threadId) renderChat(); else renderChatPanes(); });
+      // v1.3.29: a reply landing in a chat that is not on screen marks it unread (main window decides once for all windows)
+      if (!POPOUT && shouldMarkUnread(m, { threads: S.st?.threads, ...unreadView() })) setThreadUnread(m.threadId, true);
+    }
+    refreshSoon();
+  });
   on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d)) whenIdle("live", () => { if (d.threadId === S.threadId) { renderChat(); renderQueue(); } else renderChatPanes(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
   // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
   on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.title || d?.url || "a page"} in the built-in Browser`, { ms: 2400 }); });
@@ -5094,7 +5154,7 @@ async function jumpToMessage(r) {
   const mi = byId >= 0 ? byId : r.messageIndex;
   requestAnimationFrame(() => {
     const el = $(`#chatList [data-mi="${Number(mi)}"]`); if (!el) return;
-    stickBottom = false; unpinChat?.();
+    stickBottom = false; unpinChat?.(); chatFollow.release();
     el.scrollIntoView({ block: "center" });
     requestAnimationFrame(() => requestAnimationFrame(() => { if (el.isConnected) el.scrollIntoView({ block: "center" }); })); // v1.2.13: re-aim once neighbours got their real height
     el.classList.add("search-hit"); setTimeout(() => el.classList.remove("search-hit"), 1800);

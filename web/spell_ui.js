@@ -212,6 +212,7 @@ export function replaceRangeWithUndo(field, start, end, replacement, caretAfter 
  *  - Lazy-loads `engine` on first editable focus / right-click (0 ms app boot cost)
  *  - Builds spelling suggestions + Add to dictionary + Ignore for `editMenu` on ANY editable field
  *  - Runs conservative live auto-correct on `#composer` with 1-key Ctrl+Z / Backspace / clickable Undo hint
+ *  - Learns typo -> correction from right-click suggestion picks (`onLearnCorrection` persists the pair)
  */
 export function createSpellController({
   engine,
@@ -219,6 +220,7 @@ export function createSpellController({
   undoRow = null,
   isAutoCorrectEnabled = () => true,
   onAddWord = null,
+  onLearnCorrection = null,
   onOpenMenuRefresh = null,
   undoHideMs = 6000,
   doc = document,
@@ -391,7 +393,12 @@ export function createSpellController({
     if (!info) return [];
     const suggestions = engine.suggest(info.word, 5);
     return spellMenuItems({ ...info, suggestions }, {
-      replaceSpell: (it, sug) => applyMenuReplacement(it, sug),
+      replaceSpell: (it, sug) => {
+        applyMenuReplacement(it, sug);
+        // Learn the pick so live auto-correct fixes this typo next time (new or changed pairs only)
+        const pair = engine.learnCorrection?.(it.word, sug);
+        if (pair) onLearnCorrection?.(pair.typo, pair.correction);
+      },
       addSpellWord: (word) => {
         if (engine.addWord(word)) onAddWord?.(word);
       },

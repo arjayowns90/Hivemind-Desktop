@@ -431,14 +431,23 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = 20, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, threadId = undefined } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
-  const beeList = Array.isArray(liveBees) ? liveBees.filter((b) => b && b.id) : [];
+  // v1.3.29 thread isolation: when the thread is known, the Board keeps ONLY bees / board entries tagged with it
+  // (untagged or other-thread entries are dropped), so one chat's Queen never sees another chat's work.
+  const scopeId = threadId !== undefined ? threadId : thread?.id;
+  const inThread = (x) => scopeId === undefined || (Boolean(scopeId) && x?.threadId === scopeId);
+  const beeList = Array.isArray(liveBees) ? liveBees.filter((b) => b && b.id && inThread(b)) : [];
+  if (board && scopeId !== undefined) {
+    const active = (Array.isArray(board.active) ? board.active : []).filter(inThread);
+    board = active.length ? { ...board, title: "", active } : null;
+  }
   const beeSummary = beeList.length ? `Live bees: ${beeList.slice(0, 8).map((b) => `${b.id} (${oneLine(b.name || b.taskType || "bee", 24)}, ${b.status}${b.providerId ? `, ${b.providerId}` : ""})`).join(" | ")}` : "";
   if (resuming) {
-    const active = Number.isFinite(activeWorkers) ? activeWorkers : (board?.active?.length || 0);
+    const active = scopeId !== undefined && Array.isArray(liveBees) ? beeList.filter((b) => b.status === "working").length
+      : (Number.isFinite(activeWorkers) ? activeWorkers : (board?.active?.length || 0));
     lines.push("# Hivemind Desktop — Queen Bee context (resumed session · live delta)");
     lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${oneLine(project.name, 60)}` : " · no project"}`);
     lines.push(liveUsageLine(routerState, telemetry));
@@ -1130,16 +1139,23 @@ export class Orchestrator {
   /** Number of heavy workers currently running (singleHeavyTask guard). */
   heavyActive() { return this.heavyWorkers.size; }
 
-  /** v1.3.12: snapshot of currently running / queued bees (excludes internal queen_* records). */
-  liveBeesSnapshot() {
+  /**
+   * v1.3.12: snapshot of currently running / queued bees (excludes internal queen_* records).
+   * v1.3.29 thread isolation: pass { threadId } to get ONLY that thread's bees. A bee with no worker record (threadId
+   * unknown) is never attributed to a thread, so it can never leak into another chat's Queen Board or WORKER_ACTIONS.
+   */
+  liveBeesSnapshot({ threadId } = {}) {
+    const scoped = threadId !== undefined;
     const out = [];
     const seen = new Set();
     for (const w of this.store.state?.workers || []) {
       if (!w || !w.id || String(w.id).startsWith("queen_")) continue;
       if (w.status !== "working" && w.status !== "queued") continue;
       seen.add(w.id);
+      if (scoped && (!threadId || w.threadId !== threadId)) continue;
       out.push({ id: w.id, name: w.name || w.taskType || "bee", providerId: w.providerId || null, status: w.status, threadId: w.threadId || null });
     }
+    if (scoped) return out;
     for (const id of this.activeWorkers) {
       if (seen.has(id) || String(id).startsWith("queen_")) continue;
       out.push({ id, name: "bee", providerId: null, status: "working", threadId: null });
@@ -1147,11 +1163,19 @@ export class Orchestrator {
     return out;
   }
 
-  /** v1.3.12: resolve a workerId / bee name / provider fragment to a live running or queued worker id. */
-  resolveLiveBeeId(target, { runningOnly = false } = {}) {
+  /** v1.3.29 thread isolation: number of bees running right now in ONE thread (the Queen's "Active workers" line). */
+  activeWorkerCount(threadId) {
+    return this.liveBeesSnapshot({ threadId: threadId || null }).filter((b) => b.status === "working").length;
+  }
+
+  /**
+   * v1.3.12: resolve a workerId / bee name / provider fragment to a live running or queued worker id.
+   * v1.3.29: { threadId } limits the match to that thread's bees (a Queen can only target her own thread's bees).
+   */
+  resolveLiveBeeId(target, { runningOnly = false, threadId } = {}) {
     const q = String(target || "").trim();
     if (!q) return null;
-    const live = this.liveBeesSnapshot().filter((b) => !runningOnly || b.status === "working");
+    const live = this.liveBeesSnapshot(threadId !== undefined ? { threadId } : {}).filter((b) => !runningOnly || b.status === "working");
     const exact = live.find((b) => b.id === q);
     if (exact) return exact.id;
     const ql = q.toLowerCase();
@@ -1164,16 +1188,18 @@ export class Orchestrator {
   /** v1.3.12: execute Queen/Coordinator WORKER_ACTIONS (stop, steer, cancel_queued, undo_checkpoint). */
   async executeWorkerActions(threadId, actions = [], { readOnly = false } = {}) {
     const results = [];
+    // v1.3.29 thread isolation: every action is bound to the emitting Queen's own thread. No thread -> nothing runs.
+    if (!threadId) return (Array.isArray(actions) ? actions : []).map((a) => ({ action: a?.action, ok: false, error: "no thread" }));
     for (const a of Array.isArray(actions) ? actions : []) {
       if (a.action === "stop") {
-        const id = this.resolveLiveBeeId(a.workerId);
-        if (!id) { results.push({ action: "stop", target: a.workerId, ok: false, error: "no matching active or queued bee" }); continue; }
+        const id = this.resolveLiveBeeId(a.workerId, { threadId });
+        if (!id) { results.push({ action: "stop", target: a.workerId, ok: false, error: "no matching active or queued bee in this thread" }); continue; }
         const r = await this.stopWorker(id, { reason: "chat" });
         results.push({ action: "stop", workerId: id, ok: Boolean(r?.ok !== false), ...r });
       } else if (a.action === "steer") {
         if (readOnly) { results.push({ action: "steer", target: a.workerId, ok: false, error: "read-only mode" }); continue; }
-        const id = this.resolveLiveBeeId(a.workerId, { runningOnly: a.kind !== "append" });
-        if (!id) { results.push({ action: "steer", target: a.workerId, ok: false, error: "no matching live bee" }); continue; }
+        const id = this.resolveLiveBeeId(a.workerId, { runningOnly: a.kind !== "append", threadId });
+        if (!id) { results.push({ action: "steer", target: a.workerId, ok: false, error: "no matching live bee in this thread" }); continue; }
         try {
           const r = await this.steer(id, { mode: a.kind, text: a.text });
           results.push({ action: "steer", workerId: id, ok: true, ...r });
@@ -1193,6 +1219,11 @@ export class Orchestrator {
       } else if (a.action === "undo_checkpoint") {
         if (readOnly) { results.push({ action: "undo_checkpoint", ok: false, error: "read-only mode" }); continue; }
         if (!this.undoCheckpoint) { results.push({ action: "undo_checkpoint", ok: false, error: "checkpoint undo unavailable" }); continue; }
+        // v1.3.29: an explicit checkpoint id must belong to THIS thread (never another chat's turn)
+        const cid = a.checkpointId || "latest";
+        if (cid !== "latest" && !(this.store.getThread?.(threadId)?.checkpoints || []).some((c) => c?.checkpointId === cid)) {
+          results.push({ action: "undo_checkpoint", checkpointId: cid, ok: false, error: "checkpoint not in this thread" }); continue;
+        }
         try {
           const r = await this.undoCheckpoint({ threadId, checkpointId: a.checkpointId });
           results.push({ action: "undo_checkpoint", ok: Boolean(r?.ok !== false), ...r });
@@ -2938,11 +2969,13 @@ export class Orchestrator {
       const latestCp = [...(this.store.getThread(threadId)?.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null;
       return buildQueenContext({
         protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread,
-        messages, board: this.store.sharedBoard?.() || null, hardware,
+        // v1.3.29 thread isolation: the Board shows ONLY this thread's bees + checkpoint. The shared Antigravity board
+        // (no thread ids) and other chats' bees are never pasted here.
+        messages, board: null, hardware, threadId,
         extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
-        rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkers.size,
+        rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
-        liveBees: this.liveBeesSnapshot(), latestCheckpointId: latestCp,
+        liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp,
       });
     };
     ctxFor.commit = (q) => {
@@ -3398,7 +3431,7 @@ export class Orchestrator {
     const ctxBuild = typeof context === "function" ? ({ resuming }) => context({ resuming, excludeIds: batchIds }) : async ({ resuming }) => {
       if (!resuming) return String(context || "");
       let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
-      return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkers.size });
+      return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkerCount(threadId), liveBees: this.liveBeesSnapshot({ threadId }) });
     };
     // v1.2.24 / v1.3.0: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, persist this
     // thread (with its blocked taskTypes) so scheduleResetWake() can automatically resume it even across restarts.
