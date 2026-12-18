@@ -163,9 +163,10 @@ export function worktreeHtml(w, { actions = false } = {}) {
     + `<button type="button" class="bz-wt-btn bad" data-wt-discard="${id}" data-tip="Remove the worktree and its hmd/* branch (asks first)">Discard</button></span></div>`;
 }
 
-/** v1.3.20: one subtle escaped line for combined tasks, overlap warnings, or blocked questions (zero raw HTML). */
+/** v1.3.20/v1.3.33: one subtle escaped line for failover, combined tasks, overlap warnings, or blocked questions. */
 function waveNoteHtml(w) {
-  const note = w?.overlapWarning || w?.combinedReason || (w?.status === "blocked" && w?.error ? `Blocked: ${w.error}` : "");
+  const failover = w?.failoverFrom ? `Switched from ${w.failoverFrom}${w.failoverReason ? `: ${w.failoverReason}` : ""}` : "";
+  const note = failover || w?.overlapWarning || w?.combinedReason || (w?.status === "blocked" && w?.error ? `Blocked: ${w.error}` : "");
   return note ? `<div class="bz-role bz-wait" data-bz-note>${esc(firstLine(note, 90))}</div>` : "";
 }
 

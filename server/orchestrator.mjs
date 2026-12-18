@@ -239,6 +239,7 @@ export const WORKER_SPEED_RULES = [
   "- Write fast millisecond unit/API/DOM tests; NEVER launch headless Chrome, Playwright, or screenshot scripts unless the task explicitly asks for visual proof.",
   "- Run ONLY targeted tests covering the files you changed (plus quick syntax/TDZ/guard checks) — NEVER run the full repo test suite or unrelated suites unless explicitly requested.",
   "- NEVER call sleep/schedule timers or poll loops to wait on your own commands — run commands normally with an adequate timeout.",
+  "- On long-running scans, builds, or test commands, print a short progress line after each drive or stage instead of running silently in the background.",
   "- On release / bump / build / push tasks: NEVER re-run test suites that already passed in the prior step; run only the bump, build, sign/verify, commit, push and release publish steps cleanly.",
 ].join("\n");
 

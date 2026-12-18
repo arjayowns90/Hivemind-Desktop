@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
-import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, withZeroFlashEnv } from "./subprocess.mjs";
+import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withZeroFlashEnv } from "./subprocess.mjs";
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
@@ -299,7 +299,48 @@ const STALL_SLEEP_GRACE_MS = 30_000;
  * Zero-flash: npm `.cmd` Node shims are launched as `node <script>` directly (cmd.exe never spawned); other batch
  * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
-export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0 } = {}) {
+/** v1.3.33: max times an actively working (CPU/I/O) silent process tree may extend its stall window (10x total = 60m at 360s). */
+export const STALL_MAX_EXTENSIONS = 9;
+const STALL_ACTIVITY_MIN_MS = 10_000;
+
+/**
+ * v1.3.33: check whether `rootPid` or any descendant process is actively consuming CPU or disk I/O
+ * across two samples 500 ms apart. Runs ONLY when a real silence timer expires (>= 10 s).
+ * Zero console flash on Windows (uses execHiddenAsync + psHiddenArgs); bounded timeout; fails closed (false).
+ */
+export async function sampleProcessTreeActivity(rootPid, { execImpl = execHiddenAsync, platform = process.platform, sampleMs = 500 } = {}) {
+  const pid = Number(rootPid);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (platform !== "win32") return false;
+  const wait = Math.max(100, Math.min(2000, Math.floor(sampleMs)));
+  const script = [
+    `$root = ${pid}`,
+    `function Get-TreeTotals($r) {`,
+    `  $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount`,
+    `  if (-not $all) { return $null }`,
+    `  $set = New-Object 'System.Collections.Generic.HashSet[int]'`,
+    `  [void]$set.Add($r)`,
+    `  $changed = $true`,
+    `  while ($changed) { $changed = $false; foreach ($p in $all) { if ($set.Contains([int]$p.ParentProcessId) -and -not $set.Contains([int]$p.ProcessId)) { [void]$set.Add([int]$p.ProcessId); $changed = $true } } }`,
+    `  $cpu = [decimal]0; $io = [decimal]0; $cnt = 0`,
+    `  foreach ($p in $all) { if ($set.Contains([int]$p.ProcessId)) { $cnt++; $cpu += [decimal]$p.KernelModeTime + [decimal]$p.UserModeTime; $io += [decimal]$p.ReadTransferCount + [decimal]$p.WriteTransferCount } }`,
+    `  return @{ cnt = $cnt; cpu = $cpu; io = $io }`,
+    `}`,
+    `$a = Get-TreeTotals $root; if (-not $a -or $a.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
+    `Start-Sleep -Milliseconds ${wait}`,
+    `$b = Get-TreeTotals $root; if (-not $b -or $b.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
+    `$dCpuMs = ($b.cpu - $a.cpu) / 10000; $dIo = $b.io - $a.io`,
+    `if ($dCpuMs -ge 50 -or $dIo -ge 4096) { Write-Output 'ACTIVE' } else { Write-Output 'IDLE' }`,
+  ].join("; ");
+  try {
+    const res = await execImpl("powershell.exe", psHiddenArgs(["-Command", script]), { timeout: wait + 6000 });
+    return /\bACTIVE\b/.test(String(res?.stdout || ""));
+  } catch {
+    return false;
+  }
+}
+
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null } = {}) {
   // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
   // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
@@ -314,8 +355,10 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   changed();
   let buf = ""; let settled = false; let killing = false;
   const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
-  let stallTimer = null; let stallDueAt = 0; let onStall = null;
-  const alive = () => {
+  const maxExt = Number.isInteger(maxStallExtensions) && maxStallExtensions >= 0 ? maxStallExtensions : STALL_MAX_EXTENSIONS;
+  let stallTimer = null; let stallDueAt = 0; let onStall = null; let stallExtensions = 0;
+  const alive = ({ resetExtensions = false } = {}) => {
+    if (resetExtensions) stallExtensions = 0;
     if (!stallMs || settled || killing) return;
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
@@ -324,12 +367,12 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
     if (settled || killing) return; // a stalled run is already being killed: drop anything its dying process still prints
-    alive();
+    alive({ resetExtensions: true });
     buf += chunk;
     let i;
     while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
   });
-  child.stderr.on("data", (c) => { if (settled || killing) return; alive(); onStderr?.(c); });
+  child.stderr.on("data", (c) => { if (settled || killing) return; alive({ resetExtensions: true }); onStderr?.(c); });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
   if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
   const done = new Promise((resolve) => {
@@ -344,6 +387,21 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
       if (settled || killing) return;
       if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) { alive(); return; }
       if (rec.stopped) { alive(); return; } // the user's Stop already owns this kill
+      // v1.3.33: before killing a silent CLI, check whether its process tree is actually doing CPU/disk I/O
+      // (e.g. a quiet multi-drive scan or long build). Only runs for real timeouts (>= 10s) or injected checkActivity.
+      const probe = typeof checkActivity === "function" ? checkActivity : (stallMs >= STALL_ACTIVITY_MIN_MS ? sampleProcessTreeActivity : null);
+      if (probe && stallExtensions < maxExt && child.pid) {
+        const dueBeforeProbe = stallDueAt;
+        let busy = false;
+        try { busy = Boolean(await probe(child.pid)); } catch { busy = false; }
+        if (settled || killing || rec.stopped || stallDueAt !== dueBeforeProbe) return;
+        if (busy) {
+          stallExtensions++;
+          try { onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) }); } catch { /* ignore */ }
+          alive();
+          return;
+        }
+      }
       killing = true;
       clearTimeout(stallTimer);
       rec.stalled = true;
@@ -853,6 +911,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   const env = provider.runner === "claude" ? claudeChildEnv(process.env) : process.env;
   const spawnNow = (runId) => spawnTracked(provider.binPath, args, {
     cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
+    onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
     onLine: (line) => {
       if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
       for (const ev of parser.push(line)) onEvent?.(ev);
