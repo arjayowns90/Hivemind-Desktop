@@ -168,23 +168,67 @@ export function historyStart(messages) {
  * middle-clipped to exactly that size; normal messages are never touched. Pass `costsOnly` to skip building lines.
  * Returns { lines, tokens, included, trimmed (dropped by budget), clipped, firstIndex, startIndex, total }.
  */
-export function packHistory(messages, { budgetTokens = 0, render = queenHistoryLine, costsOnly = false, rendered = null } = {}) {
+/**
+ * v1.3.34: hard single-turn stdin prompt byte caps per CLI runner.
+ * A model's context window (e.g. 1M tokens) can be much larger than a CLI's single-prompt stdin buffer
+ * (agy.exe truncates --input-format text stdin near ~64 KB, slicing off the trailing user message).
+ */
+export const CLI_PROMPT_MAX_BYTES = Object.freeze({
+  agy: 48 * 1024,
+  claude: 180 * 1024,
+  codex: 180 * 1024,
+  qwen: 64 * 1024,
+  copilot: 120 * 1024,
+  local: 180 * 1024,
+  default: 120 * 1024,
+});
+
+/** Resolve the single-turn stdin byte cap for a runHint ({ runner, providerId }), or Infinity when unspecified. */
+export function cliPromptMaxBytes(runHint = null) {
+  if (!runHint || typeof runHint !== "object") return Infinity;
+  const r = String(runHint.runner || "").toLowerCase();
+  if (r && CLI_PROMPT_MAX_BYTES[r]) return CLI_PROMPT_MAX_BYTES[r];
+  const p = String(runHint.providerId || "").toLowerCase();
+  if (p === "gemini" || p === "gclaude" || p.startsWith("agy")) return CLI_PROMPT_MAX_BYTES.agy;
+  if (p === "claude" || p === "fable") return CLI_PROMPT_MAX_BYTES.claude;
+  if (p === "codex") return CLI_PROMPT_MAX_BYTES.codex;
+  if (p === "qwen") return CLI_PROMPT_MAX_BYTES.qwen;
+  if (p === "copilot") return CLI_PROMPT_MAX_BYTES.copilot;
+  if (p === "local" || p === "ollama" || p === "lmstudio") return CLI_PROMPT_MAX_BYTES.local;
+  return CLI_PROMPT_MAX_BYTES.default;
+}
+
+export function packHistory(messages, { budgetTokens = 0, maxBytes = Infinity, render = queenHistoryLine, costsOnly = false, rendered = null } = {}) {
   const msgs = Array.isArray(messages) ? messages : [];
   const budget = Math.max(0, Math.floor(Number(budgetTokens) || 0));
+  const byteCap = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : Infinity;
   const cap = messageCapTokens(budget);
   const start = historyStart(msgs);
-  const out = []; let used = 0; let clipped = 0; let i = msgs.length - 1;
+  const out = []; let used = 0; let usedBytes = 0; let clipped = 0; let i = msgs.length - 1;
   for (; i >= start; i--) {
     let line = rendered ? rendered[i] : render(msgs[i]);
     let cost = estimateTokens(line);
     if (cost > cap) { clipped++; cost = cap; if (!costsOnly) line = clipMiddle(line, cap * 4); }
     cost += MESSAGE_OVERHEAD_TOKENS;
     if (used + cost > budget) break;
+    if (byteCap !== Infinity) {
+      let lb = Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0);
+      if (lb > byteCap && byteCap >= 256) {
+        if (!costsOnly) {
+          line = clipMiddle(line, Math.max(64, Math.floor(byteCap * 0.85)));
+          while (Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0) > byteCap && line.length > 16) line = line.slice(0, Math.floor(line.length * 0.85));
+        }
+        lb = Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0);
+        clipped++;
+      }
+      if (usedBytes + lb > byteCap) break;
+      usedBytes += lb;
+    }
     used += cost;
     if (!costsOnly) out.push(line);
   }
   const included = msgs.length - 1 - i;
-  return { lines: costsOnly ? null : out.reverse(), tokens: used, included, trimmed: i - start + 1, clipped, firstIndex: i + 1, startIndex: start, total: msgs.length };
+  return { lines: costsOnly ? null : out.reverse(), tokens: used, bytes: usedBytes, included, trimmed: i - start + 1, clipped, firstIndex: i + 1, startIndex: start, total: msgs.length };
 }
 
 /** v1.2.19: an imported CLI chat nobody has answered in Hivemind yet (every message came from the import). */

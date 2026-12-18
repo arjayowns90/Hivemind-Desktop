@@ -8,7 +8,7 @@ import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, d
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
-import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, cliPromptMaxBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
@@ -431,7 +431,7 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, threadId = undefined } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
@@ -453,6 +453,9 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(liveUsageLine(routerState, telemetry));
     if (beeSummary) lines.push(beeSummary);
     if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
+    if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
+      lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
+    }
     if (autoDelegateReads !== false) lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
@@ -489,6 +492,9 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push("", "## Board", `Active workers: ${board?.active?.length ?? beeList.filter((b) => b.status === "working").length}${board?.title ? ` · ${board.title}` : ""}`);
     if (beeSummary) lines.push(beeSummary);
     if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
+    if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
+      lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
+    }
   }
   if (Array.isArray(threadIndex) && threadIndex.length) lines.push(...threadIndex);
   // v1.3.31: no fixed message-count cap - history is packed newest-first into the thread's Context budget (minus this
@@ -497,7 +503,9 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   const hist = maxHistory > 0 ? (Number.isFinite(maxHistory) ? messages.slice(-maxHistory) : messages) : [];
   if (hist.length) {
     const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + Math.max(0, Number(tailTokens) || 0);
-    const packed = packHistory(hist, { budgetTokens: historyBudgetTokens(historyLimitTokens, frame), render: queenHistoryLine });
+    const frameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Math.max(0, Number(tailBytes) || 0) + 2048;
+    const maxBytes = Number.isFinite(maxPromptBytes) ? Math.max(0, maxPromptBytes - frameBytes) : Infinity;
+    const packed = packHistory(hist, { budgetTokens: historyBudgetTokens(historyLimitTokens, frame), maxBytes, render: queenHistoryLine });
     if (packed.lines.length) {
       lines.push("", "## Recent thread history");
       if (packed.trimmed) lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
@@ -1679,7 +1687,7 @@ export class Orchestrator {
     const stored = continuity && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
     // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
     // v1.3.31: the prompt builder learns which model really runs (its window caps the packed history)
-    const runHint = { providerId: pick.providerId, model: (typeof runModel === "string" && runModel) || pick.model || null, localContextLength: pick.provider?.contextLength ?? null };
+    const runHint = { providerId: pick.providerId, runner: pick.provider?.runner || null, model: (typeof runModel === "string" && runModel) || pick.model || null, localContextLength: pick.provider?.contextLength ?? null };
     const make = async (resuming) => { const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint }) : prompt; return this.suggestionsOn() ? `${p}\n\n${SUGGEST_PROMPT_HINT}` : p; };
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2989,7 +2997,7 @@ export class Orchestrator {
     // (ctxFor.commit), so a failed or stopped run never marks rules as "already sent"
     const sessionsOf = () => Object.values(this.store.getThread(threadId)?.cliSessions || {}).filter(Boolean);
     // v1.3.31: tailTokens = the new message / review tail appended after this context (default: a full review digest)
-    const ctxFor = async ({ resuming = false, excludeIds = null, runHint = null, tailTokens = Math.ceil(REVIEW_TOTAL_CHARS / 4) + 1_000 } = {}) => {
+    const ctxFor = async ({ resuming = false, excludeIds = null, runHint = null, tailTokens = Math.ceil(REVIEW_TOTAL_CHARS / 4) + 1_000, tailBytes = REVIEW_TOTAL_CHARS + 4096 } = {}) => {
       let hardware = null;
       if (!resuming) { try { hardware = (await this.getHardware?.()) || null; } catch { hardware = null; } }
       // v1.2.15: a resumed session only gets rules / skills again when they changed since they were last sent to it
@@ -3002,15 +3010,26 @@ export class Orchestrator {
       let messages = resuming ? [] : this.store.getMessages(threadId);
       if (excludeIds?.size) messages = messages.filter((m) => !excludeIds.has(m?.id));
       const latestCp = [...(this.store.getThread(threadId)?.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null;
+      let unmergedWorktrees = null;
+      if (!resuming && this.worktrees && typeof this.worktrees.list === "function" && project?.path) {
+        try {
+          const listed = await this.worktrees.list(project.path);
+          if (listed?.worktrees?.length) {
+            unmergedWorktrees = listed.worktrees.map((w) => ({ branch: w.branch, name: this.store.getWorker?.(w.workerId)?.name || w.workerId }));
+          }
+        } catch { /* non-git or unavailable */ }
+      }
+      const suggestBytes = this.suggestionsOn() ? Buffer.byteLength(SUGGEST_PROMPT_HINT, "utf8") + 16 : 0;
       return buildQueenContext({
         protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread,
         // v1.3.29 thread isolation: the Board shows ONLY this thread's bees + checkpoint. The shared Antigravity board
         // (no thread ids) and other chats' bees are never pasted here.
         messages, board: null, hardware, threadId, historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens,
+        maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: tailBytes + suggestBytes,
         extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
-        liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp,
+        liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees,
       });
     };
     ctxFor.commit = (q) => {
@@ -3022,7 +3041,7 @@ export class Orchestrator {
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
     let lastContext = null;
-    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => { lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail) }); return `${lastContext}\n\n${tail}`; };
+    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => { lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") }); return `${lastContext}\n\n${tail}`; };
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
 
     let results = [];
@@ -3159,7 +3178,9 @@ export class Orchestrator {
       // Context budget (newest first, oldest trimmed; only a single huge paste is middle-clipped), like the meter shows
       const tail = `## New message from the user\n${text}`;
       const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + estimateTokens(tail);
-      const packed = packHistory(prior, { budgetTokens: historyBudgetTokens(this.historyLimit(threadId, runHint), frame), render: directHistoryLine });
+      const dMaxBytes = cliPromptMaxBytes(runHint);
+      const dFrameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Buffer.byteLength(String(text || ""), "utf8") + 2048;
+      const packed = packHistory(prior, { budgetTokens: historyBudgetTokens(this.historyLimit(threadId, runHint), frame), maxBytes: Number.isFinite(dMaxBytes) ? Math.max(0, dMaxBytes - dFrameBytes) : Infinity, render: directHistoryLine });
       if (packed.lines.length) {
         lines.push("", "## Recent thread history (handoff)");
         if (packed.trimmed) lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
