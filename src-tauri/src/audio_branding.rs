@@ -1,0 +1,574 @@
+//! Windows Volume Mixer / EarTrumpet branding (v1.2.11; event-driven since v1.3.26).
+//!
+//! WebView2 plays all page audio (main window AND every native Browser tab) from its own
+//! `msedgewebview2.exe --utility-sub-type=audio.mojom.AudioService` child process. Each WebView2 environment
+//! starts that process lazily, on the first sound, so its Core Audio session appears late and gets a new PID
+//! whenever a Browser environment is re-created. Unbranded, the mixer labels it "msedgewebview2" with the generic
+//! WebView2 icon.
+//!
+//! Root cause of the v1.2.11 regression: the old code polled only the DEFAULT console / multimedia endpoints,
+//! fast for the first 6 s and then every 5 s. A Browser tab's audio service starts long after those 6 s, so each
+//! new session stayed unbranded for up to 5 s, and a session on a non-default output device was never branded.
+//!
+//! Fix: one background MTA thread, driven by Core Audio events instead of a timer:
+//! * `IAudioSessionNotification::OnSessionCreated` on EVERY active render endpoint brands each new session as
+//!   soon as Windows creates it.
+//! * `IMMNotificationClient` (device added / removed / state / default changed) triggers a rescan, which
+//!   registers on new endpoints, drops removed ones, and brands sessions that already exist.
+//! * Only sessions whose PID is in our own process tree are touched (never another app's WebView2). The tree
+//!   walk checks creation times, so a recycled PID cannot pull a foreign process into the tree.
+//!
+//! COM callbacks only post a message to the worker channel, so they never block audiosrv or the UI thread.
+//! Every failure is swallowed. If there is no audio endpoint, the worker idles until a device appears.
+//! `stop()` unregisters every callback, releases every COM pointer, then calls `CoUninitialize`.
+
+use std::collections::{HashMap, HashSet};
+
+/// The label every Hivemind Desktop audio session shows in the Windows Volume Mixer.
+pub(crate) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";
+
+/// `"<exe>,0"`: the first icon group in the exe (Tauri embeds `icons/icon.ico` as the app icon at index 0).
+pub(crate) fn icon_path_for(exe: &std::path::Path) -> String {
+    format!("{},0", exe.display())
+}
+
+/// One row of a process snapshot. `created` is the process creation time (FILETIME ticks); 0 = unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProcEntry {
+    pub pid: u32,
+    pub parent: u32,
+    pub created: u64,
+}
+
+/// `root` plus all of its descendants in `procs` (any snapshot order). A process joins the tree only if its
+/// parent is already in the tree AND it was not created before that parent. Windows keeps a dead parent's PID
+/// in `th32ParentProcessID`, so without the time check an orphan of an unrelated, exited process would join our
+/// tree when that PID is recycled by one of our processes. Unknown times (0) fall back to the parent link alone.
+pub(crate) fn descendants(root: u32, procs: &[ProcEntry]) -> HashSet<u32> {
+    let created: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.created)).collect();
+    let mut tree = HashSet::from([root]);
+    loop {
+        let before = tree.len();
+        for p in procs {
+            if p.pid == 0 || p.pid == p.parent || tree.contains(&p.pid) || !tree.contains(&p.parent) {
+                continue;
+            }
+            let parent_created = created.get(&p.parent).copied().unwrap_or(0);
+            if p.created != 0 && parent_created != 0 && p.created < parent_created {
+                continue; // stale parent link: this process is older than the PID's current owner
+            }
+            tree.insert(p.pid);
+        }
+        if tree.len() == before {
+            return tree;
+        }
+    }
+}
+
+/// True only for a real process (not the System Sounds session, PID 0) that belongs to our tree.
+pub(crate) fn session_is_ours(pid: u32, tree: &HashSet<u32>) -> bool {
+    pid != 0 && tree.contains(&pid)
+}
+
+/// Which properties of one of our sessions still need a write. Writing only on change keeps mixers from being
+/// spammed with change notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BrandPlan {
+    pub set_name: bool,
+    pub set_icon: bool,
+}
+
+pub(crate) fn brand_plan(current_name: &str, current_icon: &str, icon_path: &str) -> BrandPlan {
+    BrandPlan { set_name: current_name != AUDIO_SESSION_NAME, set_icon: current_icon != icon_path }
+}
+
+#[cfg(windows)]
+pub(crate) use imp::{start, stop};
+
+#[cfg(not(windows))]
+pub(crate) fn start() {}
+#[cfg(not(windows))]
+pub(crate) fn stop() {}
+
+#[cfg(windows)]
+mod imp {
+    use super::{brand_plan, descendants, icon_path_for, session_is_ours, ProcEntry, AUDIO_SESSION_NAME};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::Mutex;
+    use std::thread::JoinHandle;
+    use windows::core::{implement, Interface, Ref, Result as WinResult, GUID, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, PROPERTYKEY};
+    use windows::Win32::Media::Audio::{
+        eRender, EDataFlow, ERole, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
+        IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator, IMMNotificationClient,
+        IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// A session interface handed from an audiosrv callback thread to the worker. SAFETY: both threads are in the
+    /// process MTA (the worker calls `CoInitializeEx(COINIT_MULTITHREADED)`, and Core Audio delivers callbacks
+    /// on MTA RPC threads), so the interface pointer is valid on either thread without marshaling.
+    struct SendSession(IAudioSessionControl);
+    unsafe impl Send for SendSession {}
+
+    enum Msg {
+        Session(SendSession),
+        Rescan,
+        Stop,
+    }
+
+    #[implement(IAudioSessionNotification)]
+    struct SessionEvents {
+        tx: Sender<Msg>,
+    }
+
+    impl IAudioSessionNotification_Impl for SessionEvents_Impl {
+        fn OnSessionCreated(&self, newsession: Ref<'_, IAudioSessionControl>) -> WinResult<()> {
+            if let Some(session) = newsession.as_ref() {
+                let _ = self.tx.send(Msg::Session(SendSession(session.clone())));
+            }
+            Ok(())
+        }
+    }
+
+    #[implement(IMMNotificationClient)]
+    struct DeviceEvents {
+        tx: Sender<Msg>,
+    }
+
+    impl IMMNotificationClient_Impl for DeviceEvents_Impl {
+        fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rescan);
+            Ok(())
+        }
+        fn OnDeviceAdded(&self, _id: &PCWSTR) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rescan);
+            Ok(())
+        }
+        fn OnDeviceRemoved(&self, _id: &PCWSTR) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rescan);
+            Ok(())
+        }
+        fn OnDefaultDeviceChanged(&self, flow: EDataFlow, _role: ERole, _id: &PCWSTR) -> WinResult<()> {
+            if flow == eRender {
+                let _ = self.tx.send(Msg::Rescan);
+            }
+            Ok(())
+        }
+        fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> WinResult<()> {
+            Ok(())
+        }
+    }
+
+    fn take(p: PWSTR) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: Core Audio returned a CoTaskMemAlloc'd, NUL-terminated string that we own and free once.
+        let s = unsafe { p.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+        s
+    }
+
+    fn creation_time(pid: u32) -> u64 {
+        // SAFETY: the handle is closed on every path; GetProcessTimes only writes into our locals.
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+            let (mut created, mut exited, mut kernel, mut user) =
+                (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+            let _ = CloseHandle(h);
+            if ok {
+                ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64
+            } else {
+                0
+            }
+        }
+    }
+
+    /// This process + all of its live descendants (WebView2 browser, GPU, renderer and audio-service processes).
+    pub(crate) fn own_process_tree() -> HashSet<u32> {
+        let mut procs: Vec<ProcEntry> = Vec::new();
+        // SAFETY: the snapshot handle is closed on every path; PROCESSENTRY32W is sized as the API requires.
+        unsafe {
+            if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                if Process32FirstW(snap, &mut entry).is_ok() {
+                    loop {
+                        procs.push(ProcEntry { pid: entry.th32ProcessID, parent: entry.th32ParentProcessID, created: 0 });
+                        if Process32NextW(snap, &mut entry).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snap);
+            }
+        }
+        for p in procs.iter_mut() {
+            p.created = creation_time(p.pid);
+        }
+        descendants(std::process::id(), &procs)
+    }
+
+    /// Worker-thread state. Dropping it unregisters every callback before the COM pointers are released.
+    struct Brander {
+        devices: IMMDeviceEnumerator,
+        device_events: IMMNotificationClient,
+        session_events: IAudioSessionNotification,
+        endpoints: HashMap<String, IAudioSessionManager2>,
+        tree: HashSet<u32>,
+        icon_path: String,
+        name: HSTRING,
+        icon: HSTRING,
+    }
+
+    impl Brander {
+        fn new(tx: &Sender<Msg>, icon_path: String) -> Option<Self> {
+            // SAFETY: plain COM calls on an MTA thread; failures return None (no audio service = nothing to do).
+            let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+            let device_events: IMMNotificationClient = DeviceEvents { tx: tx.clone() }.into();
+            unsafe { devices.RegisterEndpointNotificationCallback(&device_events) }.ok()?;
+            Some(Self {
+                devices,
+                device_events,
+                session_events: SessionEvents { tx: tx.clone() }.into(),
+                endpoints: HashMap::new(),
+                tree: HashSet::new(),
+                name: HSTRING::from(AUDIO_SESSION_NAME),
+                icon: HSTRING::from(icon_path.as_str()),
+                icon_path,
+            })
+        }
+
+        /// Sync the registrations with the current ACTIVE render endpoints and brand every existing session.
+        fn rescan(&mut self) {
+            self.tree = own_process_tree();
+            let mut active: HashMap<String, windows::Win32::Media::Audio::IMMDevice> = HashMap::new();
+            // SAFETY: plain COM calls; every failure skips that endpoint.
+            unsafe {
+                if let Ok(list) = self.devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+                    for i in 0..list.GetCount().unwrap_or(0) {
+                        let Ok(device) = list.Item(i) else { continue };
+                        let Ok(id) = device.GetId().map(take) else { continue };
+                        active.insert(id, device);
+                    }
+                }
+            }
+            let gone: Vec<String> = self.endpoints.keys().filter(|id| !active.contains_key(*id)).cloned().collect();
+            for id in gone {
+                if let Some(manager) = self.endpoints.remove(&id) {
+                    let _ = unsafe { manager.UnregisterSessionNotification(&self.session_events) };
+                }
+            }
+            for (id, device) in active {
+                if !self.endpoints.contains_key(&id) {
+                    let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else { continue };
+                    if unsafe { manager.RegisterSessionNotification(&self.session_events) }.is_err() {
+                        continue;
+                    }
+                    self.endpoints.insert(id.clone(), manager);
+                }
+                // Enumerating AFTER registering is required for OnSessionCreated to fire (RegisterSessionNotification
+                // docs), and it also brands sessions that already existed, so none can slip between the two.
+                let Some(manager) = self.endpoints.get(&id) else { continue };
+                let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else { continue };
+                let sessions: Vec<IAudioSessionControl> =
+                    (0..unsafe { sessions.GetCount() }.unwrap_or(0)).filter_map(|i| unsafe { sessions.GetSession(i) }.ok()).collect();
+                for session in &sessions {
+                    self.brand(session, false);
+                }
+            }
+        }
+
+        fn brand(&mut self, session: &IAudioSessionControl, refresh_tree_on_miss: bool) {
+            let Ok(control2) = session.cast::<IAudioSessionControl2>() else { return };
+            let Ok(pid) = (unsafe { control2.GetProcessId() }) else { return };
+            if pid != 0 && refresh_tree_on_miss && !self.tree.contains(&pid) {
+                self.tree = own_process_tree(); // a brand-new audio-service process: refresh once
+            }
+            if !session_is_ours(pid, &self.tree) {
+                return; // never touch another app's sessions (including other apps' WebView2)
+            }
+            let ctx = GUID::zeroed();
+            // SAFETY: plain COM calls on a live session interface; failures are ignored.
+            unsafe {
+                let name = session.GetDisplayName().map(take).unwrap_or_default();
+                let icon = session.GetIconPath().map(take).unwrap_or_default();
+                let plan = brand_plan(&name, &icon, &self.icon_path);
+                if plan.set_name {
+                    let _ = session.SetDisplayName(&self.name, &ctx);
+                }
+                if plan.set_icon {
+                    let _ = session.SetIconPath(&self.icon, &ctx);
+                }
+            }
+        }
+    }
+
+    impl Drop for Brander {
+        fn drop(&mut self) {
+            // SAFETY: unregister exactly what was registered, on the registering thread, before release.
+            unsafe {
+                for manager in self.endpoints.values() {
+                    let _ = manager.UnregisterSessionNotification(&self.session_events);
+                }
+                let _ = self.devices.UnregisterEndpointNotificationCallback(&self.device_events);
+            }
+            self.endpoints.clear();
+        }
+    }
+
+    fn run(rx: Receiver<Msg>, tx: Sender<Msg>, icon_path: String) {
+        // Core Audio only delivers session notifications to an MTA client (RegisterSessionNotification remarks).
+        // SAFETY: balanced below; CoUninitialize runs only when this call succeeded.
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        if com_ok {
+            if let Some(mut brander) = Brander::new(&tx, icon_path) {
+                drop(tx); // only the COM callbacks (and the Worker handle) keep the channel open
+                brander.rescan();
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        Msg::Stop => break,
+                        Msg::Rescan => brander.rescan(),
+                        Msg::Session(SendSession(session)) => brander.brand(&session, true),
+                    }
+                }
+                drop(brander); // unregister every callback first
+            }
+        }
+        drop(rx); // release any queued session pointers while COM is still initialized
+        if com_ok {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    /// A running branding worker. `stop` only signals (never blocks); `stop_and_join` also waits for teardown.
+    pub(crate) struct Worker {
+        tx: Sender<Msg>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Worker {
+        pub(crate) fn spawn(icon_path: String) -> Option<Self> {
+            let (tx, rx) = channel();
+            let worker_tx = tx.clone();
+            let thread = std::thread::Builder::new()
+                .name("audio-branding".into())
+                .spawn(move || {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(rx, worker_tx, icon_path)));
+                })
+                .ok()?;
+            Some(Self { tx, thread: Some(thread) })
+        }
+
+        pub(crate) fn stop(&self) {
+            let _ = self.tx.send(Msg::Stop);
+        }
+
+        #[cfg_attr(not(test), allow(dead_code))]
+        pub(crate) fn stop_and_join(mut self) -> bool {
+            self.stop();
+            self.thread.take().map(|t| t.join().is_ok()).unwrap_or(false)
+        }
+    }
+
+    static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+    /// Start the app-wide worker (idempotent). Never blocks the caller.
+    pub(crate) fn start() {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(mut slot) = WORKER.lock() else { return };
+        if slot.is_none() {
+            *slot = Worker::spawn(icon_path_for(&exe));
+        }
+    }
+
+    /// Signal the app-wide worker to unregister and exit. Never blocks the caller (safe on the UI / exit path).
+    pub(crate) fn stop() {
+        if let Ok(mut slot) = WORKER.lock() {
+            if let Some(worker) = slot.take() {
+                worker.stop(); // dropping the handle detaches the thread; it finishes its own teardown
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn own_process_tree_contains_self_and_a_live_child_but_not_the_parent() {
+            let mut child = std::process::Command::new("cmd")
+                .args(["/d", "/c", "pause"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn cmd child");
+            let tree = own_process_tree();
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(tree.contains(&std::process::id()));
+            assert!(tree.contains(&child.id()), "a child spawned after us is in the tree");
+            assert!(!tree.contains(&0));
+        }
+
+        #[test]
+        fn worker_starts_and_tears_down_cleanly_with_or_without_an_audio_endpoint() {
+            let exe = std::env::current_exe().expect("test exe path");
+            let worker = Worker::spawn(icon_path_for(&exe)).expect("worker thread spawns");
+            let (done_tx, done_rx) = channel();
+            std::thread::spawn(move || {
+                let _ = done_tx.send(worker.stop_and_join());
+            });
+            let joined = done_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("worker exits promptly after stop");
+            assert!(joined, "worker thread exits without panicking");
+        }
+
+        /// (name, icon) of the first session owned by `pid` on any active render endpoint.
+        fn session_label(pid: u32) -> Option<(String, String)> {
+            unsafe {
+                let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+                for i in 0..list.GetCount().unwrap_or(0) {
+                    let Ok(device) = list.Item(i) else { continue };
+                    let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+                    let Ok(sessions) = manager.GetSessionEnumerator() else { continue };
+                    for j in 0..sessions.GetCount().unwrap_or(0) {
+                        let Ok(session) = sessions.GetSession(j) else { continue };
+                        let Ok(c2) = session.cast::<IAudioSessionControl2>() else { continue };
+                        if c2.GetProcessId().ok() == Some(pid) {
+                            return Some((
+                                session.GetDisplayName().map(take).unwrap_or_default(),
+                                session.GetIconPath().map(take).unwrap_or_default(),
+                            ));
+                        }
+                    }
+                }
+                None
+            }
+        }
+
+        /// Live end-to-end check (needs a real audio endpoint; plays SILENCE). Run with
+        /// `cargo test live_new_child_session_is_branded -- --ignored`. The worker has no timer, so a session created
+        /// after its first scan can only be branded through `IAudioSessionNotification::OnSessionCreated`.
+        #[test]
+        #[ignore]
+        fn live_new_child_session_is_branded_by_the_session_created_event() {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let icon = icon_path_for(&std::env::current_exe().expect("test exe path"));
+            let worker = Worker::spawn(icon.clone()).expect("worker spawns");
+            let wav = std::env::temp_dir().join(format!("hmd_silence_{}.wav", std::process::id()));
+            let (rate, secs) = (8000u32, 4u32);
+            let data_len = rate * 2 * secs;
+            let mut bytes = Vec::with_capacity(44 + data_len as usize);
+            bytes.extend_from_slice(b"RIFF");
+            bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt ");
+            for v in [16u32] { bytes.extend_from_slice(&v.to_le_bytes()); }
+            for v in [1u16, 1] { bytes.extend_from_slice(&v.to_le_bytes()); } // PCM, mono
+            for v in [rate, rate * 2] { bytes.extend_from_slice(&v.to_le_bytes()); }
+            for v in [2u16, 16] { bytes.extend_from_slice(&v.to_le_bytes()); }
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&data_len.to_le_bytes());
+            bytes.resize(44 + data_len as usize, 0);
+            std::fs::write(&wav, &bytes).expect("write silent wav");
+            let mut child = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", wav.display())])
+                .spawn()
+                .expect("spawn silent player");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let (mut seen_at, mut label) = (None, None);
+            while std::time::Instant::now() < deadline {
+                if let Some(l) = session_label(child.id()) {
+                    seen_at.get_or_insert_with(std::time::Instant::now);
+                    if l.0 == AUDIO_SESSION_NAME && l.1 == icon {
+                        label = Some(l);
+                        break;
+                    }
+                }
+                std::thread::yield_now();
+            }
+            let branded_after = seen_at.map(|t| t.elapsed());
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&wav);
+            assert!(worker.stop_and_join());
+            if com_ok {
+                unsafe { CoUninitialize() };
+            }
+            assert!(seen_at.is_some(), "child audio session appeared (needs an active audio endpoint)");
+            assert!(label.is_some(), "child session branded as Hivemind Desktop with the exe icon");
+            eprintln!("session branded {:?} after it first appeared", branded_after.unwrap_or_default());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(pid: u32, parent: u32, created: u64) -> ProcEntry {
+        ProcEntry { pid, parent, created }
+    }
+
+    #[test]
+    fn icon_path_points_at_the_running_exe_icon_index_0() {
+        let exe = std::path::Path::new(r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe");
+        assert_eq!(icon_path_for(exe), r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe,0");
+        assert_eq!(AUDIO_SESSION_NAME, "Hivemind Desktop");
+    }
+
+    #[test]
+    fn descendants_walk_webview2_tree_in_any_snapshot_order() {
+        // host 100 -> two WebView2 browser processes -> gpu / renderer / audio-service children; listed out of order.
+        let procs = [
+            p(301, 201, 30), // audio service of the Browser-tab environment (spawned late, lazily)
+            p(201, 100, 20), // Browser-tab WebView2 browser process
+            p(200, 100, 11), // main WebView2 browser process
+            p(300, 200, 12), // main audio service
+            p(100, 50, 10),  // our host
+            p(50, 1, 5),     // our parent (explorer) - never included
+            p(900, 901, 40), // unrelated WebView2 host
+            p(902, 900, 41), // unrelated app's msedgewebview2 audio service
+        ];
+        let tree = descendants(100, &procs);
+        assert_eq!(tree, HashSet::from([100, 200, 201, 300, 301]));
+    }
+
+    #[test]
+    fn descendants_reject_stale_parent_links_from_recycled_pids() {
+        // 400 was started (t=5) by a process that has since exited; its PID 200 was then recycled by our WebView2
+        // browser process (t=20). 400 is older than its "parent", so it is not ours.
+        let procs = [p(100, 50, 10), p(200, 100, 20), p(400, 200, 5), p(401, 400, 6)];
+        assert_eq!(descendants(100, &procs), HashSet::from([100, 200]));
+    }
+
+    #[test]
+    fn descendants_fall_back_to_parent_link_when_times_are_unknown_and_survive_cycles() {
+        let procs = [p(100, 50, 0), p(200, 100, 0), p(300, 200, 0), p(0, 0, 0), p(7, 7, 0), p(8, 9, 0), p(9, 8, 0)];
+        assert_eq!(descendants(100, &procs), HashSet::from([100, 200, 300]));
+        assert_eq!(descendants(100, &[]), HashSet::from([100]), "empty snapshot still yields our own PID");
+    }
+
+    #[test]
+    fn only_our_real_processes_are_branded() {
+        let tree = HashSet::from([100, 300]);
+        assert!(session_is_ours(300, &tree));
+        assert!(!session_is_ours(0, &tree), "System Sounds session (PID 0) is never touched");
+        assert!(!session_is_ours(902, &tree), "another app's WebView2 audio is never touched");
+    }
+
+    #[test]
+    fn brand_plan_writes_only_what_differs() {
+        let icon = r"C:\x\hivemind-desktop.exe,0";
+        assert_eq!(brand_plan("", "", icon), BrandPlan { set_name: true, set_icon: true });
+        assert_eq!(brand_plan("msedgewebview2", icon, icon), BrandPlan { set_name: true, set_icon: false });
+        assert_eq!(brand_plan(AUDIO_SESSION_NAME, "", icon), BrandPlan { set_name: false, set_icon: true });
+        assert_eq!(brand_plan(AUDIO_SESSION_NAME, icon, icon), BrandPlan { set_name: false, set_icon: false });
+    }
+}

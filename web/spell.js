@@ -393,10 +393,19 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
   const personal = new Set();
   const ignored = new Set();
   const restored = new Set(); // words the user explicitly undid in this session (never re-corrected)
+  // v1.3.26: change feed - anything that can flip isKnown() (load, Add to dictionary, Ignore, personal list sync)
+  // bumps `version` and notifies listeners, so every red underline redraws from this one source of truth.
+  const listeners = new Set();
+  let version = 0;
+  function changed() {
+    version++;
+    for (const fn of [...listeners]) { try { fn(version); } catch { /* listener bug must not break spelling */ } }
+  }
 
   function loadFromText(text) {
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     dict = parseDictionary(text);
+    changed();
     const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
     loadMs = Math.max(0, t1 - t0);
     return dict;
@@ -664,11 +673,15 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
   }
 
   function setPersonalWords(words) {
-    personal.clear();
+    const next = new Set();
     for (const w of Array.isArray(words) ? words : []) {
       const n = normalizeSpellToken(w);
-      if (n && ALPHA_WORD_RE.test(n)) personal.add(n);
+      if (n && ALPHA_WORD_RE.test(n)) next.add(n);
     }
+    if (next.size === personal.size && [...next].every((n) => personal.has(n))) return; // state polls: no-op
+    personal.clear();
+    for (const n of next) personal.add(n);
+    changed();
   }
 
   function addWord(word) {
@@ -678,6 +691,7 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     personal.add(n);
     ignored.delete(n);
     onSavePersonal?.([...personal], n);
+    changed();
     return true;
   }
 
@@ -685,13 +699,16 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     const n = normalizeSpellToken(word);
     if (!n || !personal.has(n)) return false;
     personal.delete(n);
+    changed();
     return true;
   }
 
   function ignoreWord(word) {
     const n = normalizeSpellToken(word);
     if (!n || !ALPHA_WORD_RE.test(n)) return false;
+    if (ignored.has(n)) return true;
     ignored.add(n);
+    changed();
     return true;
   }
 
@@ -704,6 +721,9 @@ export function createSpellEngine({ loadText = null, onSavePersonal = null } = {
     ensureLoaded,
     loadFromText,
     isLoaded: () => Boolean(dict),
+    /** v1.3.26: subscribe to known-word changes; returns an unsubscribe function. */
+    onChange: (fn) => { if (typeof fn !== "function") return () => {}; listeners.add(fn); return () => listeners.delete(fn); },
+    get version() { return version; },
     stats: () => ({
       loaded: Boolean(dict),
       loadMs: Math.round(loadMs * 10) / 10,

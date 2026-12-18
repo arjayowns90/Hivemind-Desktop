@@ -32,7 +32,7 @@ export const OPTIONS_TREE = Object.freeze([
       Object.freeze({
         id: "sub_window", label: "Window & Startup", children: Object.freeze([
           Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit first-time setup wizard onboarding quick setup" }),
-          Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck" }),
+          Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck underline red squiggle" }),
           Object.freeze({ id: "window::sync", sec: "window", label: "Chat Sync & Imports", keywords: "live folder sync chat import folders claude codex antigravity" }),
         ]),
       }),
@@ -716,6 +716,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="key-row" style="margin-top:10px"><button type="button" class="btn sm" data-wsetup>✦ Run First-Time Setup</button><button type="button" class="btn sm" data-wtour>▶ Replay Quick Tour</button><button type="button" class="btn sm danger" data-wquit>⏻ Exit Hivemind Desktop</button></div></div>
         <div class="set-sec" data-spelling-sec><h3>Typing &amp; Spelling</h3>
           <div class="opt-card">
+            ${tog("data-spell-check", st.spellCheck !== false, "Underline misspelled words", "Red wavy underlines in the chat boxes. Right-click a word for suggestions, Add to dictionary or Ignore.")}
             ${tog("data-spell-autocorrect", st.spellAutoCorrect !== false, "Live spelling auto-correct in the chat box", "Fixes clear everyday typos when you press space, punctuation or Enter. Press Ctrl+Z or Backspace to undo.")}
             <div class="opt-row" data-spell-dict-row${(st.spellDictionary || []).length ? "" : " hidden"}><div class="opt-row-info"><span class="opt-row-title">Personal dictionary</span><span class="opt-row-hint" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span></div><div class="opt-row-ctl"><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
           </div></div>
@@ -741,6 +742,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         } catch (e) { m.textContent = e.message; m.className = "muted err"; }
       };
       c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => { const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked); if (ok === false) i.checked = !i.checked; }));
+      c.querySelector("[data-spell-check]").onchange = async (e) => {
+        try {
+          const saved = await api("/api/settings", { spellCheck: e.target.checked });
+          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          onSaved?.();
+        } catch (err) { e.target.checked = !e.target.checked; toast(err.message, { error: true }); }
+      };
       c.querySelector("[data-spell-autocorrect]").onchange = async (e) => {
         try {
           const saved = await api("/api/settings", { spellAutoCorrect: e.target.checked });

@@ -58,6 +58,7 @@ import { projectPillState, chatHeaderModel, composerPlaceholder } from "./chat_h
 import { createBackgrounds } from "./bg_slideshow.js"; // v1.2.30 global / per-panel backgrounds + folder slideshow
 import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling engine (lazy-loaded)
 import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
+import { createSpellUnderlines } from "./spell_underline.js"; // v1.3.26 red wavy underlines from Hivemind's own checker
 import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
@@ -1078,7 +1079,7 @@ function createChatPane(id) {
     + `<div class="chat-scroll cp-list chat"></div>`
     + `<div class="choice-dock cp-choice-dock" hidden></div>`
     + `<div class="attach-row cp-att" hidden></div>`
-    + `<form class="cp-form"><button type="button" class="btn ghost sm cp-pick" aria-label="Attach image or file" data-tip="Attach image or file">+</button><input type="file" class="cp-file" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden><textarea rows="2" placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
+    + `<form class="cp-form"><button type="button" class="btn ghost sm cp-pick" aria-label="Attach image or file" data-tip="Attach image or file">+</button><input type="file" class="cp-file" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden><textarea rows="2" spellcheck="false" data-hmd-spell placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
   bindChoiceDock(el.querySelector(".cp-choice-dock"), () => tid);
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-cp=main]")) { goToThread(tid); return; }
@@ -1659,7 +1660,7 @@ function renderChat(force = false) {
         // v1.2.5 Edit & Resend: inline edit box in place of the bubble
         const edAtts = Array.isArray(S.editing.attachments) ? S.editing.attachments : [];
         const edChips = edAtts.length ? edAtts.map((a, i) => chipHtml(a, i)).join("") : "";
-        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="attach-row edit-att"${edAtts.length ? "" : " hidden"}>${edChips}</div><div class="mef-row"><button type="button" class="btn ghost sm" data-edit-pick aria-label="Attach image" data-tip="Attach image">+ Image</button><input type="file" data-edit-file accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><span class="mef-hint">${currentThread()?.importedFrom ? "Forks into a new Hivemind chat (the imported chat stays untouched); everything after this message is replaced there." : "Everything after this message is replaced by Queen Bee's new answer."}</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
+        html.push(`<div class="msg user editing" data-mi="${mi}"><form class="msg-edit-form" data-edit-form="${mi}"><textarea class="msg-edit-ta" rows="3" spellcheck="false" data-hmd-spell aria-label="Edit your message">${esc(S.editing.text)}</textarea><div class="attach-row edit-att"${edAtts.length ? "" : " hidden"}>${edChips}</div><div class="mef-row"><button type="button" class="btn ghost sm" data-edit-pick aria-label="Attach image" data-tip="Attach image">+ Image</button><input type="file" data-edit-file accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><span class="mef-hint">${currentThread()?.importedFrom ? "Forks into a new Hivemind chat (the imported chat stays untouched); everything after this message is replaced there." : "Everything after this message is replaced by Queen Bee's new answer."}</span><button type="button" class="btn sm" data-edit-cancel>Cancel</button><button type="submit" class="btn sm primary">Save &amp; Resend</button></div></form></div>`);
         return;
       }
       const edited = m.meta?.edited ? `<span class="msg-edited" data-tip="Edited and resent">edited</span>` : "";
@@ -1778,6 +1779,7 @@ function renderChat(force = false) {
   renderChoiceDock(force);
   renderChatPanes();
   restoreEditFocus();
+  spellMarks.scan(); // v1.3.26: a re-rendered Edit & Resend box / new split-pane chat box gets its underline layer
   renderStopButton();
 }
 /** v1.2.13 / v1.2.15: the live "thinking" indicator for a thread ("" when idle). Main chat and split-out panes share it. */
@@ -2890,6 +2892,8 @@ const spellCtl = createSpellController({
     ctxMenu.open(items, x, y);
   },
 });
+// v1.3.26: chat boxes marked data-hmd-spell get Hivemind's own red underlines (native WebView2 spellcheck OFF there)
+const spellMarks = createSpellUnderlines({ engine: spellEngine, isEnabled: () => S.st?.settings?.spellCheck !== false });
 
 const menuCtx = {
   panelBackground: (id) => backgrounds.menu(id), // v1.2.30 right-click "Background ▸" on every dock panel
@@ -4584,6 +4588,7 @@ async function refreshState() {
   if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
   S.st = st;
   spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
+  spellMarks.refresh(); // v1.3.26: Settings "Underline misspelled words" switch on/off takes effect at once
   applyStyle(S.st.settings?.style, S.st.settings?.palette);
   if (!S.layout) { // first load: the stored layout + appearance + season become the client's working copy
     S.layout = migrateLayout(S.st.settings?.layout);

@@ -28,39 +28,51 @@ describe("v1.2.11/v1.2.12 quieter splash audio (web/splash.js)", () => {
   });
 });
 
-describe("v1.2.11 Windows Volume Mixer branding (src-tauri)", () => {
-  const rs = read("src-tauri", "src", "lib.rs");
+describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since v1.3.26", () => {
+  const lib = read("src-tauri", "src", "lib.rs");
+  const rs = read("src-tauri", "src", "audio_branding.rs");
   const toml = read("src-tauri", "Cargo.toml");
-  test("Core Audio + ToolHelp windows crate features enabled", () => {
-    for (const f of ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"]) {
+  test("Core Audio + ToolHelp + Threading windows crate features enabled", () => {
+    for (const f of ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"]) {
       assert.ok(toml.includes(`"${f}"`), `feature ${f}`);
     }
   });
-  test("sessions renamed to \"Hivemind Desktop\" with the exe icon (index 0) via IAudioSessionManager2", () => {
-    assert.match(rs, /const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";/);
-    assert.match(rs, /fn brand_audio_sessions_once/);
-    assert.match(rs, /\.SetDisplayName\(&name, &ctx\)/);
-    assert.match(rs, /\.SetIconPath\(&icon, &ctx\)/);
-    assert.match(rs, /let ctx = GUID::zeroed\(\);/);
+  test("sessions renamed to \"Hivemind Desktop\" with the exe icon (index 0), writing only what differs", () => {
+    assert.match(rs, /pub\(crate\) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";/);
     assert.match(rs, /format!\("\{\},0", exe\.display\(\)\)/);
-    assert.match(rs, /IAudioSessionManager2/); assert.match(rs, /GetSessionEnumerator\(\)/);
-    assert.match(rs, /GetDefaultAudioEndpoint\(eRender, role\)/); assert.match(rs, /\[eConsole, eMultimedia\]/);
-    assert.match(rs, /cast::<IAudioSessionControl2>\(\)/); assert.match(rs, /GetProcessId\(\)/);
+    assert.match(rs, /\.SetDisplayName\(&self\.name, &ctx\)/); assert.match(rs, /\.SetIconPath\(&self\.icon, &ctx\)/);
+    assert.match(rs, /if plan\.set_name \{/); assert.match(rs, /if plan\.set_icon \{/);
   });
-  test("only our own process tree is touched (ToolHelp snapshot walk from our PID)", () => {
-    assert.match(rs, /fn own_process_tree\(\)/);
-    assert.match(rs, /CreateToolhelp32Snapshot\(TH32CS_SNAPPROCESS, 0\)/);
-    assert.match(rs, /let root = std::process::id\(\);/);
-    assert.match(rs, /!tree\.contains\(&pid\)/);
+  test("event-driven: OnSessionCreated on EVERY active render endpoint + IMMNotificationClient rescans (no polling timer)", () => {
+    assert.match(rs, /#\[implement\(IAudioSessionNotification\)\]/); assert.match(rs, /fn OnSessionCreated\(/);
+    assert.match(rs, /#\[implement\(IMMNotificationClient\)\]/); assert.match(rs, /RegisterEndpointNotificationCallback\(/);
+    assert.match(rs, /EnumAudioEndpoints\(eRender, DEVICE_STATE_ACTIVE\)/);
+    assert.match(rs, /RegisterSessionNotification\(&self\.session_events\)/);
+    assert.ok(rs.indexOf("RegisterSessionNotification(&self.session_events)") < rs.indexOf("manager.GetSessionEnumerator()"), "enumerate after registering");
+    assert.doesNotMatch(rs, /GetDefaultAudioEndpoint|thread::sleep|recv_timeout\(Duration|from_secs\(6\)/, "no default-only scan, no poll timer");
+    assert.doesNotMatch(lib, /spawn_audio_session_branding|AUDIO_BRANDING_STOP|fn own_process_tree/, "old poller removed from lib.rs");
   });
-  test("background thread: COM MTA init / uninit, 250 ms for 6 s then 5 s, stops on exit, never panics, no subprocess", () => {
-    const body = rs.slice(rs.indexOf("fn spawn_audio_session_branding()"), rs.indexOf("pub fn run()"));
-    assert.match(body, /CoInitializeEx\(None, COINIT_MULTITHREADED\)/); assert.match(body, /CoUninitialize\(\)/);
-    assert.match(body, /catch_unwind/); assert.match(body, /from_secs\(6\) \{ 250 \} else \{ 5000 \}/);
-    assert.match(body, /AUDIO_BRANDING_STOP\.load/);
-    assert.doesNotMatch(body, /Command::new|\.unwrap\(\)|\.expect\(/);
-    assert.match(rs, /spawn_audio_session_branding\(\);\n\s+Ok\(\(\)\)/);
-    assert.match(rs, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);\s*AUDIO_BRANDING_STOP\.store\(true, Ordering::SeqCst\);/);
+  test("COM callbacks only post to the worker channel (never block audiosrv / UI)", () => {
+    const cb = rs.slice(rs.indexOf("impl IAudioSessionNotification_Impl"), rs.indexOf("fn take("));
+    assert.doesNotMatch(cb, /SetDisplayName|own_process_tree|Mutex|lock\(\)/);
+    assert.match(cb, /self\.tx\.send\(Msg::Session/); assert.match(cb, /self\.tx\.send\(Msg::Rescan\)/);
+  });
+  test("only our own process tree is touched; tree walk guards PID reuse with creation times", () => {
+    assert.match(rs, /descendants\(std::process::id\(\), &procs\)/);
+    assert.match(rs, /CreateToolhelp32Snapshot\(TH32CS_SNAPPROCESS, 0\)/); assert.match(rs, /GetProcessTimes\(/);
+    assert.match(rs, /p\.created < parent_created/);
+    assert.match(rs, /if !session_is_ours\(pid, &self\.tree\)/);
+  });
+  test("MTA worker: balanced COM init, unregister-before-release teardown, non-blocking stop on exit, never panics", () => {
+    assert.match(rs, /CoInitializeEx\(None, COINIT_MULTITHREADED\)/); assert.match(rs, /if com_ok \{\s*unsafe \{ CoUninitialize\(\) \};/);
+    assert.match(rs, /impl Drop for Brander/); assert.match(rs, /UnregisterSessionNotification\(&self\.session_events\)/);
+    assert.match(rs, /UnregisterEndpointNotificationCallback\(&self\.device_events\)/);
+    assert.ok(rs.indexOf("drop(rx);") < rs.lastIndexOf("CoUninitialize()"), "queued COM pointers released before CoUninitialize");
+    assert.match(rs, /catch_unwind/);
+    const imp = rs.slice(rs.indexOf("mod imp {"), rs.indexOf("#[cfg(test)]\n    mod tests"));
+    assert.doesNotMatch(imp, /Command::new|\.unwrap\(\)|\.expect\(/);
+    assert.match(lib, /audio_branding::start\(\);\n\s+Ok\(\(\)\)/);
+    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);\s*audio_branding::stop\(\);/);
   });
   test("CHANGELOG v1.2.12 is newest (master after compressor, whisper-quiet) and v1.2.11 covers both changes", () => {
     const log = read("CHANGELOG.md");

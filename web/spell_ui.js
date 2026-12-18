@@ -19,6 +19,9 @@ export function isSpellableField(el) {
   if (!f) return false;
   if (f.readOnly || f.disabled || f.getAttribute?.("aria-readonly") === "true") return false;
   if (f.tagName === "INPUT" && String(f.getAttribute("type") || "").toLowerCase() === "password") return false;
+  // v1.3.26: managed chat boxes turn native WebView2 spellcheck OFF because Hivemind's own checker draws their red
+  // underlines (web/spell_underline.js) - they still get Hivemind suggestions. Elsewhere spellcheck="false" opts out.
+  if (f.hasAttribute?.("data-hmd-spell")) return true;
   if (f.spellcheck === false || String(f.getAttribute?.("spellcheck") || "").toLowerCase() === "false") return false;
   return true;
 }

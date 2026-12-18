@@ -1177,6 +1177,7 @@ function freshState() {
       taskModels: normalizeTaskModels(null),
       // Offline spelling suggestions & live chat auto-correct (personal words stay in <dataDir>/state.json only)
       spellAutoCorrect: true,
+      spellCheck: true, // v1.3.26: Hivemind's own red underlines in the chat boxes (native WebView2 spellcheck stays off there)
       spellDictionary: [],
     },
     protocol: "normal",
@@ -1499,6 +1500,7 @@ export class StateStore {
     if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
     this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
     if (typeof this.state.settings.spellAutoCorrect !== "boolean") this.state.settings.spellAutoCorrect = true;
+    if (typeof this.state.settings.spellCheck !== "boolean") this.state.settings.spellCheck = true; // v1.3.26
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
@@ -1812,6 +1814,7 @@ export class StateStore {
     if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
     // Offline spelling auto-correct toggle + personal dictionary (full replace or server-side add/remove merge)
     if ("spellAutoCorrect" in patch) { if (typeof patch.spellAutoCorrect !== "boolean") throw new Error("spellAutoCorrect must be true or false"); ui.spellAutoCorrect = patch.spellAutoCorrect; }
+    if ("spellCheck" in patch) { if (typeof patch.spellCheck !== "boolean") throw new Error("spellCheck must be true or false"); ui.spellCheck = patch.spellCheck; }
     if ("spellDictionary" in patch) ui.spellDictionary = normalizeSpellDictionary(patch.spellDictionary, { strict: true });
     if ("spellDictionaryAdd" in patch) {
       const w = normalizeSpellWord(patch.spellDictionaryAdd);

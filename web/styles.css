@@ -2108,6 +2108,11 @@ body[data-palette="light"] .chat .msg .msg-body :not(pre) > code { color: #1e3a8
 
 /* ---- v1.2.5 Wave 2: queued messages, Edit & Resend, paste / drop, usage pills, search hits, update pill (no horizontal scrollbars) */
 .queue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; min-width: 0; overflow-x: hidden; }
+/* v1.3.26 unified spellcheck: Hivemind's own red wavy underlines drawn by a plain sibling mirror of the chat box
+   (web/spell_underline.js). Transparent text, never takes clicks, no layer hints (will-change / backdrop-filter / transform). */
+.spell-marks { position: absolute; margin: 0; box-sizing: border-box; overflow: hidden; pointer-events: none; user-select: none; color: transparent; background: transparent; border-style: solid; border-color: transparent; caret-color: transparent; text-shadow: none; }
+.spell-marks[hidden] { display: none; }
+.spell-marks .spell-err { color: transparent; text-decoration-line: underline; text-decoration-style: wavy; text-decoration-color: #e5484d; text-decoration-thickness: 1px; text-decoration-skip-ink: none; text-underline-offset: 2px; }
 .spell-undo-row { display: flex; align-items: center; margin-bottom: 5px; min-width: 0; }
 .spell-undo-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 3px 6px 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); font-size: 11.5px; color: var(--text-2); animation: ctxIn .09s ease-out; }
 .spell-undo-chip b { color: var(--text); font-weight: 600; }
