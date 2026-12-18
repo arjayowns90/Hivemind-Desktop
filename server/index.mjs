@@ -1094,7 +1094,9 @@ export async function startServer({
         const files = await changedFiles(root, safety.tree, after.tree);
         undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
         pushCheckpoint(store, threadId, undo);
-        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+        const undoNames = [...(out.restored || []), ...(out.removed || [])].map((x) => (typeof x === "string" ? x : x?.path)).filter(Boolean);
+        const undoList = undoNames.length ? ` [${undoNames.slice(0, 8).join(", ")}${undoNames.length > 8 ? ` (+${undoNames.length - 8} more)` : ""}]` : "";
+        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
         patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
       }
       patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });

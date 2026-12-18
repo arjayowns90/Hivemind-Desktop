@@ -118,6 +118,7 @@ const projectWriteKey = (project) => {
  * turn and returns an empty reply, so every read-only agy prompt (Queen, Fast Coordinator, Scout, Direct) starts with this.
  */
 export const AGY_READONLY_NOTE = "You are running in read-only headless mode without shell approval — NEVER call `run_command` (it aborts the turn); use ONLY file-read/search tools (`read_file`/`view_file`, `grep_search`, `find_by_name`, `list_dir`).";
+export const AGY_QUEEN_NO_TOOLS_NOTE = "As Queen / Fast Coordinator in headless read-only mode, do NOT call `read_file`, `view_file`, `grep_search`, `run_command`, or any tool (calling `ReadFile` on ungranted paths aborts the turn with permission denied). Answer strictly from the provided context, or dispatch a read-only Scout bee if a file must be checked.";
 
 /** v1.2.34: did agy abort this run because a tool needed an approval headless mode cannot give? */
 const wasDenied = (res) => Boolean(res && !res.ok && Array.isArray(res.deniedActions) && res.deniedActions.length);
@@ -1533,7 +1534,10 @@ export class Orchestrator {
       if (role !== "queen") this.wakeGuardWaiters();
       return { ok: false, stopped: true, userStopped: true, text: "", steps: [], error: "stopped by user", providerId: provider?.id || null };
     }
-    if (readOnly && provider?.runner === "agy") prompt = `${AGY_READONLY_NOTE}\n\n${prompt}`;
+    if (readOnly && provider?.runner === "agy") {
+      const note = role === "queen" ? `${AGY_READONLY_NOTE}\n${AGY_QUEEN_NO_TOOLS_NOTE}` : AGY_READONLY_NOTE;
+      prompt = `${note}\n\n${prompt}`;
+    }
     const safety = this.store.getSafety?.() || {};
     const stallTimeoutMs = (Number(role === "queen" ? safety.queenStallSec : safety.workerStallSec) || 0) * 1000; // v1.2.34 (0 = off)
     if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, true);
@@ -1793,7 +1797,7 @@ export class Orchestrator {
       const p = st.providers[item.provider];
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
       if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
-      const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops !== false && isConsumerClaude(p, st);
+      const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops === true && isConsumerClaude(p, st);
       if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !p.queenOnly && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
         // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
         if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
@@ -1836,7 +1840,8 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
-    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 200) } : null;
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
 
   /** v1.2.34: live step checklist on the message that started this batch (3+ steps only, else null). */
@@ -2667,7 +2672,7 @@ export class Orchestrator {
     return text ? `${text}\n\n(${r.error})` : String(r.error);
   }
 
-  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null }) {
+  reviewPrompt({ context, userText, results, userStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null, unmergedWorktrees = [] }) {
     const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
@@ -2682,6 +2687,8 @@ export class Orchestrator {
       const lines = [
         `### ${oneLine(name, 80)} · ${r.providerId || "none"} · ${r.blocked ? "BLOCKED" : (r.ok ? "ok" : (r.stopped ? "stopped" : "failed"))}${exitTag}`,
         `Worker id: ${oneLine(r.workerId, 120)}`,
+        ...(r.reason && !r.blocked ? [`Routing: ${oneLine(r.reason, 160)}`] : []),
+        ...(r.worktree?.branch ? [`Worktree: ${oneLine(r.worktree.branch, 120)} (UNMERGED — edits are NOT in the main project folder yet!)`] : []),
         `Task: ${oneLine(r.item?.task, taskChars)}`,
       ];
       if (r.diffStat?.stat) {
@@ -2703,6 +2710,15 @@ export class Orchestrator {
     parts.push(bundle);
     const auditBlock = formatAuditBlock(audit);
     if (auditBlock) parts.push("", auditBlock);
+    const unmerged = Array.isArray(unmergedWorktrees) ? unmergedWorktrees.filter((w) => w && w.branch) : [];
+    if (unmerged.length) {
+      parts.push(
+        "",
+        "## Unmerged worktrees in this project (NOT in the main folder yet)",
+        ...unmerged.slice(0, 12).map((w) => `- ${oneLine(w.branch, 100)}${w.name ? ` (${oneLine(w.name, 60)})` : ""}`),
+        "NEVER claim all features are ready to ship or present in the main folder while an unmerged worktree exists, and NEVER guess that Undo deleted a feature without checking this list and the Undo message.",
+      );
+    }
     // v1.3.0: when an earlier bee in this batch failed and had an advisory early review, include its failure summary
     // here so Deep Queen never silently drops it from the unified wave review / FULL TILT auto-rework plan.
     const earlierNotInBundle = (Array.isArray(earlyFailed) ? earlyFailed : []).filter((ef) => !results.includes(ef));
@@ -2727,7 +2743,7 @@ export class Orchestrator {
       return parts.join("\n");
     }
     parts.push(
-      "This is your ONE sign-off turn for this batch of bees. Reply in short plain-English bullets: what changed, the exact test tally, the delivery items that apply (clickable GitHub URL if pushed, output/installer filepath, clickable .png/.jpg full-window proof links, UNVERIFIED — needs <step>) and one clear next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
+      "This is your ONE sign-off turn for this batch of bees. Review ONLY this finished batch for the Original request above — ignore any newer user message that arrived while bees were working (it will be answered once in its own turn). If the user already pre-approved shipping/releasing and no real code defect or unmerged worktree blocks it, do NOT put the release on hold to ask an unrelated side question about an already-finished bee. Reply in short plain-English bullets: what changed, the exact test tally, the delivery items that apply (clickable GitHub URL if pushed, output/installer filepath, clickable .png/.jpg full-window proof links, UNVERIFIED — needs <step>) and one clear next step. NEVER write separate 'I checked', 'Bee's test results', or 'Still shows' bullets, and never repeat earlier replies.",
       autoRework
         ? `FULL TILT auto-rework is active (round ${reworkRound + 1}/${this.maxReworkRounds}): if a real defect or unfinished wave item remains and no user question/permission blocks you, put the next tasks in DISPATCH_PLAN and Hivemind will run them automatically. Otherwise use [] and set queenSignedOff: true.`
         : "Any DISPATCH_PLAN here is NOT started automatically: use [] unless a real defect needs a fix, and then say so in REPLY_TO_USER so the user can ask for it.",
@@ -3406,6 +3422,13 @@ export class Orchestrator {
       const id = this.postWorkerResult(threadId, r);
       if (id) batchIds.add(id);
     }
+    // v1.3.32: exclude newer user messages that arrived while this batch was running so finish() never double-answers
+    // them (they will be answered once in their own turn when the queue drains).
+    if (turn?.startedAt && threadId && typeof this.store.getMessages === "function") {
+      for (const m of this.store.getMessages(threadId) || []) {
+        if (m?.role === "user" && m.id && Number(m.at) > turn.startedAt) batchIds.add(m.id);
+      }
+    }
     // v1.2.5 Wave 3: the turn's file changes (checkpoint) ride on the turn's final assistant message
     const cp = results?.checkpoint || null;
     const cpMeta = cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {};
@@ -3466,6 +3489,23 @@ export class Orchestrator {
     }
     // v1.3.0: always evaluate tier over ALL unstopped results (including earlyReviewed failures!) so finish() never
     // silently downgrades to Fast Coordinator when an earlier bee in the batch failed.
+    const unmergedWorktrees = [];
+    const seenWtBranches = new Set();
+    const pushWt = (branch, name) => {
+      if (!branch || seenWtBranches.has(branch)) return;
+      seenWtBranches.add(branch);
+      unmergedWorktrees.push({ branch, name: name || null });
+    };
+    for (const r of results) if (r?.worktree?.branch) pushWt(r.worktree.branch, r.name);
+    if (this.worktrees && typeof this.worktrees.list === "function" && project?.path) {
+      try {
+        const listed = await this.worktrees.list(project.path);
+        for (const w of listed?.worktrees || []) {
+          const rec = this.store.getWorker?.(w.workerId);
+          pushWt(w.branch, rec?.name || w.workerId);
+        }
+      } catch { /* non-git or unavailable */ }
+    }
     const reviewTargets = reviewable.length ? reviewable : earlyFailed;
     const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: allUnstopped, reworkRound });
     const rv = await this.runQueen({
@@ -3473,7 +3513,7 @@ export class Orchestrator {
       buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({
         context: await ctxBuild({ resuming, runHint }), userText, results: reviewTargets, userStopped: userStoppedCount,
         autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
-        audit: results?.audit || null,
+        audit: results?.audit || null, unmergedWorktrees,
       }),
     });
     if (turn?.stopped || (rv.stopped && !rv.text)) {

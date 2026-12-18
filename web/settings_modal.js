@@ -791,7 +791,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="opt-card">
           <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
           ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice & Dictation, or ANTHROPIC_API_KEY) for headless loops.")}
-          ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "In automated loops, consumer claude.exe is ranked after other eligible seats.")}
+          ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "Off by default so Model Controls order is always followed. Turn on to rank your Anthropic Claude account behind other seats during automatic follow-up loops.")}
           ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees work in their own branch worktree so they never overwrite each other.")}
           <label class="field" data-localmodel-row${localOpts ? "" : " hidden"}>Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localOpts}</select><small>Discovered from Ollama / LM Studio.</small></label>
         </div></div>`;

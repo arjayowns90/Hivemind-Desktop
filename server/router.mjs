@@ -297,7 +297,7 @@ export function rankCandidates(state, candidates, role, { loop = false, isLoop =
   const s = state.safety || {};
   const max = Number.isFinite(s.claudeMaxConcurrent) ? s.claudeMaxConcurrent : Infinity;
   const claudeFull = (state.claudeActive || 0) >= max;
-  const preferSafe = loop && s.preferSafePoolsForLoops !== false && !s.apiKeyModeActive; // API-key mode: no consumer-login bias
+  const preferSafe = loop && s.preferSafePoolsForLoops === true && !s.apiKeyModeActive; // v1.3.32: opt-in only; default strictly follows Model Controls order
   return candidates
     .map((p) => {
       let group = groupOf(p, role, state);

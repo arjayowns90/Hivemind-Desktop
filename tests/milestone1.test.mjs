@@ -498,7 +498,7 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: true, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
     assert.throws(() => normalizeSafety({ telemetryEnabled: true }), /always false/);
     assert.equal(normalizeSafety({ telemetryEnabled: false }).telemetryEnabled, false);
@@ -521,7 +521,7 @@ describe("account safety guards", () => {
     const reloaded = new StateStore({ dataDir: d, swarmStatePath: path.join(d, "shared.json") });
     assert.equal(reloaded.state.settings.safety.claudeMaxConcurrent, 2);
     assert.equal(reloaded.state.settings.safety.claudeCooldownSec, 30);
-    assert.equal(reloaded.state.settings.safety.preferSafePoolsForLoops, true);
+    assert.equal(reloaded.state.settings.safety.preferSafePoolsForLoops, false);
   });
 
   test("concurrency cap: only one claude.exe child at a time; the second run queues", async () => {
@@ -720,7 +720,7 @@ describe("account safety guards", () => {
   });
 
   test("router: preferSafePoolsForLoops puts agy / qwen / local ahead of consumer claude.exe in loops", () => {
-    const st = { ...routerFixture({ order: ["claude", "gclaude", "codex"] }), safety: { ...DEFAULT_SAFETY } };
+    const st = { ...routerFixture({ order: ["claude", "gclaude", "codex"] }), safety: { ...DEFAULT_SAFETY, preferSafePoolsForLoops: true } };
     st.providers.claude.runner = "claude"; st.providers.gclaude.runner = "agy"; st.providers.codex.runner = "codex";
     assert.equal(pickForTask("code", st).providerId, "claude", "no loop: plain drag order");
     assert.equal(pickForTask("code", st, { loop: true }).providerId, "gclaude", "loop: safe pool first");
@@ -738,7 +738,7 @@ describe("account safety guards", () => {
       qwen: { id: "qwen", runner: "qwen", tier: "budget", capabilities: ["code", "summarize"], quotaGroup: "qwen", prio: "burn", available: true },
       lm: { id: "lm", runner: "local", tier: "local", capabilities: ["code"], quotaGroup: "local", prio: "burn", available: true },
     };
-    const st = { protocol: "full_tilt", activeCount: 0, order: ["claude", "codex", "qwen", "lm"], providers, safety: { ...DEFAULT_SAFETY }, claudeActive: 0 };
+    const st = { protocol: "full_tilt", activeCount: 0, order: ["claude", "codex", "qwen", "lm"], providers, safety: { ...DEFAULT_SAFETY, preferSafePoolsForLoops: true }, claudeActive: 0 };
     assert.equal(pickForTask("code", st).providerId, "claude");
     assert.equal(pickForTask("code", st, { isLoop: true }).providerId, "codex", "isLoop alias works; drag order kept, qwen not promoted");
     assert.equal(pickForTask("code", { ...st, providers: { ...providers, codex: { ...providers.codex, available: false } } }, { isLoop: true }).providerId, "qwen", "next seat in drag order");
@@ -1053,7 +1053,8 @@ describe("Queen Bee review fixes", () => {
     assert.equal(Orchestrator.isLoopItem({ task: "a", loop: true }, { manual: true }), false);
     for (const protocol of ["normal", "full_tilt"]) {
       const track = { live: 0, peak: 0, ids: [] };
-      const { orch } = orchFixture({ protocol, order: ["claude", "codex", "qwen"], providers: coders({ gclaude: { available: false }, copilot: { available: false }, ollama: { available: false } }), startRun: delayedRun(track, 5) });
+      const { orch, store } = orchFixture({ protocol, order: ["claude", "codex", "qwen"], providers: coders({ gclaude: { available: false }, copilot: { available: false }, ollama: { available: false } }), startRun: delayedRun(track, 5) });
+      store.setSafety({ preferSafePoolsForLoops: true });
       await orch.runWorkers({ threadId: null, items: [{ task: "a", taskType: "code" }] });
       assert.deepEqual(track.ids, ["claude"], `${protocol}: single task -> #1 in drag order`);
       track.ids.length = 0;
@@ -1067,7 +1068,7 @@ describe("Queen Bee review fixes", () => {
   });
 
   test("FIX 4: loop bias demotes ONLY consumer claude.exe; codex / gclaude / copilot keep exact drag order, qwen / local never jump ahead", () => {
-    const st = buildRouterState({ providers: coders(), order: ["claude", "codex", "copilot", "gclaude", "qwen", "ollama"], protocol: "full_tilt", safety: { ...DEFAULT_SAFETY, apiKeyModeActive: false } });
+    const st = buildRouterState({ providers: coders(), order: ["claude", "codex", "copilot", "gclaude", "qwen", "ollama"], protocol: "full_tilt", safety: { ...DEFAULT_SAFETY, preferSafePoolsForLoops: true, apiKeyModeActive: false } });
     const ranked = (o = {}) => rankCandidates(st, Object.values(st.providers).filter((p) => !p.queenOnly), "worker", o).map((r) => r.p.id);
     assert.deepEqual(ranked(), ["claude", "codex", "copilot", "gclaude", "qwen", "ollama"]);
     assert.deepEqual(ranked({ loop: true }), ["codex", "copilot", "gclaude", "qwen", "ollama", "claude"], "only claude moved");
