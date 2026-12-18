@@ -2,6 +2,7 @@ import { uiMemory } from "./ui_memory.js"; // v1.2.34 FIRST: brings the saved hm
 import { createComposerMenu, steerRequest } from "./composer_menu.js";
 import { buildSidebarModel, byPinThenRecent, projFoldKey, folderButtonTip, FOLDER_SVG } from "./sidebar_tree.js"; // v1.2.18 merged sidebar
 import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_tracker.js"; // v1.3.29 unread chat badges
+import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_painted waits for every initial panel
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
@@ -97,6 +98,10 @@ let lensZoom = null; // v1.3.31 declared up front so browserPanel cross-pane Lef
 // Failsafe: the signal is sent after at most MAIN_PAINTED_FALLBACK_MS even if the first render never completes (and the
 // shell has its own timeout), so the window can never stay cloaked.
 const MAIN_PAINTED_FALLBACK_MS = 5000;
+// v1.3.35: the initial-panel gate gives up this long after app.js started, leaving room for the paint settle below
+// before the hard MAIN_PAINTED_FALLBACK_MS cut-off.
+const PANELS_GATE_BUDGET_MS = 4000;
+const BOOT_T0 = typeof performance !== "undefined" ? performance.now() : 0;
 let mainPaintedSent = false;
 function revealMotionAllowed() {
   try {
@@ -111,7 +116,8 @@ function signalMainPainted(reason) {
     shellInvoke("main_painted", { motion: revealMotionAllowed(), reason }).catch(() => {});
   } catch { /* the shell's own timeout uncloaks the window */ }
 }
-// after the first real render: two animation frames = laid out AND painted (a timer covers a stalled frame clock)
+// after the first COMPLETE render (every initial panel settled + fonts, see web/reveal_gate.js): two animation frames =
+// laid out AND painted (a timer covers a stalled frame clock; it only starts once the panels are in)
 function afterFirstPaint() {
   try { requestAnimationFrame(() => requestAnimationFrame(() => signalMainPainted("painted"))); } catch { /* timer below */ }
   setTimeout(() => signalMainPainted("painted-timer"), 600);
@@ -5251,12 +5257,21 @@ async function checkUpdates({ force = false } = {}) {
   }
   await refreshState();
   if (POPOUT) { S.tab = POPOUT; syncTabs(); } else setTab(localStorage.getItem("hmd_tab") || "chat");
-  voice.refresh();
-  quickLaunch?.load();
-  afterFirstPaint(); // v1.2.9: the real panes / theme / sidebar / chats are rendered -> the shell may capture them
-  try { applyMetrics(await api("/api/metrics")); } catch { /* offline */ }
+  const voiceRefresh = voice.refresh();
+  const quickLaunchLoad = quickLaunch?.load();
+  // v1.3.35: every panel visible at launch loads here (Live Usage + Model Controls = providers, System Metrics, git /
+  // project info, plan, extensions, timers, Quick Launch, voice). Each one renders itself when it settles and a failed
+  // or offline fetch only rejects its own entry. The shell captures the jigsaw frame only after ALL of them settled.
   // Zero-flash: no git call at all while no project is selected (the server also skips non-git folders).
-  await Promise.all([refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions(), workTimersUi.load()]);
+  const initialPanels = [
+    api("/api/metrics").then((snap) => applyMetrics(snap), () => { /* offline */ }),
+    refreshProviders(), S.st?.activeProjectId ? loadGit() : Promise.resolve(), loadPlanned(), loadExtensions(), workTimersUi.load(),
+    quickLaunchLoad, voiceRefresh,
+  ];
+  whenInitialPanelsReady(initialPanels, { deadlineMs: PANELS_GATE_BUDGET_MS - (performance.now() - BOOT_T0), fonts: document.fonts })
+    .catch(() => null)
+    .then(() => { renderKpis(); afterFirstPaint(); }); // v1.2.9 + v1.3.35: the complete first screen -> the shell may capture it
+  await Promise.allSettled(initialPanels);
   renderKpis();
   connect();
   setInterval(() => { if (!document.hidden && S.st?.activeProjectId) loadGit(); }, 20_000);
