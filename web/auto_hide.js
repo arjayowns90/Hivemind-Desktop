@@ -113,6 +113,56 @@ export function controlBesideStrip(doc, { x, y, side, rect, host = null } = {}) 
 }
 
 /**
+ * v1.3.27 opt-in marker for a control that lives INSIDE a sidebar's footprint (e.g. a chat history rail). Generic: any
+ * panel can set it; auto_hide.js never names a specific control. The guard reads the control's real box every move, so
+ * it works wherever the control lands (chat column gap, dock gap / edge-tab gutter, zoom, any chat or thread source).
+ */
+export const EDGE_GUARD = "[data-edge-guard]";
+/** px above / below a guarded control's box that still counts as heading for it (the approach corridor). */
+export const EDGE_GUARD_PAD = 24;
+
+/**
+ * Pure: pointer row y is in the approach corridor of a guarded control box that overlaps this edge's footprint
+ * (`reach` px in from the window-side edge of `rect`). Corridor = the control's span along the edge +/- pad.
+ */
+export function inGuardCorridor({ x, y, side, rect, reach, guards = [], pad = EDGE_GUARD_PAD } = {}) {
+  if (!rect || !(reach > 0) || !Array.isArray(guards) || !guards.length) return false;
+  const vert = side === "left" || side === "right";
+  if (!vert && side !== "top" && side !== "bottom") return false;
+  const p = vert ? y : x; if (!Number.isFinite(p)) return false;
+  const lo = side === "left" ? rect.left : side === "right" ? rect.right - reach : side === "top" ? rect.top : rect.bottom - reach;
+  const hi = lo + reach;
+  return guards.some((g) => {
+    if (!g || !(g.right > g.left) || !(g.bottom > g.top)) return false;
+    const [a0, a1, b0, b1] = vert ? [g.left, g.right, g.top, g.bottom] : [g.top, g.bottom, g.left, g.right];
+    return a1 >= lo && a0 <= hi && p >= b0 - pad && p <= b1 + pad;
+  });
+}
+
+/** Live boxes of every visible guarded control outside `host`. */
+export function edgeGuardRects(doc, host = null) {
+  const out = [];
+  for (const g of doc?.querySelectorAll?.(EDGE_GUARD) || []) {
+    if (g.hidden || (host && host.contains?.(g))) continue;
+    const r = g.getBoundingClientRect?.(); if (r && r.width > 0 && r.height > 0) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * THE one "a control is beside / inside this edge" test used by both reveal rules (strip rest + Chat cursor zone):
+ * a declared guarded control's real box (inGuardCorridor), or any interactive control right beside the strip
+ * (controlBesideStrip). reach = the panel's footprint; without one, only the strip + probe distance counts.
+ */
+export function controlNearEdge(doc, { x, y, side, rect, host = null, reach = 0 } = {}) {
+  if (!rect) return false;
+  const thick = side === "left" || side === "right" ? rect.right - rect.left : rect.bottom - rect.top;
+  const span = reach > 0 ? reach : thick + EDGE_CONTROL_PROBE[EDGE_CONTROL_PROBE.length - 1];
+  return inGuardCorridor({ x, y, side, rect, reach: span, guards: edgeGuardRects(doc, host) })
+    || controlBesideStrip(doc, { x, y, side, rect, host });
+}
+
+/**
  * `host` holds the strip and the sliding `panel`. Adds .ah-open while shown.
  * isMenuOpen(): a right-click menu is open (it lives outside the panel). isHeld(host): the pointer is on the native
  * Browser page inside it (this document can't see that). side: which window edge the strip hugs; the panel reveals
@@ -129,6 +179,7 @@ export function createReveal({
   let timer = 0; let holdTimer = 0; let closeTimer = 0; let openSeq = 0; let alive = true;
   let pressed = false; let open = false; let menuHere = false; let edgeOver = false; let inZone = false; let prepared = false;
   /** Live check on every event, so a tab switch applies at once (no cached mode). */
+  const reachPx = () => (getReach ? Number(getReach()) || 0 : 0);
   const cursorMode = () => Boolean(getReach) && sidebarHoverMode({ side, chatActive: Boolean(isChatMode()), browserActive: Boolean(isBrowserMode()) }) === "cursor";
   const releasePrepared = () => { if (!prepared) return; prepared = false; if (afterClose) Promise.resolve(afterClose()).catch(() => {}); };
   const reason = () => {
@@ -188,7 +239,7 @@ export function createReveal({
     const browserActive = Boolean(isBrowserMode());
     const plan = edgeRevealPlan({
       onStrip: true, buttons: Number(e?.buttons) || 0, browserActive, edgeHoldMs,
-      besideControl: !browserActive && controlBesideStrip(doc, { x, y, side, rect, host }),
+      besideControl: !browserActive && controlNearEdge(doc, { x, y, side, rect, host, reach: reachPx() }),
     });
     if (!plan.reveal) return;
     if (plan.holdMs > 0) holdTimer = setTimeout(() => { holdTimer = 0; if (alive && edgeOver) commitOpen(false); }, plan.holdMs);
@@ -208,7 +259,7 @@ export function createReveal({
     if (!cursorMode()) { if (inZone) { inZone = false; if (open) arm(); } return; }
     const x = e?.clientX ?? NaN; const y = e?.clientY ?? NaN; const rect = host.getBoundingClientRect();
     const hit = !Number(e?.buttons) && !blocked() && inCursorZone({ x, y, rect, side, reach: getReach() })
-      && (open || inZone || !controlBesideStrip(doc, { x, y, side, rect, host }));
+      && (open || inZone || !controlNearEdge(doc, { x, y, side, rect, host, reach: reachPx() }));
     if (hit) { inZone = true; clearTimeout(timer); if (!open) commitOpen(false); }
     else if (inZone) { inZone = false; if (open) arm(); }
   };

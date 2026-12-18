@@ -152,7 +152,7 @@ export function createTurnScrubber({ host, scroller, list, getMessages = () => [
   const rail = doc.createElement("nav");
   if (!doc.getElementById("turnScrubber")) rail.id = "turnScrubber";
   rail.className = "turn-scrubber"; rail.hidden = true;
-  rail.setAttribute("aria-label", "Chat turns"); rail.setAttribute("data-no-drag", ""); rail.setAttribute("data-no-hold", ""); rail.tabIndex = 0;
+  rail.setAttribute("aria-label", "Chat turns"); rail.setAttribute("data-no-drag", ""); rail.setAttribute("data-no-hold", ""); rail.setAttribute("data-edge-guard", ""); rail.tabIndex = 0; // v1.3.27: auto-hide sidebars read this real box (every chat)
   rail.innerHTML = `<div class="ts-track"></div><div class="ts-card" role="tooltip" hidden><div class="ts-title"></div><div class="ts-snip"></div><div class="ts-foot"><span class="ts-count"></span><span class="ts-time"></span></div></div>`;
   host.appendChild(rail);
   const track = rail.querySelector(".ts-track"); const card = rail.querySelector(".ts-card");
