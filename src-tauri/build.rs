@@ -21,6 +21,8 @@ fn main() {
                 "win_pick_files",
                 "win_pick_image_or_folder",
                 "win_set_tray_busy",
+                "win_left_alt_held",
+                "win_sync_left_alt",
                 "browser_native_open",
                 "browser_native_switch",
                 "browser_native_close_tab",

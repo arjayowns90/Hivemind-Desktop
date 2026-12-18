@@ -510,8 +510,10 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     await click('[data-br-tab="t1"]');
     await onScreen("t1");
 
-    // Trigger app-level lens zoom (Ctrl+Shift+Wheel up on window)
-    await ev(`window.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, shiftKey: true, deltaY: -120, clientX: 500, clientY: 400, bubbles: true, cancelable: true })); true`);
+    // Trigger app-level lens zoom (v1.3.31: Left Alt + Mouse wheel up on window)
+    await ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", code: "AltLeft", altKey: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new WheelEvent("wheel", { altKey: true, deltaY: -120, clientX: 500, clientY: 400, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", code: "AltLeft", bubbles: true, cancelable: true })); true`);
     await onScreen(null, "lens zoom hides HWND");
     assert.ok(await ev(`window.__hmd.browserPanel.nativeState.reasons.includes("lens")`));
     assert.equal(await ev(`document.querySelector(".br-still").hidden`), false, "still picture scales smoothly");

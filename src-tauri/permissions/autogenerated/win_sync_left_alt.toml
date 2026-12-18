@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-win-sync-left-alt"
+description = "Enables the win_sync_left_alt command without any pre-configured scope."
+commands.allow = ["win_sync_left_alt"]
+
+[[permission]]
+identifier = "deny-win-sync-left-alt"
+description = "Denies the win_sync_left_alt command without any pre-configured scope."
+commands.deny = ["win_sync_left_alt"]

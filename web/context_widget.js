@@ -75,9 +75,21 @@ export function contextPopoverHtml(ctx, { busy = false } = {}) {
     <div class="ctx-bar" role="img" aria-label="${esc(`${Math.round(pct)}% of the context window used`)}">${segs.filter((s) => s.width > 0).map((s) => `<i style="width:${s.width}%;background:${s.color}" title="${esc(`${s.label}: ${fmtTokens(s.tokens)}`)}"></i>`).join("")}</div>
     ${presetSelectHtml(ctx)}
     ${cur?.wouldCompactNow ? `<div class="ctx-hint">Would compact now</div>` : ""}
+    ${historyNoteHtml(ctx)}
     ${realUsageHtml(ctx)}
     <ul class="ctx-legend">${segs.map((s) => `<li><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${esc(fmtTokens(s.tokens))}</b></li>`).join("")}</ul>
     <button type="button" class="ctx-compact" data-ctx-act="compact"${busy || !ctx.compactable ? " disabled" : ""} data-tip="Condense older turns into one summary (the latest 4 messages stay verbatim)">${busy ? "Compacting…" : "Compact now"}</button>`;
+}
+
+/** v1.3.31: how much of the thread a fresh turn really sends (server packHistory); flags budget trims / clipped pastes. */
+export function historyNoteHtml(ctx) {
+  const sent = Number(ctx?.sentMessages);
+  if (!Number.isFinite(sent)) return "";
+  const trimmed = Number(ctx.trimmedMessages) || 0; const clipped = Number(ctx.clippedMessages) || 0;
+  const text = trimmed
+    ? `Sending the newest ${sent} messages · ${trimmed} older left out to fit the budget`
+    : `Sending all ${sent} message${sent === 1 ? "" : "s"}${clipped ? ` · ${clipped} huge paste${clipped === 1 ? "" : "s"} clipped` : ""}`;
+  return `<div class="ctx-hint" data-ctx-history>${esc(text)}</div>`;
 }
 
 /** v1.2.5: real CLI token usage line (only when the thread's replies carried usage from Claude Code / Codex). */

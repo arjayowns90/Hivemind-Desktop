@@ -9,7 +9,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../server/index.mjs";
 import { StateStore } from "../server/state_store.mjs";
-import { AUTO_COMPACT_PRESETS, estimateTokens, computeThreadContext, compactMessages, normalizeAutoCompact, fmtTokens, SYSTEM_TOOLS_TOKENS, SYSTEM_PROMPT_TOKENS, MCP_TOKENS_PER_SERVER, MESSAGE_OVERHEAD_TOKENS } from "../server/context_meter.mjs";
+import { AUTO_COMPACT_PRESETS, estimateTokens, computeThreadContext, compactMessages, normalizeAutoCompact, fmtTokens, SYSTEM_TOOLS_TOKENS, SYSTEM_PROMPT_TOKENS, MCP_TOKENS_PER_SERVER, MESSAGE_OVERHEAD_TOKENS, queenHistoryLine } from "../server/context_meter.mjs";
 import { formatNoteEntry, countPending, HANDOFF_PROMPT } from "../server/notes_relay.mjs";
 import { createScheduler } from "../server/scheduler.mjs";
 import { projectFiles } from "../server/project_files.mjs";
@@ -78,7 +78,8 @@ test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () =
     mcpServers: [{ enabled: true }, { enabled: true }, { enabled: false }],
     autoCompactAt: "auto",
   });
-  assert.equal(ctx.breakdown.messages, 100 + 10 + 2 * MESSAGE_OVERHEAD_TOKENS);
+  // v1.3.31: the messages bucket counts the history lines really sent ("[role] text"), not bare text
+  assert.equal(ctx.breakdown.messages, estimateTokens(queenHistoryLine({ text: "x".repeat(400) })) + estimateTokens(queenHistoryLine({ text: "y".repeat(40) })) + 2 * MESSAGE_OVERHEAD_TOKENS);
   assert.equal(ctx.breakdown.systemTools, SYSTEM_TOOLS_TOKENS);
   assert.equal(ctx.breakdown.mcpTools, 2 * MCP_TOKENS_PER_SERVER);
   assert.equal(ctx.breakdown.systemPrompt, SYSTEM_PROMPT_TOKENS + 100);
@@ -90,10 +91,12 @@ test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () =
   assert.deepEqual(ctx.presets.map((p) => p.label), ["Auto (400K)", "1M", "500K", "400K", "300K"]);
   assert.ok(ctx.presets.every((p) => p.wouldCompactNow === false), "a small thread never compacts");
 
-  // a ~325K-token thread: only presets below the usage show "Would compact now"
+  // a ~325K-token thread: only presets that would trim it show "Would compact now"
   const big = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
-  assert.ok(big.usedTokens > 300_000 && big.usedTokens < 400_000, String(big.usedTokens));
-  assert.equal(big.limitTokens, 300_000); assert.equal(big.pct, 100, "v1.2.19: the displayed percentage is clamped to 100");
+  // v1.3.31: the meter shows what the budget-packed prompt really sends (4 of 5 fit), never more than the limit
+  assert.ok(big.threadTokens > 300_000 && big.threadTokens < 400_000, String(big.threadTokens));
+  assert.equal(big.limitTokens, 300_000); assert.ok(big.usedTokens <= 300_000 && big.pct >= 90, String(big.pct));
+  assert.equal(big.sentMessages, 4); assert.equal(big.trimmedMessages, 1);
   assert.deepEqual(Object.fromEntries(big.presets.map((p) => [p.label, p.wouldCompactNow])), { "Auto (400K)": false, "1M": false, "500K": false, "400K": false, "300K": true });
   assert.equal(normalizeAutoCompact("auto"), "auto"); assert.equal(normalizeAutoCompact(200_000), 300_000, "v1.2.19: legacy 200K -> 300K"); assert.equal(normalizeAutoCompact("500000"), 500_000);
   for (const bad of [123, "1M", null, -1, 400_001]) assert.throws(() => normalizeAutoCompact(bad), /autoCompactAt/);
@@ -136,7 +139,7 @@ test("context widget (web): pill levels, color-coded segments and the popover la
   assert.ok(!html.includes(">200K<"), "v1.2.19: no 200K option");
   const hot = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
   const hotHtml = contextPopoverHtml(hot);
-  assert.match(hotHtml, /300K · Would compact now/); assert.match(hotHtml, />100% used</, "never above 100 %"); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
+  assert.match(hotHtml, /300K · Would compact now/); assert.match(hotHtml, />90% used</, "v1.3.31: what is really sent (never above 100 %)"); assert.match(hotHtml, /data-ctx-history>Sending the newest 4 messages · 1 older left out/); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
   assert.match(hotHtml, /class="ctx-used danger"/);
   assert.match(contextPopoverHtml(null), /Start a chat/);
 });
@@ -180,8 +183,11 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   assert.equal(c3.compacted, false, "second press: nothing left to compact");
 
   // auto-compact trigger: push the thread over the 300K limit, then message the Queen
+  // v1.3.31: [worker] lines are clipped in a fresh Queen prompt, so the big replies that overflow the budget are Queen turns
+  for (let i = 0; i < 5; i++) s.app.store.addMessage(thread.id, { role: "queen", text: `long ${i} ${"q".repeat(250_000)}` });
   for (let i = 0; i < 5; i++) s.app.store.addMessage(thread.id, { role: "worker", text: `big ${i} ${"b".repeat(250_000)}` });
-  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens >= 300_000);
+  const over = await s.get(`/api/threads/${thread.id}/context`);
+  assert.ok(over.threadTokens >= 300_000 && over.trimmedMessages > 0 && over.needsCompact, "the packed prompt would trim -> due for compaction");
   calls.length = 0;
   await s.post(`/api/threads/${thread.id}/message`, { text: "What next?" });
   await waitFor(() => calls.some((c) => c.provider.id === "fable"), { what: "Queen run" });
@@ -190,7 +196,9 @@ test("HTTP: GET context, POST compact (SSE state), POST context/settings — tok
   const after2 = s.app.store.getMessages(thread.id);
   assert.equal(after2[0].meta.compacted, true);
   assert.ok(after2[0].meta.compactedCount >= 8);
-  assert.ok((await s.get(`/api/threads/${thread.id}/context`)).usedTokens < 300_000, "compacted below the limit");
+  const afterCtx = await s.get(`/api/threads/${thread.id}/context`);
+  assert.ok(afterCtx.usedTokens < 300_000 && !afterCtx.needsCompact && afterCtx.trimmedMessages === 0, "compacted below the limit");
+  assert.equal(calls.find((c) => c.provider.id === "fable").prompt.split("q".repeat(1000)).length - 1, 0, "folded Queen turns are summarised, not pasted");
   const queenPrompt = calls.find((c) => c.provider.id === "fable").prompt;
   // v1.2.15: the 3 newest big bee turns survive compaction, but a fresh session's history clips each [worker] line
   assert.equal(queenPrompt.split("b".repeat(1000)).length - 1, 0, "raw bee output never reaches the Queen verbatim");

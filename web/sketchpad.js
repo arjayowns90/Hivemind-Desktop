@@ -82,6 +82,7 @@ function renderStrokesToLayer(layerCtx, strokes, width, height) {
   }
   for (let i = start; i < strokes.length; i++) {
     const s = strokes[i];
+    if (s?.type === "image") { drawImageRecord(layerCtx, s); continue; }
     if (!s || !Array.isArray(s.points) || !s.points.length) continue;
     layerCtx.save();
     layerCtx.lineCap = "round";
@@ -116,7 +117,103 @@ function renderStrokesToLayer(layerCtx, strokes, width, height) {
   layerCtx.restore();
 }
 
-function createVectorBoard(canvas, { darkBoard: initDark = false } = {}) {
+/** v1.3.31: a pasted image is one layer record, so Undo / Clear / Light-Dark / Eraser / Attach treat it like a stroke. */
+function drawImageRecord(layerCtx, rec) {
+  if (!rec.img || !(rec.w > 0) || !(rec.h > 0)) return;
+  layerCtx.save();
+  layerCtx.globalCompositeOperation = "source-over";
+  layerCtx.globalAlpha = 1;
+  // 1:1 paste stays pixel-crisp (integer offset, no resampling); only a downscaled paste is smoothed.
+  layerCtx.imageSmoothingEnabled = !!rec.scaled;
+  if (rec.scaled) layerCtx.imageSmoothingQuality = "high";
+  layerCtx.drawImage(rec.img, rec.x, rec.y, rec.w, rec.h);
+  layerCtx.restore();
+}
+
+/**
+ * v1.3.31 pure placement: center the image; shrink it (aspect kept) only when it is larger than the canvas.
+ * An image that fits keeps its exact 1:1 size at an integer offset so it stays crisp.
+ */
+export function fitImageToCanvas(imgW, imgH, canvasW, canvasH) {
+  const iw = Math.max(1, Number(imgW) || 1); const ih = Math.max(1, Number(imgH) || 1);
+  const cw = Math.max(1, Number(canvasW) || 1); const ch = Math.max(1, Number(canvasH) || 1);
+  const scale = Math.min(1, cw / iw, ch / ih);
+  const w = scale < 1 ? Math.max(1, Math.min(cw, Math.round(iw * scale))) : iw;
+  const h = scale < 1 ? Math.max(1, Math.min(ch, Math.round(ih * scale))) : ih;
+  return { x: Math.floor((cw - w) / 2), y: Math.floor((ch - h) / 2), w, h, scaled: scale < 1 };
+}
+
+const DATA_IMAGE_RE = /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9=.+-]+)*;base64,[a-z0-9+/=\s]+$/i;
+const HTML_DATA_IMG_RE = /<img\b[^>]*\bsrc\s*=\s*["'](data:image\/[^"']+)["']/i;
+
+/**
+ * v1.3.31: the first pasteable image on a clipboard -> { file } | { dataUrl } | null.
+ * Accepts image/* items or files (screenshots, copied images) and image data URLs as plain text or inside copied HTML.
+ * Remote http(s) image URLs are ignored on purpose: drawing them would taint the canvas and break Attach (toDataURL).
+ */
+export function sketchImageFromClipboard(dt) {
+  if (!dt) return null;
+  for (const it of [...(dt.items || [])]) {
+    if (it?.kind === "file" && /^image\//i.test(it.type || "")) { const f = it.getAsFile?.(); if (f) return { file: f }; }
+  }
+  for (const f of [...(dt.files || [])]) if (/^image\//i.test(f?.type || "")) return { file: f };
+  const get = (t) => { try { return String(dt.getData?.(t) || ""); } catch { return ""; } };
+  const text = get("text/plain").trim();
+  if (DATA_IMAGE_RE.test(text)) return { dataUrl: text.replace(/\s+/g, "") };
+  const m = HTML_DATA_IMG_RE.exec(get("text/html"));
+  if (m && DATA_IMAGE_RE.test(m[1])) return { dataUrl: m[1].replace(/\s+/g, "") };
+  return null;
+}
+
+/** v1.3.31: true when the element takes typed text (text inputs keep their native paste). */
+export function isTextEntry(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.isContentEditable) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return !el.readOnly && !el.disabled;
+  if (tag !== "INPUT") return false;
+  const type = String(el.type || "text").toLowerCase();
+  return ["text", "search", "url", "email", "tel", "password", "number"].includes(type) && !el.readOnly && !el.disabled;
+}
+
+/** v1.3.31: decode a clipboard image source into something drawImage() accepts (same-origin, so export never taints). */
+export async function decodeClipboardImage(src, view = globalThis) {
+  if (src?.file && typeof view.createImageBitmap === "function") {
+    try { return await view.createImageBitmap(src.file); } catch { /* e.g. SVG blobs: fall back to <img> */ }
+  }
+  const url = src?.file ? view.URL.createObjectURL(src.file) : src?.dataUrl;
+  if (!url) throw new Error("no image");
+  try {
+    const img = new view.Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally { if (src?.file) view.URL.revokeObjectURL(url); }
+}
+
+/**
+ * v1.3.31 SINGLE paste path for both Sketchpad surfaces (dockable panel + modal). Scoped to `root`:
+ *  - only events whose target is inside the Sketchpad are handled (it is a root listener, never document-wide),
+ *  - a text input inside the Sketchpad keeps its native text paste,
+ *  - no image on the clipboard -> the event is left alone.
+ * Returns the placement promise when it took the paste, else null.
+ */
+export function handleSketchPaste(e, { root, board, decode = decodeClipboardImage, onError = () => {} } = {}) {
+  if (!e || e.defaultPrevented || !root || !board) return null;
+  const target = e.target;
+  if (target && typeof root.contains === "function" && !root.contains(target)) return null;
+  if (isTextEntry(target)) return null;
+  const src = sketchImageFromClipboard(e.clipboardData);
+  if (!src) return null;
+  e.preventDefault();
+  e.stopPropagation(); // the Sketchpad owns this paste: no outer handler may also attach it to chat
+  return Promise.resolve().then(() => decode(src)).then((img) => {
+    if (root.isConnected === false) return false; // closed while decoding
+    return board.addImage(img);
+  }).catch((err) => { onError(err); return false; });
+}
+
+export function createVectorBoard(canvas, { darkBoard: initDark = false } = {}) {
   const ctx = canvas.getContext("2d");
   const layer = canvas.ownerDocument.createElement("canvas");
   layer.width = canvas.width;
@@ -174,6 +271,17 @@ function createVectorBoard(canvas, { darkBoard: initDark = false } = {}) {
     redraw();
   }
 
+  /** v1.3.31: place a decoded image (ImageBitmap / <img>) as ONE undoable record, centered and fit to the canvas. */
+  function addImage(img) {
+    const iw = img?.naturalWidth || img?.width || 0; const ih = img?.naturalHeight || img?.height || 0;
+    if (!(iw > 0) || !(ih > 0)) return false;
+    pushUndo();
+    strokes.push({ type: "image", img, ...fitImageToCanvas(iw, ih, canvas.width, canvas.height) });
+    if (strokes.length > MAX_SKETCH_STROKES) strokes = strokes.slice(-MAX_SKETCH_STROKES);
+    redraw();
+    return true;
+  }
+
   function clear() {
     if (!strokes.length || strokes[strokes.length - 1]?.type === "clear") {
       redraw();
@@ -208,7 +316,7 @@ function createVectorBoard(canvas, { darkBoard: initDark = false } = {}) {
 
   redraw();
   return {
-    beginStroke, extendStroke, endStroke, clear, undo, redraw, setDarkBoard,
+    beginStroke, extendStroke, endStroke, addImage, clear, undo, redraw, setDarkBoard,
     get darkBoard() { return darkBoard; },
     get undoCount() { return undoStack.length; },
     get strokeCount() { return visibleStrokeCount(); },
@@ -226,7 +334,7 @@ export function openSketchpad(attach) {
   dialog.innerHTML = `<header><strong>Sketchpad</strong><button aria-label="Close">×</button></header>
     <div class="sketch-tools"><select aria-label="Drawing tool"><option>Pen</option><option>Eraser</option><option>Highlighter</option></select>
     <span class="swatches"></span><label>Width <input type="range" min="1" max="40" value="4"></label></div>
-    <canvas width="900" height="540" aria-label="Drawing surface"></canvas>
+    <canvas width="900" height="540" tabindex="0" aria-label="Drawing surface (Ctrl+V pastes an image)"></canvas>
     <footer><button data-undo>Undo</button><button data-clear>Clear</button><button class="btn primary" data-attach>Attach to Chat</button></footer>`;
   document.body.append(dialog);
   const canvas = dialog.querySelector("canvas");
@@ -250,6 +358,7 @@ export function openSketchpad(attach) {
     const { x, y, inside } = canvasPointFromEvent(canvas, e);
     if (!inside) return; // letterbox margin: not on the drawing surface
     pointer = e.pointerId;
+    try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ } // v1.3.31: Ctrl+V now targets the Sketchpad
     try { canvas.setPointerCapture(pointer); } catch { /* synthetic */ }
     board.beginStroke({ tool: tool.value, color, width: Number(width.value) || 4, x, y });
   };
@@ -260,6 +369,7 @@ export function openSketchpad(attach) {
   dialog.querySelector("[data-undo]").onclick = () => board.undo();
   dialog.querySelector("[data-clear]").onclick = () => board.clear();
   dialog.querySelector("[data-attach]").onclick = () => { attach({ name: "Sketch.png", dataUrl: canvas.toDataURL("image/png") }); dialog.close(); };
+  dialog.addEventListener("paste", (e) => { handleSketchPaste(e, { root: dialog, board }); });
   dialog.querySelector("header button").onclick = () => dialog.close();
   dialog.onclose = () => { dialog.remove(); if (opener?.isConnected) try { opener.focus({ preventScroll: true }); } catch { /* ignore */ } };
   dialog.showModal();
@@ -283,7 +393,7 @@ export function createSketchpadPanel(root, { attach = () => {}, toast = () => {}
       </div>
     </div>
     <div class="sketch-stage" data-no-hold>
-      <canvas width="1280" height="760" aria-label="Sketchpad drawing surface"></canvas>
+      <canvas width="1280" height="760" tabindex="0" aria-label="Sketchpad drawing surface (Ctrl+V pastes an image)"></canvas>
     </div>`;
   const canvas = root.querySelector("canvas");
   const board = createVectorBoard(canvas, { darkBoard: false });
@@ -309,6 +419,9 @@ export function createSketchpadPanel(root, { attach = () => {}, toast = () => {}
     const { x, y, inside } = canvasPointFromEvent(canvas, e);
     if (!inside) return; // letterbox margin: not on the drawing surface
     pointer = e.pointerId;
+    // v1.3.31 root cause of "paste goes to chat": the canvas could not take focus, so Ctrl+V kept landing in the
+    // last focused chat box (whose own paste handler attached the image there). Drawing now focuses the surface.
+    try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ }
     try { canvas.setPointerCapture(pointer); } catch { /* synthetic event */ }
     board.beginStroke({ tool: tool.value, color, width: Number(width.value) || 4, x, y });
   });
@@ -327,6 +440,10 @@ export function createSketchpadPanel(root, { attach = () => {}, toast = () => {}
   };
   root.querySelector("[data-undo]").onclick = () => board.undo();
   root.querySelector("[data-clear]").onclick = () => board.clear();
+  // v1.3.31: Ctrl+V anywhere inside the Sketchpad places a clipboard image on the canvas (undoable, kept on Attach).
+  root.addEventListener("paste", (e) => {
+    handleSketchPaste(e, { root, board, onError: () => toast("Could not read that clipboard image", { error: true }) });
+  });
   root.querySelector("[data-attach]").onclick = () => {
     attach({ name: "Sketch.png", dataUrl: canvas.toDataURL("image/png") });
     toast("Sketch attached to your next chat message", { ms: 2000 });
@@ -334,6 +451,8 @@ export function createSketchpadPanel(root, { attach = () => {}, toast = () => {}
   return {
     clear: () => board.clear(),
     undo: () => board.undo(),
+    /** v1.3.31: put keyboard focus on the drawing surface (so Ctrl+V pastes here) unless focus is already inside. */
+    focus: () => { if (!root.contains(document.activeElement)) try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ } },
     get darkBoard() { return board.darkBoard; },
     get strokeCount() { return board.strokeCount; },
     get undoCount() { return board.undoCount; },

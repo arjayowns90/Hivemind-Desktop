@@ -13,6 +13,7 @@ import { resolveAddressInput, SEARCH_ENGINES, DEFAULT_HOMEPAGE } from "./address
 import { createNativeView } from "./native_view.js";
 import { createAirspace } from "./airspace.js";
 import { beginResize, cssZoom } from "./hold_move.js";
+import { LENS_RESET_BIND } from "./lens_zoom.js";
 import { createReveal, makeStrip, BROWSER_EDGE_HOLD_MS } from "./auto_hide.js";
 import * as T from "./browser_tabs.js";
 import { createTabStrip, groupName, hostOf, tabTitle } from "./browser_strip.js";
@@ -89,7 +90,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   EventSourceImpl = globalThis.EventSource, native = null, attachShot = null,
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
-  onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null } = {}) {
+  onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null,
+  onLeftAltSync = null, onLensZoom = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -1476,9 +1478,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       }
     } else if (ev.kind === "pane_middle" && typeof ev.combo === "string") {
       onPaneMiddleClick?.(ev.combo);
+    } else if (ev.kind === "alt_left") {
+      onLeftAltSync?.(Boolean(ev.down));
     } else if (ev.kind === "lens") {
+      onLensZoom?.();
       const pct = Math.round((Number(ev.scale) || 1) * 100);
-      toast(pct === 100 ? "🔍 Lens zoom reset (100%)" : `🔍 Lens zoom ${pct}% (Ctrl+Shift+0 to reset)`, { ms: 1200 });
+      toast(pct === 100 ? "🔍 Lens zoom reset (100%)" : `🔍 Lens zoom ${pct}% (${LENS_RESET_BIND} to reset)`, { ms: 1200 });
     } else if (ev.kind === "page_dock" && ev.edges) {
       const nextPg = {
         top: Boolean(ev.edges.top),

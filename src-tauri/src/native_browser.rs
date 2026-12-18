@@ -54,7 +54,8 @@ const PAINT_NUDGE_JS: &str = "try { document.documentElement.animate([{ opacity:
 ///  1. On youtube.com top-level documents: lifts YouTube's Theater Mode bottom reserve so video fills 100% of pane
 ///     height (supports both `ytd-watch-flexy` and `ytd-watch-grid`, uses `var(--ytd-masthead-height, 56px)`, and
 ///     re-applies on `yt-navigate-finish`).
-///  2. On all pages: forwards Ctrl+Shift+Wheel & Ctrl+Shift+0 to Rust for real optical camera-lens zoom (never reflows!).
+///  2. On all pages: forwards Left Alt+Wheel (v1.3.31; Shift+Wheel stays sideways scroll) & Ctrl+Shift+0 to Rust for
+///     real optical camera-lens zoom (never reflows!). Must match `web/lens_zoom.js` `isLensWheel` — see `lens_keys_held`.
 ///  3. Wave 7: Universal webpage top-bar & sidebar drag-to-dock engine (`page_dock_init.js`, top-level document only).
 const BROWSER_UX_INIT_JS: &str = concat!(
     r#"(function(){
@@ -73,9 +74,23 @@ const BROWSER_UX_INIT_JS: &str = concat!(
     }
   } catch {}
   const post = (m) => { try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage(m); } catch {} };
+  let lAlt = false, rAlt = false, altZoomed = false;
+  window.__hmdSetLAlt = (v) => { lAlt = !!v; if (!lAlt) altZoomed = false; };
+  const altClear = () => { const had = lAlt; lAlt = false; rAlt = false; altZoomed = false; if (had) post('hmd_alt_left:0'); };
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'AltLeft') { if (!e.repeat) { altZoomed = false; post('hmd_alt_left:1'); } lAlt = true; } else if (e.code === 'AltRight') rAlt = true;
+  }, true);
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'AltRight') { rAlt = false; return; }
+    if (e.code !== 'AltLeft') return;
+    lAlt = false; post('hmd_alt_left:0'); if (altZoomed) e.preventDefault(); altZoomed = false;
+  }, true);
+  window.addEventListener('blur', altClear);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') altClear(); });
   window.addEventListener('wheel', (e) => {
-    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.deltaY !== 0) {
-      e.preventDefault(); e.stopPropagation();
+    if (!e.altKey) { if (lAlt) post('hmd_alt_left:0'); lAlt = false; rAlt = false; }
+    if (!rAlt && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.deltaY) {
+      if (lAlt) { e.preventDefault(); e.stopPropagation(); altZoomed = true; }
       post(e.deltaY < 0 ? 'hmd_lens:in' : 'hmd_lens:out');
     }
   }, { capture: true, passive: false });
@@ -166,7 +181,7 @@ pub struct NativeBrowser {
     /// v1.3.0: tab currently driving monitor fullscreen (if any) + whether `main` was maximized before fullscreen.
     fullscreen_tab: Mutex<Option<String>>,
     was_maximized: AtomicBool,
-    /// v1.3.0: per-tab camera-lens optical scale (1.0 ..= 3.0) for Ctrl+Shift+Scroll.
+    /// v1.3.0: per-tab camera-lens optical scale (1.0 ..= 3.0) for Left Alt+Scroll (v1.3.31).
     lens_scales: Mutex<HashMap<String, f64>>,
     /// One creation at a time (two quick clicks on Go must not build two webviews).
     opening: Mutex<()>,
@@ -467,7 +482,7 @@ fn clean_zoom(z: f64) -> f64 {
     }
 }
 
-/// Camera-lens optical scale (Ctrl+Shift+Scroll): 1.0x ..= 3.0x.
+/// Camera-lens optical scale (Left Alt+Scroll): 1.0x ..= 3.0x.
 fn clean_lens_scale(v: f64) -> f64 {
     if v.is_finite() {
         (v.clamp(1.0, 3.0) * 100.0).round() / 100.0
@@ -535,6 +550,17 @@ fn verify_menu_msg(active: &mut Option<(String, String)>, tab_id: &str, msg: &st
         return Some(MenuWebMsg::Close);
     }
     None
+}
+
+/// v1.3.31 hardware modifier gate for lens messages: pages can NEVER zoom unless the user physically holds the bind.
+/// Wheel steps = Left Alt alone (`VK_LMENU`; Right Alt / AltGr, Ctrl and Shift all up, so Shift+Wheel stays sideways
+/// scroll); reset = Ctrl+Shift+0.
+fn lens_keys_held(cmd: &str, ctrl: bool, shift: bool, left_alt: bool, right_alt: bool) -> bool {
+    match cmd {
+        "hmd_lens:in" | "hmd_lens:out" => left_alt && !right_alt && !ctrl && !shift,
+        "hmd_lens:reset" => shift && ctrl,
+        _ => false,
+    }
 }
 
 fn step_lens_scale(cur: f64, cmd: &str) -> Option<f64> {
@@ -1249,7 +1275,7 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
         ZoomFactorChangedEventHandler,
     };
     use windows::core::{w, Interface, BOOL, PWSTR};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT};
 
     let (app, id) = (app.clone(), id.to_string());
     let tracking = app.state::<NativeBrowser>().tracking_level.lock().map(|g| *g).unwrap_or_default();
@@ -1429,9 +1455,20 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                     }
                     return Ok(());
                 }
-                // Hardware modifier check: pages can NEVER trigger camera-lens zoom unless user physically holds Ctrl+Shift.
-                if GetKeyState(i32::from(VK_CONTROL.0)) >= 0 || GetKeyState(i32::from(VK_SHIFT.0)) >= 0 {
+                // v1.3.31: cross-pane Left Alt relay from active browser tab -> main app (validated by physical GetAsyncKeyState).
+                if let Some(flag) = msg.strip_prefix("hmd_alt_left:") {
+                    let down = flag == "1" && crate::left_alt_only_held();
+                    emit(&lens_app, &lens_id, json!({ "kind": "alt_left", "down": down }));
                     return Ok(());
+                }
+                // Hardware modifier check: pages can NEVER trigger camera-lens zoom unless user physically holds the bind.
+                // GetAsyncKeyState reads live physical key state even when focus is in the main pane or another app.
+                let held = |key: VIRTUAL_KEY| GetAsyncKeyState(i32::from(key.0)) < 0;
+                if !lens_keys_held(&msg, held(VK_CONTROL), held(VK_SHIFT), held(VK_LMENU), held(VK_RMENU)) {
+                    return Ok(());
+                }
+                if msg == "hmd_lens:in" || msg == "hmd_lens:out" {
+                    let _ = core.ExecuteScript(w!("window.__hmdSetLAlt && window.__hmdSetLAlt(1)"), None);
                 }
                 let next = {
                     let st = lens_app.state::<NativeBrowser>();
@@ -1960,6 +1997,21 @@ pub fn close_page(app: &AppHandle) {
 }
 
 // ------------------------------------------------------------------------------------------------ commands
+
+/// v1.3.31: relay main-pane Left Alt state into the active browser tab so cross-pane wheel zoom prevents scroll on tick 1.
+pub(crate) fn sync_left_alt(app: &AppHandle, down: bool) {
+    let effective = down && crate::left_alt_only_held();
+    if let Some(id) = active_tab(app) {
+        if let Some(wv) = tab_view(app, &id) {
+            let js = if effective {
+                "try { window.__hmdSetLAlt && window.__hmdSetLAlt(1); } catch {}"
+            } else {
+                "try { window.__hmdSetLAlt && window.__hmdSetLAlt(0); } catch {}"
+            };
+            let _ = wv.eval(js);
+        }
+    }
+}
 
 /// Open an address in a tab and bring that tab to the front, creating its page on first use.
 #[tauri::command]
@@ -2914,6 +2966,36 @@ mod tests {
         assert_eq!(step_lens_scale(2.95, "hmd_lens:in"), Some(3.0));
         assert_eq!(step_lens_scale(2.2, "hmd_lens:reset"), Some(1.0));
         assert_eq!(step_lens_scale(1.5, "evil"), None);
+    }
+
+    #[test]
+    fn lens_zoom_bind_is_left_alt_wheel() {
+        // v1.3.31: Left Alt+Wheel zooms; Shift+Wheel is sideways scroll again; Ctrl+Shift+0 still resets.
+        // args: (cmd, ctrl, shift, left_alt, right_alt)
+        assert!(lens_keys_held("hmd_lens:in", false, false, true, false));
+        assert!(lens_keys_held("hmd_lens:out", false, false, true, false));
+        assert!(!lens_keys_held("hmd_lens:in", false, false, false, true), "Right Alt+Wheel never zooms");
+        assert!(!lens_keys_held("hmd_lens:in", true, false, true, true), "AltGr (LCtrl+RAlt) never zooms");
+        assert!(!lens_keys_held("hmd_lens:in", false, false, true, true), "both Alts held: not the bind");
+        assert!(!lens_keys_held("hmd_lens:in", false, true, false, false), "Shift+Wheel is sideways scroll");
+        assert!(!lens_keys_held("hmd_lens:in", false, true, true, false), "Shift+Left Alt+Wheel is not the bind");
+        assert!(!lens_keys_held("hmd_lens:in", true, false, true, false), "Ctrl+Left Alt+Wheel is not the bind");
+        assert!(!lens_keys_held("hmd_lens:out", true, true, false, false), "Ctrl+Shift+Wheel is not lens zoom");
+        assert!(!lens_keys_held("hmd_lens:out", false, false, false, false), "a page can never zoom with no key held");
+        assert!(lens_keys_held("hmd_lens:reset", true, true, false, false));
+        assert!(!lens_keys_held("hmd_lens:reset", false, true, false, false));
+        assert!(!lens_keys_held("hmd_lens:reset", false, false, true, false));
+        assert!(!lens_keys_held("evil", true, true, true, true));
+        let js = BROWSER_UX_INIT_JS;
+        assert!(js.contains("if (!rAlt && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.deltaY) {"));
+        assert!(js.contains("if (lAlt) { e.preventDefault(); e.stopPropagation(); altZoomed = true; }"));
+        assert!(js.contains("window.__hmdSetLAlt = (v) => { lAlt = !!v; if (!lAlt) altZoomed = false; };"));
+        assert!(js.contains("if (e.code === 'AltLeft') { if (!e.repeat) { altZoomed = false; post('hmd_alt_left:1'); } lAlt = true; }"));
+        assert!(js.contains("lAlt = false; post('hmd_alt_left:0'); if (altZoomed) e.preventDefault(); altZoomed = false;"));
+        assert!(js.contains("window.addEventListener('blur', altClear);"));
+        assert!(js.contains("document.addEventListener('visibilitychange'"));
+        assert!(!js.contains("e.shiftKey && !e.ctrlKey && !e.altKey"), "Shift+Wheel must not be intercepted");
+        assert!(!js.contains("e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.deltaY"));
     }
 
     #[test]

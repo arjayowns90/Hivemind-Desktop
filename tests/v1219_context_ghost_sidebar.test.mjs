@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AUTO_COMPACT_PRESETS, AUTO_COMPACT_DEFAULT, LEGACY_AUTO_COMPACT, normalizeAutoCompact, resolveAutoCompact, modelContextLimit, modelContextLabel,
-  computeThreadContext, isImportedArchive, sentContextTail, CONTEXT_TAIL_MESSAGES, clampPct,
+  computeThreadContext, isImportedArchive, historyStart, clampPct,
 } from "../server/context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, stripPartialSuggestionTag, cleanSuggestion, createSuggestionStreamFilter, SUGGESTION_MAX_CHARS } from "../server/prompt_suggest.mjs";
 import { StateStore } from "../server/state_store.mjs";
@@ -104,23 +104,26 @@ describe("context_meter: Claude Code presets, model-aware Auto, imported archive
     assert.equal(isImportedArchive({}, thread.messages), false, "copied threads (importedFrom cleared) are live");
   });
 
-  test("imported history + native turns without real usage -> only the bounded recent tail is counted", () => {
+  test("imported history + native turns without real usage -> only the budget-packed tail is counted (v1.3.31)", () => {
     const history = Array.from({ length: 1000 }, (_, i) => imp(i % 2 ? "assistant" : "user", "h".repeat(4000)));
     const msgs = [...history, { role: "user", text: "next step?" }, { role: "queen", text: "Here it is." }];
     const ctx = computeThreadContext({ thread: { importedFrom: "claude" }, messages: msgs });
     assert.equal(ctx.importedArchive, undefined);
-    assert.equal(ctx.tailMessages, CONTEXT_TAIL_MESSAGES);
-    assert.ok(ctx.breakdown.messages < 25_000, `tail only: ${ctx.breakdown.messages}`);
-    assert.ok(ctx.pct > 0 && ctx.pct < 10, String(ctx.pct));
+    assert.ok(ctx.trimmedMessages > 0 && ctx.sentMessages + ctx.trimmedMessages === msgs.length, JSON.stringify([ctx.sentMessages, ctx.trimmedMessages]));
+    assert.ok(ctx.breakdown.messages <= ctx.historyBudgetTokens, `packed into the budget: ${ctx.breakdown.messages}`);
+    assert.ok(ctx.usedTokens < ctx.limitTokens && ctx.needsCompact, "honest % + due for auto-compact");
     assert.equal(ctx.messageCount, msgs.length); assert.equal(ctx.compactable, true);
     // after a compaction summary only the messages from the summary on count
     const compacted = [{ role: "system", text: "summary", meta: { compacted: true } }, { role: "user", text: "a" }, { role: "queen", text: "b" }];
-    assert.equal(sentContextTail([...history, ...compacted]).length, 3);
+    assert.equal(historyStart([...history, ...compacted]), history.length);
+    assert.equal(computeThreadContext({ messages: [...history, ...compacted] }).sentMessages, 3);
   });
 
   test("live thread pct is clamped to <= 100 (never 101 %); usedTokens stays real for the compact trigger", () => {
     const huge = computeThreadContext({ messages: Array.from({ length: 6 }, () => ({ text: "z".repeat(400_000) })), autoCompactAt: 300_000 });
-    assert.ok(huge.usedTokens > 300_000); assert.equal(huge.pct, 100);
+    // v1.3.31: the meter shows what is really sent (budget-packed), while the full thread still triggers auto-compact
+    assert.ok(huge.usedTokens <= 300_000 && huge.threadTokens > 300_000, JSON.stringify([huge.usedTokens, huge.threadTokens]));
+    assert.ok(huge.trimmedMessages > 0 && huge.needsCompact);
     assert.equal(huge.presets.find((p) => p.value === 300_000).wouldCompactNow, true);
     const realOver = computeThreadContext({ messages: [{ role: "user", text: "q" }, { role: "worker", text: "a", usage: { inputTokens: 420_000, outputTokens: 2_000 } }], modelHint: { providerId: "claude" } });
     assert.ok(realOver.usedTokens > 400_000); assert.equal(realOver.pct, 100);

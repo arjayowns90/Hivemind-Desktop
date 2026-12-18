@@ -12,8 +12,21 @@ export const AUTO_COMPACT_PRESETS = Object.freeze(["auto", 1_000_000, 500_000, 4
 export const AUTO_COMPACT_DEFAULT = 400_000;
 /** v1.2.19: retired presets -> their replacement (a saved 200K threshold loads as 300K). */
 export const LEGACY_AUTO_COMPACT = Object.freeze({ 200_000: 300_000 });
-/** v1.2.19: how many recent messages Hivemind actually sends as history (Queen handoff / Direct handoff tail). */
-export const CONTEXT_TAIL_MESSAGES = 20;
+/**
+ * v1.3.31: fresh (non-resumed) turns no longer cap pasted history to a fixed message count. History is packed newest
+ * backward into the thread's Context budget (packHistory / historyBudgetTokens below) - the single source of truth
+ * shared by the Queen / Fast Coordinator prompt, the Direct handoff prompt and the Context meter.
+ */
+/** Tokens always kept free for the model's reply. */
+export const REPLY_RESERVE_TOKENS = 16_000;
+/** Minimum headroom kept for the prompt frame (system tools + system prompt; a bigger real frame reserves more). */
+export const FRAME_RESERVE_MIN_TOKENS = 10_500;
+/** One history message may take at most this share of the history budget (a huge paste is middle-clipped). */
+export const MAX_MESSAGE_SHARE = 0.25;
+/** ...but a message is never clipped below this many tokens just because the budget is small. */
+export const MIN_MESSAGE_CAP_TOKENS = 4_000;
+/** v1.2.15: a [worker] line in a fresh session's history is clipped to this many chars (the review digest has it). */
+export const HISTORY_WORKER_CHARS = 600;
 
 /** Built-in CLI tool definitions (Read / Edit / Bash / Grep ...) carried by every run. */
 export const SYSTEM_TOOLS_TOKENS = 8_000;
@@ -105,21 +118,79 @@ export function realUsage(messages) {
   return { turns, lastTurnTokens, windowTokens: lastTurnTokens + after, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
 }
 
+/** "auto" / preset + the thread's model -> the concrete Context limit in tokens (the meter's limitTokens). */
+export function contextLimitTokens({ autoCompactAt = "auto", modelHint = null } = {}) {
+  const setting = autoCompactAt === "auto" || autoCompactAt == null ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
+  return setting === "auto" ? resolveAutoCompact("auto", modelHint || {}) : resolveAutoCompact(setting);
+}
+
+/** History budget = Context limit - max(real prompt frame, FRAME_RESERVE_MIN_TOKENS) - REPLY_RESERVE_TOKENS (>= 0). */
+export function historyBudgetTokens(limitTokens, frameTokens = 0) {
+  const frame = Math.max(FRAME_RESERVE_MIN_TOKENS, Math.ceil(Number(frameTokens) || 0));
+  return Math.max(0, Math.floor(Number(limitTokens) || 0) - frame - REPLY_RESERVE_TOKENS);
+}
+
+/** Largest single-message cost (tokens) inside a history budget. */
+export const messageCapTokens = (budgetTokens) => Math.min(Math.max(0, Math.floor(budgetTokens)), Math.max(MIN_MESSAGE_CAP_TOKENS, Math.floor(budgetTokens * MAX_MESSAGE_SHARE)));
+
+const CLIP_MARK = (n) => `\n…[${n.toLocaleString("en-US")} chars clipped to fit the Context budget]…\n`;
+/** Keep the head and tail of `text` so the result is exactly `maxChars` long (unchanged when it already fits). */
+export function clipMiddle(text, maxChars) {
+  const t = String(text || ""); const max = Math.max(0, Math.floor(maxChars));
+  if (t.length <= max) return t;
+  const mark = CLIP_MARK(t.length - max);
+  if (max <= mark.length + 2) return t.slice(0, max);
+  const keep = max - mark.length; const head = Math.ceil(keep * 0.6);
+  return `${t.slice(0, head)}${mark}${t.slice(t.length - (keep - head))}`;
+}
+
+const flat = (v, max) => String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
+/** One Queen / Fast Coordinator history line ([worker] output clipped: the review digest carries the full batch). */
+export function queenHistoryLine(m) {
+  if (m?.role !== "worker") return `[${m?.role}] ${String(m?.text ?? "")}`;
+  const t = flat(m.text, HISTORY_WORKER_CHARS + 1);
+  return `[worker] ${t.length > HISTORY_WORKER_CHARS ? `${t.slice(0, HISTORY_WORKER_CHARS)} …[clipped - full output on the worker record]` : t}`;
+}
+/** One Direct-model handoff history line ("[role · model] text"). */
+export const directHistoryLine = (m) => `[${m?.role}${m?.meta?.modelLabel ? ` · ${flat(m.meta.modelLabel, 60)}` : ""}] ${String(m?.text ?? "")}`;
+
+/** Index of the newest compaction summary (history starts there; older messages are folded into it), else 0. */
+export function historyStart(messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.meta?.compacted) return i;
+  return 0;
+}
+
+/**
+ * v1.3.31 THE history packer (single source of truth for prompts and the meter). Walks from the newest message back
+ * to the newest compaction summary, adding each rendered line while it fits `budgetTokens`; stops at the first one
+ * that does not, so the kept history is one contiguous, chronological tail. A line above messageCapTokens(budget) is
+ * middle-clipped to exactly that size; normal messages are never touched. Pass `costsOnly` to skip building lines.
+ * Returns { lines, tokens, included, trimmed (dropped by budget), clipped, firstIndex, startIndex, total }.
+ */
+export function packHistory(messages, { budgetTokens = 0, render = queenHistoryLine, costsOnly = false, rendered = null } = {}) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  const budget = Math.max(0, Math.floor(Number(budgetTokens) || 0));
+  const cap = messageCapTokens(budget);
+  const start = historyStart(msgs);
+  const out = []; let used = 0; let clipped = 0; let i = msgs.length - 1;
+  for (; i >= start; i--) {
+    let line = rendered ? rendered[i] : render(msgs[i]);
+    let cost = estimateTokens(line);
+    if (cost > cap) { clipped++; cost = cap; if (!costsOnly) line = clipMiddle(line, cap * 4); }
+    cost += MESSAGE_OVERHEAD_TOKENS;
+    if (used + cost > budget) break;
+    used += cost;
+    if (!costsOnly) out.push(line);
+  }
+  const included = msgs.length - 1 - i;
+  return { lines: costsOnly ? null : out.reverse(), tokens: used, included, trimmed: i - start + 1, clipped, firstIndex: i + 1, startIndex: start, total: msgs.length };
+}
+
 /** v1.2.19: an imported CLI chat nobody has answered in Hivemind yet (every message came from the import). */
 export function isImportedArchive(thread, messages) {
   const msgs = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
   return Boolean(thread?.importedFrom) && msgs.every((m) => Boolean(m?.meta?.imported));
-}
-
-/**
- * v1.2.19: the messages Hivemind would really send for a thread that mixes imported history with native turns and has
- * no real CLI usage yet: everything after the newest compaction summary, capped to the recent handoff tail.
- */
-export function sentContextTail(messages, limit = CONTEXT_TAIL_MESSAGES) {
-  const msgs = Array.isArray(messages) ? messages : [];
-  let from = 0;
-  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.meta?.compacted) { from = i; break; }
-  return msgs.slice(Math.max(from, msgs.length - limit));
 }
 
 /** Displayed percentage: one decimal, never above 100 (usedTokens itself stays unclamped for the compact trigger). */
@@ -131,16 +202,20 @@ export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, u
  *  skills / rules / mcpServers: Extensions-manager entries (disabled ones are ignored)
  *  autoCompactAt: "auto" | preset number (a legacy 200K reads as 300K)
  *  modelHint: { providerId, model, localContextLength } of the model the thread talks to ("auto" = its window)
+ *  historyStyle: "queen" (Queen / Fast Coordinator lines) | "direct" (pinned Direct model handoff lines)
+ * v1.3.31: the messages bucket is exactly what packHistory() puts in a fresh prompt (same budget, same lines), so the
+ * meter never shows a low % while older messages are silently dropped: `sentMessages` / `trimmedMessages` say how
+ * many go out, and any budget trim makes the thread due for auto-compact (older turns are summarised, not lost).
  */
-export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null } = {}) {
+export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen" } = {}) {
   const all = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
   const setting = autoCompactAt === "auto" ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
   const autoResolvedTokens = resolveAutoCompact("auto", modelHint || {});
-  const limitTokens = setting === "auto" ? autoResolvedTokens : resolveAutoCompact(setting);
+  const limitTokens = contextLimitTokens({ autoCompactAt: setting, modelHint });
   const meta = { autoResolvedTokens, modelContextLabel: modelContextLabel(modelHint || {}) };
-  const presetsFor = (used) => AUTO_COMPACT_PRESETS.map((value) => {
+  const presetsFor = (wouldCompact) => AUTO_COMPACT_PRESETS.map((value) => {
     const lim = value === "auto" ? autoResolvedTokens : value;
-    return { value, label: value === "auto" ? `Auto (${fmtTokens(autoResolvedTokens)})` : presetLabel(value), tokens: lim, wouldCompactNow: used != null && used >= lim };
+    return { value, label: value === "auto" ? `Auto (${fmtTokens(autoResolvedTokens)})` : presetLabel(value), tokens: lim, wouldCompactNow: Boolean(wouldCompact?.(lim)) };
   });
   // v1.2.19: an untouched imported archive is not a live Hivemind session - nothing of it is in any context window yet
   if (isImportedArchive(thread, all)) {
@@ -154,32 +229,39 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
   }
   // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
   const real = realUsage(all);
-  // v1.2.19: imported history + native turns -> estimate only the bounded tail Hivemind actually sends (never re-count
-  // hundreds of ancient pre-compaction imported messages once real CLI usage arrives)
-  const mixed = all.some((m) => m?.meta?.imported);
-  const msgs = mixed ? sentContextTail(all) : all;
-  const messageTokens = msgs.reduce((sum, m) => sum + estimateTokens(m?.text) + MESSAGE_OVERHEAD_TOKENS, 0);
   const skillTokens = enabledOnly(skills).reduce((sum, s) => sum + estimateTokens(`/${s.slug || s.name || ""} ${s.description || ""}`) + 8, 0);
   const ruleTokens = enabledOnly(rules).reduce((sum, r) => sum + (Number.isFinite(r.bytes) ? Math.ceil(r.bytes / 4) : estimateTokens(r.text)), 0);
-  const breakdown = {
-    messages: messageTokens,
+  const fixed = {
     systemTools: SYSTEM_TOOLS_TOKENS,
     mcpTools: enabledOnly(mcpServers).length * MCP_TOKENS_PER_SERVER,
     systemPrompt: (systemPrompt == null ? SYSTEM_PROMPT_TOKENS : estimateTokens(systemPrompt)) + ruleTokens,
     skills: skillTokens,
   };
-  const estimated = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  const frameTokens = Object.values(fixed).reduce((a, b) => a + b, 0);
+  // one render pass, then a cheap cost-only pack per budget (the live limit + every preset)
+  const render = historyStyle === "direct" ? directHistoryLine : queenHistoryLine;
+  const start = historyStart(all);
+  const rendered = all.map((m, i) => (i >= start ? render(m) : ""));
+  const packAt = (lim) => packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), rendered, costsOnly: true });
+  const packed = packAt(limitTokens);
+  const breakdown = { messages: packed.tokens, ...fixed };
+  const estimated = frameTokens + packed.tokens;
   const usedTokens = real ? Math.max(estimated, real.windowTokens) : estimated;
+  const threadTokens = frameTokens + rendered.reduce((s, line, i) => s + (i >= start ? estimateTokens(line) + MESSAGE_OVERHEAD_TOKENS : 0), 0);
+  // due for compaction at a limit: the packed prompt already trims older messages, or real usage reached the limit
+  const wouldCompact = (lim) => (lim === limitTokens ? packed : packAt(lim)).trimmed > 0 || (real ? real.windowTokens : 0) >= lim;
   return {
     usedTokens, limitTokens,
     pct: clampPct(usedTokens, limitTokens),
     autoCompactAt: setting, ...meta,
     breakdown,
     messageCount: all.length,
+    sentMessages: packed.included, trimmedMessages: packed.trimmed, clippedMessages: packed.clipped,
+    historyBudgetTokens: historyBudgetTokens(limitTokens, frameTokens), threadTokens,
+    needsCompact: wouldCompact(limitTokens),
     compactable: all.length > 4,
-    ...(mixed ? { tailMessages: msgs.length } : {}),
     ...(real ? { source: "real", estimatedTokens: estimated, real } : {}),
-    presets: presetsFor(usedTokens),
+    presets: presetsFor(wouldCompact),
   };
 }
 

@@ -34,7 +34,7 @@ import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
 import { createSketchpadPanel } from "./sketchpad.js"; // v1.2.34 Dockable Sketchpad stage panel
-import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide Ctrl+Shift+Scroll camera-lens zoom
+import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide camera-lens zoom (v1.3.31: Left Alt + Mouse wheel)
 import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work / Stop Work timers
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
@@ -86,6 +86,7 @@ const IN_SHELL = Boolean(shellIpc);
 const OVERLAY_MENU_SUPPORTED = () => IN_SHELL && Boolean(window.__TAURI_INTERNALS__?.metadata || window.__hmdTestOverlayMenu);
 const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
 let beeLiveCtl = null; // v1.3.10 live bee-card line controller (renderBees can run during module evaluation)
+let lensZoom = null; // v1.3.31 declared up front so browserPanel cross-pane Left Alt callbacks never hit TDZ
 
 // ------------------------------------------------------------------ v1.2.9 honeycomb jigsaw handoff (main_painted)
 // The boot-created desktop window (window.__HMD_REVEAL__ comes from the shell's initialization script) is shown
@@ -196,6 +197,8 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     await attachFiles([new File([bytes], name, { type: m[1] || "image/png" })]);
   },
+  onLeftAltSync: (down) => lensZoom?.setLeftAlt(down),
+  onLensZoom: () => lensZoom?.noteExternalZoom(),
   // v1.2.34: the main desktop window shows a real docked page; pop-outs and plain browser tabs keep the live picture
   native: IN_SHELL && typeof shellIpc.transformCallback === "function" && !new URLSearchParams(location.search).has("popout") ? {
     invoke: shellInvoke,
@@ -756,6 +759,7 @@ function setTab(tab) {
   }
   if (wasVisible && tab === "diffs") loadDiffs();
   if (wasVisible && tab === "terminal") loadTerminal();
+  if (tab === "sketch" && prev !== tab) sketchPanel.focus(); // v1.3.31: Ctrl+V right after opening pastes into the Sketchpad
   syncTabs();
 }
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b && !dock.justDragged()) setTab(b.dataset.tab); });
@@ -5063,11 +5067,15 @@ if (!POPOUT) {
   });
   window.addEventListener("focus", () => quickLaunch.load()); // a build finished meanwhile: "newest file" names refresh
 }
-const lensZoom = createLensZoom($("#appRoot"), {
+lensZoom = createLensZoom($("#appRoot"), {
   onChange: (scale) => {
     browserPanel.setObscured("lens", scale > 1.001);
     browserPanel.syncBounds();
   },
+  checkLeftAlt: IN_SHELL ? () => shellInvoke("win_left_alt_held") : null,
+  onLeftAltChange: IN_SHELL ? (down) => {
+    if (browserPanel.isActive()) shellInvoke("win_sync_left_alt", { down }).catch(() => {});
+  } : null,
 });
 
 // ---- Alt+L Visual Layout Editor: a card on every pane + a floating toolbar (Snap, Mirror, Default, + Panel, Cancel, Save)

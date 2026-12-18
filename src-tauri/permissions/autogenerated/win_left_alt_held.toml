@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-win-left-alt-held"
+description = "Enables the win_left_alt_held command without any pre-configured scope."
+commands.allow = ["win_left_alt_held"]
+
+[[permission]]
+identifier = "deny-win-left-alt-held"
+description = "Denies the win_left_alt_held command without any pre-configured scope."
+commands.deny = ["win_left_alt_held"]

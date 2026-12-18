@@ -30,6 +30,8 @@
     "allow-win-pick-files",
     "allow-win-pick-image-or-folder",
     "allow-win-set-tray-busy",
+    "allow-win-left-alt-held",
+    "allow-win-sync-left-alt",
     "allow-browser-native-open",
     "allow-browser-native-switch",
     "allow-browser-native-close-tab",

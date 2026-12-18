@@ -29,6 +29,7 @@
 
 mod audio_branding;
 mod boot_progress;
+mod centered_resize;
 mod handoff;
 mod native_browser;
 
@@ -715,6 +716,36 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
 #[tauri::command]
 fn app_quit(app: AppHandle) {
     app.exit(0);
+}
+
+/// v1.3.31: physical Left Alt check for cross-pane / cross-app camera-lens zoom (`web/lens_zoom.js`).
+/// Returns true only when Left Alt (`VK_LMENU`) is physically held while Right Alt, Ctrl, and Shift are all up.
+#[tauri::command]
+fn win_left_alt_held() -> bool {
+    left_alt_only_held()
+}
+
+/// v1.3.31: relay main-pane Left Alt state into the active browser tab so cross-pane Left Alt + wheel prevents page scroll on tick 1.
+#[tauri::command]
+fn win_sync_left_alt(app: AppHandle, down: bool) {
+    native_browser::sync_left_alt(&app, down);
+}
+
+#[cfg(windows)]
+pub(crate) fn left_alt_only_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LMENU, VK_RMENU, VK_SHIFT};
+    // SAFETY: GetAsyncKeyState is a read-only Win32 query of live physical key state across all threads/windows.
+    unsafe {
+        GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
+            && GetAsyncKeyState(i32::from(VK_RMENU.0)) >= 0
+            && GetAsyncKeyState(i32::from(VK_CONTROL.0)) >= 0
+            && GetAsyncKeyState(i32::from(VK_SHIFT.0)) >= 0
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn left_alt_only_held() -> bool {
+    false
 }
 
 // ------------------------------------------------------------------------------------------------ helpers
@@ -2461,7 +2492,10 @@ fn boot(app: AppHandle) {
     grant_local_microphone(&main, port);
     restore_resize_borders(&main);
     install_alt_menu_guard(&main);
-    restore_window_state(&app, &main, cfg.min_width.unwrap_or(1080.0), cfg.min_height.unwrap_or(680.0));
+    let min_w = cfg.min_width.unwrap_or(1080.0);
+    let min_h = cfg.min_height.unwrap_or(680.0);
+    centered_resize::install_centered_resize(&main, min_w, min_h);
+    restore_window_state(&app, &main, min_w, min_h);
     // From here on as a plain window: looking up a WebviewWindow finds nothing once the Browser page is a second webview.
     let main = AsRef::<tauri::Webview>::as_ref(&main).window();
     shell.step(BootStep::StartingApp, path, 0.4, "Starting app...");
@@ -2701,6 +2735,8 @@ pub fn run() {
             win_pick_files,
             win_pick_image_or_folder,
             win_set_tray_busy,
+            win_left_alt_held,
+            win_sync_left_alt,
             native_browser::browser_native_open,
             native_browser::browser_native_switch,
             native_browser::browser_native_close_tab,
