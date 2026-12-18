@@ -19,6 +19,8 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
+import { openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint } from "./db_store.mjs"; // v2.0 Phase 1
+import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
@@ -1478,6 +1480,14 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
   return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, ...(browserImport ? { browserImport } : {}), markError };
 }
 
+/** v2.0 Phase 1: storage backends. "json" stays the default in v1.3.x; HIVEMIND_STORAGE=sqlite opts in explicitly. */
+export const STORAGE_MODES = Object.freeze(["json", "sqlite"]);
+export function resolveStorageMode(opt, env = process.env) {
+  const v = opt ?? (env?.HIVEMIND_STORAGE === "sqlite" ? "sqlite" : "json");
+  if (!STORAGE_MODES.includes(v)) throw new TypeError(`StateStore storage must be one of ${STORAGE_MODES.join(" / ")}`);
+  return v;
+}
+
 export class StateStore {
   constructor(opts = {}) {
     if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
@@ -1496,11 +1506,27 @@ export class StateStore {
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
-    // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
-    if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
-      throw new Error(`Data folder already migrated to Hivemind Desktop v2.0 (${V2_MARKER_FILE}). Launch v2.0+ instead of v1.x.`);
+    this.storage = resolveStorageMode(opts?.storage);
+    this.db = null;
+    this.hasFts5 = false;
+    this.migration = null;
+    let loaded;
+    if (this.storage === "sqlite") {
+      // v2.0 Phase 1: verified state.json -> hivemind.db migration (writes the v2 marker), then load from SQLite.
+      this.migration = migrateStateJsonToSqlite(dataDir);
+      const opened = openDatabase(this.migration.dbPath);
+      this.db = opened.db; this.hasFts5 = opened.hasFts5;
+      try {
+        const fromDb = readFullState(this.db);
+        loaded = { data: Object.keys(fromDb).length ? fromDb : null, status: Object.keys(fromDb).length ? "ok" : "missing" };
+      } catch (e) { try { this.db.close(); } catch { /* ignore */ } this.db = null; throw e; }
+    } else {
+      // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
+      if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
+        throw new Error(`Data folder already migrated to Hivemind Desktop v2.0 (${V2_MARKER_FILE}). Launch v2.0+ instead of v1.x.`);
+      }
+      loaded = loadJsonWithRecovery(this.statePath);
     }
-    const loaded = loadJsonWithRecovery(this.statePath);
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
     // v1.3.35: a corrupt state.json (already copied to .corrupt.bak) falls back to the rolling last-good copy before
     // starting empty, so a damaged write never silently costs the user their chats.
@@ -1703,7 +1729,10 @@ export class StateStore {
     this.saveDirty = false;
     const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
     try {
-      writeStateJsonAtomic(this.statePath, diskState);
+      if (this.storage === "sqlite") {
+        if (!this.db) throw new Error("state store is closed");
+        writeFullState(this.db, JSON.parse(JSON.stringify(diskState)));
+      } else writeStateJsonAtomic(this.statePath, diskState);
     } catch (e) {
       this.saveDirty = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
       throw e;
@@ -1727,6 +1756,24 @@ export class StateStore {
   flush() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     if (this.saveDirty) this.save();
+  }
+
+  /** v2.0 Phase 1: flush, then (sqlite mode) checkpoint the WAL and close the database. Safe to call twice. */
+  close() {
+    let err = null;
+    try { this.flush(); } catch (e) { err = e; }
+    if (this.db) {
+      try { dbCheckpoint(this.db, "PASSIVE"); } catch { /* best effort */ }
+      try { this.db.close(); } catch { /* ignore */ }
+      this.db = null;
+    }
+    if (err) throw err;
+  }
+
+  /** v2.0 Phase 1: append one usage / cost event to the ledger (no-op in json mode; never throws). */
+  recordUsage(ev) {
+    if (this.storage !== "sqlite" || !this.db || !ev) return null;
+    try { return recordUsageEvent(this.db, ev); } catch { return null; }
   }
 
   /** v1.3.0: read / persist quota-paused auto-resume entries across restarts. */
@@ -2554,6 +2601,10 @@ export class StateStore {
     const msg = { id: newId("msg"), threadId, role, text: String(text ?? ""), meta, at: Date.now() };
     const u = normalizeUsage(usage);
     if (u) msg.usage = u; // v1.2.5 real CLI token / cost usage of the turn that produced this message
+    if (u && this.storage === "sqlite") { // v2.0 Phase 1 usage ledger (Phase 2 reads it; never blocks the message)
+      const w = meta?.workerId ? this.state.workers.find((x) => x?.id === meta.workerId) : null;
+      this.recordUsage({ at: msg.at, projectId: t.projectId || null, threadId, workerId: meta?.workerId || null, provider: meta?.providerId || w?.providerId || null, model: meta?.model || w?.model || null, taskType: w?.taskType || (role === "queen" ? "queen" : meta?.direct ? "direct" : null), durationMs: meta?.durationMs, ...u });
+    }
     const list = (this.state.messages[threadId] ||= []);
     // v1.2.7: the first user message of a "New chat" names the thread (never touches imported / renamed threads)
     if (role === "user" && !t.importedKey && isPlaceholderTitle(t.title) && !list.some((m) => m.role === "user")) {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS } from "../scripts/publish_release.mjs";
+import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag } from "../scripts/publish_release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -66,5 +66,27 @@ describe("publish_release cleanup & verification guards", () => {
     const src = fs.readFileSync(path.join(ROOT, "scripts", "publish_release.mjs"), "utf8");
     const codeOnly = src.replace(/\/\/[^\n]*/g, "");
     assert.doesNotMatch(codeOnly, /release["']?\s*,\s*["']?create/);
+  });
+
+  test("pre-release tags publish with prerelease: true and are never marked latest", () => {
+    for (const tag of ["v2.0.0-beta.1", "v2.0.0-alpha.1", "v2.0.0-rc.1", "2.0.0-beta.1", "v2.0.0-beta.1+build.5"]) {
+      assert.equal(isPrereleaseTag(tag), true, tag);
+      assert.deepEqual(releaseFlagsForTag(tag), { prerelease: true, make_latest: "false" }, tag);
+    }
+  });
+
+  test("stable tags publish with prerelease: false and make_latest: true", () => {
+    for (const tag of ["v2.0.0", "v1.3.36", "1.3.36", "v2.0.0+build.5"]) {
+      assert.equal(isPrereleaseTag(tag), false, tag);
+      assert.deepEqual(releaseFlagsForTag(tag), { prerelease: false, make_latest: "true" }, tag);
+    }
+  });
+
+  test("every release payload uses the tag-derived flags (no hardcoded prerelease/make_latest)", () => {
+    const codeOnly = fs.readFileSync(path.join(ROOT, "scripts", "publish_release.mjs"), "utf8").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(codeOnly, /prerelease:\s*(?:true|false)\b/);
+    assert.doesNotMatch(codeOnly, /make_latest:\s*["'](?:true|false)["']/);
+    assert.match(codeOnly, /prerelease:\s*flags\.prerelease/);
+    assert.match(codeOnly, /make_latest:\s*flags\.make_latest/);
   });
 });

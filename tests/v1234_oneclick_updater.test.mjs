@@ -110,6 +110,20 @@ describe("official release asset", () => {
     assert.equal(calls, 1);
   });
 
+  test("stable users are never offered a pre-release: only /releases/latest is asked, and prerelease/draft answers never count", async () => {
+    const urls = [];
+    let rel = {};
+    const fetchImpl = async (u) => { urls.push(String(u)); return { ok: true, status: 200, json: async () => ({ html_url: `${GH}/${REPO}/releases/tag/v2.0.0-beta.1`, assets: [asset("Hivemind-Desktop-Setup.exe")], ...rel }) }; };
+    const u = createUpdateChecker({ currentVersion: "1.3.36", getSettings: () => ({ check: true, repo: REPO }), fetchImpl, env: {} });
+    rel = { tag_name: "v2.0.0-beta.1", prerelease: true, draft: false };
+    assert.equal((await u.check({ force: true })).updateAvailable, false, "a prerelease is never an update for a stable build");
+    rel = { tag_name: "v2.0.0", prerelease: false, draft: true };
+    assert.equal((await u.check({ force: true })).updateAvailable, false, "a draft is never an update");
+    rel = { tag_name: "v2.0.0", prerelease: false, draft: false };
+    assert.equal((await u.check({ force: true })).updateAvailable, true, "the stable release still is");
+    assert.ok(urls.every((x) => x.endsWith(`/repos/${REPO}/releases/latest`)), "never lists /releases (which includes prereleases)");
+  });
+
   test("redirect hops: GitHub's asset storage or the same repository only", () => {
     assert.ok(safeRedirectUrl("https://release-assets.githubusercontent.com/x/1?sig=2", DL, REPO));
     assert.ok(safeRedirectUrl(`/${REPO}/releases/download/v9/a-setup.exe`, DL, REPO));

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#18191c">
+<title>Hivemind Remote Companion</title>
+<style>
+  :root { --bg: #18191c; --panel: #1f2023; --surface: #26282c; --line: #3c4043; --text: #e8eaed; --muted: #9aa0a6; --accent: #f5b942; --accent-soft: rgba(245, 185, 66, .12); --accent-ink: #1b1407; --ok: #22c55e; --bad: #f87171; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { min-height: 100vh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); overflow-x: hidden; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  section { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  section h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .notice { border-left: 4px solid var(--accent); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  input[type="text"] { flex: 1 1 160px; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 22px; letter-spacing: .3em; text-align: center; }
+  input:focus { outline: none; border-color: var(--accent); }
+  button { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.approve { border-color: var(--ok); color: var(--ok); }
+  button.deny { border-color: var(--bad); color: var(--bad); }
+  button:disabled { opacity: .55; cursor: default; }
+  ul.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  ul.list li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); min-width: 0; }
+  .title { font-weight: 600; overflow-wrap: anywhere; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
+  .badge { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 20px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.bad { color: var(--bad); border-color: var(--bad); }
+  .error { color: var(--bad); font-size: 13px; min-height: 1em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hivemind Remote</h1>
+  <button type="button" id="btnDisconnect" hidden>Disconnect</button>
+</header>
+<main>
+  <section id="pairView" aria-labelledby="pairTitle">
+    <h2 id="pairTitle">Pair this device</h2>
+    <p class="muted">Enter the 6-digit PIN shown in Hivemind Desktop under Settings &rsaquo; Remote access. PINs expire after 5 minutes and work once.</p>
+    <form id="pairForm" class="row" autocomplete="off" novalidate>
+      <input type="text" id="pinInput" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-label="Pairing PIN" required>
+      <button type="submit" class="primary" id="btnPair">Pair</button>
+    </form>
+    <p class="error" id="pairError" role="alert"></p>
+  </section>
+
+  <div id="appView" hidden>
+    <section aria-labelledby="statusTitle">
+      <h2 id="statusTitle">Status</h2>
+      <div id="statusBody" class="muted">Loading&hellip;</div>
+      <p class="muted" id="lastRefresh"></p>
+    </section>
+    <section aria-labelledby="approvalsTitle">
+      <h2 id="approvalsTitle">Pending approvals</h2>
+      <ul class="list" id="approvalsList"></ul>
+    </section>
+    <section aria-labelledby="beesTitle">
+      <h2 id="beesTitle">Bees</h2>
+      <ul class="list" id="beesList"></ul>
+    </section>
+    <p class="error" id="appError" role="alert"></p>
+  </div>
+
+  <section class="notice" aria-labelledby="pushTitle">
+    <h2 id="pushTitle">About notifications</h2>
+    <p class="muted">This page polls your desktop directly over your local network and makes no other network calls. Push notifications are not enabled here: they would require HTTPS with a trusted certificate and would pass through your browser vendor's push service (Apple, Google, or Mozilla). Plain LAN mode stays fully offline.</p>
+  </section>
+</main>
+<script type="module" src="remote_companion.js"></script>
+</body>
+</html>

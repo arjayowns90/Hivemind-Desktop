@@ -33,6 +33,7 @@ import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_pan
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
+import { attachRichChat, enhanceLongBlocks, attachBoardKanbanToggle, workersToKanbanCards, attachDiffComments, refreshDiffComments, attachUsageLedgerSummary } from "./v2_ui_bridge.js"; // v2.0.0 Int 4A: Phase 2/3 UI glue
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
 import { createSketchpadPanel } from "./sketchpad.js"; // v1.2.34 Dockable Sketchpad stage panel
 import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide camera-lens zoom (v1.3.31: Left Alt + Mouse wheel)
@@ -170,6 +171,14 @@ const board = createBoard($("#view-board"), {
     planned: { ...hivePlanned.map, ...(S.st?.activeProjectId && S.planned?.current ? { [S.st.activeProjectId]: S.planned.current } : {}) } }),
   onSelectProject: (id) => { if (id && id !== S.st?.activeProjectId) selectProject(id).then(() => board.refresh()); },
 });
+// v2.0.0 Int 4A: Graph | Kanban toggle (defaults to Graph; dropping a card on Done always asks first).
+try { attachBoardKanbanToggle($("#view-board"), { getCards: () => workersToKanbanCards((S.st?.workers || []).filter((w) => !S.st?.activeProjectId || (S.st.threads || []).find((t) => t.id === w.threadId)?.projectId === S.st.activeProjectId)),
+  confirm: (text) => confirmBox({ title: /^Merge worktree/.test(text) ? "Merge & mark Done?" : "Mark Done?", text, ok: /^Merge worktree/.test(text) ? "Merge" : "Mark Done", danger: false }),
+  // v2.0.0 Beta.2-3: worktree cards dropped on Done run the SAME merge route as the Diffs / Bees "Merge" button (a 409 conflict / dirty tree / busy bee throws -> card stays put).
+  onMergeWorktree: async (card) => { const pid = card.projectId || S.st?.activeProjectId || ""; if (!pid) throw new Error("select the bee's project first");
+    const r = await api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true }); refreshState().then(() => board.refresh()).catch(() => {}); return r; },
+  notify: (t, o) => toast(t, { ms: 4000, ...o }),
+  onMove: ({ toColumn, merged }) => { if (!merged) toast(`Moved to ${toColumn} (board view only)`, { ms: 1600 }); } }); } catch (e) { console.warn("[v2] kanban toggle", e); }
 // v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
 const scheduled = createScheduledPanel($("#view-scheduled"), {
   api, apiDelete, esc, toast: (t, o) => toast(t, o),
@@ -1826,6 +1835,7 @@ function renderChat(force = false) {
   }
   chatRendered = { threadId: S.threadId, count: msgs.length, sigs: list.children.length === sigs.length ? sigs : [] };
   patchStepCards(list, msgs); // v1.2.34: step status changes land in place
+  if (domMutated) enhanceLongBlocks(list); // v2.0.0 Int 4A: fold > 40-line blocks into native <details>
   // v1.2.34: refresh relative footer timestamps ("1m ago" -> "2m ago") as text nodes in-place without replacing DOM nodes
   for (const tsEl of list.querySelectorAll(".msg-time[data-at]")) {
     const nextTxt = relTime(Number(tsEl.dataset.at));
@@ -2347,6 +2357,7 @@ function bindChoiceDock(dockEl, getThreadId) {
 }
 bindChoiceDock($("#choiceDock"), () => S.threadId);
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
+attachRichChat($("#chatList"), { onToggle: () => chatBackdrop.sync() }); // v2.0.0 Int 4A: rich chat folds + preview cards
 $("#chatList").addEventListener("click", (e) => {
   // v1.2.5 Wave 3 checkpoint pills
   const cpd = e.target.closest("[data-cp-diff]");
@@ -4047,6 +4058,7 @@ function showDiff(file) {
   $("#diffPre").innerHTML = text.trim()
     ? text.split("\n").slice(0, 5000).map((l) => diffLineHtml(l)).join("") + (diffData.truncated ? `<span class="dl meta">… diff truncated</span>` : "")
     : `<span class="muted">${file ? "No diff for this file (binary or unchanged)." : "No changes."}</span>`;
+  refreshDiffComments($("#view-diffs")); // v2.0.0 Int 4A: re-anchor inline review comments
 }
 $("#diffFileList").addEventListener("click", (e) => {
   const actBtn = e.target.closest("[data-df-act]");
@@ -4054,6 +4066,8 @@ $("#diffFileList").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-path]"); if (li) showDiff(li.dataset.path === diffFile ? null : li.dataset.path);
 });
 $("#diffRefresh").onclick = () => loadDiffs();
+try { attachDiffComments($("#view-diffs"), { storage: globalThis.localStorage || null, persistKey: "hmd_diff_comments", getFile: () => diffFile, // v2.0.0 Int 4A
+  onSend: (prompt) => { const c = $("#composer"); c.value = c.value.trim() ? `${c.value}\n\n${prompt}` : prompt; setTab("chat"); autosizeComposer(); c.focus(); } }); } catch (e) { console.warn("[v2] diff comments", e); }
 $("#diffStaged").onchange = () => loadDiffs();
 $("#diffMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-mode]"); if (!b) return;
@@ -4363,6 +4377,8 @@ $("#setupBar").addEventListener("click", async (e) => {
 const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
 const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
+try { attachUsageLedgerSummary($("#usage"), { toggleIn: $("#uHead"), load: ({ sinceMs }) => api(`/api/v2/usage/ledger${sinceMs ? `?since=${encodeURIComponent(sinceMs)}` : ""}`), // v2.0.0 Int 4A
+  projectNames: () => Object.fromEntries((S.st?.projects || []).map((p) => [p.id, p.name])), colorFor: (key, g) => (g === "provider" ? providerColor(key) : null) }); } catch (e) { console.warn("[v2] usage ledger", e); }
 function renderCharts() { usage.render(); }
 // v1.2 Commands strip: provider / effort / context pills editing the chat composer's slash prefix.
 const commandsStrip = createCommandsStrip($("#cmdStrip"), {

@@ -171,6 +171,10 @@ describe("choice card submit while worker bees are running (headless Chrome)", {
 
       // Clear any Queen run that the choice answer started so only the worker bee is running again,
       // then wait for its stop message to settle before reopening the card.
+      // handleMessageTurn awaits extensions / rules / telemetry / hardware / worktree list / router state before
+      // runQueen registers the Queen run (often 300-500 ms after the user message lands), so wait for that run to
+      // exist first; otherwise the stop loop below is a no-op, the Queen starts later, and the reopened answer queues.
+      await waitFor(() => orch.queenRunsOf(tid).length > 0, { what: "queen run started by the choice answer" });
       for (const qid of orch.queenRunsOf(tid)) await orch.stopWorker(qid, { reason: "test-reset" });
       await waitFor(() => orch.queenRunsOf(tid).length === 0, { what: "queen settled for reopen check" });
       await sleep(300);

@@ -17,6 +17,8 @@ import { detectChatStartIntent, detectChoiceStartIntent, detectProtocolChange, d
 import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 import { planWave, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
+import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
+import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -788,7 +790,90 @@ export function absolutePathsIn(text) {
  *  runners: { startRun(opts) -> { runId, pid, promise } }
  *  emit(type, data)
  */
+/**
+ * v2.0.0 Int 5A: turn a `/batch <template> :: a, b, c` message into planWave-ready dispatch items (one isolated-worktree
+ * bee per target, `owns` = its path claim, plus a final `type: "build"` integration step that needs every item).
+ * null = not a /batch message (normal messages and every other slash command are untouched); { ok: false, error } = a
+ * malformed /batch (the caller falls through to the normal path). Never dispatches anything itself.
+ */
+export function planBatchFromMessage(text, { batchId, baseBranch = "main", role, type, model = null, now } = {}) {
+  const parsed = parseBatchCommand(text);
+  if (!parsed) return null;
+  let batch;
+  try {
+    batch = buildBatchWave({ batchId, template: parsed.template, targets: parsed.targets, baseBranch, model, ...(role ? { role } : {}), ...(type ? { type } : {}), ...(now ? { now } : {}) });
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+  const items = batch.items.map((it) => ({
+    ...it,
+    taskType: it.type,
+    ...(Array.isArray(it.owns) && it.owns.length ? { owns: it.owns.slice() } : (it.claims?.length ? { owns: it.claims.slice() } : {})),
+    worktree: true,
+  }));
+  const step = batch.integrationStep;
+  items.push({ ...step, taskType: step.type, needs: [...step.needs] }); // verify / integrate step always last
+  return { ok: true, batch, items, integrationBranch: batch.integrationBranch, total: batch.total };
+}
+
+export const HANDOFF_NOTE_MAX_PER_WORKER = 5;
+export const HANDOFF_NOTE_MAX_CHARS = 500;
+const HANDOFF_NOTE_LINE_RE = /^[ \t]*HANDOFF_NOTE:[ \t]*(.+)$/gm;
+
+/** v2.0.0 Int 5A: optional one-way `HANDOFF_NOTE: <text>` lines a finished worker emitted (bounded, deduped). */
+export function extractHandoffNoteLines(text, { max = HANDOFF_NOTE_MAX_PER_WORKER, maxChars = HANDOFF_NOTE_MAX_CHARS } = {}) {
+  if (typeof text !== "string" || !text.includes("HANDOFF_NOTE:")) return [];
+  const out = [];
+  for (const m of text.matchAll(HANDOFF_NOTE_LINE_RE)) {
+    if (out.length >= max) break;
+    const body = m[1].trim().slice(0, maxChars);
+    if (body && !out.includes(body)) out.push(body);
+  }
+  return out;
+}
+
 export class Orchestrator {
+  // v2.0.0 Int 5A: unified claim registry + one-way read-only handoff note board (read-only accessors below)
+  #claimRegistry = createClaimRegistry();
+  #handoffBoard = createHandoffNoteBoard();
+  get claimRegistry() { return this.#claimRegistry; }
+  get handoffBoard() { return this.#handoffBoard; }
+
+  /** v2.0.0 Int 5A: matching handoff notes for this worker as an untrusted, marker-neutralized block ("" when none). */
+  handoffNotesBlock(workerId, { threadId = null, item = null } = {}) {
+    try {
+      const notes = this.#handoffBoard.forWorker(workerId, { projectId: threadId ? String(threadId) : "", paths: Array.isArray(item?.owns) ? item.owns : [] });
+      return notes.length ? this.#handoffBoard.formatForPrompt(notes) : "";
+    } catch { return ""; }
+  }
+
+  /** v2.0.0 Int 5A: record a launching writer's path claims (advisory; never blocks a launch). */
+  acquireWorkerClaims(workerId, { item = null, project = null } = {}) {
+    try {
+      if (!item || item.readOnly === true) return null;
+      const paths = Array.isArray(item.owns) ? item.owns : [];
+      if (!paths.length) return null;
+      return this.#claimRegistry.claim({ paths, ownerId: workerId, ownerType: "worker", projectId: project?.id || "" });
+    } catch { return null; }
+  }
+
+  /** v2.0.0 Int 5A: release every claim this worker holds (finish, fail, stop). Idempotent. */
+  releaseWorkerClaims(workerId) {
+    try { return this.#claimRegistry.release(workerId); } catch { return 0; }
+  }
+
+  /** v2.0.0 Int 5A: post a finished worker's `HANDOFF_NOTE:` lines to the board (never throws, never blocks). */
+  postWorkerHandoffNotes(workerId, { threadId = null, item = null, text = "" } = {}) {
+    let posted = 0;
+    try {
+      for (const body of extractHandoffNoteLines(text)) {
+        const r = this.#handoffBoard.post({ fromWorkerId: workerId, projectId: threadId ? String(threadId) : "", paths: Array.isArray(item?.owns) ? item.owns : [], topic: item?.name ? String(item.name) : "", body });
+        if (r?.ok) posted += 1;
+      }
+    } catch { /* optional context only */ }
+    return posted;
+  }
+
   /**
    * checkGuards({ isLocal, isHeavy, heavyActive, provider, item }) -> { ok } | { ok: false, reason, guard }: hardware
    *   anti-lockup check run before EVERY worker start (null = no guards). A blocked item releases its worker slot and
@@ -1837,6 +1922,7 @@ export class Orchestrator {
     const extraDirs = this.projectExtraFolders(project);
     const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
     const contractSuffix = formatContractSuffix(item.contract);
+    const handoffBlock = this.handoffNotesBlock(workerId, { threadId, item });
     const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
     const briefHead = [
       project ? `Project: ${project.name} at ${runCwd}` : "",
@@ -1850,6 +1936,7 @@ export class Orchestrator {
       item.task,
       speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
+      handoffBlock ? `\n${handoffBlock}` : "", // v2.0.0 Int 5A: only when notes exist (zero bloat otherwise)
       contractSuffix,
     ].filter((x) => x !== "").join("\n");
     // v1.3.35: hard per-CLI stdin byte cap (agy 48 KB) for worker briefs too: an oversized brief (e.g. a big combined
@@ -2147,6 +2234,7 @@ export class Orchestrator {
               this.lastLaunchAt = Date.now();
               this.queuedIds.delete(workerId);
               this.inFlight.add(workerId);
+              this.acquireWorkerClaims(workerId, { item, project }); // v2.0.0 Int 5A (advisory)
               launch = this.launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree });
               steps?.set(idx, "in_progress", workerId);
               break;
@@ -2219,6 +2307,7 @@ export class Orchestrator {
           res = { ...res, ok: false, blocked: true, blockedByWorker: true, reason: blockedQuestion, error: blockedQuestion };
           this.safeUpsertWorker({ id: workerId, status: "blocked", error: blockedQuestion });
         }
+        if (!userStopped && !res.stopped) this.postWorkerHandoffNotes(workerId, { threadId, item, text: res.text }); // v2.0.0 Int 5A
         // v1.3.0/v1.3.20 worktree hygiene + diff --stat proof: ALWAYS record diffStat BEFORE pruning (even on failed/blocked runs).
         // Prune failed/stopped and 0-diff empty worktrees; NEVER auto-delete non-empty ok/blocked or reused worktrees.
         let wtMeta = null; let diffStat = null;
@@ -2242,6 +2331,7 @@ export class Orchestrator {
       } finally {
         if (holdsProjectWrite) releaseProjectWrite(workerId);
         release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId);
+        this.releaseWorkerClaims(workerId); // v2.0.0 Int 5A
         settledSignals[idx]?.resolve(finalResult);
       }
     };
@@ -2973,9 +3063,12 @@ export class Orchestrator {
     if (thread.permissionGrants?.webSearch === true && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
     const originalText = text;
     const slash = parseSlash(text);
+    // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
+    const batchPlan = (!slash.provider && options.deepResearch !== true && this.mode(threadId) === "turbo") ? planBatchFromMessage(originalText) : null;
+    const batchOk = batchPlan?.ok === true ? batchPlan : null;
     // v1.2: `/<skill-name> <rest>` loads that enabled skill's SKILL.md into the Queen / worker prompt.
     let skill = null;
-    if (slash.skillCandidate && this.resolveSkill) {
+    if (!batchOk && slash.skillCandidate && this.resolveSkill) {
       try { skill = (await this.resolveSkill(slash.skillCandidate, { project })) || null; } catch { skill = null; }
       if (skill) slash.text = slash.skillText || "";
     }
@@ -3012,13 +3105,13 @@ export class Orchestrator {
     // v1.2.18 Wave 4 Smart Capability Routing: this one message runs straight on the seat (or image API) the server
     // routed it to - the same Direct execution path as a pinned model, for this turn only (thread.directModel untouched).
     const routed = options.capabilityRoute;
-    if (routed && !slash.provider && options.scheduled !== true && options.forceQueen !== true && options.draftToNotes !== true) {
+    if (routed && !slash.provider && !batchOk && options.scheduled !== true && options.forceQueen !== true && options.draftToNotes !== true) {
       if (routed.kind === "api") return this.runImageApi(threadId, { route: routed, text: slash.text, turn });
       const body = routed.promptPrefix ? `${routed.promptPrefix}\n\n## The user's message\n${slash.text}` : slash.text;
       return this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed });
     }
     const pinned = this.store.getThread(threadId)?.directModel;
-    if (pinned?.providerId && !slash.provider && options.scheduled !== true && options.forceQueen !== true) {
+    if (pinned?.providerId && !slash.provider && !batchOk && options.scheduled !== true && options.forceQueen !== true) {
       return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn });
     }
     if (turn?.stopped) return this.stoppedTurn(threadId);
@@ -3109,6 +3202,10 @@ export class Orchestrator {
       const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
       results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, turn });
+    } else if (batchOk) {
+      // v2.0.0 Int 5A: one isolated bee per target, then the integration / combined-verify build step (planWave sequences it last)
+      this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });
+      results = await this.runWorkers({ threadId, items: withBrief(batchOk.items), project, turn });
     } else {
       const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);

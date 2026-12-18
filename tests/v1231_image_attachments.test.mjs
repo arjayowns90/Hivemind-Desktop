@@ -418,8 +418,11 @@ describe("headless Chrome image paste, auto-shrink, chip state & draft safety", 
     const sentMeta = await page.evaluate(`(async () => {
       document.querySelector("#composer").value = "Inspect 20 MB image";
       document.querySelector("#btnSend").click();
+      // afterSent() clears the chat box + chips first, then awaits refreshState() and (imported demo chat) switches to
+      // the auto-forked thread, so the sent image renders a few ms later -> wait for that image too, not just the clear.
       for (let i = 0; i < 80; i++) {
-        if (!document.querySelector("#attachRow .chip") && !document.querySelector("#composer").value) break;
+        if (!document.querySelector("#attachRow .chip") && !document.querySelector("#composer").value
+          && document.querySelector("#chatList img.att-img, #chatList img.att-tile")) break;
         await new Promise((r) => setTimeout(r, 50));
       }
       const imgs = [...document.querySelectorAll("#chatList img.att-img, #chatList img.att-tile")];

@@ -257,21 +257,47 @@ function headingText(raw) {
   if (k < s.length && (k === 0 || s[k - 1] === " " || s[k - 1] === "\t")) s = s.slice(0, k).trim();
   return s;
 }
-const TABLE_SEP_RE =/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const TABLE_SEP_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+// v2.0.0 rich chat: cells split on unescaped pipes outside code spans. A code span opens only on a backtick run that has a
+// matching closing run of the SAME length later in the row (``a | b`` stays one cell; an unpaired ` as in it`s no longer
+// swallows every later pipe of the row into one cell). \| is a literal pipe everywhere (also inside code, like GFM).
 const splitRow = (line) => {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  const cells = []; let cur = ""; let tick = false;
+  const cells = []; let cur = "";
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
-    if (ch === "`") tick = !tick;
-    if (ch === "|" && !tick) { cells.push(cur.trim()); cur = ""; continue; }
+    if (ch === "`") {
+      let n = 1; while (s[i + n] === "`") n++;
+      const fence = "`".repeat(n);
+      let k = i + n; let close = -1;
+      while (k < s.length) {
+        const at = s.indexOf(fence, k); if (at < 0) break;
+        let m = fence.length; while (s[at + m] === "`") m++;
+        if (m === n) { close = at; break; }
+        k = at + m;
+      }
+      if (close < 0) { cur += fence; i += n - 1; continue; }
+      const body = s.slice(i + n, close).replace(/\\\|/g, "|");
+      // ``a | b`` -> `a | b` so the single-backtick inline renderer shows one clean code span (no stray backticks)
+      cur += n > 1 && !body.includes("`") && body.trim() ? `\`${body.trim()}\`` : `${fence}${body}${fence}`;
+      i = close + n - 1; continue;
+    }
+    if (ch === "|") { cells.push(cur.trim()); cur = ""; continue; }
     cur += ch;
   }
   cells.push(cur.trim());
   return cells;
+};
+// A body row ends the table at a blank line or at the start of another block (heading, fence, quote, rule, list item).
+const TABLE_BREAK_RE = /^\s{0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|([-*_])(?:\s*\1){2,}\s*$|(?:[-*+•]|\d{1,9}[.)])\s)/;
+/** True when lines[i] is a GFM table header: next line is a delimiter row with the SAME number of columns. */
+const isTableStart = (lines, i) => {
+  const line = lines[i]; const sep = lines[i + 1];
+  return typeof sep === "string" && line.includes("|") && sep.includes("|") && sep.includes("-") && TABLE_SEP_RE.test(sep)
+    && splitRow(line).length === splitRow(sep).length;
 };
 function tableHtml(head, sep, rows) {
   const aligns = splitRow(sep).map((c) => (/^:-+:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : /^:-/.test(c) ? "left" : ""));
@@ -320,10 +346,10 @@ export function renderMarkdown(text, depth = 0) {
     const h = HEADING_RE.exec(line);
     if (h) { flushPara(); const n = Math.min(4, h[1].length); out.push(`<h${n} class="md-h">${renderInline(headingText(h[2]))}</h${n}>`); continue; }
     if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) { flushPara(); out.push("<hr>"); continue; }
-    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]) && lines[i + 1].includes("|") && lines[i + 1].includes("-")) {
+    if (isTableStart(lines, i)) {
       flushPara();
       const rows = []; let j = i + 2;
-      while (j < lines.length && lines[j].includes("|") && lines[j].trim()) rows.push(lines[j++]);
+      while (j < lines.length && lines[j].includes("|") && lines[j].trim() && !TABLE_BREAK_RE.test(lines[j])) rows.push(lines[j++]);
       out.push(tableHtml(line, lines[i + 1], rows.slice(0, 500)));
       i = j - 1; continue;
     }
@@ -341,7 +367,7 @@ export function renderMarkdown(text, depth = 0) {
       while (j < lines.length) {
         const m = LIST_RE.exec(lines[j]);
         if (m) { const ord = /\d/.test(m[2]); items.push({ indent: indentOf(m[1]), ordered: ord, start: ord ? parseInt(m[2], 10) : 1, html: renderInline(taskBox(m[3])) }); j++; continue; }
-        if (lines[j].trim() && /^\s{2,}\S/.test(lines[j]) && items.length && !/^\s*(`{3,}|~{3,})/.test(lines[j])) { items[items.length - 1].html += `<br>${renderInline(lines[j].trim())}`; j++; continue; }
+        if (lines[j].trim() && /^\s{2,}\S/.test(lines[j]) && items.length && !/^\s*(`{3,}|~{3,})/.test(lines[j]) && !isTableStart(lines, j)) { items[items.length - 1].html += `<br>${renderInline(lines[j].trim())}`; j++; continue; }
         break;
       }
       out.push(listHtml(items));

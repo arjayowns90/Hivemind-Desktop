@@ -1,0 +1,136 @@
+name: Release (multi-OS preview builds)
+
+# v2.0.0 Phase 7A — builds macOS + Linux PREVIEW artifacts alongside the Windows release.
+# Windows installers are still built, signed, and published by the existing release process
+# (scripts/publish_release.mjs). macOS/Linux ship as Preview until they are tested on real
+# hardware, so every preview job is continue-on-error and can never block the Windows release.
+# This workflow never pushes to any branch and never prints secrets.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v2.0.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-preview:
+    name: preview ${{ matrix.target }}
+    # Preview: failures here must not block the Windows release.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin-aarch64
+            rust_target: aarch64-apple-darwin
+            bundles: app,dmg
+          - os: macos-latest
+            target: darwin-x86_64
+            rust_target: x86_64-apple-darwin
+            bundles: app,dmg
+          - os: ubuntu-latest
+            target: linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Tauri Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            file
+
+      - name: Build preview bundles (Tauri CLI 2.13.0)
+        shell: bash
+        run: npx --yes @tauri-apps/cli@2.13.0 build --target "${{ matrix.rust_target }}" --bundles "${{ matrix.bundles }}"
+
+      # macOS: Apple Silicon refuses to launch completely unsigned binaries, so the .app must be
+      # at least ad-hoc signed. When no APPLE_SIGNING_IDENTITY secret is configured we apply an
+      # ad-hoc signature (codesign --sign -) and rebuild the .dmg from the signed .app.
+      #
+      # Users opening an unsigned/ad-hoc preview build on macOS: launch it once, then go to
+      # System Settings -> Privacy & Security -> scroll to Security -> click "Open Anyway".
+      # (The old Finder right-click -> Open bypass was removed in macOS Sequoia; do not document it.)
+      - name: Ad-hoc sign macOS app (when no signing identity is configured)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "Signing identity configured; Tauri already signed the bundle. Skipping ad-hoc signing."
+            exit 0
+          fi
+          BUNDLE_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          APP_PATH="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app bundle found to ad-hoc sign" >&2
+            exit 1
+          fi
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --verbose=2 "$APP_PATH"
+          # Rebuild the .dmg so it contains the ad-hoc signed .app.
+          DMG_DIR="$BUNDLE_DIR/dmg"
+          mkdir -p "$DMG_DIR"
+          OLD_DMG="$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+          DMG_NAME="${OLD_DMG:+$(basename "$OLD_DMG")}"
+          DMG_NAME="${DMG_NAME:-Hivemind-Desktop-${{ matrix.target }}.dmg}"
+          rm -f "$DMG_DIR"/*.dmg
+          hdiutil create -volname "Hivemind Desktop" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_DIR/$DMG_NAME"
+
+      - name: Record SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          OUT="preview-artifacts"
+          mkdir -p "$OUT"
+          find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} "$OUT/" \;
+          cd "$OUT"
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum * > SHA256SUMS.txt; else shasum -a 256 * > SHA256SUMS.txt; fi
+          cat SHA256SUMS.txt
+
+      - name: Upload preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hivemind-desktop-${{ env.RELEASE_TAG }}-${{ matrix.target }}-preview
+          path: preview-artifacts/
+          if-no-files-found: error
+          retention-days: 14

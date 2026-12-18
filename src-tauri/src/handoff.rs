@@ -324,7 +324,8 @@ mod tests {
 
     #[test]
     fn aside_name_stays_in_the_same_folder_and_is_recognised_by_cleanup() {
-        let exe = Path::new(r"C:\Apps\Hivemind Desktop\hivemind-desktop.exe");
+        let exe_buf = std::env::temp_dir().join("Hivemind Desktop").join("hivemind-desktop.exe");
+        let exe = exe_buf.as_path();
         let a = aside_path(exe, 1234);
         assert_eq!(a.parent(), exe.parent());
         assert_eq!(a.file_name().unwrap().to_str().unwrap(), "hivemind-desktop.exe.1234.old");
