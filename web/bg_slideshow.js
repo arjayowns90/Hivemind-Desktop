@@ -35,6 +35,17 @@ export function bgAnimSec(v) {
   if (v == null || v === "" || !Number.isFinite(n)) return BG_ANIM_SEC_DEFAULT;
   return Math.min(BG_ANIM_SEC_RANGE[1], Math.max(BG_ANIM_SEC_RANGE[0], n));
 }
+/** v1.3.28 Speed-slider wording that matches the animation: zoom-only modes say "Zoom speed", pan-only modes
+ *  "Pan speed", Pan & Zoom "Pan & zoom speed", and None / anything else the neutral "Animation speed". */
+export function bgSpeedLabel(id) {
+  const a = bgAnimId(id);
+  if (a.startsWith("zoom_")) return { label: "Zoom speed", hint: "One zoom in or out, 10–90 s" };
+  if (a === "pan_zoom") return { label: "Pan & zoom speed", hint: "One sweep, 10–90 s" };
+  if (a.startsWith("pan_")) return { label: "Pan speed", hint: "One sweep, 10–90 s" };
+  return { label: "Animation speed", hint: "One cycle, 10–90 s" };
+}
+/** Title Case for the zone rows ("Zoom Speed", "Pan & Zoom Speed"), matching their "Image Animation" heading. */
+export const bgSpeedTitle = (id) => bgSpeedLabel(id).label.replace(/\b[a-z]/g, (c) => c.toUpperCase());
 export const bgAnimLabel = (id) => (BG_ANIMATIONS.find(([k]) => k === id) || BG_ANIMATIONS[0])[1];
 /** v1.3.x Whole-zone background targets, in the order Settings lists them (Global is the section above). */
 export const BG_ZONES = Object.freeze([["left_sidebar", "Left Sidebar"], ["right_sidebar", "Right Sidebar"], ["main_chat", "Main Chat"]]);
@@ -513,7 +524,17 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     ] };
   }
 
+  /** Save one zone's animation speed (seconds per sweep / zoom); null = follow the Global pan speed again. */
+  async function setZoneAnimationSec(zoneId, sec) {
+    const id = bgZoneId(zoneId); if (!id) return;
+    if (effectiveZoneBg(id, getSettings() || {}).source !== "zone") { toast(`Set a ${zoneLabel(id)} image or folder first`, { error: true }); return; }
+    const v = sec == null || sec === "" ? null : bgAnimSec(sec);
+    try { await save({ zoneBackgrounds: { [id]: { animationSec: v } } }); } catch (e) { toast(e.message, { error: true }); }
+  }
+
   // ---------------------------------------------------------------- Settings › Appearance & Customizer
+  const PAN_SLIDER = [10, 90];
+  const PAN_OFF_NOTE = "Pick an Image Animation to set its speed";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   function currentMode(s) {
     if (s.bgMode === "slideshow") return "slideshow";
@@ -529,6 +550,20 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     const sel = follow ? saved : saved || BG_ANIM_ZONE_DEFAULTS[id];
     const opts = (follow ? [["", `Follow global (${bgAnimLabel(bgAnimId(slideshowOf(s).animation))})`]] : []).concat(BG_ANIMATIONS);
     return `<select class="pbg-anim" data-zbg-anim="${id}" aria-label="${esc(zoneLabel(id))} image animation" title="${on ? "Image animation" : "Set an image or folder first"}"${on ? "" : " disabled"}>${opts.map(([k, l]) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  }
+  /** Pan speed row under a zone's Image Animation: always shown with the Motion card, disabled while the zone is static.
+   *  No saved animationSec = the zone follows the Global pan speed (effectiveZoneBg already falls back to it). */
+  function zonePanRowHtml(id, s) {
+    const e = effectiveZoneBg(id, s);
+    const off = e.source !== "zone" || e.mode === "none" || bgAnimId(e.animation) === "none";
+    const own = isObj(s.zoneBackgrounds?.[id]) && Number.isFinite(s.zoneBackgrounds[id].animationSec);
+    const sec = Math.min(PAN_SLIDER[1], Math.max(PAN_SLIDER[0], bgAnimSec(e.animationSec)));
+    const sp = bgSpeedLabel(e.animation);
+    const hint = off ? PAN_OFF_NOTE : own ? `This panel's own speed · ${sp.hint.charAt(0).toLowerCase()}${sp.hint.slice(1)}` : `Following Global (${bgAnimSec(slideshowOf(s).animationSec)}s)`;
+    return `<div class="opt-row${off ? " bgs-pan-off" : ""}" data-zbg-pan-row="${id}"${off ? ` title="${PAN_OFF_NOTE}"` : ""}>
+              <div class="opt-row-info"><span class="opt-row-title" data-zbg-speed-label="${id}">${esc(bgSpeedTitle(e.animation))}</span><span class="opt-row-hint" data-zbg-pan-note="${id}">${esc(hint)}</span></div>
+              <div class="opt-row-ctl">${own && !off ? `<button type="button" class="btn sm ghost" data-zbg-pan-reset="${id}" title="Follow the Global speed">Use Global</button>` : ""}<span class="opt-range-wrap"><input type="range" class="rng" data-zbg-pan="${id}" min="${PAN_SLIDER[0]}" max="${PAN_SLIDER[1]}" step="1" value="${sec}" aria-label="${esc(zoneLabel(id))} ${esc(sp.label.toLowerCase())}"${off ? " disabled" : ""}><span class="opt-val-pill" data-zbg-panv="${id}">${sec}s</span></span></div>
+            </div>`;
   }
   function zoneRowsHtml(s) {
     return BG_ZONES.map(([id, label]) => {
@@ -563,6 +598,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
               <div class="opt-row-info"><span class="opt-row-title">Image Animation</span><span class="opt-row-hint">Slow pan or zoom across this panel's background</span></div>
               <div class="opt-row-ctl">${zoneAnimSelectHtml(id, s)}</div>
             </div>
+            ${zonePanRowHtml(id, s)}
           </div>
         </div>
       </div>`;
@@ -615,7 +651,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
           <div class="opt-card">
             <div data-bg-slot="display"></div>
             <label class="field" data-bgs-anim-wrap${isMedia ? "" : " hidden"}>Image animation<select data-bgs-anim>${BG_ANIMATIONS.map(([k, l]) => `<option value="${k}"${k === anim ? " selected" : ""}>${esc(l)}</option>`).join("")}</select><small>Slow pan or zoom of the background image</small></label>
-            <label class="field" data-bgs-pan-wrap${isMedia && anim !== "none" ? "" : " hidden"}>Pan speed <b class="rv" data-bgs-animv>${bgAnimSec(g.animationSec)}s</b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90" step="1" value="${Math.min(90, Math.max(10, bgAnimSec(g.animationSec)))}"><small>One sweep, 10–90 s</small></label>
+            <label class="field${anim === "none" ? " bgs-pan-off" : ""}" data-bgs-pan-wrap${isMedia ? "" : " hidden"}${anim === "none" ? ` title="${PAN_OFF_NOTE}"` : ""}><span data-bgs-speed-label>${esc(bgSpeedLabel(anim).label)}</span> <b class="rv" data-bgs-animv>${bgAnimSec(g.animationSec)}s</b><input type="range" class="rng" data-bgs-anim-sec min="${PAN_SLIDER[0]}" max="${PAN_SLIDER[1]}" step="1" value="${Math.min(PAN_SLIDER[1], Math.max(PAN_SLIDER[0], bgAnimSec(g.animationSec)))}"${anim === "none" ? " disabled" : ""}><small data-bgs-pan-note>${anim === "none" ? PAN_OFF_NOTE : bgSpeedLabel(anim).hint}</small></label>
           </div>
         </div>
       </div>
@@ -665,7 +701,16 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       setHide("[data-bgs-trans-speed]", !isSlide || g.transition === "instant");
       setHide("[data-bgs-display]", mode === "none");
       setHide("[data-bgs-anim-wrap]", !isMedia);
-      setHide("[data-bgs-pan-wrap]", !isMedia || anim === "none");
+      setHide("[data-bgs-pan-wrap]", !isMedia);
+      const pw = q("[data-bgs-pan-wrap]");
+      if (pw) {
+        const off = anim === "none";
+        pw.classList.toggle("bgs-pan-off", off);
+        if (off) pw.setAttribute("title", PAN_OFF_NOTE); else pw.removeAttribute("title");
+        const r = q("[data-bgs-anim-sec]"); if (r) r.disabled = off;
+        const n = q("[data-bgs-pan-note]"); if (n) n.textContent = off ? PAN_OFF_NOTE : bgSpeedLabel(anim).hint;
+        const lb = q("[data-bgs-speed-label]"); if (lb) lb.textContent = bgSpeedLabel(anim).label;
+      }
       const dk = q("[data-bgs-display-kicker]"); if (dk) dk.textContent = isMedia ? "Display & Motion" : "Display";
       c.dispatchEvent(new CustomEvent("hmd:bgmode", { detail: { mode } }));
       syncStatus();
@@ -712,7 +757,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     q("[data-bgs-sub]")?.addEventListener("change", (e) => saveShow({ includeSubfolders: Boolean(e.target.checked) }));
     q("[data-bgs-anim]")?.addEventListener("change", async (e) => { await saveShow({ animation: bgAnimId(e.target.value) }); redrawPanels(); });
     q("[data-bgs-anim-sec]")?.addEventListener("input", (e) => { const v = q("[data-bgs-animv]"); if (v) v.textContent = `${bgAnimSec(e.target.value)}s`; });
-    q("[data-bgs-anim-sec]")?.addEventListener("change", (e) => saveShow({ animationSec: bgAnimSec(e.target.value) }));
+    q("[data-bgs-anim-sec]")?.addEventListener("change", async (e) => { await saveShow({ animationSec: bgAnimSec(e.target.value) }); redrawPanels(); });
     // browser (no native picker): a small inline path box under the row
     const askInline = (row) => new Promise((resolve) => {
       if (!row) return resolve(null);
@@ -731,12 +776,19 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         await setZoneFolder(b.dataset.zbgFolder, typed);
       } else if (b.dataset.zbgNone) await setZoneMode(b.dataset.zbgNone, "none");
       else if (b.dataset.zbgReset) await setZoneMode(b.dataset.zbgReset, "global");
+      else if (b.dataset.zbgPanReset) await setZoneAnimationSec(b.dataset.zbgPanReset, null);
       redrawPanels();
     });
     q("[data-zbg-list]")?.addEventListener("change", async (e) => {
+      const pan = e.target.closest?.("input[data-zbg-pan]");
+      if (pan) { await setZoneAnimationSec(pan.dataset.zbgPan, pan.value); redrawPanels(); return; }
       const sel = e.target.closest?.("select[data-zbg-anim]"); if (!sel) return;
       await setZoneAnimation(sel.dataset.zbgAnim, sel.value);
       redrawPanels();
+    });
+    q("[data-zbg-list]")?.addEventListener("input", (e) => {
+      const pan = e.target.closest?.("input[data-zbg-pan]"); if (!pan) return;
+      const v = c.querySelector(`[data-zbg-panv="${pan.dataset.zbgPan}"]`); if (v) v.textContent = `${bgAnimSec(pan.value)}s`;
     });
     const projName = (id) => { try { return (getProjects() || []).find((p) => p.id === id)?.name || ""; } catch { return ""; } };
     q("[data-prbg-list]")?.addEventListener("click", async (e) => {
@@ -759,5 +811,5 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     return { redraw: () => { redrawPanels(); markGlobal(); } };
   }
 
-  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneAnimation, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
+  return { apply, watchDock, menu, settingsHtml, wireSettings, setZoneAnimation, setZoneAnimationSec, setZoneImage, setZoneFolder, setZoneMode, setScopedImage, setScopedFolder, setScopedMode, zoneOf: (panelId) => zoneOfPanel(panelId, rootEl()), get global() { return global; }, panelHost: (id) => panels.get(id)?.host || null, zoneHosts: (zone) => [...panels.entries()].filter(([k]) => k.startsWith(`${zone}#`)).map(([, v]) => v.host) };
 }

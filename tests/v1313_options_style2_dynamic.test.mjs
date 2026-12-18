@@ -56,7 +56,9 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
     assert.match(hImg, /data-bg-slot="pattern" hidden/);
     assert.match(hImg, /data-bg-slot="solid" hidden/);
     assert.match(hImg, /data-bgs-timing hidden/);
-    assert.match(hImg, /data-bgs-pan-wrap hidden/, "Pan speed hidden when animation is none");
+    // v1.3.28: Pan speed stays visible (disabled + dimmed) under Image animation when the animation is none
+    assert.match(hImg, /class="field bgs-pan-off" data-bgs-pan-wrap title=/, "Pan speed visible but dimmed when animation is none");
+    assert.match(hImg, /data-bgs-anim-sec [^>]*disabled>/, "Pan speed slider disabled when animation is none");
   });
 
   test("Routing HTML hides Fast Coordinator and Scout pickers when their toggle is OFF", () => {

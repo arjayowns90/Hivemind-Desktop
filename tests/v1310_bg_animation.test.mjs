@@ -158,7 +158,7 @@ describe("v1.3.10 (f) Settings HTML", () => {
     const h = html({ bgSlideshow: { animation: "pan_bt", animationSec: 44 } });
     assert.equal(selected(h, "data-bgs-anim"), "pan_bt");
     assert.equal((/<select data-bgs-anim>([\s\S]*?)<\/select>/.exec(h)[1].match(/<option/g) || []).length, 10);
-    assert.match(h, /Image animation/); assert.match(h, /Pan speed <b class="rv" data-bgs-animv>44s<\/b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90"[^>]*value="44"/);
+    assert.match(h, /Image animation/); assert.match(h, /<span data-bgs-speed-label>Pan speed<\/span> <b class="rv" data-bgs-animv>44s<\/b><input type="range" class="rng" data-bgs-anim-sec min="10" max="90"[^>]*value="44"/);
   });
   test("zone rows: sidebars select Pan & Zoom by default, Main Chat offers Follow global; saved overrides selected", () => {
     const img = { mode: "image", imagePath: "x.png" };

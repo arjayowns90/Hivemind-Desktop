@@ -840,6 +840,9 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 .modal.options-a1 .opt-zone-card { min-width: 0; padding: 14px 16px; }
 .modal.options-a1 .opt-zone-banner { margin-top: 12px; }
 .modal.options-a1 .opt-zone-folder { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* Pan speed stays visible under Image Animation; dimmed (not hidden) while the animation is None (static). */
+.modal.options-a1 .bgs-pan-off { opacity: 0.5; }
+.modal.options-a1 .bgs-pan-off input.rng { cursor: not-allowed; }
 .modal.options-a1 .opt-zone-status { margin-top: 10px; font-size: 12px; color: var(--muted); }
 .set-msg.err { color: #f87171; } .set-msg.ok { color: #34d399; }
 
