@@ -302,8 +302,13 @@ test("WebGL2 path: no mold = no-op, mold = exactly 3 instanced draw calls, occlu
     assert.equal(calls.drawArraysInstanced.length, 3, "one draw call per polyhedron type");
     assert.deepEqual(calls.drawArraysInstanced.map((c) => c[3]), [1, 1, 1]);
     assert.equal(h.status().drawCalls, 3);
-    h.setState("speaking", { poolColor: "#33aaff", audioLevel: 0.7 }); h.setPalette("frostWhite"); h.setPointer(0.5, -0.5); h.resize(200, 100, 2);
+    h.setState("speaking", { poolColor: "#33aaff", audioLevel: 0.7 }); h.setPalette("frostWhite"); h.setPointer(0.5, -0.5);
+    const beforeResizeDraws = calls.drawArraysInstanced.length;
+    h.resize(200, 100, 2);
     assert.equal(canvas.width, 400); assert.equal(canvas.height, 200);
+    assert.equal(calls.drawArraysInstanced.length, beforeResizeDraws + 3, "resize must synchronously redraw WebGL2 buffer in same turn so ResizeObserver never leaves a blank flickering frame");
+    h.resize(200, 100, 2);
+    assert.equal(calls.drawArraysInstanced.length, beforeResizeDraws + 3, "no-op resize with identical dimensions must not redraw");
     assert.equal(h.status().state, "speaking"); assert.equal(h.status().palette, "frostWhite");
     h.setOccluded(true); assert.equal(h.isRunning(), false); assert.equal(h.status().reason, "occluded");
     h.setOccluded(false); assert.equal(h.isRunning(), true);

@@ -2,6 +2,11 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.3
+
+**3D AI Head Flicker-Free Sidebar & Window Resizing**
+- **Eliminated 3D head flicker during resize:** Updated the WebGL2 honeycomb head renderer (`web/honeycomb_head.js`) to redraw synchronously in the exact same turn right after resizing `canvas.width` / `canvas.height` (and skip no-op resizes), so dragging sidebar dividers or resizing the Hivemind Desktop window never flashes blank frames between layout and paint.
+
 ## v2.1.2
 
 **3D AI Head Volumetric God Rays & Real Optical Bloom**

@@ -1181,9 +1181,10 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     if (s.lastFrame && now - s.lastFrame < minDt - 1) return;
     s.lastFrame = now;
     if (!s.t0) s.t0 = now;
+    s.lastT = (now - s.t0) / 1000;
     s.frames++;
     if (now - s.fpsT >= 1000) { s.fps = Math.round((s.frames * 1000) / Math.max(1, now - s.fpsT)); s.frames = 0; s.fpsT = now; }
-    try { draw((now - s.t0) / 1000); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
+    try { draw(s.lastT); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
   }
 
   function draw(t) {
@@ -1396,9 +1397,24 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     setPointer(nx, ny) { s.pointer = [Math.max(-1, Math.min(1, Number(nx) || 0)), Math.max(-1, Math.min(1, Number(ny) || 0))]; },
     resize(w, h, dpr = 1) {
       const r = Math.max(0.5, Math.min(3, Number(dpr) || 1));
-      s.w = Math.max(1, Math.round((Number(w) || 1) * r)); s.h = Math.max(1, Math.round((Number(h) || 1) * r));
-      if (canvas.width !== s.w) canvas.width = s.w;
-      if (canvas.height !== s.h) canvas.height = s.h;
+      const nextW = Math.max(1, Math.round((Number(w) || 1) * r));
+      const nextH = Math.max(1, Math.round((Number(h) || 1) * r));
+      const changed = canvas.width !== nextW || canvas.height !== nextH;
+      s.w = nextW; s.h = nextH;
+      if (!changed) return;
+      canvas.width = nextW;
+      canvas.height = nextH;
+      // Setting canvas.width/height immediately clears the WebGL2 drawing buffer to blank right before
+      // browser Paint when called from ResizeObserver! Redraw synchronously in the exact same turn
+      // so the browser NEVER composites a cleared empty frame during sidebar or window resizes.
+      if (canRun()) {
+        const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        if (!s.t0) s.t0 = now;
+        const t = Number.isFinite(s.lastT) ? Math.max(s.lastT, (now - s.t0) / 1000) : (now - s.t0) / 1000;
+        s.lastT = t;
+        s.lastFrame = now;
+        try { draw(t); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
+      }
     },
     start() { s.want = true; refresh(); },
     stop() { s.want = false; stopLoop(); },
