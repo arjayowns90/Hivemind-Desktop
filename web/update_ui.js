@@ -2,7 +2,8 @@
 // (Downloading · 64 % -> Installing - restarting). The server does the work (server/update_installer.mjs); its
 // "update_progress" events drive this card.
 
-const ACTIVE = new Set(["downloading", "verifying", "installing"]);
+const ACTIVE = new Set(["downloading", "verifying", "installing", "pending"]); // v2.1.4 "pending" = waiting for working bees
+export const UPDATE_PENDING_TITLE = "Active bees still working — will update once the next step completes";
 export const isUpdating = (p) => ACTIVE.has(p?.stage);
 export const updateButtonText = (s) => (s?.enabled && s.updateAvailable && s.latest ? `Update to v${s.latest}` : "");
 const mb = (n) => `${(n / 1048576).toFixed(n < 104857600 ? 1 : 0)} MB`;
@@ -11,6 +12,10 @@ const mb = (n) => `${(n / 1048576).toFixed(n < 104857600 ? 1 : 0)} MB`;
 export function updateCardView(p) {
   const v = p?.version ? ` v${p.version}` : "";
   const pct = Math.max(0, Math.min(100, Math.round(Number(p?.pct) || 0)));
+  if (p?.stage === "pending") {
+    const n = Math.max(0, Number(p.active) || 0);
+    return { title: UPDATE_PENDING_TITLE, detail: `${n ? `${n} still working` : "Finishing up"} · new work is paused and resumes after the restart`, pct: 0, indeterminate: true, action: "pending", pending: true };
+  }
   if (p?.stage === "downloading") {
     const known = p.totalBytes > 0;
     return { title: `Downloading${v}${known ? ` · ${pct}%` : "…"}`, detail: known ? `${mb(p.downloadedBytes || 0)} of ${mb(p.totalBytes)}` : mb(p.downloadedBytes || 0), pct, indeterminate: !known, action: "cancel" };
@@ -37,6 +42,10 @@ export function createUpdateUi({ button, api, toast, confirmStart = async () => 
     if (act === "close") { last = { stage: "idle" }; drop(); }
     else if (act === "retry") start();
     else if (act === "cancel") { e.target.disabled = true; try { await api("/api/updates/cancel", {}); } catch { /* it just finished: the next event says so */ } }
+    else if (act === "restart") { // v2.1.4: stop the working bees now (their tasks are saved and resume after the restart)
+      e.target.disabled = true;
+      try { await api("/api/updates/restart-now", {}); } catch (err) { e.target.disabled = false; toast(`Could not restart: ${err?.message || err}`, { ms: 2600 }); }
+    }
   };
   const draw = () => {
     const v = updateCardView(last);
@@ -44,9 +53,11 @@ export function createUpdateUi({ button, api, toast, confirmStart = async () => 
     const key = `${last.stage}|${v.action}|${v.indeterminate}`;
     if (!card) { card = doc.createElement("div"); card.className = "upd-card"; card.id = "updateCard"; card.setAttribute("role", "status"); card.addEventListener("click", onClick); doc.body.appendChild(card); }
     if (card.dataset.key !== key) {
-      card.dataset.key = key; card.classList.toggle("err", Boolean(v.error));
+      card.dataset.key = key; card.classList.toggle("err", Boolean(v.error)); card.classList.toggle("pend", Boolean(v.pending));
       const btn = v.action === "cancel" ? `<button type="button" data-upd="cancel">Cancel</button>` : v.action === "retry" ? `<button type="button" data-upd="retry">Try again</button><button type="button" data-upd="close" aria-label="Close">×</button>` : "";
-      card.innerHTML = `<div class="upd-top"><b class="upd-title"></b>${btn}</div>${v.error ? "" : `<div class="upd-bar${v.indeterminate ? " ind" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>`}<div class="upd-detail"></div>`;
+      card.innerHTML = v.pending
+        ? `<div class="upd-top"><b class="upd-title"></b></div><div class="upd-detail"></div><div class="upd-acts"><button type="button" data-upd="restart">Restart now</button><button type="button" data-upd="cancel">Cancel</button></div>`
+        : `<div class="upd-top"><b class="upd-title"></b>${btn}</div>${v.error ? "" : `<div class="upd-bar${v.indeterminate ? " ind" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>`}<div class="upd-detail"></div>`;
     }
     card.querySelector(".upd-title").textContent = v.title;
     card.querySelector(".upd-detail").textContent = v.detail;
@@ -66,14 +77,26 @@ export function createUpdateUi({ button, api, toast, confirmStart = async () => 
     try {
       if (!(await confirmStart())) return;
       const p = await api("/api/updates/install", {});
-      if (!isUpdating(last)) progress(p); // an event may already have arrived
+      if (p?.stage === "pending") pending(p.pending || {});
+      else if (!isUpdating(last) || last.stage === "pending") progress(p); // an event may already have arrived
     } catch (e) { progress({ stage: "error", version: status?.latest, error: e?.message || String(e) }); }
     finally { starting = false; }
   }
+  /** v2.1.4 "update_pending" view { pending, phase, active, version }: the waiting card, or gone once resolved. */
+  function pending(v) {
+    if (!v || typeof v !== "object") return;
+    if (v.pending && v.phase === "waiting") { progress({ stage: "pending", version: v.version || status?.latest || null, active: v.active }); return; }
+    if (!v.pending && last.stage === "pending") { progress({ stage: "idle" }); toast("Update cancelled — paused work resumed", { ms: 2200 }); }
+  }
   button.addEventListener("click", start);
   return {
-    start, progress,
-    setStatus(s) { status = s || null; if (isUpdating(s?.install) && !isUpdating(last)) progress(s.install); syncButton(); },
+    start, progress, pending,
+    setStatus(s) {
+      status = s || null;
+      if (s?.pending?.pending && s.pending.phase === "waiting") pending(s.pending);
+      else if (isUpdating(s?.install) && !isUpdating(last)) progress(s.install);
+      syncButton();
+    },
     get status() { return status; },
   };
 }

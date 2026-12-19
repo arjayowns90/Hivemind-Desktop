@@ -10,7 +10,7 @@ import { normalizeOnboarding, migrateOnboarding } from "./setup_defaults.mjs"; /
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
 import { defaultLayout, normalizeLayout, migrateLayout } from "../web/flex_tree.js";
 import { normalizeExtensions } from "./extensions.mjs";
-import { normalizeAutoCompact } from "./context_meter.mjs";
+import { normalizeAutoCompact, isImportedArchive } from "./context_meter.mjs";
 import { cleanSuggestion } from "./prompt_suggest.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds, addLaterDefaults, LATER_DEFAULT_IDS } from "../web/keybinds.js";
@@ -19,7 +19,7 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
-import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint } from "./db_store.mjs"; // v2.0 Phase 1
+import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck } from "./db_store.mjs"; // v2.0 Phase 1
 import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
@@ -312,6 +312,70 @@ export function migrateQueenCleanV4(state, { now = Date.now() } = {}) {
   }
   state.queenCleanV4 = { at: now, removedMessages, removedThreads: dropThreads.size };
   return { removedMessages, removedThreads: dropThreads.size, threadIds: touched };
+}
+
+// ------------------------------------------------ v2.1.4 full-context migration (reset stale pre-v1.3.31 CLI sessions)
+
+/**
+ * v2.1.4: schema marker for full-history context packing (introduced in v1.3.31). Existing threads created before
+ * full-history packing still carry old native CLI session IDs (`cliSessions` / `queenCtxHash` / non-archive
+ * `resumeSessionId`) seeded with only the old 12/20-message slice. Resetting those stale session pointers once forces
+ * the very next turn to start fresh with `packHistory()` packing the full thread into the Context budget — preserving
+ * every message, pin, checkpoint, and untouched imported archive.
+ */
+export const FULL_CONTEXT_SCHEMA = 2;
+
+/** Count threads that still hold pre-full-context session pointers (or lack the schema stamp). */
+export function countLegacyContextThreads(state) {
+  const threads = Array.isArray(state?.threads) ? state.threads : [];
+  const msgsMap = state?.messages && typeof state.messages === "object" ? state.messages : {};
+  let staleSessions = 0; let unstamped = 0;
+  for (const t of threads) {
+    if (!t || typeof t !== "object" || !t.id) continue;
+    if (Number(t.contextSchema) >= FULL_CONTEXT_SCHEMA) continue;
+    unstamped++;
+    const msgs = Array.isArray(msgsMap[t.id]) ? msgsMap[t.id] : [];
+    const untouchedArchive = isImportedArchive(t, msgs);
+    const hasCli = Boolean(t.cliSessions && typeof t.cliSessions === "object" && Object.keys(t.cliSessions).length > 0);
+    const hasHash = Boolean(t.queenCtxHash);
+    const hasStaleResume = !untouchedArchive && typeof t.resumeSessionId === "string" && t.resumeSessionId.length > 0;
+    if (hasCli || hasHash || hasStaleResume) staleSessions++;
+  }
+  return { staleSessions, unstamped };
+}
+
+/**
+ * v2.1.4 one-time (and restored-backup-safe) migration (pure; mutates `state`). Clears stale pre-full-context
+ * `cliSessions`, `queenCtxHash`, and non-archive `resumeSessionId` on any thread below FULL_CONTEXT_SCHEMA so the next
+ * turn re-packs full thread history into a clean session. Untouched imported archives keep their `resumeSessionId`.
+ */
+export function migrateFullContextV2(state, { now = Date.now() } = {}) {
+  const threads = Array.isArray(state?.threads) ? state.threads : [];
+  const msgsMap = state?.messages && typeof state.messages === "object" ? state.messages : {};
+  const resetIds = [];
+  let stampedThreads = 0;
+  for (const t of threads) {
+    if (!t || typeof t !== "object" || !t.id) continue;
+    if (Number(t.contextSchema) >= FULL_CONTEXT_SCHEMA) continue;
+    const msgs = Array.isArray(msgsMap[t.id]) ? msgsMap[t.id] : [];
+    const untouchedArchive = isImportedArchive(t, msgs);
+    const hasCli = Boolean(t.cliSessions && typeof t.cliSessions === "object" && Object.keys(t.cliSessions).length > 0);
+    const hasHash = Boolean(t.queenCtxHash);
+    const hasStaleResume = !untouchedArchive && typeof t.resumeSessionId === "string" && t.resumeSessionId.length > 0;
+    if (hasCli || hasHash || hasStaleResume) {
+      t.cliSessions = {};
+      if ("queenCtxHash" in t) delete t.queenCtxHash;
+      if (!untouchedArchive && t.resumeSessionId) t.resumeSessionId = null;
+      resetIds.push(t.id);
+    }
+    t.contextSchema = FULL_CONTEXT_SCHEMA;
+    stampedThreads++;
+  }
+  state.contextSchema = FULL_CONTEXT_SCHEMA;
+  if (resetIds.length > 0 || !state.contextMigrationV2) {
+    state.contextMigrationV2 = { at: now, schema: FULL_CONTEXT_SCHEMA, resetThreads: resetIds.length, stampedThreads };
+  }
+  return { resetThreads: resetIds.length, stampedThreads, threadIds: resetIds };
 }
 
 /** Strict validation of settings.chatImportDirs (partial patches merge onto cur). Throws on bad values. */
@@ -703,6 +767,61 @@ export function compactWorkerForDisk(w) {
     c.stepCount = totalCount;
   }
   return out;
+}
+
+/** v2.1.4 pause-for-update: a persisted auto-resume payload older than this is ignored on boot (never replays stale work). */
+export const UPDATE_RESUME_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+const UPDATE_RESUME_PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
+const clipStr = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const plainOptions = (o) => (isPlainObject(o) ? {
+  ...(o.webSearch === true ? { webSearch: true } : {}),
+  ...(o.deepResearch === true ? { deepResearch: true } : {}),
+  ...(o.scheduled === true ? { scheduled: true } : {}),
+} : {});
+const jsonCopy = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch { return {}; } };
+
+/**
+ * v2.1.4: normalize the one-shot update auto-resume payload
+ * { v: 1, at, reason, protocol, version, threads: [{ threadId, turns: [{ text, options }], bees: [...], queued: [...] }] }.
+ * Returns null when there is nothing (valid) to resume.
+ */
+export function normalizeUpdateResume(raw, threads = null) {
+  if (!isPlainObject(raw) || !Array.isArray(raw.threads)) return null;
+  const validThreads = Array.isArray(threads) ? new Set(threads.map((t) => t?.id).filter(Boolean)) : null;
+  const out = [];
+  for (const t of raw.threads.slice(0, 200)) {
+    if (!isPlainObject(t) || typeof t.threadId !== "string" || !t.threadId || t.threadId === "__proto__") continue;
+    if (validThreads && !validThreads.has(t.threadId)) continue;
+    const turns = (Array.isArray(t.turns) ? t.turns : []).filter((x) => isPlainObject(x) && typeof x.text === "string" && x.text.trim())
+      .slice(0, 20).map((x) => ({
+        text: x.text.slice(0, 200_000),
+        options: plainOptions(x.options),
+        ...(x.stage === "review" ? { stage: "review" } : {}),
+      }));
+    const bees = (Array.isArray(t.bees) ? t.bees : []).filter((b) => isPlainObject(b) && typeof b.task === "string" && b.task.trim())
+      .slice(0, 40).map((b) => ({
+        task: b.task.slice(0, 20_000), name: clipStr(b.name, 80), taskType: clipStr(b.taskType, 40), providerId: clipStr(b.providerId, 80),
+        model: clipStr(b.model, 120), readOnly: b.readOnly === true, state: b.state === "interrupted" ? "interrupted" : "not_started",
+      }));
+    const queued = (Array.isArray(t.queued) ? t.queued : []).filter((q) => isPlainObject(q) && typeof q.text === "string")
+      .slice(0, 50).map((q) => ({
+        text: q.text.slice(0, 200_000), prompt: typeof q.prompt === "string" ? q.prompt.slice(0, 200_000) : q.text.slice(0, 200_000),
+        meta: isPlainObject(q.meta) ? jsonCopy(q.meta) : {}, options: isPlainObject(q.options) ? jsonCopy(q.options) : {},
+        ...(q.bypassHold === true ? { bypassHold: true } : {}),
+      }));
+    if (!turns.length && !bees.length && !queued.length) continue;
+    out.push({ threadId: t.threadId, turns, bees, queued, held: t.held === true });
+  }
+  const protocol = UPDATE_RESUME_PROTOCOLS.includes(raw.protocol) ? raw.protocol : null;
+  if (!out.length) return null;
+  return {
+    v: 1,
+    at: Number.isFinite(Number(raw.at)) && Number(raw.at) > 0 ? Number(raw.at) : Date.now(),
+    reason: raw.reason === "restart_now" ? "restart_now" : "graceful",
+    protocol,
+    version: clipStr(raw.version, 60) || null,
+    threads: out,
+  };
 }
 
 /** Normalize persisted quotaPaused map ({ [threadId]: { text, options, at, reason, taskTypes } }). */
@@ -1197,6 +1316,7 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
 function freshState() {
   return {
     version: 1,
+    contextSchema: FULL_CONTEXT_SCHEMA,
     settings: {
       syncAntigravity: false,
       localEndpoints: [],
@@ -1578,6 +1698,8 @@ export class StateStore {
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!isPlainObject(this.state[k])) this.state[k] = base[k];
     this.state.quotaPaused = normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
+    if (this.state.updateResume != null) this.state.updateResume = normalizeUpdateResume(this.state.updateResume, this.state.threads);
+    if (this.state.updateResume == null) delete this.state.updateResume;
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
     const repaired = repairStateShape(this.state);
     this.recovery.repaired = repaired;
@@ -1696,6 +1818,43 @@ export class StateStore {
         try { if (!fs.existsSync(this.queenCleanV4BackupPath)) fs.copyFileSync(this.statePath, this.queenCleanV4BackupPath); backedUp = true; } catch { backedUp = false; }
       }
       if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
+    }
+    // v2.1.4 full-context migration: reset stale pre-v1.3.31 CLI sessions on existing / restored-backup threads
+    // so every old chat automatically re-packs full thread history instead of resuming a 12-message truncated session.
+    this.contextMigrationV2 = null;
+    if (!saved) {
+      this.state.contextSchema = FULL_CONTEXT_SCHEMA;
+    } else {
+      const legacyCtx = countLegacyContextThreads(this.state);
+      const needsContextMigration = !(Number(saved.contextSchema) >= FULL_CONTEXT_SCHEMA) || legacyCtx.unstamped > 0;
+      if (needsContextMigration) {
+        let backedUp = legacyCtx.staleSessions === 0;
+        if (legacyCtx.staleSessions > 0) {
+          const stamp = Date.now();
+          const srcPath = this.storage === "sqlite" ? path.join(this.dataDir, DB_FILENAME) : this.statePath;
+          const bakPath = `${srcPath}.context-v2-${stamp}.bak`;
+          this.contextMigrationV2BackupPath = bakPath;
+          try {
+            if (this.storage === "sqlite" && this.db) {
+              const escaped = bakPath.replace(/'/g, "''");
+              this.db.exec(`VACUUM INTO '${escaped}'`);
+              const { db: checkDb } = openDatabase(bakPath, { readOnly: true });
+              try { dbQuickCheck(checkDb); } finally { checkDb.close(); }
+              backedUp = true;
+            } else if (fs.existsSync(srcPath)) {
+              fs.copyFileSync(srcPath, bakPath);
+              backedUp = true;
+            }
+          } catch {
+            try { if (fs.existsSync(bakPath)) fs.unlinkSync(bakPath); } catch { /* ignore */ }
+            backedUp = false;
+          }
+        }
+        if (backedUp) {
+          this.contextMigrationV2 = migrateFullContextV2(this.state);
+          if (legacyCtx.staleSessions > 0 || legacyCtx.unstamped > 0 || Number(saved.contextSchema) !== FULL_CONTEXT_SCHEMA) migrated = true;
+        }
+      }
     }
     if (stale || timesFixed || migrated || repaired || bgZonesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
@@ -1833,6 +1992,40 @@ export class StateStore {
     this.state.quotaPaused = next;
     try { this.save(); } catch (e) { this.state.quotaPaused = prev; throw e; }
     return next;
+  }
+
+  /**
+   * v2.1.4 pause-for-update: persist the auto-resume payload (SQLite and JSON both go through save()). Throws when the
+   * write fails, so the update gate never restarts without it.
+   */
+  setUpdateResume(payload) {
+    const next = normalizeUpdateResume(payload, this.state.threads);
+    const prev = this.state.updateResume;
+    if (next) this.state.updateResume = next; else delete this.state.updateResume;
+    try { this.save(); } catch (e) { if (prev) this.state.updateResume = prev; else delete this.state.updateResume; throw e; }
+    return next;
+  }
+
+  /** v2.1.4: the saved auto-resume payload (a copy), or null. Read-only. */
+  peekUpdateResume() {
+    const p = normalizeUpdateResume(this.state.updateResume, this.state.threads);
+    return p ? JSON.parse(JSON.stringify(p)) : null;
+  }
+
+  /**
+   * v2.1.4: ONE-SHOT read of the auto-resume payload. It is removed from disk first and returned only when that removal
+   * was saved: a payload that cannot be cleared is never replayed, so a locked disk can never loop it on every restart.
+   * A payload older than UPDATE_RESUME_MAX_AGE_MS is dropped. Returns { payload, error?, expired? }.
+   */
+  takeUpdateResume({ now = Date.now() } = {}) {
+    if (this.state.updateResume == null) return { payload: null };
+    const raw = this.state.updateResume;
+    const p = normalizeUpdateResume(raw, this.state.threads);
+    delete this.state.updateResume;
+    try { this.save(); } catch (e) { this.state.updateResume = raw; return { payload: null, error: String(e?.message || e) }; }
+    if (!p) return { payload: null };
+    if (now - p.at > UPDATE_RESUME_MAX_AGE_MS) return { payload: null, expired: true };
+    return { payload: p };
   }
 
   emit(type, data) { try { this.onChange(type, data); } catch { /* listener error */ } }
@@ -2195,7 +2388,7 @@ export class StateStore {
 
   addThread({ projectId, title } = {}) {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
-    const t = { id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now() };
+    const t = { id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now(), contextSchema: FULL_CONTEXT_SCHEMA };
     this.state.threads.push(t);
     this.state.messages[t.id] = [];
     this.save();
@@ -2283,7 +2476,7 @@ export class StateStore {
     const now = Date.now();
     const t = {
       id: newId("thr"), permissionMode: src.permissionMode ?? null, projectId: src.projectId || null,
-      title: `${String(src.title || "Chat").slice(0, 190)} (fork)`, createdAt: now, updatedAt: now, forkedFrom: src.id, directModel: src.directModel || null,
+      title: `${String(src.title || "Chat").slice(0, 190)} (fork)`, createdAt: now, updatedAt: now, forkedFrom: src.id, directModel: src.directModel || null, contextSchema: FULL_CONTEXT_SCHEMA,
       ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
     };
     const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
@@ -2487,7 +2680,7 @@ export class StateStore {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
     const now = Date.now();
     const t = {
-      id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now,
+      id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "Imported chat").slice(0, 200), createdAt: now, updatedAt: now, contextSchema: FULL_CONTEXT_SCHEMA,
       importedFrom: String(importedFrom || ""), importedKey, resumeSessionId: resumeSessionId ? String(resumeSessionId).slice(0, 200) : null,
       syncedTitle: String(title || "Imported chat").slice(0, 200), // v1.2.8: last title read from the CLI's own files
       ...(typeof importedCwd === "string" && importedCwd ? { importedCwd: importedCwd.slice(0, 1024) } : {}),
@@ -2720,18 +2913,24 @@ export class StateStore {
     if ((cur[runner] || null) === id) return cur;
     const next = { ...cur };
     if (id) next[runner] = id; else delete next[runner];
-    this.updateThread(threadId, { cliSessions: next });
+    this.updateThread(threadId, { cliSessions: next, contextSchema: FULL_CONTEXT_SCHEMA });
     return next;
   }
 
-  /** The stored CLI session id for this thread + runner (imported Claude / Codex chats fall back to their own id). */
+  /** The stored CLI session id for this thread + runner (untouched imported Claude / Codex archives fall back to their own id). */
   cliSessionFor(threadId, runner) {
     const t = this.getThread(threadId);
     if (!t || !isSessionKey(runner)) return null;
     const own = t.cliSessions?.[runner];
     if (typeof own === "string" && SESSION_ID_RE.test(own)) return own;
     if (runner.startsWith("direct:")) return null; // the imported session fallback is decided by the orchestrator
-    if (t.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) return t.resumeSessionId;
+    if (t.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) {
+      // Ignore trailing user/system messages (the new prompt is persisted before runQueen), matching directResumeId().
+      const list = this.getMessages(threadId);
+      let lastReply = null;
+      for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m && m.role !== "user" && m.role !== "system") { lastReply = m; break; } }
+      if (!lastReply || lastReply.meta?.imported === true) return t.resumeSessionId;
+    }
     return null;
   }
 
@@ -2757,6 +2956,7 @@ export class StateStore {
     this.state.messages[threadId] = [...all.slice(0, index), edited];
     t.cliSessions = {};
     if (t.resumeSessionId) t.resumeSessionId = null;
+    t.contextSchema = FULL_CONTEXT_SCHEMA;
     t.updatedAt = now;
     try { this.save(); } catch (e) {
       this.state.messages[threadId] = prev.list; t.cliSessions = prev.cli; t.resumeSessionId = prev.resume; t.updatedAt = prev.updatedAt;
@@ -2812,6 +3012,7 @@ export class StateStore {
     t.cliSessions = {};
     if (t.resumeSessionId) t.resumeSessionId = null;
     if ("queenCtxHash" in t) delete t.queenCtxHash;
+    t.contextSchema = FULL_CONTEXT_SCHEMA;
     try { this.save(); } catch (e) {
       this.state.messages[threadId] = prev;
       if (prevCli === undefined) delete t.cliSessions; else t.cliSessions = prevCli;

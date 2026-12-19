@@ -303,7 +303,7 @@ const PROTOCOL_BLOCK_RE = /\b(?:protocol|wind_down|end_now|wind down|end now)\b/
 
 /** v1.2.32: did a bee fail / error / hit a hard block (never a user stop or a protocol hold)? */
 export function isFailedResult(r) {
-  if (!r || r.ok || r.userStopped) return false;
+  if (!r || r.ok || r.userStopped || r.updateHeld) return false; // v2.1.4: held for an update restart = not a failure
   if (r.blocked && PROTOCOL_BLOCK_RE.test(String(r.reason || ""))) return false;
   return true;
 }
@@ -950,6 +950,9 @@ export class Orchestrator {
     this.turns = new Map(); this.heldQueues = new Set(); this.queenLocks = new Map();
     this.protocolHeldQueues = new Set(); // v1.2.29: thread queues held by END NOW (released by a Start Work timer)
     this.inFlight = new Set(); // bees launched and not yet finished (incl. the gap between a run and its steer relaunch)
+    // v2.1.4 pause-for-update: { since } while a top-bar Update waits for working bees (in memory only; the protocol is
+    // never changed) + the work it held back per thread ({ turns: Map, bees: [] }), resumed after the restart.
+    this.updateHold = null; this.updateHeld = new Map();
   }
 
   // ------------------------------------------------ v1.2.5 per-thread Queen busy state + message queue
@@ -983,6 +986,7 @@ export class Orchestrator {
    */
   queuePausedBy(threadId) {
     if (!this.messageQueues.get(threadId)?.length) return null;
+    if (this.updateHold) return "update"; // v2.1.4: an update waits for working bees, then restarts and resumes these
     if (this.store.getThread?.(threadId)?.pendingApproval) return "plan";
     if (this.hasPendingQuestions(threadId)) return "choice";
     if (this.hasPendingPermissions(threadId)) return "permission";
@@ -991,7 +995,10 @@ export class Orchestrator {
     return null;
   }
 
-  emitQueue(threadId) { this.emit("queue", { threadId, busy: this.isThreadBusy(threadId), held: this.isQueueHeld(threadId), pausedBy: this.queuePausedBy(threadId), items: this.listQueue(threadId) }); }
+  emitQueue(threadId) {
+    this.emit("queue", { threadId, busy: this.isThreadBusy(threadId), held: this.isQueueHeld(threadId), pausedBy: this.queuePausedBy(threadId), items: this.listQueue(threadId) });
+    if (this.updateHold) { try { this.onUpdateSync?.(); } catch { /* best effort */ } }
+  }
 
   newQueueItem({ text, prompt = text, meta = {}, options = {} } = {}) {
     return { id: `q_${randomUUID().slice(0, 8)}`, text: String(text), prompt: String(prompt), meta, options, at: Date.now() };
@@ -1008,7 +1015,7 @@ export class Orchestrator {
     if (options.draftToNotes !== true) this.heldQueues.delete(threadId);
     // v1.2.26 audit: the user moved on - a newer message supersedes the quota-paused request (no stale replay at reset)
     if (options.draftToNotes !== true && meta?.quotaAutoResume !== true) this.quotaPaused.delete(threadId);
-    if (options.draftToNotes !== true && (this.isThreadBusy(threadId) || this.messageQueues.get(threadId)?.length)) {
+    if (options.draftToNotes !== true && (this.updateHold || this.isThreadBusy(threadId) || this.messageQueues.get(threadId)?.length)) {
       const list = this.messageQueues.get(threadId) || [];
       if (list.length >= MESSAGE_QUEUE_MAX) throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
       // v1.2.34: "switch to full tilt" / "end now" typed while the thread is busy takes effect now, not after the queue
@@ -1044,6 +1051,7 @@ export class Orchestrator {
   drainQueue(threadId, { overrideCards = false } = {}) {
     const list = this.messageQueues.get(threadId);
     if (!list?.length || this.isThreadBusy(threadId)) return null;
+    if (this.updateHold) return null; // v2.1.4: an update is waiting - the queue resumes after the restart (or a Cancel)
     // v1.2.26 audit R3: a card answer / permission retry queued at the front (bypassHold) goes out; the older
     // messages behind it stay held by the user's Stop
     if (this.heldQueues.has(threadId) && !list[0]?.bypassHold) return null;
@@ -1098,6 +1106,7 @@ export class Orchestrator {
     const list = this.messageQueues.get(threadId) || [];
     const i = list.findIndex((q) => q.id === queueId);
     if (i < 0) throw Object.assign(new Error("queued message not found"), { status: 404 });
+    if (this.updateHold) { this.emitQueue(threadId); return { ok: true, queueId, stopped: 0, dispatched: false, mode: "idle", waitingOn: "update" }; } // v2.1.4
     this.heldQueues.delete(threadId);
     if (!this.isThreadBusy(threadId)) {
       list.unshift(...list.splice(i, 1));
@@ -1139,7 +1148,7 @@ export class Orchestrator {
   async submitNow(threadId, { text, prompt = text, meta = {}, options = {} } = {}) {
     const thread = this.store.getThread(threadId);
     if (!thread) throw Object.assign(new Error("unknown thread"), { status: 404 });
-    if (options.draftToNotes === true || thread.pendingApproval) return this.submitMessage(threadId, { text, prompt, meta, options });
+    if (options.draftToNotes === true || thread.pendingApproval || this.updateHold) return this.submitMessage(threadId, { text, prompt, meta, options });
     this.heldQueues.delete(threadId);
     if (!this.isThreadBusy(threadId)) {
       const msg = this.store.addMessage(threadId, { role: "user", text, meta });
@@ -2152,6 +2161,13 @@ export class Orchestrator {
         try { release = await this.acquireWorkerSlot(workerId); } catch (e) { release = null; if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
         if (stopRequested()) { await bail(); return; }
         if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+        // v2.1.4 pause-for-update: no new bee starts while an update waits; it is re-dispatched after the restart.
+        if (this.updateHold) {
+          release(); done();
+          this.noteUpdateHeld(threadId, { bee: { task: item.task, name, taskType: item.taskType || "", providerId: item.provider || "", model: typeof item.model === "string" ? item.model : "", readOnly: Boolean(item.readOnly) } });
+          blocked(item, workerId, "held for the update restart: resumes automatically", false, { woundDown: true, updateHeld: true });
+          return;
+        }
         // Launch lock: one launch decision at a time, so parallel (full_tilt) items can never all pass the RAM check
         // before any of them has allocated memory.
         const unlock = await this.acquireLaunchLock();
@@ -2273,7 +2289,7 @@ export class Orchestrator {
         //   only failing over to #2 if the same-provider retry also fails.
         // - "quota": switch immediately to the next eligible non-SAVE provider.
         // - "error": do not retry or switch models — report back to Queen Bee.
-        const canAutoRecover = () => !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
+        const canAutoRecover = () => !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
         const resetAttemptWorktree = async () => {
           if (worktree && !worktree.reused && this.worktrees && project?.path) {
             await cleanupWorktree();
@@ -2289,6 +2305,7 @@ export class Orchestrator {
             const retryReason = oneLine(res.error || (failureKind === "stall" ? "stalled: no output" : "transient spawn error"), 160);
             const prevUsage = res.usage;
             await resetAttemptWorktree();
+            if (canAutoRecover()) {
             const retryItem = failureKind === "stall"
               ? { ...item, task: `${item.task || ""}\n\n[Retry note: the previous attempt timed out after silence. Keep long commands/benchmarks in the foreground or print a brief progress line every ~2 minutes instead of waiting silently.]` }
               : item;
@@ -2298,6 +2315,7 @@ export class Orchestrator {
             const mergedUsage = sumUsage(prevUsage, resRetry.usage);
             res = { ...resRetry, ...(mergedUsage ? { usage: mergedUsage } : {}), retriedSameProvider: true };
             if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
+            }
           }
         }
         // Fail over to the next eligible non-SAVE provider on a real "quota" error, or if a same-provider retry still failed retryably.
@@ -2311,6 +2329,7 @@ export class Orchestrator {
             const prevProviderId = pick.providerId;
             const prevUsage = res.usage;
             await resetAttemptWorktree();
+            if (canAutoRecover()) {
             let nextItem = item;
             if (nextPick.scout) {
               nextItem = { ...item, readOnly: true, ...(typeof nextPick.model === "string" ? { model: nextPick.model } : {}), ...(!item.effort && nextPick.effort ? { effort: nextPick.effort } : {}) };
@@ -2324,6 +2343,7 @@ export class Orchestrator {
             res = { ...res2, ...(mergedUsage ? { usage: mergedUsage } : {}), failoverFrom: prevProviderId };
             pick = nextPick;
             if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
+            }
           }
         }
         // v1.2.2 steering: an interrupt (process already stopped) or queued follow-up relaunches the SAME bee on the
@@ -2420,6 +2440,165 @@ export class Orchestrator {
       }
     }
     return results;
+  }
+
+  // ------------------------------------------------ v2.1.4 pause-for-update (top-bar Update with bees still working)
+
+  /**
+   * How many runs are working right now (bees, Queen and Direct runs alike, the same count the top-bar Update button
+   * reads). The update gate waits for this to reach 0.
+   */
+  workingCount() {
+    const working = (this.store.state?.workers || []).filter((w) => w?.status === "working").length;
+    return Math.max(working, this.inFlight.size);
+  }
+
+  /**
+   * Turn the update hold on / off. While on, NOTHING new starts: no new turn, no queue drain, no bee launch and no
+   * Queen review. Work held back is remembered (noteUpdateHeld) so it can resume. The saved protocol is never touched.
+   */
+  setUpdateHold(on) {
+    const was = Boolean(this.updateHold);
+    this.updateHold = on ? (this.updateHold || { since: Date.now() }) : null;
+    if (!on) this.updateHeld.clear();
+    if (was !== Boolean(on)) for (const tid of this.messageQueues.keys()) this.emitQueue(tid);
+    return Boolean(this.updateHold);
+  }
+
+  /** Remember work the update hold kept from starting: { turn: { key, text, options, stage? } } or { bee: {...} }. */
+  noteUpdateHeld(threadId, { turn = null, bee = null } = {}) {
+    if (!threadId) return;
+    const e = this.updateHeld.get(threadId) || { turns: new Map(), bees: [] };
+    if (turn && String(turn.text || "").trim()) {
+      e.turns.set(turn.key || `t_${e.turns.size}`, {
+        text: String(turn.text),
+        options: turn.options || {},
+        ...(turn.stage === "review" ? { stage: "review" } : {}),
+      });
+    }
+    if (bee && String(bee.task || "").trim()) e.bees.push(bee);
+    this.updateHeld.set(threadId, e);
+    this.emit("update_held_changed", { threadId });
+    if (this.updateHold) { try { this.onUpdateSync?.(); } catch { /* best effort */ } }
+  }
+
+  /**
+   * Snapshot everything that must resume after the update restart:
+   *  - turns held by the update hold (and, with includeLive, every running turn not stopped by the user),
+   *  - bees held before launch (and, with includeLive, bees working / in-flight / queued right now: task, provider, model),
+   *  - every thread's queued chat messages (a queue the user held with Stop stays held).
+   * Returns the payload for store.setUpdateResume(); it changes nothing.
+   */
+  captureUpdateResume({ reason = "graceful", includeLive = true, version = null } = {}) {
+    const byThread = new Map();
+    const entry = (tid) => {
+      if (!byThread.has(tid)) byThread.set(tid, { threadId: tid, turnKeys: new Set(), turns: [], bees: [], queued: [], held: false });
+      return byThread.get(tid);
+    };
+    const addTurn = (tid, key, text, options, stage = null) => {
+      const e = entry(tid);
+      if (!String(text || "").trim() || e.turnKeys.has(key)) return;
+      e.turnKeys.add(key);
+      e.turns.push({ text: String(text), options: options || {}, ...(stage === "review" ? { stage: "review" } : {}) });
+    };
+    for (const [tid, held] of this.updateHeld) {
+      for (const [key, t] of held.turns) addTurn(tid, key, t.text, t.options, t.stage || null);
+      for (const b of held.bees) entry(tid).bees.push({ ...b, state: "not_started" });
+    }
+    if (includeLive) {
+      for (const [tid, set] of this.turns) for (const t of set) if (!t.stopped) addTurn(tid, t.id, t.text, t.options);
+      for (const w of this.store.state?.workers || []) {
+        if (!w?.threadId || w.role !== "worker" || this.userStopped.has(w.id)) continue;
+        const live = (w.status === "working" || this.inFlight.has(w.id)) ? "interrupted" : (QUEUED_STATUSES.includes(w.status) && this.queuedIds.has(w.id) ? "not_started" : null);
+        if (!live) continue;
+        entry(w.threadId).bees.push({ task: w.task || "", name: w.name || "", taskType: w.taskType || "", providerId: w.providerId || "", model: w.model || "", readOnly: Boolean(w.readOnly), state: live });
+      }
+    }
+    for (const [tid, list] of this.messageQueues) {
+      if (!list?.length) continue;
+      const e = entry(tid);
+      e.held = this.heldQueues.has(tid) && !this.protocolHeldQueues.has(tid);
+      e.queued = list.map((q) => ({ text: q.text, prompt: q.prompt, meta: q.meta || {}, options: q.options || {}, ...(q.bypassHold === true ? { bypassHold: true } : {}) }));
+    }
+    const threads = [...byThread.values()].filter((t) => t.turns.length || t.bees.length || t.queued.length)
+      .map(({ turnKeys, ...t }) => t);
+    return { v: 1, at: Date.now(), reason, protocol: this.store.getProtocol(), version, threads };
+  }
+
+  /**
+   * Halt for the update restart: every running turn is ended (no next step), launch waits are cancelled and, with
+   * stopRunning ("Restart now"), every working / queued run is stopped right away. Capture FIRST, then halt.
+   */
+  async haltForUpdate({ stopRunning = false } = {}) {
+    for (const set of this.turns.values()) for (const t of set) t.stopped = true;
+    this.cancelQueued("update restart");
+    if (!stopRunning) return { stopped: 0 };
+    const ids = new Set([...this.queuedIds, ...this.runIdOf.keys()]);
+    for (const set of this.threadQueens.values()) for (const id of set) ids.add(id);
+    for (const w of this.store.state?.workers || []) if (w?.status === "working" || QUEUED_STATUSES.includes(w?.status)) ids.add(w.id);
+    const res = await Promise.all([...ids].map((id) => this.stopWorker(id, { reason: "update" }).catch((e) => ({ ok: false, error: String(e?.message || e) }))));
+    return { stopped: res.filter((r) => r?.ok && (r.stopped || r.cancelled)).length, errors: res.filter((r) => r && !r.ok && !r.notFound).map((r) => r.error) };
+  }
+
+  /**
+   * Resume work from an update auto-resume payload (on boot after the update, or in-process when the update was cancelled
+   * or failed). Each thread gets a short system note; interrupted / held turns and bees resume as ONE normal turn
+   * (protocol, SAVE locks and hardware guards apply as for a typed message); queued messages follow in order.
+   * inProcess: the queues are still in memory (never re-added). Under END NOW the work waits, held, for a Start.
+   */
+  resumeAfterUpdate(payload, { inProcess = false, note = null } = {}) {
+    const resumed = [];
+    if (!payload?.threads?.length) return { resumed };
+    const proto = this.store.getProtocol();
+    for (const t of payload.threads) {
+      const tid = t.threadId;
+      const thread = this.store.getThread?.(tid);
+      if (!thread) continue;
+      if (!inProcess && t.queued?.length) {
+        const list = this.messageQueues.get(tid) || [];
+        for (const q of t.queued) if (list.length < MESSAGE_QUEUE_MAX) {
+          const item = this.newQueueItem(q);
+          if (q.bypassHold === true) item.bypassHold = true;
+          list.push(item);
+        }
+        if (list.length) this.messageQueues.set(tid, list);
+        if (t.held) this.heldQueues.add(tid);
+      }
+      // Keep extra held turns as separate queued items so each keeps its own options (e.g. deepResearch / read-only)
+      const extraTurns = (t.turns || []).slice(1).filter((x) => String(x?.text || "").trim());
+      if (extraTurns.length) {
+        const list = this.messageQueues.get(tid) || [];
+        for (let i = extraTurns.length - 1; i >= 0; i--) {
+          if (list.length < MESSAGE_QUEUE_MAX) {
+            const xt = extraTurns[i];
+            list.unshift(this.newQueueItem({ text: xt.text, prompt: xt.text, meta: { updateAutoResume: true }, options: xt.options || {} }));
+          }
+        }
+        if (list.length) this.messageQueues.set(tid, list);
+      }
+      const prompt = buildUpdateResumePrompt(t);
+      const options = t.turns?.[0]?.options || {};
+      const n = (t.bees || []).length; const qn = (t.queued || []).length;
+      const what = [prompt ? (n ? `${n} bee${n === 1 ? "" : "s"}` : (t.turns?.[0]?.stage === "review" ? "the pending review" : "the interrupted turn")) : "", qn ? `${qn} queued message${qn === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+      const text = note || `Hivemind restarted for an update — automatically resuming ${what || "your work"}.`;
+      try { this.store.addMessage(tid, { role: "system", text: proto === "end_now" ? `${text} END NOW is on, so it waits until you start work again.` : text, meta: { updateAutoResume: true } }); } catch { /* notice only */ }
+      if (prompt) {
+        const blockedByCardsOrHold = this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid) || this.isQueueHeld(tid);
+        if (proto === "end_now" || this.isThreadBusy(tid) || thread.pendingApproval || blockedByCardsOrHold) {
+          const list = this.messageQueues.get(tid) || [];
+          list.unshift(this.newQueueItem({ text: "Resume the work interrupted by the update", prompt, meta: { updateAutoResume: true }, options }));
+          this.messageQueues.set(tid, list);
+        } else {
+          this.handleMessage(tid, prompt, options).catch((e) => this.emit("error", { threadId: tid, error: `update auto-resume failed: ${String(e?.message || e)}` }));
+        }
+      }
+      if (proto === "end_now" && this.messageQueues.get(tid)?.length) { this.heldQueues.add(tid); this.protocolHeldQueues.add(tid); }
+      else if (!prompt && !t.held) this.drainQueue(tid);
+      this.emitQueue(tid);
+      resumed.push(tid);
+    }
+    if (inProcess) for (const tid of [...this.messageQueues.keys()]) this.drainQueue(tid);
+    return { resumed };
   }
 
   // ------------------------------------------------ v1.2.15 inline permission requests (Hivemind's own gates only)
@@ -2949,8 +3128,9 @@ export class Orchestrator {
   }
 
   /** v1.2.15: a running turn of a thread ({ stopped } is set by the chat-box Stop). */
-  beginTurn(threadId) {
-    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now() };
+  beginTurn(threadId, { text = null, options = null } = {}) {
+    // v2.1.4: text / options let an update restart resume this exact turn
+    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options };
     const set = this.turns.get(threadId) || new Set();
     set.add(turn); this.turns.set(threadId, set);
     return turn;
@@ -3064,7 +3244,13 @@ export class Orchestrator {
    */
   async handleMessage(threadId, text, options = {}) {
     if (options.draftToNotes === true) return this.handleMessageTurn(threadId, text, options);
-    const turn = this.beginTurn(threadId);
+    // v2.1.4 pause-for-update: a turn started meanwhile (scheduler, timers) waits and runs after the restart
+    if (this.updateHold) {
+      this.noteUpdateHeld(threadId, { turn: { key: `h_${randomUUID().slice(0, 8)}`, text, options } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "update_pending" });
+      return { ok: false, held: "update", dispatched: 0 };
+    }
+    const turn = this.beginTurn(threadId, { text, options });
     this.markBusy(threadId, 1);
     try { return await this.handleMessageTurn(threadId, text, options, turn); }
     finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); }
@@ -3571,7 +3757,7 @@ export class Orchestrator {
   failureWake({ threadId, project, userText, context, turn }) {
     const reviews = [];
     const onSettled = (r, { pending }) => {
-      if (!threadId || pending <= 0 || !isFailedResult(r) || turn?.stopped) return;
+      if (!threadId || pending <= 0 || !isFailedResult(r) || turn?.stopped || this.updateHold) return;
       if (this.store.getProtocol() === "end_now") return;
       r.earlyReviewed = true;
       reviews.push(this.failureReview({ threadId, project, result: r, userText, context, turn, pending }).catch((e) => {
@@ -3628,6 +3814,13 @@ export class Orchestrator {
       this.linkCheckpoint(threadId, cp, msg);
     };
 
+    // v2.1.4 pause-for-update: the review is the next step - it waits; the review resumes after the update restart
+    if (this.updateHold) {
+      cpNote();
+      this.noteUpdateHeld(threadId, { turn: { key: turn?.id, text: turn?.text || userText, options: turn?.options || {}, stage: "review" } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "update_pending" });
+      return { ok: false, dispatched: results.length, reviewed: false, reason: "update_pending" };
+    }
     // Mandatory Queen review after workers finish (skipped only under end_now).
     if (this.store.getProtocol() === "end_now") {
       cpNote();
@@ -3799,6 +3992,34 @@ export class Orchestrator {
 const stepsMeta = (parsed) => (parsed.steps.length ? { stepChecklist: { live: false, steps: parsed.steps } } : {});
 
 /** v1.2.15: the message options a permission retry may carry (never draft / scheduled / internal flags). */
+/**
+ * v2.1.4: the prompt that resumes a thread's work after an update restart (null when only queued messages wait).
+ * It names the original request and every bee to re-dispatch, so Queen Bee re-plans the unfinished steps.
+ */
+export function buildUpdateResumePrompt(t) {
+  const firstTurn = (t?.turns || []).find((x) => String(x?.text || "").trim()) || null;
+  const bees = (t?.bees || []).filter((b) => String(b.task || "").trim());
+  if (!firstTurn && !bees.length) return null;
+  if (firstTurn?.stage === "review" && !bees.length) {
+    return [
+      "Hivemind restarted to install an update right after the bees finished their work. Do NOT re-plan or redo completed steps: review the worker results already posted in this thread, verify outcomes, and dispatch follow-up work only if something is still missing.",
+      "",
+      "Original request for context:",
+      String(firstTurn.text).trim(),
+    ].join("\n");
+  }
+  const lines = ["Hivemind restarted to install an update while this work was in progress. Pick up exactly where it stopped: check the project first (some edits may already be in place) and do not redo finished steps."];
+  if (firstTurn) lines.push("", "Original request:", String(firstTurn.text).trim());
+  if (bees.length) {
+    lines.push("", "Bees to re-dispatch (stopped mid-step or never started):");
+    for (const b of bees.slice(0, 30)) {
+      const how = [b.taskType, [b.providerId, b.model].filter(Boolean).join("/"), b.readOnly ? "read-only" : "writable", b.state === "interrupted" ? "interrupted" : "not started"].filter(Boolean).join(", ");
+      lines.push(`- ${b.name ? `${b.name} — ` : ""}(${how}): ${String(b.task).replace(/\s+/g, " ").trim()}`);
+    }
+  }
+  return lines.join("\n");
+}
+
 function retryOptions(o) {
   const out = {};
   if (o?.webSearch === true) out.webSearch = true;

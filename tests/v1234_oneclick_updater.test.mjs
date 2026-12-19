@@ -345,10 +345,13 @@ describe("what the user sees", () => {
     assert.match(aboutHtml({ version: "1.3.0" }), /data-au-check[^>]*>Check for updates<[\s\S]*data-au-go[^>]* hidden/);
   });
 
-  test("bees still working: asks first, then downloads", () => {
+  // v2.1.4: replaced the "Update now?" confirm box - with bees working the server pauses new work and the card offers
+  // Restart now / Cancel (full behaviour: tests/v214_update_pause_resume.test.mjs)
+  test("bees still working: no confirm box; the server pauses and the card offers Restart now / Cancel", () => {
     const ui = read("web", "update_ui.js");
-    assert.match(read("web", "app.js"), /confirmStart:[\s\S]{0,200}status === "working"[\s\S]{0,120}confirmBox\(/);
-    assert.ok(ui.indexOf("await confirmStart()") > 0 && ui.indexOf("await confirmStart()") < ui.indexOf('"/api/updates/install"'));
+    assert.doesNotMatch(read("web", "app.js"), /confirmStart:[\s\S]{0,200}status === "working"[\s\S]{0,120}confirmBox\(/);
+    assert.match(ui, /if \(p\?\.stage === "pending"\) pending\(/);
+    assert.match(ui, /data-upd="restart">Restart now<\/button><button type="button" data-upd="cancel">Cancel</);
   });
 });
 

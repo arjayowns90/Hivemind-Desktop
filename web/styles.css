@@ -3004,6 +3004,12 @@ body[data-palette="light"] .step-card .sc-row:is([data-status="pending"], [data-
 @keyframes upd-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 .upd-detail { color: #a3acba; font-size: 11.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .upd-card.err .upd-title { color: #fca5a5; }
+.upd-card.pend .upd-title { line-height: 1.35; }
+.upd-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.upd-acts button { padding: 3px 10px; border: 1px solid rgba(255,255,255,.16); border-radius: 6px; background: transparent; color: inherit; font-size: 11.5px; cursor: pointer; }
+.upd-acts button:hover { background: rgba(255,255,255,.08); }
+.upd-acts button[data-upd="restart"] { border-color: var(--accent, #f5b942); color: var(--accent, #f5b942); }
+.upd-acts button:disabled { opacity: .55; cursor: default; }
 .update-pill:disabled { opacity: .55; cursor: default; }
 .about-upd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
 @media (prefers-reduced-motion: reduce) { .step-card.live .sc-row svg, .upd-bar.ind i, .upd-card { animation: none !important; } }

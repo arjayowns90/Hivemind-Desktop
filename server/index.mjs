@@ -33,6 +33,7 @@ import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.m
 import { compactMessages } from "./context_meter.mjs";
 import { createUpdateChecker, parseRepo, UPDATE_CACHE_MS } from "./updater.mjs";
 import { createUpdateInstaller } from "./update_installer.mjs";
+import { createUpdateGate } from "./update_gate.mjs";
 import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO } from "./model_updater.mjs";
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
@@ -332,7 +333,9 @@ export async function startServer({
   // v2.0 Pass 1B: a restore staged by POST /api/backup/restore is applied here, before anything opens the data.
   const stagedRestore = await applyStagedRestore(dataDir);
   const resolvedStorage = resolveStorageMode(storage, process.env, "sqlite");
-  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => broadcast(type, data) });
+  // v2.1.4 pause-for-update gate (created once the orchestrator exists): every worker change lets it check "0 working"
+  let updateGate = null;
+  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => { broadcast(type, data); if (type === "worker") updateGate?.check(); } });
   // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
   const importAttDir = path.join(dataDir, "attachments");
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
@@ -593,8 +596,8 @@ export async function startServer({
   // v1.3.5: periodic conditional GitHub Releases check (5 min cache, ETag 304 = 0 quota) + live SSE push to all windows.
   const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), allowCustomRepo, ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
   // v1.2.34 one-click update: downloads + installs only on the user's click (POST /api/updates/install).
-  const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => broadcast("update_progress", p), requestExit, ...updateInstallOptions });
-  const updateView = (st) => ({ ...st, install: updateInstaller.progress() });
+  const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => { broadcast("update_progress", p); updateGate?.onProgress(p); }, requestExit, ...updateInstallOptions });
+  const updateView = (st) => ({ ...st, install: updateInstaller.progress(), pending: updateGate?.view() || null });
   let lastBroadcastUpdateKey = "";
   const pushUpdateStatus = (st) => {
     if (!st) return;
@@ -737,6 +740,8 @@ export async function startServer({
     },
     ...guardOptions,
   });
+  // v2.1.4: Update with bees working waits for them (or "Restart now"), saves what to resume, then installs + restarts.
+  updateGate = createUpdateGate({ orchestrator, store, installer: updateInstaller, emit: (v) => broadcast("update_pending", v) });
 
   // v1.2.8 Live CLI Folder Sync (read-only on the CLI folders; first pass ~1.5 s after startup, after the one-time import).
   const liveSync = liveSyncOptions === false ? null : new LiveSync({
@@ -1697,8 +1702,13 @@ export async function startServer({
         const st = await updates.check({ force: url.searchParams.get("force") === "1", manual: url.searchParams.get("manual") === "1" });
         return send(res, 200, pushUpdateStatus(st));
       }
-      if (m === "POST" && p === "/api/updates/install") { await readBody(req, 1024); return send(res, 202, updateInstaller.install()); }
-      if (m === "POST" && p === "/api/updates/cancel") { await readBody(req, 1024); return send(res, 200, updateInstaller.cancel()); }
+      // v2.1.4: with bees working, install pauses new work and waits (stage "pending"); restart-now / cancel resolve it
+      if (m === "POST" && p === "/api/updates/install") { await readBody(req, 1024); return send(res, 202, updateGate.request()); }
+      if (m === "POST" && p === "/api/updates/restart-now") { await readBody(req, 1024); return send(res, 202, await updateGate.restartNow()); }
+      if (m === "POST" && p === "/api/updates/cancel") {
+        await readBody(req, 1024);
+        return send(res, 200, updateGate.view().pending ? updateGate.cancel() : updateInstaller.cancel());
+      }
       if (m === "POST" && p === "/api/updates/settings") {
         const body = await readBody(req, 4 * 1024);
         const s = store.setUpdateSettings(body, { allowCustomRepo });
@@ -2615,6 +2625,14 @@ export async function startServer({
   });
   boundPort = server.address().port;
   liveSync?.start();
+  // v2.1.4: work interrupted by an update restart resumes once (the payload is cleared before anything is dispatched)
+  setImmediate(() => {
+    if (closed) return;
+    try {
+      const r = updateGate.resumeOnBoot({ stagedRestore });
+      if (r) broadcast("update_resumed", r);
+    } catch (e) { broadcast("error", { error: `update auto-resume failed: ${String(e?.message || e)}` }); }
+  });
   workTimers?.start(); // v1.2.29: a timer that came due while HMD was closed / the PC slept fires right now
   // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
   if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
@@ -2628,6 +2646,11 @@ export async function startServer({
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
     try { voiceModels.close(); await sherpa.stop(); } catch { /* best effort: v1.2.34 never leave the hidden voice worker running */ }
+    try {
+      const prog = updateInstaller.progress?.();
+      if (prog?.stage === "installing" || prog?.restart === true) updateGate?.syncCaptured?.();
+    } catch { /* best effort */ }
+    try { updateGate?.dispose?.(); } catch { /* prevent recover() during shutdown */ }
     try { updateInstaller.cancel(); } catch { /* no download running */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
     if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }

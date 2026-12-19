@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.4
+
+**Automatic Full-Context Upgrade for Existing Chats & Dynamic Update Pause-and-Resume**
+- **Automatic legacy-chat context migration:** On first launch (for both SQLite `hivemind.db` and legacy `state.json`, as well as any older restored backup), Hivemind Desktop now automatically backs up your database and resets stale pre-full-context CLI session pointers (`cliSessions`, `queenCtxHash`, and non-archive `resumeSessionId`) on existing chats without losing a single message, pin, checkpoint, or untouched imported archive. Every upgraded chat now packs its full thread history into the full Context budget on its next reply instead of staying stuck resuming an old truncated 12-message session.
+- **Hardened imported-thread session fallback:** Imported threads that already have Hivemind replies no longer fall back to their old pre-Hivemind native `resumeSessionId` when CLI sessions are cleared.
+- **Dynamic Update pause-and-auto-resume:** Clicking **Update** while bees are actively working now pauses new steps and shows an in-app waiting card (*"Active bees still working — will update once the next step completes"*) with a live worker count, **Restart now** (stops active bees, saves protocol/tasks/queued follow-ups, installs immediately, and auto-resumes on reopen), and **Cancel** (resumes held work cleanly). With 0 working bees, updates still install immediately.
+
 ## v2.1.3
 
 **3D AI Head Flicker-Free Sidebar & Window Resizing**

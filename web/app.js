@@ -3369,6 +3369,7 @@ function queueWaitText(pausedBy) {
   if (pausedBy === "choice") return "your queued messages wait until you answer or dismiss Queen Bee's question (or click Send now)";
   if (pausedBy === "permission") return "your queued messages wait until you allow or deny the request (or click Send now)";
   if (pausedBy === "plan") return "your queued messages wait until you approve or reject the plan";
+  if (pausedBy === "update") return "your queued messages wait for the update restart, then send automatically";
   return "your queued messages wait until you click Send now or send a new message";
 }
 async function stopThread(tid = S.threadId) {
@@ -4904,6 +4905,8 @@ function connect() {
     }
   });
   on("update_progress", (d) => { if (!POPOUT) updateUi.progress(d); }); // v1.2.34 one-click update
+  on("update_pending", (d) => { if (!POPOUT) updateUi.pending(d); }); // v2.1.4 waiting for working bees (Restart now / Cancel)
+  on("update_resumed", (d) => { if (!POPOUT && d?.resumed?.length) toast(`Updated — resumed work in ${d.resumed.length} chat${d.resumed.length === 1 ? "" : "s"}`, { ms: 3200 }); });
   on("update_status", (d) => { if (!POPOUT) renderUpdatePill(d); }); // v1.3.5 live SSE push when a new release lands
   on("planned", () => loadPlanned());
   // v1.2.29 Start / Stop Work timers: live strip updates + a toast and desktop notification when one fires
@@ -5364,10 +5367,7 @@ async function copyHandoffPrompt(t) {
 const updateUi = createUpdateUi({
   button: $("#updatePill"), api, toast, quit: () => quitForUpdate(),
   openRelease: async () => { try { await api("/api/updates/open", {}); toast("This release has no Windows installer — opened its page instead", { ms: 2600 }); } catch (e) { failToast(e); } },
-  confirmStart: async () => {
-    const n = (S.st?.workers || []).filter((w) => w.status === "working").length;
-    return !n || confirmBox({ title: "Update now?", text: `${n} bee${n === 1 ? " is" : "s are"} still working. Hivemind restarts to update, which stops ${n === 1 ? "it" : "them"}.`, ok: "Update and restart", danger: false });
-  },
+  // v2.1.4: no confirm box - with bees working the server pauses new work and the card offers Restart now / Cancel
 });
 /** The update helper waits for this app to exit, installs and opens it again (a plain browser tab just waits). */
 async function quitForUpdate() {

@@ -268,8 +268,22 @@ export function createUpdateInstaller({
     } finally { ac = null; }
   }
 
+  /** Throws (409) when there is nothing safe to install; else the update checker's status. Starts nothing. */
+  function preflight() {
+    if (platform !== "win32") throw httpError(409, "one-click updates are for the Windows app - use the release page instead");
+    const st = getStatus() || {};
+    if (!st.updateAvailable || !st.latest) throw httpError(409, "no newer version is known yet - check for updates first");
+    if (!/^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]{1,40})?$/.test(st.latest)) throw httpError(409, "the release has an unexpected version number");
+    if (!st.assetUrl || !safeAssetUrl(st.assetUrl, st.repo)) throw httpError(409, "this release has no Windows installer");
+    return st;
+  }
+
   return {
     progress: () => ({ ...state }),
+    /** v2.1.4 pause-for-update: the same checks as install(), without starting anything (the gate asks before pausing). */
+    preflight,
+    /** Is a download / install running right now (a second click must not start another one)? */
+    busy: () => ACTIVE.has(state.stage) && state.stage !== "staged",
     /** v1.3.30: the verified installer waiting for the shell (seamless mode only), else null. */
     staged: () => (staged ? { ...staged } : null),
     /** Resolves when the running job (if any) has settled. */
@@ -281,11 +295,7 @@ export function createUpdateInstaller({
       // helper path, so the in-app Update button can never get stuck on "staged".
       const restage = state.stage === "staged" && !seamless;
       if (ACTIVE.has(state.stage) && !restage) return { ...state };
-      if (platform !== "win32") throw httpError(409, "one-click updates are for the Windows app - use the release page instead");
-      const st = getStatus() || {};
-      if (!st.updateAvailable || !st.latest) throw httpError(409, "no newer version is known yet - check for updates first");
-      if (!/^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]{1,40})?$/.test(st.latest)) throw httpError(409, "the release has an unexpected version number");
-      if (!st.assetUrl || !safeAssetUrl(st.assetUrl, st.repo)) throw httpError(409, "this release has no Windows installer");
+      const st = preflight();
       ac = new AbortController(); cancelled = false; lastEmit = 0;
       set({ stage: "downloading", pct: 0, downloadedBytes: 0, totalBytes: st.assetSize || 0, version: st.latest, error: null, restart: false });
       if (staged?.stageDir) rmTree(staged.stageDir);
