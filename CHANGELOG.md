@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.0.0
+
+**SQLite Local Database, Interactive 2D/3D Animated Honeycomb AI Head, Encrypted Backup & Sync, Everyday UX Upgrades, Multi-Agent Workflows, Local Plugins, Remote Companion & Cross-Platform Foundation**
+- **Local SQLite Database (default storage):** Replaces the single `state.json` file with a local WAL + FTS5 SQLite database (`hivemind.db`) with automatic verified one-time migration (saving `state.json.pre-v2-backup.bak`), instant full-text search, worker-thread online backups, and safe downgrade protection.
+- **Interactive Animated AI Head (2D & Full 3D WebGL2):** Optional chat-backdrop AI head formed from 74,000 ultra-fine cantitruncated cubic honeycomb shapes emerging from a borderless scattered halo — available in both **Lightweight 2D** and **Full 3D (Interactive WebGL2)** modes, with smooth live lip-sync (voice mode + incoming replies), natural idle expressions (blinking, winking, smiling, lip-biting, looking around), glowing eye & inner-mouth cracks, slow deep breathing waves, 4 independent color pickers, and 5 live 3D **Shape Material** finishes (**Brushed Metal**, **Glossy**, **Matte**, **Frosted Glass**, **Clear Glass**).
+- **Encrypted Backup & Folder Sync:** One-click password-encrypted `.hmdbackup` export, inspect, and staged restart-safe restore for chats, settings, learned spelling words, bookmarks, and password vault, plus immutable folder sync.
+- **Everyday UX Upgrades:** Fixed Markdown tables, collapsible long code/text blocks & preview cards, Built-in Browser tab groups & scoped ad/tracker blocking, inline diff comments, collapsible Live Usage Ledger, saved multi-step workflows, and safe auto-port worktree previews.
+- **Multi-Agent, CLIs & Local Plugins:** Optional read-only worker handoff notes & unified file claims, `/batch <instruction> :: a, b, c` fan-out planner, Kanban board view with branch-confirmed worktree merges, opt-in CLI/model update watcher, pooled multi-account usage readouts, experimental extra CLI adapters, and commit-pinned sandboxed local plugins.
+- **Remote Companion, Peer Sync & Cross-Platform Foundation:** Opt-in local/LAN Remote Companion web UI (OFF by default, 6-digit pairing PIN, approve-only command tickets, zero access to `/api/*` or raw shell), project-scoped peer board sync, and macOS/Linux build & shell portability foundation.
+
 ## v1.3.12
 
 **Options Nested Tree (Layout A1), Tab-Free Right Sidebar Modules (Concept 2), Chat Worker Controls, Capability-First Routing & Browser Upgrades**

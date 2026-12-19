@@ -22,7 +22,7 @@ function artifact(target, overrides = {}) {
   return {
     target,
     filename: `Hivemind-Desktop-${target}.${ext}`,
-    url: `https://example.com/releases/v2.0.0/Hivemind-Desktop-${target}.${ext}`,
+    url: `https://example.com/releases/v9.8.7/Hivemind-Desktop-${target}.${ext}`,
     sha256: SHA,
     sizeBytes: 1024,
     ...overrides,
@@ -31,8 +31,8 @@ function artifact(target, overrides = {}) {
 
 function baseInput(overrides = {}) {
   return {
-    version: "2.0.0",
-    tag: "v2.0.0",
+    version: "9.8.7",
+    tag: "v9.8.7",
     commit: "abc1234",
     notes: "Release notes",
     publishedAt: "2026-12-18T00:00:00.000Z",
@@ -49,8 +49,8 @@ test("PLATFORM_TARGETS is the frozen 4-target list", () => {
 test("buildReleaseManifest covers all 4 targets; non-Windows default to preview", () => {
   const m = buildReleaseManifest(baseInput());
   assert.equal(m.schemaVersion, 1);
-  assert.equal(m.version, "2.0.0");
-  assert.equal(m.tag, "v2.0.0");
+  assert.equal(m.version, "9.8.7");
+  assert.equal(m.tag, "v9.8.7");
   assert.deepEqual(Object.keys(m.platforms), [...PLATFORM_TARGETS]);
   assert.equal(m.platforms["windows-x86_64"].preview, false);
   assert.equal(m.platforms["darwin-aarch64"].preview, true);
@@ -74,7 +74,7 @@ test("explicit preview override is respected", () => {
 test("rejects bad semver, mismatched tag, bad commit", () => {
   assert.throws(() => buildReleaseManifest(baseInput({ version: "2.0", tag: "v2.0" })), /semver/);
   assert.throws(() => buildReleaseManifest(baseInput({ tag: "v2.0.1" })), /tag must equal/);
-  assert.throws(() => buildReleaseManifest(baseInput({ tag: "2.0.0" })), /tag must equal/);
+  assert.throws(() => buildReleaseManifest(baseInput({ tag: "9.8.7" })), /tag must equal/);
   assert.throws(() => buildReleaseManifest(baseInput({ commit: "xyz" })), /commit/);
 });
 
