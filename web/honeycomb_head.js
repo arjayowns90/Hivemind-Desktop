@@ -239,8 +239,8 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
       const winkTarget = s.idleType === "wink" ? idleW : 0;
       const smileTarget = s.idleType === "smile" ? idleW : (isSpeaking ? 0.15 : 0);
       const lipBiteTarget = s.idleType === "lipbite" ? idleW : 0;
-      const lookYawTarget = s.idleType === "look_left" ? -0.22 * idleW : s.idleType === "look_right" ? 0.22 * idleW : nodYaw;
-      const lookPitchTarget = (s.idleType === "look_left" || s.idleType === "look_right") ? 0.035 * idleW : nodPitch;
+      const lookYawTarget = s.idleType === "look_left" ? -0.32 * idleW : s.idleType === "look_right" ? 0.32 * idleW : nodYaw;
+      const lookPitchTarget = (s.idleType === "look_left" || s.idleType === "look_right") ? 0.045 * idleW : nodPitch;
       if (winkTarget > 0.2) blinkTarget = 0; // never fight a wink with a double-eye blink
 
       // Frame-rate-independent silky easing (identical smooth cadence at 60 FPS in 3D and ~7 Hz in 2D!)
@@ -486,7 +486,10 @@ uniform int uState;
 uniform float uAudio;
 uniform float uDepthMax;
 uniform vec2 uPointer;
-uniform float uBreathingWave; // 0 = static gap, 1 = flowing 0.5 - 2.5 mm breathing gap wave
+uniform vec2 uWake;           // x = radial wake energy from head turn/speech (0..1), y = signed head yaw
+uniform vec4 uYawTrail;       // lagged head yaw [now, -140ms, -280ms, -450ms] for neighbor-to-neighbor elastic tug
+uniform vec4 uPitchTrail;     // lagged head pitch [now, -140ms, -280ms, -450ms]
+uniform float uBreathingWave; // 0 = static gap, 1 = flowing water-wave gap & ripple motion
 uniform sampler2D uExprTex;   // RGBA8 1024-wide texture: 6 facial expression delta slots per front cell
 uniform float uExprCount;     // front head cell count (> 0 when human_head_exprs.bin is loaded)
 uniform float uExprScale;     // max displacement in mold metres
@@ -513,6 +516,12 @@ vec3 fetchExpr(int base, int ch) {
   vec3 raw = texelFetch(uExprTex, ivec2(slot & 1023, slot >> 10), 0).xyz;
   return ((raw * 255.0 - 128.0) / 127.0) * uExprScale;
 }
+float sampleTrail(vec4 tr, float lag) {
+  float s = clamp(lag, 0.0, 1.0) * 3.0;
+  if (s < 1.0) return mix(tr.x, tr.y, s);
+  if (s < 2.0) return mix(tr.y, tr.z, s - 1.0);
+  return mix(tr.z, tr.w, s - 2.0);
+}
 void main() {
   vec3 centre = aInst.xyz - uCenter;
   bool isInterior = aSurf.w < -1e-6;
@@ -521,27 +530,37 @@ void main() {
     vec3 eDisp = vec3(0.0);
     if (uExprA.x > 0.001) eDisp += uExprA.x * fetchExpr(eBase, 0);
     if (uExprA.y > 0.001) eDisp += uExprA.y * fetchExpr(eBase, 1);
-    if (uExprA.z > 0.001) eDisp += uExprA.z * fetchExpr(eBase, 2);
-    if (uExprA.w > 0.001) eDisp += uExprA.w * fetchExpr(eBase, 3);
+    // Keep blink & wink vertex motion super soft & subtle (no collapsing eye socket / folding brow)
+    if (uExprA.z > 0.001) eDisp += (uExprA.z * 0.28) * fetchExpr(eBase, 2);
+    if (uExprA.w > 0.001) eDisp += (uExprA.w * 0.34) * fetchExpr(eBase, 3);
     if (uExprB.x > 0.001) eDisp += uExprB.x * fetchExpr(eBase, 4);
     if (uExprB.y > 0.001) eDisp += uExprB.y * fetchExpr(eBase, 5);
     centre += eDisp;
   }
-  // Organic wide radial dispersion for outer blown-apart halo pieces (aSurf.w > 0.0045) so scattered shapes
-  // drift wide across the full chat backdrop with zero straight cutoff border, leaving the crisp face & solid interior 100% intact.
+  // Organic wide 3D dispersion for outer blown-apart back pieces (aSurf.w > 0.0045): dispersed deeply in X, Y AND Z
+  // so they float as a true 3D atmospheric cloud behind the head (never a flat perpendicular plane).
   float halo = isInterior ? 0.0 : smoothstep(0.0045, 0.0115, aSurf.w);
+  float rSeed = 0.0;
+  float aSeed = 0.0;
   if (halo > 0.001) {
-    float rSeed = hash13(aInst.xyz + vec3(7.13, 3.71, 1.93));
-    float aSeed = hash13(aInst.xyz + vec3(2.41, 9.17, 5.29)) * 6.2831853;
-    float spread = halo * (0.20 + 1.15 * rSeed * rSeed);
-    centre.xy += centre.xy * spread + vec2(cos(aSeed), sin(aSeed)) * (0.045 * halo * rSeed);
-    centre.z -= 0.035 * halo * rSeed;
+    rSeed = hash13(aInst.xyz + vec3(7.13, 3.71, 1.93));
+    aSeed = hash13(aInst.xyz + vec3(2.41, 9.17, 5.29)) * 6.2831853;
+    float zSeed = hash13(aInst.xyz + vec3(5.37, 1.49, 8.83));
+    float spread = halo * (0.18 + 1.10 * rSeed * rSeed);
+    centre.xy += centre.xy * spread + vec2(cos(aSeed), sin(aSeed)) * (0.042 * halo * rSeed);
+    centre.z -= halo * (0.022 + 0.135 * zSeed);
   }
-  // slow, deep breathing wave flowing calmly across the head + frayed sheet (~13s per full breath cycle)
-  const float waveSpeed = 0.48;
+  // Fluid multi-directional water-waves rolling continuously across the head + floating back cloud
+  const float waveSpeed = 1.65;
   float wave = 0.5 + 0.5 * sin(centre.y * 18.0 + centre.x * 11.0 - uTime * waveSpeed + 0.6 * sin(centre.x * 22.0 - uTime * 0.25));
+  float crossWave = 0.5 + 0.5 * sin(centre.x * 15.0 - centre.y * 13.0 + uTime * 1.15 + 0.7 * cos(centre.y * 19.0 - uTime * 0.85));
+  float rDist = length(centre.xy);
+  // Outward travelling wake ripple radiating from the moving front head into the stationary floating back cloud
+  float wakeEnv = exp(-rDist * 2.2) * uWake.x;
+  float wakeWave = sin(rDist * 30.0 - uTime * 4.6 - uWake.y * centre.x * 12.0) * wakeEnv;
+  float fluidWave = clamp(wave * 0.62 + crossWave * 0.38 + wakeWave * 0.35 * (0.35 + 0.65 * halo), 0.0, 1.0);
   float breathing = step(0.5, uBreathingWave);
-  float pieceScale = mix(uCellScale, uEdgeLen * mix(${BREATHING_SCALE_TIGHT.toFixed(2)}, ${BREATHING_SCALE_OPEN.toFixed(2)}, wave), breathing);
+  float pieceScale = mix(uCellScale, uEdgeLen * mix(${BREATHING_SCALE_TIGHT.toFixed(2)}, ${BREATHING_SCALE_OPEN.toFixed(2)}, fluidWave), breathing);
   // Bright eye-white region: widen honeycomb cracks right over both eyes so intense glow pops out cleanly,
   // dimming naturally behind her closed eyelids during blink (both eyes) and wink (left eyelid).
   float eyeGlow = 0.0;
@@ -552,8 +571,13 @@ void main() {
     float sR = smoothstep(1.30, 0.05, dot(dR, dR));
     float pL = smoothstep(0.0040, 0.0018, length(aInst.xy - vec2(-0.0313, 0.0158)));
     float pR = smoothstep(0.0040, 0.0018, length(aInst.xy - vec2( 0.0313, 0.0158)));
-    float openL = clamp(1.0 - uExprA.z * 0.94, 0.06, 1.0);
-    float openR = clamp(1.0 - max(uExprA.z, uExprA.w) * 0.94, 0.06, 1.0);
+    float blinkL = clamp(uExprA.z, 0.0, 1.0);
+    float blinkR = clamp(max(uExprA.z, uExprA.w), 0.0, 1.0);
+    // Smooth top-down eyelid curtain across the glowing eye slit (eyelid glides softly shut without caving the eye frame)
+    float lidCutL = smoothstep(0.0218 - blinkL * 0.0135, 0.0185 - blinkL * 0.0135, aInst.y);
+    float lidCutR = smoothstep(0.0218 - blinkR * 0.0135, 0.0185 - blinkR * 0.0135, aInst.y);
+    float openL = lidCutL * clamp(1.0 - blinkL * 0.85, 0.08, 1.0);
+    float openR = lidCutR * clamp(1.0 - blinkR * 0.85, 0.08, 1.0);
     float scleraMask = max(sL * openL, sR * openR);
     pieceScale *= (1.0 - 0.13 * scleraMask);
     eyeGlow = max(sL * openL * (1.0 - 0.65 * pL), sR * openR * (1.0 - 0.65 * pR));
@@ -569,29 +593,70 @@ void main() {
   pieceScale *= (1.0 - 0.35 * outerRad);
   vec3 local = rot45(aPos, aInst.w) * pieceScale;
   vec3 n = rot45(aNormal, aInst.w);
+  // Subtle liquid facet tilt as wave crests roll through each piece, so light shimmers across the shapes like water
+  float tiltA = (fluidWave - 0.5) * 0.24 * breathing * (isInterior ? 0.35 : (1.0 + 0.8 * halo));
+  float tiltB = (crossWave - 0.5) * 0.20 * breathing * (isInterior ? 0.35 : (1.0 + 0.8 * halo));
+  float ca = cos(tiltA); float sa = sin(tiltA);
+  float cb = cos(tiltB); float sb = sin(tiltB);
+  local = vec3(local.x * ca + local.z * sa, local.y, -local.x * sa + local.z * ca);
+  local = vec3(local.x, local.y * cb - local.z * sb, local.y * sb + local.z * cb);
+  n = vec3(n.x * ca + n.z * sa, n.y, -n.x * sa + n.z * ca);
+  n = vec3(n.x, n.y * cb - n.z * sb, n.y * sb + n.z * cb);
   float depthN = isInterior ? 0.0 : clamp(max(aSurf.w / max(uDepthMax, 1e-6), outerRad * 1.15), 0.0, 1.0);
   float h = centre.y * 3.0;
   float push = 0.0; float glow = 0.0; float amp = 1.0;
-  if (uState == 0) { glow = 0.08 + 0.06 * sin(uTime * 0.42 + h); }
+  if (uState == 0) { glow = 0.08 + 0.08 * sin(uTime * 0.9 + h); }
   else if (uState == 1) { float rip = sin(length(centre.xy) * 18.0 - uTime * 2.4); glow = 0.18 + 0.14 * rip; push = 0.004 * rip; amp = 1.0 + 0.8 * max(rip, 0.0); }
   else if (uState == 2) { float band = smoothstep(0.12, 0.0, abs(fract(uTime * 0.22) * 2.0 - 1.0 - centre.y * 2.0)); glow = 0.1 + 0.6 * band; }
-  else if (uState == 3) { float sh = sin(uTime * 1.1 + dot(aInst.xyz, vec3(41.0, 23.0, 17.0))); glow = 0.2 + 0.25 * max(sh, 0.0); amp = 1.0 + 0.5 * max(sh, 0.0); }
-  else if (uState == 4) { float sweep = fract(uTime * 0.24 + centre.x * 1.5); glow = 0.15 + 0.45 * smoothstep(0.92, 1.0, sweep); push = 0.002 * sweep; amp = 1.0 + 0.6 * smoothstep(0.85, 1.0, sweep); }
-  else if (uState == 5) { float w = sin(uTime * 1.1 - h * 1.2) * 0.5 + 0.5; glow = 0.14 + 0.30 * uAudio * w; push = 0.0012 * uAudio * w; amp = 1.0 + 0.25 * uAudio * w; }
-  else { glow = 0.05 + 0.05 * sin(uTime * 0.35); }
-  // independent per-piece float inside the gap: every cell gets its own hashed phase from its lattice centre
+  else if (uState == 3) { float sh = sin(uTime * 1.4 + dot(aInst.xyz, vec3(41.0, 23.0, 17.0))); glow = 0.2 + 0.25 * max(sh, 0.0); amp = 1.0 + 0.5 * max(sh, 0.0); }
+  else if (uState == 4) { float sweep = fract(uTime * 0.28 + centre.x * 1.5); glow = 0.15 + 0.45 * smoothstep(0.92, 1.0, sweep); push = 0.002 * sweep; amp = 1.0 + 0.6 * smoothstep(0.85, 1.0, sweep); }
+  else if (uState == 5) { float w = sin(uTime * 1.4 - h * 1.2) * 0.5 + 0.5; glow = 0.14 + 0.30 * uAudio * w; push = 0.0014 * uAudio * w; amp = 1.0 + 0.25 * uAudio * w; }
+  else { glow = 0.05 + 0.05 * sin(uTime * 0.5); }
+  // Continuous fluid bobbing & water-wave rise-and-fall (visible rolling motion across head + floating back cloud)
   float ph = hash13(aInst.xyz) * 6.2831853;
-  vec3 drift = vec3(sin(uTime * 0.42 + ph), sin(uTime * 0.34 + ph * 1.31), sin(uTime * 0.38 + ph * 2.17)) * (uDrift * amp * (isInterior ? 0.45 : 1.0));
+  float floatAmp = mix(0.00075, 0.0056, halo) * amp * (isInterior ? 0.30 : 1.0);
+  vec3 drift = vec3(
+    sin(uTime * 1.05 + ph + centre.y * 12.0),
+    sin(uTime * 0.86 + ph * 1.31 + centre.x * 10.0),
+    sin(uTime * 0.94 + ph * 2.17)
+  ) * floatAmp * breathing;
   glow *= (1.0 - 0.7 * depthN);
-  // the wave crest gently floats each piece outward along its baked surface normal (mold metres)
+  // Real travelling wave displacement along surface normal + outward wake ripple into back cloud
   vec3 breathe = aSurf.xyz * (${BREATHING_FLOAT} * wave * breathing * (isInterior ? 0.35 : 1.0));
-  vec3 world = (centre + drift + breathe + aSurf.xyz * (isInterior ? 0.0 : push) / max(uScale, 1e-6) + local) * uScale;
-  vec3 p = uModel * world;
-  vNormal = uModel * n;
-  vSurfNormal = uModel * aSurf.xyz;
-  vGlow = glow;
+  float rippleDisp = (fluidWave - 0.45) * mix(0.0055, 0.0125, halo) * breathing * (isInterior ? 0.35 : 1.0);
+  vec3 wakePush = vec3(
+    (rDist > 1e-4 ? (centre.x / rDist) : 0.0) * wakeWave * 0.0055 * halo,
+    (rDist > 1e-4 ? (centre.y / rDist) : 0.0) * wakeWave * 0.0055 * halo,
+    wakeWave * (0.0030 + 0.0105 * halo)
+  ) * breathing;
+  vec3 rippleVec = aSurf.xyz * rippleDisp + wakePush;
+  // Strictly decouple rigid head rotation to ONLY the front head (thin cloth-veil model):
+  // The back scattered veil stays 100% flat & calm in place (ZERO yaw/pitch tilt); as the face turns, pieces
+  // right next to her cheek and jaw softly drape & form subtle cloth creases that fade to 0 at the edges.
+  float notHalo = isInterior ? 1.0 : step(aSurf.w, 0.0040);
+  float frontHeadMask = notHalo * smoothstep(-0.020, 0.025, centre.z);
+  float dEdge = max(0.0, length(vec2(centre.x / 0.092, centre.y / 0.125)) - 0.80);
+  float lag = clamp(dEdge * 1.65, 0.0, 1.0);
+  float lagYaw = sampleTrail(uYawTrail, lag);
+  float lagPitch = sampleTrail(uPitchTrail, lag);
+  float tugWeight = (1.0 - frontHeadMask) * exp(-dEdge * 5.0) * (1.0 - smoothstep(0.38, 0.76, dEdge));
+  float sideCoord = clamp(centre.x / 0.09, -1.0, 1.0);
+  float turnSide = sideCoord * (lagYaw >= 0.0 ? 1.0 : -1.0);
+  // Subtle diagonal fabric crease where the turning face softly drapes the nearby veil (zero plane tilt in Z)
+  float veilCrease = sin(centre.y * 34.0 - abs(centre.x) * 24.0 + lagYaw * 6.0) * abs(lagYaw) * tugWeight * (0.55 + 0.45 * max(turnSide, 0.0));
+  vec3 elasticTug = vec3(
+    lagYaw * 0.018,
+    -lagPitch * 0.012 - abs(lagYaw) * 0.005,
+    veilCrease * 0.014
+  ) * tugWeight;
+  vec3 world = (centre + drift + breathe + rippleVec + elasticTug + aSurf.xyz * (isInterior ? 0.0 : push) / max(uScale, 1e-6) + local) * uScale;
+  vec3 pRot = uModel * world;
+  vec3 p = mix(world, pRot, frontHeadMask);
+  vNormal = normalize(mix(n, uModel * n, frontHeadMask));
+  vSurfNormal = normalize(mix(aSurf.xyz, uModel * aSurf.xyz, frontHeadMask));
+  vGlow = glow + (abs(wakeWave) * 0.40 + abs(veilCrease) * 0.55) * halo;
   vDepth = depthN;
-  vWave = wave * breathing;
+  vWave = fluidWave * breathing;
   vEyeGlow = eyeGlow;
   vMouthGlow = mouthGlow;
   vInterior = isInterior ? clamp(-aSurf.w / 0.025, 0.08, 1.0) : 0.0;
@@ -625,8 +690,8 @@ void main() {
   vec3 n = normalize(vNormal);                 // crisp metallic facet of this piece
   vec3 sn = normalize(vSurfNormal);            // baked facial contour normal of the mold
   vec3 L = normalize(uLightDir);
-  // Single dramatic top-right key light: strong highlights on lit face planes, deep moody shadow on the opposite side
-  vec3 shadeN = normalize(mix(n, sn, 0.62));
+  // Single dramatic top-right key light: crisp facets catch moving wave glints like ripples on water
+  vec3 shadeN = normalize(mix(n, sn, 0.48));
   float lamRaw = max(dot(shadeN, L), 0.0);
   float lam = mix(lamRaw, 0.24 + 0.76 * lamRaw, uMaterial.w);
   float contour = smoothstep(-0.20, 0.62, dot(sn, L));
@@ -645,11 +710,12 @@ void main() {
     vec3 dotMetal = uDotColor * (0.08 + 1.05 * lam) * carve * bodyWeight + uDotColor * (spec * 0.90);
     col = mix(col, dotMetal, 0.88);
   }
-  // Crack-only inner glow: strictly on grazing bevel faces & opened breathing-wave gaps (0.5 - 2.5 mm), never flat front faces
-  float bevel = pow(1.0 - max(n.z, 0.0), 2.2);
+  // Crack-only inner glow: surges visibly along rolling wave crests so liquid light glides across the gaps
+  float bevel = pow(1.0 - max(n.z, 0.0), 2.1);
   float sharpBevel = bevel * bevel;
-  float waveOpen = mix(0.55, 1.0, vWave * step(0.5, uBreathingWave));
-  float crack = sharpBevel * (0.65 + 1.85 * vWave * step(0.5, uBreathingWave)) + (0.08 * vGlow * sharpBevel);
+  float waveCrest = vWave * vWave;
+  float waveOpen = mix(0.50, 1.18, waveCrest * step(0.5, uBreathingWave));
+  float crack = sharpBevel * (0.50 + 2.30 * waveCrest * step(0.5, uBreathingWave)) + (0.12 * vGlow * sharpBevel);
   // Softly fade blown-apart outer back halo pieces smoothly toward dark so the scatter dissolves with zero hard edge
   float backFade = 1.0 - 0.82 * pow(vDepth, 1.35);
   col += uGlowColor * (crack * uGlowIntensity) * (waveOpen * backFade) + accent * (0.06 * vGlow * sharpBevel);
@@ -757,7 +823,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     mold: null, interior: [], expr: null, animator: createHeadAnimator(), center: [0, 0, 0], radius: 1, depthMax: 1,
     want: true, occluded: false, hidden: !!(doc && doc.hidden), lost: false, destroyed: false,
     rafId: 0, lastFrame: 0, t0: 0, fps: 0, frames: 0, fpsT: 0,
-    pointer: [0, 0], yaw: 0, pitch: 0,
+    pointer: [0, 0], yaw: 0, pitch: 0, wakeEnergy: 0, trail: [],
     w: canvas.width || 1, h: canvas.height || 1,
     counts: [0, 0, 0], drawCalls: 0, error: null,
   };
@@ -775,7 +841,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
     const uni = {};
-    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uBreathingWave",
+    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uWake", "uYawTrail", "uPitchTrail", "uBreathingWave",
       "uExprTex", "uExprCount", "uExprScale", "uExprA", "uExprB",
       "uTypeTint", "uTypeIndex", "uAccent", "uRim", "uPool", "uPoolMix", "uLightDir", "uDotColor", "uGlowColor", "uGlowIntensity", "uMaterial"]) uni[n] = gl.getUniformLocation(prog, n);
     const exprTex = typeof gl.createTexture === "function" ? gl.createTexture() : null;
@@ -880,10 +946,22 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     const nowMs = Date.now();
     const anim = s.animator.step(nowMs, { state: s.state, audio: s.audio, speakingBurst: nowMs < s.speakUntil });
     // Keep head straight face-on (never rotates to chase the mouse cursor); only gentle idle look glances when not speaking.
+    const prevYaw = s.yaw; const prevPitch = s.pitch;
     const targetYaw = anim.speaking ? 0 : anim.lookYaw;
     const targetPitch = anim.speaking ? 0 : anim.lookPitch;
     s.yaw += (targetYaw - s.yaw) * 0.08;
     s.pitch += (targetPitch - s.pitch) * 0.08;
+    // Head motion & speech feed a smooth outward wake ripple + time-delayed elastic tug trail into surrounding pieces
+    const movePulse = Math.min(1, Math.hypot(s.yaw - prevYaw, s.pitch - prevPitch) * 75 + (anim.speaking ? Math.max(s.audio, anim.talkOpen) * 0.45 : 0));
+    s.wakeEnergy = Math.max(movePulse, s.wakeEnergy * 0.94);
+    s.trail.push({ t: nowMs, yaw: s.yaw, pitch: s.pitch });
+    while (s.trail.length > 90 && nowMs - s.trail[0].t > 1200) s.trail.shift();
+    const trailAt = (lagMs) => {
+      const targetT = nowMs - lagMs;
+      for (let i = s.trail.length - 1; i >= 0; i--) if (s.trail[i].t <= targetT) return s.trail[i];
+      return s.trail[0] || { yaw: s.yaw, pitch: s.pitch };
+    };
+    const tr1 = trailAt(140); const tr2 = trailAt(280); const tr3 = trailAt(450);
     gl.viewport(0, 0, s.w, s.h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -910,6 +988,9 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.uniform1f(u.uAudio, anim.speaking ? Math.max(s.audio, anim.talkOpen) : s.audio);
     gl.uniform1f(u.uDepthMax, s.depthMax);
     gl.uniform2f(u.uPointer, 0, 0);
+    gl.uniform2f(u.uWake, Math.max(0.18, s.wakeEnergy), s.yaw);
+    gl.uniform4f(u.uYawTrail, s.yaw, tr1.yaw, tr2.yaw, tr3.yaw);
+    gl.uniform4f(u.uPitchTrail, s.pitch, tr1.pitch, tr2.pitch, tr3.pitch);
     if (res.exprTex && typeof gl.activeTexture === "function") {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, res.exprTex);

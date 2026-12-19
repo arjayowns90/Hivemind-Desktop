@@ -166,7 +166,8 @@ export function worktreeHtml(w, { actions = false } = {}) {
 /** v1.3.20/v1.3.33: one subtle escaped line for failover, combined tasks, overlap warnings, or blocked questions. */
 function waveNoteHtml(w) {
   const failover = w?.failoverFrom ? `Switched from ${w.failoverFrom}${w.failoverReason ? `: ${w.failoverReason}` : ""}` : "";
-  const note = failover || w?.overlapWarning || w?.combinedReason || (w?.status === "blocked" && w?.error ? `Blocked: ${w.error}` : "");
+  const retry = !failover && w?.retryReason ? `Retried on ${w.providerId || "same model"}: ${w.retryReason}` : "";
+  const note = failover || retry || w?.overlapWarning || w?.combinedReason || (w?.status === "blocked" && w?.error ? `Blocked: ${w.error}` : "");
   return note ? `<div class="bz-role bz-wait" data-bz-note>${esc(firstLine(note, 90))}</div>` : "";
 }
 

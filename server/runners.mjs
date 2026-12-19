@@ -340,7 +340,7 @@ export async function sampleProcessTreeActivity(rootPid, { execImpl = execHidden
   }
 }
 
-export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null } = {}) {
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null, exitDrainMs = 1500, resultGraceMs = 4000 } = {}) {
   // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
   // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
@@ -357,9 +357,12 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
   const maxExt = Number.isInteger(maxStallExtensions) && maxStallExtensions >= 0 ? maxStallExtensions : STALL_MAX_EXTENSIONS;
   let stallTimer = null; let stallDueAt = 0; let onStall = null; let stallExtensions = 0;
+  let exitTimer = null; let resultTimer = null; let childExited = false;
+  const drainMs = Number.isFinite(exitDrainMs) && exitDrainMs >= 0 ? exitDrainMs : 1500;
+  const resGraceMs = Number.isFinite(resultGraceMs) && resultGraceMs >= 0 ? resultGraceMs : 4000;
   const alive = ({ resetExtensions = false } = {}) => {
     if (resetExtensions) stallExtensions = 0;
-    if (!stallMs || settled || killing) return;
+    if (!stallMs || settled || killing || childExited) return;
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
   };
@@ -375,16 +378,19 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   child.stderr.on("data", (c) => { if (settled || killing) return; alive({ resetExtensions: true }); onStderr?.(c); });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
   if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
+  let markResult = () => {};
   const done = new Promise((resolve) => {
     const fin = (code, signal, error, stalled = false) => {
       if (settled) return; settled = true;
       clearTimeout(stallTimer);
+      clearTimeout(exitTimer);
+      clearTimeout(resultTimer);
       if (buf) { onLine?.(buf); buf = ""; }
       activeRuns.delete(runId); changed();
       resolve({ code, signal, stopped: rec.stopped, error, ...(stalled ? { stalled: true } : {}) });
     };
     onStall = async () => {
-      if (settled || killing) return;
+      if (settled || killing || childExited) return;
       if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) { alive(); return; }
       if (rec.stopped) { alive(); return; } // the user's Stop already owns this kill
       // v1.3.33: before killing a silent CLI, check whether its process tree is actually doing CPU/disk I/O
@@ -394,7 +400,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
         const dueBeforeProbe = stallDueAt;
         let busy = false;
         try { busy = Boolean(await probe(child.pid)); } catch { busy = false; }
-        if (settled || killing || rec.stopped || stallDueAt !== dueBeforeProbe) return;
+        if (settled || killing || childExited || rec.stopped || stallDueAt !== dueBeforeProbe) return;
         if (busy) {
           stallExtensions++;
           try { onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) }); } catch { /* ignore */ }
@@ -404,6 +410,8 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
       }
       killing = true;
       clearTimeout(stallTimer);
+      clearTimeout(exitTimer);
+      clearTimeout(resultTimer);
       rec.stalled = true;
       // v1.3.0: await the full process-tree kill BEFORE calling fin() / releasing worker slots & Claude gate,
       // so a dying child can never keep writing files while the next bee starts.
@@ -411,11 +419,49 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
       fin(null, null, `stalled: no output for ${Math.round(stallMs / 100) / 10}s`, true);
     };
+    // v2.1.1: if the CLI emits its final structured `result` event but never exits (e.g. waiting on a detached
+    // background grandchild or inherited stdout/stderr handle), finish cleanly after `resGraceMs` instead of
+    // hanging for 360 s and falsely failing as `stalled`.
+    markResult = () => {
+      if (settled || killing || childExited || resultTimer || resGraceMs <= 0) return;
+      resultTimer = setTimeout(async () => {
+        if (settled || killing || childExited) return;
+        killing = true;
+        clearTimeout(stallTimer);
+        clearTimeout(exitTimer);
+        try { await killProcessTree(child.pid); } catch { /* best effort */ }
+        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        try { child.stdout?.destroy(); } catch { /* ignore */ }
+        try { child.stderr?.destroy(); } catch { /* ignore */ }
+        fin(0, null);
+      }, resGraceMs);
+    };
     alive();
     child.on("error", (e) => { if (!killing) fin(null, null, e.message); });
+    // v2.1.1: once the CLI process itself exits, cancel the stall watchdog immediately and drain stdout/stderr
+    // for at most `drainMs` — a leftover background grandchild holding an inherited pipe must never hang
+    // `child.on("close")` until the stall watchdog falsely marks completed work as stalled.
+    child.on("exit", (code, signal) => {
+      childExited = true;
+      clearTimeout(stallTimer);
+      clearTimeout(resultTimer);
+      if (settled || killing) return;
+      if (drainMs <= 0) {
+        try { child.stdout?.destroy(); } catch { /* ignore */ }
+        try { child.stderr?.destroy(); } catch { /* ignore */ }
+        fin(code, signal);
+        return;
+      }
+      exitTimer = setTimeout(() => {
+        if (settled || killing) return;
+        try { child.stdout?.destroy(); } catch { /* ignore */ }
+        try { child.stderr?.destroy(); } catch { /* ignore */ }
+        fin(code, signal);
+      }, drainMs);
+    });
     child.on("close", (code, signal) => { if (!killing) fin(code, signal); });
   });
-  return { runId, pid: child.pid, child, done };
+  return { runId, pid: child.pid, child, done, markResult };
 }
 
 // ---------------------------------------------------------------- arg builders
@@ -909,15 +955,22 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   const env = provider.runner === "claude" ? claudeChildEnv(process.env) : process.env;
-  const spawnNow = (runId) => spawnTracked(provider.binPath, args, {
-    cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
-    onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
-    onLine: (line) => {
-      if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
-      for (const ev of parser.push(line)) onEvent?.(ev);
-    },
-    onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
-  });
+  const spawnNow = (runId) => {
+    let handle = null;
+    handle = spawnTracked(provider.binPath, args, {
+      cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
+      onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
+      onLine: (line) => {
+        if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
+        for (const ev of parser.push(line)) {
+          onEvent?.(ev);
+          if (ev.type === "result") handle?.markResult?.();
+        }
+      },
+      onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
+    });
+    return handle;
+  };
   const finish = ({ code, stopped, error, stalled }) => {
     cleanupPrompt();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();

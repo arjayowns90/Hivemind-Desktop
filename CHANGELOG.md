@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.1
+
+**Reliable Worker Exit/Stall Recovery, 3D AI Head Fluid Water-Wave Motion, Flat Cloth-Veil Back Drape & Subtle Eyelid Blinking**
+- **Fixed false worker stalls on leftover background handles:** Workers now finish cleanly ~1.5 s after the CLI process exits (or ~4 s after emitting their final structured `result` event), instead of waiting up to 360 s on an inherited stdout/stderr pipe held open by a background child and falsely marking finished work as `"stalled"`.
+- **Separate failure classification (`quota` vs `stall` vs `spawn_error` vs `error`):** The orchestrator no longer lumps stalls into the same bucket as rate-limit/quota errors — it knows whether a bee actually hit a usage limit or stalled.
+- **Retry once on the same provider before switching models:** When a worker stalls or hits a spawn error on your #1 provider (e.g. Claude Opus), Hivemind Desktop now retries once on that same provider first (if still eligible and non-`SAVE`, with a brief progress nudge) instead of immediately discarding your #1 model and jumping to #2. Real quota/429 errors still fail over straight to #2 without ever touching `SAVE` models.
+- **Continuous fluid water-waves:** Replaced the barely-visible slow shimmer on the 3D honeycomb head with layered multi-directional travelling waves that continuously ripple across the face and floating back pieces, gently tilting individual facets so light shimmers smoothly like water.
+- **Thin cloth-veil back drape (zero plane tilt):** Rigid head-turn rotation now applies strictly to the front half of her head. The scattered back veil stays completely flat and calm in 3D space (zero yaw/pitch plane tilting), while pieces right beside her cheek and jaw feel a smooth time-delayed elastic tug and soft fabric creases that fade to zero toward the outer edges.
+- **Subtle eyelid blinking & winking:** Replaced heavy eye-socket collapse on blink/wink with a whisper-soft eyelid nudge (28% / 34%) paired with a clean top-down glowing eyelid curtain across each eye slit.
+
 ## v2.1.0
 
 **Solid 3D Honeycomb AI Head Volume, Steady Face-On 3D View, Real 2D Breathing & Expression Animations, 1:1 2D/3D Size Match & Properly Categorized Settings**

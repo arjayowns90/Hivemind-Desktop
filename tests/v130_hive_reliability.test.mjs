@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildRouterState, nextResetDelayMs, pickCoordinator, DEFAULT_COORDINATOR_MODEL } from "../server/router.mjs";
 import { StateStore, compactWorkerForDisk, WORKER_PERSIST_STEPS_MAX, WORKER_PERSIST_OUTPUT_MAX, readJsonWithRetry } from "../server/state_store.mjs";
-import { Orchestrator, isRetryableWorkerFailure, sumUsage, extractTestSummary } from "../server/orchestrator.mjs";
+import { Orchestrator, classifyWorkerFailure, isRetryableWorkerFailure, sumUsage, extractTestSummary } from "../server/orchestrator.mjs";
 import { createTelemetry, recordClaudeRateLimit, readClaudeRateLimits, renameSyncWithRetry } from "../server/telemetry.mjs";
 import { createWorktreeManager } from "../server/git_worktrees.mjs";
 import { createCheckpointService } from "../server/checkpoints.mjs";
@@ -1184,5 +1184,196 @@ describe("8. state.json Bloat Containment, Debounced Writes, Proof-Backed Review
     assert.equal(res.usage.cacheReadTokens, 100);
     assert.equal(res.usage.costUsd, 0.03, "steer summed costUsd");
     assert.equal(store.getWorker(wid).usage.inputTokens, 1000, "persisted worker record carries summed usage");
+  });
+});
+
+// ============================================================ 9. v2.1.1 Exit-Drain, Failure Classification & Same-Provider Retry
+describe("9. v2.1.1 Worker Exit-Drain, Failure Classification & Same-Provider Retry", () => {
+  test("classifyWorkerFailure separates quota, stall, spawn_error, logic error, and user stops cleanly", () => {
+    assert.equal(classifyWorkerFailure({ ok: true }), null);
+    assert.equal(classifyWorkerFailure({ ok: false, userStopped: true, stalled: true }), null);
+    assert.equal(classifyWorkerFailure({ ok: false, stopped: true, error: "429 rate limit" }), null);
+    assert.equal(classifyWorkerFailure({ ok: false, error: "HTTP 429 too many requests: rate limit exceeded" }), "quota");
+    assert.equal(classifyWorkerFailure({ ok: false, error: "quota exceeded for model" }), "quota");
+    assert.equal(classifyWorkerFailure({ ok: false, stalled: true, error: "stalled: no output for 360s" }), "stall");
+    assert.equal(classifyWorkerFailure({ ok: false, error: "stalled: no output for 60s" }), "stall");
+    assert.equal(classifyWorkerFailure({ ok: false, error: "spawn codex ENOENT" }), "spawn_error");
+    assert.equal(classifyWorkerFailure({ ok: false, error: "AssertionError: expected 1 to equal 2" }), "error");
+    assert.equal(classifyWorkerFailure({ ok: false, error: "Build failed with 2 compile errors" }), "error");
+  });
+
+  test("spawnTracked finishes cleanly after child exit even when a background grandchild holds stdout open (no false stall)", async () => {
+    const pidFile = path.join(tmp("exit-drain"), "grandchild.pid");
+    // Parent spawns a sleeping grandchild that inherits stdout, prints done, and exits 0 immediately.
+    const script = [
+      `const { spawn } = require("node:child_process");`,
+      `const fs = require("node:fs");`,
+      `const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", process.stdout, process.stderr], windowsHide: true, detached: true });`,
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));`,
+      `gc.unref();`,
+      `console.log("PARENT_FINISHED_OK");`,
+      `process.exit(0);`,
+    ].join(" ");
+    const lines = [];
+    const t0 = Date.now();
+    const h = runners.spawnTracked(process.execPath, ["-e", script], {
+      stallTimeoutMs: 4000,
+      exitDrainMs: 200,
+      checkActivity: async () => false,
+      onLine: (l) => lines.push(l),
+    });
+    let res;
+    try {
+      res = await h.done;
+    } finally {
+      try {
+        const gcPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (gcPid > 0) process.kill(gcPid);
+      } catch { /* already gone */ }
+    }
+    const elapsed = Date.now() - t0;
+    assert.equal(res.code, 0, "resolved cleanly with exit code 0");
+    assert.equal(res.stalled, undefined, "must NOT be flagged as stalled after child exited");
+    assert.ok(lines.includes("PARENT_FINISHED_OK"), "captured parent stdout line");
+    assert.ok(elapsed < 2500, `resolved via exitDrainMs in ${elapsed}ms instead of waiting for 4000ms stall watchdog`);
+  });
+
+  test("spawnTracked markResult finishes cleanly when CLI emits final result but hangs open on lingering handles", async () => {
+    const t0 = Date.now();
+    let h;
+    const lines = [];
+    h = runners.spawnTracked(process.execPath, ["-e", `console.log(JSON.stringify({ type: "result", result: "all good" })); setTimeout(() => {}, 30000);`], {
+      stallTimeoutMs: 4000,
+      resultGraceMs: 250,
+      checkActivity: async () => false,
+      onLine: (l) => {
+        lines.push(l);
+        if (l.includes('"type":"result"')) h?.markResult?.();
+      },
+    });
+    const res = await h.done;
+    const elapsed = Date.now() - t0;
+    assert.equal(res.code, 0, "resolved cleanly as code 0 after resultGraceMs");
+    assert.equal(res.stalled, undefined, "must NOT be marked stalled once final result arrived");
+    assert.ok(lines.some((l) => l.includes("all good")));
+    assert.ok(elapsed < 2500, `resolved via resultGraceMs in ${elapsed}ms instead of 4000ms stall watchdog`);
+  });
+
+  test("single stall retries ONCE on the same provider (Claude Opus) before ever switching to #2; double stall then fails over; quota fails over immediately", async () => {
+    const dir = tmp("same-prov-retry");
+    const store = makeStore(dir);
+    store.setProtocol("full_tilt");
+    const th = store.addThread({ title: "Same provider retry" });
+
+    // (a) Single stall on claude -> retries on claude with progress nudge and succeeds (never touches codex!)
+    const callsA = [];
+    const eventsA = [];
+    const orchA = new Orchestrator({
+      store, launchStaggerMs: 0,
+      emit: (type, ev) => eventsA.push({ type, ...ev }),
+      getRouterState: async () => buildRouterState({
+        providers: BASE_PROVIDERS(),
+        priorities: { fable: "burn", claude: "burn", codex: "normal", qwen: "save" },
+        order: ["claude", "codex", "qwen", "fable"],
+        protocol: "full_tilt",
+      }),
+      runners: {
+        startRun(opts) {
+          callsA.push({ providerId: opts.provider.id, prompt: opts.prompt });
+          if (callsA.length === 1) {
+            return {
+              runId: "r_a1", pid: 1,
+              promise: Promise.resolve({
+                ok: false, code: null, stalled: true, text: "", steps: [], error: "stalled: no output for 360s",
+                usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+              }),
+            };
+          }
+          return {
+            runId: "r_a2", pid: 2,
+            promise: Promise.resolve({
+              ok: true, code: 0, text: "finished cleanly on retry", steps: [],
+              usage: { inputTokens: 200, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 },
+            }),
+          };
+        },
+        stopRun: async () => ({ ok: true }),
+      },
+    });
+    const resA = await orchA.runWorkers({ threadId: th.id, items: [{ name: "FPS bench", task: "Run FPS bench", taskType: "code" }] });
+    assert.deepEqual(callsA.map((c) => c.providerId), ["claude", "claude"], "retried on claude instead of jumping to codex");
+    assert.match(callsA[1].prompt, /previous attempt timed out after silence/i, "stall retry includes progress nudge");
+    assert.equal(resA[0].ok, true);
+    assert.equal(resA[0].providerId, "claude");
+    assert.equal(resA[0].retriedSameProvider, true);
+    assert.equal(resA[0].failoverFrom, undefined, "did not fail over to another provider");
+    assert.equal(resA[0].usage.inputTokens, 300, "summed usage across attempt 1 + same-provider retry");
+    assert.ok(eventsA.some((e) => e.type === "orchestrator" && e.phase === "worker_retry" && e.providerId === "claude" && e.kind === "stall"));
+
+    // (b) Double stall on claude -> retries once on claude, then fails over to codex (and never touches SAVE qwen!)
+    const callsB = [];
+    const orchB = new Orchestrator({
+      store, launchStaggerMs: 0,
+      getRouterState: async () => buildRouterState({
+        providers: BASE_PROVIDERS(),
+        priorities: { fable: "burn", claude: "burn", codex: "normal", qwen: "save" },
+        order: ["claude", "codex", "qwen", "fable"],
+        protocol: "full_tilt",
+      }),
+      runners: {
+        startRun(opts) {
+          callsB.push(opts.provider.id);
+          if (opts.provider.id === "claude") {
+            return {
+              runId: `r_b_${callsB.length}`, pid: 1,
+              promise: Promise.resolve({
+                ok: false, code: null, stalled: true, text: "", steps: [], error: "stalled: no output for 360s",
+                usage: { inputTokens: 50, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+              }),
+            };
+          }
+          return {
+            runId: `r_b_${callsB.length}`, pid: 2,
+            promise: Promise.resolve({
+              ok: true, code: 0, text: "codex finished after double claude stall", steps: [],
+              usage: { inputTokens: 150, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 },
+            }),
+          };
+        },
+        stopRun: async () => ({ ok: true }),
+      },
+    });
+    const resB = await orchB.runWorkers({ threadId: th.id, items: [{ name: "Double stall", task: "Run task", taskType: "code" }] });
+    assert.deepEqual(callsB, ["claude", "claude", "codex"], "tried claude twice, then failed over to codex");
+    assert.equal(resB[0].ok, true);
+    assert.equal(resB[0].providerId, "codex");
+    assert.equal(resB[0].failoverFrom, "claude");
+    assert.equal(resB[0].usage.inputTokens, 250, "summed usage across all 3 attempts");
+
+    // (c) Real quota/429 on claude -> skips same-provider retry and fails over straight to codex!
+    const callsC = [];
+    const orchC = new Orchestrator({
+      store, launchStaggerMs: 0,
+      getRouterState: async () => buildRouterState({
+        providers: BASE_PROVIDERS(),
+        priorities: { fable: "burn", claude: "burn", codex: "normal", qwen: "save" },
+        order: ["claude", "codex", "qwen", "fable"],
+        protocol: "full_tilt",
+      }),
+      runners: {
+        startRun(opts) {
+          callsC.push(opts.provider.id);
+          if (opts.provider.id === "claude") {
+            return { runId: "r_c1", pid: 1, promise: Promise.resolve({ ok: false, code: 1, text: "", steps: [], error: "HTTP 429 rate limit exceeded" }) };
+          }
+          return { runId: "r_c2", pid: 2, promise: Promise.resolve({ ok: true, code: 0, text: "ok on codex", steps: [] }) };
+        },
+        stopRun: async () => ({ ok: true }),
+      },
+    });
+    const resC = await orchC.runWorkers({ threadId: th.id, items: [{ name: "Quota failover", task: "Run task", taskType: "code" }] });
+    assert.deepEqual(callsC, ["claude", "codex"], "quota 429 failed over directly to #2 without retrying capped provider");
+    assert.equal(resC[0].ok, true);
+    assert.equal(resC[0].providerId, "codex");
   });
 });

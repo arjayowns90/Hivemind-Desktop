@@ -45,12 +45,23 @@ export function looksLikeResumeFailure(res) {
 const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
 const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|spawn\s+\S+\s+failed|failed\s+to\s+spawn|local\s+model\s+HTTP\s+(?:429|500|502|503|504))\b/i;
 
-export function isRetryableWorkerFailure(res) {
-  if (!res || res.ok || res.stopped || res.userStopped || res.blocked) return false;
-  if (res.stalled === true) return true;
-  if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return true;
+/**
+ * v2.1.1: Explicit failure classification (never lumps quota limits, stalls, spawn blips, and logic errors together).
+ * Returns "quota" | "stall" | "spawn_error" | "error" | null (when ok / stopped / blocked).
+ */
+export function classifyWorkerFailure(res) {
+  if (!res || res.ok || res.stopped || res.userStopped || res.blocked) return null;
+  if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return "quota";
   const hay = `${res.error || ""}\n${res.stderr || ""}\n${String(res.text || "").slice(-1000)}`;
-  return RETRYABLE_RATE_LIMIT_RE.test(hay) || RETRYABLE_SPAWN_RE.test(hay);
+  if (RETRYABLE_RATE_LIMIT_RE.test(hay)) return "quota";
+  if (res.stalled === true || /\bstalled:\s*no output\b/i.test(String(res.error || ""))) return "stall";
+  if (RETRYABLE_SPAWN_RE.test(hay)) return "spawn_error";
+  return "error";
+}
+
+export function isRetryableWorkerFailure(res) {
+  const kind = classifyWorkerFailure(res);
+  return kind === "quota" || kind === "stall" || kind === "spawn_error";
 }
 
 /** v1.3.0: accumulate token & cost usage across retries, failovers, and steer relaunches (never overwrite attempt 1). */
@@ -2257,30 +2268,57 @@ export class Orchestrator {
       this.cancelledIds.delete(workerId);
       try {
         let res = await launch;
-        // v1.3.0 mid-wave failover: on live 429 / quota exhaustion, stall timeout, or transient spawn error,
-        // automatically retry ONCE on the next eligible non-SAVE provider before marking failed or waking Queen.
-        if (!manual && isRetryableWorkerFailure(res) && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol())) {
+        // v2.1.1: Classified failure recovery (never guesses or treats a stall like out-of-quota):
+        // - "stall" / "spawn_error": retry ONCE on the SAME provider first (if still eligible & non-SAVE),
+        //   only failing over to #2 if the same-provider retry also fails.
+        // - "quota": switch immediately to the next eligible non-SAVE provider.
+        // - "error": do not retry or switch models — report back to Queen Bee.
+        const canAutoRecover = () => !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
+        const resetAttemptWorktree = async () => {
+          if (worktree && !worktree.reused && this.worktrees && project?.path) {
+            await cleanupWorktree();
+            try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
+            if (worktree) { worktree = { ...worktree, ownerId: workerId }; this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: workerId, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null }); }
+          }
+        };
+        const failureKind = classifyWorkerFailure(res);
+        if ((failureKind === "stall" || failureKind === "spawn_error") && canAutoRecover()) {
+          const sameProv = this.store.state?.providers?.find((p) => p.id === pick.providerId);
+          const sameStillEligible = !sameProv || (sameProv.prio !== "save" && sameProv.enabled !== false && sameProv.available !== false);
+          if (sameStillEligible) {
+            const retryReason = oneLine(res.error || (failureKind === "stall" ? "stalled: no output" : "transient spawn error"), 160);
+            const prevUsage = res.usage;
+            await resetAttemptWorktree();
+            const retryItem = failureKind === "stall"
+              ? { ...item, task: `${item.task || ""}\n\n[Retry note: the previous attempt timed out after silence. Keep long commands/benchmarks in the foreground or print a brief progress line every ~2 minutes instead of waiting silently.]` }
+              : item;
+            this.emit("orchestrator", { threadId, phase: "worker_retry", workerId, providerId: pick.providerId, kind: failureKind, reason: retryReason });
+            this.safeUpsertWorker({ id: workerId, providerId: pick.providerId, retryReason, failureKind, status: "working", endedAt: null, error: null });
+            const resRetry = await this.launchWorker(retryItem, pick, { workerId, threadId, project, manual, heavy, worktree });
+            const mergedUsage = sumUsage(prevUsage, resRetry.usage);
+            res = { ...resRetry, ...(mergedUsage ? { usage: mergedUsage } : {}), retriedSameProvider: true };
+            if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
+          }
+        }
+        // Fail over to the next eligible non-SAVE provider on a real "quota" error, or if a same-provider retry still failed retryably.
+        const postRetryKind = classifyWorkerFailure(res);
+        if ((postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error") && canAutoRecover()) {
           const tried = [pick.providerId];
           let nextPick = null;
           try { nextPick = await this.resolveWorker(item, { manual: false, loop: Orchestrator.isLoopItem(item, { manual, rework }), exclude: tried }); } catch { nextPick = null; }
-          if (nextPick?.ok && nextPick.providerId && nextPick.providerId !== pick.providerId && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol())) {
-            const failReason = oneLine(res.error || res.stderr || "transient failure", 160);
+          if (nextPick?.ok && nextPick.providerId && nextPick.providerId !== pick.providerId && canAutoRecover()) {
+            const failReason = oneLine(res.error || res.stderr || postRetryKind, 160);
             const prevProviderId = pick.providerId;
             const prevUsage = res.usage;
-            if (worktree && !worktree.reused && this.worktrees && project?.path) {
-              // Discard half-finished attempt 1 worktree cleanly before replacement starts from clean base.
-              await cleanupWorktree();
-              try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
-              if (worktree) { worktree = { ...worktree, ownerId: workerId }; this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: workerId, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null }); }
-            }
+            await resetAttemptWorktree();
             let nextItem = item;
             if (nextPick.scout) {
               nextItem = { ...item, readOnly: true, ...(typeof nextPick.model === "string" ? { model: nextPick.model } : {}), ...(!item.effort && nextPick.effort ? { effort: nextPick.effort } : {}) };
             } else if (!item.effort) {
               nextItem = { ...item, effort: this.defaultEffort(item, nextPick) };
             }
-            this.emit("orchestrator", { threadId, phase: "worker_failover", workerId, from: prevProviderId, to: nextPick.providerId, reason: failReason });
-            this.safeUpsertWorker({ id: workerId, providerId: nextPick.providerId, failoverFrom: prevProviderId, failoverReason: failReason, status: "working", endedAt: null, error: null });
+            this.emit("orchestrator", { threadId, phase: "worker_failover", workerId, from: prevProviderId, to: nextPick.providerId, kind: postRetryKind, reason: failReason });
+            this.safeUpsertWorker({ id: workerId, providerId: nextPick.providerId, failoverFrom: prevProviderId, failoverReason: failReason, failureKind: postRetryKind, status: "working", endedAt: null, error: null });
             const res2 = await this.launchWorker(nextItem, nextPick, { workerId, threadId, project, manual, heavy, worktree });
             const mergedUsage = sumUsage(prevUsage, res2.usage);
             res = { ...res2, ...(mergedUsage ? { usage: mergedUsage } : {}), failoverFrom: prevProviderId };

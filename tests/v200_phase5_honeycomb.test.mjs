@@ -775,7 +775,11 @@ test("shader source: flowing 0.5-2.5 mm breathing wave, outward float, vWave / v
   assert.equal(BREATHING_SCALE_TIGHT, 0.94); assert.equal(BREATHING_SCALE_OPEN, 0.72); assert.equal(BREATHING_FLOAT, 0.0018);
   assert.match(vs, /uniform float uBreathingWave;/);
   assert.match(vs, /float wave = 0\.5 \+ 0\.5 \* sin\(centre\.y \* 18\.0 \+ centre\.x \* 11\.0 - uTime \* waveSpeed \+ 0\.6 \* sin\(centre\.x \* 22\.0 - uTime \* 0\.25\)\);/);
-  assert.match(vs, /mix\(0\.94, 0\.72, wave\)/, "tight 0.94 -> open 0.72 local scale");
+  assert.match(vs, /mix\(0\.94, 0\.72, fluidWave\)/, "tight 0.94 -> open 0.72 local scale driven by fluid water-wave");
+  assert.match(vs, /float frontHeadMask = notHalo \* smoothstep\(-0\.020, 0\.025, centre\.z\);/, "only front half of head rotates; scattered back pieces never rigidly tilt");
+  assert.match(vs, /uniform vec4 uYawTrail;/, "time-delayed yaw trail drives neighbor-to-neighbor elastic tug");
+  assert.match(vs, /vec3 elasticTug =/, "exponentially decaying elastic tug so outer end pieces barely move when head turns");
+  assert.match(vs, /uniform vec2 uWake;/, "head motion feeds radial wake ripple into stationary back pieces");
   assert.match(vs, /aSurf\.xyz \* \(0\.0018 \* wave \* breathing \* \(isInterior \? 0\.35 : 1\.0\)\)/, "outward float along the surface normal on the crest");
   assert.match(vs, /out float vInterior;/, "solid interior depth varying");
   assert.match(fs, /if \(vInterior > 0\.001\)/, "solid interior volumetric core shading");
@@ -784,7 +788,7 @@ test("shader source: flowing 0.5-2.5 mm breathing wave, outward float, vWave / v
   assert.match(fs, /uniform float uGlowIntensity;/);
   assert.match(fs, /uniform int uTypeIndex;/);
   assert.match(fs, /in float vWave;/); assert.match(fs, /in vec3 vSurfNormal;/);
-  assert.match(fs, /pow\(1\.0 - max\(n\.z, 0\.0\), 2\.2\)/, "grazing bevel glow");
+  assert.match(fs, /pow\(1\.0 - max\(n\.z, 0\.0\), 2\.1\)/, "grazing bevel glow");
   assert.match(fs, /uGlowColor \* \(crack \* uGlowIntensity\)/);
   assert.match(fs, /if \(uTypeIndex == 2\)/, "centre cubes glow as dots");
   assert.doesNotMatch(vs + fs, /\bnoise\s*\(|\bperlin|\bsimplex/i);
