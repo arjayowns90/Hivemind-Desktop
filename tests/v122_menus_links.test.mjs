@@ -508,7 +508,7 @@ describe("5. context menus: engine + every surface wired", () => {
   test("projects, file links, images, web links, messages, bees, dock panels", () => {
     const { calls, ctx } = rec();
     const p = { id: "p1", name: "Alpha", path: winPath("C", "work", "alpha"), pinned: false };
-    assert.deepEqual(labels(projectMenu(p, ctx)), ["Pin project", "Open in File Explorer", "Project settings", "Copy path", "-", "Remove project"]);
+    assert.deepEqual(labels(projectMenu(p, ctx)), ["New chat in project", "Pin project", "Open in File Explorer", "Project settings", "Copy path", "-", "Remove project"]);
     assert.equal(find(projectMenu({ ...p, pinned: true }, ctx), "Unpin project").label, "Unpin project");
     assert.equal(find(projectMenu(p, ctx), "Remove project").danger, true);
     find(projectMenu(p, ctx), "Open in File Explorer").action();

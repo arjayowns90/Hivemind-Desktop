@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.5
+
+**Standalone / New Chat Project Isolation & Project Right-Click New Chat**
+- **Blank out Plan, Git/Diffs & Files on standalone chats:** Clicking **+ New chat** (or any standalone / unassigned chat with no project folder) now shows **No project** in the top-left pill and cleanly clears the top-bar Plan and Git/Diffs badges, Plan view, Diffs view, and Project Files tab instead of displaying the previously viewed project's data.
+- **Right-click project folder → New chat in project:** Added **New chat in project** directly to the project folder right-click menu in Projects & Threads so starting a chat inside a project is one right-click away while **+ New chat** always starts a clean standalone chat.
+
 ## v2.1.4
 
 **Automatic Full-Context Upgrade for Existing Chats & Dynamic Update Pause-and-Resume**

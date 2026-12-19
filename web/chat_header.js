@@ -14,21 +14,41 @@ export function importSourceLabel(importedFrom) {
 }
 
 /**
+ * v2.1.5: single source of truth for which project the open view belongs to.
+ *  - When a chat is open: ONLY that chat's own project (null for standalone / New chat / unassigned imported chats —
+ *    never borrows an unrelated workspace project's Plan, Git/Diffs, or Files).
+ *  - When no chat is open (e.g. clicking an empty project folder): the active workspace project.
+ */
+export function effectiveProjectId({ thread = null, projects = [], activeProjectId = null } = {}) {
+  const list = Array.isArray(projects) ? projects : [];
+  const has = (id) => Boolean(id && list.some((p) => p && p.id === id));
+  if (thread) return has(thread.projectId) ? thread.projectId : null;
+  return has(activeProjectId) ? activeProjectId : null;
+}
+
+/**
  * projectPillState({ thread, projects, activeProjectId }) -> { label, muted, imported, projectId, tip }
  *  - open imported chat without a project: muted "— Imported" (projectId null)
- *  - an imported chat assigned to a project folder: that project, shown normally
- *  - otherwise: the active workspace project (or "No project")
+ *  - open native standalone / New chat without a project: muted "No project" (projectId null)
+ *  - open chat assigned to a project folder: that project, shown normally
+ *  - no open chat: the active workspace project (or "No project")
  */
 export function projectPillState({ thread = null, projects = [], activeProjectId = null } = {}) {
   const list = Array.isArray(projects) ? projects : [];
   const byId = (id) => (id ? list.find((p) => p && p.id === id) || null : null);
-  if (thread && thread.importedFrom) {
+  if (thread) {
     const own = byId(thread.projectId);
-    if (!own) {
-      const src = importSourceLabel(thread.importedFrom);
-      return { label: IMPORTED_PILL_LABEL, muted: true, imported: true, projectId: null, tip: `Imported ${src} chat — not in a project folder. Click to switch project.` };
+    if (thread.importedFrom) {
+      if (!own) {
+        const src = importSourceLabel(thread.importedFrom);
+        return { label: IMPORTED_PILL_LABEL, muted: true, imported: true, projectId: null, tip: `Imported ${src} chat — not in a project folder. Click to switch project.` };
+      }
+      return { label: own.name, muted: false, imported: true, projectId: own.id, tip: "Switch project" };
     }
-    return { label: own.name, muted: false, imported: true, projectId: own.id, tip: "Switch project" };
+    if (!own) {
+      return { label: "No project", muted: true, imported: false, projectId: null, tip: "Standalone chat — not in a project folder. Click to switch project." };
+    }
+    return { label: own.name, muted: false, imported: false, projectId: own.id, tip: "Switch project" };
   }
   const act = byId(activeProjectId);
   return { label: act?.name || "No project", muted: !act, imported: false, projectId: act?.id || null, tip: "Switch project" };

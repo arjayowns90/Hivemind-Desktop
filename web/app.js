@@ -60,7 +60,7 @@ import { createChatPills, newestUnseen, firstLineSeen, jumpTopPx, NEW_PILL_TEXT 
 import { modelsRefreshToast } from "./model_drag.js"; // v1.2.28 one-click "Update Models" toast text
 import { createDockDensity, DENSITY_PANELS } from "./dock_density.js"; // v1.2.30 right-dock auto density (no inner scrollbars)
 import { createRefreshButton } from "./refresh_button.js"; // v1.2.30 never-stuck top-bar Refresh
-import { projectPillState, chatHeaderModel, composerPlaceholder } from "./chat_header.js"; // v1.2.30 muted "— Imported" pill + centered chat title
+import { projectPillState, chatHeaderModel, composerPlaceholder, effectiveProjectId } from "./chat_header.js"; // v1.2.30 muted "— Imported" pill + centered chat title; v2.1.5 standalone-chat project scoping
 import { createBackgrounds } from "./bg_slideshow.js"; // v1.2.30 global / per-panel backgrounds + folder slideshow
 import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling engine (lazy-loaded)
 import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
@@ -226,7 +226,7 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
 });
 // v1.2.24 Dockable planned.md Checklist & Editor stage panel.
 const planPanel = createPlanPanel($("#view-plan"), {
-  api, getProjectId: () => S.st?.activeProjectId || "",
+  api, getProjectId: () => currentProjectId() || "",
   onData: (next) => { S.planned = next; renderWave(); renderKpis(); renderProtocol(); },
   toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), esc,
 });
@@ -874,8 +874,10 @@ $("#btnExtensions").onclick = () => settings.open("extensions");
 // v1.2.18: ONE merged "Projects & Threads" list (web/sidebar_tree.js builds the model): project folders with their own
 // native chats inside the Hivemind group, loose native chats under them, a slim IMPORTED CHATS divider, then the CLI groups.
 const activeProject = () => S.st?.projects?.find((p) => p.id === S.st.activeProjectId) || null;
-let showArchived = localStorage.getItem("hmd_show_archived") === "1";
 const currentThread = () => S.st?.threads?.find(t => t.id === S.threadId);
+const currentProjectId = () => effectiveProjectId({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId || null });
+const currentProject = () => { const pid = currentProjectId(); return pid ? (S.st?.projects || []).find((p) => p.id === pid) || null : null; };
+let showArchived = localStorage.getItem("hmd_show_archived") === "1";
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
 function renderSidebar() {
@@ -1033,7 +1035,10 @@ async function newChatInProject(pid) {
     lsSet("hmd_fold_hivemind", "0"); toggleProjFold(pid, true);
     const t = await api("/api/threads", { projectId: pid, title: "New chat" });
     S.threadId = t.id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", t.id);
-    await refreshState(); setTab("chat"); $("#composer").focus();
+    await refreshState();
+    loadGit(); loadPlanned();
+    if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
+    setTab("chat"); $("#composer").focus();
   } catch (e) { toast(e.message, { error: true }); }
 }
 /** v1.2.18: folder path box for the plain browser (the desktop app uses the native folder picker). */
@@ -1319,6 +1324,9 @@ function openThread(id) {
   switchDraft(id);
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
+  loadGit(); loadPlanned();
+  if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
+  if (isPaneVisible("diffs")) loadDiffs();
   syncOpenedThread(id);
   setThreadUnread(id, false); // v1.3.29: the badge clears the moment the thread opens (after renderChat read the flag)
 }
@@ -1364,7 +1372,7 @@ $("#projPill").onclick = (e) => {
   e.stopPropagation();
   const m = $("#projMenu");
   const pill = projectPillState({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
-  m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${!(pill.muted && pill.imported) && p.id === S.st.activeProjectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
+  m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : pill.muted && !pill.projectId && currentThread() ? `<div class="menu-note muted">Standalone chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${p.id === pill.projectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
   m.hidden = !m.hidden;
   if (!m.hidden) dodgeTopMenuFromBrowser(m);
 };
@@ -1379,6 +1387,8 @@ async function openImportedThread(t) {
   if (th.projectId && th.projectId !== S.st.activeProjectId) await selectProject(th.projectId);
   S.threadId = th.id; localStorage.setItem("hmd_thread", th.id);
   renderSidebar(); renderChat(true); setTab("chat");
+  loadGit(); loadPlanned();
+  if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   syncOpenedThread(th.id);
 }
 $("#importThreads").onclick = () => openChatImport({
@@ -1388,8 +1398,17 @@ $("#importThreads").onclick = () => openChatImport({
   registerModal: (rec) => { activeModal = rec; },
 });
 $("#addThread").onclick = async () => {
-  // v1.3.17: top "New chat" always creates a clean standalone chat (projectId: null); per-project `+` creates inside a project.
-  try { lsSet("hmd_fold_hivemind", "0"); const t = await api("/api/threads", { projectId: null, title: "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); await refreshState(); $("#composer").focus(); } catch (e) { toast(e.message, { error: true }); }
+  // v1.3.17 / v2.1.5: top "New chat" always creates a clean standalone chat (projectId: null); per-project right-click / `+` creates inside a project.
+  try {
+    lsSet("hmd_fold_hivemind", "0");
+    const t = await api("/api/threads", { projectId: null, title: "New chat" });
+    S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
+    await refreshState();
+    loadGit(); loadPlanned();
+    if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
+    if (isPaneVisible("diffs")) loadDiffs();
+    $("#composer").focus();
+  } catch (e) { toast(e.message, { error: true }); }
 };
 function addProjectModal() {
   // v1.2.4: placeholder only (never a pre-filled fake name); native folder picker (win_pick_folder) inside the desktop app.
@@ -2555,7 +2574,7 @@ async function openProjectFile(relPath) {
   } catch (e) { toast(e.message || "Could not open file", { error: true }); }
 }
 fileExplorer = createFileExplorer($("#fileExplorer"), {
-  api, esc, getProject: activeProject, onOpenFile: openProjectFile, toast: (t, o) => toast(t, o),
+  api, esc, getProject: currentProject, onOpenFile: openProjectFile, toast: (t, o) => toast(t, o),
 });
 $("#sbModeSeg")?.addEventListener("click", (e) => {
   const b = e.target.closest("[data-sb-mode]"); if (!b) return;
@@ -2987,7 +3006,7 @@ const menuCtx = {
   panelBackground: (id) => backgrounds.menu(id), // v1.2.30 right-click "Background ▸" on every dock panel
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
-  updateProject: updateProjectMeta, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
+  updateProject: updateProjectMeta, newChatInProject, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
   openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal, openInBrowser: (u) => openInBuiltinBrowser(u),
   quote(text) {
     const q = String(text).split("\n").map((l) => `> ${l}`).join("\n");
@@ -4052,8 +4071,13 @@ syncAiHead();
 
 // ------------------------------------------------------------------ git + diffs
 async function loadGit() {
-  if (!S.st?.activeProjectId) { S.git = null; renderGit(); return; }
-  try { S.git = await api(`/api/git/status?projectId=${encodeURIComponent(S.st.activeProjectId)}`); } catch { S.git = null; }
+  const pid = currentProjectId();
+  if (!pid) { S.git = null; renderGit(); return; }
+  try {
+    const res = await api(`/api/git/status?projectId=${encodeURIComponent(pid)}`);
+    if (currentProjectId() !== pid) return;
+    S.git = res;
+  } catch { if (currentProjectId() === pid) S.git = null; }
   renderGit();
 }
 function renderGit() {
@@ -4084,7 +4108,7 @@ function splitDiff(text) {
   return out;
 }
 function diffUrl() {
-  const pid = S.st?.activeProjectId || "";
+  const pid = currentProjectId() || "";
   if (diffSource?.kind === "worktree") return `/api/projects/${enc(diffSource.projectId || pid)}/worktrees/${enc(diffSource.workerId)}/diff`;
   if (diffSource?.kind === "checkpoint") return `/api/threads/${enc(diffSource.threadId)}/checkpoints/${enc(diffSource.cid)}/diff`;
   const q = new URLSearchParams({ mode: diffMode });
@@ -4106,10 +4130,11 @@ async function loadDiffs() {
   const g = S.git;
   $$("#diffMode [data-mode]").forEach((b) => b.classList.toggle("on", !diffSource && b.dataset.mode === diffMode));
   $("#diffStaged").disabled = Boolean(diffSource) || diffMode !== "uncommitted";
-  if (!S.st?.activeProjectId || !g || g.noGit) {
+  const pid = currentProjectId();
+  if (!pid || !g || g.noGit) {
     diffData = { diff: "", files: [] };
-    $("#diffBranch").innerHTML = "No git repository for this project";
-    $("#diffFileList").innerHTML = ""; $("#diffPre").innerHTML = `<span class="muted">Diffs, checkpoints and Git Actions need a git project.</span>`;
+    $("#diffBranch").innerHTML = pid ? "No git repository for this project" : "No project selected for this chat";
+    $("#diffFileList").innerHTML = ""; $("#diffPre").innerHTML = `<span class="muted">${pid ? "Diffs, checkpoints and Git Actions need a git project." : "This standalone chat is not linked to a project folder."}</span>`;
     $("#diffWorktrees").hidden = true;
     return;
   }
@@ -4133,7 +4158,7 @@ async function loadDiffs() {
   loadWorktrees();
 }
 async function diffFileAction(action, filePath) {
-  const pid = S.st?.activeProjectId;
+  const pid = currentProjectId();
   if (!pid || !filePath) return;
   if (action === "revert") {
     const ok = await confirmBox({
@@ -4180,7 +4205,7 @@ $("#diffBranch").addEventListener("click", (e) => { if (e.target.closest("[data-
 
 // ---- v1.2.5 Wave 3: bee worktrees list (Diffs panel) + shared View Diff / Merge / Discard actions
 async function loadWorktrees() {
-  const box = $("#diffWorktrees"); const pid = S.st?.activeProjectId;
+  const box = $("#diffWorktrees"); const pid = currentProjectId();
   if (!pid || !S.git || S.git.noGit) { box.hidden = true; return; }
   let r; try { r = await api(`/api/projects/${enc(pid)}/worktrees`); } catch { box.hidden = true; return; }
   const list = r?.worktrees || [];
@@ -4641,7 +4666,18 @@ $("#btnStartPause").onclick = () => {
   setTab("chat"); composer.focus();
 };
 async function loadPlanned() {
-  try { S.planned = await api(`/api/planned?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`); } catch { S.planned = null; }
+  const pid = currentProjectId();
+  if (!pid) {
+    S.planned = null;
+    renderWave(); renderProtocol();
+    planPanel.render(null);
+    return;
+  }
+  try {
+    const res = await api(`/api/planned?projectId=${encodeURIComponent(pid)}`);
+    if (currentProjectId() !== pid) return;
+    S.planned = res;
+  } catch { if (currentProjectId() === pid) S.planned = null; }
   renderWave(); renderProtocol();
   planPanel.render(S.planned);
 }

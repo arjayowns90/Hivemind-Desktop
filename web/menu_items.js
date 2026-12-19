@@ -58,6 +58,7 @@ export function threadMenu(t, ctx) {
 // 2. Projects (#threadList li.proj-group rows, v1.2.18 merged sidebar)
 export function projectMenu(p, ctx) {
   return [
+    { label: "New chat in project", icon: "+", action: call(ctx.newChatInProject, p.id) },
     { label: p.pinned ? "Unpin project" : "Pin project", icon: p.pinned ? "✧" : "✦", action: call(ctx.updateProject, p, { pinned: !p.pinned }) },
     { label: "Open in File Explorer", icon: "📂", action: call(ctx.openExplorer, p.path, p.id) },
     { label: "Project settings", icon: "⚙", action: call(ctx.projectSettings, p) },
