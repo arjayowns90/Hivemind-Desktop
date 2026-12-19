@@ -1553,6 +1553,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     activate: (id) => activateTab(id), close: (id) => setTabs(T.closeTab(tabs, id)), add: () => newTab(), mute: (id) => muteTab(id),
     toggleGroup: (id) => setTabs(T.updateGroup(tabs, id, { collapsed: !T.groupById(tabs, id)?.collapsed })), move: (id, index, targetGroupId) => setTabs(T.moveTab(tabs, id, index, { targetGroupId })),
   } });
+  // v2.0.0 Beta.2-2: tab groups have ONE source of truth — browser_tabs.js state, drawn by createTabStrip above (pills,
+  // collapse) with groupMenu()/tabMenu() for rename / color / ungroup. No second v2 pill bar is attached to this strip.
   /** `st` for the tab in front. */
   function frontState() {
     const t = front(); const on = isLive(t.id);

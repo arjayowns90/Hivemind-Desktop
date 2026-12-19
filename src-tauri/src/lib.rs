@@ -432,8 +432,8 @@ fn pick_folder_native(owner: isize, title: &str) -> Result<Option<String>, Strin
 }
 
 #[cfg(not(windows))]
-fn pick_folder_native(_owner: isize, _title: &str) -> Result<Option<String>, String> {
-    Err("the native folder picker is only available on Windows".into())
+fn pick_folder_native(_owner: isize, title: &str) -> Result<Option<String>, String> {
+    unix_dialogs::pick_folder(title)
 }
 
 /// v1.3.17: native multi-file picker returning exact local disk paths (zero upload, no size limit).
@@ -510,8 +510,8 @@ fn pick_files_native(owner: isize, title: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(not(windows))]
-fn pick_files_native(_owner: isize, _title: &str) -> Result<Vec<String>, String> {
-    Err("the native file picker is only available on Windows".into())
+fn pick_files_native(_owner: isize, title: &str) -> Result<Vec<String>, String> {
+    unix_dialogs::pick_files(title)
 }
 
 /// v1.3.19: single native Windows Explorer dialog with an inline "Use this folder" button.
@@ -659,9 +659,194 @@ fn pick_image_or_folder_native(owner: isize, title: &str) -> Result<Option<Picke
     }
 }
 
+/// v2.0.0 Beta.2: neither AppleScript `choose file` nor zenity/kdialog can pick "an image OR a folder" in one panel,
+/// so off Windows this is an image dialog first and, only if that one is cancelled, a "choose a folder instead" dialog
+/// (cancel both = Ok(None)).
 #[cfg(not(windows))]
-fn pick_image_or_folder_native(_owner: isize, _title: &str) -> Result<Option<PickedMedia>, String> {
-    Err("the native picker is only available on Windows".into())
+fn pick_image_or_folder_native(_owner: isize, title: &str) -> Result<Option<PickedMedia>, String> {
+    if let Some(path) = unix_dialogs::pick_image(title)? {
+        return Ok(Some(PickedMedia { kind: "file", path }));
+    }
+    Ok(unix_dialogs::pick_folder("Or choose a folder instead")?.map(|path| PickedMedia { kind: "folder", path }))
+}
+
+/// v2.0.0 Beta.2: text that is safe inside an AppleScript "..." literal: no quote, no backslash, no control char
+/// (so a title can never close the literal and inject script), max 80 chars.
+#[cfg_attr(windows, allow(dead_code))]
+fn applescript_safe_text(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).take(80).collect();
+    let t = t.trim();
+    if t.is_empty() { "Select".to_string() } else { t.to_string() }
+}
+
+/// v2.0.0 Beta.2: one path per line from a dialog's stdout (empty lines dropped, CR tolerated).
+#[cfg_attr(windows, allow(dead_code))]
+fn dialog_output_paths(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// v2.0.0 Beta.2 native pickers off Windows: std::process::Command only (argv, never a shell), zero new crates.
+/// macOS: /usr/bin/osascript `choose folder` / `choose file`; Linux & other Unix: zenity, then kdialog.
+#[cfg(not(windows))]
+mod unix_dialogs {
+    use super::dialog_output_paths;
+    use std::process::{Command, Stdio};
+
+    /// What one dialog run produced.
+    pub(super) enum DialogRun {
+        Picked(Vec<String>),
+        Cancelled,
+    }
+
+    /// A chosen folder without its trailing slash (matches the Windows picker), "/" stays "/".
+    fn folder_path(p: String) -> String {
+        let t = p.trim_end_matches('/');
+        if t.is_empty() { "/".into() } else { t.to_string() }
+    }
+
+    pub(super) fn pick_folder(title: &str) -> Result<Option<String>, String> {
+        match folder_dialog(title)? {
+            DialogRun::Picked(v) => Ok(v.into_iter().next().map(folder_path)),
+            DialogRun::Cancelled => Ok(None),
+        }
+    }
+
+    pub(super) fn pick_files(title: &str) -> Result<Vec<String>, String> {
+        match files_dialog(title)? {
+            DialogRun::Picked(v) => Ok(v),
+            DialogRun::Cancelled => Ok(Vec::new()),
+        }
+    }
+
+    pub(super) fn pick_image(title: &str) -> Result<Option<String>, String> {
+        match image_dialog(title)? {
+            DialogRun::Picked(v) => Ok(v.into_iter().next()),
+            DialogRun::Cancelled => Ok(None),
+        }
+    }
+
+    // ---------------------------------------------------------------- macOS: osascript (AppleScript)
+
+    #[cfg(target_os = "macos")]
+    fn run_osascript(lines: &[String]) -> Result<DialogRun, String> {
+        let mut cmd = Command::new("/usr/bin/osascript");
+        for line in lines {
+            cmd.arg("-e").arg(line);
+        }
+        let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("could not start osascript: {e}"))?;
+        if out.status.success() {
+            return Ok(DialogRun::Picked(dialog_output_paths(&out.stdout)));
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("-128") {
+            return Ok(DialogRun::Cancelled); // "User canceled. (-128)"
+        }
+        Err(format!("macOS file dialog failed: {}", err.trim()))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn folder_dialog(title: &str) -> Result<DialogRun, String> {
+        let t = super::applescript_safe_text(title);
+        run_osascript(&[format!("POSIX path of (choose folder with prompt \"{t}\")")])
+    }
+
+    #[cfg(target_os = "macos")]
+    fn files_dialog(title: &str) -> Result<DialogRun, String> {
+        let t = super::applescript_safe_text(title);
+        run_osascript(&[
+            format!("set picked to choose file with prompt \"{t}\" with multiple selections allowed"),
+            "set out to \"\"".into(),
+            "repeat with f in picked".into(),
+            "set out to out & POSIX path of (f as alias) & linefeed".into(),
+            "end repeat".into(),
+            "return out".into(),
+        ])
+    }
+
+    #[cfg(target_os = "macos")]
+    fn image_dialog(title: &str) -> Result<DialogRun, String> {
+        let t = super::applescript_safe_text(title);
+        run_osascript(&[format!("POSIX path of (choose file with prompt \"{t}\" of type {{\"public.image\"}})")])
+    }
+
+    // ---------------------------------------------------------------- Linux / other Unix: zenity, then kdialog
+
+    /// Runs the first installed dialog tool. Exit 0 = picked, 1 = cancelled; an error only when none is installed.
+    #[cfg(not(target_os = "macos"))]
+    fn run_first_available(candidates: &[(&str, Vec<String>)]) -> Result<DialogRun, String> {
+        for (prog, args) in candidates {
+            let out = match Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output() {
+                Ok(out) => out,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("could not start {prog}: {e}")),
+            };
+            return match out.status.code() {
+                Some(0) => Ok(DialogRun::Picked(dialog_output_paths(&out.stdout))),
+                Some(1) => Ok(DialogRun::Cancelled),
+                other => Err(format!("{prog} file dialog failed (exit {other:?})")),
+            };
+        }
+        Err("No native file dialog found: install zenity (GNOME) or kdialog (KDE).".into())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn start_dir() -> String {
+        std::env::var("HOME").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| ".".into())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn folder_dialog(title: &str) -> Result<DialogRun, String> {
+        run_first_available(&[
+            ("zenity", vec!["--file-selection".into(), "--directory".into(), format!("--title={title}")]),
+            ("kdialog", vec!["--title".into(), title.into(), "--getexistingdirectory".into(), start_dir()]),
+        ])
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn files_dialog(title: &str) -> Result<DialogRun, String> {
+        run_first_available(&[
+            (
+                "zenity",
+                vec!["--file-selection".into(), "--multiple".into(), "--separator=\n".into(), format!("--title={title}")],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--title".into(),
+                    title.into(),
+                    "--getopenfilename".into(),
+                    start_dir(),
+                    "--multiple".into(),
+                    "--separate-output".into(),
+                ],
+            ),
+        ])
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn image_dialog(title: &str) -> Result<DialogRun, String> {
+        const PATTERNS: &str = "*.png *.jpg *.jpeg *.gif *.webp *.bmp *.svg";
+        run_first_available(&[
+            (
+                "zenity",
+                vec![
+                    "--file-selection".into(),
+                    format!("--title={title}"),
+                    format!("--file-filter=Images | {PATTERNS}"),
+                    "--file-filter=All files | *".into(),
+                ],
+            ),
+            (
+                "kdialog",
+                vec!["--title".into(), title.into(), "--getopenfilename".into(), start_dir(), format!("Images ({PATTERNS})")],
+            ),
+        ])
+    }
 }
 
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
@@ -706,6 +891,7 @@ async fn win_open_popout(app: AppHandle, panel_id: String, title: String) -> Res
         .map_err(|e| e.to_string())?;
     grant_local_microphone(&win, port);
     restore_resize_borders(&win);
+    apply_first_frame_background(&win);
     install_alt_menu_guard(&win);
     restore_window_state(&app, &win, 360.0, 240.0);
     let _ = win.show();
@@ -810,7 +996,42 @@ fn find_node() -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(not(windows))]
+    {
+        if let Some(c) = unix_node_fallback() {
+            return Some(c);
+        }
+    }
     None
+}
+
+/// Apps started from Finder or a desktop launcher get a minimal PATH, so also check the usual installs.
+#[cfg(not(windows))]
+fn unix_node_fallback() -> Option<PathBuf> {
+    let fixed = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"];
+    if let Some(c) = fixed.iter().map(PathBuf::from).find(|c| c.is_file()) {
+        return Some(c);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    let volta = home.join(".volta").join("bin").join("node");
+    if volta.is_file() {
+        return Some(volta);
+    }
+    // newest ~/.nvm/versions/node/v<major>.<minor>.<patch>/bin/node
+    let version = |name: &str| -> Option<(u64, u64, u64)> {
+        let mut it = name.strip_prefix('v')?.split('.').map(|n| n.parse::<u64>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    };
+    std::fs::read_dir(home.join(".nvm").join("versions").join("node"))
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let v = version(e.file_name().to_str()?)?;
+            let c = e.path().join("bin").join("node");
+            c.is_file().then_some((v, c))
+        })
+        .max_by_key(|(v, _)| *v)
+        .map(|(_, c)| c)
 }
 
 /// 4789 when free, otherwise any free loopback port.
@@ -972,6 +1193,12 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // Own process group, so shutdown can signal the server and every worker it started.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.spawn()
 }
 
@@ -989,6 +1216,29 @@ fn kill_backend(app: &AppHandle) {
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .status();
+    }
+    // SIGTERM the whole group so the server's shutdown handler flushes state and stops its workers,
+    // give it ~1.5 s, then SIGKILL whatever is left of the group before the direct kill below.
+    #[cfg(unix)]
+    {
+        let group = format!("-{}", child.id());
+        let signal_group = |sig: &str| {
+            let _ = Command::new("/bin/kill")
+                .args([sig, "--", group.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        signal_group("-TERM");
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(1500) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        signal_group("-KILL");
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -1064,6 +1314,11 @@ fn data_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join("AppData").join("Roaming")))?;
         return Some(base.join("HivemindDesktop"));
+    }
+    // macOS: same folder as the Node server (server/state_store.mjs).
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+        return Some(Path::new(&home).join("Library").join("Application Support").join("HivemindDesktop"));
     }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())
@@ -1191,6 +1446,18 @@ fn install_alt_menu_guard(win: &WebviewWindow) {
 
 #[cfg(not(windows))]
 fn install_alt_menu_guard(_win: &WebviewWindow) {}
+
+/// v2.0.0 Beta.2: dark first frame on EVERY OS (before, only the Windows-only install_alt_menu_guard set it, so
+/// macOS/Linux flashed white on boot). Windows keeps its exact existing color (the guard sets the same value again).
+#[cfg(windows)]
+const FIRST_FRAME_BG: tauri::window::Color = DARK_WINDOW_BG;
+/// Off Windows: the app's `--bg` (#18191c).
+#[cfg(not(windows))]
+const FIRST_FRAME_BG: tauri::window::Color = tauri::window::Color(24, 25, 28, 255);
+
+fn apply_first_frame_background(win: &WebviewWindow) {
+    let _ = win.set_background_color(Some(FIRST_FRAME_BG));
+}
 
 /// v1.2.34: with Tauri's multi-webview support compiled in, a frameless window no longer gets its resize borders at
 /// creation; switching `resizable` on (it already is) makes Tauri add them.
@@ -2091,6 +2358,11 @@ fn fail(app: &AppHandle, msg: String) {
             create_splash(app);
         }
     }
+    // v2.0.0 Beta.2: macOS/Linux boot without a splash; a boot error still needs a visible window with Quit.
+    #[cfg(not(windows))]
+    if app.get_webview_window("splash").is_none() {
+        create_splash(app);
+    }
     if let Some(splash) = app.get_webview_window("splash") {
         // v1.2.17: the full-monitor splash is click-through while booting; make it clickable again for the Quit button.
         let _ = splash.set_ignore_cursor_events(false);
@@ -2505,6 +2777,7 @@ fn boot(app: AppHandle) {
     };
     grant_local_microphone(&main, port);
     restore_resize_borders(&main);
+    apply_first_frame_background(&main);
     install_alt_menu_guard(&main);
     let min_w = cfg.min_width.unwrap_or(1080.0);
     let min_h = cfg.min_height.unwrap_or(680.0);
@@ -2628,9 +2901,104 @@ fn another_instance_running() -> bool {
         Err(_) => false, // cannot tell: start normally rather than refuse to launch
     }
 }
+/// v2.0.0 Beta.2: off Windows, `<data_dir>/hivemind.lock` (holding our PID) marks the running instance, so two
+/// launches never run two backends against one data folder. A data-dir override gets its own lock automatically.
 #[cfg(not(windows))]
 fn another_instance_running() -> bool {
-    false
+    let Some(dir) = data_dir() else { return false };
+    let _ = std::fs::create_dir_all(&dir);
+    match acquire_unix_instance_lock(&dir) {
+        Ok(Some(lock)) => {
+            if let Ok(mut g) = UNIX_INSTANCE_LOCK.lock() {
+                *g = Some(lock);
+            }
+            false
+        }
+        Ok(None) => {
+            eprintln!("Hivemind Desktop is already running.");
+            true
+        }
+        Err(_) => false, // cannot tell: start normally rather than refuse to launch
+    }
+}
+
+/// v2.0.0 Beta.2: the held lockfile; taken (and dropped, which removes the file) on RunEvent::Exit.
+#[cfg(not(windows))]
+static UNIX_INSTANCE_LOCK: Mutex<Option<InstanceLock>> = Mutex::new(None);
+
+/// Name of the single-instance lockfile inside the data dir (non-Windows).
+#[cfg_attr(windows, allow(dead_code))]
+const INSTANCE_LOCK_FILE: &str = "hivemind.lock";
+
+/// v2.0.0 Beta.2: a held single-instance lockfile. Drop removes it, but only while it still holds our PID.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Debug)]
+struct InstanceLock {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        if read_lock_pid(&self.path) == Some(self.pid) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn read_lock_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// True when `pid` is a live process: `/bin/kill -0 <pid>` (argv only, no shell, no libc, no unsafe).
+#[cfg(not(windows))]
+fn unix_pid_alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn acquire_unix_instance_lock(data_dir: &Path) -> std::io::Result<Option<InstanceLock>> {
+    acquire_instance_lock_with(data_dir, std::process::id(), unix_pid_alive)
+}
+
+/// Pure core of acquire_unix_instance_lock (unit-tested on every OS). Ok(Some) = we hold the lock; Ok(None) = a live
+/// instance holds it; Err = the lock could not be created (the caller starts normally). A lock whose PID is dead,
+/// corrupt or our own is stale (crash leftover): it is removed and `create_new` retried exactly once.
+#[cfg_attr(windows, allow(dead_code))]
+fn acquire_instance_lock_with(data_dir: &Path, pid: u32, is_alive: impl Fn(u32) -> bool) -> std::io::Result<Option<InstanceLock>> {
+    let path = data_dir.join(INSTANCE_LOCK_FILE);
+    let try_create = || -> std::io::Result<InstanceLock> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let lock = InstanceLock { path: path.clone(), pid };
+        f.write_all(pid.to_string().as_bytes())?;
+        Ok(lock)
+    };
+    match try_create() {
+        Ok(lock) => return Ok(Some(lock)),
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    // A brand-new lock may not hold its PID yet (the other launch is between create_new and write): re-read once.
+    let holder = read_lock_pid(&path).or_else(|| {
+        std::thread::sleep(Duration::from_millis(100));
+        read_lock_pid(&path)
+    });
+    if let Some(other) = holder {
+        if other != pid && is_alive(other) {
+            return Ok(None);
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    try_create().map(Some)
 }
 
 /// v1.3.30 seamless handoff: let the freshly installed version take the single-instance lock while this splash is
@@ -2853,6 +3221,9 @@ pub fn run() {
                 spawn_tray_spark_loop(handle.clone());
             }
             // v1.3.30: a seamless-handoff child never opens a second splash - the old one stays up until we are ready.
+            // v2.0.0 Beta.2: Windows only. Without private APIs the transparent full-monitor splash is an opaque,
+            // always-on-top window on macOS, so macOS/Linux show `main` directly once the backend is ready.
+            #[cfg(windows)]
             if !test_background_mode() && handoff_args().is_none() {
                 create_splash(&handle);
             }
@@ -2870,6 +3241,11 @@ pub fn run() {
             kill_backend(handle);
             audio_branding::stop();
             native_browser::close_page(handle);
+            // v2.0.0 Beta.2: remove the non-Windows single-instance lockfile (InstanceLock::drop).
+            #[cfg(not(windows))]
+            if let Ok(mut g) = UNIX_INSTANCE_LOCK.lock() {
+                g.take();
+            }
             let shell = handle.state::<Shell>();
             shell.tray_spark_stop.store(true, Ordering::SeqCst);
             if let Ok(mut flag) = shell.tray_spark_cv.0.lock() {
@@ -2888,6 +3264,53 @@ mod tests {
 
     fn url(s: &str) -> tauri::Url {
         s.parse().expect("test URL parses")
+    }
+
+    #[test]
+    fn instance_lock_acquire_block_stale_recovery_and_drop_cleanup() {
+        let dir = std::env::temp_dir().join(format!("hmd-instance-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(INSTANCE_LOCK_FILE);
+        // Fresh acquire writes our PID.
+        let first = acquire_instance_lock_with(&dir, 4242, |_| true).unwrap().expect("first launch gets the lock");
+        assert_eq!(read_lock_pid(&path), Some(4242));
+        // A second launch while 4242 is alive is refused and leaves the lock alone.
+        assert!(acquire_instance_lock_with(&dir, 5151, |p| p == 4242).unwrap().is_none());
+        assert_eq!(read_lock_pid(&path), Some(4242));
+        // Drop removes the lockfile.
+        drop(first);
+        assert!(!path.exists());
+        // Stale lock from a crashed PID is recovered.
+        std::fs::write(&path, "999999").unwrap();
+        let second = acquire_instance_lock_with(&dir, 5151, |_| false).unwrap().expect("stale lock is taken over");
+        assert_eq!(read_lock_pid(&path), Some(5151));
+        drop(second);
+        assert!(!path.exists());
+        // Corrupt lock content is treated as stale too.
+        std::fs::write(&path, "not-a-pid").unwrap();
+        let third = acquire_instance_lock_with(&dir, 6161, |_| true).unwrap().expect("corrupt lock is taken over");
+        // Drop never deletes a lock that another instance has since taken over.
+        std::fs::write(&path, "7171").unwrap();
+        drop(third);
+        assert_eq!(read_lock_pid(&path), Some(7171));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applescript_text_cannot_break_out_of_its_literal() {
+        assert_eq!(applescript_safe_text("Select project folder"), "Select project folder");
+        let evil = "x\" & (do shell script \"id\") & \"\\\nnext";
+        let safe = applescript_safe_text(evil);
+        assert!(!safe.contains('"') && !safe.contains('\\') && !safe.chars().any(char::is_control));
+        assert_eq!(applescript_safe_text("\"\"\n"), "Select");
+        assert_eq!(applescript_safe_text(&"a".repeat(200)).len(), 80);
+    }
+
+    #[test]
+    fn dialog_output_is_one_path_per_line() {
+        assert_eq!(dialog_output_paths(b"/a/b c.png\n/d/e.txt\r\n\n"), vec!["/a/b c.png".to_string(), "/d/e.txt".to_string()]);
+        assert!(dialog_output_paths(b"\n").is_empty());
     }
 
     #[test]

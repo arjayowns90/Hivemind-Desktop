@@ -347,8 +347,11 @@ describe("4. GET /api/file/viz + import endpoints (server)", () => {
     assert.ok(msgs[1].meta.steps.some((s) => s.kind === "note"));
     const img = await req("GET", url);
     assert.equal(img.status, 200); assert.equal(img.headers.get("content-type"), "image/png"); assert.deepEqual(Buffer.from(await img.arrayBuffer()), PNG);
-    await waitFor(() => fs.existsSync(path.join(root, "data", "state.json")), { what: "state.json" });
-    assert.ok(!fs.readFileSync(path.join(root, "data", "state.json"), "utf8").includes(PNG_B64.slice(0, 24)), "no raw base64 in state.json");
+    await waitFor(() => fs.existsSync(path.join(root, "data", "hivemind.db")) || fs.existsSync(path.join(root, "data", "state.json")), { what: "state db" });
+    for (const fname of ["state.json", "hivemind.db", "hivemind.db-wal"]) {
+      const fp = path.join(root, "data", fname);
+      if (fs.existsSync(fp)) assert.ok(!fs.readFileSync(fp, "latin1").includes(PNG_B64.slice(0, 24)), `no raw base64 in ${fname}`);
+    }
   });
 });
 

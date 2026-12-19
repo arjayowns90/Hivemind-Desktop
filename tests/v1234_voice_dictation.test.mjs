@@ -237,7 +237,9 @@ describe("v1.2.34 voice / dictation settings persistence", () => {
       assert.equal((await post("/api/voice/settings", { ttsEngine: "siri" })).status, 400);
       assert.equal((await post("/api/settings", { voice: { ttsEngine: "kokoro", sttEngine: "whisper" } })).status, 200, "the Settings Save path");
       await app.close();
-      const disk = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8")).settings.voice;
+      const diskStore = new StateStore({ dataDir, swarmStatePath: path.join(dataDir, "swarm.json") });
+      let disk;
+      try { disk = diskStore.state.settings.voice; } finally { diskStore.close(); }
       assert.equal(disk.ttsEngine, "kokoro"); assert.equal(disk.sttEngine, "whisper"); assert.equal(disk.edgeVoice, "en-GB-RyanNeural");
       app = await boot();
       s = await (await fetch(`http://127.0.0.1:${app.port}/api/voice/status`)).json();

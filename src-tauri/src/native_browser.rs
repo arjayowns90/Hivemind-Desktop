@@ -2029,6 +2029,11 @@ pub async fn browser_native_open(
     visible: Option<bool>,
 ) -> Result<(), String> {
     only_host(&webview)?;
+    // WKWebView/WebKitGTK tabs would open without watch_page / attach_security_and_downloads
+    // (no loopback-port isolation, sub-frame guard, permission policy or download gate).
+    if !cfg!(windows) {
+        return Err("Built-in browser preview is disabled on macOS/Linux until WKWebView/WebKitGTK security hooks are implemented.".into());
+    }
     let app = webview.app_handle().clone();
     let id = validate_tab_id(tab_id.as_deref())?;
     let port = own_port(&app)?;

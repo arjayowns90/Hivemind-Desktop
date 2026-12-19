@@ -9,7 +9,6 @@ import { groupThreadsByOrigin } from "../web/composer_menu.js";
 
 test("project files, conversation settings and approval lifecycle", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "composer-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const workspace = path.join(root, "workspace");
   const options = { dataDir: path.join(root, "state"), swarmStatePath: path.join(root, "board.json") };
   const calls = [];
@@ -29,7 +28,7 @@ test("project files, conversation settings and approval lifecycle", async t => {
       return { runId: String(calls.length), promise: Promise.resolve({ ok: true, text, steps: [] }) };
     } }
   });
-  t.after(() => app.close());
+  t.after(async () => { await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const req = (url, body) => fetch(app.url + url, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const post = async (url, body) => { const res = await req(url, body); const data = await res.json(); assert.ok(res.ok, JSON.stringify(data)); return data; };
   for (const dir of ["src", ".git", "node_modules", "target", "dist"]) {
@@ -57,8 +56,10 @@ test("project files, conversation settings and approval lifecycle", async t => {
     for (const mode of ["readonly","review","turbo","inherit"]) {
       await post(url + "/permission", { mode });
       const saved = new StateStore(options);
-      assert.equal(saved.getThread(thread.id).permissionMode, mode === "inherit" ? null : mode);
-      assert.equal(saved.getSafety().defaultPermissionMode, "readonly");
+      try {
+        assert.equal(saved.getThread(thread.id).permissionMode, mode === "inherit" ? null : mode);
+        assert.equal(saved.getSafety().defaultPermissionMode, "readonly");
+      } finally { saved.close(); }
     }
     assert.equal((await req(url + "/permission", { mode: "other" })).status, 400);
   });
@@ -77,7 +78,8 @@ test("project files, conversation settings and approval lifecycle", async t => {
       const before = calls.length;
       const { pendingApproval } = await app.orchestrator.handleMessage(thread.id, "/a update report");
       assert.equal(pendingApproval.items[0].task, "Update report");
-      assert.equal(new StateStore(options).getThread(thread.id).pendingApproval.id, pendingApproval.id);
+      const savedApproval = new StateStore(options);
+      try { assert.equal(savedApproval.getThread(thread.id).pendingApproval.id, pendingApproval.id); } finally { savedApproval.close(); }
       assert.equal(calls.length, before + 1);
       assert.match(fs.readFileSync(plannedPath, "utf8"), /\[ \]/);
       const result = await post(url + "/approval", { decision, id: pendingApproval.id });

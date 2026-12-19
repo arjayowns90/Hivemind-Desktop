@@ -19,6 +19,8 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
+import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint } from "./db_store.mjs"; // v2.0 Phase 1
+import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
@@ -1099,6 +1101,23 @@ const idList = (v, name) => {
   return [...new Set(v)];
 };
 
+// v2.0.0 Phase 5B: chat-backdrop AI head (mirrors AI_HEAD_MODES / HEAD_PALETTES in web/honeycomb_head.js)
+export const AI_HEAD_MODES = Object.freeze(["off", "2d", "3d"]);
+export const AI_HEAD_PALETTES = Object.freeze(["obsidianGold", "electricCyan", "queenRuby", "emeraldPulse", "warmGold", "frostWhite", "modelSync"]);
+// v2.0.0 Phase 5C: "custom" = the user's own dot / gap-glow colours on the default titanium body
+export const AI_HEAD_PALETTE_CHOICES = Object.freeze([...AI_HEAD_PALETTES, "custom"]);
+export const AI_HEAD_MATERIALS = Object.freeze(["brushedMetal", "glossy", "matte", "frostedGlass", "clearGlass"]);
+export const AI_HEAD_GLOW_DEFAULT = 80;
+export const normalizeAiHeadMode = (v) => (AI_HEAD_MODES.includes(v) ? v : "off");
+export const normalizeAiHeadPalette = (v) => (AI_HEAD_PALETTE_CHOICES.includes(v) ? v : "obsidianGold");
+export const normalizeAiHeadMaterial = (v) => (AI_HEAD_MATERIALS.includes(v) ? v : "brushedMetal");
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+/** "" (= use the preset colour) or a lowercase "#rrggbb"; anything else -> "". */
+export const normalizeAiHeadColor = (v) => (typeof v === "string" && HEX_COLOR.test(v.trim()) ? v.trim().toLowerCase() : "");
+/** Glow intensity percentage: finite numbers are clamped to 0..100 and rounded; anything else -> 80. */
+export const normalizeAiHeadGlowIntensity = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(Math.max(0, Math.min(100, v))) : AI_HEAD_GLOW_DEFAULT);
+export const normalizeAiHeadBreathingWave = (v) => (typeof v === "boolean" ? v : true);
+
 /** Validate the UI-level settings added in Milestone 2. Throws on bad values. Returns a clean patch. */
 export function normalizeUiSettings(patch = {}, cur = {}) {
   const out = {};
@@ -1117,6 +1136,20 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
   // v1.2.3 Wave 3: Welcome Quick Tour flag + custom chat-import folders.
   if ("tourCompleted" in patch) { if (typeof patch.tourCompleted !== "boolean") throw new Error("tourCompleted must be true or false"); out.tourCompleted = patch.tourCompleted; }
   if ("chatImportDirs" in patch) out.chatImportDirs = normalizeChatImportDirs(patch.chatImportDirs, cur.chatImportDirs);
+  if ("aiHeadMode" in patch) { if (!AI_HEAD_MODES.includes(patch.aiHeadMode)) throw new Error(`aiHeadMode must be one of ${AI_HEAD_MODES.join(", ")}`); out.aiHeadMode = patch.aiHeadMode; }
+  if ("aiHeadPalette" in patch) { if (!AI_HEAD_PALETTE_CHOICES.includes(patch.aiHeadPalette)) throw new Error(`aiHeadPalette must be one of ${AI_HEAD_PALETTE_CHOICES.join(", ")}`); out.aiHeadPalette = patch.aiHeadPalette; }
+  if ("aiHeadMaterial" in patch) { if (!AI_HEAD_MATERIALS.includes(patch.aiHeadMaterial)) throw new Error(`aiHeadMaterial must be one of ${AI_HEAD_MATERIALS.join(", ")}`); out.aiHeadMaterial = patch.aiHeadMaterial; }
+  for (const k of ["aiHeadPrimaryColor", "aiHeadSecondaryColor", "aiHeadDotColor", "aiHeadGlowColor"]) {
+    if (!(k in patch)) continue;
+    const v = patch[k];
+    if (v !== "" && !(typeof v === "string" && HEX_COLOR.test(v.trim()))) throw new Error(`${k} must be "" or a #rrggbb colour`);
+    out[k] = normalizeAiHeadColor(v);
+  }
+  if ("aiHeadGlowIntensity" in patch) {
+    if (typeof patch.aiHeadGlowIntensity !== "number" || !Number.isFinite(patch.aiHeadGlowIntensity)) throw new Error("aiHeadGlowIntensity must be a number from 0 to 100");
+    out.aiHeadGlowIntensity = normalizeAiHeadGlowIntensity(patch.aiHeadGlowIntensity); // out-of-range values are clamped
+  }
+  if ("aiHeadBreathingWave" in patch) { if (typeof patch.aiHeadBreathingWave !== "boolean") throw new Error("aiHeadBreathingWave must be true or false"); out.aiHeadBreathingWave = patch.aiHeadBreathingWave; }
   // v1.3.18: First-Time Setup flag (Options › General › Run First-Time Setup re-opens the wizard any time)
   if ("onboarding" in patch) out.onboarding = normalizeOnboarding(patch.onboarding, { strict: true });
   if ("voice" in patch) {
@@ -1192,6 +1225,8 @@ function freshState() {
       // v1.2.3 Wave 3: the Welcome Quick Tour opens once on first launch; extra chat-import folders per CLI.
       tourCompleted: false,
       chatImportDirs: { ...DEFAULT_CHAT_IMPORT_DIRS },
+      aiHeadMode: "off", aiHeadPalette: "obsidianGold", aiHeadMaterial: "brushedMetal", // v2.0.0 Phase 5B/5D: off until the user turns it on
+      aiHeadPrimaryColor: "", aiHeadSecondaryColor: "", aiHeadDotColor: "", aiHeadGlowColor: "", aiHeadGlowIntensity: 80, aiHeadBreathingWave: true, // v2.0.0 Phase 5C ("" = preset colour)
       // v1.2.18 Wave 4: Smart Capability Routing (on by default) + the "Remember my choice" defaults per capability.
       smartRouting: true,
       capabilityDefaults: {},
@@ -1478,6 +1513,15 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
   return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, ...(browserImport ? { browserImport } : {}), markError };
 }
 
+/** v2.0 Phase 1: storage backends. The v2.0 app server defaults to "sqlite"; HIVEMIND_STORAGE=json|sqlite overrides explicitly. */
+export const STORAGE_MODES = Object.freeze(["json", "sqlite"]);
+export function resolveStorageMode(opt, env = process.env, fallback = "json") {
+  const envMode = typeof env?.HIVEMIND_STORAGE === "string" && env.HIVEMIND_STORAGE.trim() ? env.HIVEMIND_STORAGE.trim() : null;
+  const v = opt ?? envMode ?? fallback;
+  if (!STORAGE_MODES.includes(v)) throw new TypeError(`StateStore storage must be one of ${STORAGE_MODES.join(" / ")}`);
+  return v;
+}
+
 export class StateStore {
   constructor(opts = {}) {
     if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
@@ -1496,11 +1540,29 @@ export class StateStore {
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
-    // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
-    if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
-      throw new Error(`Data folder already migrated to Hivemind Desktop v2.0 (${V2_MARKER_FILE}). Launch v2.0+ instead of v1.x.`);
+    const explicitOrEnvStorage = opts?.storage ?? (typeof process.env?.HIVEMIND_STORAGE === "string" && process.env.HIVEMIND_STORAGE.trim() ? process.env.HIVEMIND_STORAGE.trim() : null);
+    const autoSqlite = !explicitOrEnvStorage && fs.existsSync(path.join(dataDir, DB_FILENAME));
+    this.storage = resolveStorageMode(opts?.storage, process.env, autoSqlite ? "sqlite" : "json");
+    this.db = null;
+    this.hasFts5 = false;
+    this.migration = null;
+    let loaded;
+    if (this.storage === "sqlite") {
+      // v2.0 Phase 1: verified state.json -> hivemind.db migration (writes the v2 marker), then load from SQLite.
+      this.migration = migrateStateJsonToSqlite(dataDir);
+      const opened = openDatabase(this.migration.dbPath);
+      this.db = opened.db; this.hasFts5 = opened.hasFts5;
+      try {
+        const fromDb = readFullState(this.db);
+        loaded = { data: Object.keys(fromDb).length ? fromDb : null, status: Object.keys(fromDb).length ? "ok" : "missing" };
+      } catch (e) { try { this.db.close(); } catch { /* ignore */ } this.db = null; throw e; }
+    } else {
+      // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
+      if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
+        throw new Error(`Data folder already migrated to Hivemind Desktop v2.0 (${V2_MARKER_FILE}). Launch v2.0+ instead of v1.x.`);
+      }
+      loaded = loadJsonWithRecovery(this.statePath);
     }
-    const loaded = loadJsonWithRecovery(this.statePath);
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
     // v1.3.35: a corrupt state.json (already copied to .corrupt.bak) falls back to the rolling last-good copy before
     // starting empty, so a damaged write never silently costs the user their chats.
@@ -1575,6 +1637,15 @@ export class StateStore {
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
     if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
+    this.state.settings.aiHeadMode = normalizeAiHeadMode(this.state.settings.aiHeadMode); // v2.0.0 Phase 5B
+    this.state.settings.aiHeadPalette = normalizeAiHeadPalette(this.state.settings.aiHeadPalette);
+    this.state.settings.aiHeadMaterial = normalizeAiHeadMaterial(this.state.settings.aiHeadMaterial);
+    this.state.settings.aiHeadPrimaryColor = normalizeAiHeadColor(this.state.settings.aiHeadPrimaryColor); // v2.0.0 Phase 5C
+    this.state.settings.aiHeadSecondaryColor = normalizeAiHeadColor(this.state.settings.aiHeadSecondaryColor);
+    this.state.settings.aiHeadDotColor = normalizeAiHeadColor(this.state.settings.aiHeadDotColor);
+    this.state.settings.aiHeadGlowColor = normalizeAiHeadColor(this.state.settings.aiHeadGlowColor);
+    this.state.settings.aiHeadGlowIntensity = normalizeAiHeadGlowIntensity(this.state.settings.aiHeadGlowIntensity);
+    this.state.settings.aiHeadBreathingWave = normalizeAiHeadBreathingWave(this.state.settings.aiHeadBreathingWave);
     // v1.3.18: fresh install -> the First-Time Setup opens; an upgrade with saved settings / threads is never ambushed
     this.state.settings.onboarding = migrateOnboarding(saved);
     this.state.settings.chatImportDirs = migrateChatImportDirs(this.state.settings.chatImportDirs);
@@ -1703,7 +1774,10 @@ export class StateStore {
     this.saveDirty = false;
     const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
     try {
-      writeStateJsonAtomic(this.statePath, diskState);
+      if (this.storage === "sqlite") {
+        if (!this.db) throw new Error("state store is closed");
+        writeFullState(this.db, JSON.parse(JSON.stringify(diskState)));
+      } else writeStateJsonAtomic(this.statePath, diskState);
     } catch (e) {
       this.saveDirty = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
       throw e;
@@ -1727,6 +1801,24 @@ export class StateStore {
   flush() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     if (this.saveDirty) this.save();
+  }
+
+  /** v2.0 Phase 1: flush, then (sqlite mode) checkpoint the WAL and close the database. Safe to call twice. */
+  close() {
+    let err = null;
+    try { this.flush(); } catch (e) { err = e; }
+    if (this.db) {
+      try { dbCheckpoint(this.db, "PASSIVE"); } catch { /* best effort */ }
+      try { this.db.close(); } catch { /* ignore */ }
+      this.db = null;
+    }
+    if (err) throw err;
+  }
+
+  /** v2.0 Phase 1: append one usage / cost event to the ledger (no-op in json mode; never throws). */
+  recordUsage(ev) {
+    if (this.storage !== "sqlite" || !this.db || !ev) return null;
+    try { return recordUsageEvent(this.db, ev); } catch { return null; }
   }
 
   /** v1.3.0: read / persist quota-paused auto-resume entries across restarts. */
@@ -2554,6 +2646,10 @@ export class StateStore {
     const msg = { id: newId("msg"), threadId, role, text: String(text ?? ""), meta, at: Date.now() };
     const u = normalizeUsage(usage);
     if (u) msg.usage = u; // v1.2.5 real CLI token / cost usage of the turn that produced this message
+    if (u && this.storage === "sqlite") { // v2.0 Phase 1 usage ledger (Phase 2 reads it; never blocks the message)
+      const w = meta?.workerId ? this.state.workers.find((x) => x?.id === meta.workerId) : null;
+      this.recordUsage({ at: msg.at, projectId: t.projectId || null, threadId, workerId: meta?.workerId || null, provider: meta?.providerId || w?.providerId || null, model: meta?.model || w?.model || null, taskType: w?.taskType || (role === "queen" ? "queen" : meta?.direct ? "direct" : null), durationMs: meta?.durationMs, ...u });
+    }
     const list = (this.state.messages[threadId] ||= []);
     // v1.2.7: the first user message of a "New chat" names the thread (never touches imported / renamed threads)
     if (role === "user" && !t.importedKey && isPlaceholderTitle(t.title) && !list.some((m) => m.role === "user")) {

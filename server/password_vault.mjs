@@ -416,5 +416,58 @@ export function createPasswordVault({
       if (added > 0) await persist(list.slice());
       return { ok: true, added, skipped, conflicts, total: list.length };
     },
+
+    /**
+     * v2.0 Pass 1B: every saved login WITH its password, in memory only, for the encrypted `.hmdbackup` bundle
+     * (re-wrapped under the backup password there). Never written to disk in plaintext.
+     */
+    async exportForBackup() {
+      const list = await ensureLoaded();
+      return list.map((e) => ({ ...e }));
+    },
+
+    /**
+     * v2.0 Pass 1B: merge logins from a decrypted backup bundle into this vault (re-encrypted with DPAPI / local AES by
+     * persist()). Never deletes: exact duplicates are skipped, same origin + username with another password is kept as
+     * a tagged conflict, exactly like the CSV import.
+     */
+    async importFromBackup(items, { sourceLabel = "Backup restore" } = {}) {
+      const list = await ensureLoaded();
+      const src = cleanText(sourceLabel, 60) || "Backup restore";
+      let added = 0;
+      let skipped = 0;
+      let conflicts = 0;
+      const now = Date.now();
+      for (const raw of Array.isArray(items) ? items : []) {
+        const url = cleanHttpUrl(String(raw?.url || raw?.origin || ""));
+        const origin = cleanOrigin(raw?.origin || url);
+        const password = typeof raw?.password === "string" ? raw.password : "";
+        if (!origin || !password || list.length >= VAULT_MAX) { skipped++; continue; }
+        const username = cleanText(raw?.username || "", 240);
+        const userKey = username.toLowerCase();
+        if (list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey && e.password === password)) { skipped++; continue; }
+        const sameUser = list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey);
+        if (sameUser) conflicts++;
+        let hostLabel = origin;
+        try { hostLabel = new URL(origin).hostname; } catch { /* fallback */ }
+        const id = typeof raw?.id === "string" && /^pw_[\w]{1,60}$/.test(raw.id) && !list.some((e) => e.id === raw.id) ? raw.id : newId();
+        list.push({
+          id,
+          name: cleanText(raw?.name || hostLabel, 120) || hostLabel,
+          url: url || origin,
+          origin,
+          username,
+          password,
+          note: cleanText(raw?.note || "", 400),
+          conflict: sameUser ? "Duplicate — different password" : "",
+          conflictSource: sameUser ? src : "",
+          createdAt: Number.isFinite(raw?.createdAt) ? raw.createdAt : now,
+          updatedAt: Number.isFinite(raw?.updatedAt) ? raw.updatedAt : now,
+        });
+        added++;
+      }
+      if (added > 0) await persist(list.slice());
+      return { ok: true, added, skipped, conflicts, total: list.length };
+    },
   };
 }

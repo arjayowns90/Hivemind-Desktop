@@ -6,7 +6,8 @@
 //   1. Checks for and deletes any empty leftover drafts (and duplicate drafts for the same tag).
 //   2. Reuses an existing release for the tag if one already exists; otherwise creates ONE draft.
 //   3. Uploads canonical assets via `gh release upload --clobber` with retries against the SAME tag.
-//   4. Publishes the single release (`draft: false`, `make_latest: "true"`).
+//   4. Publishes the single release (`draft: false`, `make_latest: "true"`; pre-release tags such as
+//      v2.0.0-beta.1 publish with `prerelease: true`, `make_latest: "false"`).
 //   5. On unrecoverable failure of a brand-new empty draft, deletes that draft before exiting.
 //   6. Re-reads all releases and fails if ANY draft remains, ANY duplicate tag exists, or the
 //      target release is missing either canonical asset.
@@ -109,6 +110,21 @@ export function readAppVersions(root = ROOT, readFile = (p) => fs.readFileSync(p
     out["src-tauri/Cargo.toml"] = /^\s*version\s*=\s*"([^"]+)"/m.exec(pkg)?.[1] || null;
   } catch { out["src-tauri/Cargo.toml"] = null; }
   return out;
+}
+
+/**
+ * Fix 3 (v2.0.0 Beta-1): GitHub release flags derived from the tag. A SemVer pre-release suffix
+ * ("v2.0.0-beta.1", "-alpha.1", "-rc.1") is published as a GitHub pre-release and never marked latest, so
+ * /releases/latest (the auto-updater's only endpoint) keeps serving the newest STABLE release.
+ */
+export function isPrereleaseTag(tag) {
+  const core = String(tag || "").trim().replace(/^v/i, "").replace(/\+.*$/, "");
+  return /^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/.test(core);
+}
+
+export function releaseFlagsForTag(tag) {
+  const prerelease = isPrereleaseTag(tag);
+  return { prerelease, make_latest: prerelease ? "false" : "true" };
 }
 
 function defaultGitRunner(root) {
@@ -282,6 +298,8 @@ function main() {
   }
 
   // 2. Reuse existing release for tag, or create ONE draft.
+  const flags = releaseFlagsForTag(cfg.tag);
+  if (flags.prerelease) console.log(`${cfg.tag} is a pre-release: marking it as a GitHub pre-release (not latest)`);
   let releaseId = plan.reuse?.id || null;
   let createdNew = false;
   if (!releaseId) {
@@ -291,7 +309,7 @@ function main() {
       name: title,
       body,
       draft: true,
-      prerelease: false,
+      prerelease: flags.prerelease,
     });
     const created = JSON.parse(gh(["api", "-X", "POST", `repos/${cfg.repo}/releases`, "--input", "-"], { input: payload }));
     releaseId = created.id;
@@ -299,7 +317,7 @@ function main() {
     console.log(`Created draft release ${cfg.tag} (#${releaseId})`);
   } else {
     // a reused DRAFT has no tag yet: pin it to the verified HEAD too (a published release's tag is never moved)
-    const payload = JSON.stringify({ name: title, body, ...(targetCommitish && plan.reuse?.draft ? { target_commitish: targetCommitish } : {}) });
+    const payload = JSON.stringify({ name: title, body, prerelease: flags.prerelease, ...(targetCommitish && plan.reuse?.draft ? { target_commitish: targetCommitish } : {}) });
     gh(["api", "-X", "PATCH", `repos/${cfg.repo}/releases/${releaseId}`, "--input", "-"], { input: payload });
     console.log(`Reusing existing release ${cfg.tag} (#${releaseId})`);
   }
@@ -314,7 +332,7 @@ function main() {
     uploadWithRetry(cfg.repo, cfg.tag, [stagedExe, stagedSig], 3);
 
     // 4. Publish and mark latest.
-    const pubPayload = JSON.stringify({ draft: false, make_latest: "true" });
+    const pubPayload = JSON.stringify({ draft: false, prerelease: flags.prerelease, make_latest: flags.make_latest });
     const pub = JSON.parse(gh(["api", "-X", "PATCH", `repos/${cfg.repo}/releases/${releaseId}`, "--input", "-"], { input: pubPayload }));
     console.log(`Published ${pub.html_url || cfg.tag}`);
   } catch (err) {

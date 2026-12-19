@@ -11,6 +11,8 @@ import { renderExtensions } from "./extensions_panel.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { learnedCorrectionsHtml, wireLearnedCorrections } from "./spell_learned_ui.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
+import { mountBackupSyncPanel } from "./backup_sync_panel.js"; // v2.0.0 Phase 1 Backup & Sync
+import { mountV2OptionsPanel } from "./v2_options_panel.js"; // v2.0.0 Int 4B v2.0 Tools cards
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes, activeVoice } from "./voice_engines.js"; // v1.2.34
@@ -19,7 +21,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["browser_import", "Browser Import & Passwords"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["browser_import", "Browser Import & Passwords"], ["backup_sync", "Backup & Sync"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -39,6 +41,7 @@ export const OPTIONS_TREE = Object.freeze([
       }),
       Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates auto-update launch check now" }),
       Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser Import & Passwords", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile" }),
+      Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup & Sync", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer v2.0 tools ad tracker blocker adblock remote companion local plugins saved workflows account pool extra clis watcher peer collaboration 3d head honeycomb avatar" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),
@@ -268,7 +271,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate, skipInitialFetch: true });
       return;
     }
-    if (id === "extensions" || id === "browser_import") return;
+    if (id === "extensions" || id === "browser_import" || id === "backup_sync") return;
     const prev = section;
     const prevDefer = deferApi;
     section = id;
@@ -1103,6 +1106,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       }));
     } else if (section === "browser_import") { // v1.3.16 Unified Browser Import & Encrypted Local Password Vault
       mountBrowserImportPanel(c);
+    } else if (section === "backup_sync") { // v2.0.0 Phase 1 Encrypted Backup (.hmdbackup) & Folder Sync snapshots
+      mountBackupSyncPanel(c, { api, toast, esc, pickFolder });
+      c.insertAdjacentHTML("beforeend", `<div data-v2o-host></div>`); // v2.0.0 Int 4B: v2.0 Tools cards below Backup & Sync (no new tab)
+      mountV2OptionsPanel(c.querySelector("[data-v2o-host]"), { api, toast, esc });
     } else if (section === "appinfo") { // v1.2.34 About (last section)
       c.innerHTML = aboutHtml(null);
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });

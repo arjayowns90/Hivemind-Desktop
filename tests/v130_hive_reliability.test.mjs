@@ -854,8 +854,10 @@ describe("6. Process Lifecycle, Watchdog & Shutdown Hardening", { timeout: 30_00
     assert.equal(app.store.saveDirty, true);
     await app.close();
     assert.equal(app.store.saveDirty, false, "close() flushed debounced state");
-    const disk = JSON.parse(fs.readFileSync(path.join(dir, "state", "state.json"), "utf8"));
-    assert.equal(disk.workers.find((w) => w.id === "w_deb").pid, 99999, "debounced update persisted on close()");
+    const reloaded = makeStore(path.join(dir, "state"));
+    try {
+      assert.equal(reloaded.state.workers.find((w) => w.id === "w_deb").pid, 99999, "debounced update persisted on close()");
+    } finally { reloaded.close(); }
 
     const idxSrc = fs.readFileSync(path.join(ROOT, "server", "index.mjs"), "utf8");
     assert.match(idxSrc, /shutdown = async[\s\S]*?Promise\.race\(\[realRunners\.killAll\(\)[\s\S]*?app\.store\.flush\?\.\(\)/);

@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
+import { StateStore, resolveStorageMode, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
@@ -47,16 +47,18 @@ import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from
 import { createBrowserStore } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
+import { createEncryptedBackup, inspectEncryptedBackup, stageEncryptedRestore, applyStagedRestore, publishSyncForDataDir, syncStatusForDataDir } from "./backup_sync.mjs"; // v2.0 Pass 1B
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
 import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
 import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
+import { createV2Router } from "./v2_routes.mjs"; // v2.0 Integration Pass 1: all /api/v2/* routes (lazy)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".bin": "application/octet-stream", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const MAX_BODY = 2 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_MESSAGE_BODY = 36 * 1024 * 1024; // holds up to a 25 MB image (base64 ~33.3 MB) or 6 shrunk images + JSON
@@ -316,6 +318,7 @@ export async function startServer({
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
+  storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -326,7 +329,10 @@ export async function startServer({
     for (const c of clients) { try { c.write(payload); } catch { /* client gone */ } }
   };
 
-  const store = new StateStore({ dataDir, swarmStatePath, onChange: (type, data) => broadcast(type, data) });
+  // v2.0 Pass 1B: a restore staged by POST /api/backup/restore is applied here, before anything opens the data.
+  const stagedRestore = await applyStagedRestore(dataDir);
+  const resolvedStorage = resolveStorageMode(storage, process.env, "sqlite");
+  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => broadcast(type, data) });
   // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
   const importAttDir = path.join(dataDir, "attachments");
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
@@ -1286,6 +1292,7 @@ export async function startServer({
   });
   const workTimerClock = () => (workTimerOptions && typeof workTimerOptions.clock === "function" ? workTimerOptions.clock() : Date.now());
 
+  const v2 = createV2Router({ dataDir, store, send, readBody }); // lazy: no module loads until the first /api/v2/* call
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -1320,6 +1327,7 @@ export async function startServer({
         res.setHeader("www-authenticate", "X-Hivemind-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
       }
+      if (p.startsWith("/api/v2/") && await v2.handle(req, res, url)) return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
         return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(process.env.HIVEMIND_PARENT_PID) > 0 ? "desktop" : "browser" }));
       }
@@ -2542,6 +2550,24 @@ export async function startServer({
         }
         return send(res, 404, { error: "not found" });
       }
+      // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
+      if (m === "POST" && (p.startsWith("/api/backup/") || p.startsWith("/api/sync/"))) {
+        const body = await readBody(req, 16 * 1024);
+        try { store.flush?.(); if (!store.db && !fs.existsSync(path.join(dataDir, "state.json"))) store.save(); } catch { /* the backup reads the last saved copy */ }
+        const vaultExport = () => passwordVault.exportForBackup();
+        if (p === "/api/backup/export") {
+          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport }));
+        }
+        if (p === "/api/backup/inspect") { const r = inspectEncryptedBackup(body?.filePath); return send(res, r.valid ? 200 : 400, r); }
+        if (p === "/api/backup/restore") {
+          return send(res, 200, await stageEncryptedRestore({ dataDir, filePath: body?.filePath, password: body?.password, vaultImport: (v) => passwordVault.importFromBackup(v) }));
+        }
+        if (p === "/api/sync/publish") {
+          return send(res, 200, await publishSyncForDataDir({ dataDir, db: store.db, syncDir: body?.syncDir, password: body?.password, includeVault: body?.includeVault === true, retain: body?.retain, appVersion: PKG.version, vaultExport }));
+        }
+        if (p === "/api/sync/status") return send(res, 200, syncStatusForDataDir({ dataDir, syncDir: body?.syncDir, db: store.db }));
+        return send(res, 404, { error: "not found" });
+      }
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
@@ -2609,17 +2635,21 @@ export async function startServer({
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
-    try { store.flush?.(); } catch { /* best effort: flush any pending debounced state.json write */ }
+    try { store.flush?.(); } catch { /* best effort: flush any pending debounced state write */ }
+    try { store.close?.(); } catch { /* best effort: checkpoint & close SQLite WAL cleanly */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
     try { await browserEngine.close(); } catch { /* best effort: v1.2.22 never leak a headless Chrome */ }
+    try { await v2.close(); } catch { /* best effort: v2.0 stop every running worktree preview */ }
     for (const c of [...clients, ...browserStreams]) { try { c.end(); } catch { /* gone */ } }
     clients.clear(); browserStreams.clear();
-    await new Promise((r) => server.close(() => r()));
+    const closeP = new Promise((r) => server.close(() => r()));
+    server.closeIdleConnections?.();
     server.closeAllConnections?.();
+    await closeP;
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, browserEngine, browserStore, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, browserEngine, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -2655,6 +2685,7 @@ if (isMain) {
   // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).
   process.on("exit", () => {
     try { app.store.flush?.(); } catch { /* ignore */ }
+    try { app.store.close?.(); } catch { /* ignore */ }
     try { app.metrics.close(); } catch { /* ignore */ }
     app.browserEngine.killOnExit(); // v1.2.22: no zombie Chrome (v1.2.34: the whole process tree)
   });

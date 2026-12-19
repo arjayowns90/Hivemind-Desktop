@@ -33,6 +33,7 @@ import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_pan
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
+import { attachRichChat, enhanceLongBlocks, attachBoardKanbanToggle, workersToKanbanCards, attachDiffComments, refreshDiffComments, attachUsageLedgerSummary } from "./v2_ui_bridge.js"; // v2.0.0 Int 4A: Phase 2/3 UI glue
 import { createPlanPanel } from "./plan_panel.js"; // v1.2.24 Dockable planned.md Checklist Panel
 import { createSketchpadPanel } from "./sketchpad.js"; // v1.2.34 Dockable Sketchpad stage panel
 import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide camera-lens zoom (v1.3.31: Left Alt + Mouse wheel)
@@ -50,6 +51,7 @@ import { createChatFollow, followToEnd, isAtBottom } from "./chat_autoscroll.js"
 import { stepChecklistHtml, patchStepCards } from "./step_checklist.js"; // v1.2.34 live step checklist
 import { createUpdateUi } from "./update_ui.js"; // v1.2.34 one-click update
 import { createChatBackdrop } from "./chat_backdrop.js"; // v1.2.34 feathered reading column behind the chat text
+import { createAiHeadBackdrop, glowPercentToIntensity } from "./honeycomb_head.js"; // v2.0.0 Phase 5B honeycomb AI head behind the chat (default off)
 import { chatRestMetrics, readThreadScroll, saveThreadScroll, captureChatAnchor, anchorScrollTop } from "./chat_rest.js"; // v1.2.34 40 % rest height + per-thread scroll memory
 import { createAutoHide, createTopBarAutoHide } from "./auto_hide.js"; // v1.2.34 / v1.3.0 tuck sidebars & top bar off the edge, hover to slide out
 import { createQuickLaunch } from "./quick_launch.js"; // v1.2.34 shortcut bar under the chat window
@@ -170,6 +172,14 @@ const board = createBoard($("#view-board"), {
     planned: { ...hivePlanned.map, ...(S.st?.activeProjectId && S.planned?.current ? { [S.st.activeProjectId]: S.planned.current } : {}) } }),
   onSelectProject: (id) => { if (id && id !== S.st?.activeProjectId) selectProject(id).then(() => board.refresh()); },
 });
+// v2.0.0 Int 4A: Graph | Kanban toggle (defaults to Graph; dropping a card on Done always asks first).
+try { attachBoardKanbanToggle($("#view-board"), { getCards: () => workersToKanbanCards((S.st?.workers || []).filter((w) => !S.st?.activeProjectId || (S.st.threads || []).find((t) => t.id === w.threadId)?.projectId === S.st.activeProjectId)),
+  confirm: (text) => confirmBox({ title: /^Merge worktree/.test(text) ? "Merge & mark Done?" : "Mark Done?", text, ok: /^Merge worktree/.test(text) ? "Merge" : "Mark Done", danger: false }),
+  // v2.0.0 Beta.2-3: worktree cards dropped on Done run the SAME merge route as the Diffs / Bees "Merge" button (a 409 conflict / dirty tree / busy bee throws -> card stays put).
+  onMergeWorktree: async (card) => { const pid = card.projectId || S.st?.activeProjectId || ""; if (!pid) throw new Error("select the bee's project first");
+    const r = await api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true }); refreshState().then(() => board.refresh()).catch(() => {}); return r; },
+  notify: (t, o) => toast(t, { ms: 4000, ...o }),
+  onMove: ({ toColumn, merged }) => { if (!merged) toast(`Moved to ${toColumn} (board view only)`, { ms: 1600 }); } }); } catch (e) { console.warn("[v2] kanban toggle", e); }
 // v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
 const scheduled = createScheduledPanel($("#view-scheduled"), {
   api, apiDelete, esc, toast: (t, o) => toast(t, o),
@@ -1826,6 +1836,7 @@ function renderChat(force = false) {
   }
   chatRendered = { threadId: S.threadId, count: msgs.length, sigs: list.children.length === sigs.length ? sigs : [] };
   patchStepCards(list, msgs); // v1.2.34: step status changes land in place
+  if (domMutated) enhanceLongBlocks(list); // v2.0.0 Int 4A: fold > 40-line blocks into native <details>
   // v1.2.34: refresh relative footer timestamps ("1m ago" -> "2m ago") as text nodes in-place without replacing DOM nodes
   for (const tsEl of list.querySelectorAll(".msg-time[data-at]")) {
     const nextTxt = relTime(Number(tsEl.dataset.at));
@@ -2347,6 +2358,7 @@ function bindChoiceDock(dockEl, getThreadId) {
 }
 bindChoiceDock($("#choiceDock"), () => S.threadId);
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
+attachRichChat($("#chatList"), { onToggle: () => chatBackdrop.sync() }); // v2.0.0 Int 4A: rich chat folds + preview cards
 $("#chatList").addEventListener("click", (e) => {
   // v1.2.5 Wave 3 checkpoint pills
   const cpd = e.target.closest("[data-cp-diff]");
@@ -3938,6 +3950,105 @@ const voice = createVoice({
 });
 $("#btnVoice").onclick = () => voice.toggle();
 
+// ------------------------------------------------------------------ v2.0.0 Phase 5B: honeycomb AI head behind the chat
+// Lives on S (no TDZ: refreshState can run before this line). Off by default; 2D = one image, 3D = WebGL2 in-page canvas.
+try {
+  S.aiHead = createAiHeadBackdrop($("#view-chat"), {
+    get hardwareAcceleration() { return S.st?.settings?.hardwareAcceleration !== false; },
+  });
+} catch (e) { S.aiHead = null; console.warn("[ai-head]", e); }
+S.aiHeadTick = 0;
+S.aiHeadLastTid = null;
+S.aiHeadLastMsgId = "";
+S.aiHeadLastMsgLen = 0;
+/** Trigger a natural lip-sync burst in both 2D and 3D modes whenever a new Queen/bee reply arrives in the open thread. */
+function checkAiHeadIncomingReply(head) {
+  const tid = S.threadId || null;
+  const msgs = tid && Array.isArray(S.st?.messages?.[tid]) ? S.st.messages[tid] : [];
+  let last = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m && m.role !== "user" && m.role !== "system") { last = m; break; }
+  }
+  const id = String(last?.id || "");
+  const len = String(last?.text || "").length;
+  if (tid !== S.aiHeadLastTid) {
+    // Switching threads or initial boot: baseline silently without talking over old history
+    S.aiHeadLastTid = tid; S.aiHeadLastMsgId = id; S.aiHeadLastMsgLen = len;
+    return;
+  }
+  if (!id) return;
+  if (id !== S.aiHeadLastMsgId) {
+    S.aiHeadLastMsgId = id; S.aiHeadLastMsgLen = len;
+    head.speakFor?.(Math.min(6500, Math.max(1800, 1400 + len * 26)));
+  } else if (len > S.aiHeadLastMsgLen) {
+    const added = len - S.aiHeadLastMsgLen;
+    S.aiHeadLastMsgLen = len;
+    head.speakFor?.(Math.min(4500, Math.max(1400, 1000 + added * 24)));
+  }
+}
+/** Queen / bee / voice activity of the open thread -> head state (speaking > listening > thinking > working > idle). */
+function aiHeadActivity() {
+  const vs = voice.state;
+  if (vs === "speaking") return "speaking";
+  if (vs === "listening") return "listening";
+  const tid = S.threadId;
+  if (tid && S.busy.has(tid)) return "thinking";
+  if (tid && (S.st?.workers || []).some((w) => w.threadId === tid && w.status === "working" && w.role !== "queen")) return "working";
+  return "idle";
+}
+/** The eight persisted AI head settings (v2.0.0 Phase 5C), with safe defaults. */
+function aiHeadSettings() {
+  const set = S.st?.settings || {};
+  const amt = Number(set.aiHeadGlowIntensity);
+  return {
+    aiHeadMode: set.aiHeadMode || "off",
+    aiHeadPalette: set.aiHeadPalette || "obsidianGold",
+    aiHeadMaterial: set.aiHeadMaterial || "brushedMetal",
+    aiHeadPrimaryColor: typeof set.aiHeadPrimaryColor === "string" ? set.aiHeadPrimaryColor : "",
+    aiHeadSecondaryColor: typeof set.aiHeadSecondaryColor === "string" ? set.aiHeadSecondaryColor : "",
+    aiHeadDotColor: typeof set.aiHeadDotColor === "string" ? set.aiHeadDotColor : "",
+    aiHeadGlowColor: typeof set.aiHeadGlowColor === "string" ? set.aiHeadGlowColor : "",
+    aiHeadGlowIntensity: Number.isFinite(amt) ? amt : 80,
+    aiHeadBreathingWave: set.aiHeadBreathingWave !== false,
+  };
+}
+function syncAiHead() {
+  const head = S.aiHead; if (!head) return;
+  try {
+    const set = aiHeadSettings();
+    // setConfig only switches mode when it changed, so a periodic sync never re-runs a 3D start that fell back to 2D
+    const mode = head.setConfig({
+      mode: set.aiHeadMode, palette: set.aiHeadPalette, material: set.aiHeadMaterial,
+      primaryColor: set.aiHeadPrimaryColor, secondaryColor: set.aiHeadSecondaryColor,
+      dotColor: set.aiHeadDotColor, glowColor: set.aiHeadGlowColor,
+      glowIntensity: glowPercentToIntensity(set.aiHeadGlowIntensity), breathingWave: set.aiHeadBreathingWave,
+    });
+    if (mode === "off") { if (S.aiHeadTick) { clearInterval(S.aiHeadTick); S.aiHeadTick = 0; } return; }
+    checkAiHeadIncomingReply(head);
+    const tick = () => {
+      if (document.hidden) return;
+      const st = aiHeadActivity();
+      head.setState(st);
+      head.setAudio(st === "speaking" ? 0.78 : 0);
+    };
+    tick();
+    if (!S.aiHeadTick) S.aiHeadTick = setInterval(tick, 300); // cheap Set / array check, only while the head is on
+  } catch (e) { console.warn("[ai-head]", e); }
+}
+// Options › v2.0 Tools reads the live values from here and announces saves, so the chat updates without closing Options.
+Object.defineProperty(window, "hmdAiHeadSettings", { configurable: true, get: () => aiHeadSettings() });
+window.addEventListener("hmd-ai-head-change", (e) => {
+  const d = e?.detail || {};
+  if (S.st?.settings) {
+    for (const k of ["aiHeadMode", "aiHeadPalette", "aiHeadMaterial", "aiHeadPrimaryColor", "aiHeadSecondaryColor", "aiHeadDotColor", "aiHeadGlowColor"]) if (typeof d[k] === "string") S.st.settings[k] = d[k];
+    if (typeof d.aiHeadGlowIntensity === "number" && Number.isFinite(d.aiHeadGlowIntensity)) S.st.settings.aiHeadGlowIntensity = d.aiHeadGlowIntensity;
+    if (typeof d.aiHeadBreathingWave === "boolean") S.st.settings.aiHeadBreathingWave = d.aiHeadBreathingWave;
+  }
+  syncAiHead();
+});
+syncAiHead();
+
 // ------------------------------------------------------------------ git + diffs
 async function loadGit() {
   if (!S.st?.activeProjectId) { S.git = null; renderGit(); return; }
@@ -4047,6 +4158,7 @@ function showDiff(file) {
   $("#diffPre").innerHTML = text.trim()
     ? text.split("\n").slice(0, 5000).map((l) => diffLineHtml(l)).join("") + (diffData.truncated ? `<span class="dl meta">… diff truncated</span>` : "")
     : `<span class="muted">${file ? "No diff for this file (binary or unchanged)." : "No changes."}</span>`;
+  refreshDiffComments($("#view-diffs")); // v2.0.0 Int 4A: re-anchor inline review comments
 }
 $("#diffFileList").addEventListener("click", (e) => {
   const actBtn = e.target.closest("[data-df-act]");
@@ -4054,6 +4166,8 @@ $("#diffFileList").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-path]"); if (li) showDiff(li.dataset.path === diffFile ? null : li.dataset.path);
 });
 $("#diffRefresh").onclick = () => loadDiffs();
+try { attachDiffComments($("#view-diffs"), { storage: globalThis.localStorage || null, persistKey: "hmd_diff_comments", getFile: () => diffFile, // v2.0.0 Int 4A
+  onSend: (prompt) => { const c = $("#composer"); c.value = c.value.trim() ? `${c.value}\n\n${prompt}` : prompt; setTab("chat"); autosizeComposer(); c.focus(); } }); } catch (e) { console.warn("[v2] diff comments", e); }
 $("#diffStaged").onchange = () => loadDiffs();
 $("#diffMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-mode]"); if (!b) return;
@@ -4363,6 +4477,8 @@ $("#setupBar").addEventListener("click", async (e) => {
 const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
 const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
+try { attachUsageLedgerSummary($("#usage"), { toggleIn: $("#uHead"), load: ({ sinceMs }) => api(`/api/v2/usage/ledger${sinceMs ? `?since=${encodeURIComponent(sinceMs)}` : ""}`), // v2.0.0 Int 4A
+  projectNames: () => Object.fromEntries((S.st?.projects || []).map((p) => [p.id, p.name])), colorFor: (key, g) => (g === "provider" ? providerColor(key) : null) }); } catch (e) { console.warn("[v2] usage ledger", e); }
 function renderCharts() { usage.render(); }
 // v1.2 Commands strip: provider / effort / context pills editing the chat composer's slash prefix.
 const commandsStrip = createCommandsStrip($("#cmdStrip"), {
@@ -4687,6 +4803,7 @@ async function refreshState() {
   backgrounds.apply(S.st.settings); // v1.2.30 global slideshow + per-panel layers (idempotent)
   applyWindowEffect(appearance.windowEffect, { quiet: true });
   syncShellFlags(S.st.settings);
+  if (S.aiHead) syncAiHead(); // v2.0.0 Phase 5B (S.aiHead exists only once voice + the head are set up)
   if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);

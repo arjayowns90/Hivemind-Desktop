@@ -1,0 +1,381 @@
+// v2.0 Phase 1: SQLite storage engine on Node's built-in node:sqlite (zero third-party dependencies).
+// See docs/V2_PHASE1_SPEC.md for the schema, the lossless round-trip contract and the threading model.
+import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import crypto from "node:crypto";
+
+export const DB_FILENAME = "hivemind.db";
+export const DB_SCHEMA_VERSION = 1;
+export const PRE_V2_BACKUP_NAME = "state.json.pre-v2-backup.bak";
+
+/** Top-level state keys stored in their own tables (only when the value has the expected container shape). */
+export const TABLE_KEYS = Object.freeze(["projects", "threads", "workers", "messages"]);
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, in_table INTEGER NOT NULL DEFAULT 0, value TEXT) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS projects (seq INTEGER PRIMARY KEY, id TEXT, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS projects_id ON projects(id);
+CREATE TABLE IF NOT EXISTS threads (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, updated_at INTEGER, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS threads_id ON threads(id);
+CREATE INDEX IF NOT EXISTS threads_updated ON threads(updated_at);
+CREATE TABLE IF NOT EXISTS message_lists (thread_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS messages (
+  rowid INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT, role TEXT, at INTEGER,
+  text TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, UNIQUE (thread_id, seq)
+);
+CREATE INDEX IF NOT EXISTS messages_id ON messages(id);
+CREATE TABLE IF NOT EXISTS workers (seq INTEGER PRIMARY KEY, id TEXT, thread_id TEXT, status TEXT, updated_at INTEGER, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS workers_id ON workers(id);
+CREATE INDEX IF NOT EXISTS workers_updated ON workers(updated_at);
+CREATE TABLE IF NOT EXISTS usage_events (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, project_id TEXT, thread_id TEXT, worker_id TEXT, provider TEXT, model TEXT,
+  account_id TEXT, task_type TEXT, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS usage_at ON usage_events(at);
+CREATE INDEX IF NOT EXISTS usage_project ON usage_events(project_id, at);
+CREATE TABLE IF NOT EXISTS sync_revisions (
+  device_id TEXT NOT NULL, revision INTEGER NOT NULL, sha256 TEXT NOT NULL, applied_at INTEGER NOT NULL, filename TEXT NOT NULL,
+  PRIMARY KEY (device_id, revision)
+);
+`;
+
+// External-content FTS5 index over messages.text, kept in sync by triggers (rowid is stable across upserts).
+const FTS_SQL = `
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+  INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
+END;
+`;
+
+const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const toJson = (v) => { const s = JSON.stringify(v); return s === undefined ? "null" : s; };
+const intOrNull = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" && typeof v !== "boolean" ? Math.trunc(Number(v)) : null);
+const strOrNull = (v) => (typeof v === "string" && v ? v : null);
+/** Own-property assignment that is safe for keys like "__proto__" (JSON.parse creates them as own data properties). */
+const setOwn = (obj, k, v) => { Object.defineProperty(obj, k, { value: v, writable: true, enumerable: true, configurable: true }); };
+
+/** Deterministic JSON: object keys sorted recursively, array order kept, undefined / functions dropped like JSON.stringify. */
+export function canonicalJson(obj) {
+  const norm = (v) => {
+    if (v && typeof v === "object" && typeof v.toJSON === "function") v = v.toJSON();
+    if (Array.isArray(v)) return v.map((x) => { const n = norm(x); return n === undefined ? null : n; });
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) { const n = norm(v[k]); if (n !== undefined) setOwn(out, k, n); }
+      return out;
+    }
+    if (typeof v === "function" || typeof v === "symbol") return undefined;
+    return v;
+  };
+  const s = JSON.stringify(norm(obj));
+  return s === undefined ? "null" : s;
+}
+
+export const sha256Hex = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
+
+function hasFtsTable(db) {
+  return Boolean(db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'messages_fts'").get());
+}
+
+/**
+ * Open (and create / upgrade) a Hivemind SQLite database. Writable connections get WAL + synchronous=NORMAL +
+ * foreign_keys + busy_timeout, the v1 schema, an FTS5 index when the SQLite build has FTS5, schema_version and a
+ * random device_id. Returns { db, hasFts5 }. Throws when the file was written by a newer schema.
+ */
+export function openDatabase(dbPath, { readOnly = false } = {}) {
+  const db = new DatabaseSync(dbPath, readOnly ? { readOnly: true } : {});
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (readOnly) return { db, hasFts5: hasFtsTable(db) };
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+    db.exec(SCHEMA_SQL);
+    let hasFts5 = false;
+    try { db.exec(FTS_SQL); hasFts5 = true; } catch { hasFts5 = hasFtsTable(db); }
+    const get = db.prepare("SELECT value FROM meta WHERE key = ?");
+    const put = db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)");
+    const found = Number(get.get("schema_version")?.value);
+    if (Number.isFinite(found) && found > DB_SCHEMA_VERSION) {
+      throw new Error(`${DB_FILENAME} uses schema v${found}, newer than this build supports (v${DB_SCHEMA_VERSION}). Update Hivemind Desktop.`);
+    }
+    const now = String(Date.now());
+    put.run("schema_version", String(DB_SCHEMA_VERSION));
+    put.run("device_id", `dev_${crypto.randomBytes(6).toString("hex")}`);
+    put.run("revision", "0");
+    put.run("created_at", now);
+    put.run("updated_at", now);
+    return { db, hasFts5 };
+  } catch (e) {
+    try { db.close(); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/** meta table as a plain object ({ schema_version, device_id, revision, created_at, updated_at, ... }). */
+export function readMeta(db) {
+  const out = {};
+  for (const r of db.prepare("SELECT key, value FROM meta").all()) out[r.key] = r.value;
+  return out;
+}
+
+/** Run fn inside BEGIN IMMEDIATE ... COMMIT, rolling back on any error. */
+export function inTransaction(db, fn) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const r = fn();
+    db.exec("COMMIT");
+    return r;
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
+/** Whether a top-level value can live in its dedicated table (otherwise it is stored verbatim in kv). */
+function tableShaped(key, v) {
+  if (key === "messages") return isPlainObject(v) && Object.values(v).every(Array.isArray);
+  return Array.isArray(v);
+}
+
+/**
+ * Persist a whole state object (the state.json shape) in one transaction. Every array entry is stored as its full JSON
+ * payload, so no field is ever lost; messages are upserted by (thread_id, seq) so unchanged rows are not re-indexed.
+ * Top-level keys that are not table-shaped (including unknown keys) go to kv verbatim, in their original key order.
+ */
+export function writeFullState(db, state) {
+  if (!isPlainObject(state)) throw new TypeError("writeFullState requires a plain state object");
+  inTransaction(db, () => {
+    db.exec("DELETE FROM kv");
+    const kvPut = db.prepare("INSERT INTO kv (key, seq, in_table, value) VALUES (?, ?, ?, ?)");
+    let seq = 0;
+    const tableKeys = new Set();
+    for (const k of Object.keys(state)) {
+      const v = state[k];
+      if (v === undefined || typeof v === "function" || typeof v === "symbol") continue;
+      if (TABLE_KEYS.includes(k) && tableShaped(k, v)) { kvPut.run(k, seq++, 1, null); tableKeys.add(k); }
+      else kvPut.run(k, seq++, 0, toJson(v));
+    }
+    for (const t of ["projects", "threads", "workers"]) db.exec(`DELETE FROM ${t}`);
+    if (tableKeys.has("projects")) {
+      const ins = db.prepare("INSERT INTO projects (seq, id, payload) VALUES (?, ?, ?)");
+      state.projects.forEach((p, i) => ins.run(i, strOrNull(p?.id), toJson(p)));
+    }
+    if (tableKeys.has("threads")) {
+      const ins = db.prepare("INSERT INTO threads (seq, id, project_id, updated_at, payload) VALUES (?, ?, ?, ?, ?)");
+      state.threads.forEach((t, i) => ins.run(i, strOrNull(t?.id), strOrNull(t?.projectId), intOrNull(t?.updatedAt), toJson(t)));
+    }
+    if (tableKeys.has("workers")) {
+      const ins = db.prepare("INSERT INTO workers (seq, id, thread_id, status, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?)");
+      state.workers.forEach((w, i) => ins.run(i, strOrNull(w?.id), strOrNull(w?.threadId), strOrNull(w?.status), intOrNull(w?.updatedAt), toJson(w)));
+    }
+    writeMessages(db, tableKeys.has("messages") ? state.messages : null);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('revision', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").run();
+    db.prepare("INSERT INTO meta (key, value) VALUES ('updated_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(Date.now()));
+  });
+}
+
+function writeMessages(db, messages) {
+  if (!messages) { db.exec("DELETE FROM messages; DELETE FROM message_lists;"); return; }
+  const tids = Object.keys(messages);
+  db.exec("DELETE FROM message_lists");
+  const listIns = db.prepare("INSERT INTO message_lists (thread_id, seq) VALUES (?, ?)");
+  tids.forEach((tid, i) => listIns.run(tid, i));
+  // Drop rows of threads that no longer have a list, and the tail of lists that got shorter.
+  db.exec("DELETE FROM messages WHERE thread_id NOT IN (SELECT thread_id FROM message_lists)");
+  const trim = db.prepare("DELETE FROM messages WHERE thread_id = ? AND seq >= ?");
+  const upsert = db.prepare(`INSERT INTO messages (thread_id, seq, id, role, at, text, payload) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(thread_id, seq) DO UPDATE SET id = excluded.id, role = excluded.role, at = excluded.at, text = excluded.text, payload = excluded.payload
+    WHERE messages.payload IS NOT excluded.payload`);
+  for (const tid of tids) {
+    const list = messages[tid];
+    trim.run(tid, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      upsert.run(tid, i, strOrNull(m?.id), strOrNull(m?.role), intOrNull(m?.at), typeof m?.text === "string" ? m.text : "", toJson(m));
+    }
+  }
+}
+
+/** Rebuild the plain state object written by writeFullState (exact key order, array order and unknown fields). */
+export function readFullState(db) {
+  const state = {};
+  const rows = db.prepare("SELECT key, in_table, value FROM kv ORDER BY seq").all();
+  for (const r of rows) {
+    if (!r.in_table) { setOwn(state, r.key, JSON.parse(r.value)); continue; }
+    if (r.key === "messages") {
+      const messages = {};
+      for (const l of db.prepare("SELECT thread_id FROM message_lists ORDER BY seq").all()) setOwn(messages, l.thread_id, []);
+      for (const m of db.prepare("SELECT m.thread_id, m.payload FROM messages m JOIN message_lists l ON l.thread_id = m.thread_id ORDER BY l.seq, m.seq").all()) {
+        messages[m.thread_id].push(JSON.parse(m.payload));
+      }
+      setOwn(state, "messages", messages);
+    } else if (TABLE_KEYS.includes(r.key)) {
+      setOwn(state, r.key, db.prepare(`SELECT payload FROM ${r.key} ORDER BY seq`).all().map((x) => JSON.parse(x.payload)));
+    }
+  }
+  return state;
+}
+
+// ---------------------------------------------------------------- usage / cost ledger (Phase 2 reads this)
+const usageInt = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+
+/** Record one usage event. Accepts snake_case or camelCase fields. Returns the stored id. */
+export function recordUsageEvent(db, ev = {}) {
+  const pick = (a, b) => (ev[a] !== undefined ? ev[a] : ev[b]);
+  const cost = Number(pick("cost_usd", "costUsd"));
+  const row = {
+    id: strOrNull(ev.id) || `use_${crypto.randomBytes(8).toString("hex")}`,
+    at: intOrNull(ev.at) ?? Date.now(),
+    project_id: strOrNull(pick("project_id", "projectId")), thread_id: strOrNull(pick("thread_id", "threadId")),
+    worker_id: strOrNull(pick("worker_id", "workerId")), provider: strOrNull(ev.provider), model: strOrNull(ev.model),
+    account_id: strOrNull(pick("account_id", "accountId")), task_type: strOrNull(pick("task_type", "taskType")),
+    input_tokens: usageInt(pick("input_tokens", "inputTokens")), output_tokens: usageInt(pick("output_tokens", "outputTokens")),
+    cache_read_tokens: usageInt(pick("cache_read_tokens", "cacheReadTokens")), cache_write_tokens: usageInt(pick("cache_write_tokens", "cacheWriteTokens")),
+    cost_usd: Number.isFinite(cost) && cost >= 0 ? cost : 0, duration_ms: usageInt(pick("duration_ms", "durationMs")),
+  };
+  db.prepare(`INSERT OR REPLACE INTO usage_events (id, at, project_id, thread_id, worker_id, provider, model, account_id, task_type,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms)
+    VALUES (:id, :at, :project_id, :thread_id, :worker_id, :provider, :model, :account_id, :task_type,
+    :input_tokens, :output_tokens, :cache_read_tokens, :cache_write_tokens, :cost_usd, :duration_ms)`).run(row);
+  return row.id;
+}
+
+const USAGE_GROUPS = Object.freeze({ byProject: "project_id", byProvider: "provider", byModel: "model", byTaskType: "task_type", byAccount: "account_id" });
+const SUM_COLS = `COUNT(*) AS events, COALESCE(SUM(input_tokens), 0) AS inputTokens, COALESCE(SUM(output_tokens), 0) AS outputTokens,
+  COALESCE(SUM(cache_read_tokens), 0) AS cacheReadTokens, COALESCE(SUM(cache_write_tokens), 0) AS cacheWriteTokens,
+  COALESCE(SUM(cost_usd), 0) AS costUsd, COALESCE(SUM(duration_ms), 0) AS durationMs`;
+
+/** Aggregate usage: { totals, byProject, byProvider, byModel, byTaskType, byAccount } (each group row: { key, ...sums }). */
+export function queryUsageSummary(db, { since = null, projectId = null, provider = null } = {}) {
+  const where = []; const params = {};
+  if (intOrNull(since) != null) { where.push("at >= :since"); params.since = intOrNull(since); }
+  if (projectId) { where.push("project_id = :projectId"); params.projectId = String(projectId); }
+  if (provider) { where.push("provider = :provider"); params.provider = String(provider); }
+  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const plain = (r) => ({ ...r, costUsd: Math.round(Number(r.costUsd) * 1e6) / 1e6 });
+  const out = { totals: plain(db.prepare(`SELECT ${SUM_COLS} FROM usage_events ${w}`).get(params)) };
+  for (const [name, col] of Object.entries(USAGE_GROUPS)) {
+    out[name] = db.prepare(`SELECT ${col} AS key, ${SUM_COLS} FROM usage_events ${w} GROUP BY ${col} ORDER BY costUsd DESC, events DESC, key`).all(params).map(plain);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- search
+/** Turn arbitrary user text into a safe FTS5 query: every word becomes a quoted prefix term ("foo"*), implicitly ANDed. */
+export function ftsQueryFrom(q) {
+  const words = String(q ?? "").slice(0, 200).match(/[\p{L}\p{N}_]+/gu) || [];
+  return words.slice(0, 16).map((w) => `"${w}"*`).join(" ");
+}
+
+/**
+ * Message search. FTS5 MATCH (sanitized, never a syntax error) when available, parameterized LIKE otherwise.
+ * Returns [{ threadId, messageIndex, messageId, role, at, snippet }] newest first.
+ */
+export function searchMessagesDb(db, hasFts5, query, { limit = 50, threadId = null } = {}) {
+  const q = String(query ?? "").trim();
+  if (q.length < 2) return [];
+  const lim = Math.max(1, Math.min(500, Number(limit) || 50));
+  const params = { lim };
+  let sql;
+  if (hasFts5) {
+    const fts = ftsQueryFrom(q);
+    if (!fts) return [];
+    params.fts = fts;
+    sql = `SELECT m.thread_id, m.seq, m.id, m.role, m.at, m.text FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
+      WHERE messages_fts MATCH :fts ${threadId ? "AND m.thread_id = :tid" : ""} ORDER BY m.at DESC, m.rowid DESC LIMIT :lim`;
+  } else {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 16);
+    const conds = words.map((w, i) => { params[`w${i}`] = `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`; return `lower(m.text) LIKE :w${i} ESCAPE '\\'`; });
+    sql = `SELECT m.thread_id, m.seq, m.id, m.role, m.at, m.text FROM messages m WHERE ${conds.join(" AND ")}
+      ${threadId ? "AND m.thread_id = :tid" : ""} ORDER BY m.at DESC, m.rowid DESC LIMIT :lim`;
+  }
+  if (threadId) params.tid = String(threadId);
+  const first = (q.match(/[\p{L}\p{N}_]+/u) || [q])[0].toLowerCase();
+  return db.prepare(sql).all(params).map((r) => {
+    const text = String(r.text || "");
+    const at = Math.max(0, text.toLowerCase().indexOf(first));
+    const start = Math.max(0, at - 70);
+    const raw = text.slice(start, at + first.length + 70).replace(/\s/g, " ");
+    return { threadId: r.thread_id, messageIndex: r.seq, messageId: r.id, role: r.role, at: r.at, snippet: `${start > 0 ? "…" : ""}${raw}${start + raw.length < text.length ? "…" : ""}` };
+  });
+}
+
+/** PRAGMA wal_checkpoint(PASSIVE | FULL | RESTART | TRUNCATE). Returns { busy, log, checkpointed }. */
+export function checkpoint(db, mode = "PASSIVE") {
+  const m = String(mode).toUpperCase();
+  if (!["PASSIVE", "FULL", "RESTART", "TRUNCATE"].includes(m)) throw new Error(`bad checkpoint mode: ${mode}`);
+  const r = db.prepare(`PRAGMA wal_checkpoint(${m})`).get() || {};
+  return { busy: r.busy, log: r.log, checkpointed: r.checkpointed };
+}
+
+/** PRAGMA quick_check; throws unless the database reports "ok". */
+export function quickCheck(db) {
+  const rows = db.prepare("PRAGMA quick_check").all();
+  const vals = rows.map((r) => Object.values(r)[0]);
+  if (vals.length !== 1 || vals[0] !== "ok") throw new Error(`${DB_FILENAME} failed integrity check: ${vals.slice(0, 5).join("; ")}`);
+  return true;
+}
+
+// ---------------------------------------------------------------- worker thread client
+/**
+ * Lazy worker_threads client for heavy reads (search, usage summary, online backup, checkpoint) so synchronous
+ * node:sqlite calls never block the main HTTP / SSE event loop. The worker is unref'd while idle; close() shuts it down.
+ */
+export function createDbWorkerClient(dbPath) {
+  let worker = null; let nextId = 1; let closed = false;
+  const pending = new Map();
+  const failAll = (err) => { for (const p of pending.values()) p.reject(err); pending.clear(); };
+  const startWorker = () => {
+    worker = new Worker(new URL("./db_worker.mjs", import.meta.url));
+    worker.on("message", (msg) => {
+      const p = pending.get(msg?.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      if (!pending.size) worker?.unref();
+      if (msg.ok) p.resolve(msg.result); else p.reject(Object.assign(new Error(msg.error || "db worker error"), { code: msg.code }));
+    });
+    worker.on("error", (e) => { failAll(e); worker = null; });
+    worker.on("exit", (code) => { if (pending.size) failAll(new Error(`db worker exited (${code})`)); worker = null; });
+    worker.unref();
+  };
+  const request = (op, payload = {}) => {
+    if (closed) return Promise.reject(new Error("db worker client is closed"));
+    if (!worker) startWorker();
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      worker.ref();
+      worker.postMessage({ id, op, dbPath, payload });
+    });
+  };
+  return {
+    request,
+    ping: () => request("ping"),
+    search: (query, opts = {}) => request("search", { query, ...opts }),
+    backup: (destPath) => request("backup", { destPath }),
+    usageSummary: (filter = {}) => request("usageSummary", filter),
+    checkpoint: (mode = "PASSIVE") => request("checkpoint", { mode }),
+    get running() { return Boolean(worker); },
+    async close() {
+      if (closed) return;
+      closed = true;
+      const w = worker;
+      if (!w) return;
+      try {
+        const id = nextId++;
+        await new Promise((resolve) => { pending.set(id, { resolve, reject: resolve }); w.ref(); w.postMessage({ id, op: "close", dbPath }); });
+      } catch { /* terminating anyway */ }
+      await w.terminate();
+      worker = null;
+    },
+  };
+}

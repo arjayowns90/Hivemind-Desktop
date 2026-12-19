@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startServer } from "../server/index.mjs";
+import { StateStore } from "../server/state_store.mjs";
 import {
   formatClaudePlan, formatCodexPlan, readClaudePlanFields, readCodexPlanType, normalizePlanLabels, detectProviderPlans, defaultPlanLabel, PLAN_LABEL_MAX,
 } from "../server/plan_detect.mjs";
@@ -225,15 +226,15 @@ describe("plan detect: real server", () => {
       const by2 = Object.fromEntries(r.data.providers.map((p) => [p.id, p]));
       assert.deepEqual(by2.gemini.plan, { label: "Google AI Ultra", source: "override", auto: "Antigravity Subscription" });
       assert.equal(by2.codex.plan.label, "ChatGPT Pro"); assert.equal(by2.codex.plan.auto, "ChatGPT Plus");
-      // junk is refused with 400 and never touches state.json
-      const stateFile = path.join(root, "state", "state.json");
-      const before = JSON.stringify(JSON.parse(fs.readFileSync(stateFile, "utf8")).settings.planLabels);
+      // junk is refused with 400 and never touches persisted state
+      const readPlanLabels = () => { const st = new StateStore({ dataDir: path.join(root, "state"), swarmStatePath: path.join(root, "board.json") }); try { return JSON.stringify(st.state.settings.planLabels); } finally { st.close(); } };
+      const before = readPlanLabels();
       for (const bad of [{ planLabels: { gemini: "x".repeat(41) } }, { planLabels: { nope: "x" } }, { planLabels: ["x"] }, { planLabels: { gemini: 1 } }, '{"planLabels":{"__proto__":"x"}}']) {
         r = await call("PATCH", "/api/settings", bad);
         assert.equal(r.status, 400, JSON.stringify(bad));
       }
       assert.equal({}.polluted, undefined);
-      assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(stateFile, "utf8")).settings.planLabels), before);
+      assert.equal(readPlanLabels(), before);
       // clearing the overrides returns to auto
       r = await call("PATCH", "/api/settings", { planLabels: {} });
       assert.equal(r.status, 200);
