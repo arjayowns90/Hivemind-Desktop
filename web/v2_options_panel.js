@@ -1,7 +1,12 @@
-// v2.0.0 Integration Pass 4B: Options › General › Backup & Sync › v2.0 Tools.
-// Six compact cards for the v2.0 features: Ad & Tracker Blocker, Remote Companion, Local Plugins, Saved Workflows,
-// Account Pool & Extra CLIs, Peer Collaboration. Reuses the Style 2 Grouped Minimalist Card grammar
-// (set-sec / opt-card / opt-card-pad / field / bi-* helpers) — no new CSS.
+// v2.1.0: Modular Options cards mounted in their proper Settings categories:
+//   ai_head   -> Appearance › AI Head
+//   adblock   -> General › Browser & Ad Blocker
+//   remote    -> General › Remote Companion
+//   plugins   -> AI Models & Routing › Extensions & Plugins
+//   workflows -> AI Models & Routing › Saved Workflows
+//   accounts  -> AI Models & Routing › CLI Paths & Accounts
+//   peers     -> General › Backup, Sync & Peers
+// Reuses the Style 2 Grouped Minimalist Card grammar (set-sec / opt-card / opt-card-pad / field / bi-* helpers).
 // Privacy: only metadata is rendered. Account config folders, peer token hashes, plugin install folders and any
 // token/password fields are never rendered, logged or persisted. Every dynamic string goes through esc().
 import { api as defaultApi, esc as defaultEsc, toast as defaultToast } from "./api.js";
@@ -25,12 +30,12 @@ export const V2_OPTIONS_ROUTES = Object.freeze({
   settings: "/api/settings",
 });
 
-// v2.0.0 Phase 5B: Interactive 3D AI Head card (values mirror server/state_store.mjs + web/honeycomb_head.js).
+export const V2_CARD_KEYS = Object.freeze(["ai_head", "adblock", "remote", "plugins", "workflows", "accounts", "peers"]);
 export const AI_HEAD_EVENT = "hmd-ai-head-change";
 export const AI_HEAD_MODE_OPTIONS = Object.freeze([
   Object.freeze(["off", "Off"]),
   Object.freeze(["2d", "Lightweight 2D (3D-rendered)"]),
-  Object.freeze(["3d", "Full 3D (Interactive WebGL2)"]),
+  Object.freeze(["3d", "Full 3D"]),
 ]);
 // v2.0.0 Phase 5C: four signature presets first, legacy looks kept, then "custom" (own dot / gap-glow colours).
 export const AI_HEAD_PALETTE_OPTIONS = Object.freeze([
@@ -71,44 +76,52 @@ export function normalizeAiHeadChoice(src) {
 }
 const optionTags = (opts) => opts.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
 
-export function v2OptionsCardHtml() {
-  return `
-    <div class="set-sec" data-v2o-root>
-      <h3>Interactive 3D AI Head (Cantitruncated Honeycomb)</h3>
+const CARD_BUILDERS = Object.freeze({
+  ai_head: () => `
+    <div class="set-sec" data-v2o-root data-v2o-card="ai_head">
+      <h3>AI Head</h3>
       <div class="opt-card opt-card-pad">
         <div class="field"><label>Mode <select data-v2o-aihead-mode aria-label="AI head mode">${optionTags(AI_HEAD_MODE_OPTIONS)}</select></label></div>
-        <div class="field"><label>Theme preset <select data-v2o-aihead-palette aria-label="AI head theme preset">${optionTags(AI_HEAD_PALETTE_OPTIONS)}</select></label></div>
-        <div class="field"><label>Shape material (Full 3D) <select data-v2-head-material aria-label="AI head shape material">${optionTags(AI_HEAD_MATERIAL_OPTIONS)}</select></label></div>
-        <div class="bi-opts" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0 0">
+        <div data-v2-head-on-row>
+          <div class="field"><label>Theme preset <select data-v2o-aihead-palette aria-label="AI head theme preset">${optionTags(AI_HEAD_PALETTE_OPTIONS)}</select></label></div>
+        </div>
+        <div data-v2-head-3d-row>
+          <div class="field"><label>Shape material <select data-v2-head-material aria-label="AI head shape material">${optionTags(AI_HEAD_MATERIAL_OPTIONS)}</select></label></div>
+        </div>
+        <div data-v2-head-colors-row class="bi-opts" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0 0">
           <label class="bi-chk">Big shape color <input type="color" data-v2-head-primary aria-label="AI head big shape color" value="#26252c"></label>
           <label class="bi-chk">Medium shape color <input type="color" data-v2-head-secondary aria-label="AI head medium shape color" value="#3b3532"></label>
           <label class="bi-chk">Center cubes color <input type="color" data-v2-head-dot aria-label="AI head center cubes color" value="#ffb82e"></label>
           <label class="bi-chk">Crack glow color <input type="color" data-v2-head-glow aria-label="AI head crack glow color" value="#ff8f1a"></label>
-          <label class="bi-chk">Glow intensity <input type="range" min="0" max="100" step="1" data-v2-head-glow-amt aria-label="AI head glow intensity" value="80"></label>
-          <label class="bi-chk"><input type="checkbox" data-v2-head-wave checked> Breathing wave gap (0.5–2.5 mm)</label>
         </div>
-        <p class="desc" style="margin:6px 0 0">Human head formed from 72,000 ultra-fine uniform honeycomb shapes emerging from a frayed honeycomb sheet, with a breathing 0.5–2.5 mm glowing gap. Lightweight 2D uses almost zero GPU; Full 3D responds live to cursor and AI activity.</p>
+        <div data-v2-head-motion-row class="bi-opts" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0 0">
+          <label class="bi-chk">Glow intensity <input type="range" min="0" max="100" step="1" data-v2-head-glow-amt aria-label="AI head glow intensity" value="80"></label>
+          <label class="bi-chk"><input type="checkbox" data-v2-head-wave checked> Breathing wave animation</label>
+        </div>
+        <p class="desc" style="margin:6px 0 0">Solid 3D honeycomb head behind your chat with glowing cracks, soft breathing motion, and lip-sync when Queen Bee replies. Lightweight 2D uses almost no graphics power; Full 3D renders the live solid 3D shape.</p>
         <div class="desc" style="margin:6px 0 0" data-v2o-aihead-out></div>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  adblock: () => `
+    <div class="set-sec" data-v2o-card="adblock">
       <h3>Ad &amp; Tracker Blocker</h3>
       <div class="opt-card opt-card-pad">
         <div class="bi-opts">
           <label class="bi-chk"><input type="checkbox" data-v2o-adblock-toggle disabled> Block ads &amp; trackers in Browser tabs</label>
         </div>
         <div class="desc" style="margin:8px 0 0" data-v2o-adblock-out>Loading…</div>
-        <p class="desc" style="margin:6px 0 0">Loopback and localhost pages are always exempt, so local previews never break.</p>
+        <p class="desc" style="margin:6px 0 0">Local pages on this computer are always exempt, so local previews never break.</p>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  remote: () => `
+    <div class="set-sec" data-v2o-card="remote">
       <h3>Remote Companion</h3>
       <div class="opt-card opt-card-pad">
         <div data-v2o-remote-out class="desc" style="margin:0">Loading…</div>
         <div class="bi-opts" style="margin-top:8px">
-          <label class="bi-chk"><input type="checkbox" data-v2o-remote-lan> Allow LAN access (phone on same Wi-Fi)</label>
+          <label class="bi-chk"><input type="checkbox" data-v2o-remote-lan> Allow Wi-Fi access (phone on same network)</label>
         </div>
         <div class="bi-opts" style="margin-top:8px">
           <button type="button" class="btn-sm" data-v2o-remote-toggle disabled>Start Remote Listener</button>
@@ -117,19 +130,21 @@ export function v2OptionsCardHtml() {
         <div data-v2o-remote-url-out class="desc" style="margin:8px 0 0"></div>
         <div data-v2o-remote-pin-out></div>
         <div data-v2o-remote-devices-out style="margin-top:8px"></div>
-        <p class="desc" style="margin:8px 0 0">Remote access is OFF by default. Unchecked, the listener binds loopback (127.0.0.1) only; LAN access is an explicit opt-in. The companion port serves only the companion page and its approve-only routes — never the main app API. Paired devices can only request actions — every remote command is approve-only in v2.0 (no raw shell).</p>
+        <p class="desc" style="margin:8px 0 0">Remote access is off by default. Unless you allow Wi-Fi access, only this computer can connect. Paired devices can only request actions — every remote command requires your approval here.</p>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  plugins: () => `
+    <div class="set-sec" data-v2o-card="plugins">
       <h3>Local Plugins</h3>
       <div class="opt-card opt-card-pad">
-        <p class="desc" style="margin:0 0 10px">Plugins install from local folders only and run sandboxed — they never get access to the password vault or raw app state.</p>
+        <p class="desc" style="margin:0 0 10px">Plugins install from local folders only and run sandboxed — they never get access to your saved passwords or raw app data.</p>
         <div data-v2o-plugins-out>Loading…</div>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  workflows: () => `
+    <div class="set-sec" data-v2o-card="workflows">
       <h3>Saved Workflows</h3>
       <div class="opt-card opt-card-pad">
         <div class="bi-opts" style="margin-bottom:8px">
@@ -137,24 +152,31 @@ export function v2OptionsCardHtml() {
         </div>
         <div data-v2o-workflows-out>Loading…</div>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  accounts: () => `
+    <div class="set-sec" data-v2o-card="accounts">
       <h3>Account Pool &amp; Extra CLIs</h3>
       <div class="opt-card opt-card-pad">
-        <p class="desc" style="margin:0 0 10px">Usage across pooled accounts is an advisory combined readout only — sign-in tokens are never read or shown here.</p>
+        <p class="desc" style="margin:0 0 10px">Combined usage across your extra accounts is read-only — sign-in tokens are never read or shown here.</p>
         <div data-v2o-accounts-out>Loading…</div>
         <div data-v2o-cli-out style="margin-top:10px">Loading…</div>
       </div>
-    </div>
+    </div>`,
 
-    <div class="set-sec">
+  peers: () => `
+    <div class="set-sec" data-v2o-card="peers">
       <h3>Peer Collaboration</h3>
       <div class="opt-card opt-card-pad">
-        <p class="desc" style="margin:0 0 10px">Peer sync is project-scoped and only shares the board, workers and claims — never chats, settings or the password vault.</p>
+        <p class="desc" style="margin:0 0 10px">Project sharing only syncs the task board and workers — never your chats, settings, or saved passwords.</p>
         <div data-v2o-peers-out>Loading…</div>
       </div>
-    </div>`;
+    </div>`,
+});
+
+export function v2OptionsCardHtml(cards = null) {
+  const list = Array.isArray(cards) && cards.length ? cards.filter((k) => k in CARD_BUILDERS) : V2_CARD_KEYS;
+  return list.map((k) => CARD_BUILDERS[k]()).join("\n");
 }
 
 const errText = (err) => String(err?.message || err || "request failed");
@@ -305,17 +327,26 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
   const headGlow = q("[data-v2-head-glow]");
   const headAmt = q("[data-v2-head-glow-amt]");
   const headWave = q("[data-v2-head-wave]");
+  const headOnRow = q("[data-v2-head-on-row]");
+  const head3dRow = q("[data-v2-head-3d-row]");
+  const headColorsRow = q("[data-v2-head-colors-row]");
+  const headMotionRow = q("[data-v2-head-motion-row]");
   let headChoice = normalizeAiHeadChoice(typeof aiHead === "function" ? aiHead() : (aiHead || eventTarget?.hmdAiHeadSettings));
   const renderHead = () => {
     const off = headChoice.aiHeadMode === "off";
+    const is3d = headChoice.aiHeadMode === "3d";
     const preset = aiHeadPresetColors(headChoice.aiHeadPalette);
     if (headMode) headMode.value = headChoice.aiHeadMode;
+    if (headOnRow) headOnRow.hidden = off;
+    if (head3dRow) head3dRow.hidden = !is3d;
+    if (headColorsRow) headColorsRow.hidden = !is3d;
+    if (headMotionRow) headMotionRow.hidden = off;
     if (headPalette) { headPalette.value = headChoice.aiHeadPalette; headPalette.disabled = off; }
-    if (headMaterial) { headMaterial.value = headChoice.aiHeadMaterial; headMaterial.disabled = headChoice.aiHeadMode !== "3d"; }
-    if (headPrimary) { headPrimary.value = headChoice.aiHeadPrimaryColor || preset.primary; headPrimary.disabled = off; }
-    if (headSecondary) { headSecondary.value = headChoice.aiHeadSecondaryColor || preset.secondary; headSecondary.disabled = off; }
-    if (headDot) { headDot.value = headChoice.aiHeadDotColor || preset.dot; headDot.disabled = off; }
-    if (headGlow) { headGlow.value = headChoice.aiHeadGlowColor || preset.glow; headGlow.disabled = off; }
+    if (headMaterial) { headMaterial.value = headChoice.aiHeadMaterial; headMaterial.disabled = !is3d; }
+    if (headPrimary) { headPrimary.value = headChoice.aiHeadPrimaryColor || preset.primary; headPrimary.disabled = !is3d; }
+    if (headSecondary) { headSecondary.value = headChoice.aiHeadSecondaryColor || preset.secondary; headSecondary.disabled = !is3d; }
+    if (headDot) { headDot.value = headChoice.aiHeadDotColor || preset.dot; headDot.disabled = !is3d; }
+    if (headGlow) { headGlow.value = headChoice.aiHeadGlowColor || preset.glow; headGlow.disabled = !is3d; }
     if (headAmt) { headAmt.value = String(headChoice.aiHeadGlowIntensity); headAmt.disabled = off; }
     if (headWave) { headWave.checked = headChoice.aiHeadBreathingWave; headWave.disabled = off; }
   };
@@ -510,14 +541,24 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
     });
   };
 
-  const refresh = () => Promise.all([loadAdblock(), loadRemote(), loadPlugins(), loadWorkflows(), loadAccounts(), loadCli(), loadPeers()]);
+  const refresh = () => {
+    const jobs = [];
+    if (adToggle || q("[data-v2o-adblock-out]")) jobs.push(loadAdblock());
+    if (remoteToggle || q("[data-v2o-remote-out]")) jobs.push(loadRemote());
+    if (pluginsOut) jobs.push(loadPlugins());
+    if (wfRefresh || q("[data-v2o-workflows-out]")) jobs.push(loadWorkflows());
+    if (q("[data-v2o-accounts-out]")) jobs.push(loadAccounts());
+    if (q("[data-v2o-cli-out]")) jobs.push(loadCli());
+    if (q("[data-v2o-peers-out]")) jobs.push(loadPeers());
+    return Promise.all(jobs);
+  };
   const ready = refresh();
   return { ready, refresh, plugins: () => plugins.slice(), remote: () => ({ ...remote, devices: remote.devices.slice() }), aiHead: () => ({ ...headChoice }), saveAiHead: saveHead };
 }
 
-/** Options › General › Backup & Sync › v2.0 Tools mount (self-contained, like the Backup & Sync panel). */
+/** Mount one or more v2.x Options cards cleanly into their matching Settings category container. */
 export function mountV2OptionsPanel(container, deps = {}) {
   if (!container) return null;
-  container.innerHTML = v2OptionsCardHtml();
+  container.innerHTML = v2OptionsCardHtml(deps?.cards);
   return wireV2OptionsPanel(container, deps);
 }

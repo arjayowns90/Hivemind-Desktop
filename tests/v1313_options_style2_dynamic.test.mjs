@@ -71,8 +71,8 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
   test("balanced 3-level tree splits all tall screens under Subcategories with zero top-level orphans", () => {
     assert.ok(OPTIONS_TREE.every((n) => Array.isArray(n.children) && n.children.length > 0), "every top-level item is a Category");
     const app = OPTIONS_TREE.find((x) => x.id === "cat_appearance");
-    assert.deepEqual(app.children.map((x) => x.label), ["Theme & Colors", "Chrome & Reading", "Backgrounds"]);
-    assert.ok(app.children.every((x) => Array.isArray(x.children) && x.children.length >= 3), "every Appearance subcategory expands into focused Pages");
+    assert.deepEqual(app.children.map((x) => x.label), ["Theme & Colors", "Chrome & Reading", "Backgrounds", "AI Head"]);
+    assert.ok(app.children.filter((x) => Array.isArray(x.children)).every((x) => x.children.length >= 3), "every Appearance subcategory expands into focused Pages");
     const gen = OPTIONS_TREE.find((x) => x.id === "cat_general");
     assert.ok(gen.children.find((x) => x.id === "sub_window")?.children?.length === 3, "Window & Startup splits into 3 focused Pages");
     const lay = OPTIONS_TREE.find((x) => x.id === "cat_layout");

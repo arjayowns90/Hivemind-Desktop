@@ -23,10 +23,10 @@ function fakeContainer() {
     set innerHTML(h) {
       this._html = h;
       els.clear();
-      for (const m of h.matchAll(/\s(data-v2o-[a-z-]+|data-v2-head-[a-z-]+)(?=[\s>=])/g)) {
+      for (const m of h.matchAll(/\s(data-v2o-[a-z0-9-]+|data-v2-head-[a-z0-9-]+)(?=[\s>=])/g)) {
         const a = m[1];
         if (els.has(`[${a}]`)) continue;
-        els.set(`[${a}]`, { value: "", checked: false, disabled: new RegExp(`${a}[^>]*\\sdisabled`).test(h), innerHTML: "", onclick: null, onchange: null });
+        els.set(`[${a}]`, { value: "", checked: false, hidden: false, disabled: new RegExp(`${a}[^>]*\\sdisabled`).test(h), innerHTML: "", onclick: null, onchange: null });
       }
     },
     querySelector: (sel) => els.get(sel) || null,
@@ -61,9 +61,9 @@ const out = (c, name) => c.els.get(`[data-v2o-${name}-out]`).innerHTML;
 const quiet = { toast: () => {}, esc };
 
 describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
-  test("v2OptionsCardHtml renders all 7 Style 2 cards with no inline handlers", () => {
+  test("v2OptionsCardHtml renders all 7 Style 2 cards with plain-English copy and no inline handlers", () => {
     const h = v2OptionsCardHtml();
-    for (const title of ["Interactive 3D AI Head (Cantitruncated Honeycomb)", "Ad &amp; Tracker Blocker", "Remote Companion", "Local Plugins", "Saved Workflows", "Account Pool &amp; Extra CLIs", "Peer Collaboration"]) {
+    for (const title of ["AI Head", "Ad &amp; Tracker Blocker", "Remote Companion", "Local Plugins", "Saved Workflows", "Account Pool &amp; Extra CLIs", "Peer Collaboration"]) {
       assert.ok(h.includes(`<h3>${title}</h3>`), `${title} card present`);
     }
     assert.equal(h.match(/class="set-sec"/g).length, 7);
@@ -71,20 +71,23 @@ describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
     for (const a of ["data-v2o-adblock-toggle", "data-v2o-adblock-out", "data-v2o-remote-out", "data-v2o-remote-lan", "data-v2o-remote-toggle", "data-v2o-remote-pin", "data-v2o-remote-url-out", "data-v2o-remote-pin-out", "data-v2o-remote-devices-out", "data-v2o-plugins-out", "data-v2o-workflows-refresh", "data-v2o-workflows-out", "data-v2o-accounts-out", "data-v2o-cli-out", "data-v2o-peers-out"]) {
       assert.ok(h.includes(a), `${a} present`);
     }
+    // Single-card selection works cleanly
+    const headOnly = v2OptionsCardHtml(["ai_head"]);
+    assert.equal(headOnly.match(/class="set-sec"/g).length, 1);
+    assert.ok(headOnly.includes("<h3>AI Head</h3>") && !headOnly.includes("Ad &amp; Tracker Blocker"));
     assert.ok(!h.includes('href="/api/v2/remote/companion"'), "never links the token-walled local companion route");
     assert.doesNotMatch(h, /<a\b[^>]*\/api\/v2\/remote\/companion/, "no anchor to the companion route");
     assert.doesNotMatch(h, /coming in beta\.2|data-v2-companion-disabled/, "placeholder replaced by real controls");
-    assert.match(h, /<label class="bi-chk"><input type="checkbox" data-v2o-remote-lan> Allow LAN access \(phone on same Wi-Fi\)<\/label>/, "LAN checkbox unchecked by default");
+    assert.match(h, /<label class="bi-chk"><input type="checkbox" data-v2o-remote-lan> Allow Wi-Fi access \(phone on same network\)<\/label>/, "Wi-Fi checkbox unchecked by default");
     assert.match(h, /<button type="button" class="btn-sm" data-v2o-remote-toggle disabled>Start Remote Listener<\/button>/);
     assert.match(h, /<button type="button" class="btn-sm" data-v2o-remote-pin disabled[^>]*>Generate 6-digit PIN<\/button>/);
-    assert.match(h, /binds loopback \(127\.0\.0\.1\) only/);
-    assert.match(h, /no raw shell/);
-    assert.match(h, /loopback and localhost pages are always exempt/i);
-    assert.match(h, /Remote access is OFF by default/);
-    assert.match(h, /approve-only in v2\.0/);
-    assert.match(h, /never get access to the password vault or raw app state/);
-    assert.match(h, /advisory combined readout/);
-    assert.match(h, /only shares the board, workers and claims — never chats, settings or the password vault/);
+    assert.match(h, /only this computer can connect/i);
+    assert.match(h, /Local pages on this computer are always exempt/i);
+    assert.match(h, /Remote access is off by default/i);
+    assert.match(h, /requires your approval here/i);
+    assert.match(h, /never get access to your saved passwords or raw app data/i);
+    assert.match(h, /sign-in tokens are never read or shown here/i);
+    assert.match(h, /never your chats, settings, or saved passwords/i);
     assert.doesNotMatch(h, /\son[a-z]+=/i, "no inline handlers (CSP-safe)");
   });
 
@@ -193,13 +196,28 @@ describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
     assert.equal(mountV2OptionsPanel(null), null);
   });
 
-  test("settings_modal mounts v2.0 Tools inside Backup & Sync without adding a tab", () => {
+  test("v2.1.0 settings_modal mounts each of the 7 cards cleanly in its proper Options category (never dumped into Backup & Sync)", () => {
     const sm = read("web", "settings_modal.js");
     assert.match(sm, /import \{ mountV2OptionsPanel \} from "\.\/v2_options_panel\.js";/);
-    assert.match(sm, /mountBackupSyncPanel\(c, \{ api, toast, esc, pickFolder \}\);\r?\n\s*c\.insertAdjacentHTML\("beforeend", `<div data-v2o-host><\/div>`\);[^\n]*\n\s*mountV2OptionsPanel\(c\.querySelector\("\[data-v2o-host\]"\), \{ api, toast, esc \}\);/);
-    assert.ok(!SETTINGS_SECTIONS.some(([id]) => /v2/i.test(id)), "no new settings section");
+    // Each card lives in its proper category:
+    assert.deepEqual(findOptionsLeaf("ai_head").path.map((x) => x.label), ["Appearance"]);
+    assert.deepEqual(findOptionsLeaf("browser_import").path.map((x) => x.label), ["General"]);
     assert.deepEqual(findOptionsLeaf("backup_sync").path.map((x) => x.label), ["General"]);
-    assert.match(findOptionsLeaf("backup_sync").leaf.keywords, /adblock/);
+    assert.deepEqual(findOptionsLeaf("remote_companion").path.map((x) => x.label), ["General"]);
+    assert.deepEqual(findOptionsLeaf("clis").path.map((x) => x.label), ["AI Models & Routing"]);
+    assert.deepEqual(findOptionsLeaf("workflows").path.map((x) => x.label), ["AI Models & Routing"]);
+    assert.deepEqual(findOptionsLeaf("extensions").path.map((x) => x.label), ["AI Models & Routing"]);
+    // Backup & Sync ONLY mounts peers (not ai_head, adblock, remote, plugins, workflows, or accounts)
+    assert.match(sm, /section === "backup_sync"[\s\S]{0,400}cards: \["peers"\]/);
+    assert.match(sm, /section === "ai_head"[\s\S]{0,400}cards: \["ai_head"\]/);
+    assert.match(sm, /section === "browser_import"[\s\S]{0,400}cards: \["adblock"\]/);
+    assert.match(sm, /section === "remote_companion"[\s\S]{0,400}cards: \["remote"\]/);
+    assert.match(sm, /section === "workflows"[\s\S]{0,400}cards: \["workflows"\]/);
+    assert.match(sm, /section === "extensions"[\s\S]{0,600}cards: \["plugins"\]/);
+    assert.match(sm, /section === "clis"[\s\S]{0,1800}cards: \["accounts"\]/);
+    assert.ok(!SETTINGS_SECTIONS.some(([id]) => /v2/i.test(id)), "no v2-named junk section");
+    assert.match(findOptionsLeaf("browser_import").leaf.keywords, /adblock/);
+    assert.doesNotMatch(findOptionsLeaf("backup_sync").leaf.keywords, /3d head|adblock|remote companion/);
     assert.ok(OPTIONS_TREE.length > 0);
   });
 
@@ -218,21 +236,21 @@ const HEAD_DEFAULTS = Object.freeze({ aiHeadMode: "off", aiHeadPalette: "obsidia
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("v2.0.0 Phase 5B Interactive 3D AI Head card", () => {
-  test("card is first, Style 2, with mode + palette selects and the plain-English note", () => {
-    const h = v2OptionsCardHtml();
-    assert.ok(h.indexOf("Interactive 3D AI Head (Cantitruncated Honeycomb)") < h.indexOf("Ad &amp; Tracker Blocker"), "near the top");
-    for (const a of ["data-v2o-aihead-mode", "data-v2o-aihead-palette", "data-v2-head-material", "data-v2o-aihead-out"]) assert.ok(h.includes(a), a);
+  test("AI Head card uses Style 2, plain-English labels, dynamic row wrappers, and all mode/preset/material options", () => {
+    const h = v2OptionsCardHtml(["ai_head"]);
+    assert.ok(h.includes("<h3>AI Head</h3>"));
+    for (const a of ["data-v2o-aihead-mode", "data-v2o-aihead-palette", "data-v2-head-material", "data-v2o-aihead-out", "data-v2-head-on-row", "data-v2-head-3d-row", "data-v2-head-colors-row", "data-v2-head-motion-row"]) assert.ok(h.includes(a), a);
     for (const [v, label] of [["brushedMetal", "Brushed Metal"], ["glossy", "Glossy"], ["matte", "Matte"], ["frostedGlass", "Frosted Glass (Diffused)"], ["clearGlass", "Clear Glass"]]) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
-    for (const [v, label] of [["off", "Off"], ["2d", "Lightweight 2D (3D-rendered)"], ["3d", "Full 3D (Interactive WebGL2)"]]) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
+    for (const [v, label] of [["off", "Off"], ["2d", "Lightweight 2D (3D-rendered)"], ["3d", "Full 3D"]]) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
     const presets = [["obsidianGold", "Amber Gold"], ["electricCyan", "Electric Cyan"], ["queenRuby", "Queen Ruby"], ["emeraldPulse", "Emerald Pulse"], ["warmGold", "Warm Gold"], ["frostWhite", "Frost White"], ["modelSync", "Model Sync"], ["custom", "Custom"]];
     for (const [v, label] of presets) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
     assert.deepEqual(AI_HEAD_PALETTE_OPTIONS.map(([v, l]) => [v, l]), presets, "preset order");
     assert.match(h, /<input type="color" data-v2-head-primary /); assert.match(h, /<input type="color" data-v2-head-secondary /);
     assert.match(h, /<input type="color" data-v2-head-dot /); assert.match(h, /<input type="color" data-v2-head-glow /);
     assert.match(h, /<input type="range" min="0" max="100" step="1" data-v2-head-glow-amt /);
-    assert.match(h, /<input type="checkbox" data-v2-head-wave checked> Breathing wave gap \(0\.5–2\.5 mm\)/);
-    assert.match(h, /Human head formed from 72,000 ultra-fine uniform honeycomb shapes/);
-    assert.match(h, /Lightweight 2D uses almost zero GPU; Full 3D responds live to cursor and AI activity\./);
+    assert.match(h, /<input type="checkbox" data-v2-head-wave checked> Breathing wave animation/);
+    assert.match(h, /Solid 3D honeycomb head behind your chat/);
+    assert.doesNotMatch(h, /Cantitruncated|WebGL2|cursor/i, "no jargon or removed cursor claims");
     assert.deepEqual(AI_HEAD_MODE_OPTIONS.map(([v]) => v), [...AI_HEAD_MODES]);
     assert.deepEqual(AI_HEAD_PALETTE_OPTIONS.map(([v]) => v).sort(), [...Object.keys(HEAD_PALETTES), "custom"].sort());
   });
@@ -341,10 +359,28 @@ describe("v2.0.0 Phase 5B Interactive 3D AI Head card", () => {
     assert.equal(api.calls.filter((x) => x.path === "/api/settings").at(-1).body.aiHeadGlowIntensity, 100);
   });
 
-  test("Options search finds the card; still no new settings tab", () => {
-    const leaf = findOptionsLeaf("backup_sync").leaf;
-    assert.match(leaf.keywords, /3d head honeycomb avatar/);
-    assert.ok(!SETTINGS_SECTIONS.some(([id]) => /head|honeycomb/i.test(id)), "no new settings section");
+  test("Options search finds AI Head directly under Appearance (not Backup & Sync) and hides unused rows per mode", async () => {
+    const found = findOptionsLeaf("ai_head");
+    assert.deepEqual(found.path.map((x) => x.label), ["Appearance"]);
+    assert.match(found.leaf.keywords, /ai head 3d 2d honeycomb/);
+    // Dynamic visibility: Off hides preset/material/colors/motion; 2D hides 3D-only material/shape colors; 3D shows all
+    const c = fakeContainer();
+    const api = fakeApi({ ...EMPTY, [V2_OPTIONS_ROUTES.settings]: (b) => ({ ...b }) });
+    const ctl = mountV2OptionsPanel(c, { api, ...quiet, cards: ["ai_head"], aiHead: { ...HEAD_DEFAULTS, aiHeadMode: "off" } });
+    await ctl.ready;
+    assert.equal(c.els.get("[data-v2-head-on-row]").hidden, true);
+    assert.equal(c.els.get("[data-v2-head-3d-row]").hidden, true);
+    assert.equal(c.els.get("[data-v2-head-colors-row]").hidden, true);
+    assert.equal(c.els.get("[data-v2-head-motion-row]").hidden, true);
+    const mode = c.els.get("[data-v2o-aihead-mode]");
+    mode.value = "2d"; mode.onchange(); await tick();
+    assert.equal(c.els.get("[data-v2-head-on-row]").hidden, false);
+    assert.equal(c.els.get("[data-v2-head-motion-row]").hidden, false);
+    assert.equal(c.els.get("[data-v2-head-3d-row]").hidden, true, "3D-only shape material hidden in 2D");
+    assert.equal(c.els.get("[data-v2-head-colors-row]").hidden, true, "3D-only shape color pickers hidden in 2D");
+    mode.value = "3d"; mode.onchange(); await tick();
+    assert.equal(c.els.get("[data-v2-head-3d-row]").hidden, false);
+    assert.equal(c.els.get("[data-v2-head-colors-row]").hidden, false);
   });
 });
 

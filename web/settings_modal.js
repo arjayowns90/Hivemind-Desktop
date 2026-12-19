@@ -21,7 +21,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Local Models"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["extensions", "Extensions"], ["about", "Profile, Data & Sync"], ["browser_import", "Browser Import & Passwords"], ["backup_sync", "Backup & Sync"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -36,12 +36,13 @@ export const OPTIONS_TREE = Object.freeze([
         id: "sub_window", label: "Window & Startup", children: Object.freeze([
           Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit first-time setup wizard onboarding quick setup" }),
           Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck underline red squiggle" }),
-          Object.freeze({ id: "window::sync", sec: "window", label: "Chat Sync & Imports", keywords: "live folder sync chat import folders claude codex antigravity" }),
+          Object.freeze({ id: "window::sync", sec: "window", label: "Chat Import Folders", keywords: "live folder chat import folders claude codex antigravity" }),
         ]),
       }),
-      Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates auto-update launch check now" }),
-      Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser Import & Passwords", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile" }),
-      Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup & Sync", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer v2.0 tools ad tracker blocker adblock remote companion local plugins saved workflows account pool extra clis watcher peer collaboration 3d head honeycomb avatar" }),
+      Object.freeze({ id: "about", sec: "about", label: "Profile & Updates", keywords: "profile display name automatic updates auto-update launch check now data storage" }),
+      Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser & Ad Blocker", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile ad tracker blocker adblock" }),
+      Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup, Sync & Peers", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer peer collaboration" }),
+      Object.freeze({ id: "remote_companion", sec: "remote_companion", label: "Remote Companion", keywords: "remote companion phone pin wi-fi lan paired devices approve listener" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),
@@ -70,6 +71,7 @@ export const OPTIONS_TREE = Object.freeze([
           Object.freeze({ id: "appearance::bg_chat", sec: "appearance", label: "Main Chat", keywords: "main chat zone project background image slideshow pan zoom animation" }),
         ]),
       }),
+      Object.freeze({ id: "ai_head", sec: "ai_head", label: "AI Head", keywords: "ai head 3d 2d honeycomb avatar face glow material breathing lipsync" }),
     ]),
   }),
   Object.freeze({
@@ -86,10 +88,11 @@ export const OPTIONS_TREE = Object.freeze([
   Object.freeze({
     id: "cat_ai", label: "AI Models & Routing", children: Object.freeze([
       Object.freeze({ id: "routing", sec: "routing", label: "Routing & Queen Speed", keywords: "smart capability routing fast coordinator deep queen scout model effort prompt suggestions remembered choices" }),
-      Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Local Models", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label" }),
+      Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Accounts", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label account pool extra clis watcher" }),
       Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
       Object.freeze({ id: "rules", sec: "rules", label: "User Rules", keywords: "user rules global rules.md instructions" }),
-      Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Skills", keywords: "extensions plugins skills mcp servers" }),
+      Object.freeze({ id: "workflows", sec: "workflows", label: "Saved Workflows", keywords: "saved workflows automation reusable steps" }),
+      Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Plugins", keywords: "extensions local plugins skills mcp servers" }),
     ]),
   }),
   Object.freeze({
@@ -253,7 +256,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let openerEl = null;
   let loadedSections = new Set();
   let deferApi = false;
-  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "appinfo"]);
+  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "workflows", "remote_companion", "browser_import", "backup_sync", "appinfo"]);
   let onVoiceModels = null;
   let micTestStop = null;
   let closingConfirm = false;
@@ -832,11 +835,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.innerHTML = `<div class="set-sec"><h3>CLI Path Overrides</h3><p class="desc">Leave empty to auto-discover. Only official, unmodified CLI binaries are launched.</p>
         <div class="grid2">${CLIS.map((k) => `<label class="field">${k}<input type="text" data-cli="${k}" placeholder="${esc(clis[k]?.found ? "auto-discovered" : "not found — set a path")}" value="${esc(draft.cliOverrides[k] || "")}"><small>${clis[k]?.found ? `found · ${esc(clis[k].status || clis[k].source || "")}${clis[k].version ? ` · v${esc(clis[k].version)}` : ""}` : "not installed"}</small></label>`).join("")}</div></div>
         <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>
-        ${modelsSection(provs)}`;
+        ${modelsSection(provs)}
+        <div data-v2o-host="accounts"></div>`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
       c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
       c.querySelectorAll("[data-planlabel]").forEach((i) => (i.oninput = () => { const k = i.dataset.planlabel; const v = i.value.trim(); if (v) draft.planLabels[k] = v.slice(0, 40); else delete draft.planLabels[k]; }));
       c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; }));
+      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="accounts"]'), { api, toast, esc, cards: ["accounts"] });
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
@@ -867,8 +872,22 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         } catch (e) { msg.textContent = e.message; toast(e.message, { error: true }); }
       };
     } else if (section === "extensions") {
-      // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges: changes apply immediately (no "Save" needed).
-      renderExtensions(c, { api, apiDelete, toast, onChanged: onExtensions });
+      // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges + Local Plugins card (proper home under AI Models & Routing)
+      c.innerHTML = `<div data-ext-main></div><div data-v2o-host="plugins"></div>`;
+      renderExtensions(c.querySelector("[data-ext-main]"), { api, apiDelete, toast, onChanged: onExtensions });
+      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="plugins"]'), { api, toast, esc, cards: ["plugins"] });
+    } else if (section === "ai_head") {
+      // v2.1.0: AI Head lives cleanly under Appearance › AI Head
+      c.innerHTML = `<div data-v2o-host="ai_head"></div>`;
+      mountV2OptionsPanel(c.querySelector('[data-v2o-host="ai_head"]'), { api, toast, esc, cards: ["ai_head"] });
+    } else if (section === "workflows") {
+      // v2.1.0: Saved Workflows lives cleanly under AI Models & Routing › Saved Workflows
+      c.innerHTML = `<div data-v2o-host="workflows"></div>`;
+      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="workflows"]'), { api, toast, esc, cards: ["workflows"] });
+    } else if (section === "remote_companion") {
+      // v2.1.0: Remote Companion lives cleanly under General › Remote Companion
+      c.innerHTML = `<div data-v2o-host="remote"></div>`;
+      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="remote"]'), { api, toast, esc, cards: ["remote"] });
     } else if (section === "council") {
       const ids = (provs?.providers || []).map((p) => p.id);
       const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${esc(providerColor(id))}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
@@ -1104,12 +1123,18 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-keyclear]").forEach((b) => (b.onclick = async () => {
         try { badges(await api("/api/voice/key", { provider: b.dataset.keyclear, clear: true })); toast("Key removed"); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
       }));
-    } else if (section === "browser_import") { // v1.3.16 Unified Browser Import & Encrypted Local Password Vault
-      mountBrowserImportPanel(c);
-    } else if (section === "backup_sync") { // v2.0.0 Phase 1 Encrypted Backup (.hmdbackup) & Folder Sync snapshots
-      mountBackupSyncPanel(c, { api, toast, esc, pickFolder });
-      c.insertAdjacentHTML("beforeend", `<div data-v2o-host></div>`); // v2.0.0 Int 4B: v2.0 Tools cards below Backup & Sync (no new tab)
-      mountV2OptionsPanel(c.querySelector("[data-v2o-host]"), { api, toast, esc });
+    } else if (section === "browser_import") { // v1.3.16 Browser Import, Passwords & Ad Blocker
+      c.innerHTML = `<div data-bi-main></div><div data-v2o-host="adblock"></div>`;
+      if (!deferApi) {
+        mountBrowserImportPanel(c.querySelector("[data-bi-main]"));
+        mountV2OptionsPanel(c.querySelector('[data-v2o-host="adblock"]'), { api, toast, esc, cards: ["adblock"] });
+      }
+    } else if (section === "backup_sync") { // v2.1.0 Backup, Sync & Peer Collaboration only (zero unrelated tools)
+      c.innerHTML = `<div data-bs-main></div><div data-v2o-host="peers"></div>`;
+      if (!deferApi) {
+        mountBackupSyncPanel(c.querySelector("[data-bs-main]"), { api, toast, esc, pickFolder });
+        mountV2OptionsPanel(c.querySelector('[data-v2o-host="peers"]'), { api, toast, esc, cards: ["peers"] });
+      }
     } else if (section === "appinfo") { // v1.2.34 About (last section)
       c.innerHTML = aboutHtml(null);
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });

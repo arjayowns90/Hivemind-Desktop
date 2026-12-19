@@ -4150,18 +4150,28 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
 .plg-perm-unknown { color: #f59e0b; border-color: rgba(245, 158, 11, .45); }
 
 /* Honeycomb head layer — full-bleed canvas behind chat content, never intercepts input */
-.hc-head-layer { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; z-index: 0; }
-.hc-head-layer[data-hc-mode="2d"] { opacity: 0.62; -webkit-mask-image: radial-gradient(closest-side circle at 50% 50%, #000 32%, rgba(0, 0, 0, 0.52) 52%, transparent 72%); mask-image: radial-gradient(closest-side circle at 50% 50%, #000 32%, rgba(0, 0, 0, 0.52) 52%, transparent 72%); }
+.hc-head-layer { position: absolute; inset: 0; container-type: size; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; z-index: 0; }
+.hc-head-layer[data-hc-mode="2d"] { opacity: 0.78; }
 /* the layer is #view-chat's first child: later positioned chat content paints above it; lift the static setup bar too */
 #view-chat.hc-head-on > .setup-bar { position: relative; }
-.hc-head-2d { position: relative; display: block; width: auto; height: auto; max-width: min(490px, 74%); max-height: min(490px, 80%); aspect-ratio: 1 / 1; object-fit: contain; opacity: 1; pointer-events: none; user-select: none; -webkit-user-drag: none; }
-.hc-head-2d-back { position: absolute; display: block; width: auto; height: auto; max-width: min(490px, 74%); max-height: min(490px, 80%); aspect-ratio: 1 / 1; object-fit: contain; opacity: 0; pointer-events: none; user-select: none; -webkit-user-drag: none; }
-.hc-head-layer[data-hc-mode="3d"] > .hc-head-2d { opacity: 0.62; }
+.hc-head-2d-wrap { position: relative; width: min(78cqw, 72cqh); height: min(78cqw, 72cqh); aspect-ratio: 1 / 1; pointer-events: none; user-select: none; -webkit-mask-image: radial-gradient(closest-side circle at 50% 50%, #000 60%, rgba(0, 0, 0, 0.56) 80%, transparent 99%); mask-image: radial-gradient(closest-side circle at 50% 50%, #000 60%, rgba(0, 0, 0, 0.56) 80%, transparent 99%); filter: brightness(var(--hc-2d-glow, 1)); }
+.hc-head-2d { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; opacity: 1; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+.hc-head-2d-back { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; opacity: 0; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+.hc-head-layer[data-hc-mode="3d"] > .hc-head-2d-wrap { opacity: 0.78; }
 .hc-head-canvas { display: block; width: 100%; height: 100%; pointer-events: none; opacity: 0.88; }
-.hc-head-layer > .hc-head-canvas ~ .hc-head-2d, .hc-head-layer > .hc-head-2d ~ .hc-head-canvas { position: absolute; } /* 3D loading: placeholder image and canvas overlap */
-/* 2D activity: gentle opacity breath on the whole 2D layer when thinking/working (never fights img cross-fade or pulses while speaking!) */
+.hc-head-layer > .hc-head-canvas ~ .hc-head-2d-wrap, .hc-head-layer > .hc-head-2d-wrap ~ .hc-head-canvas { position: absolute; } /* 3D loading: placeholder image and canvas overlap */
+/* 2D breathing: slow deep inhale/exhale in idle, thinking, working; scale-only while speaking so lip-sync NEVER flickers */
 @media (prefers-reduced-motion: no-preference) {
-  .hc-head-layer[data-hc-mode="2d"][data-hc-state="thinking"]:not([data-hc-speaking="1"]) { animation: hc-head-breathe 8.5s ease-in-out infinite; }
-  .hc-head-layer[data-hc-mode="2d"][data-hc-state="working"]:not([data-hc-speaking="1"]) { animation: hc-head-breathe 7.0s ease-in-out infinite; }
+  .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 9.5s ease-in-out infinite; }
+  .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-state="thinking"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 7.5s ease-in-out infinite; }
+  .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-state="working"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 6.5s ease-in-out infinite; }
+  .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-speaking="1"] > .hc-head-2d-wrap { animation: hc-head-2d-speak-breathe 8.0s ease-in-out infinite; filter: brightness(calc(1.04 * var(--hc-2d-glow, 1))); }
 }
-@keyframes hc-head-breathe { 0%, 100% { opacity: 0.62; } 50% { opacity: 0.54; } }
+@keyframes hc-head-2d-breathe {
+  0%, 100% { transform: scale(1); filter: brightness(calc(0.90 * var(--hc-2d-glow, 1))); }
+  50% { transform: scale(1.034); filter: brightness(calc(1.20 * var(--hc-2d-glow, 1))); }
+}
+@keyframes hc-head-2d-speak-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.018); }
+}

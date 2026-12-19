@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.0
+
+**Solid 3D Honeycomb AI Head Volume, Steady Face-On 3D View, Real 2D Breathing & Expression Animations, 1:1 2D/3D Size Match & Properly Categorized Settings**
+- **Solid 3D AI Head Volume (no hollow shell):** Watertight 3D interior lattice fill now packs the entire head interior with over 268,000 matching interlocking honeycomb polyhedra behind the sculpted outer surface, with internal core glow shading so breathing cracks and Frosted/Clear Glass reveal a true solid 3D matrix all the way through.
+- **Removed unwanted mouse-cursor rotation in 3D:** The 3D head now stays rock-steady straight face-on and never turns to chase the mouse cursor across chat (keeping only her gentle idle glances and smooth lip-sync).
+- **Fixed 2D AI Head animations & breathing:** Fixed a state-sync bug that overwrote active 2D expression frames (`blink`, `wink`, `smile`, `lipbite`, `look_left`, `look_right`, and lip-sync frames) back to a static image on every state poll, added real slow deep breathing in idle/thinking/working states controlled by the Breathing checkbox (with steady brightness during speech for zero flicker), and wired the Glow intensity slider to 2D mode.
+- **Matched 2D & 3D AI Head size 1:1 in Chat:** Removed the tiny `490px` cap and tight crop mask on the 2D head and matched its responsive container sizing directly to the 3D camera framing across all chat pane widths and heights.
+- **Properly reorganized all Settings categories:** Removed the junk-drawer dump from **General → Backup & Sync** and moved every feature into its real Options home — **Appearance → AI Head** (with unused controls cleanly hidden for Off/2D modes), **General → Browser & Ad Blocker**, **General → Backup, Sync & Peers**, **General → Remote Companion**, **General → Profile & Updates**, **General → Window & Startup → Chat Import Folders**, **AI Models & Routing → CLI Paths & Accounts**, **AI Models & Routing → Saved Workflows**, and **AI Models & Routing → Extensions & Plugins** — with plain-English descriptions throughout.
+
 ## v2.0.0
 
 **SQLite Local Database, Interactive 2D/3D Animated Honeycomb AI Head, Encrypted Backup & Sync, Everyday UX Upgrades, Multi-Agent Workflows, Local Plugins, Remote Companion & Cross-Platform Foundation**

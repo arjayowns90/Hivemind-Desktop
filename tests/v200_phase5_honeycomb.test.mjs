@@ -11,7 +11,7 @@ import {
   generateHoneycombLattice, honeycombPeriod, placeVertices, computeFaceContactGaps, unitCellOffsets, CUBE_ROT_RAD,
 } from "../web/honeycomb_geometry.js";
 import {
-  HEAD_STATES, HEAD_QUALITY, HEAD_PALETTES, validateMoldData, createHoneycombHead,
+  HEAD_STATES, HEAD_QUALITY, HEAD_PALETTES, validateMoldData, createHoneycombHead, fillSolidInterior,
   AI_HEAD_MODES, DEFAULT_CELL_SCALE, AI_HEAD_MOLD_URL, AI_HEAD_EXPRS_URL, AI_HEAD_IMAGE_URL, AI_HEAD_2D_EXPRESSIONS,
   createAiHeadBackdrop, loadHeadMold, loadHeadExprs, clearHeadMoldCache, typeTints,
   MAX_MOLD_CELLS, HEAD_SHADER_SOURCES, AI_HEAD_SIGNATURE_PRESETS, headImageFor, headExpressionUrl,
@@ -227,8 +227,8 @@ const goodMold = () => ({
 
 test("head constants", () => {
   assert.deepEqual([...HEAD_STATES], ["idle", "listening", "reading", "thinking", "working", "speaking", "waiting"]);
-  assert.deepEqual({ ...HEAD_QUALITY }, { low: 14000, medium: 36000, high: 80000 });
-  assert.equal(MAX_MOLD_CELLS, 80000);
+  assert.deepEqual({ ...HEAD_QUALITY }, { low: 24000, medium: 95000, high: 360000 });
+  assert.equal(MAX_MOLD_CELLS, 360000);
   assert.deepEqual(Object.keys(HEAD_PALETTES).sort(), ["electricCyan", "emeraldPulse", "frostWhite", "modelSync", "obsidianGold", "queenRuby", "warmGold"]);
 });
 
@@ -243,9 +243,9 @@ test("validateMoldData accepts HMDHC1 and rejects corrupt / missing data", () =>
   m.cells.push({ t: 0, x: NaN, y: 0, z: 0 }, { t: 7, x: 0, y: 0, z: 0 }, null, { t: 1, x: 0, y: 0, z: 0, r: 9 }, { t: 2, x: 1, y: 1, z: 1, nx: Infinity });
   const v2 = validateMoldData(m);
   assert.equal(v2.ok, true); assert.equal(v2.mold.cells.length, 3); assert.equal(v2.dropped, 5);
-  const huge = { format: "HMDHC1", edgeLen: 1, cells: Array.from({ length: 81000 }, (_, i) => ({ t: i % 3, x: i, y: 0, z: 0 })) };
+  const huge = { format: "HMDHC1", edgeLen: 1, cells: Array.from({ length: MAX_MOLD_CELLS + 1000 }, (_, i) => ({ t: i % 3, x: i, y: 0, z: 0 })) };
   const v3 = validateMoldData(huge);
-  assert.equal(v3.mold.cells.length, 80000); assert.equal(v3.dropped, 1000);
+  assert.equal(v3.mold.cells.length, MAX_MOLD_CELLS); assert.equal(v3.dropped, 1000);
 });
 
 test("createHoneycombHead never throws and stays idle without hardware acceleration, with reduced motion, or without WebGL2", () => {
@@ -490,7 +490,15 @@ function fakeDom(opts = {}) { // opts.webgl is read per canvas, so a getter can 
   container.ownerDocument = doc;
   return { container, doc };
 }
-const find = (el, cls) => el.children.find((c) => c.className === cls) || null;
+const find = (el, cls) => {
+  if (!el?.children) return null;
+  for (const c of el.children) {
+    if (c.className === cls) return c;
+    const sub = find(c, cls);
+    if (sub) return sub;
+  }
+  return null;
+};
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 test("createAiHeadBackdrop: safe no-op without a container", () => {
@@ -553,7 +561,7 @@ test("createAiHeadBackdrop 3d: hardware acceleration off / reduced motion fall b
   }
 });
 
-test("createAiHeadBackdrop 3d with WebGL2: fetches the mold once, draws 3 instanced calls, tracks pointer, disposes", async () => {
+test("createAiHeadBackdrop 3d with WebGL2: fetches mold once, fills solid interior, draws 3 instanced calls, NEVER tracks pointer, disposes", async () => {
   clearHeadMoldCache();
   const { gl, calls } = fakeGl();
   const { container } = fakeDom({ webgl: gl });
@@ -575,14 +583,18 @@ test("createAiHeadBackdrop 3d with WebGL2: fetches the mold once, draws 3 instan
     assert.equal(find(layer, "hc-head-2d"), null, "placeholder removed once 3D is live");
     const r = b.status().renderer;
     assert.equal(r.running, true);
-    assert.equal(r.cellCount, realMold().cells.length);
+    assert.ok(r.interiorCount > 200000, `solid 3D volume filled (${r.interiorCount} interior cells)`);
+    assert.equal(r.cellCount, realMold().cells.length + r.interiorCount);
     assert.equal(r.cellScale, 0.88);
     assert.equal(r.palette, "warmGold");
     assert.equal(canvas.width, 400); assert.equal(canvas.height, 300);
+    // Regression guard: 3D head NEVER attaches pointermove/pointerleave listeners or turns to face cursor
+    assert.equal(container.listeners.pointermove?.size || 0, 0, "no mouse-cursor rotation listener");
+    assert.equal(container.listeners.pointerleave?.size || 0, 0, "no pointerleave listener");
+    b.setPointer(1, -1);
     queue.shift()(1000);
     assert.equal(calls.drawArraysInstanced.length, 3);
-    assert.equal(calls.drawArraysInstanced.reduce((n, c) => n + c[3], 0), realMold().cells.length, "every piece drawn at high quality");
-    for (const f of container.listeners.pointermove) f({ clientX: 400, clientY: 0 });
+    assert.equal(calls.drawArraysInstanced.reduce((n, c) => n + c[3], 0), r.cellCount, "every outer + solid interior piece drawn at high quality");
     b.setState("speaking"); b.setAudio(0.8); b.setPalette("modelSync");
     assert.equal(b.status().renderer.state, "speaking");
     assert.equal(b.status().renderer.palette, "modelSync");
@@ -592,11 +604,35 @@ test("createAiHeadBackdrop 3d with WebGL2: fetches the mold once, draws 3 instan
     assert.equal(fetches, 1, "mold fetched once per session");
     b.setMode("off");
     assert.equal(container.children.length, 0);
-    assert.equal(container.listeners.pointermove.size, 0, "pointer listener removed");
     b.dispose();
   } finally {
     globalThis.requestAnimationFrame = prevRaf; globalThis.cancelAnimationFrame = prevCaf;
   }
+});
+
+test("v2.1.0 solid interior fill: center of head is completely filled with cantitruncated honeycomb (zero hollow shell)", () => {
+  const m = validateMoldData(realMold()).mold;
+  const interior = fillSolidInterior(m);
+  assert.ok(interior.length > 200000, `solid interior has ${interior.length} cells`);
+  // Center column (|x| < 0.008, |y| < 0.008) must now have dense interior cells through z in [-0.025, +0.075] (previously 100% hollow!)
+  const midCenter = interior.filter((c) => Math.abs(c.x) < 0.008 && Math.abs(c.y) < 0.008 && c.z > -0.025 && c.z < 0.075);
+  assert.ok(midCenter.length > 80, `center head volume is solid (${midCenter.length} cells in center core column)`);
+  // Every interior cell has negative depth flag so shader never applies outer halo scatter to it
+  assert.ok(interior.every((c) => c.d < 0 && (c.t === 0 || c.t === 1 || c.t === 2)));
+});
+
+test("v2.1.0 2D animation sync guard: periodic setConfig polls never overwrite an active 2D expression frame", () => {
+  const { container } = fakeDom({ webgl: null });
+  const b = createAiHeadBackdrop(container, {});
+  b.setConfig({ mode: "2d", palette: "obsidianGold", breathingWave: true });
+  const layer = find(container, "hc-head-layer");
+  const img = find(layer, "hc-head-2d");
+  // Simulate tick2dAnim showing a live expression frame
+  img.setAttribute("src", "assets/head_2d/gold/smile.webp");
+  // Periodic refreshState() calls setConfig with the same palette — must NOT clobber smile.webp back to static PNG!
+  b.setConfig({ mode: "2d", palette: "obsidianGold", breathingWave: true, glowIntensity: 0.85 });
+  assert.equal(img.getAttribute("src"), "assets/head_2d/gold/smile.webp", "active 2D expression frame preserved across sync polls");
+  b.dispose();
 });
 
 test("createAiHeadBackdrop 3d: a failed mold fetch falls back to 2d and is not cached", async () => {
@@ -740,7 +776,9 @@ test("shader source: flowing 0.5-2.5 mm breathing wave, outward float, vWave / v
   assert.match(vs, /uniform float uBreathingWave;/);
   assert.match(vs, /float wave = 0\.5 \+ 0\.5 \* sin\(centre\.y \* 18\.0 \+ centre\.x \* 11\.0 - uTime \* waveSpeed \+ 0\.6 \* sin\(centre\.x \* 22\.0 - uTime \* 0\.25\)\);/);
   assert.match(vs, /mix\(0\.94, 0\.72, wave\)/, "tight 0.94 -> open 0.72 local scale");
-  assert.match(vs, /aSurf\.xyz \* \(0\.0018 \* wave \* breathing\)/, "outward float along the surface normal on the crest");
+  assert.match(vs, /aSurf\.xyz \* \(0\.0018 \* wave \* breathing \* \(isInterior \? 0\.35 : 1\.0\)\)/, "outward float along the surface normal on the crest");
+  assert.match(vs, /out float vInterior;/, "solid interior depth varying");
+  assert.match(fs, /if \(vInterior > 0\.001\)/, "solid interior volumetric core shading");
   assert.match(vs, /out float vWave;/); assert.match(vs, /out vec3 vSurfNormal;/);
   for (const u of ["uDotColor", "uGlowColor"]) assert.match(fs, new RegExp(`uniform vec3 ${u};`));
   assert.match(fs, /uniform float uGlowIntensity;/);

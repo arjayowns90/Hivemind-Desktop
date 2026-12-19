@@ -159,10 +159,10 @@ describe("v2.0.0 Phase 1 Backup & Sync Options panel", () => {
   test("settings_modal.js imports, mounts and lists Backup & Sync under Options › General", () => {
     const sm = read("web", "settings_modal.js");
     assert.match(sm, /import \{ mountBackupSyncPanel \} from "\.\/backup_sync_panel\.js";/);
-    assert.match(sm, /section === "backup_sync"\) \{[^\n]*\n\s*mountBackupSyncPanel\(c, \{ api, toast, esc, pickFolder \}\);/);
+    assert.match(sm, /section === "backup_sync"[\s\S]{0,240}mountBackupSyncPanel\(/);
     const gen = OPTIONS_TREE.find((x) => x.id === "cat_general");
     const ids = gen.children.map((x) => x.id);
-    assert.equal(ids.indexOf("backup_sync"), ids.indexOf("browser_import") + 1, "right next to Browser Import & Passwords");
+    assert.equal(ids.indexOf("backup_sync"), ids.indexOf("browser_import") + 1, "right next to Browser & Ad Blocker");
     assert.deepEqual(findOptionsLeaf("backup_sync").path.map((x) => x.label), ["General"]);
     assert.ok(SETTINGS_SECTIONS.some(([id]) => id === "backup_sync"));
     assert.deepEqual([...SETTINGS_SECTIONS.at(-1)], ["appinfo", "About"], "About stays last");

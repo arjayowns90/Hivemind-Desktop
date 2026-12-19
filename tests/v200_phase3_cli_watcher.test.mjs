@@ -135,12 +135,12 @@ test("createCliWatcher: auto-update defaults OFF and blocks pinned / in-use CLIs
 
 test("probeCli runs --help only when the version changes, and persists across reload", async () => {
   const dir = tmpDir();
-  const { impl, calls } = fakeExec(["2.1.0 (Claude Code)", "2.1.0 (Claude Code)", "2.2.0 (Claude Code)"], [HELP_V1, HELP_V2]);
+  const { impl, calls } = fakeExec(["7.4.0 (Claude Code)", "7.4.0 (Claude Code)", "7.5.0 (Claude Code)"], [HELP_V1, HELP_V2]);
   let t = 1000;
   const w = createCliWatcher({ dataDir: dir, execImpl: impl, now: () => t });
 
   const r1 = await w.probeCli("claude", "claude");
-  assert.equal(r1.version, "2.1.0");
+  assert.equal(r1.version, "7.4.0");
   assert.equal(r1.changed, true);
   assert.equal(calls.filter((c) => c.args[0] === "--help").length, 1);
   assert.ok(calls.every((c) => c.opts.timeout === PROBE_TIMEOUT_MS && PROBE_TIMEOUT_MS <= 10_000));
@@ -154,19 +154,19 @@ test("probeCli runs --help only when the version changes, and persists across re
   assert.equal(w.status().claude.checkedAt, 2000);
 
   const reloaded = createCliWatcher({ dataDir: dir, execImpl: impl, now: () => 3000 });
-  assert.equal(reloaded.status().claude.version, "2.1.0");
+  assert.equal(reloaded.status().claude.version, "7.4.0");
   const r3 = await reloaded.probeCli("claude", "claude");
   assert.equal(r3.changed, true);
   assert.equal(calls.filter((c) => c.args[0] === "--help").length, 2);
   assert.deepEqual(r3.diff.addedFlags, ["--effort", "--worktree"]);
   assert.equal(r3.diff.hasBreakingChange, false);
   const st = reloaded.status().claude;
-  assert.equal(st.version, "2.2.0");
-  assert.equal(st.previousVersion, "2.1.0");
+  assert.equal(st.version, "7.5.0");
+  assert.equal(st.previousVersion, "7.4.0");
   assert.deepEqual(st.pendingDiff.addedFlags, ["--effort", "--worktree"]);
 
   const disk = JSON.parse(fs.readFileSync(path.join(dir, CLI_WATCHER_STATE_FILE), "utf8"));
-  assert.equal(disk.clis.claude.version, "2.2.0");
+  assert.equal(disk.clis.claude.version, "7.5.0");
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
 });
 
