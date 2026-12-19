@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.2
+
+**3D AI Head Volumetric God Rays & Real Optical Bloom**
+- **Volumetric god rays (crepuscular light shafts):** Upgraded the 3D AI Head to a 4-pass WebGL2 volumetric lighting pipeline with a dedicated internal emission buffer and 56-sample jittered radial ray-marching, so light genuinely pours from inside her head through the honeycomb cracks, eyes, mouth, and scattered perimeter as dramatic light beams fanning out into the chat backdrop.
+- **Wide optical bloom & filmic color rolloff:** Added a separable 13-tap Gaussian optical bloom pass with soft filmic highlight rolloff and premultiplied-alpha edge blending so gold stays molten gold and cyan stays luminous ice-cyan with zero flat washout and zero hard canvas edge.
+
 ## v2.1.1
 
 **Reliable Worker Exit/Stall Recovery, 3D AI Head Fluid Water-Wave Motion, Flat Cloth-Veil Back Drape & Subtle Eyelid Blinking**

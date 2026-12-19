@@ -685,7 +685,8 @@ uniform vec3 uGlowColor;      // gap glow colour (preset default or custom overr
 uniform float uGlowIntensity; // 0 .. 1.5
 uniform float uBreathingWave;
 uniform vec4 uMaterial;       // x=specStrength, y=specPower, z=transmit (glass/diffused), w=matteMix
-out vec4 outColor;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outEmit;
 void main() {
   vec3 n = normalize(vNormal);                 // crisp metallic facet of this piece
   vec3 sn = normalize(vSurfNormal);            // baked facial contour normal of the mold
@@ -714,44 +715,172 @@ void main() {
   float bevel = pow(1.0 - max(n.z, 0.0), 2.1);
   float sharpBevel = bevel * bevel;
   float waveCrest = vWave * vWave;
-  float waveOpen = mix(0.50, 1.18, waveCrest * step(0.5, uBreathingWave));
-  float crack = sharpBevel * (0.50 + 2.30 * waveCrest * step(0.5, uBreathingWave)) + (0.12 * vGlow * sharpBevel);
+  float waveOpen = mix(0.50, 1.25, waveCrest * step(0.5, uBreathingWave));
+  float crack = sharpBevel * (0.55 + 2.40 * waveCrest * step(0.5, uBreathingWave)) + (0.14 * vGlow * sharpBevel);
   // Softly fade blown-apart outer back halo pieces smoothly toward dark so the scatter dissolves with zero hard edge
   float backFade = 1.0 - 0.82 * pow(vDepth, 1.35);
-  col += uGlowColor * (crack * uGlowIntensity) * (waveOpen * backFade) + accent * (0.06 * vGlow * sharpBevel);
+  vec3 crackLight = uGlowColor * (crack * uGlowIntensity) * (waveOpen * backFade) + accent * (0.06 * vGlow * sharpBevel);
+  col += crackLight;
+  // Luminous emission buffer (feeds volumetric god rays + optical bloom): ONLY internal light escaping gaps/eyes/mouth/core!
+  vec3 emit = uGlowColor * (sharpBevel * (0.65 + 2.60 * waveCrest * step(0.5, uBreathingWave)) * uGlowIntensity * waveOpen * backFade * 0.90);
   // Glass / Diffused transmission: internal head light shines softly right through translucent shapes + Fresnel rim catch
   if (transmit > 0.001) {
     float fresnel = pow(1.0 - max(n.z, 0.0), 1.65);
     float innerPass = (0.20 + 0.52 * (1.0 - bevel) + 0.45 * fresnel) * transmit * max(0.30, uGlowIntensity);
     float contourShade = mix(0.26, 1.0, contour) * mix(0.45, 1.0, frontMask);
     vec3 glassTint = mix(uGlowColor, vec3(1.0), 0.16 * fresnel);
-    col += glassTint * (innerPass * contourShade * waveOpen * backFade) + vec3(0.88, 0.94, 1.0) * (fresnel * transmit * 0.18 * contour);
+    vec3 glassGlow = glassTint * (innerPass * contourShade * waveOpen * backFade);
+    col += glassGlow + vec3(0.88, 0.94, 1.0) * (fresnel * transmit * 0.18 * contour);
+    emit += glassGlow * 0.72;
   }
-  // Subtle bright eye-white crack pop: glows strictly through the eye cracks (crisp, never blown-out white)
+  // Eye-white crack pop: luminous inner light pouring through the eye openings (drives strong eye god rays + bloom!)
   if (vEyeGlow > 0.001) {
-    vec3 eyeTint = mix(uGlowColor, vec3(1.0), 0.18);
-    float eyeCrack = (0.06 + 1.10 * bevel) * vEyeGlow * max(0.35, uGlowIntensity);
+    vec3 eyeTint = mix(uGlowColor, vec3(1.0), 0.24);
+    float eyeCrack = (0.10 + 1.25 * bevel) * vEyeGlow * max(0.38, uGlowIntensity);
     col += eyeTint * eyeCrack;
+    emit += eyeTint * (0.48 + 1.45 * bevel) * vEyeGlow * max(0.40, uGlowIntensity);
   }
   // Inner-head mouth glow matching the eyes: luminous glow shining from inside the head through her softly parted lips
   if (vMouthGlow > 0.001) {
-    vec3 mouthTint = mix(uGlowColor, vec3(1.0), 0.18);
-    float mouthCrack = (0.06 + 1.15 * bevel) * vMouthGlow * max(0.35, uGlowIntensity);
+    vec3 mouthTint = mix(uGlowColor, vec3(1.0), 0.22);
+    float mouthCrack = (0.10 + 1.25 * bevel) * vMouthGlow * max(0.38, uGlowIntensity);
     col += mouthTint * mouthCrack;
+    emit += mouthTint * (0.44 + 1.40 * bevel) * vMouthGlow * max(0.40, uGlowIntensity);
   }
-  // Solid interior matrix cells: lit softly by internal core glow + depth attenuation so cracks & glass reveal
-  // genuine multi-layer interlocking 3D honeycomb geometry all the way through the head (never a hollow shell).
+  // Solid interior matrix cells: luminous molten core glimpsed through gaps between outer pieces — primary source of god rays!
   if (vInterior > 0.001) {
     float deepShade = mix(0.68, 0.28, vInterior);
-    float coreLight = (0.34 + 0.56 * (1.0 - vInterior)) * (0.55 + 0.45 * max(dot(n, L), 0.0));
-    col = col * deepShade + uGlowColor * (coreLight * uGlowIntensity * waveOpen * 0.58);
+    float coreLight = (0.42 + 0.68 * (1.0 - vInterior)) * (0.55 + 0.45 * max(dot(n, L), 0.0));
+    vec3 innerCol = uGlowColor * (coreLight * uGlowIntensity * waveOpen * 0.85);
+    col = col * deepShade + innerCol;
+    emit += mix(uGlowColor, vec3(1.0), 0.18) * (coreLight * uGlowIntensity * waveOpen * 1.45);
   }
   col *= mix(0.60, 1.0, backFade);
   outColor = vec4(col, 1.0);
+  outEmit = vec4(emit, 1.0);
+}`;
+
+// Full-screen triangle vertex shader for real-time volumetric god rays, optical bloom & premultiplied composite
+const POST_VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+  vUv = pos * 0.5 + 0.5;
+  gl_Position = vec4(pos, 0.0, 1.0);
+}`;
+
+// Volumetric crepuscular god-ray shader: marches 56 jittered samples radially from pixel toward the glowing head core,
+// casting genuine light shafts streaming through the honeycomb cracks, eyes, mouth, and scattered perimeter!
+const GODRAY_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uEmitTex;
+uniform sampler2D uSceneTex;
+uniform vec2 uLightPos;
+uniform vec3 uGlowColor;
+uniform float uGlowIntensity;
+uniform float uTime;
+out vec4 outColor;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+  vec2 delta = (vUv - uLightPos);
+  float dist = length(delta);
+  const int SAMPLES = 56;
+  float density = 0.94;
+  float decay = 0.956;
+  float weight = 0.052;
+  vec2 stepUv = delta * (density / float(SAMPLES));
+  // Interleaved blue-noise-like jitter removes banding completely
+  float jitter = hash12(gl_FragCoord.xy + fract(uTime * 0.17) * 19.0);
+  vec2 uv = vUv - stepUv * jitter;
+  float illumDecay = 1.0;
+  vec3 rays = vec3(0.0);
+  for (int i = 0; i < SAMPLES; i++) {
+    uv -= stepUv;
+    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+      vec3 e = texture(uEmitTex, uv).rgb;
+      float occ = texture(uSceneTex, uv).a;
+      // Open bright gaps / core edges transmit full shafts; opaque silhouettes attenuate cleanly to carve real beams
+      float beamBoost = mix(1.0, 0.78, occ);
+      rays += e * (illumDecay * weight * beamBoost);
+    }
+    illumDecay *= decay;
+  }
+  // Soft radial falloff + delicate organic beam shimmer so rays fade gracefully into the chat backdrop (zero hard edge)
+  float ang = atan(delta.y, delta.x);
+  float dustShimmer = 0.88 + 0.12 * sin(ang * 9.0 + uTime * 0.45) * cos(ang * 5.0 - uTime * 0.30);
+  float radialFade = smoothstep(0.72, 0.04, dist);
+  float coreWarmth = exp(-dist * dist * 16.0) * 0.16 * uGlowIntensity;
+  vec3 outRay = (rays * dustShimmer + uGlowColor * coreWarmth) * radialFade;
+  outColor = vec4(outRay, 1.0);
+}`;
+
+// Separable 13-tap Gaussian optical bloom blur (horizontal & vertical passes at quarter resolution)
+const BLUR_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+out vec4 outColor;
+void main() {
+  const float w[7] = float[7](0.1964825, 0.175713, 0.121703, 0.065984, 0.028002, 0.0093, 0.0024);
+  vec3 sum = texture(uTex, vUv).rgb * w[0];
+  for (int i = 1; i < 7; i++) {
+    vec2 off = uDir * (float(i) * 1.45);
+    sum += texture(uTex, clamp(vUv + off, vec2(0.0), vec2(1.0))).rgb * w[i];
+    sum += texture(uTex, clamp(vUv - off, vec2(0.0), vec2(1.0))).rgb * w[i];
+  }
+  outColor = vec4(sum, 1.0);
+}`;
+
+// Final premultiplied-alpha composite: crisp metallic/glass head + volumetric god rays + soft wide bloom
+const COMPOSITE_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSceneTex;
+uniform sampler2D uRayTex;
+uniform sampler2D uBloomTex;
+uniform float uGlowIntensity;
+out vec4 outColor;
+
+vec3 softRoll(vec3 x) {
+  // Smooth filmic highlight compression preserves rich saturated gold/cyan glow instead of clipping to flat white
+  return x / (vec3(1.0) + x * 0.42);
+}
+
+void main() {
+  vec4 scene = texture(uSceneTex, vUv);
+  vec3 rays = texture(uRayTex, vUv).rgb;
+  vec3 bloom = texture(uBloomTex, vUv).rgb;
+  float gScale = clamp(uGlowIntensity, 0.0, 1.5);
+  vec3 glowAdd = rays * (0.95 * (0.35 + 0.65 * gScale)) + bloom * (0.90 * (0.30 + 0.70 * gScale));
+  // Soft screen-edge vignette on atmospheric glow so rays NEVER hit a hard rectangular canvas border
+  vec2 edgeD = min(vUv, 1.0 - vUv);
+  float edgeMask = smoothstep(0.0, 0.09, min(edgeD.x, edgeD.y));
+  glowAdd *= edgeMask;
+  vec3 combined = softRoll(scene.rgb + glowAdd);
+  // Premultiplied alpha: opaque head stays 1.0; atmospheric god rays & bloom blend cleanly over any chat background!
+  float glowAlpha = clamp(max(glowAdd.r, max(glowAdd.g, glowAdd.b)) * 1.35, 0.0, 0.92);
+  float a = clamp(max(scene.a, glowAlpha), 0.0, 1.0);
+  outColor = vec4(combined * (scene.a > 0.01 ? 1.0 : 1.0), a);
 }`;
 
 /** GLSL ES 3.00 sources (exported so tests can compile them in a real headless browser). */
-export const HEAD_SHADER_SOURCES = Object.freeze({ vertex: VS, fragment: FS });
+export const HEAD_SHADER_SOURCES = Object.freeze({
+  vertex: VS,
+  fragment: FS,
+  postVertex: POST_VS,
+  godRayFragment: GODRAY_FS,
+  blurFragment: BLUR_FS,
+  compositeFragment: COMPOSITE_FS,
+});
 
 /* ---------------------------------------------------------------- small matrix helpers (column-major) */
 function perspective(fovy, aspect, near, far) {
@@ -835,11 +964,84 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     return sh;
   }
 
-  function buildResources() {
-    const vs = compile(gl.VERTEX_SHADER, VS); const fs = compile(gl.FRAGMENT_SHADER, FS);
+  function linkProg(vsSrc, fsSrc) {
+    const vs = compile(gl.VERTEX_SHADER, vsSrc); const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
     const prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
+    return prog;
+  }
+
+  function makeColorTex(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8 ?? gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  function freePostBuffers(post) {
+    if (!post) return;
+    try {
+      for (const fb of [post.sceneFbo, post.rayFbo, post.bloomFboA, post.bloomFboB]) if (fb) gl.deleteFramebuffer?.(fb);
+      for (const tx of [post.sceneTex, post.emitTex, post.rayTex, post.bloomTexA, post.bloomTexB]) if (tx) gl.deleteTexture?.(tx);
+      if (post.depthRb) gl.deleteRenderbuffer?.(post.depthRb);
+    } catch { /* ignore */ }
+    post.sceneFbo = post.rayFbo = post.bloomFboA = post.bloomFboB = null;
+    post.sceneTex = post.emitTex = post.rayTex = post.bloomTexA = post.bloomTexB = null;
+    post.depthRb = null;
+    post.w = 0; post.h = 0;
+  }
+
+  function ensurePostBuffers(post, w, h) {
+    if (!post || (post.w === w && post.h === h && post.sceneFbo)) return;
+    freePostBuffers(post);
+    const rw = Math.max(1, w >> 1); const rh = Math.max(1, h >> 1);
+    const bw = Math.max(1, w >> 2); const bh = Math.max(1, h >> 2);
+    const sceneTex = makeColorTex(w, h);
+    const emitTex = makeColorTex(w, h);
+    const depthRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24 ?? gl.DEPTH_COMPONENT16, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    const sceneFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, emitTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+
+    const rayTex = makeColorTex(rw, rh);
+    const rayFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, rayFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rayTex, 0);
+
+    const bloomTexA = makeColorTex(bw, bh);
+    const bloomFboA = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboA);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bloomTexA, 0);
+
+    const bloomTexB = makeColorTex(bw, bh);
+    const bloomFboB = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboB);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bloomTexB, 0);
+
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      freePostBuffers({ sceneFbo, rayFbo, bloomFboA, bloomFboB, sceneTex, emitTex, rayTex, bloomTexA, bloomTexB, depthRb });
+      post.broken = true;
+      return;
+    }
+    Object.assign(post, { w, h, rw, rh, bw, bh, sceneFbo, rayFbo, bloomFboA, bloomFboB, sceneTex, emitTex, rayTex, bloomTexA, bloomTexB, depthRb });
+  }
+
+  function buildResources() {
+    const prog = linkProg(VS, FS);
     const uni = {};
     for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uWake", "uYawTrail", "uPitchTrail", "uBreathingWave",
       "uExprTex", "uExprCount", "uExprScale", "uExprA", "uExprB",
@@ -875,7 +1077,43 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.bindVertexArray(null);
       return { vao, geo, inst, idxBuf, vertexCount: mesh.vertexCount, instances: 0 };
     });
-    res = { prog, uni, types, exprTex };
+    // Optional multi-pass volumetric god-ray + optical bloom pipeline (gracefully skipped on minimal mock GL contexts)
+    let post = null;
+    if (typeof gl.createFramebuffer === "function" && typeof gl.createRenderbuffer === "function"
+      && typeof gl.drawBuffers === "function" && typeof gl.activeTexture === "function"
+      && typeof gl.texImage2D === "function" && typeof gl.drawArrays === "function") {
+      try {
+        const rayProg = linkProg(POST_VS, GODRAY_FS);
+        const blurProg = linkProg(POST_VS, BLUR_FS);
+        const compProg = linkProg(POST_VS, COMPOSITE_FS);
+        const emptyVao = gl.createVertexArray();
+        post = {
+          broken: false, w: 0, h: 0, rw: 0, rh: 0, bw: 0, bh: 0, emptyVao,
+          rayProg, blurProg, compProg,
+          rayU: {
+            uEmitTex: gl.getUniformLocation(rayProg, "uEmitTex"),
+            uSceneTex: gl.getUniformLocation(rayProg, "uSceneTex"),
+            uLightPos: gl.getUniformLocation(rayProg, "uLightPos"),
+            uGlowColor: gl.getUniformLocation(rayProg, "uGlowColor"),
+            uGlowIntensity: gl.getUniformLocation(rayProg, "uGlowIntensity"),
+            uTime: gl.getUniformLocation(rayProg, "uTime"),
+          },
+          blurU: {
+            uTex: gl.getUniformLocation(blurProg, "uTex"),
+            uDir: gl.getUniformLocation(blurProg, "uDir"),
+          },
+          compU: {
+            uSceneTex: gl.getUniformLocation(compProg, "uSceneTex"),
+            uRayTex: gl.getUniformLocation(compProg, "uRayTex"),
+            uBloomTex: gl.getUniformLocation(compProg, "uBloomTex"),
+            uGlowIntensity: gl.getUniformLocation(compProg, "uGlowIntensity"),
+          },
+          sceneFbo: null, rayFbo: null, bloomFboA: null, bloomFboB: null,
+          sceneTex: null, emitTex: null, rayTex: null, bloomTexA: null, bloomTexB: null, depthRb: null,
+        };
+      } catch { post = null; }
+    }
+    res = { prog, uni, types, exprTex, post };
   }
 
   function uploadExpressions() {
@@ -891,6 +1129,13 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     try {
       for (const t of res.types) { gl.deleteBuffer(t.geo); gl.deleteBuffer(t.inst); gl.deleteBuffer(t.idxBuf); gl.deleteVertexArray(t.vao); }
       if (res.exprTex) gl.deleteTexture?.(res.exprTex);
+      if (res.post) {
+        freePostBuffers(res.post);
+        gl.deleteVertexArray?.(res.post.emptyVao);
+        gl.deleteProgram?.(res.post.rayProg);
+        gl.deleteProgram?.(res.post.blurProg);
+        gl.deleteProgram?.(res.post.compProg);
+      }
       gl.deleteProgram(res.prog);
     } catch { /* context may already be gone */ }
     res = null;
@@ -962,6 +1207,13 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       return s.trail[0] || { yaw: s.yaw, pitch: s.pitch };
     };
     const tr1 = trailAt(140); const tr2 = trailAt(280); const tr3 = trailAt(450);
+    const post = res.post && !res.post.broken ? res.post : null;
+    if (post) ensurePostBuffers(post, s.w, s.h);
+    const usePost = !!(post && post.sceneFbo && !post.broken);
+    if (usePost) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.sceneFbo);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    }
     gl.viewport(0, 0, s.w, s.h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -1021,6 +1273,51 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       calls++;
     }
     gl.bindVertexArray(null);
+    if (usePost) {
+      const glowRgb = hexToRgb(s.glowColor) || pal.glowRgb;
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(post.emptyVao);
+
+      // Pass 2: Volumetric crepuscular god rays radiating from the head's glowing core through cracks, eyes & mouth
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.rayFbo);
+      gl.viewport(0, 0, post.rw, post.rh);
+      gl.useProgram(post.rayProg);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.emitTex); gl.uniform1i(post.rayU.uEmitTex, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.sceneTex); gl.uniform1i(post.rayU.uSceneTex, 1);
+      gl.uniform2f(post.rayU.uLightPos, 0.5 + s.yaw * 0.14, 0.50 - s.pitch * 0.12);
+      gl.uniform3fv(post.rayU.uGlowColor, glowRgb);
+      gl.uniform1f(post.rayU.uGlowIntensity, s.glowIntensity);
+      gl.uniform1f(post.rayU.uTime, t);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 3a: Horizontal optical bloom blur (quarter-res)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomFboA);
+      gl.viewport(0, 0, post.bw, post.bh);
+      gl.useProgram(post.blurProg);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.emitTex); gl.uniform1i(post.blurU.uTex, 0);
+      gl.uniform2f(post.blurU.uDir, 1 / post.bw, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 3b: Vertical optical bloom blur (quarter-res)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomFboB);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.bloomTexA); gl.uniform1i(post.blurU.uTex, 0);
+      gl.uniform2f(post.blurU.uDir, 0, 1 / post.bh);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 4: Premultiplied-alpha final composite (crisp head + volumetric god rays + wide optical bloom)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, s.w, s.h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(post.compProg);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.sceneTex); gl.uniform1i(post.compU.uSceneTex, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.rayTex); gl.uniform1i(post.compU.uRayTex, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, post.bloomTexB); gl.uniform1i(post.compU.uBloomTex, 2);
+      gl.uniform1f(post.compU.uGlowIntensity, s.glowIntensity);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+    }
     s.drawCalls = calls;
   }
 

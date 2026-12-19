@@ -808,7 +808,16 @@ try {
     const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) out.push("COMPILE " + gl.getShaderInfoLog(x)); return x; };
     const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, src.vertex)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, src.fragment)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) out.push("LINK " + gl.getProgramInfoLog(p));
-    else { const names = []; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) names.push(gl.getActiveUniform(p, i).name); out.push("OK " + names.sort().join(",")); }
+    else {
+      const names = []; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) names.push(gl.getActiveUniform(p, i).name);
+      for (const fk of ["godRayFragment", "blurFragment", "compositeFragment"]) {
+        if (src.postVertex && src[fk]) {
+          const pp = gl.createProgram(); gl.attachShader(pp, sh(gl.VERTEX_SHADER, src.postVertex)); gl.attachShader(pp, sh(gl.FRAGMENT_SHADER, src[fk])); gl.linkProgram(pp);
+          if (!gl.getProgramParameter(pp, gl.LINK_STATUS)) out.push("POST_LINK_" + fk + " " + gl.getProgramInfoLog(pp));
+        }
+      }
+      if (!out.length) out.push("OK " + names.sort().join(","));
+    }
   }
 } catch (e) { out.push("ERR " + e.message); }
 document.body.setAttribute("data-r", encodeURIComponent(out.join(" | ")));
