@@ -12,7 +12,8 @@ import {
   recordUsageEvent, queryUsageSummary, searchMessagesDb, ftsQueryFrom, checkpoint, createDbWorkerClient,
 } from "../server/db_store.mjs";
 import { migrateStateJsonToSqlite, V2_MARKER_NAME } from "../server/db_migrate.mjs";
-import { StateStore, V2_MARKER_FILE } from "../server/state_store.mjs";
+import { StateStore, resolveStorageMode, V2_MARKER_FILE } from "../server/state_store.mjs";
+import { startServer } from "../server/index.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v200-p1-"));
@@ -170,7 +171,9 @@ describe("v2.0 Phase 1 StateStore storage modes", () => {
     const d = tmp("store");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify(complexState()));
     migrateStateJsonToSqlite(d);
-    assert.throws(() => store(d), /v2\.0/i);
+    assert.throws(() => store(d, { storage: "json" }), /v2\.0/i);
+    const auto = store(d);
+    try { assert.equal(auto.storage, "sqlite"); } finally { auto.close(); }
     const s = store(d, { storage: "sqlite" });
     try {
       assert.equal(s.storage, "sqlite");
@@ -216,6 +219,32 @@ describe("v2.0 Phase 1 StateStore storage modes", () => {
     assert.ok(!fs.existsSync(path.join(d, DB_FILENAME)) && !fs.existsSync(path.join(d, V2_MARKER_FILE)));
     s.close();
     assert.throws(() => store(d, { storage: "bogus" }), /storage/);
+  });
+
+  test("v2.0.0 startServer defaults to sqlite, auto-migrates state.json safely, and honours HIVEMIND_STORAGE=json", async () => {
+    assert.equal(resolveStorageMode(undefined, {}, "sqlite"), "sqlite");
+    assert.equal(resolveStorageMode(undefined, { HIVEMIND_STORAGE: "json" }, "sqlite"), "json");
+    assert.equal(resolveStorageMode(undefined, { HIVEMIND_STORAGE: "sqlite" }, "json"), "sqlite");
+    const d = tmp("srv-sqlite");
+    fs.writeFileSync(path.join(d, "state.json"), JSON.stringify(complexState()));
+    const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), port: 0, requireAuth: true, updatePollMs: 0 });
+    try {
+      assert.equal(app.store.storage, "sqlite");
+      assert.equal(app.store.migration?.status, "migrated");
+      assert.ok(fs.existsSync(path.join(d, DB_FILENAME)));
+      assert.ok(fs.existsSync(path.join(d, PRE_V2_BACKUP_NAME)));
+      assert.ok(fs.existsSync(path.join(d, V2_MARKER_FILE)));
+    } finally {
+      await app.close();
+    }
+    const d2 = tmp("srv-json");
+    const appJson = await startServer({ dataDir: d2, swarmStatePath: path.join(d2, "swarm.json"), port: 0, requireAuth: true, updatePollMs: 0, storage: "json" });
+    try {
+      assert.equal(appJson.store.storage, "json");
+      assert.ok(!fs.existsSync(path.join(d2, DB_FILENAME)));
+    } finally {
+      await appJson.close();
+    }
   });
 });
 

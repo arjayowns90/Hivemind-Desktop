@@ -5,6 +5,7 @@
 // Privacy: only metadata is rendered. Account config folders, peer token hashes, plugin install folders and any
 // token/password fields are never rendered, logged or persisted. Every dynamic string goes through esc().
 import { api as defaultApi, esc as defaultEsc, toast as defaultToast } from "./api.js";
+import { HEAD_PALETTES, HEAD_MATERIALS } from "./honeycomb_head.js";
 
 export const V2_OPTIONS_ROUTES = Object.freeze({
   adblockStatus: "/api/v2/adblock/status",
@@ -21,11 +22,77 @@ export const V2_OPTIONS_ROUTES = Object.freeze({
   accounts: "/api/v2/accounts",
   cliWatcher: "/api/v2/cli-watcher/status",
   peers: "/api/v2/peers",
+  settings: "/api/settings",
 });
+
+// v2.0.0 Phase 5B: Interactive 3D AI Head card (values mirror server/state_store.mjs + web/honeycomb_head.js).
+export const AI_HEAD_EVENT = "hmd-ai-head-change";
+export const AI_HEAD_MODE_OPTIONS = Object.freeze([
+  Object.freeze(["off", "Off"]),
+  Object.freeze(["2d", "Lightweight 2D (3D-rendered)"]),
+  Object.freeze(["3d", "Full 3D (Interactive WebGL2)"]),
+]);
+// v2.0.0 Phase 5C: four signature presets first, legacy looks kept, then "custom" (own dot / gap-glow colours).
+export const AI_HEAD_PALETTE_OPTIONS = Object.freeze([
+  ...Object.entries(HEAD_PALETTES).map(([k, p]) => Object.freeze([k, p.label])),
+  Object.freeze(["custom", "Custom"]),
+]);
+export const AI_HEAD_MATERIAL_OPTIONS = Object.freeze(
+  Object.entries(HEAD_MATERIALS).map(([k, m]) => Object.freeze([k, m.label])),
+);
+const AI_HEAD_DEFAULTS = Object.freeze({
+  aiHeadMode: "off", aiHeadPalette: "obsidianGold", aiHeadMaterial: "brushedMetal",
+  aiHeadPrimaryColor: "", aiHeadSecondaryColor: "", aiHeadDotColor: "", aiHeadGlowColor: "",
+  aiHeadGlowIntensity: 80, aiHeadBreathingWave: true,
+});
+const AI_HEAD_KEYS = Object.freeze(Object.keys(AI_HEAD_DEFAULTS));
+const pick = (v, opts, dflt) => (opts.some(([k]) => k === v) ? v : dflt);
+const HEX = /^#[0-9a-f]{6}$/i;
+const cleanHex = (v) => (typeof v === "string" && HEX.test(v.trim()) ? v.trim().toLowerCase() : "");
+/** Preset default colours for the four pickers ("custom" / unknown -> the default preset's colours). */
+export function aiHeadPresetColors(palette) {
+  const p = HEAD_PALETTES[palette] || HEAD_PALETTES[AI_HEAD_DEFAULTS.aiHeadPalette];
+  return { primary: p.primary, secondary: p.secondary, dot: p.dot, glow: p.glow };
+}
+/** Clean AI head settings from any settings-like object (unknown values -> defaults; intensity clamped 0..100). */
+export function normalizeAiHeadChoice(src) {
+  const amt = Number(src?.aiHeadGlowIntensity);
+  return {
+    aiHeadMode: pick(src?.aiHeadMode, AI_HEAD_MODE_OPTIONS, AI_HEAD_DEFAULTS.aiHeadMode),
+    aiHeadPalette: pick(src?.aiHeadPalette, AI_HEAD_PALETTE_OPTIONS, AI_HEAD_DEFAULTS.aiHeadPalette),
+    aiHeadMaterial: pick(src?.aiHeadMaterial, AI_HEAD_MATERIAL_OPTIONS, AI_HEAD_DEFAULTS.aiHeadMaterial),
+    aiHeadPrimaryColor: cleanHex(src?.aiHeadPrimaryColor),
+    aiHeadSecondaryColor: cleanHex(src?.aiHeadSecondaryColor),
+    aiHeadDotColor: cleanHex(src?.aiHeadDotColor),
+    aiHeadGlowColor: cleanHex(src?.aiHeadGlowColor),
+    aiHeadGlowIntensity: src?.aiHeadGlowIntensity != null && src?.aiHeadGlowIntensity !== "" && Number.isFinite(amt) ? Math.round(Math.max(0, Math.min(100, amt))) : AI_HEAD_DEFAULTS.aiHeadGlowIntensity,
+    aiHeadBreathingWave: typeof src?.aiHeadBreathingWave === "boolean" ? src.aiHeadBreathingWave : AI_HEAD_DEFAULTS.aiHeadBreathingWave,
+  };
+}
+const optionTags = (opts) => opts.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
 
 export function v2OptionsCardHtml() {
   return `
     <div class="set-sec" data-v2o-root>
+      <h3>Interactive 3D AI Head (Cantitruncated Honeycomb)</h3>
+      <div class="opt-card opt-card-pad">
+        <div class="field"><label>Mode <select data-v2o-aihead-mode aria-label="AI head mode">${optionTags(AI_HEAD_MODE_OPTIONS)}</select></label></div>
+        <div class="field"><label>Theme preset <select data-v2o-aihead-palette aria-label="AI head theme preset">${optionTags(AI_HEAD_PALETTE_OPTIONS)}</select></label></div>
+        <div class="field"><label>Shape material (Full 3D) <select data-v2-head-material aria-label="AI head shape material">${optionTags(AI_HEAD_MATERIAL_OPTIONS)}</select></label></div>
+        <div class="bi-opts" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0 0">
+          <label class="bi-chk">Big shape color <input type="color" data-v2-head-primary aria-label="AI head big shape color" value="#26252c"></label>
+          <label class="bi-chk">Medium shape color <input type="color" data-v2-head-secondary aria-label="AI head medium shape color" value="#3b3532"></label>
+          <label class="bi-chk">Center cubes color <input type="color" data-v2-head-dot aria-label="AI head center cubes color" value="#ffb82e"></label>
+          <label class="bi-chk">Crack glow color <input type="color" data-v2-head-glow aria-label="AI head crack glow color" value="#ff8f1a"></label>
+          <label class="bi-chk">Glow intensity <input type="range" min="0" max="100" step="1" data-v2-head-glow-amt aria-label="AI head glow intensity" value="80"></label>
+          <label class="bi-chk"><input type="checkbox" data-v2-head-wave checked> Breathing wave gap (0.5–2.5 mm)</label>
+        </div>
+        <p class="desc" style="margin:6px 0 0">Human head formed from 72,000 ultra-fine uniform honeycomb shapes emerging from a frayed honeycomb sheet, with a breathing 0.5–2.5 mm glowing gap. Lightweight 2D uses almost zero GPU; Full 3D responds live to cursor and AI activity.</p>
+        <div class="desc" style="margin:6px 0 0" data-v2o-aihead-out></div>
+      </div>
+    </div>
+
+    <div class="set-sec">
       <h3>Ad &amp; Tracker Blocker</h3>
       <div class="opt-card opt-card-pad">
         <div class="bi-opts">
@@ -215,7 +282,7 @@ export function peersHtml(peers, esc = defaultEsc) {
   }));
 }
 
-export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaultToast, esc = defaultEsc } = {}) {
+export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaultToast, esc = defaultEsc, aiHead = null, onAiHeadChange = null, eventTarget = globalThis } = {}) {
   if (!container) return null;
   const q = (sel) => container.querySelector(sel);
   const put = (sel, html) => { const el = q(sel); if (el) el.innerHTML = html; };
@@ -227,6 +294,85 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
     busy = true;
     try { await fn(); } finally { busy = false; }
   }
+
+  // ---- Interactive 3D AI Head: current values come from the live app (no extra request); saves are instant + live
+  const headMode = q("[data-v2o-aihead-mode]");
+  const headPalette = q("[data-v2o-aihead-palette]");
+  const headMaterial = q("[data-v2-head-material]");
+  const headPrimary = q("[data-v2-head-primary]");
+  const headSecondary = q("[data-v2-head-secondary]");
+  const headDot = q("[data-v2-head-dot]");
+  const headGlow = q("[data-v2-head-glow]");
+  const headAmt = q("[data-v2-head-glow-amt]");
+  const headWave = q("[data-v2-head-wave]");
+  let headChoice = normalizeAiHeadChoice(typeof aiHead === "function" ? aiHead() : (aiHead || eventTarget?.hmdAiHeadSettings));
+  const renderHead = () => {
+    const off = headChoice.aiHeadMode === "off";
+    const preset = aiHeadPresetColors(headChoice.aiHeadPalette);
+    if (headMode) headMode.value = headChoice.aiHeadMode;
+    if (headPalette) { headPalette.value = headChoice.aiHeadPalette; headPalette.disabled = off; }
+    if (headMaterial) { headMaterial.value = headChoice.aiHeadMaterial; headMaterial.disabled = headChoice.aiHeadMode !== "3d"; }
+    if (headPrimary) { headPrimary.value = headChoice.aiHeadPrimaryColor || preset.primary; headPrimary.disabled = off; }
+    if (headSecondary) { headSecondary.value = headChoice.aiHeadSecondaryColor || preset.secondary; headSecondary.disabled = off; }
+    if (headDot) { headDot.value = headChoice.aiHeadDotColor || preset.dot; headDot.disabled = off; }
+    if (headGlow) { headGlow.value = headChoice.aiHeadGlowColor || preset.glow; headGlow.disabled = off; }
+    if (headAmt) { headAmt.value = String(headChoice.aiHeadGlowIntensity); headAmt.disabled = off; }
+    if (headWave) { headWave.checked = headChoice.aiHeadBreathingWave; headWave.disabled = off; }
+  };
+  renderHead();
+  /** Read the controls. A preset change resets the pickers to that preset's colours; touching any picker switches to Custom. */
+  function readHead(changed) {
+    let palette = headPalette?.value ?? headChoice.aiHeadPalette;
+    let primary = cleanHex(headPrimary?.value); let secondary = cleanHex(headSecondary?.value);
+    let dot = cleanHex(headDot?.value); let glow = cleanHex(headGlow?.value);
+    if (changed === "palette") {
+      if (palette !== "custom") { primary = ""; secondary = ""; dot = ""; glow = ""; } // "" = follow the preset's own colours
+    } else if (changed === "color") {
+      palette = "custom";
+    } else if (palette !== "custom") {
+      primary = headChoice.aiHeadPrimaryColor; secondary = headChoice.aiHeadSecondaryColor;
+      dot = headChoice.aiHeadDotColor; glow = headChoice.aiHeadGlowColor;
+    }
+    return normalizeAiHeadChoice({
+      aiHeadMode: headMode?.value ?? headChoice.aiHeadMode,
+      aiHeadPalette: palette,
+      aiHeadMaterial: headMaterial?.value ?? headChoice.aiHeadMaterial,
+      aiHeadPrimaryColor: primary,
+      aiHeadSecondaryColor: secondary,
+      aiHeadDotColor: dot,
+      aiHeadGlowColor: glow,
+      aiHeadGlowIntensity: headAmt ? Number(headAmt.value) : headChoice.aiHeadGlowIntensity,
+      aiHeadBreathingWave: headWave ? Boolean(headWave.checked) : headChoice.aiHeadBreathingWave,
+    });
+  }
+  async function saveHead(changed = null) {
+    const next = readHead(changed);
+    const prev = headChoice;
+    headChoice = next; renderHead();
+    try {
+      const saved = await api(V2_OPTIONS_ROUTES.settings, { ...next });
+      if (saved && typeof saved === "object" && AI_HEAD_KEYS.some((k) => k in saved)) headChoice = normalizeAiHeadChoice({ ...next, ...saved });
+      renderHead();
+      put("[data-v2o-aihead-out]", "");
+      try { onAiHeadChange?.({ ...headChoice }); } catch { /* a listener bug never breaks Options */ }
+      try {
+        if (typeof eventTarget?.dispatchEvent === "function" && typeof CustomEvent === "function") eventTarget.dispatchEvent(new CustomEvent(AI_HEAD_EVENT, { detail: { ...headChoice } }));
+      } catch { /* no window (tests / headless) */ }
+    } catch (err) {
+      headChoice = prev; renderHead();
+      put("[data-v2o-aihead-out]", `<div class="bi-summary" role="alert">Could not save the AI head setting: ${esc(errText(err))}</div>`);
+      toast(`AI head not saved: ${errText(err)}`, { error: true });
+    }
+  }
+  if (headMode) headMode.onchange = () => { saveHead("mode"); };
+  if (headPalette) headPalette.onchange = () => { saveHead("palette"); };
+  if (headMaterial) headMaterial.onchange = () => { saveHead("material"); };
+  if (headPrimary) headPrimary.onchange = () => { saveHead("color"); };
+  if (headSecondary) headSecondary.onchange = () => { saveHead("color"); };
+  if (headDot) headDot.onchange = () => { saveHead("color"); };
+  if (headGlow) headGlow.onchange = () => { saveHead("color"); };
+  if (headAmt) headAmt.onchange = () => { saveHead("amount"); };
+  if (headWave) headWave.onchange = () => { saveHead("wave"); };
 
   const adToggle = q("[data-v2o-adblock-toggle]");
   const setAdblock = (st) => {
@@ -366,7 +512,7 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
 
   const refresh = () => Promise.all([loadAdblock(), loadRemote(), loadPlugins(), loadWorkflows(), loadAccounts(), loadCli(), loadPeers()]);
   const ready = refresh();
-  return { ready, refresh, plugins: () => plugins.slice(), remote: () => ({ ...remote, devices: remote.devices.slice() }) };
+  return { ready, refresh, plugins: () => plugins.slice(), remote: () => ({ ...remote, devices: remote.devices.slice() }), aiHead: () => ({ ...headChoice }), saveAiHead: saveHead };
 }
 
 /** Options › General › Backup & Sync › v2.0 Tools mount (self-contained, like the Backup & Sync panel). */

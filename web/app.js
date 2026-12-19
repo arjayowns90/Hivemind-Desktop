@@ -51,6 +51,7 @@ import { createChatFollow, followToEnd, isAtBottom } from "./chat_autoscroll.js"
 import { stepChecklistHtml, patchStepCards } from "./step_checklist.js"; // v1.2.34 live step checklist
 import { createUpdateUi } from "./update_ui.js"; // v1.2.34 one-click update
 import { createChatBackdrop } from "./chat_backdrop.js"; // v1.2.34 feathered reading column behind the chat text
+import { createAiHeadBackdrop, glowPercentToIntensity } from "./honeycomb_head.js"; // v2.0.0 Phase 5B honeycomb AI head behind the chat (default off)
 import { chatRestMetrics, readThreadScroll, saveThreadScroll, captureChatAnchor, anchorScrollTop } from "./chat_rest.js"; // v1.2.34 40 % rest height + per-thread scroll memory
 import { createAutoHide, createTopBarAutoHide } from "./auto_hide.js"; // v1.2.34 / v1.3.0 tuck sidebars & top bar off the edge, hover to slide out
 import { createQuickLaunch } from "./quick_launch.js"; // v1.2.34 shortcut bar under the chat window
@@ -3949,6 +3950,105 @@ const voice = createVoice({
 });
 $("#btnVoice").onclick = () => voice.toggle();
 
+// ------------------------------------------------------------------ v2.0.0 Phase 5B: honeycomb AI head behind the chat
+// Lives on S (no TDZ: refreshState can run before this line). Off by default; 2D = one image, 3D = WebGL2 in-page canvas.
+try {
+  S.aiHead = createAiHeadBackdrop($("#view-chat"), {
+    get hardwareAcceleration() { return S.st?.settings?.hardwareAcceleration !== false; },
+  });
+} catch (e) { S.aiHead = null; console.warn("[ai-head]", e); }
+S.aiHeadTick = 0;
+S.aiHeadLastTid = null;
+S.aiHeadLastMsgId = "";
+S.aiHeadLastMsgLen = 0;
+/** Trigger a natural lip-sync burst in both 2D and 3D modes whenever a new Queen/bee reply arrives in the open thread. */
+function checkAiHeadIncomingReply(head) {
+  const tid = S.threadId || null;
+  const msgs = tid && Array.isArray(S.st?.messages?.[tid]) ? S.st.messages[tid] : [];
+  let last = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m && m.role !== "user" && m.role !== "system") { last = m; break; }
+  }
+  const id = String(last?.id || "");
+  const len = String(last?.text || "").length;
+  if (tid !== S.aiHeadLastTid) {
+    // Switching threads or initial boot: baseline silently without talking over old history
+    S.aiHeadLastTid = tid; S.aiHeadLastMsgId = id; S.aiHeadLastMsgLen = len;
+    return;
+  }
+  if (!id) return;
+  if (id !== S.aiHeadLastMsgId) {
+    S.aiHeadLastMsgId = id; S.aiHeadLastMsgLen = len;
+    head.speakFor?.(Math.min(6500, Math.max(1800, 1400 + len * 26)));
+  } else if (len > S.aiHeadLastMsgLen) {
+    const added = len - S.aiHeadLastMsgLen;
+    S.aiHeadLastMsgLen = len;
+    head.speakFor?.(Math.min(4500, Math.max(1400, 1000 + added * 24)));
+  }
+}
+/** Queen / bee / voice activity of the open thread -> head state (speaking > listening > thinking > working > idle). */
+function aiHeadActivity() {
+  const vs = voice.state;
+  if (vs === "speaking") return "speaking";
+  if (vs === "listening") return "listening";
+  const tid = S.threadId;
+  if (tid && S.busy.has(tid)) return "thinking";
+  if (tid && (S.st?.workers || []).some((w) => w.threadId === tid && w.status === "working" && w.role !== "queen")) return "working";
+  return "idle";
+}
+/** The eight persisted AI head settings (v2.0.0 Phase 5C), with safe defaults. */
+function aiHeadSettings() {
+  const set = S.st?.settings || {};
+  const amt = Number(set.aiHeadGlowIntensity);
+  return {
+    aiHeadMode: set.aiHeadMode || "off",
+    aiHeadPalette: set.aiHeadPalette || "obsidianGold",
+    aiHeadMaterial: set.aiHeadMaterial || "brushedMetal",
+    aiHeadPrimaryColor: typeof set.aiHeadPrimaryColor === "string" ? set.aiHeadPrimaryColor : "",
+    aiHeadSecondaryColor: typeof set.aiHeadSecondaryColor === "string" ? set.aiHeadSecondaryColor : "",
+    aiHeadDotColor: typeof set.aiHeadDotColor === "string" ? set.aiHeadDotColor : "",
+    aiHeadGlowColor: typeof set.aiHeadGlowColor === "string" ? set.aiHeadGlowColor : "",
+    aiHeadGlowIntensity: Number.isFinite(amt) ? amt : 80,
+    aiHeadBreathingWave: set.aiHeadBreathingWave !== false,
+  };
+}
+function syncAiHead() {
+  const head = S.aiHead; if (!head) return;
+  try {
+    const set = aiHeadSettings();
+    // setConfig only switches mode when it changed, so a periodic sync never re-runs a 3D start that fell back to 2D
+    const mode = head.setConfig({
+      mode: set.aiHeadMode, palette: set.aiHeadPalette, material: set.aiHeadMaterial,
+      primaryColor: set.aiHeadPrimaryColor, secondaryColor: set.aiHeadSecondaryColor,
+      dotColor: set.aiHeadDotColor, glowColor: set.aiHeadGlowColor,
+      glowIntensity: glowPercentToIntensity(set.aiHeadGlowIntensity), breathingWave: set.aiHeadBreathingWave,
+    });
+    if (mode === "off") { if (S.aiHeadTick) { clearInterval(S.aiHeadTick); S.aiHeadTick = 0; } return; }
+    checkAiHeadIncomingReply(head);
+    const tick = () => {
+      if (document.hidden) return;
+      const st = aiHeadActivity();
+      head.setState(st);
+      head.setAudio(st === "speaking" ? 0.78 : 0);
+    };
+    tick();
+    if (!S.aiHeadTick) S.aiHeadTick = setInterval(tick, 300); // cheap Set / array check, only while the head is on
+  } catch (e) { console.warn("[ai-head]", e); }
+}
+// Options › v2.0 Tools reads the live values from here and announces saves, so the chat updates without closing Options.
+Object.defineProperty(window, "hmdAiHeadSettings", { configurable: true, get: () => aiHeadSettings() });
+window.addEventListener("hmd-ai-head-change", (e) => {
+  const d = e?.detail || {};
+  if (S.st?.settings) {
+    for (const k of ["aiHeadMode", "aiHeadPalette", "aiHeadMaterial", "aiHeadPrimaryColor", "aiHeadSecondaryColor", "aiHeadDotColor", "aiHeadGlowColor"]) if (typeof d[k] === "string") S.st.settings[k] = d[k];
+    if (typeof d.aiHeadGlowIntensity === "number" && Number.isFinite(d.aiHeadGlowIntensity)) S.st.settings.aiHeadGlowIntensity = d.aiHeadGlowIntensity;
+    if (typeof d.aiHeadBreathingWave === "boolean") S.st.settings.aiHeadBreathingWave = d.aiHeadBreathingWave;
+  }
+  syncAiHead();
+});
+syncAiHead();
+
 // ------------------------------------------------------------------ git + diffs
 async function loadGit() {
   if (!S.st?.activeProjectId) { S.git = null; renderGit(); return; }
@@ -4703,6 +4803,7 @@ async function refreshState() {
   backgrounds.apply(S.st.settings); // v1.2.30 global slideshow + per-panel layers (idempotent)
   applyWindowEffect(appearance.windowEffect, { quiet: true });
   syncShellFlags(S.st.settings);
+  if (S.aiHead) syncAiHead(); // v2.0.0 Phase 5B (S.aiHead exists only once voice + the head are set up)
   if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);

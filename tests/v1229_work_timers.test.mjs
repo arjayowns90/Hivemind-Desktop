@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startServer } from "../server/index.mjs";
+import { StateStore } from "../server/state_store.mjs";
 import * as realRunners from "../server/runners.mjs";
 import { protocolAllowsStart } from "../server/router.mjs";
 import {
@@ -389,7 +390,9 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       const target = Date.now() + 1800;
       assert.equal((await s1.call("POST", "/api/work-timers", { stop: { targetAt: target, mode: "end_now" } })).status, 200);
       await s1.close(); s1 = null;
-      const onDisk = JSON.parse(fs.readFileSync(path.join(root, "state", "state.json"), "utf8")).settings.workTimers.stop;
+      const check1 = new StateStore({ dataDir: path.join(root, "state"), swarmStatePath: path.join(root, "board.json") });
+      let onDisk;
+      try { onDisk = check1.state.settings.workTimers.stop; } finally { check1.close(); }
       assert.deepEqual([onDisk.enabled, onDisk.targetAt, onDisk.lastFiredAt], [true, target, null], "saved, not fired by the closed server");
       s2 = await boot(root);
       const view = (await s2.call("GET", "/api/work-timers")).data;
@@ -404,14 +407,15 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       const { th } = addPlannedProject(s2.store, root);
       s2.store.setProtocol("normal");
       await s2.close(); s2 = null;
-      const file = path.join(root, "state", "state.json");
-      const st = JSON.parse(fs.readFileSync(file, "utf8"));
-      const now = Date.now();
-      st.settings.workTimers = {
-        start: { enabled: true, time: hhmmOf(now - 4 * HOUR), repeat: "once", protocol: "full_tilt", targetAt: now - 4 * HOUR, projectId: null, threadId: th.id, lastFiredAt: null },
-        stop: { enabled: true, time: hhmmOf(now - HOUR), repeat: "once", mode: "end_now", targetAt: now - HOUR, lastFiredAt: null },
-      };
-      fs.writeFileSync(file, JSON.stringify(st));
+      const editSt = new StateStore({ dataDir: path.join(root, "state"), swarmStatePath: path.join(root, "board.json") });
+      try {
+        const now = Date.now();
+        editSt.state.settings.workTimers = {
+          start: { enabled: true, time: hhmmOf(now - 4 * HOUR), repeat: "once", protocol: "full_tilt", targetAt: now - 4 * HOUR, projectId: null, threadId: th.id, lastFiredAt: null },
+          stop: { enabled: true, time: hhmmOf(now - HOUR), repeat: "once", mode: "end_now", targetAt: now - HOUR, lastFiredAt: null },
+        };
+        editSt.save();
+      } finally { editSt.close(); }
       const bootAt = Date.now();
       s3 = await boot(root);
       const firedOnBoot = await waitUntil(() => s3.store.getWorkTimers().stop.lastFiredAt, 3000);
@@ -446,8 +450,8 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal(st.targetAt, computeNextTargetAt(st.time, st.lastFiredAt));
       assert.ok(st.targetAt - st.lastFiredAt > 22 * HOUR && st.targetAt - st.lastFiredAt <= 25 * HOUR, "next run is tomorrow");
 
-      const stateFile = path.join(root, "state", "state.json");
-      const before = JSON.stringify(JSON.parse(fs.readFileSync(stateFile, "utf8")).settings.workTimers);
+      const readTimers = () => { const st2 = new StateStore({ dataDir: path.join(root, "state"), swarmStatePath: path.join(root, "board.json") }); try { return JSON.stringify(st2.state.settings.workTimers); } finally { st2.close(); } };
+      const before = readTimers();
       const bad = [
         { stop: { time: "25:99" } }, { stop: { mode: "kill" } }, { start: { protocol: "turbo" } }, { stop: { repeat: "weekly" } },
         { stop: { targetAt: Date.now() - 60_000 } }, { start: { projectId: "prj_missing" } }, { start: { threadId: "thr_missing" } },
@@ -465,7 +469,7 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal((await s.call("POST", "/api/work-timers", JSON.stringify({ stop: { time: "09:58" } }), { "content-type": "text/plain", "x-hivemind-token": TOKEN })).status, 415, "JSON content-type required");
       assert.equal((await s.call("DELETE", "/api/work-timers", undefined, { "x-hivemind-token": TOKEN })).status, 404);
       assert.equal((await s.call("DELETE", "/api/work-timers/everything", undefined, { "x-hivemind-token": TOKEN })).status, 404);
-      assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(stateFile, "utf8")).settings.workTimers), before, "rejected requests never touched state.json");
+      assert.equal(readTimers(), before, "rejected requests never touched persisted state");
       // DELETE cancels cleanly
       assert.equal((await s.call("POST", "/api/work-timers", { start: { time: "06:00" } })).status, 200);
       r = await s.call("DELETE", "/api/work-timers/stop", undefined, { "x-hivemind-token": TOKEN });

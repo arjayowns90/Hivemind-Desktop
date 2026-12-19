@@ -25,7 +25,7 @@ import sys
 FORMAT = "HMDHC1"
 SQRT2 = math.sqrt(2.0)
 PERIOD_FACTOR = 1.0 + 2.0 * SQRT2
-MAX_CELLS = 25000
+MAX_CELLS = 80000
 MESH_EXTENSIONS = (".glb", ".gltf", ".obj", ".fbx")
 AXIS_CODE = {"none": 0, "x": 1, "y": 2, "z": 3}
 

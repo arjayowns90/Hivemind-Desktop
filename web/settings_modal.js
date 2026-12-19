@@ -41,7 +41,7 @@ export const OPTIONS_TREE = Object.freeze([
       }),
       Object.freeze({ id: "about", sec: "about", label: "Profile, Data & Updates", keywords: "profile display name live sync export import backup data automatic updates auto-update launch check now" }),
       Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser Import & Passwords", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile" }),
-      Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup & Sync", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer v2.0 tools ad tracker blocker adblock remote companion local plugins saved workflows account pool extra clis watcher peer collaboration" }),
+      Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup & Sync", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer v2.0 tools ad tracker blocker adblock remote companion local plugins saved workflows account pool extra clis watcher peer collaboration 3d head honeycomb avatar" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
   }),

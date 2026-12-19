@@ -9,22 +9,278 @@
 //   n* = outward surface normal of the nearest mesh point, d = depth below the surface (>= 0)
 // Coordinates are Y-up with +Z facing the viewer.
 //
-// Rendering: one VAO per polyhedron type, one drawArraysInstanced per type = 3 draw calls for up to 25,000 cells.
+// Rendering: one VAO per polyhedron type, one drawArraysInstanced per type = 3 draw calls for up to 80,000 cells.
 // Everything draws inside the single host canvas (no extra OS surfaces, no compositor-layer CSS hints).
 import { buildAllHoneycombMeshes, HONEYCOMB_PERIOD_FACTOR } from "./honeycomb_geometry.js";
 
 export const HEAD_STATES = Object.freeze(["idle", "listening", "reading", "thinking", "working", "speaking", "waiting"]);
-export const HEAD_QUALITY = Object.freeze({ low: 4000, medium: 12000, high: 25000 });
+export const HEAD_QUALITY = Object.freeze({ low: 14000, medium: 36000, high: 80000 });
 export const MOLD_FORMAT = "HMDHC1";
-export const MAX_MOLD_CELLS = 25000;
-
-// base = body colour, accent = glow colour, rim = edge light (linear-ish RGB 0..1)
-export const HEAD_PALETTES = Object.freeze({
-  obsidianGold: Object.freeze({ base: [0.06, 0.055, 0.07], accent: [1.0, 0.72, 0.2], rim: [0.95, 0.78, 0.4] }),
-  warmGold: Object.freeze({ base: [0.42, 0.27, 0.08], accent: [1.0, 0.82, 0.38], rim: [1.0, 0.9, 0.62] }),
-  frostWhite: Object.freeze({ base: [0.78, 0.82, 0.88], accent: [0.62, 0.84, 1.0], rim: [1.0, 1.0, 1.0] }),
-  modelSync: Object.freeze({ base: [0.1, 0.1, 0.12], accent: [0.55, 0.65, 1.0], rim: [0.85, 0.88, 1.0], followsPool: true }),
+export const MAX_MOLD_CELLS = 80000;
+// < 1 shrinks every polyhedron about its own centre, leaving a ~1 mm floating gap between neighbours.
+export const DEFAULT_CELL_SCALE = 0.88;
+// Phase 5C breathing gap wave: each piece's local scale flows between tight (~0.5 mm gap) and open (~2.5 mm gap).
+export const BREATHING_SCALE_TIGHT = 0.94;
+export const BREATHING_SCALE_OPEN = 0.72;
+export const BREATHING_FLOAT = 0.0018; // outward float on the wave crest, mold metres
+export const DEFAULT_GLOW_INTENSITY = 0.85;
+export const MAX_GLOW_INTENSITY = 1.5;
+// Phase 5B chat backdrop modes: off = nothing mounted, 2d = static pre-rendered image, 3d = live WebGL2.
+export const AI_HEAD_MODES = Object.freeze(["off", "2d", "3d"]);
+export const AI_HEAD_DEFAULT_PALETTE = "obsidianGold";
+export const AI_HEAD_DEFAULT_MATERIAL = "brushedMetal";
+export const AI_HEAD_CUSTOM_PALETTE = "custom"; // user-picked dot / glow colours on the default titanium body
+// Live 3D shape material presets: [specStrength, specPower, transmit (0=solid, >0 lets internal glow through shapes), matteMix]
+export const HEAD_MATERIALS = Object.freeze({
+  brushedMetal: Object.freeze({ label: "Brushed Metal", params: Object.freeze([0.72, 56.0, 0.0, 0.0]) }),
+  glossy:       Object.freeze({ label: "Glossy",        params: Object.freeze([1.28, 112.0, 0.04, 0.0]) }),
+  matte:        Object.freeze({ label: "Matte",         params: Object.freeze([0.12, 14.0, 0.0, 0.68]) }),
+  frostedGlass: Object.freeze({ label: "Frosted Glass (Diffused)", params: Object.freeze([0.62, 34.0, 0.56, 0.18]) }),
+  clearGlass:   Object.freeze({ label: "Clear Glass",   params: Object.freeze([1.42, 144.0, 0.84, 0.0]) }),
 });
+export const AI_HEAD_MATERIALS = Object.freeze(Object.keys(HEAD_MATERIALS));
+export const AI_HEAD_MOLD_URL = "assets/human_head_cells.json";
+export const AI_HEAD_EXPRS_URL = "assets/human_head_exprs.bin";
+export const AI_HEAD_IMAGE_URL = "assets/human_head_2d.png";
+export const AI_HEAD_2D_EXPRESSIONS = Object.freeze(["neutral", "talk_1", "talk_2", "talk_3", "blink", "wink", "smile", "lipbite", "look_left", "look_right"]);
+export const AI_HEAD_EXPR_CHANNELS = 6; // 0 talkOpen, 1 talkRound, 2 blink, 3 wink, 4 smile, 5 lipBite
+const EXPR_TEX_WIDTH = 1024;
+
+export const hexToRgb = (hex) => { // "#rrggbb" -> [r, g, b] 0..1, or null
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+};
+
+const TITANIUM = [0.065, 0.07, 0.08];
+const rgbOf = (hex) => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+const palette = (p) => Object.freeze({
+  ...p,
+  primaryRgb: Object.freeze(rgbOf(p.primary)),
+  secondaryRgb: Object.freeze(rgbOf(p.secondary)),
+  dotRgb: Object.freeze(rgbOf(p.dot)),
+  glowRgb: Object.freeze(rgbOf(p.glow)),
+});
+
+// base = body colour, accent = activity glow, rim = edge light (linear-ish RGB 0..1);
+// primary = big shape (truncated cuboctahedron), secondary = medium shape (truncated octahedron),
+// dot = centre-cube colour, glow = gap glow colour, image = matching pre-rendered 2D head.
+export const HEAD_PALETTES = Object.freeze({
+  obsidianGold: palette({ label: "Amber Gold", base: [0.06, 0.055, 0.07], accent: [1.0, 0.72, 0.18], rim: [0.95, 0.78, 0.4], primary: "#26252c", secondary: "#3b3532", dot: "#ffb82e", glow: "#ff8f1a", image: "assets/human_head_2d_gold.png" }),
+  electricCyan: palette({ label: "Electric Cyan", base: TITANIUM, accent: [0.14, 0.88, 1.0], rim: [0.62, 0.9, 1.0], primary: "#242830", secondary: "#303b46", dot: "#24e0ff", glow: "#0f9eff", image: "assets/human_head_2d_cyan.png" }),
+  queenRuby: palette({ label: "Queen Ruby", base: TITANIUM, accent: [1.0, 0.16, 0.34], rim: [1.0, 0.6, 0.66], primary: "#26242a", secondary: "#3c2b32", dot: "#ff2957", glow: "#f21438", image: "assets/human_head_2d_crimson.png" }),
+  emeraldPulse: palette({ label: "Emerald Pulse", base: TITANIUM, accent: [0.12, 0.96, 0.52], rim: [0.6, 1.0, 0.78], primary: "#24292b", secondary: "#2d3d37", dot: "#1ff585", glow: "#0acc5c", image: "assets/human_head_2d_emerald.png" }),
+  warmGold: palette({ label: "Warm Gold", base: [0.42, 0.27, 0.08], accent: [1.0, 0.82, 0.38], rim: [1.0, 0.9, 0.62], primary: "#6b4514", secondary: "#8c6526", dot: "#ffd161", glow: "#ffb347", image: "assets/human_head_2d_gold.png" }),
+  frostWhite: palette({ label: "Frost White", base: [0.78, 0.82, 0.88], accent: [0.62, 0.84, 1.0], rim: [1.0, 1.0, 1.0], primary: "#c7d1e0", secondary: "#dce4f0", dot: "#e6f4ff", glow: "#9ed6ff", image: "assets/human_head_2d_cyan.png" }),
+  modelSync: palette({ label: "Model Sync", base: [0.1, 0.1, 0.12], accent: [0.55, 0.65, 1.0], rim: [0.85, 0.88, 1.0], primary: "#282a34", secondary: "#3a3f54", dot: "#8ca6ff", glow: "#6b7fff", image: "assets/human_head_2d_cyan.png", followsPool: true }),
+});
+/** The four signature presets that each have their own Cycles render. */
+export const AI_HEAD_SIGNATURE_PRESETS = Object.freeze(["obsidianGold", "electricCyan", "queenRuby", "emeraldPulse"]);
+
+/** Store / Options glow percentage (0..100, default 80) -> shader intensity (0..1.5, default 0.85). */
+export function glowPercentToIntensity(pct) {
+  const p = Number(pct);
+  if (!Number.isFinite(p)) return DEFAULT_GLOW_INTENSITY;
+  const c = Math.max(0, Math.min(100, p));
+  return c <= 80 ? (c / 80) * DEFAULT_GLOW_INTENSITY : DEFAULT_GLOW_INTENSITY + ((c - 80) / 20) * (MAX_GLOW_INTENSITY - DEFAULT_GLOW_INTENSITY);
+}
+
+/** Matching 2D render for a preset; "custom" (or unknown) picks the signature render whose glow is nearest. */
+export function headImageFor(paletteName, glowColor = null) {
+  const pal = HEAD_PALETTES[paletteName];
+  if (pal) return pal.image;
+  const rgb = hexToRgb(glowColor);
+  if (!rgb) return HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE].image;
+  let best = AI_HEAD_DEFAULT_PALETTE; let bestD = Infinity;
+  for (const k of AI_HEAD_SIGNATURE_PRESETS) {
+    const g = HEAD_PALETTES[k].glowRgb;
+    const dd = (g[0] - rgb[0]) ** 2 + (g[1] - rgb[1]) ** 2 + (g[2] - rgb[2]) ** 2;
+    if (dd < bestD) { bestD = dd; best = k; }
+  }
+  return HEAD_PALETTES[best].image;
+}
+
+/** Animated 2D WebP frame URL for a preset + expression ("neutral", "talk_1", "wink", "smile", "lipbite", etc.). */
+export function headExpressionUrl(paletteName, expr = "neutral", glowColor = null) {
+  const img = headImageFor(paletteName, glowColor);
+  const m = /human_head_2d_(gold|cyan|crimson|emerald)\.png$/.exec(img);
+  const tone = m ? m[1] : "gold";
+  const ex = AI_HEAD_2D_EXPRESSIONS.includes(expr) ? expr : "neutral";
+  return `assets/head_2d/${tone}/${ex}.webp`;
+}
+
+/**
+ * Parse HMDEX1 binary 3D expression delta buffer into a GPU-ready RGBA8 texture (width = 1024).
+ * Never throws; returns { frontCount, maxDisp, texWidth, texHeight, data } or null.
+ */
+export function parseExpressionDeltas(buffer) {
+  try {
+    const bytes = buffer instanceof Uint8Array ? buffer : (buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : (ArrayBuffer.isView(buffer) ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) : null));
+    if (!bytes || bytes.byteLength < 16) return null;
+    if (bytes[0] !== 72 || bytes[1] !== 77 || bytes[2] !== 68 || bytes[3] !== 69 || bytes[4] !== 88 || bytes[5] !== 49) return null; // "HMDEX1"
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const frontCount = dv.getUint32(8, true);
+    const maxDisp = dv.getFloat32(12, true);
+    const needed = 16 + frontCount * AI_HEAD_EXPR_CHANNELS * 3;
+    if (!frontCount || !Number.isFinite(maxDisp) || maxDisp <= 0 || bytes.byteLength < needed) return null;
+    const slots = frontCount * AI_HEAD_EXPR_CHANNELS;
+    const texWidth = EXPR_TEX_WIDTH;
+    const texHeight = Math.max(1, Math.ceil(slots / texWidth));
+    const data = new Uint8Array(texWidth * texHeight * 4);
+    data.fill(128); // 128 = 0.0 displacement
+    let src = 16;
+    for (let s = 0; s < slots; s++) {
+      // signed int8 [-127..127] -> uint8 [1..255] with 128 = 0
+      const qx = bytes[src] > 127 ? bytes[src] - 256 : bytes[src];
+      const qy = bytes[src + 1] > 127 ? bytes[src + 1] - 256 : bytes[src + 1];
+      const qz = bytes[src + 2] > 127 ? bytes[src + 2] - 256 : bytes[src + 2];
+      const dst = s * 4;
+      data[dst] = Math.max(1, Math.min(255, qx + 128));
+      data[dst + 1] = Math.max(1, Math.min(255, qy + 128));
+      data[dst + 2] = Math.max(1, Math.min(255, qz + 128));
+      data[dst + 3] = 255;
+      src += 3;
+    }
+    return { frontCount, maxDisp, texWidth, texHeight, data };
+  } catch {
+    return null;
+  }
+}
+
+const smoothBell = (u) => {
+  const t = Math.max(0, Math.min(1, u));
+  if (t < 0.22) { const a = t / 0.22; return a * a * (3 - 2 * a); }
+  if (t > 0.72) { const a = (1 - t) / 0.28; return a * a * (3 - 2 * a); }
+  return 1;
+};
+
+/**
+ * Unified lip-sync + alive idle animation director shared by BOTH Lightweight 2D and Full 3D modes.
+ * Drives live speech visemes (voice mode + incoming Queen/bee replies), natural eye blinks, and playful idle
+ * expressions (wink, smile, lip-bite, looking left/right). Deterministic when given a custom `rand`.
+ */
+export function createHeadAnimator({ rand = Math.random } = {}) {
+  const IDLE_POOL = ["smile", "wink", "lipbite", "look_left", "look_right"];
+  const s = {
+    lastNow: 0,
+    nextBlink: 0, blinkStart: -1, blinkDur: 165, doubleBlink: false,
+    nextIdle: 0, idleType: null, idleStart: -1, idleDur: 0, lastIdle: null,
+    talkOpen: 0, talkRound: 0, blink: 0, wink: 0, smile: 0, lipBite: 0, lookYaw: 0, lookPitch: 0,
+  };
+  const r = () => { const v = Number(rand()); return Number.isFinite(v) ? Math.max(0, Math.min(0.9999, v)) : 0.5; };
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const smooth = (rate, dt) => 1 - Math.exp(-rate * dt);
+
+  return {
+    step(nowMs, { state = "idle", audio = 0, speakingBurst = false } = {}) {
+      const now = Number(nowMs) || 0;
+      const dt = s.lastNow > 0 ? Math.max(0.008, Math.min(0.25, (now - s.lastNow) * 0.001)) : 0.0167;
+      s.lastNow = now;
+      const t = now * 0.001;
+      const isSpeaking = state === "speaking" || speakingBurst;
+
+      // 1. Natural blinking (every 2.8 - 5.6 s, with occasional double-blink)
+      if (!s.nextBlink) s.nextBlink = now + 2200 + r() * 2400;
+      if (s.blinkStart < 0 && now >= s.nextBlink) {
+        s.blinkStart = now;
+        s.blinkDur = 155 + r() * 40;
+        s.doubleBlink = r() < 0.18;
+      }
+      let blinkTarget = 0;
+      if (s.blinkStart >= 0) {
+        const u = (now - s.blinkStart) / s.blinkDur;
+        if (u >= 1) {
+          s.blinkStart = -1;
+          s.nextBlink = s.doubleBlink ? now + 110 : now + 2800 + r() * 2800;
+          s.doubleBlink = false;
+        } else {
+          blinkTarget = Math.sin(u * Math.PI);
+        }
+      }
+
+      // 2. Idle personality beats: smile, wink, lip-bite, look around (paused cleanly during speech/working)
+      if (!s.nextIdle) s.nextIdle = now + 3800 + r() * 3500;
+      if (isSpeaking || state === "working") {
+        s.idleType = null; s.idleStart = -1;
+        s.nextIdle = Math.max(s.nextIdle, now + 3200 + r() * 3000);
+      } else if (!s.idleType && now >= s.nextIdle) {
+        const choices = IDLE_POOL.filter((x) => x !== s.lastIdle);
+        const pick = choices[Math.floor(r() * choices.length)] || "smile";
+        s.idleType = pick; s.lastIdle = pick; s.idleStart = now;
+        s.idleDur = pick === "wink" ? 1350 : pick === "lipbite" ? 1750 : pick === "smile" ? 2350 : 2100;
+      }
+      let idleW = 0;
+      if (s.idleType && s.idleStart >= 0) {
+        const u = (now - s.idleStart) / Math.max(1, s.idleDur);
+        if (u >= 1) {
+          s.idleType = null; s.idleStart = -1;
+          s.nextIdle = now + 5200 + r() * 6500;
+        } else {
+          idleW = smoothBell(u);
+        }
+      }
+
+      // 3. Soft, subtle, fluid lip-sync cadence (calm natural human speech — never wide/choppy jaw flapping)
+      let openTarget = 0; let roundTarget = 0; let nodYaw = 0; let nodPitch = 0;
+      if (isSpeaking) {
+        const amp = state === "speaking" && audio > 0.05 ? Math.min(0.88, 0.42 + audio * 0.46) : 0.78;
+        // Smooth rolling syllables (~2.4-3.6 Hz) with soft breath pauses
+        const pauseGate = 0.5 + 0.5 * Math.tanh((Math.sin(t * 1.65 + 0.4) + 0.45) * 3.0);
+        const syll = 0.46 + 0.32 * Math.sin(t * 6.2) + 0.16 * Math.sin(t * 10.1 + 1.1) + 0.10 * Math.sin(t * 3.8 + 2.2);
+        const roundWave = 0.5 + 0.45 * Math.sin(t * 4.1 + 0.7) * Math.cos(t * 2.3);
+        openTarget = Math.max(0, Math.min(0.88, syll * amp * pauseGate));
+        roundTarget = Math.max(0, Math.min(0.76, roundWave * (openTarget > 0.16 ? 0.85 : 0.1) * amp * pauseGate));
+        // Keep head/camera rock-steady while speaking (no distracting bobbing or tilting)
+        nodPitch = 0;
+        nodYaw = 0;
+      }
+
+      const winkTarget = s.idleType === "wink" ? idleW : 0;
+      const smileTarget = s.idleType === "smile" ? idleW : (isSpeaking ? 0.15 : 0);
+      const lipBiteTarget = s.idleType === "lipbite" ? idleW : 0;
+      const lookYawTarget = s.idleType === "look_left" ? -0.22 * idleW : s.idleType === "look_right" ? 0.22 * idleW : nodYaw;
+      const lookPitchTarget = (s.idleType === "look_left" || s.idleType === "look_right") ? 0.035 * idleW : nodPitch;
+      if (winkTarget > 0.2) blinkTarget = 0; // never fight a wink with a double-eye blink
+
+      // Frame-rate-independent silky easing (identical smooth cadence at 60 FPS in 3D and ~7 Hz in 2D!)
+      s.talkOpen = lerp(s.talkOpen, openTarget, smooth(isSpeaking ? 12.0 : 9.0, dt));
+      s.talkRound = lerp(s.talkRound, roundTarget, smooth(isSpeaking ? 10.5 : 9.0, dt));
+      s.blink = blinkTarget; // blinks are already curved and quick
+      s.wink = lerp(s.wink, winkTarget, smooth(14.0, dt));
+      s.smile = lerp(s.smile, smileTarget, smooth(9.0, dt));
+      s.lipBite = lerp(s.lipBite, lipBiteTarget, smooth(10.5, dt));
+      s.lookYaw = lerp(s.lookYaw, lookYawTarget, smooth(6.5, dt));
+      s.lookPitch = lerp(s.lookPitch, lookPitchTarget, smooth(6.5, dt));
+
+      // Select crisp 2D frame from the exact same calm speech cadence
+      let frame = "neutral";
+      if (isSpeaking) {
+        if (s.talkRound > 0.28 && s.talkOpen > 0.22) frame = "talk_3";
+        else if (s.talkOpen > 0.36) frame = "talk_2";
+        else if (s.talkOpen > 0.14) frame = "talk_1";
+        else if (s.blink > 0.55) frame = "blink";
+      } else if (s.wink > 0.38) {
+        frame = "wink";
+      } else if (s.smile > 0.38) {
+        frame = "smile";
+      } else if (s.lipBite > 0.38) {
+        frame = "lipbite";
+      } else if (s.idleType === "look_left" && idleW > 0.38) {
+        frame = "look_left";
+      } else if (s.idleType === "look_right" && idleW > 0.38) {
+        frame = "look_right";
+      } else if (s.blink > 0.55) {
+        frame = "blink";
+      }
+
+      return {
+        talkOpen: s.talkOpen, talkRound: s.talkRound, blink: s.blink, wink: s.wink, smile: s.smile, lipBite: s.lipBite,
+        lookYaw: s.lookYaw, lookPitch: s.lookPitch, frame, speaking: isSpeaking,
+      };
+    },
+  };
+}
 
 const STATE_INDEX = Object.freeze(Object.fromEntries(HEAD_STATES.map((s, i) => [s, i])));
 const FLOATS_PER_INSTANCE = 8;
@@ -71,19 +327,32 @@ layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aInst;   // xyz centre, w rotation axis code
 layout(location=3) in vec4 aSurf;   // xyz surface normal, w depth
+layout(location=4) in float aCellIdx; // original mold index into uExprTex
 uniform mat4 uViewProj;
 uniform mat3 uModel;
 uniform vec3 uCenter;
 uniform float uScale;      // world units per mold unit
-uniform float uCellScale;  // < 1 leaves a hairline seam between cells
+uniform float uCellScale;  // edgeLen * cellScale (< edgeLen leaves a floating gap between cells)
+uniform float uEdgeLen;    // mold edge length (breathing wave scales pieces relative to it)
+uniform float uDrift;      // max idle drift (mold units), kept well inside the floating gap
 uniform float uTime;
 uniform int uState;
 uniform float uAudio;
 uniform float uDepthMax;
 uniform vec2 uPointer;
+uniform float uBreathingWave; // 0 = static gap, 1 = flowing 0.5 - 2.5 mm breathing gap wave
+uniform sampler2D uExprTex;   // RGBA8 1024-wide texture: 6 facial expression delta slots per front cell
+uniform float uExprCount;     // front head cell count (> 0 when human_head_exprs.bin is loaded)
+uniform float uExprScale;     // max displacement in mold metres
+uniform vec4 uExprA;          // x=talkOpen, y=talkRound, z=blink, w=wink
+uniform vec2 uExprB;          // x=smile, y=lipBite
 out vec3 vNormal;
+out vec3 vSurfNormal;
 out float vGlow;
 out float vDepth;
+out float vWave;
+out float vEyeGlow;
+out float vMouthGlow;
 vec3 rot45(vec3 p, float code) {
   const float c = 0.70710678118654752;
   if (code > 2.5) return vec3(c * p.x - c * p.y, c * p.x + c * p.y, p.z);
@@ -91,50 +360,175 @@ vec3 rot45(vec3 p, float code) {
   if (code > 0.5) return vec3(p.x, c * p.y - c * p.z, c * p.y + c * p.z);
   return p;
 }
+float hash13(vec3 p) { return fract(sin(dot(p * 1000.0, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+vec3 fetchExpr(int base, int ch) {
+  int slot = base + ch;
+  vec3 raw = texelFetch(uExprTex, ivec2(slot & 1023, slot >> 10), 0).xyz;
+  return ((raw * 255.0 - 128.0) / 127.0) * uExprScale;
+}
 void main() {
-  vec3 local = rot45(aPos, aInst.w) * uCellScale;
-  vec3 n = rot45(aNormal, aInst.w);
-  float depthN = clamp(aSurf.w / max(uDepthMax, 1e-6), 0.0, 1.0);
   vec3 centre = aInst.xyz - uCenter;
+  if (aCellIdx < uExprCount) {
+    int eBase = int(aCellIdx + 0.5) * 6;
+    vec3 eDisp = vec3(0.0);
+    if (uExprA.x > 0.001) eDisp += uExprA.x * fetchExpr(eBase, 0);
+    if (uExprA.y > 0.001) eDisp += uExprA.y * fetchExpr(eBase, 1);
+    if (uExprA.z > 0.001) eDisp += uExprA.z * fetchExpr(eBase, 2);
+    if (uExprA.w > 0.001) eDisp += uExprA.w * fetchExpr(eBase, 3);
+    if (uExprB.x > 0.001) eDisp += uExprB.x * fetchExpr(eBase, 4);
+    if (uExprB.y > 0.001) eDisp += uExprB.y * fetchExpr(eBase, 5);
+    centre += eDisp;
+  }
+  // Organic wide radial dispersion for outer blown-apart halo pieces (aSurf.w > 0.0045) so scattered shapes
+  // drift wide across the full chat backdrop with zero straight cutoff border, leaving the crisp face 100% intact.
+  float halo = smoothstep(0.0045, 0.0115, aSurf.w);
+  if (halo > 0.001) {
+    float rSeed = hash13(aInst.xyz + vec3(7.13, 3.71, 1.93));
+    float aSeed = hash13(aInst.xyz + vec3(2.41, 9.17, 5.29)) * 6.2831853;
+    float spread = halo * (0.20 + 1.15 * rSeed * rSeed);
+    centre.xy += centre.xy * spread + vec2(cos(aSeed), sin(aSeed)) * (0.045 * halo * rSeed);
+    centre.z -= 0.035 * halo * rSeed;
+  }
+  // slow, deep breathing wave flowing calmly across the head + frayed sheet (~13s per full breath cycle)
+  const float waveSpeed = 0.48;
+  float wave = 0.5 + 0.5 * sin(centre.y * 18.0 + centre.x * 11.0 - uTime * waveSpeed + 0.6 * sin(centre.x * 22.0 - uTime * 0.25));
+  float breathing = step(0.5, uBreathingWave);
+  float pieceScale = mix(uCellScale, uEdgeLen * mix(${BREATHING_SCALE_TIGHT.toFixed(2)}, ${BREATHING_SCALE_OPEN.toFixed(2)}, wave), breathing);
+  // Bright eye-white region: widen honeycomb cracks right over both eyes so intense glow pops out cleanly,
+  // dimming naturally behind her closed eyelids during blink (both eyes) and wink (left eyelid).
+  float eyeGlow = 0.0;
+  if (aInst.z > 0.048) {
+    vec2 dL = vec2((aInst.x + 0.0313) / 0.0155, (aInst.y - 0.0158) / 0.0068);
+    vec2 dR = vec2((aInst.x - 0.0313) / 0.0155, (aInst.y - 0.0158) / 0.0068);
+    float sL = smoothstep(1.30, 0.05, dot(dL, dL));
+    float sR = smoothstep(1.30, 0.05, dot(dR, dR));
+    float pL = smoothstep(0.0040, 0.0018, length(aInst.xy - vec2(-0.0313, 0.0158)));
+    float pR = smoothstep(0.0040, 0.0018, length(aInst.xy - vec2( 0.0313, 0.0158)));
+    float openL = clamp(1.0 - uExprA.z * 0.94, 0.06, 1.0);
+    float openR = clamp(1.0 - max(uExprA.z, uExprA.w) * 0.94, 0.06, 1.0);
+    float scleraMask = max(sL * openL, sR * openR);
+    pieceScale *= (1.0 - 0.13 * scleraMask);
+    eyeGlow = max(sL * openL * (1.0 - 0.65 * pL), sR * openR * (1.0 - 0.65 * pR));
+  }
+  float mouthGlow = 0.0;
+  float talkAmt = clamp(max(uExprA.x, uExprA.y), 0.0, 1.0);
+  if (aInst.z > 0.055 && talkAmt > 0.02) {
+    vec2 dM = vec2(aInst.x / 0.024, (aInst.y + 0.0558) / 0.0095);
+    mouthGlow = smoothstep(1.15, 0.08, dot(dM, dM)) * talkAmt;
+  }
+  // Gently taper far-flung outer halo fragments in size & brightness so the scatter dissolves seamlessly into space
+  float outerRad = smoothstep(0.14, 0.42, length(centre.xy)) * halo;
+  pieceScale *= (1.0 - 0.35 * outerRad);
+  vec3 local = rot45(aPos, aInst.w) * pieceScale;
+  vec3 n = rot45(aNormal, aInst.w);
+  float depthN = clamp(max(aSurf.w / max(uDepthMax, 1e-6), outerRad * 1.15), 0.0, 1.0);
   float h = centre.y * 3.0;
-  float push = 0.0; float glow = 0.0;
-  if (uState == 0) { glow = 0.08 + 0.06 * sin(uTime * 0.9 + h); }
-  else if (uState == 1) { float rip = sin(length(centre.xy - uPointer * 0.5) * 18.0 - uTime * 4.0); glow = 0.18 + 0.14 * rip; push = 0.004 * rip; }
-  else if (uState == 2) { float band = smoothstep(0.12, 0.0, abs(fract(uTime * 0.35) * 2.0 - 1.0 - centre.y * 2.0)); glow = 0.1 + 0.6 * band; }
-  else if (uState == 3) { float sh = sin(uTime * 2.3 + dot(aInst.xyz, vec3(41.0, 23.0, 17.0))); glow = 0.2 + 0.25 * max(sh, 0.0); }
-  else if (uState == 4) { float sweep = fract(uTime * 0.5 + centre.x * 1.5); glow = 0.15 + 0.45 * smoothstep(0.92, 1.0, sweep); push = 0.003 * sweep; }
-  else if (uState == 5) { float w = sin(uTime * 9.0 - h * 2.0) * 0.5 + 0.5; glow = 0.15 + 0.75 * uAudio * w; push = 0.012 * uAudio * w; }
-  else { glow = 0.05 + 0.05 * sin(uTime * 0.6); }
+  float push = 0.0; float glow = 0.0; float amp = 1.0;
+  if (uState == 0) { glow = 0.08 + 0.06 * sin(uTime * 0.42 + h); }
+  else if (uState == 1) { float rip = sin(length(centre.xy - uPointer * 0.5) * 18.0 - uTime * 2.4); glow = 0.18 + 0.14 * rip; push = 0.004 * rip; amp = 1.0 + 0.8 * max(rip, 0.0); }
+  else if (uState == 2) { float band = smoothstep(0.12, 0.0, abs(fract(uTime * 0.22) * 2.0 - 1.0 - centre.y * 2.0)); glow = 0.1 + 0.6 * band; }
+  else if (uState == 3) { float sh = sin(uTime * 1.1 + dot(aInst.xyz, vec3(41.0, 23.0, 17.0))); glow = 0.2 + 0.25 * max(sh, 0.0); amp = 1.0 + 0.5 * max(sh, 0.0); }
+  else if (uState == 4) { float sweep = fract(uTime * 0.24 + centre.x * 1.5); glow = 0.15 + 0.45 * smoothstep(0.92, 1.0, sweep); push = 0.002 * sweep; amp = 1.0 + 0.6 * smoothstep(0.85, 1.0, sweep); }
+  else if (uState == 5) { float w = sin(uTime * 1.1 - h * 1.2) * 0.5 + 0.5; glow = 0.14 + 0.30 * uAudio * w; push = 0.0012 * uAudio * w; amp = 1.0 + 0.25 * uAudio * w; }
+  else { glow = 0.05 + 0.05 * sin(uTime * 0.35); }
+  // independent per-piece float inside the gap: every cell gets its own hashed phase from its lattice centre
+  float ph = hash13(aInst.xyz) * 6.2831853;
+  vec3 drift = vec3(sin(uTime * 0.42 + ph), sin(uTime * 0.34 + ph * 1.31), sin(uTime * 0.38 + ph * 2.17)) * (uDrift * amp);
   glow *= (1.0 - 0.7 * depthN);
-  vec3 world = (centre + aSurf.xyz * push / max(uScale, 1e-6) + local) * uScale;
+  // the wave crest gently floats each piece outward along its baked surface normal (mold metres)
+  vec3 breathe = aSurf.xyz * (${BREATHING_FLOAT} * wave * breathing);
+  vec3 world = (centre + drift + breathe + aSurf.xyz * push / max(uScale, 1e-6) + local) * uScale;
   vec3 p = uModel * world;
   vNormal = uModel * n;
+  vSurfNormal = uModel * aSurf.xyz;
   vGlow = glow;
   vDepth = depthN;
+  vWave = wave * breathing;
+  vEyeGlow = eyeGlow;
+  vMouthGlow = mouthGlow;
   gl_Position = uViewProj * vec4(p, 1.0);
 }`;
 
 const FS = `#version 300 es
 precision highp float;
 in vec3 vNormal;
+in vec3 vSurfNormal;
 in float vGlow;
 in float vDepth;
-uniform vec3 uBase;
+in float vWave;
+in float vEyeGlow;
+in float vMouthGlow;
+uniform vec3 uTypeTint;   // per-draw-call body colour: palette base, mixed toward rim (bronze) / accent (gold)
+uniform int uTypeIndex;   // 0 truncated cuboctahedron, 1 truncated octahedron, 2 centre cube (the glowing dots)
 uniform vec3 uAccent;
 uniform vec3 uRim;
 uniform vec3 uPool;
 uniform float uPoolMix;
 uniform vec3 uLightDir;
+uniform vec3 uDotColor;       // centre-cube colour (preset default or custom override)
+uniform vec3 uGlowColor;      // gap glow colour (preset default or custom override)
+uniform float uGlowIntensity; // 0 .. 1.5
+uniform float uBreathingWave;
+uniform vec4 uMaterial;       // x=specStrength, y=specPower, z=transmit (glass/diffused), w=matteMix
 out vec4 outColor;
 void main() {
-  vec3 n = normalize(vNormal);
-  float lam = max(dot(n, normalize(uLightDir)), 0.0);
-  float rim = pow(1.0 - max(n.z, 0.0), 3.0);
+  vec3 n = normalize(vNormal);                 // crisp metallic facet of this piece
+  vec3 sn = normalize(vSurfNormal);            // baked facial contour normal of the mold
+  vec3 L = normalize(uLightDir);
+  // Single dramatic top-right key light: strong highlights on lit face planes, deep moody shadow on the opposite side
+  vec3 shadeN = normalize(mix(n, sn, 0.62));
+  float lamRaw = max(dot(shadeN, L), 0.0);
+  float lam = mix(lamRaw, 0.24 + 0.76 * lamRaw, uMaterial.w);
+  float contour = smoothstep(-0.20, 0.62, dot(sn, L));
+  float frontMask = smoothstep(-0.15, 0.85, sn.z);
+  float carve = mix(0.06, 1.0, contour) * mix(0.35, 1.0, frontMask);
+  vec3 h = normalize(L + vec3(0.0, 0.0, 1.0));
+  float spec = pow(max(dot(n, h), 0.0), max(2.0, uMaterial.y)) * contour * uMaterial.x;
   vec3 accent = mix(uAccent, uPool, uPoolMix);
-  vec3 col = uBase * (0.25 + 0.75 * lam) + uRim * rim * 0.35 + accent * vGlow;
-  col *= 1.0 - 0.35 * vDepth;
+  float transmit = clamp(uMaterial.z, 0.0, 1.0);
+  // Outer shapes honour each polyhedron's chosen colour & finish (glass/diffused lets internal light pass through!)
+  vec3 metalBody = uTypeTint;
+  float bodyWeight = mix(1.0, 0.42, transmit);
+  vec3 col = metalBody * (0.08 + 1.15 * lam) * carve * bodyWeight + mix(vec3(0.92, 0.94, 0.98), uRim, 0.35) * spec;
+  if (uTypeIndex == 2) {
+    // Non-emissive colored centre cubes: lit by the same single top-right key light + shadow carve
+    vec3 dotMetal = uDotColor * (0.08 + 1.05 * lam) * carve * bodyWeight + uDotColor * (spec * 0.90);
+    col = mix(col, dotMetal, 0.88);
+  }
+  // Crack-only inner glow: strictly on grazing bevel faces & opened breathing-wave gaps (0.5 - 2.5 mm), never flat front faces
+  float bevel = pow(1.0 - max(n.z, 0.0), 2.2);
+  float sharpBevel = bevel * bevel;
+  float waveOpen = mix(0.55, 1.0, vWave * step(0.5, uBreathingWave));
+  float crack = sharpBevel * (0.65 + 1.85 * vWave * step(0.5, uBreathingWave)) + (0.08 * vGlow * sharpBevel);
+  // Softly fade blown-apart outer back halo pieces smoothly toward dark so the scatter dissolves with zero hard edge
+  float backFade = 1.0 - 0.82 * pow(vDepth, 1.35);
+  col += uGlowColor * (crack * uGlowIntensity) * (waveOpen * backFade) + accent * (0.06 * vGlow * sharpBevel);
+  // Glass / Diffused transmission: internal head light shines softly right through translucent shapes + Fresnel rim catch
+  if (transmit > 0.001) {
+    float fresnel = pow(1.0 - max(n.z, 0.0), 1.65);
+    float innerPass = (0.20 + 0.52 * (1.0 - bevel) + 0.45 * fresnel) * transmit * max(0.30, uGlowIntensity);
+    float contourShade = mix(0.26, 1.0, contour) * mix(0.45, 1.0, frontMask);
+    vec3 glassTint = mix(uGlowColor, vec3(1.0), 0.16 * fresnel);
+    col += glassTint * (innerPass * contourShade * waveOpen * backFade) + vec3(0.88, 0.94, 1.0) * (fresnel * transmit * 0.18 * contour);
+  }
+  // Subtle bright eye-white crack pop: glows strictly through the eye cracks (crisp, never blown-out white)
+  if (vEyeGlow > 0.001) {
+    vec3 eyeTint = mix(uGlowColor, vec3(1.0), 0.18);
+    float eyeCrack = (0.06 + 1.10 * bevel) * vEyeGlow * max(0.35, uGlowIntensity);
+    col += eyeTint * eyeCrack;
+  }
+  // Inner-head mouth glow matching the eyes: luminous glow shining from inside the head through her softly parted lips
+  if (vMouthGlow > 0.001) {
+    vec3 mouthTint = mix(uGlowColor, vec3(1.0), 0.18);
+    float mouthCrack = (0.06 + 1.15 * bevel) * vMouthGlow * max(0.35, uGlowIntensity);
+    col += mouthTint * mouthCrack;
+  }
+  col *= mix(0.60, 1.0, backFade);
   outColor = vec4(col, 1.0);
 }`;
+
+/** GLSL ES 3.00 sources (exported so tests can compile them in a real headless browser). */
+export const HEAD_SHADER_SOURCES = Object.freeze({ vertex: VS, fragment: FS });
 
 /* ---------------------------------------------------------------- small matrix helpers (column-major) */
 function perspective(fovy, aspect, near, far) {
@@ -151,18 +545,25 @@ function rotYX(yaw, pitch) { // mat3 = Rx(pitch) * Ry(yaw), column-major
   return new Float32Array([cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy]);
 }
 
-const hexToRgb = (hex) => {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
-  if (!m) return null;
-  const n = parseInt(m[1], 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-};
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+/** Per-polyhedron-type metallic body tint: [0 big truncated cuboctahedron, 1 medium truncated octahedron, 2 cube]. */
+export function typeTints(paletteName, { primaryColor = null, secondaryColor = null } = {}) {
+  const pal = HEAD_PALETTES[paletteName] || HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE];
+  return [
+    hexToRgb(primaryColor) || pal.primaryRgb.slice(),
+    hexToRgb(secondaryColor) || pal.secondaryRgb.slice(),
+    mix3(pal.base, pal.accent, 0.24),
+  ];
+}
+const clampCellScale = (v) => (finite(Number(v)) ? Math.max(0.5, Math.min(1, Number(v))) : DEFAULT_CELL_SCALE);
+const clampGlow = (v, dflt = DEFAULT_GLOW_INTENSITY) => (v !== null && v !== "" && finite(Number(v)) ? Math.max(0, Math.min(MAX_GLOW_INTENSITY, Number(v))) : dflt);
+const hexOrNull = (v) => (hexToRgb(v) ? `#${String(v).trim().replace(/^#/, "").toLowerCase()}` : null);
 
 function noopController(reason) {
-  const st = { running: false, reason, webgl2: false, cellCount: 0, drawCalls: 0 };
+  const st = { running: false, reason, webgl2: false, cellCount: 0, drawCalls: 0, cellScale: DEFAULT_CELL_SCALE };
   const noop = () => {};
   return {
-    loadMold: (data) => validateMoldData(data).ok, setState: noop, setPalette: noop, setQuality: noop, setOccluded: noop,
+    loadMold: (data) => validateMoldData(data).ok, loadExpressions: () => false, speakFor: noop, setState: noop, setPalette: noop, setConfig: noop, setQuality: noop, setOccluded: noop,
     setPointer: noop, resize: noop, start: noop, stop: noop, destroy: noop,
     isRunning: () => false, status: () => ({ ...st }),
   };
@@ -172,7 +573,8 @@ function noopController(reason) {
  * Create the honeycomb head renderer on `canvas`. Never throws; returns a controller whose
  * isRunning() stays false until WebGL2 is available AND a baked mold is loaded.
  */
-export function createHoneycombHead(canvas, { quality = "medium", palette = "obsidianGold", maxFps = 60, hardwareAcceleration = true, reducedMotion = false } = {}) {
+export function createHoneycombHead(canvas, { quality = "medium", palette = "obsidianGold", material = AI_HEAD_DEFAULT_MATERIAL, maxFps = 60, hardwareAcceleration = true, reducedMotion = false, cellScale = DEFAULT_CELL_SCALE,
+  primaryColor = null, secondaryColor = null, dotColor = null, glowColor = null, glowIntensity = DEFAULT_GLOW_INTENSITY, breathingWave = true } = {}) {
   if (hardwareAcceleration === false) return noopController("hardware-acceleration-off");
   if (reducedMotion === true) return noopController("reduced-motion");
   if (!canvas || typeof canvas.getContext !== "function") return noopController("no-canvas");
@@ -189,9 +591,13 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   const s = {
     quality: HEAD_QUALITY[quality] ? quality : "medium",
     palette: HEAD_PALETTES[palette] ? palette : "obsidianGold",
+    material: HEAD_MATERIALS[material] ? material : AI_HEAD_DEFAULT_MATERIAL,
     maxFps: Math.max(1, Math.min(240, Number(maxFps) || 60)),
-    state: "idle", audio: 0, pool: null, poolMix: 0,
-    mold: null, center: [0, 0, 0], radius: 1, depthMax: 1,
+    cellScale: clampCellScale(cellScale),
+    primaryColor: hexOrNull(primaryColor), secondaryColor: hexOrNull(secondaryColor),
+    dotColor: hexOrNull(dotColor), glowColor: hexOrNull(glowColor), glowIntensity: clampGlow(glowIntensity), breathingWave: breathingWave !== false,
+    state: "idle", audio: 0, pool: null, poolMix: 0, speakUntil: 0,
+    mold: null, expr: null, animator: createHeadAnimator(), center: [0, 0, 0], radius: 1, depthMax: 1,
     want: true, occluded: false, hidden: !!(doc && doc.hidden), lost: false, destroyed: false,
     rafId: 0, lastFrame: 0, t0: 0, fps: 0, frames: 0, fpsT: 0,
     pointer: [0, 0], yaw: 0, pitch: 0,
@@ -212,7 +618,19 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
     const uni = {};
-    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uBase", "uAccent", "uRim", "uPool", "uPoolMix", "uLightDir"]) uni[n] = gl.getUniformLocation(prog, n);
+    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uBreathingWave",
+      "uExprTex", "uExprCount", "uExprScale", "uExprA", "uExprB",
+      "uTypeTint", "uTypeIndex", "uAccent", "uRim", "uPool", "uPoolMix", "uLightDir", "uDotColor", "uGlowColor", "uGlowIntensity", "uMaterial"]) uni[n] = gl.getUniformLocation(prog, n);
+    const exprTex = typeof gl.createTexture === "function" ? gl.createTexture() : null;
+    if (exprTex && typeof gl.bindTexture === "function" && typeof gl.texImage2D === "function") {
+      gl.bindTexture(gl.TEXTURE_2D, exprTex);
+      gl.texParameteri?.(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri?.(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri?.(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri?.(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8 ?? gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
     const types = meshList.map((mesh) => {
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
       const geo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, geo);
@@ -228,16 +646,28 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
       gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 0); gl.vertexAttribDivisor(2, 1);
       gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 16); gl.vertexAttribDivisor(3, 1);
+      const idxBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 4, 0); gl.vertexAttribDivisor(4, 1);
       gl.bindVertexArray(null);
-      return { vao, geo, inst, vertexCount: mesh.vertexCount, instances: 0 };
+      return { vao, geo, inst, idxBuf, vertexCount: mesh.vertexCount, instances: 0 };
     });
-    res = { prog, uni, types };
+    res = { prog, uni, types, exprTex };
+  }
+
+  function uploadExpressions() {
+    if (!res?.exprTex || !s.expr || typeof gl.texImage2D !== "function") return;
+    gl.bindTexture(gl.TEXTURE_2D, res.exprTex);
+    gl.pixelStorei?.(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8 ?? gl.RGBA, s.expr.texWidth, s.expr.texHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, s.expr.data);
+    gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
   function freeResources() {
     if (!res || !gl) { res = null; return; }
     try {
-      for (const t of res.types) { gl.deleteBuffer(t.geo); gl.deleteBuffer(t.inst); gl.deleteVertexArray(t.vao); }
+      for (const t of res.types) { gl.deleteBuffer(t.geo); gl.deleteBuffer(t.inst); gl.deleteBuffer(t.idxBuf); gl.deleteVertexArray(t.vao); }
+      if (res.exprTex) gl.deleteTexture?.(res.exprTex);
       gl.deleteProgram(res.prog);
     } catch { /* context may already be gone */ }
     res = null;
@@ -246,15 +676,22 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   function uploadInstances() {
     if (!res || !s.mold) return;
     const budget = HEAD_QUALITY[s.quality];
-    // keep the cells closest to the surface (the visible shell) when over budget
-    const cells = s.mold.cells.length > budget ? s.mold.cells.slice().sort((a, b) => a.d - b.d).slice(0, budget) : s.mold.cells;
+    // Tag every cell with its original mold index so uExprTex lookup stays 1:1 even when filtered by quality budget
+    const indexed = s.mold.cells.map((c, idx) => ({ c, idx }));
+    const kept = indexed.length > budget ? indexed.slice().sort((a, b) => a.c.d - b.c.d).slice(0, budget) : indexed;
     const perType = [[], [], []];
-    for (const c of cells) perType[c.t].push(c);
+    for (const item of kept) perType[item.c.t].push(item);
     perType.forEach((list, ti) => {
       const arr = new Float32Array(list.length * FLOATS_PER_INSTANCE);
-      list.forEach((c, i) => { arr.set([c.x, c.y, c.z, c.r, c.nx, c.ny, c.nz, c.d], i * FLOATS_PER_INSTANCE); });
+      const idxs = new Float32Array(list.length);
+      list.forEach(({ c, idx }, i) => {
+        arr.set([c.x, c.y, c.z, c.r, c.nx, c.ny, c.nz, c.d], i * FLOATS_PER_INSTANCE);
+        idxs[i] = idx;
+      });
       gl.bindBuffer(gl.ARRAY_BUFFER, res.types[ti].inst);
       gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, res.types[ti].idxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, idxs, gl.STATIC_DRAW);
       res.types[ti].instances = list.length;
       s.counts[ti] = list.length;
     });
@@ -278,9 +715,14 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
 
   function draw(t) {
     const pal = HEAD_PALETTES[s.palette];
-    s.yaw += (s.pointer[0] * 0.45 - s.yaw) * 0.08;
-    s.pitch += (-s.pointer[1] * 0.25 - s.pitch) * 0.08;
-    const idleSway = s.state === "idle" || s.state === "waiting" ? Math.sin(t * 0.4) * 0.06 : 0;
+    const nowMs = Date.now();
+    const anim = s.animator.step(nowMs, { state: s.state, audio: s.audio, speakingBurst: nowMs < s.speakUntil });
+    const hasPointer = Math.abs(s.pointer[0]) > 0.02 || Math.abs(s.pointer[1]) > 0.02;
+    const targetYaw = anim.speaking ? 0 : (hasPointer ? s.pointer[0] * 0.45 : anim.lookYaw);
+    const targetPitch = anim.speaking ? 0 : (hasPointer ? -s.pointer[1] * 0.25 : anim.lookPitch);
+    s.yaw += (targetYaw - s.yaw) * 0.08;
+    s.pitch += (targetPitch - s.pitch) * 0.08;
+    const idleSway = !anim.speaking && (s.state === "idle" || s.state === "waiting") ? Math.sin(t * 0.4) * 0.025 : 0;
     gl.viewport(0, 0, s.w, s.h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -288,25 +730,50 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.useProgram(res.prog);
     const u = res.uni;
     const scale = 1 / s.radius; // fit mold into a unit sphere of view space
-    const fov = 0.6; const dist = 1.15 / Math.sin(fov / 2);
-    const vp = translateZ(perspective(fov, s.w / Math.max(1, s.h), 0.05, dist + 4), -dist);
+    const aspect = s.w / Math.max(1, s.h);
+    // Keep true 1:1 proportions at every window/pane size, pulling back gently on narrow tall panes so ears never clip
+    const fit = aspect < 0.92 ? (0.92 / Math.max(0.32, aspect)) : 1;
+    const fov = 0.55; const dist = (0.85 * fit) / Math.sin(fov / 2);
+    const vp = translateZ(perspective(fov, aspect, 0.05, dist + 4), -dist);
     gl.uniformMatrix4fv(u.uViewProj, false, vp);
     gl.uniformMatrix3fv(u.uModel, false, rotYX(s.yaw + idleSway, s.pitch));
     gl.uniform3fv(u.uCenter, s.center);
     gl.uniform1f(u.uScale, scale);
-    gl.uniform1f(u.uCellScale, s.mold.edgeLen * 0.94);
+    gl.uniform1f(u.uCellScale, s.mold.edgeLen * s.cellScale);
+    gl.uniform1f(u.uEdgeLen, s.mold.edgeLen);
+    // worst case two pieces drifting together stays < the gap (the breathing wave's tightest gap when it is on)
+    gl.uniform1f(u.uDrift, s.mold.edgeLen * (1 - (s.breathingWave ? Math.max(s.cellScale, BREATHING_SCALE_TIGHT) : s.cellScale)) * 0.2);
+    gl.uniform1f(u.uBreathingWave, s.breathingWave ? 1 : 0);
     gl.uniform1f(u.uTime, t);
-    gl.uniform1i(u.uState, STATE_INDEX[s.state] ?? 0);
-    gl.uniform1f(u.uAudio, s.audio);
+    gl.uniform1i(u.uState, anim.speaking ? (STATE_INDEX.speaking ?? 5) : (STATE_INDEX[s.state] ?? 0));
+    gl.uniform1f(u.uAudio, anim.speaking ? Math.max(s.audio, anim.talkOpen) : s.audio);
     gl.uniform1f(u.uDepthMax, s.depthMax);
     gl.uniform2f(u.uPointer, s.pointer[0], s.pointer[1]);
-    gl.uniform3fv(u.uBase, pal.base); gl.uniform3fv(u.uAccent, pal.accent); gl.uniform3fv(u.uRim, pal.rim);
+    if (res.exprTex && typeof gl.activeTexture === "function") {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, res.exprTex);
+      gl.uniform1i(u.uExprTex, 0);
+    }
+    gl.uniform1f(u.uExprCount, s.expr ? s.expr.frontCount : 0);
+    gl.uniform1f(u.uExprScale, s.expr ? s.expr.maxDisp : 0);
+    gl.uniform4f(u.uExprA, anim.talkOpen, anim.talkRound, anim.blink, anim.wink);
+    gl.uniform2f(u.uExprB, anim.smile, anim.lipBite);
+    gl.uniform3fv(u.uAccent, pal.accent); gl.uniform3fv(u.uRim, pal.rim);
     gl.uniform3fv(u.uPool, s.pool || pal.accent);
     gl.uniform1f(u.uPoolMix, s.pool ? (pal.followsPool ? 1 : s.poolMix) : 0);
-    gl.uniform3f(u.uLightDir, 0.35, 0.6, 0.75);
+    gl.uniform3f(u.uLightDir, 0.72, 0.58, 0.38);
+    gl.uniform3fv(u.uDotColor, hexToRgb(s.dotColor) || pal.dotRgb);
+    gl.uniform3fv(u.uGlowColor, hexToRgb(s.glowColor) || pal.glowRgb);
+    gl.uniform1f(u.uGlowIntensity, s.glowIntensity);
+    const matP = (HEAD_MATERIALS[s.material] || HEAD_MATERIALS[AI_HEAD_DEFAULT_MATERIAL]).params;
+    gl.uniform4f(u.uMaterial, matP[0], matP[1], matP[2], matP[3]);
+    const tints = typeTints(s.palette, { primaryColor: s.primaryColor, secondaryColor: s.secondaryColor });
     let calls = 0;
-    for (const ty of res.types) {
+    for (let ti = 0; ti < res.types.length; ti++) {
+      const ty = res.types[ti];
       if (!ty.instances) continue;
+      gl.uniform3fv(u.uTypeTint, tints[ti]);
+      gl.uniform1i(u.uTypeIndex, ti);
       gl.bindVertexArray(ty.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, ty.vertexCount, ty.instances);
       calls++;
@@ -322,7 +789,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   const onLost = (e) => { if (e && typeof e.preventDefault === "function") e.preventDefault(); s.lost = true; stopLoop(); res = null; };
   const onRestored = () => {
     s.lost = false;
-    try { buildResources(); uploadInstances(); s.error = null; } catch (err) { s.error = String(err && err.message || err); res = null; }
+    try { buildResources(); uploadInstances(); uploadExpressions(); s.error = null; } catch (err) { s.error = String(err && err.message || err); res = null; }
     refresh();
   };
   const onVisibility = () => { s.hidden = !!(doc && doc.hidden); refresh(); };
@@ -353,12 +820,37 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       refresh();
       return true;
     },
+    loadExpressions(parsedOrBuf) {
+      if (s.destroyed) return false;
+      const p = parsedOrBuf && parsedOrBuf.data instanceof Uint8Array ? parsedOrBuf : parseExpressionDeltas(parsedOrBuf);
+      if (!p) return false;
+      s.expr = p;
+      try { if (res) uploadExpressions(); } catch (err) { s.error = String(err && err.message || err); }
+      return true;
+    },
+    speakFor(durationMs = 2800) {
+      if (s.destroyed) return;
+      const d = Math.max(400, Math.min(12000, Number(durationMs) || 2800));
+      s.speakUntil = Math.max(s.speakUntil, Date.now() + d);
+    },
     setState(state, { poolColor, audioLevel } = {}) {
       if (HEAD_STATES.includes(state)) s.state = state;
       if (poolColor !== undefined) { s.pool = Array.isArray(poolColor) && poolColor.length === 3 && poolColor.every(finite) ? poolColor.slice() : hexToRgb(poolColor); s.poolMix = s.pool ? 0.45 : 0; }
       if (audioLevel !== undefined) s.audio = finite(Number(audioLevel)) ? Math.max(0, Math.min(1, Number(audioLevel))) : 0;
     },
     setPalette(name) { if (HEAD_PALETTES[name]) s.palette = name; },
+    /** Live look: { palette, primaryColor, secondaryColor, dotColor, glowColor ("#rrggbb" or ""/null = preset), glowIntensity 0..1.5, breathingWave }. */
+    setConfig(cfg = {}) {
+      const c = cfg && typeof cfg === "object" ? cfg : {};
+      if (HEAD_PALETTES[c.palette]) s.palette = c.palette;
+      if (HEAD_MATERIALS[c.material]) s.material = c.material;
+      if ("primaryColor" in c) s.primaryColor = hexOrNull(c.primaryColor);
+      if ("secondaryColor" in c) s.secondaryColor = hexOrNull(c.secondaryColor);
+      if ("dotColor" in c) s.dotColor = hexOrNull(c.dotColor);
+      if ("glowColor" in c) s.glowColor = hexOrNull(c.glowColor);
+      if ("glowIntensity" in c) s.glowIntensity = clampGlow(c.glowIntensity, s.glowIntensity);
+      if ("breathingWave" in c) s.breathingWave = c.breathingWave !== false;
+    },
     setQuality(q) { if (HEAD_QUALITY[q] && q !== s.quality) { s.quality = q; try { if (res) uploadInstances(); } catch (err) { s.error = String(err && err.message || err); } } },
     setOccluded(b) { s.occluded = !!b; refresh(); },
     setPointer(nx, ny) { s.pointer = [Math.max(-1, Math.min(1, Number(nx) || 0)), Math.max(-1, Math.min(1, Number(ny) || 0))]; },
@@ -385,9 +877,377 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     status: () => ({
       running: canRun(), reason: s.destroyed ? "destroyed" : !s.mold ? "no-mold" : s.lost ? "context-lost" : s.occluded ? "occluded" : s.hidden ? "hidden" : !s.want ? "stopped" : "ok",
       webgl2: true, contextLost: s.lost, occluded: s.occluded, hidden: s.hidden,
-      quality: s.quality, palette: s.palette, state: s.state, fps: s.fps,
+      quality: s.quality, palette: s.palette, material: s.material, state: s.state, fps: s.fps, cellScale: s.cellScale,
+      primaryColor: s.primaryColor, secondaryColor: s.secondaryColor,
+      dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave,
       cellCount: s.mold ? s.mold.cells.length : 0, drawnCells: s.counts.slice(), drawCalls: s.drawCalls, error: s.error,
     }),
   };
+  return api;
+}
+
+/* ---------------------------------------------------------------- Phase 5B: chat backdrop controller */
+const moldCache = new Map(); // url -> Promise<mold JSON | null>, fetched once per session
+const exprCache = new Map(); // url -> Promise<parsed expr deltas | null>, fetched once per session
+
+const defaultFetchJson = (url) => (typeof fetch === "function"
+  ? fetch(url).then((r) => (r && r.ok ? r.json() : null))
+  : Promise.resolve(null));
+const defaultFetchBin = (url) => (typeof fetch === "function"
+  ? fetch(url).then((r) => (r && r.ok ? r.arrayBuffer() : null))
+  : Promise.resolve(null));
+
+/** Fetch + cache a baked mold once. Resolves null (never rejects) on any failure; failures are not cached. */
+export function loadHeadMold(url = AI_HEAD_MOLD_URL, fetchJson = defaultFetchJson) {
+  if (moldCache.has(url)) return moldCache.get(url);
+  const p = Promise.resolve()
+    .then(() => fetchJson(url))
+    .then((data) => (validateMoldData(data).ok ? data : null), () => null)
+    .then((data) => { if (!data) moldCache.delete(url); return data; });
+  moldCache.set(url, p);
+  return p;
+}
+/** Fetch + cache the HMDEX1 3D expression deltas once. Resolves null on failure (never rejects). */
+export function loadHeadExprs(url = AI_HEAD_EXPRS_URL, fetchBin = defaultFetchBin) {
+  if (exprCache.has(url)) return exprCache.get(url);
+  const p = Promise.resolve()
+    .then(() => fetchBin(url))
+    .then((buf) => parseExpressionDeltas(buf), () => null)
+    .then((parsed) => { if (!parsed) exprCache.delete(url); return parsed; });
+  exprCache.set(url, p);
+  return p;
+}
+export function clearHeadMoldCache() { moldCache.clear(); exprCache.clear(); }
+
+// 2D mode only has four gentle CSS looks; the richer 3D states fold onto them.
+const STATE_2D = Object.freeze({ idle: "idle", waiting: "idle", listening: "thinking", reading: "thinking", thinking: "thinking", working: "working", speaking: "speaking" });
+
+/**
+ * Mount the AI head behind the chat (`containerEl` = #view-chat). Never throws; safe no-op without a container.
+ * Mode "off" mounts nothing (zero GPU / CPU), "2d" shows one pre-rendered image (matching the preset), "3d" runs the
+ * WebGL2 renderer and falls back to "2d" when WebGL2, hardware acceleration, reduced motion or the mold fetch is
+ * unavailable. Calling setMode("3d") again after a fallback retries from scratch.
+ */
+export function createAiHeadBackdrop(containerEl, opts = {}) {
+  const o = opts || {};
+  const doc = containerEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  const view = doc?.defaultView || (typeof window !== "undefined" ? window : null);
+  const usable = !!(containerEl && doc && typeof doc.createElement === "function");
+  const reducedMotion = () => {
+    if (typeof o.reducedMotion === "boolean") return o.reducedMotion;
+    try { return !!view?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return false; }
+  };
+  const validPalette = (p) => !!HEAD_PALETTES[p] || p === AI_HEAD_CUSTOM_PALETTE;
+  const s = {
+    mode: "off", requested: "off", palette: validPalette(o.palette) ? o.palette : AI_HEAD_DEFAULT_PALETTE,
+    material: HEAD_MATERIALS[o.material] ? o.material : AI_HEAD_DEFAULT_MATERIAL,
+    primaryColor: hexOrNull(o.primaryColor), secondaryColor: hexOrNull(o.secondaryColor),
+    dotColor: hexOrNull(o.dotColor), glowColor: hexOrNull(o.glowColor), glowIntensity: clampGlow(o.glowIntensity), breathingWave: o.breathingWave !== false,
+    state: HEAD_STATES.includes(o.state) ? o.state : "idle", audio: 0, pointer: [0, 0], speakUntil: 0,
+    animator2d: createHeadAnimator(), anim2dTimer: 0, fade2dRaf: 0, expr2dFrame: "neutral", preloaded2d: new Map(),
+    layer: null, img: null, imgBack: null, canvas: null, head: null, ro: null, io: null, gen: 0, disposed: false, fallbackReason: null,
+  };
+  const safe = (fn) => { try { return fn(); } catch { return undefined; } };
+  const rendererPalette = () => (HEAD_PALETTES[s.palette] ? s.palette : AI_HEAD_DEFAULT_PALETTE);
+  const imageSrc = () => o.imageUrl || headImageFor(s.palette, s.glowColor || s.dotColor);
+  const expr2dSrc = (frame) => (o.imageUrl ? o.imageUrl : headExpressionUrl(s.palette, frame, s.glowColor || s.dotColor));
+  const look = () => ({ palette: rendererPalette(), material: s.material, primaryColor: s.primaryColor, secondaryColor: s.secondaryColor, dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave });
+  function preload2dFrames() {
+    if (o.imageUrl || reducedMotion()) return;
+    const ImgCtor = view?.Image || (typeof Image === "function" ? Image : null);
+    if (!ImgCtor) return;
+    for (const ex of AI_HEAD_2D_EXPRESSIONS) {
+      const url = expr2dSrc(ex);
+      if (s.preloaded2d.has(url)) continue;
+      const entry = { ready: false, img: null };
+      s.preloaded2d.set(url, entry);
+      safe(() => {
+        const im = new ImgCtor();
+        im.onload = () => { entry.ready = true; };
+        im.onerror = () => { entry.ready = false; };
+        im.src = url;
+        entry.img = im;
+      });
+    }
+  }
+  function cancel2dFade() {
+    if (s.fade2dRaf) {
+      const caf = view?.cancelAnimationFrame || (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
+      if (caf) safe(() => caf(s.fade2dRaf));
+      s.fade2dRaf = 0;
+    }
+    if (s.imgBack?.style) s.imgBack.style.opacity = "0";
+    if (s.img?.style) s.img.style.opacity = "";
+  }
+  function stop2dAnim() {
+    if (s.anim2dTimer) { clearInterval(s.anim2dTimer); s.anim2dTimer = 0; }
+    cancel2dFade();
+    s.expr2dFrame = "neutral";
+  }
+  function crossfade2d(prevSrc, nextSrc) {
+    cancel2dFade();
+    s.img.setAttribute("src", nextSrc);
+    const raf = view?.requestAnimationFrame || (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+    if (!s.imgBack || !prevSrc || !raf || reducedMotion()) return;
+    // Both images sit at full opacity (1.0) inside .hc-head-layer[data-hc-mode="2d"] (which holds the single 0.62 group opacity).
+    // Fading s.img 0 -> 1 over opaque s.imgBack keeps composite alpha rock-steady at 1.0 * 0.62 (ZERO brightness flash/flicker!).
+    s.imgBack.setAttribute("src", prevSrc);
+    const tStart = Date.now();
+    const dur = 120;
+    if (s.imgBack.style) s.imgBack.style.opacity = "1";
+    if (s.img.style) s.img.style.opacity = "0";
+    const stepFade = () => {
+      if (s.disposed || s.mode !== "2d" || !s.img || !s.imgBack) { s.fade2dRaf = 0; return; }
+      const u = Math.min(1, (Date.now() - tStart) / dur);
+      const ease = u * u * (3 - 2 * u);
+      if (u >= 1) {
+        s.fade2dRaf = 0;
+        if (s.imgBack.style) s.imgBack.style.opacity = "0";
+        if (s.img.style) s.img.style.opacity = "";
+        return;
+      }
+      if (s.img.style) s.img.style.opacity = ease.toFixed(3);
+      s.fade2dRaf = raf(stepFade);
+    };
+    s.fade2dRaf = raf(stepFade);
+  }
+  function tick2dAnim() {
+    if (s.disposed || s.mode !== "2d" || !s.img || doc?.hidden) return;
+    const now = Date.now();
+    const res = s.animator2d.step(now, { state: s.state, audio: s.audio, speakingBurst: now < s.speakUntil });
+    s.expr2dFrame = res.frame;
+    if (s.layer) {
+      s.layer.setAttribute("data-hc-expr", res.frame);
+      if (res.speaking) s.layer.setAttribute("data-hc-speaking", "1");
+      else s.layer.removeAttribute?.("data-hc-speaking");
+    }
+    const target = res.frame === "neutral" ? (s.preloaded2d.get(expr2dSrc("neutral"))?.ready ? expr2dSrc("neutral") : imageSrc()) : expr2dSrc(res.frame);
+    const entry = s.preloaded2d.get(target);
+    const nextSrc = (target === imageSrc() || entry?.ready) ? target : imageSrc();
+    const prevSrc = s.img.getAttribute("src");
+    if (prevSrc !== nextSrc) crossfade2d(prevSrc, nextSrc);
+  }
+  function start2dAnim() {
+    if (s.anim2dTimer || reducedMotion() || s.mode !== "2d") return;
+    preload2dFrames();
+    s.anim2dTimer = setInterval(tick2dAnim, 150);
+    s.anim2dTimer.unref?.();
+  }
+
+  function ensureLayer() {
+    if (s.layer) return s.layer;
+    const layer = doc.createElement("div");
+    layer.className = "hc-head-layer";
+    layer.setAttribute("aria-hidden", "true");
+    if (typeof containerEl.prepend === "function") containerEl.prepend(layer); // first child: chat content paints above it
+    else containerEl.appendChild(layer);
+    safe(() => containerEl.classList?.add("hc-head-on"));
+    s.layer = layer;
+    syncAttrs();
+    return layer;
+  }
+  function removeLayer() {
+    if (!s.layer) return;
+    safe(() => s.layer.remove());
+    safe(() => containerEl.classList?.remove("hc-head-on"));
+    s.layer = null; s.img = null; s.imgBack = null; s.canvas = null;
+  }
+  function syncAttrs() {
+    if (!s.layer) return;
+    s.layer.setAttribute("data-hc-mode", s.mode);
+    s.layer.setAttribute("data-hc-state", STATE_2D[s.state] || "idle");
+    s.layer.setAttribute("data-hc-palette", s.palette);
+    s.layer.setAttribute("data-hc-wave", s.breathingWave ? "on" : "off");
+  }
+  function syncImage() {
+    if (!s.img) return;
+    if (s.mode === "2d") preload2dFrames();
+    if (s.img.getAttribute("src") !== imageSrc()) s.img.setAttribute("src", imageSrc());
+    if (s.imgBack && s.imgBack.getAttribute("src") !== imageSrc()) s.imgBack.setAttribute("src", imageSrc());
+  }
+  function showImage() {
+    ensureLayer();
+    if (s.img) return;
+    const mkImg = (cls) => {
+      const el = doc.createElement("img");
+      el.className = cls;
+      el.setAttribute("src", imageSrc());
+      el.setAttribute("alt", "");
+      el.setAttribute("aria-hidden", "true");
+      el.setAttribute("draggable", "false");
+      el.setAttribute("decoding", "async");
+      return el;
+    };
+    const back = mkImg("hc-head-2d-back");
+    if (back.style) back.style.opacity = "0";
+    const img = mkImg("hc-head-2d");
+    s.layer.appendChild(back);
+    s.layer.appendChild(img);
+    s.imgBack = back;
+    s.img = img;
+  }
+  function hideImage() {
+    cancel2dFade();
+    if (s.imgBack) { safe(() => s.imgBack.remove()); s.imgBack = null; }
+    if (s.img) { safe(() => s.img.remove()); s.img = null; }
+  }
+
+  // ---- 3D: pointer tracking, size + visibility observers
+  const onPointerMove = (e) => {
+    if (s.mode !== "3d" || !s.head) return;
+    const r = safe(() => containerEl.getBoundingClientRect());
+    if (!r || !(r.width > 0) || !(r.height > 0)) return;
+    s.pointer = [((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1];
+    s.head.setPointer(s.pointer[0], s.pointer[1]);
+  };
+  const onPointerLeave = () => { s.pointer = [0, 0]; s.head?.setPointer(0, 0); };
+  function resize() {
+    if (!s.head || !s.canvas) return;
+    const w = s.canvas.clientWidth || 0; const h = s.canvas.clientHeight || 0;
+    if (w > 0 && h > 0) s.head.resize(w, h, Math.min(2, Number(view?.devicePixelRatio) || 1));
+  }
+  function teardown3d() {
+    s.gen++;
+    if (s.ro) { safe(() => s.ro.disconnect()); s.ro = null; }
+    if (s.io) { safe(() => s.io.disconnect()); s.io = null; }
+    safe(() => containerEl.removeEventListener?.("pointermove", onPointerMove));
+    safe(() => containerEl.removeEventListener?.("pointerleave", onPointerLeave));
+    if (s.head) { safe(() => s.head.destroy()); s.head = null; }
+    if (s.canvas) { safe(() => s.canvas.remove()); s.canvas = null; }
+  }
+  function fallback(reason) {
+    teardown3d();
+    s.fallbackReason = reason;
+    s.mode = "2d";
+    showImage(); syncAttrs(); start2dAnim();
+    safe(() => o.onFallback?.(reason));
+  }
+  function enter3d() {
+    ensureLayer();
+    showImage(); // placeholder until the mold arrives, so the backdrop never blinks empty
+    const gen = ++s.gen;
+    const canvas = doc.createElement("canvas");
+    canvas.className = "hc-head-canvas";
+    canvas.setAttribute("aria-hidden", "true");
+    s.layer.appendChild(canvas);
+    s.canvas = canvas;
+    const head = createHoneycombHead(canvas, {
+      quality: HEAD_QUALITY[o.quality] ? o.quality : "high", maxFps: o.maxFps || 60,
+      hardwareAcceleration: o.hardwareAcceleration !== false, reducedMotion: reducedMotion(), cellScale: o.cellScale ?? DEFAULT_CELL_SCALE,
+      ...look(),
+    });
+    s.head = head;
+    if (!head.status().webgl2) { fallback(head.status().reason || "no-webgl2"); return; }
+    head.setState(s.state, { audioLevel: s.audio });
+    head.setPointer(s.pointer[0], s.pointer[1]);
+    resize();
+    const RO = view?.ResizeObserver || (typeof ResizeObserver === "function" ? ResizeObserver : null);
+    if (RO) safe(() => { s.ro = new RO(() => resize()); s.ro.observe(canvas); });
+    const IO = view?.IntersectionObserver || (typeof IntersectionObserver === "function" ? IntersectionObserver : null);
+    if (IO) safe(() => { s.io = new IO((entries) => { const en = entries[entries.length - 1]; s.head?.setOccluded(!(en && en.isIntersecting)); }); s.io.observe(s.layer); });
+    safe(() => containerEl.addEventListener?.("pointermove", onPointerMove, { passive: true }));
+    safe(() => containerEl.addEventListener?.("pointerleave", onPointerLeave, { passive: true }));
+    loadHeadMold(o.moldUrl || AI_HEAD_MOLD_URL, o.fetchJson || defaultFetchJson).then((data) => {
+      if (gen !== s.gen || s.disposed || s.head !== head) return;
+      if (!data || !head.loadMold(data)) { fallback("mold-unavailable"); return; }
+      hideImage();
+      // Load real rigged facial expression deltas (lip-sync, blink, wink, smile, lip-bite) asynchronously
+      loadHeadExprs(o.exprUrl || AI_HEAD_EXPRS_URL, o.fetchBin || defaultFetchBin).then((exprs) => {
+        if (gen !== s.gen || s.disposed || s.head !== head || !exprs) return;
+        head.loadExpressions(exprs);
+      });
+    }, () => { if (gen === s.gen && !s.disposed) fallback("mold-unavailable"); });
+  }
+
+  function setMode(mode) {
+    if (!usable || s.disposed) return "off";
+    const m = AI_HEAD_MODES.includes(mode) ? mode : "off";
+    // same mode already showing -> nothing to do; a "3d" request that fell back to "2d" is retried cleanly
+    if (m === s.requested && m === s.mode) return s.mode;
+    s.requested = m; s.fallbackReason = null;
+    try {
+      teardown3d();
+      stop2dAnim();
+      if (m === "off") { s.mode = "off"; removeLayer(); return s.mode; }
+      s.mode = m;
+      if (m === "2d") { showImage(); syncAttrs(); start2dAnim(); return s.mode; }
+      syncAttrs();
+      enter3d();
+    } catch (err) {
+      try { fallback(String(err && err.message || err)); } catch { s.mode = "off"; removeLayer(); }
+    }
+    return s.mode;
+  }
+
+  function applyLook() {
+    safe(() => s.head?.setConfig(look()));
+    syncImage(); syncAttrs();
+  }
+
+  const api = {
+    setMode,
+    setPalette(name) {
+      if (!validPalette(name) || s.disposed) return;
+      s.palette = name;
+      applyLook();
+    },
+    /**
+     * One call for everything Options can change: { mode, palette, dotColor, glowColor, glowIntensity (0..1.5), breathingWave }.
+     * Look fields update live; the mode only switches when it differs from the requested one (so periodic syncs never
+     * re-run a failed 3D start; changing the mode away and back does).
+     */
+    setConfig(cfg = {}) {
+      if (s.disposed) return s.mode;
+      const c = cfg && typeof cfg === "object" ? cfg : {};
+      if (validPalette(c.palette)) s.palette = c.palette;
+      if (HEAD_MATERIALS[c.material]) s.material = c.material;
+      if ("primaryColor" in c) s.primaryColor = hexOrNull(c.primaryColor);
+      if ("secondaryColor" in c) s.secondaryColor = hexOrNull(c.secondaryColor);
+      if ("dotColor" in c) s.dotColor = hexOrNull(c.dotColor);
+      if ("glowColor" in c) s.glowColor = hexOrNull(c.glowColor);
+      if ("glowIntensity" in c) s.glowIntensity = clampGlow(c.glowIntensity, s.glowIntensity);
+      if ("breathingWave" in c) s.breathingWave = c.breathingWave !== false;
+      applyLook();
+      if ("mode" in c) {
+        const m = AI_HEAD_MODES.includes(c.mode) ? c.mode : "off";
+        if (m !== s.requested) setMode(m);
+      }
+      return s.mode;
+    },
+    setState(state) {
+      if (!HEAD_STATES.includes(state) || s.disposed || state === s.state) return;
+      s.state = state;
+      s.head?.setState(state);
+      syncAttrs();
+    },
+    setAudio(level) {
+      const v = Number(level);
+      s.audio = finite(v) ? Math.max(0, Math.min(1, v)) : 0;
+      s.head?.setState(s.state, { audioLevel: s.audio });
+    },
+    setPointer(nx, ny) {
+      s.pointer = [Math.max(-1, Math.min(1, Number(nx) || 0)), Math.max(-1, Math.min(1, Number(ny) || 0))];
+      s.head?.setPointer(s.pointer[0], s.pointer[1]);
+    },
+    speakFor(durationMs = 2800) {
+      if (s.disposed) return;
+      const d = Math.max(400, Math.min(12000, Number(durationMs) || 2800));
+      s.speakUntil = Math.max(s.speakUntil, Date.now() + d);
+      s.head?.speakFor(d);
+    },
+    getMode: () => s.mode,
+    status: () => ({
+      mode: s.mode, requested: s.requested, palette: s.palette, material: s.material, state: s.state, expr2d: s.expr2dFrame, fallbackReason: s.fallbackReason,
+      primaryColor: s.primaryColor, secondaryColor: s.secondaryColor,
+      dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave, image: s.img ? s.img.getAttribute("src") : null,
+      mounted: !!s.layer, renderer: s.head ? s.head.status() : null,
+    }),
+    dispose() {
+      if (s.disposed) return;
+      teardown3d(); stop2dAnim(); removeLayer();
+      s.disposed = true; s.mode = "off";
+    },
+  };
+  if (usable && o.mode) setMode(o.mode);
   return api;
 }

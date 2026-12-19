@@ -119,7 +119,7 @@ export function createV2Router({ dataDir, store = null, send, readBody } = {}) {
       const filters = { since: q.get("since") || null, projectId: q.get("projectId") || null, provider: q.get("provider") || null };
       if (!store?.db) return ok(res, { ...structuredClone(EMPTY_LEDGER), storage: "json" });
       const r = (await dbStore()).queryUsageSummary(store.db, filters);
-      return ok(res, { ...r, total: r.totals, storage: "sqlite" });
+      return ok(res, { ...r, total: r.totals, byTask: r.byTaskType, storage: "sqlite" });
     }
 
     // ---- workflows

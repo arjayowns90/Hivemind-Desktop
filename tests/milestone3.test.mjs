@@ -556,8 +556,13 @@ describe("encrypted key store", () => {
       const bad = await post("/api/voice/key", { provider: "openai", apiKey: "sk short" });
       assert.equal(bad.status, 400); assert.ok(!(await bad.text()).includes("sk short"));
       assert.equal((await post("/api/voice/key", { provider: "github", apiKey: FAKE_KEY })).status, 400);
-      const stateFile = fs.readFileSync(path.join(app.store.dataDir, "state.json"), "utf8");
-      assert.ok(!stateFile.includes(FAKE_KEY) && !stateFile.includes(FAKE_ANTHROPIC), "never written to state.json");
+      for (const fname of ["state.json", "hivemind.db", "hivemind.db-wal"]) {
+        const fp = path.join(app.store.dataDir, fname);
+        if (fs.existsSync(fp)) {
+          const raw = fs.readFileSync(fp, "latin1");
+          assert.ok(!raw.includes(FAKE_KEY) && !raw.includes(FAKE_ANTHROPIC), `never written to ${fname}`);
+        }
+      }
       const secrets = fs.readFileSync(path.join(app.store.dataDir, "secrets.bin"), "utf8");
       assert.ok(!secrets.includes(FAKE_KEY) && !secrets.includes(FAKE_ANTHROPIC));
       const status = await (await raw("/api/voice/status")).json();

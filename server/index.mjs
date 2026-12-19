@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StateStore, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
+import { StateStore, resolveStorageMode, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
@@ -58,7 +58,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".bin": "application/octet-stream", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const MAX_BODY = 2 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_MESSAGE_BODY = 36 * 1024 * 1024; // holds up to a 25 MB image (base64 ~33.3 MB) or 6 shrunk images + JSON
@@ -318,6 +318,7 @@ export async function startServer({
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
+  storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -330,7 +331,8 @@ export async function startServer({
 
   // v2.0 Pass 1B: a restore staged by POST /api/backup/restore is applied here, before anything opens the data.
   const stagedRestore = await applyStagedRestore(dataDir);
-  const store = new StateStore({ dataDir, swarmStatePath, onChange: (type, data) => broadcast(type, data) });
+  const resolvedStorage = resolveStorageMode(storage, process.env, "sqlite");
+  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => broadcast(type, data) });
   // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
   const importAttDir = path.join(dataDir, "attachments");
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
@@ -2633,15 +2635,18 @@ export async function startServer({
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer); syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
-    try { store.flush?.(); } catch { /* best effort: flush any pending debounced state.json write */ }
+    try { store.flush?.(); } catch { /* best effort: flush any pending debounced state write */ }
+    try { store.close?.(); } catch { /* best effort: checkpoint & close SQLite WAL cleanly */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
     try { await browserEngine.close(); } catch { /* best effort: v1.2.22 never leak a headless Chrome */ }
     try { await v2.close(); } catch { /* best effort: v2.0 stop every running worktree preview */ }
     for (const c of [...clients, ...browserStreams]) { try { c.end(); } catch { /* gone */ } }
     clients.clear(); browserStreams.clear();
-    await new Promise((r) => server.close(() => r()));
+    const closeP = new Promise((r) => server.close(() => r()));
+    server.closeIdleConnections?.();
     server.closeAllConnections?.();
+    await closeP;
   };
 
   return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, browserEngine, browserStore, close };
@@ -2680,6 +2685,7 @@ if (isMain) {
   // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).
   process.on("exit", () => {
     try { app.store.flush?.(); } catch { /* ignore */ }
+    try { app.store.close?.(); } catch { /* ignore */ }
     try { app.metrics.close(); } catch { /* ignore */ }
     app.browserEngine.killOnExit(); // v1.2.22: no zombie Chrome (v1.2.34: the whole process tree)
   });

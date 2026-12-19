@@ -430,7 +430,7 @@ describe("2c. HMD UI plugins & themes", () => {
       assert.equal(r.status, 200); assert.ok(!fs.existsSync(dir));
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/neon-theme`, { method: "DELETE", headers: H })).status, 404);
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/..%2F..`, { method: "DELETE", headers: H })).status, 400);
-      assert.ok(fs.existsSync(path.join(data, "state.json")), "nothing outside plugins/ was touched");
+      assert.ok(fs.existsSync(path.join(data, "hivemind.db")) || fs.existsSync(path.join(data, "state.json")), "nothing outside plugins/ was touched");
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/neon-theme/style.css`, { headers: H })).status, 404);
     } finally { await app.close(); }
   });

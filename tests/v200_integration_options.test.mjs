@@ -4,7 +4,8 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { v2OptionsCardHtml, mountV2OptionsPanel, wireV2OptionsPanel, V2_OPTIONS_ROUTES } from "../web/v2_options_panel.js";
+import { v2OptionsCardHtml, mountV2OptionsPanel, wireV2OptionsPanel, V2_OPTIONS_ROUTES, AI_HEAD_EVENT, AI_HEAD_MODE_OPTIONS, AI_HEAD_PALETTE_OPTIONS, normalizeAiHeadChoice, aiHeadPresetColors } from "../web/v2_options_panel.js";
+import { AI_HEAD_MODES, HEAD_PALETTES } from "../web/honeycomb_head.js";
 import { esc } from "../web/api.js";
 import { OPTIONS_TREE, SETTINGS_SECTIONS, findOptionsLeaf } from "../web/settings_modal.js";
 
@@ -12,7 +13,7 @@ const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p
 const HOSTILE = "<img src=x onerror=alert(1)>";
 const SAFE_HOSTILE = esc(HOSTILE);
 
-/** Minimal DOM stand-in: one element per `[data-v2o-*]` attribute present in the rendered card markup. */
+/** Minimal DOM stand-in: one element per `[data-v2o-*]` / `[data-v2-head-*]` attribute present in the rendered card markup. */
 function fakeContainer() {
   const els = new Map();
   const c = {
@@ -22,7 +23,7 @@ function fakeContainer() {
     set innerHTML(h) {
       this._html = h;
       els.clear();
-      for (const m of h.matchAll(/\s(data-v2o-[a-z-]+)(?=[\s>=])/g)) {
+      for (const m of h.matchAll(/\s(data-v2o-[a-z-]+|data-v2-head-[a-z-]+)(?=[\s>=])/g)) {
         const a = m[1];
         if (els.has(`[${a}]`)) continue;
         els.set(`[${a}]`, { value: "", checked: false, disabled: new RegExp(`${a}[^>]*\\sdisabled`).test(h), innerHTML: "", onclick: null, onchange: null });
@@ -60,13 +61,13 @@ const out = (c, name) => c.els.get(`[data-v2o-${name}-out]`).innerHTML;
 const quiet = { toast: () => {}, esc };
 
 describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
-  test("v2OptionsCardHtml renders all 6 Style 2 cards with no inline handlers", () => {
+  test("v2OptionsCardHtml renders all 7 Style 2 cards with no inline handlers", () => {
     const h = v2OptionsCardHtml();
-    for (const title of ["Ad &amp; Tracker Blocker", "Remote Companion", "Local Plugins", "Saved Workflows", "Account Pool &amp; Extra CLIs", "Peer Collaboration"]) {
+    for (const title of ["Interactive 3D AI Head (Cantitruncated Honeycomb)", "Ad &amp; Tracker Blocker", "Remote Companion", "Local Plugins", "Saved Workflows", "Account Pool &amp; Extra CLIs", "Peer Collaboration"]) {
       assert.ok(h.includes(`<h3>${title}</h3>`), `${title} card present`);
     }
-    assert.equal(h.match(/class="set-sec"/g).length, 6);
-    assert.equal(h.match(/class="opt-card opt-card-pad"/g).length, 6);
+    assert.equal(h.match(/class="set-sec"/g).length, 7);
+    assert.equal(h.match(/class="opt-card opt-card-pad"/g).length, 7);
     for (const a of ["data-v2o-adblock-toggle", "data-v2o-adblock-out", "data-v2o-remote-out", "data-v2o-remote-lan", "data-v2o-remote-toggle", "data-v2o-remote-pin", "data-v2o-remote-url-out", "data-v2o-remote-pin-out", "data-v2o-remote-devices-out", "data-v2o-plugins-out", "data-v2o-workflows-refresh", "data-v2o-workflows-out", "data-v2o-accounts-out", "data-v2o-cli-out", "data-v2o-peers-out"]) {
       assert.ok(h.includes(a), `${a} present`);
     }
@@ -90,9 +91,9 @@ describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
   test("mount loads every endpoint and shows empty states", async () => {
     const c = fakeContainer();
     const api = fakeApi(EMPTY);
-    const ctl = mountV2OptionsPanel(c, { api, ...quiet });
+    const ctl = mountV2OptionsPanel(c, { api, ...quiet, eventTarget: null });
     await ctl.ready;
-    assert.deepEqual(api.calls.map((x) => x.path).sort(), Object.keys(EMPTY).sort());
+    assert.deepEqual(api.calls.map((x) => x.path).sort(), Object.keys(EMPTY).sort(), "the AI head card adds no load request");
     assert.ok(api.calls.every((x) => x.body === undefined), "loads are GETs");
     assert.match(out(c, "adblock"), /Off<\/span> 0 active rules/);
     assert.equal(c.els.get("[data-v2o-adblock-toggle]").disabled, false, "toggle enabled after status loads");
@@ -210,6 +211,140 @@ describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
     assert.doesNotMatch(src, /\son[a-z]+="/i, "no inline on*= handlers");
     assert.doesNotMatch(src, /[A-Za-z]:\\\\|\/Users\/|\/home\//, "no local paths or drive letters");
     assert.doesNotMatch(src, /\bconfigDir\b|\btokenHash\b|\binstallDir\b|\bpeerToken\b/, "never touches secret-bearing fields");
+  });
+});
+
+const HEAD_DEFAULTS = Object.freeze({ aiHeadMode: "off", aiHeadPalette: "obsidianGold", aiHeadMaterial: "brushedMetal", aiHeadPrimaryColor: "", aiHeadSecondaryColor: "", aiHeadDotColor: "", aiHeadGlowColor: "", aiHeadGlowIntensity: 80, aiHeadBreathingWave: true });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("v2.0.0 Phase 5B Interactive 3D AI Head card", () => {
+  test("card is first, Style 2, with mode + palette selects and the plain-English note", () => {
+    const h = v2OptionsCardHtml();
+    assert.ok(h.indexOf("Interactive 3D AI Head (Cantitruncated Honeycomb)") < h.indexOf("Ad &amp; Tracker Blocker"), "near the top");
+    for (const a of ["data-v2o-aihead-mode", "data-v2o-aihead-palette", "data-v2-head-material", "data-v2o-aihead-out"]) assert.ok(h.includes(a), a);
+    for (const [v, label] of [["brushedMetal", "Brushed Metal"], ["glossy", "Glossy"], ["matte", "Matte"], ["frostedGlass", "Frosted Glass (Diffused)"], ["clearGlass", "Clear Glass"]]) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
+    for (const [v, label] of [["off", "Off"], ["2d", "Lightweight 2D (3D-rendered)"], ["3d", "Full 3D (Interactive WebGL2)"]]) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
+    const presets = [["obsidianGold", "Amber Gold"], ["electricCyan", "Electric Cyan"], ["queenRuby", "Queen Ruby"], ["emeraldPulse", "Emerald Pulse"], ["warmGold", "Warm Gold"], ["frostWhite", "Frost White"], ["modelSync", "Model Sync"], ["custom", "Custom"]];
+    for (const [v, label] of presets) assert.ok(h.includes(`<option value="${v}">${label}</option>`), label);
+    assert.deepEqual(AI_HEAD_PALETTE_OPTIONS.map(([v, l]) => [v, l]), presets, "preset order");
+    assert.match(h, /<input type="color" data-v2-head-primary /); assert.match(h, /<input type="color" data-v2-head-secondary /);
+    assert.match(h, /<input type="color" data-v2-head-dot /); assert.match(h, /<input type="color" data-v2-head-glow /);
+    assert.match(h, /<input type="range" min="0" max="100" step="1" data-v2-head-glow-amt /);
+    assert.match(h, /<input type="checkbox" data-v2-head-wave checked> Breathing wave gap \(0\.5–2\.5 mm\)/);
+    assert.match(h, /Human head formed from 72,000 ultra-fine uniform honeycomb shapes/);
+    assert.match(h, /Lightweight 2D uses almost zero GPU; Full 3D responds live to cursor and AI activity\./);
+    assert.deepEqual(AI_HEAD_MODE_OPTIONS.map(([v]) => v), [...AI_HEAD_MODES]);
+    assert.deepEqual(AI_HEAD_PALETTE_OPTIONS.map(([v]) => v).sort(), [...Object.keys(HEAD_PALETTES), "custom"].sort());
+  });
+
+  test("normalizeAiHeadChoice whitelists values", () => {
+    assert.deepEqual(normalizeAiHeadChoice(null), { ...HEAD_DEFAULTS });
+    assert.deepEqual(normalizeAiHeadChoice({ aiHeadMode: "3d", aiHeadPalette: "warmGold", aiHeadMaterial: "clearGlass", extra: 1 }), { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "warmGold", aiHeadMaterial: "clearGlass" });
+    assert.deepEqual(normalizeAiHeadChoice({ aiHeadMode: "<x>", aiHeadPalette: "neon", aiHeadMaterial: "invalid" }), { ...HEAD_DEFAULTS });
+    assert.deepEqual(
+      normalizeAiHeadChoice({ aiHeadPalette: "custom", aiHeadDotColor: "#ABCDEF", aiHeadGlowColor: "red", aiHeadGlowIntensity: 400, aiHeadBreathingWave: false }),
+      { ...HEAD_DEFAULTS, aiHeadPalette: "custom", aiHeadDotColor: "#abcdef", aiHeadGlowColor: "", aiHeadGlowIntensity: 100, aiHeadBreathingWave: false },
+    );
+    assert.equal(normalizeAiHeadChoice({ aiHeadGlowIntensity: -3 }).aiHeadGlowIntensity, 0);
+    assert.equal(normalizeAiHeadChoice({ aiHeadGlowIntensity: "junk" }).aiHeadGlowIntensity, 80);
+    assert.equal(normalizeAiHeadChoice({ aiHeadBreathingWave: "no" }).aiHeadBreathingWave, true);
+  });
+
+  test("selects show live values; a change POSTs /api/settings, fires the callback + window event instantly", async () => {
+    const c = fakeContainer();
+    const events = [];
+    const target = { hmdAiHeadSettings: { aiHeadMode: "2d", aiHeadPalette: "frostWhite", aiHeadGlowIntensity: 80, aiHeadBreathingWave: true }, dispatchEvent: (e) => { events.push(e); return true; } };
+    const changes = [];
+    const api = fakeApi({ ...EMPTY, [V2_OPTIONS_ROUTES.settings]: (b) => ({ theme: "x", ...b }) });
+    const ctl = mountV2OptionsPanel(c, { api, ...quiet, eventTarget: target, onAiHeadChange: (v) => changes.push(v) });
+    await ctl.ready;
+    const mode = c.els.get("[data-v2o-aihead-mode]"); const pal = c.els.get("[data-v2o-aihead-palette]");
+    assert.equal(mode.value, "2d"); assert.equal(pal.value, "frostWhite"); assert.equal(pal.disabled, false);
+    mode.value = "3d"; mode.onchange();
+    await new Promise((r) => setTimeout(r, 0));
+    const saves = api.calls.filter((x) => x.path === "/api/settings");
+    assert.deepEqual(saves.map((x) => x.body), [{ ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "frostWhite" }]);
+    assert.deepEqual(changes, [{ ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "frostWhite" }]);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, AI_HEAD_EVENT);
+    assert.equal(AI_HEAD_EVENT, "hmd-ai-head-change");
+    assert.deepEqual(events[0].detail, { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "frostWhite" });
+    pal.value = "modelSync"; pal.onchange();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(ctl.aiHead(), { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "modelSync" });
+    mode.value = "off"; mode.onchange();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pal.disabled, true, "palette greyed out while off");
+    for (const a of ["primary", "secondary", "dot", "glow", "glow-amt", "wave"]) assert.equal(c.els.get(`[data-v2-head-${a}]`).disabled, true, `${a} greyed out while off`);
+    assert.equal(events.length, 3);
+  });
+
+  test("a failed save reverts the selects, shows an escaped error and fires nothing", async () => {
+    const c = fakeContainer();
+    const toasts = []; const events = []; const changes = [];
+    const api = fakeApi({ ...EMPTY, [V2_OPTIONS_ROUTES.settings]: new Error(HOSTILE) });
+    const ctl = mountV2OptionsPanel(c, { api, esc, toast: (...a) => toasts.push(a), aiHead: () => ({ aiHeadMode: "off", aiHeadPalette: "obsidianGold" }), eventTarget: { dispatchEvent: (e) => events.push(e) }, onAiHeadChange: (v) => changes.push(v) });
+    await ctl.ready;
+    const mode = c.els.get("[data-v2o-aihead-mode]");
+    assert.equal(mode.value, "off");
+    mode.value = "3d"; mode.onchange();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(mode.value, "off", "reverted");
+    assert.ok(out(c, "aihead").includes(SAFE_HOSTILE));
+    assert.ok(!out(c, "aihead").includes(HOSTILE));
+    assert.ok(toasts.some(([t, o]) => o?.error && /AI head not saved/.test(t)));
+    assert.deepEqual(events, []); assert.deepEqual(changes, []);
+  });
+
+  test("Phase 5C: preset change resets the pickers, a picker tweak switches to Custom, glow + wave save instantly", async () => {
+    const c = fakeContainer();
+    const events = [];
+    const target = { hmdAiHeadSettings: { aiHeadMode: "3d", aiHeadPalette: "obsidianGold" }, dispatchEvent: (e) => { events.push(e); return true; } };
+    const api = fakeApi({ ...EMPTY, [V2_OPTIONS_ROUTES.settings]: (b) => ({ theme: "x", ...b }) });
+    const ctl = mountV2OptionsPanel(c, { api, ...quiet, eventTarget: target });
+    await ctl.ready;
+    const el = (a) => c.els.get(`[data-v2-head-${a}]`);
+    const pal = c.els.get("[data-v2o-aihead-palette]");
+    assert.equal(el("primary").value, "#26252c", "Amber Gold big shape colour shown");
+    assert.equal(el("secondary").value, "#3b3532", "Amber Gold medium shape colour shown");
+    assert.equal(el("dot").value, "#ffb82e", "Amber Gold dot colour shown");
+    assert.equal(el("glow").value, "#ff8f1a", "Amber Gold glow colour shown");
+    assert.equal(el("glow-amt").value, "80"); assert.equal(el("wave").checked, true);
+    assert.equal(el("primary").disabled, false); assert.equal(el("dot").disabled, false);
+    // preset -> pickers follow the preset; "" is stored so the preset colours stay authoritative
+    pal.value = "queenRuby"; pal.onchange(); await tick();
+    assert.equal(el("primary").value, "#26242a"); assert.equal(el("secondary").value, "#3c2b32");
+    assert.equal(el("dot").value, "#ff2957"); assert.equal(el("glow").value, "#f21438");
+    assert.deepEqual(aiHeadPresetColors("queenRuby"), { primary: "#26242a", secondary: "#3c2b32", dot: "#ff2957", glow: "#f21438" });
+    assert.deepEqual(ctl.aiHead(), { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "queenRuby" });
+    // tweak a colour -> Custom with all four current colours
+    el("primary").value = "#113355"; el("primary").onchange(); await tick();
+    el("glow").value = "#00FF88"; el("glow").onchange(); await tick();
+    assert.equal(pal.value, "custom");
+    assert.deepEqual(ctl.aiHead(), { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "custom", aiHeadPrimaryColor: "#113355", aiHeadSecondaryColor: "#3c2b32", aiHeadDotColor: "#ff2957", aiHeadGlowColor: "#00ff88" });
+    // intensity + breathing wave keep the custom colours
+    el("glow-amt").value = "35"; el("glow-amt").onchange(); await tick();
+    el("wave").checked = false; el("wave").onchange(); await tick();
+    const last = { ...HEAD_DEFAULTS, aiHeadMode: "3d", aiHeadPalette: "custom", aiHeadPrimaryColor: "#113355", aiHeadSecondaryColor: "#3c2b32", aiHeadDotColor: "#ff2957", aiHeadGlowColor: "#00ff88", aiHeadGlowIntensity: 35, aiHeadBreathingWave: false };
+    assert.deepEqual(ctl.aiHead(), last);
+    const saves = api.calls.filter((x) => x.path === "/api/settings");
+    assert.equal(saves.length, 5, "every change saves immediately");
+    assert.deepEqual(saves.at(-1).body, last);
+    assert.equal(events.length, 5); assert.deepEqual(events.at(-1).detail, last);
+    // back to a preset clears all four overrides
+    pal.value = "emeraldPulse"; pal.onchange(); await tick();
+    assert.equal(el("primary").value, "#24292b"); assert.equal(el("secondary").value, "#2d3d37");
+    assert.equal(el("dot").value, "#1ff585"); assert.equal(el("glow").value, "#0acc5c");
+    assert.deepEqual(ctl.aiHead(), { ...last, aiHeadPalette: "emeraldPulse", aiHeadPrimaryColor: "", aiHeadSecondaryColor: "", aiHeadDotColor: "", aiHeadGlowColor: "" });
+    // out-of-range slider values are clamped before saving
+    el("glow-amt").value = "250"; el("glow-amt").onchange(); await tick();
+    assert.equal(api.calls.filter((x) => x.path === "/api/settings").at(-1).body.aiHeadGlowIntensity, 100);
+  });
+
+  test("Options search finds the card; still no new settings tab", () => {
+    const leaf = findOptionsLeaf("backup_sync").leaf;
+    assert.match(leaf.keywords, /3d head honeycomb avatar/);
+    assert.ok(!SETTINGS_SECTIONS.some(([id]) => /head|honeycomb/i.test(id)), "no new settings section");
   });
 });
 

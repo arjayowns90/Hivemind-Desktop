@@ -154,7 +154,6 @@ test("scheduler unit: persistence, history cap, protocol skip, once auto-disable
 
 test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-sched-api-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let now = Date.now();
   const calls = [];
   const providers = Object.fromEntries(["codex", "fable"].map((id) => [id, { id, available: true, tier: "flagship", defaultPrio: "burn",
@@ -169,7 +168,8 @@ test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async 
     hardwareOptions: { probe: async () => ({}), freemem: () => 32 * 1024 ** 3, gpuLiveProbe: async () => null },
     runners: { startRun(opts) { calls.push(opts); return { runId: String(calls.length), promise: Promise.resolve({ ok: true, text: "REPLY_TO_USER:\nAll good.\nDISPATCH_PLAN:\n[]", steps: [] }) }; } },
   });
-  t.after(() => app.close());
+  let ac = null;
+  t.after(async () => { try { ac?.abort(); } catch {} await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const H = { "content-type": "application/json", "x-hivemind-token": "sched-test-token" };
   const call = async (method, url, body) => {
     const res = await fetch(app.url + url, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -179,11 +179,10 @@ test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async 
   assert.equal((await fetch(app.url + "/api/scheduled")).status, 401);
 
   // SSE listener
-  const ac = new AbortController();
+  ac = new AbortController();
   const sse = await fetch(`${app.url}/api/events?token=sched-test-token`, { signal: ac.signal });
   let buf = ""; const reader = sse.body.getReader(); const dec = new TextDecoder();
   (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value); } } catch { /* aborted */ } })();
-  t.after(() => ac.abort());
   const waitFor = async (fn, ms = 5000) => { const s0 = Date.now(); while (!fn()) { if (Date.now() - s0 > ms) throw new Error("timeout"); await new Promise((r) => setTimeout(r, 20)); } };
   const sseCount = () => (buf.match(/event: scheduled_update/g) || []).length;
 
