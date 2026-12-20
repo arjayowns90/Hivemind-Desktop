@@ -47,8 +47,7 @@ foreach ($k in (Get-ChildItem $cls -ErrorAction SilentlyContinue)) {
 }
 $vc = @(Get-CimInstance Win32_VideoController)
 if (-not $best -and $vc.Count) { $top = $vc | Sort-Object AdapterRAM -Descending | Select-Object -First 1; $best = $top.Name; if (-not $bestMem) { $bestMem = [double]$top.AdapterRAM } }
-$cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
-[Console]::Out.WriteLine((@{ gpuModel = $best; vramTotal = $bestMem; osDisplayVersion = [string]$cv.DisplayVersion; osUbr = $cv.UBR } | ConvertTo-Json -Compress))
+[Console]::Out.WriteLine((@{ gpuModel = $best; vramTotal = $bestMem } | ConvertTo-Json -Compress))
 `;
 
 // One-shot live GPU % / VRAM-used sample (same read-only performance counters as the metrics helper).
@@ -91,26 +90,8 @@ export function cleanModelName(s) {
   return t.slice(0, 80);
 }
 
-/**
- * v2.1.6: real OS name / version / build for the Queen's ## Hardware block (agents must never guess the OS).
- * Windows 11 still reports "Windows 10" in its ProductName, so build >= 22000 is named Windows 11 here.
- * displayVersion ("22H2") and ubr (patch number) come from the same one-shot PowerShell read as the GPU facts.
- */
-export function describeOs({ platform = process.platform, version = "", release = "", displayVersion = "", ubr = null } = {}) {
-  const rel = typeof release === "string" ? release.trim() : "";
-  let name = cleanModelName(version) || (platform === "win32" ? "Windows" : platform === "darwin" ? "macOS" : platform === "linux" ? "Linux" : String(platform || "unknown"));
-  if (platform === "win32") {
-    const build = Number(rel.split(".")[2]);
-    if (build >= 22000) name = name.replace(/^(?:Microsoft )?Windows 10\b/, "Windows 11");
-    const dv = typeof displayVersion === "string" && /^[0-9A-Za-z.]{2,12}$/.test(displayVersion.trim()) ? ` ${displayVersion.trim()}` : "";
-    const patch = Number.isInteger(Number(ubr)) && Number(ubr) > 0 && Number.isFinite(build) ? `.${Number(ubr)}` : "";
-    return `${name}${dv}${Number.isFinite(build) ? ` (build ${build}${patch}, ${rel})` : rel ? ` (${rel})` : ""}`;
-  }
-  return rel ? `${name} (${rel})` : name;
-}
-
-/** Generic, read-only hardware facts. gpuProbe() -> { gpuModel, vramTotal (bytes), osDisplayVersion?, osUbr? } | null. */
-export async function probeHardware({ cpus = os.cpus, totalmem = os.totalmem, platform = process.platform, gpuProbe = null, osVersion = os.version, osRelease = os.release } = {}) {
+/** Generic, read-only hardware facts. gpuProbe() -> { gpuModel, vramTotal (bytes) } | null. */
+export async function probeHardware({ cpus = os.cpus, totalmem = os.totalmem, platform = process.platform, gpuProbe = null } = {}) {
   const list = (() => { try { return cpus() || []; } catch { return []; } })();
   const probe = gpuProbe || (platform === "win32" ? () => runPowerShellJson(WINDOWS_GPU_SPEC_SCRIPT) : async () => null);
   let gpu = null;
@@ -122,7 +103,6 @@ export async function probeHardware({ cpus = os.cpus, totalmem = os.totalmem, pl
     totalRamGb: round1(totalmem() / GB),
     gpuModel: cleanModelName(gpu?.gpuModel) || null,
     vramTotalGb: Number.isFinite(vram) && vram > 0 ? round1(vram / GB) : null,
-    osName: describeOs({ platform, version: (() => { try { return osVersion(); } catch { return ""; } })(), release: (() => { try { return osRelease(); } catch { return ""; } })(), displayVersion: gpu?.osDisplayVersion, ubr: gpu?.osUbr }),
     platform,
     detectedAt: Date.now(),
   };
@@ -285,7 +265,6 @@ export function formatHardwareContext(hw) {
   const sp = hw.specs || {}; const l = hw.live || {}; const g = hw.guards || {};
   return [
     "## Hardware (anti-lockup guards are enforced in code before every worker start)",
-    ...(sp.osName ? [`- OS: ${sp.osName}`] : []),
     `- CPU: ${sp.cpuModel || "unknown"} · ${sp.cpuCores ?? "?"} logical cores · live ${fmt(l.cpuPct)}`,
     `- RAM: ${fmt(sp.totalRamGb ?? l.ramTotalGb, " GB")} total · ${fmt(l.freeRamGb, " GB")} free · live ${fmt(l.ramPct)} used`,
     `- GPU: ${sp.gpuModel || "unknown"} · VRAM ${fmt(sp.vramTotalGb, " GB")} · live GPU ${fmt(l.gpuPct)} · VRAM ${fmt(l.vramPct)}`,

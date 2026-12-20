@@ -332,8 +332,8 @@ describe("hardware spec awareness + anti-lockup guards", () => {
   });
 
   test("spec detection: generic hardware facts only (cached, no user names / paths)", async () => {
-    const hw = await probeHardware({ cpus: () => Array.from({ length: 12 }, () => ({ model: "Example(R) Core(TM) CPU 3.2GHz" })), totalmem: () => 31.9 * GB, platform: "win32", gpuProbe: async () => ({ gpuModel: "Example GPU 4070", vramTotal: 12 * GB }), osVersion: () => "Windows 10 Pro", osRelease: () => "10.0.19045" });
-    assert.deepEqual({ ...hw, detectedAt: 0 }, { cpuModel: "Example Core CPU 3.2GHz", cpuCores: 12, totalRamGb: 31.9, gpuModel: "Example GPU 4070", vramTotalGb: 12, osName: "Windows 10 Pro (build 19045, 10.0.19045)", platform: "win32", detectedAt: 0 });
+    const hw = await probeHardware({ cpus: () => Array.from({ length: 12 }, () => ({ model: "Example(R) Core(TM) CPU 3.2GHz" })), totalmem: () => 31.9 * GB, platform: "win32", gpuProbe: async () => ({ gpuModel: "Example GPU 4070", vramTotal: 12 * GB }) });
+    assert.deepEqual({ ...hw, detectedAt: 0 }, { cpuModel: "Example Core CPU 3.2GHz", cpuCores: 12, totalRamGb: 31.9, gpuModel: "Example GPU 4070", vramTotalGb: 12, platform: "win32", detectedAt: 0 });
     const none = await probeHardware({ platform: "linux", gpuProbe: async () => null });
     assert.equal(none.gpuModel, null); assert.equal(none.vramTotalGb, null); assert.ok(none.cpuCores >= 1);
     assert.equal(cleanModelName("drivers\\display\\gpu"), null, "paths are never reported");
