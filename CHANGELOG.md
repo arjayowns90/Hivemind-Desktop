@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.2.0
+
+**Read Aloud, One-Audio-Source Auto-Pause & Real Collapsible "Worked for Xs ›" Turn Drawers**
+- **Read Aloud on every reply:** Added a dedicated Read Aloud speaker button on every Queen, Direct, and imported reply (plus right-click **Read aloud** / **Stop reading aloud**) that speaks cleanly using your chosen Voice Engine without opening the mic bar, strips markdown/code syntax into natural speech, animates the AI Head while speaking, and includes an optional **Auto-read replies aloud** toggle in **Settings › Voice & Dictation**.
+- **One-audio-source auto-pause (with Settings toggle):** Playing audio in a new Browser tab automatically pauses any other playing Browser tab and auto-resumes the previous tab when the new one pauses, ends, mutes, navigates away, or closes (LIFO stack). Read Aloud and Voice replies also auto-pause playing Browser tabs and resume them once speech ends. Never touches media you paused manually; toggleable in **Settings › Voice & Dictation**.
+- **Real collapsible "Worked for Xs ›" turn drawers:** Wired real thinking/reasoning blocks (Claude Code, Codex, Antigravity), real tool calls, real error events, real dispatched/reviewed bee steps, and real per-worker durations (`durationMs` + `steps`) into native Queen, Direct, and Worker replies so every turn shows its real expandable `Worked for Xs ›` activity drawer with zero fabrication.
+
 ## v2.1.7
 
 **Living Design Rules & Automated Guard Gates, Context Meter / Auto-Compact Fix, Live Bee Stall Visibility & Dictation Fix**

@@ -1192,7 +1192,7 @@ export const PTT_KEY_RE = /^(Space|F(?:[1-9]|1[0-2])|Control(?:Left|Right)|Alt(?
 export const TTS_ENGINES = Object.freeze(["edge", "kokoro", "piper", "windows", "gpt"]);
 export const STT_ENGINES = Object.freeze(["parakeet", "whisper", "zipformer", "moonshine", "windows"]);
 export const EDGE_VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural$/;
-export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "" });
+export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
 /** v1.2.34: keep mode and ttsEngine consistent (GPT Voice <-> realtime). */
 const syncVoiceMode = (out) => { out.mode = out.ttsEngine === "gpt" ? "realtime" : "local"; return out; };
 export const VOICE_AUTO_MUTE_RANGE = Object.freeze([5, 300]);
@@ -1212,6 +1212,8 @@ export function migrateVoice(v = {}) {
   if (typeof v.edgeVoice === "string" && EDGE_VOICE_ID_RE.test(v.edgeVoice)) out.edgeVoice = v.edgeVoice;
   const rawDev = typeof v.inputDeviceId === "string" ? v.inputDeviceId : (typeof v.voiceInputDeviceId === "string" ? v.voiceInputDeviceId : null);
   if (rawDev != null && rawDev.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawDev)) out.inputDeviceId = rawDev.trim();
+  if (typeof v.autoReadAloud === "boolean") out.autoReadAloud = v.autoReadAloud;
+  if (typeof v.singleAudioAutoPause === "boolean") out.singleAudioAutoPause = v.singleAudioAutoPause;
   return syncVoiceMode(out);
 }
 export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "codex", "gclaude"]), quick: Object.freeze(["codex"]) });
@@ -1299,6 +1301,8 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
       else if (typeof raw === "string" && raw.length <= 256 && !/[\u0000-\u001f\u007f]/.test(raw)) base.inputDeviceId = raw.trim();
       else throw new Error("voice.inputDeviceId must be a valid device id string");
     }
+    if ("autoReadAloud" in v) { if (typeof v.autoReadAloud !== "boolean") throw new Error("voice.autoReadAloud must be true or false"); base.autoReadAloud = v.autoReadAloud; }
+    if ("singleAudioAutoPause" in v) { if (typeof v.singleAudioAutoPause !== "boolean") throw new Error("voice.singleAudioAutoPause must be true or false"); base.singleAudioAutoPause = v.singleAudioAutoPause; }
     out.voice = base;
   }
   if ("council" in patch) {

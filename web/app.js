@@ -25,6 +25,7 @@ import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageM
 import { createSidePreview } from "./side_preview.js";
 import { flattenAnnotatedImage, formatAnnotationNotes, summarizeAnnotation, annotationFileName, hasAnnotation } from "./image_annotator.js"; // v1.2.18 Wave 3
 import { createVoice, isVoicePttBlocked } from "./voice.js";
+import { createAudioFocus } from "./audio_focus.js"; // v2.2.0 single-audio-source auto-pause (Browser tabs + Read Aloud + Voice)
 import { createFileExplorer, isImageFilePath } from "./file_explorer.js"; // v1.3.0 Project File Explorer
 import { createChatSearch, shouldHandleChatFind } from "./chat_search.js"; // v1.3.0 In-thread Ctrl+F search
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
@@ -220,6 +221,9 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   },
   onLeftAltSync: (down) => lensZoom?.setLeftAlt(down),
   onLensZoom: () => lensZoom?.noteExternalZoom(),
+  onTabAudio: (id, playing, opts) => S.audioFocus?.onTabAudio(id, playing, opts),
+  onTabMuted: (id, muted, opts) => S.audioFocus?.onTabMuted(id, muted, opts),
+  onTabGone: (id) => S.audioFocus?.onTabGone(id),
   // v1.2.34: the main desktop window shows a real docked page; pop-outs and plain browser tabs keep the live picture
   native: IN_SHELL && typeof shellIpc.transformCallback === "function" && !new URLSearchParams(location.search).has("popout") ? {
     invoke: shellInvoke,
@@ -1144,6 +1148,8 @@ function createChatPane(id) {
     const choiceStatus = e.target.closest("[data-choice-status]");
     if (choiceStatus) { expandChoiceDockFor(el.querySelector(".cp-choice-dock"), tid); return; }
     if (copyReplyFromClick(e.target, S.st?.messages?.[tid], copyText, msgText)) return; // this pane's own thread
+    const readBtn = e.target.closest("[data-readmsg]");
+    if (readBtn) { const mi = Number(readBtn.dataset.readmsg); const m = (S.st?.messages?.[tid] || [])[mi]; if (m) S.voice?.readAloud(readMsgKey(tid, mi, m), msgText(m)); return; }
     const copyBtn = e.target.closest("[data-copy-code]"); // v1.2.3: code Copy, smart links + attachment chips work here too
     if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
     if (openImageFrom(e.target)) { e.preventDefault(); return; } // v1.2.15: images / image tiles -> full-window lightbox
@@ -1515,7 +1521,27 @@ async function revertCheckpoint(id) {
   } catch (e) { toast(e.message, { error: true }); }
   await refreshState(); if (S.st?.activeProjectId) loadGit();
 }
-const msgFootHtml = (mi, m, badge, { canRegen = false } = {}) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg="${mi}" aria-label="Copy reply" data-tip="Copy reply"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M3 10.5V3.6C3 3 3.5 2.5 4.1 2.5H10.5"/></svg></button>${canRegen ? `<button type="button" class="mf-btn" data-regenmsg="${mi}" aria-label="Regenerate reply" data-tip="Regenerate reply">↻</button>` : ""}${badge}${usagePillHtml(m.usage)}${footTimeHtml(m.at)}</div>`;
+const READ_SPEAKER_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.4l3.1-2.7v9l-3.1-2.7H2.5z"/><path d="M10.7 5.6a3.2 3.2 0 0 1 0 4.8"/><path d="M12.5 3.9a5.6 5.6 0 0 1 0 8.2"/></svg>';
+const READ_STOP_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>';
+function syncReadAloudButtons(activeId, phase) {
+  for (const btn of document.querySelectorAll("[data-readmsg]")) {
+    const on = Boolean(activeId && btn.dataset.readId === activeId);
+    btn.classList.toggle("reading", on);
+    btn.dataset.readPhase = on ? (phase || "speaking") : "";
+    btn.setAttribute("aria-pressed", String(on));
+    btn.setAttribute("aria-label", on ? "Stop reading aloud" : "Read aloud");
+    btn.dataset.tip = on ? (phase === "loading" ? "Loading voice… click to stop" : "Stop reading aloud") : "Read aloud";
+    btn.innerHTML = on ? READ_STOP_SVG : READ_SPEAKER_SVG;
+  }
+}
+const readMsgKey = (tid, mi, m) => String(m?.id || `${tid || ""}:${mi}`);
+function readBtnHtml(mi, m, tid = S.threadId) {
+  const rid = readMsgKey(tid, mi, m);
+  const reading = Boolean(S.voice?.readingId && S.voice.readingId === rid);
+  const rPhase = reading ? (S.voice.readingPhase || "speaking") : "";
+  return `<button type="button" class="mf-btn${reading ? " reading" : ""}" data-readmsg="${mi}" data-read-id="${esc(rid)}" data-read-phase="${esc(rPhase)}" aria-pressed="${reading ? "true" : "false"}" aria-label="${reading ? "Stop reading aloud" : "Read aloud"}" data-tip="${reading ? "Stop reading aloud" : "Read aloud"}">${reading ? READ_STOP_SVG : READ_SPEAKER_SVG}</button>`;
+}
+const msgFootHtml = (mi, m, badge, { canRegen = false } = {}) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg="${mi}" aria-label="Copy reply" data-tip="Copy reply"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M3 10.5V3.6C3 3 3.5 2.5 4.1 2.5H10.5"/></svg></button>${readBtnHtml(mi, m)}${canRegen ? `<button type="button" class="mf-btn" data-regenmsg="${mi}" aria-label="Regenerate reply" data-tip="Regenerate reply">↻</button>` : ""}${badge}${usagePillHtml(m.usage)}${footTimeHtml(m.at)}</div>`;
 
 // ------------------------------------------------------------------ chat
 const chatScroll = $("#chatScroll");
@@ -1677,17 +1703,18 @@ const chatSearch = createChatSearch({ bar: $("#chatFind"), list: $("#chatList"),
 const workerById = (id) => (S.st?.workers || []).find((w) => w.id === id) || null;
 const expandedWorkerCards = new Set(); // session-only: worker bubbles start closed by default and return to closed on reload
 
-function workerCard(w, text, { live = false, usage = null } = {}) {
+function workerCard(w, text, { live = false, usage = null, meta = null } = {}) {
   const pid = w?.providerId || "";
   // v1.2.6: a Direct model bee shows its friendly model label, never the raw direct_... worker id
   // v1.2.15: a hive bee shows its short name ("Fix bee 2"), never the raw w_... id (kept in data-card / the tooltip)
   const name = w?.modelLabel || (w?.role === "direct" ? (w?.name || w?.model || "Direct model") : beeDisplayName(w));
-  const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : "";
+  const el = w?.startedAt ? fmtElapsed((w.endedAt || Date.now()) - w.startedAt) : (Number(meta?.durationMs) > 0 ? fmtElapsed(meta.durationMs) : "");
   const key = w?.id || name;
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
+  const actHtml = !live && meta ? stepsHtml(meta) : "";
   return `<div class="wcard${expandedWorkerCards.has(key) ? "" : " collapsed"}" style="--wc:${esc(providerColor(pid))}" data-card="${esc(key)}">
     <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name"${w?.id ? ` data-tip="${esc(w.id)}"` : ""}>${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
-    <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${md(text)}</div></div>`;
+    <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${actHtml}${md(text)}</div></div>`;
 }
 
 // ------------------------------------------------------------------ v1.2.7 inline visualizations (sandboxed iframes)
@@ -1800,7 +1827,7 @@ function renderChat(force = false) {
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
     } else if (m.role === "worker") {
       const w = workerById(m.meta?.workerId) || { id: m.meta?.workerId, name: m.meta?.worker, providerId: m.meta?.providerId, status: m.meta?.blocked ? "blocked" : m.meta?.ok ? "done" : m.meta?.stopped ? "stopped" : "failed" };
-      html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text, { usage: m.usage })}</div>`);
+      html.push(`<div class="msg" data-mi="${mi}"><div></div>${workerCard(w, m.text, { usage: m.usage, meta: m.meta })}</div>`);
     } else {
       html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}</div>${cpPillsHtml(m)}</div>`);
     }
@@ -2422,6 +2449,13 @@ $("#chatList").addEventListener("click", (e) => {
     return;
   }
   if (copyReplyFromClick(e.target, S.st?.messages?.[S.threadId], copyText, msgText)) return; // v1.2.5 footer Copy reply
+  const readBtn = e.target.closest("[data-readmsg]");
+  if (readBtn) {
+    const mi = Number(readBtn.dataset.readmsg);
+    const m = (S.st?.messages?.[S.threadId] || [])[mi];
+    if (m) S.voice?.readAloud(readMsgKey(S.threadId, mi, m), msgText(m));
+    return;
+  }
   const copyBtn = e.target.closest("[data-copy-code]");
   if (copyBtn) { copyText(copyBtn.closest(".code-block")?.querySelector("pre")?.textContent || "", "code"); return; }
   const vizOpen = e.target.closest("[data-viz-open]"); // v1.2.7 visualization header: Open in browser / Explorer
@@ -3007,6 +3041,9 @@ const spellMarks = createSpellUnderlines({ engine: spellEngine, isEnabled: () =>
 const menuCtx = {
   panelBackground: (id) => backgrounds.menu(id), // v1.2.30 right-click "Background ▸" on every dock panel
   projects: () => S.st?.projects || [], copy: (text, what) => copyText(text, what),
+  readAloud: (id, text) => S.voice?.readAloud(id, text),
+  stopReadAloud: () => S.voice?.stopReadAloud(),
+  readingId: () => S.voice?.readingId || null,
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
   updateProject: updateProjectMeta, newChatInProject, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
   openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal, openInBrowser: (u) => openInBuiltinBrowser(u),
@@ -3145,7 +3182,7 @@ ctxMenu
     const m = msgs[idx]; if (!m) return null;
     const pre = e.target.closest(".msg-body pre, .wcard-b pre");
     const isReply = m.role === "queen" || m.role === "assistant" || (m.role === "worker" && m.meta?.direct === true);
-    return messageMenu({ text: m.text, index: idx, code: pre ? pre.textContent : null, role: m.role, canRegenerate: isReply && findPrecedingUserIndex(msgs, idx) >= 0 }, menuCtx);
+    return messageMenu({ id: readMsgKey(S.threadId, idx, m), text: m.text, index: idx, code: pre ? pre.textContent : null, role: m.role, canRegenerate: isReply && findPrecedingUserIndex(msgs, idx) >= 0 }, menuCtx);
   })
   .register("#threadList li[data-id]", (el) => { const t = S.st?.threads?.find((x) => x.id === el.dataset.id); return t ? threadMenu(t, menuCtx) : null; })
   .register("#threadList li.proj-group[data-proj-id]", (el) => { const p = S.st?.projects?.find((x) => x.id === el.dataset.projId); return p ? projectMenu(p, menuCtx) : null; })
@@ -3963,6 +4000,18 @@ $("#handoffBar").addEventListener("click", async (e) => {
 // ---- v1.2.2 Context Window Meter pill + popover (inside the composer controls)
 const contextWidget = createContextWidget({ pill: $("#btnContext"), pop: $("#contextPop"), api, getThreadId: () => S.threadId, toast: (t, o) => toast(t, o) });
 
+// ---- v2.2.0 Single-Audio-Source Auto-Pause coordinator (Browser tabs + Read Aloud + Voice replies)
+S.audioFocus = createAudioFocus({
+  enabled: true,
+  pauseTab: (id) => browserPanel.pauseTabMedia(id),
+  resumeTab: (id) => browserPanel.resumeTabMedia(id),
+  stopSpeech: (kind) => {
+    if (kind === "read_aloud") S.voice?.stopReadAloud();
+    else if (kind === "voice") S.voice?.stopSpeaking();
+  },
+  isTabEligible: (id) => browserPanel.isTabAudioEligible(id),
+});
+
 // ---- Voice agent: Hold-to-talk strip + top-bar mic (OpenAI Realtime or the free local fallback)
 const voice = createVoice({
   getState: () => S.st || {},
@@ -3976,8 +4025,37 @@ const voice = createVoice({
     activePaneId: document.activeElement?.closest?.(".dock-pane")?.dataset?.active || null,
   }),
   openSettings: () => settings.open("voice"), onActivity: () => refreshSoon(),
+  onSpeechState: (kind, playing) => {
+    if (playing) S.audioFocus?.onSpeechStart(kind);
+    else S.audioFocus?.onSpeechEnd(kind);
+  },
+  onReadAloudChange: (id, phase) => syncReadAloudButtons(id, phase),
   composer,
 });
+S.voice = voice;
+S.autoReadLastTid = null;
+S.autoReadSeen = new Set();
+function checkAutoReadAloud() {
+  const tid = S.threadId || null;
+  const msgs = tid && Array.isArray(S.st?.messages?.[tid]) ? S.st.messages[tid] : [];
+  if (tid !== S.autoReadLastTid) {
+    S.autoReadLastTid = tid;
+    S.autoReadSeen = new Set(msgs.map((m) => String(m?.id || "")).filter(Boolean));
+    return;
+  }
+  let newest = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m && (m.role === "queen" || (m.role === "worker" && m.meta?.direct === true))) { newest = m; break; }
+  }
+  const id = String(newest?.id || "");
+  if (!id || S.autoReadSeen.has(id)) return;
+  for (const m of msgs) { const mid = String(m?.id || ""); if (mid) S.autoReadSeen.add(mid); }
+  const fresh = !Number(newest?.at) || (Date.now() - Number(newest.at) < 20_000);
+  if (fresh && S.st?.settings?.voice?.autoReadAloud === true && !S.voice?.open && newest?.text) {
+    S.voice?.readAloud(id, msgText(newest));
+  }
+}
 $("#btnVoice").onclick = () => voice.toggle();
 
 // ------------------------------------------------------------------ v2.0.0 Phase 5B: honeycomb AI head behind the chat
@@ -4020,7 +4098,7 @@ function checkAiHeadIncomingReply(head) {
 /** Queen / bee / voice activity of the open thread -> head state (speaking > listening > thinking > working > idle). */
 function aiHeadActivity() {
   const vs = voice.state;
-  if (vs === "speaking") return "speaking";
+  if (vs === "speaking" || voice.readingPhase === "speaking") return "speaking";
   if (vs === "listening") return "listening";
   const tid = S.threadId;
   if (tid && S.busy.has(tid)) return "thinking";
@@ -4865,6 +4943,8 @@ async function refreshState() {
   backgrounds.apply(S.st.settings); // v1.2.30 global slideshow + per-panel layers (idempotent)
   applyWindowEffect(appearance.windowEffect, { quiet: true });
   syncShellFlags(S.st.settings);
+  if (S.audioFocus) S.audioFocus.setEnabled(S.st.settings?.voice?.singleAudioAutoPause !== false);
+  if (S.voice) checkAutoReadAloud();
   if (S.aiHead) syncAiHead(); // v2.0.0 Phase 5B (S.aiHead exists only once voice + the head are set up)
   if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));

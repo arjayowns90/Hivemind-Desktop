@@ -308,7 +308,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       style: s.style || "minimal", palette: s.palette || "obsidian",
       safety: { ...(s.safety || {}) }, localModel: s.localModel || "", cliOverrides: { ...(s.cliOverrides || {}) },
       council: { seats: [...(s.council?.seats || [])], quick: [...(s.council?.quick || [])] },
-      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", ...(s.voice || {}) }, displayName: s.displayName || "",
+      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, ...(s.voice || {}) }, displayName: s.displayName || "",
       modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
@@ -953,6 +953,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           <label class="field" data-vmodel-row>Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used in OpenAI Realtime mode.</small></label>
           <label class="field" data-vedge-row>Edge Online voice<select data-vedge></select><small>Used by Edge Online and GPT Voice fallback.</small></label>
           <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
+          ${tog("data-vautoread", Boolean(draft.voice.autoReadAloud), "Auto-read replies aloud", "Automatically speak new Queen and Direct replies using your Voice Engine (GPT Voice uses Edge Online for Read Aloud; click the speaker icon on any reply to read on demand).")}
+          ${tog("data-vsingleaudio", draft.voice.singleAudioAutoPause !== false, "One audio source at a time", "Automatically pause other Browser tabs when a new tab plays or Read Aloud / Voice speaks, and resume the previous tab when it stops.")}
         </div></div>
         <div class="set-sec" data-vmodels-sec><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
         <div class="opt-card opt-card-pad"><div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div></div>
@@ -1040,6 +1042,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const k = c.querySelector("[data-vkey]"); k.value = draft.voice.pushToTalkKey || "Space"; k.onchange = () => { draft.voice.pushToTalkKey = k.value; };
       c.querySelector("[data-vmute]").oninput = (e) => { draft.voice.autoMuteSec = Number(e.target.value); };
       c.querySelector("[data-vptt]").onchange = (e) => { draft.voice.pushToTalk = e.target.checked; syncVoiceVisibility(); };
+      c.querySelector("[data-vautoread]").onchange = (e) => { draft.voice.autoReadAloud = e.target.checked; };
+      c.querySelector("[data-vsingleaudio]").onchange = (e) => { draft.voice.singleAudioAutoPause = e.target.checked; };
       syncVoiceVisibility();
       // v1.3.0: Voice Microphone selector + live AnalyserNode Test Mic level meter (clean track teardown on stop/close)
       const micSel = c.querySelector("[data-vmic]");

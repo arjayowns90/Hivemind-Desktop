@@ -352,21 +352,39 @@ export function scoutRule(on = true, label = "Sonnet 5.5 Medium") {
 /** Minimum gap between two worker launches in production (tests inject 0..50 ms). */
 export const DEFAULT_LAUNCH_STAGGER_MS = 3000;
 
-// v1.2.5: native Queen replies carry the same "Worked for 1m 2s · Ran 2 commands, read 3 files" activity as imported
-// chats. Runner tool events ({ type: "tool", name, detail }) become compact { kind, name, summary } rows (newest 40).
+// v1.2.5 / v2.2.0: native Queen, Direct & Worker replies carry the same real "Worked for 1m 2s · ..." activity as
+// imported chats. Runner tool, thinking, and error events plus real dispatched/reviewed worker steps become compact
+// { kind, name, summary, status } rows (newest 40) — strictly real recorded events, zero fabrication.
 const TOOL_KIND = [[/^(bash|shell|powershell|command|exec)/i, "command"], [/^(edit|write|multiedit|notebookedit|apply_patch|file_change)/i, "edit"], [/^(read|view|cat)/i, "read"], [/^(grep|glob|search|find|ls|websearch|webfetch)/i, "search"], [/^(task|agent)/i, "agent"]];
-export function activitySteps(steps) {
+export function activitySteps(steps, extraSteps = []) {
   const out = [];
   for (const s of Array.isArray(steps) ? steps : []) {
-    if (!s || s.type !== "tool") continue;
-    const name = String(s.name || "tool").slice(0, 80);
-    const kind = (TOOL_KIND.find(([re]) => re.test(name)) || [null, "tool"])[1];
-    out.push({ kind, name, summary: String(s.detail ?? "").slice(0, 240), status: "done" });
+    if (!s || typeof s !== "object") continue;
+    if (s.type === "tool") {
+      const name = String(s.name || "tool").slice(0, 80);
+      const kind = (TOOL_KIND.find(([re]) => re.test(name)) || [null, "tool"])[1];
+      out.push({ kind, name, summary: String(s.detail ?? "").slice(0, 240), status: "done" });
+    } else if (s.type === "thinking") {
+      const summary = String(s.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      if (summary) out.push({ kind: "thinking", name: "Thought", summary, status: "done" });
+    } else if (s.type === "error") {
+      const summary = String(s.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      if (summary) out.push({ kind: "note", name: "Error", summary, status: "error" });
+    }
+  }
+  for (const ex of Array.isArray(extraSteps) ? extraSteps : []) {
+    if (!ex || typeof ex !== "object" || !ex.kind) continue;
+    out.push({
+      kind: String(ex.kind).slice(0, 24),
+      name: String(ex.name || ex.kind).slice(0, 80),
+      summary: String(ex.summary || "").replace(/\s+/g, " ").trim().slice(0, 240),
+      ...(ex.status ? { status: String(ex.status).slice(0, 24) } : {}),
+    });
   }
   return out.slice(-40);
 }
-/** { durationMs, steps? } for a Queen reply's message meta. */
-export function queenActivityMeta(q) {
+/** { durationMs, steps? } for a Queen / Direct / Worker reply's message meta. */
+export function queenActivityMeta(q, extraSteps = []) {
   const meta = {};
   // v1.2.32: which Queen tier answered (Fast Coordinator vs Deep Queen) rides on the message for the bubble footer
   if (q?.queenTier === "fast" || q?.queenTier === "deep") {
@@ -375,10 +393,25 @@ export function queenActivityMeta(q) {
     if (q.tierReason) meta.tierReason = String(q.tierReason).slice(0, 120);
   }
   if (Number(q?.durationMs) > 0) meta.durationMs = Math.round(Number(q.durationMs));
-  const steps = activitySteps(q?.steps);
+  const steps = activitySteps(q?.steps, extraSteps);
   if (steps.length) meta.steps = steps;
   return meta;
 }
+const dispatchActivitySteps = (dispatch, { proposed = false } = {}) => (Array.isArray(dispatch) ? dispatch : []).map((it) => ({
+  kind: "agent",
+  name: `${proposed ? "Proposed" : "Dispatched"} ${String(it?.name || it?.role || it?.taskType || "bee").slice(0, 48)}`,
+  summary: String(it?.task || "").slice(0, 180),
+  ...(proposed ? {} : { status: "done" }),
+}));
+const reviewActivitySteps = (results, dispatch, { proposed = false } = {}) => [
+  ...(Array.isArray(results) ? results : []).map((r) => ({
+    kind: "agent",
+    name: `Reviewed ${String(r?.name || r?.workerId || "bee").slice(0, 48)}`,
+    summary: r?.blocked ? `Blocked: ${r.reason || ""}` : (r?.ok ? "Completed" : (r?.stopped ? "Stopped" : (r?.error || "Failed"))),
+    status: r?.ok ? "done" : (r?.stopped ? "canceled" : "error"),
+  })),
+  ...dispatchActivitySteps(dispatch, { proposed }),
+];
 
 /** Deep-scrub every string inside a value (worker events / steps) with fn. */
 function scrubDeep(v, fn, depth = 0) {
@@ -1685,7 +1718,8 @@ export class Orchestrator {
       // v1.2.6: model = explicit per-run model override (Direct model chat / pinned Draft model); record = extra fields
       const hasModel = typeof model === "string";
       const actualModel = hasModel ? (model || provider.model || "") : (provider.model || "");
-      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: Date.now(), ...(record || {}) });
+      const runStartedAt = Date.now();
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: runStartedAt, ...(record || {}) });
       let handle; let streamFilter = null;
       // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
       // and the held tail is flushed before any non-text event and when the run ends.
@@ -1761,6 +1795,8 @@ export class Orchestrator {
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.noteAuthFailure(provider, res);
+      const runDurationMs = Math.max(1, Date.now() - runStartedAt);
+      res = { ...res, durationMs: runDurationMs };
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
         output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
@@ -3492,7 +3528,7 @@ export class Orchestrator {
       }
       const parsed = parseQueenOutput(q.text);
       if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
-      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
       this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
@@ -3791,9 +3827,11 @@ export class Orchestrator {
 
   /** Post one bee's result as a worker message; returns its message id. */
   postWorkerResult(threadId, r) {
-    const name = r.name || this.store.getWorker?.(r.workerId)?.name || null;
+    const rec = this.store.getWorker?.(r.workerId) || null;
+    const name = r.name || rec?.name || null;
+    const durationMs = Number(r.durationMs) > 0 ? r.durationMs : (Number(rec?.endedAt) > Number(rec?.startedAt) ? rec.endedAt - rec.startedAt : 0);
     const text = r.blocked ? `Blocked: ${r.reason}` : (this.resultText(r) || (r.userStopped ? "Stopped by you." : r.error) || "");
-    const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}) }, usage: r.usage });
+    const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}), ...queenActivityMeta({ durationMs, steps: r.steps || rec?.steps }) }, usage: r.usage });
     if (wm?.id) r.workerMessageId = wm.id;
     return wm?.id || null;
   }
@@ -3832,7 +3870,7 @@ export class Orchestrator {
     }
     const parsed = parseQueenOutput(rv.text);
     result.earlyFailureDispatch = parsed.dispatch;
-    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv) }, usage: rv.usage });
+    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps([result], parsed.dispatch, { proposed: true })) }, usage: rv.usage });
     this.recordReviews([result], parsed, rv.providerId);
   }
 
@@ -3981,7 +4019,7 @@ export class Orchestrator {
       }
       const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false;
       const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
-      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv), ...cpMeta }, usage: rv.usage });
+      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps(reviewTargets, parsed.dispatch, { proposed: !willAutoRework })), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
       this.recordReviews(reviewTargets, parsed, rv.providerId);
       if (repeatedBlocker) {

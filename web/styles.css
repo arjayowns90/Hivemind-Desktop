@@ -2084,6 +2084,8 @@ body[data-palette="light"] .code-head { color: #9ca3af; }
 .chat .msg:hover .msg-foot { opacity: 1; }
 .mf-btn { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
 .mf-btn:hover, .mf-btn:focus-visible { background: var(--surface-2); color: var(--text); }
+.mf-btn.reading { color: var(--accent, #f59e0b); background: var(--surface-2); }
+.mf-btn.reading[data-read-phase="loading"] { opacity: .7; }
 .mf-who { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mf-who svg { width: 12px; height: 12px; flex: none; }
 .mf-who.queen svg { color: #f59e0b; }

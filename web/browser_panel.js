@@ -91,7 +91,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
   onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null,
-  onLeftAltSync = null, onLensZoom = null } = {}) {
+  onLeftAltSync = null, onLensZoom = null, onTabAudio = null, onTabMuted = null, onTabGone = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -1419,7 +1419,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       }
       if (typeof ev.loading === "boolean") {
         p.loading = ev.loading;
-        if (ev.loading) p.playingAudio = false; // clear stale audio badge on navigation start
+        if (ev.loading) { p.playingAudio = false; onTabGone?.(id); } // clear stale audio badge & auto-pause state on nav
       }
       if (typeof ev.canGoBack === "boolean") { p.canGoBack = ev.canGoBack; p.canGoForward = Boolean(ev.canGoForward); }
       patchTab(id, p);
@@ -1432,8 +1432,15 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const z = Number(ev.zoom) || 1;
       patchTab(id, { zoom: z });
       if (!t.private && t.url) data.saveSiteZoom(hostOf(t.url), z);
-    } else if (ev.kind === "audio") patchTab(id, { playingAudio: Boolean(ev.playing) });
-    else if (ev.kind === "muted") patchTab(id, { muted: Boolean(ev.muted) });
+    } else if (ev.kind === "audio") {
+      const playing = Boolean(ev.playing);
+      patchTab(id, { playingAudio: playing });
+      onTabAudio?.(id, playing, { muted: Boolean(t?.muted) });
+    } else if (ev.kind === "muted") {
+      const muted = Boolean(ev.muted);
+      patchTab(id, { muted });
+      onTabMuted?.(id, muted, { playing: Boolean(t?.playingAudio) });
+    }
     else if (ev.kind === "sleeping") patchTab(id, { sleeping: Boolean(ev.sleeping) });
     else if (ev.kind === "dpi") view.sync();
     else if (ev.kind === "favicon") patchTab(id, { favicon: ev.url });
@@ -1577,7 +1584,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       if (pageTab === id) { pageTab = null; ownerless = page.url; }
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
-    if (view) for (const id of gone) view.closeTab(id).catch((e) => console.warn("[browser] close tab", e));
+    if (view) for (const id of gone) { onTabGone?.(id); view.closeTab(id).catch((e) => console.warn("[browser] close tab", e)); }
     let done = Promise.resolve();
     if (moved) done = showFront({ focusPage, load, focusUrlAfter, fromPage }); else render();
     return done;
@@ -1639,7 +1646,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   function muteTab(id) {
     tabs = T.toggleMuteTab(tabs, id); render();
-    if (usesNative() && view.live.has(id)) view.nav("mute", { tabId: id, muted: T.tabById(tabs, id).muted }).catch((e) => toast(String(e?.message || e), { error: true }));
+    const cur = T.tabById(tabs, id);
+    const mutedNow = Boolean(cur?.muted);
+    onTabMuted?.(id, mutedNow, { playing: Boolean(cur?.playingAudio) });
+    if (usesNative() && view.live.has(id)) view.nav("mute", { tabId: id, muted: mutedNow }).catch((e) => toast(String(e?.message || e), { error: true }));
   }
   function sleepTab(id) {
     if (!usesNative() || id === tabs.activeId || !view.live.has(id)) return;
@@ -2192,6 +2202,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     showOverlayMenu: syncOverlayMenu,
     hideOverlayMenu,
     barMenu,
+    /** v2.2.0 Single-Audio-Source Auto-Pause hooks for native Browser tabs. */
+    pauseTabMedia: (id) => { if (usesNative() && view.live.has(id)) view.nav("media_pause", { tabId: id }).catch(() => {}); },
+    resumeTabMedia: (id) => { if (usesNative() && view.live.has(id)) view.nav("media_resume", { tabId: id }).catch(() => {}); },
+    isTabAudioEligible: (id) => { const t = T.tabById(tabs, id); return Boolean(t && !t.muted && !t.sleeping && usesNative() && view.live.has(id)); },
     /** v1.3.0 tabs + Wave 3 menus & helpers. */
     get tabs() { return tabs; }, tabMenu, groupMenu, newTabMenu, bookmarkMenu: (id) => data.bookmarkMenu(id), openTab, newPrivateTab, sleepTab, runShortcut, data,
     get state() { return { ...st }; },

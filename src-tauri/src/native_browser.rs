@@ -127,6 +127,11 @@ const BROWSER_UX_INIT_JS: &str = concat!(
 
 /// v1.3.12 page memory: asks the page script for its latest video second / scroll offset (tab switch, tab close).
 const PAGE_STATE_FLUSH_JS: &str = "try { window.__hmdPageState && window.__hmdPageState.flush(); } catch {}";
+/// v2.2.0 single-audio-source auto-pause: pauses active `<video>`/`<audio>` elements (incl. open shadow roots) and
+/// remembers ONLY the elements this call paused so user-paused media is never resumed automatically.
+const MEDIA_PAUSE_JS: &str = r#"(function(){try{var out=[];var seen=new Set();var walk=function(root){if(!root||seen.has(root))return;seen.add(root);var els=root.querySelectorAll?root.querySelectorAll('video,audio,*'):[];for(var i=0;i<els.length;i++){var el=els[i];if((el.tagName==='VIDEO'||el.tagName==='AUDIO')&&!el.paused&&!el.ended&&!el.muted&&el.volume>0){try{el.dataset.hmdAutoPaused='1';el.pause();out.push(el);}catch(e){}}if(el.shadowRoot)walk(el.shadowRoot);}};walk(document);if(out.length)window.__hmdAutoPausedMedia=out;}catch(e){}})();"#;
+/// v2.2.0 single-audio-source auto-resume: resumes only media elements paused by `MEDIA_PAUSE_JS`.
+const MEDIA_RESUME_JS: &str = r#"(function(){try{var list=Array.isArray(window.__hmdAutoPausedMedia)?window.__hmdAutoPausedMedia:[];window.__hmdAutoPausedMedia=[];for(var i=0;i<list.length;i++){var el=list[i];if(el&&el.isConnected&&el.dataset&&el.dataset.hmdAutoPaused==='1'){delete el.dataset.hmdAutoPaused;if(el.paused&&!el.ended){try{var p=el.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}}}}catch(e){}})();"#;
 /// Longest page-memory message a page may post (an address of up to `URL_MAX` plus a few numbers).
 const PAGE_MSG_MAX: usize = URL_MAX + 512;
 /// Upper bounds for reported seconds and pixels (anything larger is junk from the page).
@@ -2308,6 +2313,8 @@ pub fn browser_native_nav(
         "pip" => view
             .eval("try { if (document.pictureInPictureElement) { document.exitPictureInPicture(); } else { const v = [...document.querySelectorAll('video')].find((x) => x.readyState >= 2 && !x.disablePictureInPicture) || document.querySelector('video'); if (v && v.requestPictureInPicture) v.requestPictureInPicture(); } } catch {}")
             .map_err(|e| e.to_string()),
+        "media_pause" => view.eval(MEDIA_PAUSE_JS).map_err(|e| e.to_string()),
+        "media_resume" => view.eval(MEDIA_RESUME_JS).map_err(|e| e.to_string()),
         "find" => {
             let q = query.unwrap_or_default();
             if q.is_empty() {

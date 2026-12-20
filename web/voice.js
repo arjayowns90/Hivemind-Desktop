@@ -15,6 +15,7 @@
 import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
 import { createSentenceStreamer, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
+import { markdownToSpeech } from "./audio_focus.js";
 
 export const VOICE_STATUS = Object.freeze({
   ready: "Ready", listening: "Listening...", thinking: "Thinking...", speaking: "Speaking", muted: "Auto-Muted",
@@ -52,18 +53,34 @@ export function isVoicePttBlocked({
   return false;
 }
 
-export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, composer = null } = {}) {
+export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, onSpeechState = () => {}, onReadAloudChange = () => {}, composer = null } = {}) {
   const bar = $("#voiceBar"); const box = $("#composerBox"); const textEl = $("#voiceText"); const stateEl = $("#voiceState"); const timerEl = $("#voiceTimer");
   const waveEl = bar.querySelector(".vb-wave");
   const micBtn = $("#btnVoice"); const chatMicBtn = $("#btnChatVoice"); const dictateBtn = $("#btnDictate"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear"); const closeBtn = $("#voiceClose");
   waveEl.innerHTML = Array.from({ length: BARS }, (_, i) => `<i style="--i:${i}"></i>`).join("");
   const bars = [...waveEl.children];
 
-  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", sttEngine: "windows", inputDeviceId: "", modelsReady: {} };
+  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", sttEngine: "windows", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, modelsReady: {} };
   let state = "ready"; let held = false; let heldAt = 0; let handsFree = false;
   let ttsMuted = localStorage.getItem("hmd_voice_tts_muted") === "1";
   let stream = null; let audioCtx = null; let analyser = null; let sourceNode = null; let raf = 0; let lastLoud = 0; let idleTimer = 0;
   let pc = null; let dc = null; let micTrack = null; let remoteAudio = null; let connecting = null; let pendingCalls = 0; let audioOut = false;
+  let speechKind = null; // v2.2.0: "voice" | "read_aloud" | null (notifies single-audio-source coordinator)
+  let readAloudId = null; let readAloudPhase = null; // v2.2.0: active Read Aloud message id + "loading" | "speaking" | null
+  const notifySpeech = (kind, playing) => {
+    if (playing) {
+      if (speechKind !== kind) { speechKind = kind; try { onSpeechState(kind, true); } catch { /* ignore */ } }
+    } else if (!kind || speechKind === kind) {
+      const prev = speechKind;
+      speechKind = null;
+      if (prev) { try { onSpeechState(prev, false); } catch { /* ignore */ } }
+    }
+  };
+  const setReadAloudState = (id, phase) => {
+    if (readAloudId === id && readAloudPhase === phase) return;
+    readAloudId = id; readAloudPhase = phase;
+    try { onReadAloudChange(id, phase); } catch { /* ignore */ }
+  };
   let rtApi = "beta"; let realtimeFailedAt = 0;
   let rec = null; let transcript = ""; let localBusy = false;
   const localErrors = createLocalErrorPolicy(); // stops hands-free on fatal / 3 consecutive transient errors
@@ -216,6 +233,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     try { pc?.getSenders().forEach((sn) => { try { sn.track?.stop(); } catch { /* ignore */ } }); } catch { /* ignore */ }
     try { pc?.close(); } catch { /* ignore */ }
     if (remoteAudio) { try { remoteAudio.srcObject = null; } catch { /* ignore */ } }
+    if (audioOut) notifySpeech("voice", false);
     pc = null; dc = null; pendingCalls = 0; audioOut = false;
   }
   /** GPT Voice failed: release everything and switch to Free Local Voice (retried after REALTIME_RETRY_MS). */
@@ -270,9 +288,10 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   async function onRealtimeEvent(ev) {
     switch (ev.type) {
       case "output_audio_buffer.started": case "response.audio.delta": case "response.output_audio.delta":
+        if (!audioOut) { stopReadAloud(); notifySpeech("voice", true); }
         audioOut = true; if (state !== "listening") setStatus("speaking"); break;
       case "output_audio_buffer.stopped": case "output_audio_buffer.cleared":
-        audioOut = false; if (state === "speaking" && !pendingCalls) setStatus(handsFree ? "listening" : "ready"); break;
+        audioOut = false; notifySpeech("voice", false); if (state === "speaking" && !pendingCalls) setStatus(handsFree ? "listening" : "ready"); break;
       case "response.done":
         if (!audioOut && !pendingCalls && state !== "listening") setStatus(handsFree ? "listening" : "ready"); break;
       case "response.audio_transcript.done": case "response.output_audio_transcript.done":
@@ -437,11 +456,22 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
   // ------------------------------------------------------------ v1.2.34 spoken replies (sentence streaming)
   let streamer = null; let curAudio = null; let curUtter = null;
-  function stopSpeaking() {
+  function stopSpeaking({ keepFocus = false } = {}) {
     const st = streamer; streamer = null; st?.cancel();
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     if (curAudio) { try { curAudio.pause(); curAudio.src = ""; } catch { /* ignore */ } curAudio = null; }
     curUtter = null;
+    if (audioOut) {
+      try { sendEvent({ type: "response.cancel" }); sendEvent({ type: "output_audio_buffer.clear" }); } catch { /* ignore */ }
+      audioOut = false;
+      if (state === "speaking") setStatus(handsFree ? "listening" : "ready");
+    }
+    if (readAloudId) setReadAloudState(null, null);
+    if (!keepFocus) notifySpeech(null, false);
+  }
+  function stopReadAloud() {
+    if (!readAloudId && speechKind !== "read_aloud") return;
+    stopSpeaking();
   }
   function speakWindows(text) {
     return new Promise((resolve, reject) => {
@@ -487,6 +517,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     let engine = plan.engine;
     const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
     setStatus("speaking", text.split("\n")[0].slice(0, 160));
+    notifySpeech("voice", true);
     const st = createSentenceStreamer({
       prefetch: 1,
       synth: (sentence) => (engine === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engine)),
@@ -501,10 +532,55 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         engine = next;
         return "retry";
       },
-      onDone: () => { if (streamer === st) { streamer = null; if (state === "speaking") idle(); } },
+      onDone: () => { if (streamer === st) { streamer = null; notifySpeech("voice", false); if (state === "speaking") idle(); } },
     });
     streamer = st;
     st.speakAll(text);
+  }
+  /** v2.2.0 Read Aloud: speak any chat reply on demand without opening the mic Voice Bar. */
+  function readAloud(id, rawText) {
+    const key = String(id || "");
+    if (key && readAloudId === key) { stopReadAloud(); return false; }
+    const clean = markdownToSpeech(rawText);
+    if (!clean) { toast("Nothing to read aloud in this message.", { ms: 2000 }); return false; }
+    const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
+    // Read Aloud uses a TTS engine directly (GPT Voice is a live WebRTC mic mode, so Read Aloud uses Edge Online / fallback).
+    const readEnginePref = cfg.ttsEngine === "gpt" ? "edge" : cfg.ttsEngine;
+    const plan = planTts(readEnginePref, { ready: cfg.modelsReady || {}, hasSpeechSynthesis: hasWin });
+    if (plan.notice) toast(plan.notice, { ms: 3400 });
+    if (!plan.engine) { toast("No text-to-speech voice is available on this system.", { error: true }); return false; }
+    // Keep audio focus continuously held across back-to-back Read Aloud switches (prevents Browser tab resume bounce).
+    stopSpeaking({ keepFocus: true });
+    let engine = plan.engine;
+    setReadAloudState(key || "__msg__", "loading");
+    notifySpeech("read_aloud", true);
+    const st = createSentenceStreamer({
+      prefetch: 1,
+      synth: (sentence) => (engine === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engine)),
+      play: (clip) => {
+        if (streamer === st && readAloudPhase !== "speaking") setReadAloudState(key || "__msg__", "speaking");
+        return clip.kind === "windows" ? speakWindows(clip.text) : playUrl(clip.url);
+      },
+      dispose: (clip) => { if (clip?.kind === "url") URL.revokeObjectURL(clip.url); },
+      onError: (e) => {
+        const next = nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
+        if (!next) { toast(`Read Aloud: ${e.message}`, { error: true }); return "stop"; }
+        if (e.data?.needsDownload) cfg.modelsReady = { ...cfg.modelsReady, [engine]: false };
+        toast(`${TTS_ENGINE_INFO[engine].label} could not speak (${e.message}) — using the Windows voice.`, { ms: 3600 });
+        engine = next;
+        return "retry";
+      },
+      onDone: () => {
+        if (streamer === st) {
+          streamer = null;
+          setReadAloudState(null, null);
+          notifySpeech("read_aloud", false);
+        }
+      },
+    });
+    streamer = st;
+    st.speakAll(clean);
+    return true;
   }
 
   // ------------------------------------------------------------ push-to-talk / toggle
@@ -759,5 +835,5 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   setStatus("ready"); renderMute(); syncDictateBtn();
 
-  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

@@ -729,13 +729,21 @@ export function createStreamParser(kind) {
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
   let lastCallWindow = 0; // v1.2.13 / v2.1.7: context window of the newest top-level model call (Claude assistant / Codex last_token_usage)
   let codexToolCalls = 0; // v2.1.7: Codex turn.completed usage sums across all tool steps; track steps to flag cumulative totals
-  const agySegs = new Map(); const agyTools = new Set(); // agy agent_response text per step_index; tool steps already shown
+  const agySegs = new Map(); const agyTools = new Set(); const agyThoughtSteps = new Map(); // chronological thinking step refs per step_index
   const agyEnvelope = (ev, out) => {
     const su = ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object" ? ev.step_update : null;
     if (su && su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta) {
       const k = String(su.step_index ?? "");
       agySegs.set(k, (agySegs.get(k) || "") + su.text_delta);
       texts.push(su.text_delta); out.push({ type: "text", text: su.text_delta });
+    } else if (su && /thought|think|reason/i.test(String(su.step_type || ""))) {
+      const chunk = typeof su.text_delta === "string" ? su.text_delta : (typeof su.text === "string" ? su.text : "");
+      if (chunk) {
+        const k = String(su.step_index ?? "0");
+        let stepObj = agyThoughtSteps.get(k);
+        if (!stepObj) { stepObj = { type: "thinking", text: "" }; agyThoughtSteps.set(k, stepObj); out.push(stepObj); }
+        stepObj.text = (stepObj.text + chunk).slice(0, 400);
+      }
     } else if (su && su.step_type === "tool") {
       const k = String(su.step_index ?? agyTools.size);
       if (!agyTools.has(k)) {
@@ -809,6 +817,7 @@ export function createStreamParser(kind) {
     if (ev.type === "assistant" && Array.isArray(content)) {
       for (const b of content) {
         if (b.type === "text" && b.text) { texts.push(b.text); out.push({ type: "text", text: b.text }); }
+        else if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) out.push({ type: "thinking", text: b.thinking.trim().slice(0, 400) });
         else if (b.type === "tool_use") out.push({ type: "tool", name: b.name, detail: b.input?.command || b.input?.file_path || b.input?.pattern || b.input?.description || "" });
       }
     }
@@ -816,9 +825,16 @@ export function createStreamParser(kind) {
     const item = ev.item;
     if (item && (ev.type === "item.completed")) {
       if (item.type === "agent_message" && item.text) { texts.push(item.text); out.push({ type: "text", text: item.text }); }
+      else if (item.type === "reasoning") {
+        const rt = typeof item.text === "string" ? item.text : (Array.isArray(item.summary) ? item.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join(" ") : "");
+        if (rt.trim()) out.push({ type: "thinking", text: rt.trim().slice(0, 400) });
+      }
       else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "" }); }
       else if (item.type === "file_change") { codexToolCalls++; out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") }); }
-      else if (item.type && item.type !== "reasoning") { codexToolCalls++; }
+      else if (item.type) { codexToolCalls++; }
+    }
+    if (ev.msg?.type === "agent_reasoning" && typeof ev.msg.text === "string" && ev.msg.text.trim()) {
+      out.push({ type: "thinking", text: ev.msg.text.trim().slice(0, 400) });
     }
     if (ev.msg?.type === "agent_message" && ev.msg.message) { texts.push(ev.msg.message); out.push({ type: "text", text: ev.msg.message }); }
     // agy >= 1.5 stream-json uses an `event` envelope (no `type`): text arrives as step_update.text_delta on

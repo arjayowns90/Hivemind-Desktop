@@ -116,9 +116,12 @@ export function webLinkMenu(url, ctx) {
 export function messageMenu(msg, ctx) {
   const editable = msg.role === "user" && Number.isInteger(msg.index);
   const regenerable = Boolean(msg.canRegenerate) && Number.isInteger(msg.index);
+  const canRead = Boolean(ctx.readAloud && String(msg.text || "").trim());
+  const isReading = Boolean(canRead && msg.id && ctx.readingId?.() === msg.id);
   return [
     ...(msg.code != null ? [{ label: "Copy code block", icon: "⧉", action: call(ctx.copy, msg.code, "code block") }] : []),
     { label: "Copy message", icon: "⧉", action: call(ctx.copy, msg.text || "", "message") },
+    ...(canRead ? [{ label: isReading ? "Stop reading aloud" : "Read aloud", icon: isReading ? "⏹" : "🔊", action: () => (isReading ? ctx.stopReadAloud?.() : ctx.readAloud(msg.id || `idx_${msg.index}`, msg.text || "")) }] : []),
     { label: "Quote into composer", icon: "❝", action: call(ctx.quote, msg.text || "") },
     // v1.2.5: edit an earlier user message and rerun the conversation from there
     ...(editable ? [{ label: "Edit & Resend", icon: "✎", disabled: ctx.isBusy?.() === true, title: ctx.isBusy?.() === true ? "Queen Bee is still working on this thread" : "Edit this message, drop everything after it and ask Queen Bee again", action: call(ctx.editResend, msg.index) }] : []),
