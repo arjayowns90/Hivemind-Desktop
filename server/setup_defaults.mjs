@@ -152,7 +152,7 @@ function coordinatorSlot(queen, statuses) {
  * not Fable, so the router's Queen fallback picks her), then the remaining installed seats, then missing seats.
  * Missing seats -> SAVE. A non-Fable Queen parks Fable on SAVE (the router then falls back to the ordered Queen).
  */
-export function buildRouting({ queen = null, workers = [], statuses = {} } = {}) {
+export function buildRouting({ queen = null, workers = [], statuses = {}, existingPriorities = null } = {}) {
   const isIn = (id) => statuses[id] && statuses[id] !== "missing";
   const lead = queen && queen !== "fable" ? [queen] : [];
   const seen = new Set();
@@ -164,8 +164,11 @@ export function buildRouting({ queen = null, workers = [], statuses = {} } = {})
   push(order, "fable");
   for (const id of Object.keys(PROVIDER_CATALOG)) push(order, id);
   const priorities = {};
+  const prev = existingPriorities && typeof existingPriorities === "object" ? existingPriorities : null;
   for (const id of Object.keys(PROVIDER_CATALOG)) {
     if (!isIn(id)) { priorities[id] = "save"; continue; }
+    // v2.2.1: re-running onboarding never silently un-mutes a seat the user deliberately parked on SAVE.
+    if (prev && prev[id] === "save" && id !== queen) { priorities[id] = "save"; continue; }
     const def = PROVIDER_CATALOG[id].defaultPrio || "normal";
     priorities[id] = def === "save" ? "normal" : def; // an installed seat is never left switched off
   }
@@ -194,7 +197,7 @@ export const SETUP_THEMES = Object.freeze(["dark", "light"]);
  * body: { mode, queen?, workers?, protocol?, theme? }. Throws a 400-style Error on bad input.
  * Returns { mode, routing: { order, priorities } | null, taskModels, protocol, palette, onboarding }.
  */
-export function buildSetupPlan(rec, body = {}, { palette = "obsidian", now = Date.now() } = {}) {
+export function buildSetupPlan(rec, body = {}, { palette = "obsidian", existingPriorities = null, now = Date.now() } = {}) {
   const mode = SETUP_MODES.includes(body.mode) ? body.mode : null;
   if (!mode) throw Object.assign(new Error(`mode must be one of ${SETUP_MODES.join(", ")}`), { status: 400 });
   const onboarding = { completed: true, completedAt: now, mode };
@@ -208,8 +211,13 @@ export function buildSetupPlan(rec, body = {}, { palette = "obsidian", now = Dat
     if (!SETUP_THEMES.includes(body.theme)) throw Object.assign(new Error("theme must be dark or light"), { status: 400 });
     nextPalette = body.theme === "light" ? "light" : (palette === "light" ? "obsidian" : palette);
   }
+  let permissionMode = null;
+  if (body.permissionMode != null) {
+    if (!["readonly", "review", "turbo"].includes(body.permissionMode)) throw Object.assign(new Error("permissionMode must be readonly, review or turbo"), { status: 400 });
+    permissionMode = body.permissionMode;
+  }
   // Nothing installed: save the preferences, never rewrite routing to point at tools that do not exist.
-  if (rec.empty) return { mode, routing: null, taskModels: null, protocol, palette: nextPalette, onboarding };
+  if (rec.empty) return { mode, routing: null, taskModels: null, protocol, palette: nextPalette, permissionMode, onboarding };
   let queen = rec.queen; let workers = rec.workers;
   if (mode === "custom") {
     if (body.queen != null) {
@@ -222,12 +230,12 @@ export function buildSetupPlan(rec, body = {}, { palette = "obsidian", now = Dat
       workers = [...new Set([...known, ...rec.workers])];
     }
   }
-  const routing = buildRouting({ queen, workers, statuses: rec.statuses });
+  const routing = buildRouting({ queen, workers, statuses: rec.statuses, existingPriorities });
   const taskModels = {};
   if (rec.scout) taskModels.scout = rec.scout;
   const coord = coordinatorSlot(queen, rec.statuses);
   if (coord) taskModels.coordinator = coord;
-  return { mode, queen, routing, taskModels: Object.keys(taskModels).length ? taskModels : null, protocol, palette: nextPalette, onboarding };
+  return { mode, queen, routing, taskModels: Object.keys(taskModels).length ? taskModels : null, protocol, palette: nextPalette, permissionMode, onboarding };
 }
 
 /** Save a plan through the store's own validated setters. Returns the store's fresh settings / order / priorities. */
@@ -237,6 +245,7 @@ export function applySetupPlan(store, plan) {
   if (plan.palette) patch.palette = plan.palette;
   if (plan.taskModels) patch.taskModels = plan.taskModels;
   const settings = store.updateSettings(patch);
+  if (plan.permissionMode && typeof store.setSafety === "function") store.setSafety({ defaultPermissionMode: plan.permissionMode });
   if (plan.protocol) store.setProtocol(plan.protocol, "First-Time Setup");
   return { ok: true, mode: plan.mode, queen: plan.queen || null, settings, order: store.state.order, priorities: store.state.priorities, protocol: store.state.protocol };
 }

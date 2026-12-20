@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.2.1
+
+**Reliability, Data Safety, Browser Privacy & True 1-to-1 OpenAI Read Aloud**
+- **Data safety & clean shutdown (`DAT-01`, `DAT-02`, `DAT-03`):** Compaction now archives the full pre-compaction transcript safely (accessible via `GET /api/threads/:id/compacted-archive`, capped at 2 snapshots) instead of deleting it; quitting the app on Windows now sends a bounded authenticated flush (`POST /api/shutdown`) before stopping the backend; and encrypted backups now include `browser_data.json`, `scheduled_tasks.json`, `workflows.json`, `workflow_runs.json`, and managed `attachments/` (while remaining 100% compatible with older v1 backups).
+- **Worktree & parallel write safety (`WRK-10`, `WRK-11`):** Worker teardown and retry resets never auto-delete non-empty or uninspectable worktrees unless explicitly discarded, failed worktree creation no longer silently falls back to editing the main repo directly, and writable Direct runs serialize per project.
+- **Browser Import, Password Vault & Private Tab hardening (`BRW-01`, `BRW-02`):** Fixed all 9 broken double-wrapped `api("/api/browser-data/...", { method: "POST", body: ... })` calls across Browser Import, Password Vault, and Google Profile Badge persistence; password autofill now re-verifies active tab ID and origin after async unlock; and private tabs now fail closed instead of falling back to shared persistent navigation.
+- **True 1-to-1 OpenAI TTS + dedicated Read Aloud Voice setting:** When GPT Voice / OpenAI TTS is chosen and an OpenAI API key is saved, Read Aloud now calls OpenAI's real TTS API (`POST /v1/audio/speech`, `gpt-4o-mini-tts`) instead of quietly falling back to Edge Online (falling back to Edge only when no OpenAI key is saved), and **Settings › Voice & Dictation** now has its own **Read Aloud Voice** dropdown. Muted videos/tabs also never pause audible tabs.
+- **Stability, isolation & onboarding fixes (`CTX-01`, `CTX-02`, `AUD-05`):** Deleting a busy thread now returns `409`; JSON `null`/primitive CLI stream lines no longer crash the parser; partial checkpoint undos stay retryable; `notes.md` handoff only marks done after send succeeds; typed `END NOW` asks inline confirmation when workers are active; `planned.md` drafts and diff comments stay scoped per project; thread-switch protection guards async attachment waits; manual `SAVE`/quota overrides display a clear toast warning; late mic permission resolves release tracks cleanly; and re-running onboarding preserves existing `SAVE` priorities and lets new installs pick a default permission mode.
+- **10 new automated design-rule guards (49/49 total across 8 mechanisms):** Enforced in `docs/DESIGN_RULES.md` and `tests/guards/` (`audio`, `workers`, `data_safety`, `browser_privacy`).
+
 ## v2.2.0
 
 **Read Aloud, One-Audio-Source Auto-Pause & Real Collapsible "Worked for Xs ›" Turn Drawers**

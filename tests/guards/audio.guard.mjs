@@ -1,11 +1,11 @@
 // Mechanism: Audio — Volume Mixer branding is event-driven, non-blocking and touches only our own sessions
 // (docs/DESIGN_RULES.md AUD-01..AUD-04).
-import { blockAfter, verdict } from "./_scan.mjs";
+import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -52,5 +52,28 @@ export async function run(ctx) {
   need(safe, /CoInitializeEx\(None, COINIT_MULTITHREADED\)/, "the worker must use an MTA (CoInitializeEx COINIT_MULTITHREADED)");
   need(safe, /CoUninitialize\(\)/, "CoInitializeEx must be balanced by CoUninitialize");
   out.push(verdict("audio:worker-never-panics", safe));
+
+  // AUD-05: single-audio-source playback arbitration stays separate from COM branding, reentrancy-safe, and muted-safe
+  const ss = [];
+  const afRaw = ctx.text("web/audio_focus.js") || "";
+  const nb = ctx.rust("src-tauri/src/native_browser.rs") || "";
+  if (!afRaw) ss.push("web/audio_focus.js: missing");
+  else {
+    const tabStart = afRaw.indexOf("function onTabAudio");
+    const tabOpen = tabStart >= 0 ? afRaw.indexOf(") {", tabStart) : -1;
+    const tabFn = tabOpen >= 0 ? stripJsComments(blockAfter(afRaw, tabOpen)) : "";
+    const addIdx = tabFn.indexOf("playingTabs.add(tabId)");
+    const stopIdx = tabFn.indexOf("stopSpeech(prevSpeech)");
+    if (tabStart < 0 || addIdx < 0 || stopIdx < 0 || addIdx > stopIdx) ss.push("web/audio_focus.js: playingTabs.add(tabId) must run BEFORE stopSpeech() to prevent synchronous reentrancy");
+    const spStart = afRaw.indexOf("function onSpeechStart");
+    const spOpen = spStart >= 0 ? afRaw.indexOf(") {", spStart) : -1;
+    const spFn = spOpen >= 0 ? stripJsComments(blockAfter(afRaw, spOpen)) : "";
+    const spSet = spFn.indexOf("activeSpeech = kind;");
+    const spStop = spFn.indexOf("stopSpeech(prev)");
+    if (spStart < 0 || spSet < 0 || spStop < 0 || spSet > spStop) ss.push("web/audio_focus.js: activeSpeech = kind must run BEFORE stopSpeech(prev)");
+  }
+  if (!/!el\.muted/.test(nb)) ss.push("src-tauri/src/native_browser.rs: MEDIA_PAUSE_JS must skip muted videos (!el.muted)");
+  if (/MEDIA_PAUSE_JS|audio_focus/.test(code)) ss.push(`${FILE}: playback arbitration must stay separate from Volume Mixer COM branding`);
+  out.push(verdict("audio:single-source-separate", ss));
   return out;
 }

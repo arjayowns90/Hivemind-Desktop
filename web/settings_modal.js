@@ -308,7 +308,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       style: s.style || "minimal", palette: s.palette || "obsidian",
       safety: { ...(s.safety || {}) }, localModel: s.localModel || "", cliOverrides: { ...(s.cliOverrides || {}) },
       council: { seats: [...(s.council?.seats || [])], quick: [...(s.council?.quick || [])] },
-      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, ...(s.voice || {}) }, displayName: s.displayName || "",
+      voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, ...(s.voice || {}) }, displayName: s.displayName || "",
       modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
@@ -950,10 +950,11 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.innerHTML = `<div class="set-sec"><h3>Speech Engines</h3>
         <div class="opt-card">
           <label class="field">Voice Engine<select data-vtts>${TTS_ENGINE_IDS.map((id) => `<option value="${id}">${esc(TTS_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vtts-hint></small></label>
+          <label class="field">Read Aloud Voice<select data-vreadaloud><option value="match">Match Voice Engine</option><option value="openai">OpenAI TTS (uses OpenAI API key)</option><option value="edge">Edge Online (free)</option><option value="kokoro">Kokoro (offline)</option><option value="piper">Piper (offline)</option><option value="windows">Windows Built-in (offline)</option></select><small>Used when clicking the speaker button on a chat reply (OpenAI TTS uses your encrypted OpenAI key, falling back to Edge Online only if no key is saved).</small></label>
           <label class="field" data-vmodel-row>Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used in OpenAI Realtime mode.</small></label>
           <label class="field" data-vedge-row>Edge Online voice<select data-vedge></select><small>Used by Edge Online and GPT Voice fallback.</small></label>
           <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
-          ${tog("data-vautoread", Boolean(draft.voice.autoReadAloud), "Auto-read replies aloud", "Automatically speak new Queen and Direct replies using your Voice Engine (GPT Voice uses Edge Online for Read Aloud; click the speaker icon on any reply to read on demand).")}
+          ${tog("data-vautoread", Boolean(draft.voice.autoReadAloud), "Auto-read replies aloud", "Automatically speak new Queen and Direct replies using your Read Aloud Voice (click the speaker icon on any reply to read on demand).")}
           ${tog("data-vsingleaudio", draft.voice.singleAudioAutoPause !== false, "One audio source at a time", "Automatically pause other Browser tabs when a new tab plays or Read Aloud / Voice speaks, and resume the previous tab when it stops.")}
         </div></div>
         <div class="set-sec" data-vmodels-sec><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
@@ -988,11 +989,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         el.querySelector("[data-vmdl]")?.addEventListener("click", () => modelAction("download", id));
       };
       const tts = c.querySelector("[data-vtts]"); tts.value = TTS_ENGINE_IDS.includes(draft.voice.ttsEngine) ? draft.voice.ttsEngine : (draft.voice.mode === "local" ? "windows" : "gpt");
+      const ra = c.querySelector("[data-vreadaloud]"); if (ra) { ra.value = draft.voice.readAloudEngine || "match"; ra.onchange = () => { draft.voice.readAloudEngine = ra.value; syncVoiceVisibility(); }; }
       const stt = c.querySelector("[data-vstt]"); stt.value = STT_ENGINE_IDS.includes(draft.voice.sttEngine) ? draft.voice.sttEngine : "windows";
       const syncVoiceVisibility = () => {
         const isGpt = tts.value === "gpt";
-        const needsEdge = tts.value === "edge" || isGpt;
-        const needsOffline = OFFLINE_DL_TTS.has(tts.value) || OFFLINE_DL_STT.has(stt.value);
+        const raVal = ra?.value || "match";
+        const needsEdge = tts.value === "edge" || isGpt || raVal === "edge" || raVal === "openai";
+        const needsOffline = OFFLINE_DL_TTS.has(tts.value) || OFFLINE_DL_TTS.has(raVal) || OFFLINE_DL_STT.has(stt.value);
         const isPtt = Boolean(draft.voice.pushToTalk);
         const needsAnthropicKey = Boolean(draft.safety?.claudeApiKeyMode);
         const setH = (sel, hide) => { const el = c.querySelector(sel); if (el) el.hidden = Boolean(hide); };
@@ -1001,9 +1004,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         setH("[data-vmodels-sec]", !needsOffline);
         setH("[data-vkey-row]", !isPtt);
         setH("[data-vmute-row]", isPtt);
-        setH('[data-keyrow="openai"]', !isGpt);
+        setH('[data-keyrow="openai"]', !isGpt && raVal !== "openai");
         setH('[data-keyrow="anthropic"]', !needsAnthropicKey);
-        setH("[data-vkeys-sec]", !isGpt && !needsAnthropicKey);
+        setH("[data-vkeys-sec]", !isGpt && raVal !== "openai" && !needsAnthropicKey);
       };
       const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); syncVoiceVisibility(); };
       tts.onchange = () => { draft.voice.ttsEngine = tts.value; draft.voice.mode = tts.value === "gpt" ? "realtime" : "local"; hints(); };
@@ -1434,7 +1437,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const msg = back.querySelector("[data-msg]");
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
-      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "" }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
       initialDraftJson = JSON.stringify(draft);
       msg.textContent = "Saved"; msg.className = "set-msg ok";
       onSaved?.();

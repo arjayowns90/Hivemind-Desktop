@@ -145,9 +145,10 @@ export function parentInsideRepo(rootReal, abs) {
  * Returns { restored: [...], removed: [...], skipped: [...], failed: [{ path, error }], partial }.
  * opts (tests): runGit (git runner), chunkSize.
  */
-export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 100 } = {}) {
+export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 100, onlyPaths = null } = {}) {
   if (!isTreeId(from) || !isTreeId(to)) throw Object.assign(new Error("invalid checkpoint tree"), { status: 400 });
-  const files = (await changedFiles(root, from, to)).filter((f) => safeRelPath(f.path));
+  const onlySet = Array.isArray(onlyPaths) && onlyPaths.length ? new Set(onlyPaths.filter(safeRelPath)) : null;
+  const files = (await changedFiles(root, from, to)).filter((f) => safeRelPath(f.path) && (!onlySet || onlySet.has(f.path)));
   const restore = files.filter((f) => f.status !== "A").map((f) => f.path);
   const remove = files.filter((f) => f.status === "A").map((f) => f.path);
   const rootAbs = path.resolve(root);

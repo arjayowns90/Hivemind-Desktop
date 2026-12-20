@@ -331,6 +331,13 @@ export function diffLineTargets(preEl, fallbackFile = "") {
  * their line, and a compact bar (only when comments exist) offers Send to worker / Clear.
  * opts: { store?, storage?, persistKey?, getFile() -> current file | null, onSend(prompt, comments) }
  */
+/** v2.2.1 (CTX-02): build a project-scoped localStorage key so per-project drafts/comments never leak across projects. */
+export function projectScopedKey(baseKey, projectId) {
+  const b = String(baseKey || "").trim();
+  const s = String(projectId || "global").replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 64) || "global";
+  return b ? `${b}::${s}` : "";
+}
+
 export function attachDiffComments(diffEl, opts = {}) {
   if (!isEl(diffEl)) return NOOP;
   const existing = diffs.get(diffEl);
@@ -338,7 +345,33 @@ export function attachDiffComments(diffEl, opts = {}) {
   const pre = diffEl.querySelector("#diffPre") || diffEl.querySelector("pre");
   if (!pre || !isEl(pre.parentNode)) return NOOP;
   const o = opts && typeof opts === "object" ? opts : {};
-  const store = o.store || createDiffCommentStore({ persistKey: o.persistKey || null, storage: o.storage || null });
+  const scopeNow = () => { try { return typeof o.getScope === "function" ? String(o.getScope() || "global") : null; } catch { return "global"; } };
+  let activeScope = scopeNow();
+  const hasScopedPersist = typeof o.getScope === "function" && Boolean(o.persistKey && o.storage);
+  const keyForScope = (sc) => (o.persistKey ? (sc != null ? projectScopedKey(o.persistKey, sc) : o.persistKey) : null);
+  // v2.2.1 (CTX-02): when scoped per project, disable the store's own single-key persistence so mutations never bleed back into the initial project's key.
+  const store = o.store || createDiffCommentStore({ persistKey: hasScopedPersist ? null : (o.persistKey || null), storage: hasScopedPersist ? null : (o.storage || null) });
+  if (hasScopedPersist && !o.store) {
+    try {
+      const initialRaw = o.storage.getItem(keyForScope(activeScope)) || o.storage.getItem(o.persistKey);
+      if (initialRaw) store.load(initialRaw);
+    } catch { /* ignore corrupt storage */ }
+  }
+  const syncScope = () => {
+    const nextScope = scopeNow();
+    if (nextScope === activeScope || !hasScopedPersist) return;
+    // Save current scope before switching, then load the newly active project's comments cleanly
+    try { o.storage.setItem(keyForScope(activeScope), store.serialize()); } catch { /* ignore */ }
+    activeScope = nextScope;
+    let raw = null;
+    try { raw = o.storage.getItem(keyForScope(activeScope)); } catch { raw = null; }
+    try {
+      if (raw) store.load(raw);
+      else store.clear();
+    } catch {
+      try { store.clear(); } catch { /* ignore */ }
+    }
+  };
   const bar = document.createElement("div");
   bar.className = "dc-bar-host";
   bar.setAttribute("data-v2-diff-comments", "");
@@ -347,6 +380,7 @@ export function attachDiffComments(diffEl, opts = {}) {
   const fileNow = () => { try { return typeof o.getFile === "function" ? String(o.getFile() || "") : ""; } catch { return ""; } };
 
   const refresh = () => {
+    syncScope();
     for (const row of [...pre.querySelectorAll(".dc-row")]) row.remove();
     const targets = diffLineTargets(pre, fileNow());
     const at = new Map(targets.map((t) => [`${t.file}\u0000${t.side}\u0000${t.line}`, t.el]));
@@ -374,7 +408,12 @@ export function attachDiffComments(diffEl, opts = {}) {
   pre.addEventListener("dblclick", onDbl);
   const offWire = wireDiffComments(diffEl, store, {
     esc,
-    onChange: () => refresh(),
+    onChange: () => {
+      if (o.persistKey && o.storage && activeScope != null) {
+        try { o.storage.setItem(keyForScope(activeScope), store.serialize()); } catch { /* ignore */ }
+      }
+      refresh();
+    },
     onSend: (prompt, list) => { try { o.onSend?.(prompt, list); } catch { /* ignore */ } },
   });
   const handle = {

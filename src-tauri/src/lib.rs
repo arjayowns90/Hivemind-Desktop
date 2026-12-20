@@ -1202,10 +1202,31 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::
     cmd.spawn()
 }
 
+/// v2.2.1 (DAT-02): ask the local server to flush SQLite / state.json cleanly before force-killing its process tree.
+/// Bounded to <= 800 ms total so exit can never hang even if the server is wedged.
+fn flush_backend_before_kill(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else { return };
+    let Some((port, token)) = shell.endpoint.lock().ok().and_then(|g| g.clone()) else { return };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        use std::io::{Read, Write};
+        let req = format!(
+            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        if stream.write_all(req.as_bytes()).is_ok() {
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        }
+    }
+}
+
 /// Kill the Node backend and every child it started (workers, terminal, GPU helper).
 fn kill_backend(app: &AppHandle) {
     let Some(shell) = app.try_state::<Shell>() else { return };
     let Some(mut child) = shell.backend.lock().ok().and_then(|mut g| g.take()) else { return };
+    flush_backend_before_kill(app);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

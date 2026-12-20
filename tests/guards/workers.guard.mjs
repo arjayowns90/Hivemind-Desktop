@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback"],
 };
 
 const ORCH = "server/orchestrator.mjs";
@@ -62,5 +62,18 @@ export async function run(ctx) {
     if (g.gaps.map((x) => x.workerId).join() !== "a" || g.satisfied.length !== 1 || g.waived.length !== 1) gate.push("server/design_rules.mjs: checkFixGuardGate must flag only the unprotected fix bee");
   } catch (e) { gate.push(`server/design_rules.mjs: gate self-test failed: ${e?.message || e}`); }
   out.push(verdict("workers:fix-guard-gate", gate));
+
+  // WRK-10: orchestrator cleanup uses worktrees.removeSafe() which inspects diffStat before removing
+  const wtSafe = [];
+  const gwt = ctx.text("server/git_worktrees.mjs") || "";
+  if (!/async function removeSafe\([\s\S]*diffStat\(/.test(gwt)) wtSafe.push("server/git_worktrees.mjs: must export removeSafe() that checks diffStat() before deleting");
+  if (!/this\.worktrees\.removeSafe\(/.test(orch)) wtSafe.push(`${ORCH}: cleanupWorktree() must route through worktrees.removeSafe()`);
+  out.push(verdict("workers:safe-worktree-remove", wtSafe));
+
+  // WRK-11: no silent fallback to main tree on failed worktree creation + Direct writes reserve activeProjectWrites
+  const iso = [];
+  if (!/blocked unsafe write to main tree/.test(orch)) iso.push(`${ORCH}: must block unsafe main-tree fallback when required worktree creation fails`);
+  if (!/directProjKey[\s\S]*activeProjectWrites\.get\(directProjKey\)/.test(orch)) iso.push(`${ORCH}: writable Direct runs must serialize through activeProjectWrites`);
+  out.push(verdict("workers:no-unsafe-main-fallback", iso));
   return out;
 }

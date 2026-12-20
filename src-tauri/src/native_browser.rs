@@ -704,13 +704,15 @@ fn autofill_js(query: &str) -> Option<String> {
     let v: Value = serde_json::from_str(query).ok()?;
     let user = v.get("username").and_then(Value::as_str).unwrap_or("");
     let pass = v.get("password").and_then(Value::as_str).unwrap_or("");
+    let expected_origin = v.get("expectedOrigin").and_then(Value::as_str).unwrap_or("");
     if user.is_empty() && pass.is_empty() {
         return None;
     }
     let u_json = serde_json::to_string(user).ok()?;
     let p_json = serde_json::to_string(pass).ok()?;
+    let o_json = serde_json::to_string(expected_origin).ok()?;
     Some(format!(
-        r#"(function(){{try{{var u={u_json},p={p_json};var setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');var setVal=function(el,val){{if(!el)return;el.focus();if(setter&&setter.set)setter.set.call(el,val);else el.value=val;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));}};var vis=function(el){{if(!el||el.disabled||el.readOnly)return false;var r=el.getBoundingClientRect();return r.width>10&&r.height>10&&getComputedStyle(el).visibility!=='hidden';}};var pws=[].slice.call(document.querySelectorAll('input[type="password"]')).filter(vis);var pw=pws[0]||null;var scope=(pw&&pw.form)||document;var users=[].slice.call(scope.querySelectorAll('input[type="email"],input[type="text"],input[type="tel"],input:not([type])')).filter(function(el){{if(!vis(el))return false;if(pw&&el===pw)return false;var t=(el.name+' '+el.id+' '+(el.autocomplete||'')+' '+(el.placeholder||'')).toLowerCase();return !/(search|query|captcha|otp|code|searchbox)/.test(t);}});var userEl=null;if(pw&&users.length){{for(var i=users.length-1;i>=0;i--){{if(users[i].compareDocumentPosition(pw)&Node.DOCUMENT_POSITION_FOLLOWING){{userEl=users[i];break;}}}}}}if(!userEl)userEl=users[0]||null;if(u&&userEl)setVal(userEl,u);if(p&&pw)setVal(pw,p);}}catch{{}}}})();"#,
+        r#"(function(){{try{{var u={u_json},p={p_json},exp={o_json};if(exp&&location.origin!==exp)return;var setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');var setVal=function(el,val){{if(!el)return;el.focus();if(setter&&setter.set)setter.set.call(el,val);else el.value=val;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));}};var vis=function(el){{if(!el||el.disabled||el.readOnly)return false;var r=el.getBoundingClientRect();return r.width>10&&r.height>10&&getComputedStyle(el).visibility!=='hidden';}};var pws=[].slice.call(document.querySelectorAll('input[type="password"]')).filter(vis);var pw=pws[0]||null;var scope=(pw&&pw.form)||document;var users=[].slice.call(scope.querySelectorAll('input[type="email"],input[type="text"],input[type="tel"],input:not([type])')).filter(function(el){{if(!vis(el))return false;if(pw&&el===pw)return false;var t=(el.name+' '+el.id+' '+(el.autocomplete||'')+' '+(el.placeholder||'')).toLowerCase();return !/(search|query|captcha|otp|code|searchbox)/.test(t);}});var userEl=null;if(pw&&users.length){{for(var i=users.length-1;i>=0;i--){{if(users[i].compareDocumentPosition(pw)&Node.DOCUMENT_POSITION_FOLLOWING){{userEl=users[i];break;}}}}}}if(!userEl)userEl=users[0]||null;if(u&&userEl)setVal(userEl,u);if(p&&pw)setVal(pw,p);}}catch{{}}}})();"#,
     ))
 }
 

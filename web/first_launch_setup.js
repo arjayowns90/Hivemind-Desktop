@@ -35,8 +35,15 @@ const STATUS_BADGE = Object.freeze({ detected: ["Detected", "ok"], signin: ["Nee
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The request body the Finish button sends (pure, unit-tested). */
-export function finishBody({ queen, workers, theme, protocol }) {
-  return { mode: "custom", queen: queen || null, workers: [...(workers || [])], theme: theme === "light" ? "light" : "dark", protocol: protocol === "full_tilt" ? "full_tilt" : "normal" };
+export function finishBody({ queen, workers, theme, protocol, permissionMode } = {}) {
+  return {
+    mode: "custom",
+    queen: queen || null,
+    workers: [...(workers || [])],
+    theme: theme === "light" ? "light" : "dark",
+    protocol: protocol === "full_tilt" ? "full_tilt" : "normal",
+    ...(permissionMode && ["readonly", "review", "turbo"].includes(permissionMode) ? { permissionMode } : {}),
+  };
 }
 
 /** Static markup for the overlay shell (pure, unit-tested). */
@@ -71,13 +78,14 @@ export function setupShellHtml() {
  * onApplied(result): called after the server saved the plan (result = { settings, order, priorities, protocol, mode }).
  */
 export function createFirstLaunchSetup({ api, toast = () => {}, onApplied = () => {}, onBrowserImport = null, cliIcon = null, doc = document } = {}) {
-  let root = null; let step = "tools"; let data = null; let busy = false;
-  let pick = { queen: null, workers: [], theme: "dark", protocol: "normal" };
+  let root = null; let step = "tools"; let data = null; let busy = false; let scanError = null; let permTouched = false;
+  let pick = { queen: null, workers: [], theme: "dark", protocol: "normal", permissionMode: "review" };
   const q = (sel) => root?.querySelector(sel);
   const name = (id) => data?.names?.[id] || id;
   const icon = (id) => (typeof cliIcon === "function" ? cliIcon(id) : "");
 
   async function load(refresh = false) {
+    scanError = null;
     try {
       data = await api(`/api/onboarding${refresh ? "?refresh=1" : ""}`);
       const r = data.recommendation;
@@ -85,18 +93,24 @@ export function createFirstLaunchSetup({ api, toast = () => {}, onApplied = () =
       pick = { ...pick, queen: r.queen, workers: [...r.workers], ...(refresh ? {} : { theme: data.theme === "light" ? "light" : "dark" }) };
     } catch (e) {
       data = null;
-      toast(`Could not scan AI tools: ${e?.message || e}`, { ms: 4000 });
+      scanError = String(e?.message || e || "Scan failed");
+      toast(`Could not scan AI tools: ${scanError}`, { ms: 4000 });
     }
     render();
   }
 
   function renderSummary() {
     const ul = q("[data-fls-summary]"); if (!ul) return;
-    const lines = data?.recommendation?.summary || ["Scan unavailable - try Re-scan"];
+    const lines = data?.recommendation?.summary || [scanError ? `Scan failed: ${scanError}` : "Scan unavailable - try Re-scan"];
     ul.innerHTML = lines.map((l) => `<li>${esc(l)}</li>`).join("");
   }
 
   function toolsHtml() {
+    if (!data && scanError) {
+      return `<div class="fls-head"><div><h2>Could not scan AI tools</h2><p class="fls-note">${esc(scanError)}</p></div>
+        <button type="button" class="btn primary" data-fls-rescan>↻ Retry Scan</button></div>
+        <p class="fls-note">You can retry the scan now or click <b>Skip</b> to configure your CLI paths manually in Settings › CLI Paths.</p>`;
+    }
     if (!data) return `<h2>Detected AI Tools</h2><p class="fls-note">Scanning this PC for AI CLIs and local model servers…</p>`;
     const r = data.recommendation; const st = r.statuses; const ids = Object.keys(st);
     const sorted = [...ids].sort((a, b) => (st[a] === "missing") - (st[b] === "missing"));
@@ -123,10 +137,11 @@ export function createFirstLaunchSetup({ api, toast = () => {}, onApplied = () =
   }
 
   function prefsHtml() {
-    const seg = (key, opts) => `<div class="fls-seg" role="group">${opts.map(([v, l]) => `<button type="button" data-fls-${key}="${v}" aria-pressed="${pick[key] === v}" class="${pick[key] === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
+    const seg = (key, opts, pickKey = key) => `<div class="fls-seg" role="group">${opts.map(([v, l]) => `<button type="button" data-fls-${key}="${v}" aria-pressed="${pick[pickKey] === v}" class="${pick[pickKey] === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
     return `<h2>Preferences</h2>
       <div class="fls-pref"><div><b>Theme</b><small>You can fine-tune palettes later in Options › Appearance.</small></div>${seg("theme", [["dark", "Dark"], ["light", "Light"]])}</div>
       <div class="fls-pref"><div><b>Starting Protocol</b><small>Normal runs one worker at a time; Full Tilt runs workers in parallel.</small></div>${seg("protocol", [["normal", "Normal"], ["full_tilt", "Full Tilt"]])}</div>
+      <div class="fls-pref"><div><b>Default Permission Mode</b><small>Read-Only blocks edits; Request Review asks before running edits; Turbo lets workers edit automatically.</small></div>${seg("perm", [["readonly", "Read-Only"], ["review", "Request Review"], ["turbo", "Turbo"]], "permissionMode")}</div>
       ${onBrowserImport ? `<div class="fls-pref"><div><b>Browser data</b><small>Optional: bring bookmarks and history in from Chrome, Edge, Firefox and more.</small></div><button type="button" class="btn" data-fls-browser-import>Import browser data…</button></div>` : ""}`;
   }
 
@@ -174,12 +189,18 @@ export function createFirstLaunchSetup({ api, toast = () => {}, onApplied = () =
       if (t.hasAttribute("data-fls-smart-apply")) { submit({ mode: "smart" }, "Smart Default applied - welcome to Hivemind!"); return; }
       if (t.hasAttribute("data-fls-skip")) { submit({ mode: "skip" }, "Setup skipped - run it any time from Options › General."); return; }
       if (t.hasAttribute("data-fls-back")) { go(-1); return; }
-      if (t.hasAttribute("data-fls-finish")) { submit(finishBody(pick), "Hivemind is ready!"); return; }
+      if (t.hasAttribute("data-fls-finish")) {
+        const body = finishBody(pick);
+        if (data?.onboarding?.completed && !permTouched) delete body.permissionMode;
+        submit(body, "Hivemind is ready!");
+        return;
+      }
       if (t.hasAttribute("data-fls-next")) { go(1); return; }
       if (t.dataset.flsUp != null) { const i = Number(t.dataset.flsUp); pick.workers = moveItem(pick.workers, i, i - 1); render(); return; }
       if (t.dataset.flsDown != null) { const i = Number(t.dataset.flsDown); pick.workers = moveItem(pick.workers, i, i + 1); render(); return; }
       if (t.dataset.flsTheme) { pick.theme = t.dataset.flsTheme; render(); return; }
       if (t.dataset.flsProtocol) { pick.protocol = t.dataset.flsProtocol; render(); return; }
+      if (t.dataset.flsPerm) { pick.permissionMode = t.dataset.flsPerm; permTouched = true; render(); return; }
       if (t.hasAttribute("data-fls-browser-import")) { onBrowserImport?.(); }
     });
     root.addEventListener("change", (e) => {
@@ -204,7 +225,7 @@ export function createFirstLaunchSetup({ api, toast = () => {}, onApplied = () =
       const host = doc.createElement("div"); host.innerHTML = setupShellHtml();
       root = host.firstElementChild; doc.body.appendChild(root); wire();
     }
-    step = SETUP_STEPS.some((s) => s.id === at) ? at : "tools"; data = null; render();
+    step = SETUP_STEPS.some((s) => s.id === at) ? at : "tools"; data = null; permTouched = false; render();
     load(false);
     q("[data-fls-next]")?.focus();
   }

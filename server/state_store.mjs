@@ -1190,9 +1190,10 @@ export const PTT_KEY_RE = /^(Space|F(?:[1-9]|1[0-2])|Control(?:Left|Right)|Alt(?
 // v1.2.34: Voice Engine (spoken replies) + Dictation Engine (speech-to-text) switchers. ttsEngine "gpt" == mode "realtime";
 // every other voice engine runs in mode "local". Offline engines need a one-time model download (server/voice_models.mjs).
 export const TTS_ENGINES = Object.freeze(["edge", "kokoro", "piper", "windows", "gpt"]);
+export const READ_ALOUD_ENGINES = Object.freeze(["match", "openai", "edge", "kokoro", "piper", "windows"]);
 export const STT_ENGINES = Object.freeze(["parakeet", "whisper", "zipformer", "moonshine", "windows"]);
 export const EDGE_VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural$/;
-export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
+export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
 /** v1.2.34: keep mode and ttsEngine consistent (GPT Voice <-> realtime). */
 const syncVoiceMode = (out) => { out.mode = out.ttsEngine === "gpt" ? "realtime" : "local"; return out; };
 export const VOICE_AUTO_MUTE_RANGE = Object.freeze([5, 300]);
@@ -1208,6 +1209,7 @@ export function migrateVoice(v = {}) {
   if (Number.isInteger(v.autoMuteSec)) out.autoMuteSec = Math.max(VOICE_AUTO_MUTE_RANGE[0], Math.min(VOICE_AUTO_MUTE_RANGE[1], v.autoMuteSec));
   // v1.2.34: a pre-1.2.34 "local" user keeps the Windows voice they had; "realtime" stays GPT Voice.
   out.ttsEngine = TTS_ENGINES.includes(v.ttsEngine) ? v.ttsEngine : (out.mode === "local" ? "windows" : "gpt");
+  if (READ_ALOUD_ENGINES.includes(v.readAloudEngine)) out.readAloudEngine = v.readAloudEngine;
   if (STT_ENGINES.includes(v.sttEngine)) out.sttEngine = v.sttEngine;
   if (typeof v.edgeVoice === "string" && EDGE_VOICE_ID_RE.test(v.edgeVoice)) out.edgeVoice = v.edgeVoice;
   const rawDev = typeof v.inputDeviceId === "string" ? v.inputDeviceId : (typeof v.voiceInputDeviceId === "string" ? v.voiceInputDeviceId : null);
@@ -1284,6 +1286,7 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
     // v1.2.34: an old client that only sends mode still flips GPT Voice on / off; an explicit ttsEngine wins.
     if ("mode" in v && !("ttsEngine" in v)) { if (v.mode === "realtime") base.ttsEngine = "gpt"; else if (base.ttsEngine === "gpt") base.ttsEngine = "windows"; }
     if ("ttsEngine" in v) { if (!TTS_ENGINES.includes(v.ttsEngine)) throw new Error(`voice.ttsEngine must be one of ${TTS_ENGINES.join(", ")}`); base.ttsEngine = v.ttsEngine; }
+    if ("readAloudEngine" in v) { if (!READ_ALOUD_ENGINES.includes(v.readAloudEngine)) throw new Error(`voice.readAloudEngine must be one of ${READ_ALOUD_ENGINES.join(", ")}`); base.readAloudEngine = v.readAloudEngine; }
     if ("sttEngine" in v) { if (!STT_ENGINES.includes(v.sttEngine)) throw new Error(`voice.sttEngine must be one of ${STT_ENGINES.join(", ")}`); base.sttEngine = v.sttEngine; }
     if ("edgeVoice" in v) { if (typeof v.edgeVoice !== "string" || !EDGE_VOICE_ID_RE.test(v.edgeVoice)) throw new Error("voice.edgeVoice must be an Edge neural voice id such as en-US-EmmaMultilingualNeural"); base.edgeVoice = v.edgeVoice; }
     syncVoiceMode(base);
@@ -3001,8 +3004,10 @@ export class StateStore {
   }
 
   /**
-   * v1.2.2 / v1.3.0: replace a thread's message list (auto-compact / Compact now). Clears stored CLI sessions so
-   * resumed Claude/Codex sessions never stay stuck on old uncompacted context. Rolled back when the save fails.
+   * v1.2.2 / v1.3.0 / v2.2.1 (DAT-01): replace a thread's message list (auto-compact / Compact now).
+   * Non-destructive compaction: before replacing messages with a compacted summary, archives the full prior transcript
+   * into `t.compactedArchive` (kept capped to the last 2 snapshots) so original messages are never permanently deleted.
+   * Clears stored CLI sessions so resumed Claude/Codex sessions never stay stuck on old uncompacted context.
    */
   setMessages(threadId, list) {
     const t = this.getThread(threadId);
@@ -3012,7 +3017,12 @@ export class StateStore {
     const prevCli = t.cliSessions;
     const prevResume = t.resumeSessionId;
     const prevHash = t.queenCtxHash;
+    const prevArchive = Array.isArray(t.compactedArchive) ? [...t.compactedArchive] : undefined;
     const frozen = this.freezeSync(t);
+    if (list[0]?.meta?.compacted === true && Array.isArray(prev) && prev.length > list.length) {
+      const snap = { at: Date.now(), count: prev.length, messages: prev.map((m) => ({ ...m })) };
+      t.compactedArchive = [...(Array.isArray(t.compactedArchive) ? t.compactedArchive : []), snap].slice(-2);
+    }
     this.state.messages[threadId] = list.map((m) => ({ ...m, threadId }));
     t.cliSessions = {};
     if (t.resumeSessionId) t.resumeSessionId = null;
@@ -3023,12 +3033,20 @@ export class StateStore {
       if (prevCli === undefined) delete t.cliSessions; else t.cliSessions = prevCli;
       if (prevResume === undefined) delete t.resumeSessionId; else t.resumeSessionId = prevResume;
       if (prevHash !== undefined) t.queenCtxHash = prevHash;
+      if (prevArchive === undefined) delete t.compactedArchive; else t.compactedArchive = prevArchive;
       this.unfreezeSync(t, frozen);
       throw e;
     }
     this.emit("thread", t);
     this.emit("state", { threadId, messages: this.state.messages[threadId].length });
     return this.state.messages[threadId];
+  }
+
+  /** v2.2.1 (DAT-01): return archived pre-compaction message snapshots for a thread (read-only copy). */
+  getCompactedArchive(threadId) {
+    const t = this.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    return Array.isArray(t.compactedArchive) ? t.compactedArchive.map((s) => ({ ...s, messages: [...(s.messages || [])] })) : [];
   }
 
   // ------------------------------------------------ workers

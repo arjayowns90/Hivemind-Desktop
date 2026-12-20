@@ -570,6 +570,8 @@ export async function startServer({
     if (type === "quota_paused") scheduleResetWake();
     // v1.2.8 Live Folder Sync: a thread whose sync was held back by the active-turn guard syncs as soon as it is idle.
     if (type === "queen_busy" && data?.busy === false && data.threadId) { try { liveSync?.turnFinished(data.threadId); } catch { /* not started yet */ } }
+    // v2.2.1: re-check pending update hold when the final active worker leaves inFlight.
+    if (type === "orchestrator" && data?.phase === "update_recheck") { try { updateGate?.check(); } catch { /* not ready */ } }
   };
   // ---- v1.2 Plugins / Skills / Rules / MCP (filesystem scans are cached for a few seconds) ----
   const activeProjectPath = () => { const pr = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null; return pr?.path || null; };
@@ -1099,7 +1101,10 @@ export async function startServer({
       const safety = await snapshotTree(root);
       if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
       if (!allowBusy && orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
-      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree);
+      const retryPaths = cp.partialRevertAt && Array.isArray(cp.failedFiles) && cp.failedFiles.length
+        ? cp.failedFiles.map((f) => (typeof f === "string" ? f : f?.path)).filter(Boolean)
+        : null;
+      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree, retryPaths?.length ? { onlyPaths: retryPaths } : {});
       const after = await snapshotTree(root);
       let undo = null;
       if (after.ok && after.tree !== safety.tree) {
@@ -1111,8 +1116,13 @@ export async function startServer({
         const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
         patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
       }
-      patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), undoCheckpointId: undo?.checkpointId || null });
-      broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: true });
+      if (out.partial) {
+        // v2.2.1: partial undo leaves failed files retryable instead of marking the checkpoint fully reverted.
+        patchCheckpoint(store, threadId, cp.checkpointId, { partialRevertAt: Date.now(), failedFiles: out.failed || [], undoCheckpointId: undo?.checkpointId || null });
+      } else {
+        patchCheckpoint(store, threadId, cp.checkpointId, { revertedAt: Date.now(), partialRevertAt: null, failedFiles: [], undoCheckpointId: undo?.checkpointId || null });
+      }
+      broadcast("checkpoint", { threadId, checkpointId: cp.checkpointId, reverted: !out.partial, partial: Boolean(out.partial) });
       return { ok: !out.partial, threadId, checkpointId: cp.checkpointId, safetyTree: safety.tree, undoCheckpoint: undo, ...out };
     } finally { undoInFlight.delete(threadId); }
   }
@@ -1351,7 +1361,7 @@ export async function startServer({
         // The plan is rebuilt from the server's own live detection: a client can never route to a missing tool.
         const d = await getDiscovery();
         let plan;
-        try { plan = buildSetupPlan(recommendSetupFromProviders(d.providers), body, { palette: store.state.settings.palette }); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        try { plan = buildSetupPlan(recommendSetupFromProviders(d.providers), body, { palette: store.state.settings.palette, existingPriorities: store.state.priorities }); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
         const out = applySetupPlan(store, plan);
         applySafety();
         return send(res, 200, out);
@@ -1894,7 +1904,15 @@ export async function startServer({
         const body = await readBody(req, 16 * 1024);
         return send(res, 200, store.assignThreadToProject(mm[1], { path: body?.path }));
       }
-      if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) return send(res, 200, store.deleteThread(mm[1]));
+      if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) {
+        const tid = mm[1];
+        const activeW = (store.state?.workers || []).some((w) => w?.threadId === tid && (w.status === "working" || w.status === "queued" || w.status === "starting"));
+        if (orchestrator.isThreadBusy(tid) || activeW) return send(res, 409, { error: "Stop the running work on this thread before deleting it." });
+        return send(res, 200, store.deleteThread(tid));
+      }
+      if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/compacted-archive$/))) {
+        return send(res, 200, { threadId: mm[1], snapshots: store.getCompactedArchive(mm[1]) });
+      }
       if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
       if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) return send(res, 200, store.removeProject(mm[1]));
       // ---- v1.2.2 Context Window Meter & Auto-Compact
@@ -2065,9 +2083,6 @@ export async function startServer({
         }
         if (handoff) {
           prompt += `\n\n## notes.md (attached: ${path.join(handoff.project.path, "notes.md")})\n\`\`\`\`markdown\n${handoff.notes}\n\`\`\`\``;
-          let ticked = 0;
-          try { ticked = markHandedOff(handoff.project.path); } catch { /* notes stay pending */ }
-          broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
         if (browsed) prompt += `\n\n${browsed.block}`;
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
@@ -2075,6 +2090,15 @@ export async function startServer({
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
         const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
         const sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload);
+        if (sub?.error || (!sub?.queued && !sub?.messageId)) {
+          return send(res, sub?.status || 500, { error: String(sub?.error || "message dispatch failed") });
+        }
+        // v2.2.1: mark notes.md handed off ONLY after the message turn was accepted (never drop notes on a 409/error).
+        if (handoff) {
+          let ticked = 0;
+          try { ticked = markHandedOff(handoff.project.path); } catch { /* notes stay pending */ }
+          broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
+        }
         const routedOut = { ...(meta.routed ? { routed: meta.routed } : {}), ...(forked ? { threadId: tid, forkedFromImported: mm[1], thread: store.getThread(tid) } : {}) };
         return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}), ...routedOut });
       }
@@ -2559,6 +2583,12 @@ export async function startServer({
           return send(res, 200, await passwordVault.forOrigin(body?.url || body?.origin || "", { includeSecrets }));
         }
         return send(res, 404, { error: "not found" });
+      }
+      // ---- v2.2.1 (DAT-02): authenticated bounded flush endpoint called by the desktop shell before process-tree exit
+      if (m === "POST" && p === "/api/shutdown") {
+        try { store.flushHandoffs?.(); } catch { /* best effort */ }
+        try { store.flush?.(); } catch { /* best effort */ }
+        return send(res, 200, { ok: true, flushed: true });
       }
       // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
       if (m === "POST" && (p.startsWith("/api/backup/") || p.startsWith("/api/sync/"))) {

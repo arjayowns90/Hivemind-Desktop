@@ -60,7 +60,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   waveEl.innerHTML = Array.from({ length: BARS }, (_, i) => `<i style="--i:${i}"></i>`).join("");
   const bars = [...waveEl.children];
 
-  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", sttEngine: "windows", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, modelsReady: {} };
+  let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, modelsReady: {} };
   let state = "ready"; let held = false; let heldAt = 0; let handsFree = false;
   let ttsMuted = localStorage.getItem("hmd_voice_tts_muted") === "1";
   let stream = null; let audioCtx = null; let analyser = null; let sourceNode = null; let raf = 0; let lastLoud = 0; let idleTimer = 0;
@@ -537,21 +537,34 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     streamer = st;
     st.speakAll(text);
   }
-  /** v2.2.0 Read Aloud: speak any chat reply on demand without opening the mic Voice Bar. */
+  /** v2.2.0 / v2.2.1 Read Aloud (Fix 1 + Fix 2): true 1-to-1 OpenAI TTS when OpenAI key is saved + dedicated Read Aloud voice picker. */
+  let warnedNoOpenAiKey = false;
   function readAloud(id, rawText) {
     const key = String(id || "");
     if (key && readAloudId === key) { stopReadAloud(); return false; }
     const clean = markdownToSpeech(rawText);
     if (!clean) { toast("Nothing to read aloud in this message.", { ms: 2000 }); return false; }
     const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
-    // Read Aloud uses a TTS engine directly (GPT Voice is a live WebRTC mic mode, so Read Aloud uses Edge Online / fallback).
-    const readEnginePref = cfg.ttsEngine === "gpt" ? "edge" : cfg.ttsEngine;
-    const plan = planTts(readEnginePref, { ready: cfg.modelsReady || {}, hasSpeechSynthesis: hasWin });
-    if (plan.notice) toast(plan.notice, { ms: 3400 });
-    if (!plan.engine) { toast("No text-to-speech voice is available on this system.", { error: true }); return false; }
+    const raPref = cfg.readAloudEngine && cfg.readAloudEngine !== "match" ? cfg.readAloudEngine : cfg.ttsEngine;
+    let engine = null;
+    if (raPref === "openai" || raPref === "gpt") {
+      if (cfg.hasOpenAiKey) engine = "openai";
+      else {
+        const fb = planTts("edge", { ready: cfg.modelsReady || {}, hasSpeechSynthesis: hasWin });
+        engine = fb.engine;
+        if (engine === "edge" && (cfg.readAloudEngine === "openai" || !warnedNoOpenAiKey)) {
+          warnedNoOpenAiKey = true;
+          toast("No OpenAI API key saved — reading aloud with free Edge Online.", { ms: 2800 });
+        }
+      }
+    } else {
+      const plan = planTts(raPref, { ready: cfg.modelsReady || {}, hasSpeechSynthesis: hasWin });
+      if (plan.notice) toast(plan.notice, { ms: 3400 });
+      engine = plan.engine;
+    }
+    if (!engine) { toast("No text-to-speech voice is available on this system.", { error: true }); return false; }
     // Keep audio focus continuously held across back-to-back Read Aloud switches (prevents Browser tab resume bounce).
     stopSpeaking({ keepFocus: true });
-    let engine = plan.engine;
     setReadAloudState(key || "__msg__", "loading");
     notifySpeech("read_aloud", true);
     const st = createSentenceStreamer({
@@ -563,10 +576,14 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       },
       dispose: (clip) => { if (clip?.kind === "url") URL.revokeObjectURL(clip.url); },
       onError: (e) => {
-        const next = nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
+        // v2.2.1: only fall back from OpenAI TTS to Edge Online when the key is missing (never silently forward text on runtime errors).
+        const next = engine === "openai"
+          ? (e.data?.needsKey ? "edge" : null)
+          : nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
         if (!next) { toast(`Read Aloud: ${e.message}`, { error: true }); return "stop"; }
         if (e.data?.needsDownload) cfg.modelsReady = { ...cfg.modelsReady, [engine]: false };
-        toast(`${TTS_ENGINE_INFO[engine].label} could not speak (${e.message}) — using the Windows voice.`, { ms: 3600 });
+        const lbl = engine === "openai" ? "OpenAI TTS" : (TTS_ENGINE_INFO[engine]?.label || engine);
+        toast(`${lbl} could not speak (${e.message}) — falling back to ${next === "edge" ? "Edge Online" : "Windows voice"}.`, { ms: 3600 });
         engine = next;
         return "retry";
       },
@@ -748,7 +765,10 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
     let s;
     try { s = await getMic(); } catch (e) { if (compDict === d) { compDict = null; syncDictateBtn(); } toast(`Dictation: ${e.message}`, { error: true }); return; }
-    if (compDict !== d) { releaseMic(); return; }
+    if (compDict !== d || d.closed) {
+      if (!compDict && !held && !handsFree && !connecting && state !== "listening") releaseMic();
+      return;
+    }
     try {
       audioCtx = audioCtx && audioCtx.state !== "closed" ? audioCtx : new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});

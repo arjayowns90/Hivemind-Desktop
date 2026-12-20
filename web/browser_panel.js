@@ -593,8 +593,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     }
     if (origin === lastVaultOrigin) { renderVaultBtn(); return; }
     lastVaultOrigin = origin;
+    originLogins = []; // v2.2.1 (BRW-01): clear prior-origin credentials immediately so stale entries cannot be clicked during async fetch
+    renderVaultBtn();
     const seq = ++vaultReqSeq;
-    api("/api/browser-data/vault/for-origin", { method: "POST", body: { url: origin, includeSecrets: false } })
+    api("/api/browser-data/vault/for-origin", { url: origin, includeSecrets: false })
       .then((res) => {
         if (seq !== vaultReqSeq) return;
         originLogins = Array.isArray(res?.items) ? res.items : [];
@@ -609,9 +611,20 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   async function autofillLoginById(id) {
     if (!usesNative() || !st.running || !id) return;
+    const targetTabId = tabs.activeId;
+    const targetOrigin = lastVaultOrigin;
     try {
-      const rev = await api("/api/browser-data/vault/reveal", { method: "POST", body: { id } });
-      await view.nav("autofill", { query: JSON.stringify({ username: rev.username || "", password: rev.password || "" }) });
+      const rev = await api("/api/browser-data/vault/reveal", { id });
+      // v2.2.1 (BRW-01): re-verify active tab, credential origin, & live tab origin after async reveal so credentials never autofill into another site.
+      let curOrigin = "";
+      let revOrigin = "";
+      try { curOrigin = new URL(front()?.url || "").origin; } catch { curOrigin = ""; }
+      try { revOrigin = rev?.origin ? new URL(rev.origin).origin : ""; } catch { revOrigin = String(rev?.origin || ""); }
+      if (tabs.activeId !== targetTabId || !targetOrigin || curOrigin !== targetOrigin || (revOrigin && revOrigin !== targetOrigin)) {
+        toast("Autofill cancelled — active tab or site changed", { ms: 2200 });
+        return;
+      }
+      await view.nav("autofill", { query: JSON.stringify({ username: rev.username || "", password: rev.password || "", expectedOrigin: targetOrigin }) });
       toast(`🔑 Filled login${rev.username ? ` for ${rev.username}` : ""}`, { ms: 1600 });
     } catch (err) {
       toast(`Autofill failed: ${String(err?.message || err)}`, { error: true });
@@ -649,7 +662,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         action: () => {
           googleProfile = { signedIn: false, name: "", email: "", avatarUrl: "", updatedAt: Date.now() };
           renderProfileBadge();
-          api("/api/browser-data/profile", { method: "POST", body: googleProfile }).catch(() => {});
+          api("/api/browser-data/profile", googleProfile).catch(() => {});
           go("https://accounts.google.com/Logout");
         },
       });
@@ -1387,6 +1400,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const msg = String(e?.message || e || "Browser error");
       patchTab(id, { loading: false });
       if (isAddressError(msg) || !first || view.live.size) { toast(msg, { error: true }); return true; }
+      // v2.2.1 (BRW-02): Private tabs MUST fail closed — never silently fall back to shared persistent picture-mode storage.
+      if (T.tabById(tabs, id)?.private) {
+        toast("Private tabs require the built-in browser view and will not fall back to shared storage.", { error: true, ms: 3600 });
+        return true;
+      }
       console.warn("[browser] native page unavailable, using the hidden browser", msg);
       nativeOn = false; toast("The built-in page view did not start — showing a live picture instead", { ms: 2600 }); render();
       if (active) connect();
@@ -1481,7 +1499,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
           updatedAt: Date.now(),
         };
         renderProfileBadge();
-        api("/api/browser-data/profile", { method: "POST", body: googleProfile }).catch(() => {});
+        api("/api/browser-data/profile", googleProfile).catch(() => {});
       }
     } else if (ev.kind === "pane_middle" && typeof ev.combo === "string") {
       onPaneMiddleClick?.(ev.combo);
@@ -1614,6 +1632,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     initialDefaultHome = false;
     patchTab(tabs.activeId, { loading: true });
     if (usesNative() && await nativeLoad(url)) return true;
+    // v2.2.1 (BRW-02): fail closed for private tabs — never load private tabs in shared persistent picture mode.
+    if (front()?.private) {
+      patchTab(tabs.activeId, { loading: false });
+      toast("Private tabs require the native built-in browser view (blocked shared storage fallback).", { error: true, ms: 3600 });
+      return false;
+    }
     return pictureLoad(url);
   }
   function activateTab(id, opts = { focusPage: true }) {
@@ -1880,6 +1904,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     render();
   }
   async function pictureLoad(url, body = {}) {
+    if (front()?.private) {
+      // v2.2.1 (BRW-02): fail closed inside pictureLoad() too so go() / address bar can never leak a private tab into shared persistent Chromium.
+      toast("Private tabs require native browser mode — blocked fallback to shared session", { error: true, ms: 3400 });
+      patchTab(tabs.activeId, { loading: false });
+      return false;
+    }
     const id = tabs.activeId; const mine = navBusy = ++navCount; pageTab = id; ownerless = null; if (active) connect();
     const s = await call("/api/browser/navigate", { url, ...body }, { apply: () => navBusy === mine && pageTab === id });
     if (navBusy === mine) navBusy = 0;

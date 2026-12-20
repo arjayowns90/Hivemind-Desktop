@@ -187,6 +187,12 @@ Core Audio events on one MTA worker thread.
 - Guard: audio:worker-never-panics
 - Rule: Non-test audio code has no `.unwrap()`, `.expect(` or `Command::new`, runs inside `catch_unwind`, and balances `CoInitializeEx` with `CoUninitialize`.
 
+### AUD-05: Single-audio-source arbitration stays separate and conflict-only
+- Applies-To: web/audio_focus.js, web/browser_panel.js, src-tauri/src/native_browser.rs
+- Guard: audio:single-source-separate
+- Rule: One-audio-source playback arbitration (`web/audio_focus.js`) stays strictly separate from Volume Mixer COM branding (`audio_branding.rs`), registers the incoming owner BEFORE invoking `stopSpeech()` (no synchronous reentrancy), and `MEDIA_PAUSE_JS` only pauses unmuted playing media (`!el.muted`) so muted videos never conflict with audible tabs.
+- Safe-Wrapper: `createAudioFocus()` in `web/audio_focus.js`
+
 ---
 
 ## Mechanism: Startup & Updates
@@ -281,3 +287,58 @@ Core Audio events on one MTA worker thread.
 - Guard: gates:run-guards-wired
 - Rule: Local checks (`scripts/check.mjs`), npm test/build scripts, Tauri `beforeBuildCommand`, GitHub CI workflows, and the publish path of `scripts/publish_release.mjs` all run `node scripts/run_guards.mjs` first (via `runGuardsGate()` in Node scripts) and stop on a non-zero exit so regressions are physically blocked before shipping.
 - Safe-Wrapper: `runGuardsGate()` in `scripts/run_guards.mjs`
+
+### WRK-10: Worktrees are removed only through the non-empty guard
+- Applies-To: server/git_worktrees.mjs, server/orchestrator.mjs
+- Guard: workers:safe-worktree-remove
+- Rule: Automatic cleanup in `server/orchestrator.mjs` removes worktrees only through `worktrees.removeSafe()`, which inspects `diffStat()` first and refuses to remove non-empty or uninspectable worktrees unless `forceDiscard: true` is explicitly passed.
+- Safe-Wrapper: `worktrees.removeSafe()` in `server/git_worktrees.mjs`
+
+### WRK-11: Writable runs never silently fall back to unisolated main writes
+- Applies-To: server/orchestrator.mjs
+- Guard: workers:no-unsafe-main-fallback
+- Rule: When an isolated worktree is required (or a retry resets its worktree) and `worktrees.create()` fails, refuse falling back to `worktree = null` writing straight into the main project folder; writable Direct runs also acquire `activeProjectWrites` to serialize against concurrent main-folder writers.
+
+---
+
+## Mechanism: Data & Isolation
+
+User transcripts, backups, project-scoped drafts, thread sends, and private Browser sessions are protected by explicit
+wrappers so async waits, exits, retries, or fallback paths never lose or leak data.
+
+### DAT-01: Compaction never deletes stored messages
+- Applies-To: server/state_store.mjs, server/index.mjs
+- Guard: data_safety:non-destructive-compaction
+- Rule: Before `setMessages()` replaces a thread's message list with a compacted summary, it archives the pre-compaction transcript in `compactedArchive` (exposed read-only via `GET /api/threads/:id/compacted-archive`) so original turns remain recoverable.
+
+### DAT-02: Every exit path requests a bounded state flush before force-kill
+- Applies-To: src-tauri/src/lib.rs, server/index.mjs
+- Guard: data_safety:bounded-shutdown-flush
+- Rule: `kill_backend()` invokes `flush_backend_before_kill()` (bounded timeout `POST /api/shutdown` with the launch token) before forcing process-tree termination, and `server/index.mjs` flushes pending state on `POST /api/shutdown`.
+- Safe-Wrapper: `flush_backend_before_kill()` in `src-tauri/src/lib.rs`
+
+### DAT-03: Every persistent store is registered in the backup manifest
+- Applies-To: server/backup_sync.mjs
+- Guard: data_safety:backup-stores-manifest
+- Rule: `server/backup_sync.mjs` exports `BACKUP_STORES` (`browser_data.json`, `scheduled_tasks.json`, `workflows.json`, `workflow_runs.json`) and bundles/restores them alongside the database, vault, and managed attachments while staying compatible with v1 legacy backups.
+
+### CTX-01: Sends and dictation pin their owning thread before awaiting
+- Applies-To: web/app.js, web/voice.js
+- Guard: data_safety:thread-pinned-before-await
+- Rule: `sendInner()` captures `origThreadId` before `await voice.stopDictate()` and re-verifies `S.threadId === origThreadId` after both dictation stop and `waitPendingAttachments()`, aborting instead of posting into a newly switched thread.
+
+### CTX-02: Per-project drafts and diff comments stay project-scoped
+- Applies-To: web/plan_panel.js, web/v2_ui_bridge.js, web/app.js
+- Guard: data_safety:project-scoped-drafts
+- Rule: `web/plan_panel.js` parks unsaved `planned.md` drafts per `projectId` (`parkedDrafts`), and `web/v2_ui_bridge.js` namespaces diff comments through `projectScopedKey()` using the active project scope.
+- Safe-Wrapper: `projectScopedKey()` in `web/v2_ui_bridge.js`
+
+### BRW-01: Browser Data API uses flat POST payloads and re-verifies autofill origin
+- Applies-To: web/browser_import_panel.js, web/browser_panel.js
+- Guard: browser_privacy:flat-post-and-origin-check
+- Rule: Browser Import and Password Vault calls to `api()` pass flat JSON payloads (never `{ method: "POST", body: ... }` double-wrapping), and `autofillLoginById()` re-verifies both active tab id and origin after async secret reveal before injecting credentials.
+
+### BRW-02: Private tabs never fall back to persistent storage
+- Applies-To: web/browser_panel.js
+- Guard: browser_privacy:private-tabs-fail-closed
+- Rule: Private Browser tabs fail closed whenever the native isolated WebView2 surface is unavailable — they must never fall back to shared persistent `pictureLoad()` storage.

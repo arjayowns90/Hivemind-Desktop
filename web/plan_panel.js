@@ -133,7 +133,16 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
     root.innerHTML = `<div class="plan-wrap">${head}${addBar}<div class="plan-list">${body}</div></div>`;
   }
 
-  function enterRaw() { mode = "raw"; dirtyRaw = state.raw; rawBase = state.raw; rawProjectId = state.projectId; conflict = null; }
+  const parkedDrafts = new Map(); // v2.2.1 (CTX-02): projectId -> { raw, base } parked across project switches
+  function enterRaw() {
+    mode = "raw";
+    const parked = state.projectId ? parkedDrafts.get(state.projectId) : null;
+    if (parked && state.projectId) parkedDrafts.delete(state.projectId);
+    dirtyRaw = parked ? parked.raw : state.raw;
+    rawBase = parked ? parked.base : state.raw;
+    rawProjectId = state.projectId;
+    conflict = null;
+  }
   function isRawDirty() { return mode === "raw" && dirtyRaw !== rawBase; }
   async function confirmLeaveRaw(targetLabel = "switch to Checklist") {
     if (!isRawDirty()) return true;
@@ -146,15 +155,24 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
     }));
   }
 
-  function applyData(next, { saved = false } = {}) {
+  function applyData(next, { saved = false, savedProjectId = null } = {}) {
     const prevProject = state.projectId;
+    if (saved) {
+      const donePid = savedProjectId || rawProjectId || state.projectId;
+      if (donePid) parkedDrafts.delete(donePid);
+    }
     state = next && typeof next === "object"
       ? { exists: Boolean(next.exists), projectId: next.projectId || null, projectName: next.projectName || null, waves: Array.isArray(next.waves) ? next.waves : [], current: next.current || null, raw: String(next.raw || "") }
       : { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
     if (mode === "raw" && !saved) {
-      // v1.2.26 audit: another project was selected while the Markdown editor was open: drop the old project's draft
-      // (before, Save wrote project A's text into project B's planned.md).
-      if (state.projectId !== rawProjectId || state.projectId !== prevProject) { mode = "list"; dirtyRaw = state.raw; rawBase = ""; rawProjectId = null; conflict = null; render(); }
+      // v1.2.26 / v2.2.1 (CTX-02): another project was selected while editing — park the old project's unsaved draft
+      // under its own projectId (never write project A's text into project B, and restore if the user switches back).
+      if (state.projectId !== rawProjectId || state.projectId !== prevProject) {
+        if (rawProjectId && dirtyRaw !== rawBase) parkedDrafts.set(rawProjectId, { raw: dirtyRaw, base: rawBase });
+        const restored = state.projectId ? parkedDrafts.get(state.projectId) : null;
+        if (restored) { parkedDrafts.delete(state.projectId); dirtyRaw = restored.raw; rawBase = restored.base; rawProjectId = state.projectId; conflict = null; render(); }
+        else { mode = "list"; dirtyRaw = state.raw; rawBase = ""; rawProjectId = null; conflict = null; render(); }
+      }
       // Same project (a bee finished / planned event): keep the textarea untouched so typing, caret & undo survive.
       return;
     }
@@ -184,6 +202,7 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
             render();
           } else {
             if (!(await confirmLeaveRaw("switch to Checklist"))) return;
+            if (rawProjectId || state.projectId) parkedDrafts.delete(rawProjectId || state.projectId);
             mode = nextMode;
             dirtyRaw = state.raw;
             conflict = null;
@@ -219,6 +238,7 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
       }
       if (e.target.closest("[data-plan-cancel]")) {
         if (!(await confirmLeaveRaw("leave the Markdown editor"))) return;
+        if (rawProjectId || state.projectId) parkedDrafts.delete(rawProjectId || state.projectId);
         mode = "list"; dirtyRaw = state.raw; conflict = null; render(); return;
       }
       if (e.target.closest("[data-plan-reload]")) {
@@ -251,10 +271,11 @@ export function createPlanPanel(root, { api, getProjectId, onData = () => {}, to
         const ta = root.querySelector("#planRawTa");
         const content = ta ? ta.value : dirtyRaw;
         dirtyRaw = content; saving = true; render();
+        const savePid = rawProjectId || state.projectId || getProjectId?.();
         try {
-          const r = await api("/api/planned/save", { projectId: rawProjectId || state.projectId || getProjectId?.(), content, expectedRaw: rawBase });
+          const r = await api("/api/planned/save", { projectId: savePid, content, expectedRaw: rawBase });
           saving = false; mode = "list";
-          applyData(r, { saved: true }); onData(state);
+          applyData(r, { saved: true, savedProjectId: savePid }); onData(state);
           toast("Saved planned.md", { ms: 1800 });
         } catch (err) {
           saving = false;

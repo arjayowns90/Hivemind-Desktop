@@ -771,8 +771,11 @@ export function permissionCardHtml(m, mi = 0) {
     return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card perm-${p.status === "allowed" ? "allowed" : "denied"}" role="group" aria-label="${e(ui.kind)} request">${head}<div class="perm-done">${done}</div></section></div>`;
   }
   const id = e(m.id);
+  const isEndNowConfirm = p.kind === "switch_protocol" && p.protocol === "end_now" && p.userEndNow === true;
   const once = p.kind === "switch_protocol" || p.kind === "shell_run" ? "" : `<button type="button" class="btn sm primary" data-perm-msg="${id}" data-perm-decision="once">Allow once</button>`;
-  const always = `<button type="button" class="btn sm${once ? "" : " primary"}" data-perm-msg="${id}" data-perm-decision="always">${e(ui.always)}</button>`;
+  const alwaysLabel = isEndNowConfirm ? "Stop all bees (END NOW)" : ui.always;
+  const alwaysCls = isEndNowConfirm ? "btn sm danger" : `btn sm${once ? "" : " primary"}`;
+  const always = `<button type="button" class="${alwaysCls}" data-perm-msg="${id}" data-perm-decision="always">${e(alwaysLabel)}</button>`;
   const deny = `<button type="button" class="btn sm ghost" data-perm-msg="${id}" data-perm-decision="deny">Deny</button>`;
   return `<div class="msg perm-row" data-mi="${mi}"><section class="perm-card" role="group" aria-label="${e(ui.kind)} request">${head}${detail}${pathRow}<div class="perm-actions">${once}${always}${deny}</div></section></div>`;
 }

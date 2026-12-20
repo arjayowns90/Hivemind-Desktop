@@ -116,8 +116,7 @@ export function mountBrowserImportPanel(container) {
       render();
       try {
         const res = await api("/api/browser-data/import", {
-          method: "POST",
-          body: { browsers: [...selectedBrowsers], bookmarks: importBm, history: importHist },
+          browsers: [...selectedBrowsers], bookmarks: importBm, history: importHist,
         });
         const parts = [];
         if (importBm) {
@@ -150,8 +149,7 @@ export function mountBrowserImportPanel(container) {
         try {
           const text = await f.text();
           const res = await api("/api/browser-data/vault/import-csv", {
-            method: "POST",
-            body: { csv: text, sourceLabel: f.name || "CSV import" },
+            csv: text, sourceLabel: f.name || "CSV import",
           });
           const msg = `Imported ${res.added || 0} login${res.added === 1 ? "" : "s"}`
             + (res.skipped ? `, ${res.skipped} exact duplicate${res.skipped === 1 ? "" : "s"} skipped` : "")
@@ -174,12 +172,9 @@ export function mountBrowserImportPanel(container) {
       const fd = new FormData(addForm);
       try {
         await api("/api/browser-data/vault/entry", {
-          method: "POST",
-          body: {
-            url: String(fd.get("url") || "").trim(),
-            username: String(fd.get("username") || "").trim(),
-            password: String(fd.get("password") || ""),
-          },
+          url: String(fd.get("url") || "").trim(),
+          username: String(fd.get("username") || "").trim(),
+          password: String(fd.get("password") || ""),
         });
         addOpen = false;
         toast("Saved login to encrypted vault", { ms: 2000 });
@@ -202,7 +197,7 @@ export function mountBrowserImportPanel(container) {
         const id = b.dataset.biReveal;
         if (revealed.has(id)) { revealed.delete(id); render(); return; }
         try {
-          const r = await api("/api/browser-data/vault/reveal", { method: "POST", body: { id } });
+          const r = await api("/api/browser-data/vault/reveal", { id });
           revealed.set(id, r.password || "");
           render();
         } catch (err) {
@@ -215,7 +210,7 @@ export function mountBrowserImportPanel(container) {
       b.onclick = async () => {
         const id = b.dataset.biCopy;
         try {
-          const r = await api("/api/browser-data/vault/reveal", { method: "POST", body: { id } });
+          const r = await api("/api/browser-data/vault/reveal", { id });
           await navigator.clipboard.writeText(r.password || "");
           toast("Password copied to clipboard", { ms: 1600 });
         } catch (err) {

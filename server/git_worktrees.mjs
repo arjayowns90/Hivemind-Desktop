@@ -335,5 +335,32 @@ export function createWorktreeManager({ dataDir }) {
     return { ok: true, workerId, branch, removedWorktree, deletedBranch };
   }
 
-  return { baseDir, list, find, create, diff, diffStat, commitSnapshot, merge, remove, pruneClean };
+  /**
+   * v2.2.1 (WRK-10): Safe worktree removal wrapper. Inspects `diffStat()` first and REFUSES to remove any non-empty
+   * or uninspectable worktree unless `forceDiscard: true` is explicitly passed. Only verified-empty or already-merged
+   * clean worktrees are removed automatically.
+   */
+  async function removeSafe(projectPath, workerId, { forceDiscard = false } = {}) {
+    if (!forceDiscard) {
+      let ds = null;
+      try { ds = await diffStat(projectPath, workerId); } catch { ds = null; }
+      if (!ds) return { ok: false, removed: false, preserved: true, reason: "worktree diff uninspectable — preserved" };
+      if (!ds.empty) {
+        let merged = false;
+        try {
+          const root = await needRoot(projectPath);
+          const { wt } = await find(projectPath, workerId);
+          if (wt) {
+            const clean = await git(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
+            merged = clean.ok && !clean.stdout.trim() && (await git(["merge-base", "--is-ancestor", branchFor(workerId), "HEAD"], { cwd: root })).ok;
+          }
+        } catch { merged = false; }
+        if (!merged) return { ok: false, removed: false, preserved: true, reason: "worktree has unmerged edits — preserved", files: ds.files };
+      }
+    }
+    const r = await remove(projectPath, workerId);
+    return { ...r, removed: true, preserved: false };
+  }
+
+  return { baseDir, list, find, create, diff, diffStat, commitSnapshot, merge, remove, removeSafe, pruneClean };
 }

@@ -787,6 +787,7 @@ export function createStreamParser(kind) {
     if (!s) return [];
     let ev;
     try { ev = JSON.parse(s); } catch { steps.push({ type: "raw", text: s }); texts.push(s); return [{ type: "raw", text: s }]; }
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) return [];
     const out = [];
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
     if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }

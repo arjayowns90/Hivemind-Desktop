@@ -29,7 +29,8 @@ export const MECHANISM_KEYWORDS = Object.freeze({
   Audio: ["audio", "volume mixer", "sound", "audio session"],
   "Startup & Updates": ["splash", "startup", "boot", "updater", "update installer", "installer", "nsis", "handoff", "reveal", "auto-update"],
   Settings: ["setting", "settings", "hardware acceleration", "aspect ratio", "layout profile", "preferences"],
-  Workers: ["orchestrator", "worker prompt", "worker brief", "completion gate", "completion audit", "guard suite", "design rules", "design_rules", "run_guards", "queen bee"],
+  Workers: ["orchestrator", "worker prompt", "worker brief", "completion gate", "completion audit", "guard suite", "design rules", "design_rules", "run_guards", "queen bee", "worktree", "worktrees"],
+  "Data & Isolation": ["backup", "restore", "compact", "compaction", "shutdown", "flush", "vault", "browser-data", "browser import", "private tab", "incognito", "autofill", "diff comment", "draft", "planned.md"],
 });
 
 const MAX_RULES = 16;
@@ -210,7 +211,7 @@ export function formatDesignRulesBlock(match, { taskType = "code", mechanisms = 
       if (r.safeWrapper) lines.push(`  Safe wrapper: ${r.safeWrapper}`);
     }
   } else {
-    const names = mechanisms.length ? mechanisms.join(", ") : "Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers";
+    const names = mechanisms.length ? mechanisms.join(", ") : "Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation";
     lines.push(`## Design rules (${DESIGN_RULES_DOC})`);
     lines.push(`No mechanism rule matched your files. Before touching ${names} code, read that '## Mechanism:' section first.`);
   }

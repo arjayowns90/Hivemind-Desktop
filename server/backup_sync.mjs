@@ -187,6 +187,89 @@ function defaultVaultExport(dataDir) {
 }
 
 /** Build the encrypted container in memory: { container, header }. */
+/** v2.2.1 (DAT-03): Registered persistent data stores included in encrypted backups (legacy v1 restores stay valid). */
+export const BACKUP_STORES = Object.freeze(["browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json"]);
+const BACKUP_ATT_MAX_BYTES = 25 * 1024 * 1024; // cap managed attachments bundle to 25 MB safely
+
+function collectBackupExtras(dir) {
+  const stores = {};
+  for (const name of BACKUP_STORES) {
+    const p = path.join(dir, name);
+    try { if (fs.existsSync(p) && fs.statSync(p).isFile()) stores[name] = fs.readFileSync(p, "utf8"); } catch { /* skip unreadable */ }
+  }
+  const attachments = [];
+  const skippedAttachments = [];
+  const attDir = path.join(dir, "attachments");
+  let attTotal = 0;
+  try {
+    if (fs.existsSync(attDir) && fs.statSync(attDir).isDirectory()) {
+      for (const f of fs.readdirSync(attDir).sort()) {
+        if (!/^[\w.-]{1,120}$/.test(f)) continue;
+        try {
+          const fp = path.join(attDir, f);
+          const st = fs.statSync(fp);
+          if (!st.isFile()) continue;
+          if (attTotal + st.size > BACKUP_ATT_MAX_BYTES) {
+            skippedAttachments.push({ name: f, reason: "exceeds_25mb_cap", size: st.size });
+            continue;
+          }
+          attTotal += st.size;
+          attachments.push({ name: f, base64: fs.readFileSync(fp).toString("base64") });
+        } catch (e) {
+          skippedAttachments.push({ name: f, reason: String(e?.code || "read_error") });
+        }
+      }
+    }
+  } catch { /* ignore missing attachments dir */ }
+  return { manifestVersion: 2, stores, attachments, ...(skippedAttachments.length ? { skippedAttachments } : {}) };
+}
+
+function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.now() } = {}) {
+  if (!extras || typeof extras !== "object") return { restoredStores: [], restoredAttachments: 0, extraErrors: [] };
+  const restoredStores = [];
+  const extraErrors = [];
+  // Pre-validate all JSON stores before touching disk
+  const validStores = [];
+  if (extras.stores && typeof extras.stores === "object") {
+    for (const name of BACKUP_STORES) {
+      if (typeof extras.stores[name] !== "string") continue;
+      try {
+        JSON.parse(extras.stores[name]);
+        validStores.push([name, extras.stores[name]]);
+      } catch {
+        extraErrors.push({ target: name, error: "invalid JSON in backup" });
+      }
+    }
+  }
+  for (const [name, raw] of validStores) {
+    const dest = path.join(dir, name);
+    try {
+      if (backupExisting && fs.existsSync(dest)) {
+        try { fs.copyFileSync(dest, `${dest}.pre-restore-${stamp}.bak`); } catch { /* best-effort pre-restore copy */ }
+      }
+      writeFileAtomic(dest, Buffer.from(raw, "utf8"));
+      restoredStores.push(name);
+    } catch (e) {
+      extraErrors.push({ target: name, error: String(e?.message || e) });
+    }
+  }
+  let restoredAttachments = 0;
+  if (Array.isArray(extras.attachments) && extras.attachments.length) {
+    const attDir = path.join(dir, "attachments");
+    fs.mkdirSync(attDir, { recursive: true });
+    for (const a of extras.attachments) {
+      if (!a || typeof a.name !== "string" || !/^[\w.-]{1,120}$/.test(a.name) || typeof a.base64 !== "string") continue;
+      try {
+        writeFileAtomic(path.join(attDir, a.name), Buffer.from(a.base64, "base64"));
+        restoredAttachments++;
+      } catch (e) {
+        extraErrors.push({ target: `attachments/${a.name}`, error: String(e?.message || e) });
+      }
+    }
+  }
+  return { restoredStores, restoredAttachments, extraErrors };
+}
+
 async function buildEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, now = Date.now } = {}) {
   validatePassword(password);
   const dir = assertLocalPath(dataDir, "dataDir");
@@ -213,11 +296,13 @@ async function buildEncryptedBackup({ dataDir, password, includeVault = true, de
     appVersion: String(appVersion || "").slice(0, 64),
   };
   const headerBytes = Buffer.from(canonicalJson(header), "utf8");
+  const extras = collectBackupExtras(dir);
   const bundle = {
     sourceType: src.sourceType,
     ...(src.sourceType === "sqlite" ? { dbBase64: src.dbBytes.toString("base64") } : { stateJson: src.stateJson }),
     vault,
-    meta: { createdAt, deviceId: header.deviceId, revision: header.revision },
+    extras,
+    meta: { createdAt, deviceId: header.deviceId, revision: header.revision, manifestVersion: 2 },
   };
   const plain = Buffer.from(JSON.stringify(bundle), "utf8");
   const gz = zlib.gzipSync(plain);
@@ -372,7 +457,8 @@ export async function applyRestorePayload({ dataDir, bundle, backupExisting = tr
       writeFileAtomic(statePath, Buffer.from(stateText, "utf8"));
     }
   } finally { rmDbFiles(tmp); }
-  return { targetStorage: target, preRestoreBackups };
+  const extraOut = restoreBackupExtras(dir, bundle.extras, { backupExisting, stamp: ts });
+  return { targetStorage: target, preRestoreBackups, ...extraOut };
 }
 
 /** Decrypt, verify and restore a `.hmdbackup` into dataDir (offline: nothing may hold the database open). */

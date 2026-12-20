@@ -599,17 +599,17 @@ describe("encrypted key store", () => {
 // ============================================================ voice agent
 describe("voice agent", () => {
   test("voice settings: realtime | local, models, autoMuteSec 5..300, push-to-talk key; M2 settings migrate", async () => {
-    assert.deepEqual(migrateVoice({ mode: "openai", pushToTalk: false, autoMuteSec: 0 }), { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: false, pushToTalkKey: "Space", autoMuteSec: 5, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true }); // v1.2.34 + v1.3.0 + v2.2.0 voice fields
-    assert.deepEqual(normalizeUiSettings({ voice: {} }).voice, { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
+    assert.deepEqual(migrateVoice({ mode: "openai", pushToTalk: false, autoMuteSec: 0 }), { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: false, pushToTalkKey: "Space", autoMuteSec: 5, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true }); // v1.2.34 + v1.3.0 + v2.2.0 + v2.2.1 voice fields
+    assert.deepEqual(normalizeUiSettings({ voice: {} }).voice, { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
     const d = tmp("voice-migrate");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify({ settings: { voice: { mode: "openai", pushToTalk: true, autoMuteSec: 600 } } }));
-    assert.deepEqual(new StateStore({ dataDir: d, swarmStatePath: path.join(d, "s.json") }).state.settings.voice, { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 300, ttsEngine: "gpt", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
+    assert.deepEqual(new StateStore({ dataDir: d, swarmStatePath: path.join(d, "s.json") }).state.settings.voice, { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 300, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
     const app = await bootServer();
     const { get, post } = json(app.url);
     try {
       const s0 = await get("/api/voice/status");
-      // v1.2.34 / v1.3.0 / v2.2.0 engine + mic + audio-focus fields are checked in their dedicated suites
-      const { ttsEngine, sttEngine, edgeVoice, inputDeviceId, autoReadAloud, singleAudioAutoPause, ttsEngines, sttEngines, edgeVoices, streamingStt, modelsReady, ...legacy } = s0;
+      // v1.2.34 / v1.3.0 / v2.2.0 / v2.2.1 engine + mic + read-aloud + audio-focus fields are checked in their dedicated suites
+      const { ttsEngine, readAloudEngine, sttEngine, edgeVoice, inputDeviceId, autoReadAloud, singleAudioAutoPause, ttsEngines, readAloudEngines, sttEngines, edgeVoices, streamingStt, modelsReady, ...legacy } = s0;
       assert.equal(ttsEngine, "gpt"); assert.equal(sttEngine, "windows"); assert.equal(inputDeviceId, ""); assert.ok(edgeVoice && ttsEngines && sttEngines && edgeVoices && streamingStt && modelsReady);
       assert.deepEqual({ ...legacy, keyProtector: undefined }, { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, hasAnthropicKey: false, toolNames: ["send_to_queen", "get_hive_status", "set_protocol", "switch_project"], realtimeModels: ["gpt-realtime-mini", "gpt-realtime"], keyProtector: undefined });
       const s1 = await (await post("/api/voice/settings", { mode: "local", realtimeModel: "gpt-realtime", autoMuteSec: 45, pushToTalkKey: "F8" })).json();

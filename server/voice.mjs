@@ -5,7 +5,7 @@
 //    short plain-English sentence that GPT Voice (or the local TTS fallback) reads back aloud.
 import { PROTOCOLS } from "./router.mjs";
 import crypto from "node:crypto";
-import { REALTIME_MODELS, TTS_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
+import { REALTIME_MODELS, TTS_ENGINES, READ_ALOUD_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
 import { redactSecrets } from "./keystore.mjs";
 import { edgeSynthesize, EDGE_VOICES } from "./edge_tts.mjs";
 import { OFFLINE_TTS, OFFLINE_STT, STREAMING_STT } from "./voice_models.mjs";
@@ -22,6 +22,7 @@ export const OPENAI_REALTIME_SESSIONS_URL = "https://api.openai.com/v1/realtime/
 export const OPENAI_REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"; // GA, tried first
 export const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls"; // GA WebRTC SDP exchange
 export const OPENAI_REALTIME_BETA_URL = "https://api.openai.com/v1/realtime"; // beta WebRTC SDP exchange (?model=)
+export const OPENAI_TTS_URL = "https://api.openai.com/v1/audio/speech"; // v2.2.1: true 1-to-1 OpenAI TTS for Read Aloud when OpenAI key is saved
 export const VOICE_TOOL_NAMES = Object.freeze(["send_to_queen", "get_hive_status", "set_protocol", "switch_project"]);
 const PROTOCOL_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -96,8 +97,8 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     const v = voiceSettings(); const k = keystore.status();
     return {
       mode: v.mode, realtimeModel: v.realtimeModel, autoMuteSec: v.autoMuteSec, pushToTalkKey: v.pushToTalkKey, pushToTalk: v.pushToTalk, hasOpenAiKey: k.hasOpenAiKey, hasAnthropicKey: k.hasAnthropicKey, toolNames: [...VOICE_TOOL_NAMES], realtimeModels: [...REALTIME_MODELS], keyProtector: keystore.protector,
-      // v1.2.34 engine switchers + which offline engines are downloaded and ready
-      ttsEngine: v.ttsEngine, sttEngine: v.sttEngine, edgeVoice: v.edgeVoice, inputDeviceId: v.inputDeviceId || "", ttsEngines: [...TTS_ENGINES], sttEngines: [...STT_ENGINES], edgeVoices: [...EDGE_VOICES],
+      // v1.2.34 / v2.2.1 engine switchers + dedicated Read Aloud voice + which offline engines are downloaded and ready
+      ttsEngine: v.ttsEngine, readAloudEngine: v.readAloudEngine, sttEngine: v.sttEngine, edgeVoice: v.edgeVoice, inputDeviceId: v.inputDeviceId || "", autoReadAloud: Boolean(v.autoReadAloud), singleAudioAutoPause: v.singleAudioAutoPause !== false, ttsEngines: [...TTS_ENGINES], readAloudEngines: [...READ_ALOUD_ENGINES], sttEngines: [...STT_ENGINES], edgeVoices: [...EDGE_VOICES],
       streamingStt: [...STREAMING_STT], modelsReady: models ? models.readyMap() : {},
     };
   }
@@ -105,7 +106,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
   async function updateSettings(body = {}) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw httpError(400, "voice settings must be an object");
     const patch = {};
-    for (const k of ["mode", "realtimeModel", "autoMuteSec", "pushToTalkKey", "pushToTalk", "ttsEngine", "sttEngine", "edgeVoice", "inputDeviceId", "voiceInputDeviceId"]) if (k in body) patch[k] = body[k];
+    for (const k of ["mode", "realtimeModel", "autoMuteSec", "pushToTalkKey", "pushToTalk", "ttsEngine", "readAloudEngine", "sttEngine", "edgeVoice", "inputDeviceId", "voiceInputDeviceId", "autoReadAloud", "singleAudioAutoPause"]) if (k in body) patch[k] = body[k];
     for (const k of Object.keys(body)) if (/key$/i.test(k) && k !== "pushToTalkKey") throw httpError(400, "API keys are saved with POST /api/voice/key, never in settings");
     store.updateSettings({ voice: patch });
     return status();
@@ -303,7 +304,35 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     if (!text) throw httpError(400, "text is required");
     if (text.length > TTS_MAX_CHARS) throw httpError(400, `text too long (max ${TTS_MAX_CHARS} characters per sentence)`);
     const v = voiceSettings();
-    const engine = body.engine ?? (v.ttsEngine === "gpt" ? "edge" : v.ttsEngine);
+    let engine = body.engine ?? (v.ttsEngine === "gpt" ? "gpt" : v.ttsEngine);
+    if (engine === "openai" || engine === "gpt") {
+      const apiKey = await keystore.getKey("openaiApiKey");
+      if (!apiKey) {
+        if (body.engine === "openai") {
+          throw httpError(400, "No OpenAI API key saved — add one in Settings › Voice or pick Edge Online.", { needsKey: true, fallback: "edge" });
+        }
+        engine = "edge"; // GPT Voice default without an OpenAI key gracefully falls back to Edge Online
+      } else {
+        try {
+          const resp = await fetchImpl(OPENAI_TTS_URL, {
+            method: "POST",
+            headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: "gpt-4o-mini-tts", voice: "coral", input: text, response_format: "mp3" }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!resp.ok) {
+            const raw = await resp.text().catch(() => "");
+            throw httpError(resp.status >= 500 ? 502 : resp.status, redactSecrets(`OpenAI TTS HTTP ${resp.status}: ${raw.slice(0, 200)}`, [apiKey]), { fallback: "edge" });
+          }
+          const audio = Buffer.from(await resp.arrayBuffer());
+          if (!audio.length) throw httpError(502, "OpenAI TTS returned empty audio", { fallback: "edge" });
+          return { audio, mime: "audio/mpeg", engine: "openai" };
+        } catch (e) {
+          if (e?.status) throw e;
+          throw httpError(502, redactSecrets(String(e?.message || e), [apiKey]), { fallback: "edge" });
+        }
+      }
+    }
     if (engine === "edge") {
       try {
         const r = await edgeSynth(text, { voice: typeof body.voice === "string" ? body.voice : v.edgeVoice });

@@ -3853,6 +3853,10 @@ async function sendInner({ now = false } = {}) {
   }
   spellCtl.flushBeforeSend();
   if (!await waitPendingAttachments(S.attachments)) return;
+  if (origThreadId && S.threadId !== origThreadId) {
+    toast("Send cancelled — chat changed while uploading attachments", { ms: 2600 });
+    return; // v2.2.1 (CTX-01): thread changed while attachments were uploading
+  }
   const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
   const text = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n")
     || (S.attachments.some((a) => a.localRef) ? "See linked local file(s)." : S.attachments.length ? "See attached images." : "");
@@ -3900,6 +3904,8 @@ function composerAfterSend(sentDraft) {
 }
 /** After a message was accepted: toasts, clear the composer + its attachments, refresh and scroll. */
 async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null } = {}) {
+  // v2.2.1: clear visible warning badge/notice when manual routing overrides a SAVE or capped model (no extra click).
+  if (sent?.routed?.saveOverride) toast(`⚠ Manual override — running on ${sent.routed.providerLabel || sent.routed.providerId || "SAVE model"} (SAVE / capped)`, { ms: 3400 });
   if (sent?.now && sent.mode !== "idle") { chatNotice(sentNowToast(sent)); loadQueue(S.threadId); }
   // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
   if (sent?.queued) { const dm = currentThread()?.directModel; chatNotice(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`); loadQueue(S.threadId); }
@@ -4280,7 +4286,7 @@ $("#diffFileList").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-path]"); if (li) showDiff(li.dataset.path === diffFile ? null : li.dataset.path);
 });
 $("#diffRefresh").onclick = () => loadDiffs();
-try { attachDiffComments($("#view-diffs"), { storage: globalThis.localStorage || null, persistKey: "hmd_diff_comments", getFile: () => diffFile, // v2.0.0 Int 4A
+try { attachDiffComments($("#view-diffs"), { storage: globalThis.localStorage || null, persistKey: "hmd_diff_comments", getScope: () => currentProjectId() || "global", getFile: () => diffFile, // v2.0.0 Int 4A + v2.2.1 CTX-02 project scoping
   onSend: (prompt) => { const c = $("#composer"); c.value = c.value.trim() ? `${c.value}\n\n${prompt}` : prompt; setTab("chat"); autosizeComposer(); c.focus(); } }); } catch (e) { console.warn("[v2] diff comments", e); }
 $("#diffStaged").onchange = () => loadDiffs();
 $("#diffMode").addEventListener("click", (e) => {

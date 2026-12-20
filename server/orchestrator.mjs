@@ -1066,8 +1066,9 @@ export class Orchestrator {
       const change = this.typedProtocolChange(options);
       if (change?.protocol === "end_now") {
         const msg = this.store.addMessage(threadId, { role: "user", text, meta });
-        this.chatProtocolSwitch(threadId, options);
-        return { queued: false, messageId: msg.id };
+        const sw = this.chatProtocolSwitch(threadId, options);
+        if (sw?.pendingConfirm) this.offerEndNowConfirm(threadId);
+        return { queued: false, messageId: msg.id, ...(sw?.pendingConfirm ? { pendingConfirm: true } : {}) };
       }
       if (change) { this.chatProtocolSwitch(threadId, options); options = { ...options, protocolApplied: true }; }
       const item = this.newQueueItem({ text, prompt, meta, options });
@@ -2187,14 +2188,21 @@ export class Orchestrator {
       const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
-      const cleanupWorktree = async () => {
-        if (!worktree || !this.worktrees || !project?.path) return;
-        // v1.3.20: never auto-delete a reused worktree that holds an earlier round's unmerged edits.
-        if (worktree.reused) { worktree = null; return; }
+      const cleanupWorktree = async ({ forceDiscard = false } = {}) => {
+        if (!worktree || !this.worktrees || !project?.path) return { removed: false };
+        // v1.3.20 / v2.2.1 (WRK-10): never auto-delete a reused, non-empty, or uninspectable worktree.
+        if (worktree.reused) { worktree = null; return { removed: false, preserved: true }; }
         const ownerId = worktree.ownerId || workerId;
-        try { await this.worktrees.remove(project.path, ownerId); } catch { /* best effort */ }
-        this.safeUpsertWorker({ id: workerId, worktreeRemovedAt: Date.now() });
-        worktree = null;
+        let out = { removed: false, preserved: true };
+        try {
+          if (typeof this.worktrees.removeSafe === "function") out = await this.worktrees.removeSafe(project.path, ownerId, { forceDiscard });
+          else { await this.worktrees.remove(project.path, ownerId); out = { removed: true, preserved: false }; }
+        } catch { /* preserve on error */ }
+        if (out?.removed) {
+          this.safeUpsertWorker({ id: workerId, worktreeRemovedAt: Date.now() });
+          worktree = null;
+        }
+        return out;
       };
       const bail = async () => {
         await cleanupWorktree();
@@ -2303,11 +2311,12 @@ export class Orchestrator {
             const otherDirectWriter = Boolean(writes && projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
             const wtAllowed = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
             const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter || singleWritableReuse);
+            let wtCreateFailed = false;
             if (wantsWt) {
               if (singleWritableReuse && reuseWorktree?.path && fs.existsSync(reuseWorktree.path)) {
                 worktree = { ...reuseWorktree, reused: true, ownerId: reuseWorktree.ownerId || reuseWorktree.workerId || workerId };
               } else {
-                try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
+                try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; wtCreateFailed = true; }
                 if (worktree) worktree = { ...worktree, ownerId: workerId };
               }
               if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: worktree.ownerId || workerId, reused: Boolean(worktree.reused), projectId: project.id || null, createdAt: worktree.createdAt } });
@@ -2316,6 +2325,17 @@ export class Orchestrator {
                 release(); blocked(item, workerId, "protocol end_now: no new work"); return;
               }
               if (stopRequested()) { await bail(); return; }
+            }
+            if (wantsWt && !worktree && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter)) {
+              // v2.2.1 (WRK-11): worktrees.create() returns null on git failures (not only throws); verify whether
+              // this is a real git repo and block rather than silently writing straight into the main project tree.
+              let isGitRepo = wtCreateFailed;
+              if (!isGitRepo && typeof this.worktrees?.list === "function") {
+                try { const lr = await this.worktrees.list(project.path); isGitRepo = Boolean(lr && !lr.noGit && lr.root); } catch { isGitRepo = true; }
+              }
+              if (isGitRepo) {
+                release(); blocked(item, workerId, "could not create isolated git worktree — blocked unsafe write to main tree"); return;
+              }
             }
             if (writes && !worktree && otherDirectWriter) {
               // Non-git folder or useGitWorktrees=false: serialize direct writers on the same project.path.
@@ -2369,12 +2389,24 @@ export class Orchestrator {
         // - "quota": switch immediately to the next eligible non-SAVE provider.
         // - "error": do not retry or switch models — report back to Queen Bee.
         const canAutoRecover = () => !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
+        let retryAttempt = 0;
         const resetAttemptWorktree = async () => {
-          if (worktree && !worktree.reused && this.worktrees && project?.path) {
-            await cleanupWorktree();
-            try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; }
-            if (worktree) { worktree = { ...worktree, ownerId: workerId }; this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: workerId, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null }); }
+          if (!worktree || worktree.reused || !this.worktrees || !project?.path) return true;
+          const prevWt = worktree;
+          const cl = await cleanupWorktree();
+          // v2.2.1 (WRK-10 / WRK-11): if the failed attempt already produced edits, preserve its worktree under its
+          // existing branch and isolate the retry in a fresh branch id; if creation fails, refuse main-tree fallback.
+          retryAttempt++;
+          const nextOwnerId = `${workerId}_r${retryAttempt}`;
+          let fresh = null;
+          try { fresh = await this.worktrees.create(project.path, nextOwnerId, baseRef ? { baseRef } : {}); } catch { fresh = null; }
+          if (!fresh) {
+            worktree = prevWt;
+            return false;
           }
+          worktree = { ...fresh, ownerId: nextOwnerId };
+          this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: nextOwnerId, projectId: project.id || null, createdAt: worktree.createdAt }, worktreeRemovedAt: null });
+          return true;
         };
         const failureKind = classifyWorkerFailure(res);
         if ((failureKind === "stall" || failureKind === "spawn_error") && canAutoRecover()) {
@@ -2383,8 +2415,8 @@ export class Orchestrator {
           if (sameStillEligible) {
             const retryReason = oneLine(res.error || (failureKind === "stall" ? "stalled: no output" : "transient spawn error"), 160);
             const prevUsage = res.usage;
-            await resetAttemptWorktree();
-            if (canAutoRecover()) {
+            const wtReady = await resetAttemptWorktree();
+            if (wtReady && canAutoRecover()) {
             const retryItem = failureKind === "stall"
               ? { ...item, task: `${item.task || ""}\n\n[Retry note: the previous attempt timed out after silence. Keep long commands/benchmarks in the foreground or print a brief progress line every ~2 minutes instead of waiting silently.]` }
               : item;
@@ -2407,8 +2439,8 @@ export class Orchestrator {
             const failReason = oneLine(res.error || res.stderr || postRetryKind, 160);
             const prevProviderId = pick.providerId;
             const prevUsage = res.usage;
-            await resetAttemptWorktree();
-            if (canAutoRecover()) {
+            const wtReady = await resetAttemptWorktree();
+            if (wtReady && canAutoRecover()) {
             let nextItem = item;
             if (nextPick.scout) {
               nextItem = { ...item, readOnly: true, ...(typeof nextPick.model === "string" ? { model: nextPick.model } : {}), ...(!item.effort && nextPick.effort ? { effort: nextPick.effort } : {}) };
@@ -2445,18 +2477,16 @@ export class Orchestrator {
           this.safeUpsertWorker({ id: workerId, status: "blocked", error: blockedQuestion });
         }
         if (!userStopped && !res.stopped) this.postWorkerHandoffNotes(workerId, { threadId, item, text: res.text }); // v2.0.0 Int 5A
-        // v1.3.0/v1.3.20 worktree hygiene + diff --stat proof: ALWAYS record diffStat BEFORE pruning (even on failed/blocked runs).
-        // Prune failed/stopped and 0-diff empty worktrees; NEVER auto-delete non-empty ok/blocked or reused worktrees.
+        // v1.3.0 / v1.3.20 / v2.2.1 (WRK-10) worktree hygiene: ALWAYS record diffStat BEFORE pruning.
+        // Only remove verified-empty (0-diff) non-reused worktrees; NEVER auto-delete non-empty or uninspectable
+        // worktrees (even on stop, failure, user-stop, or update restart) so user/worker edits are never lost.
         let wtMeta = null; let diffStat = null;
         if (worktree && this.worktrees && project?.path) {
           const wtOwnerId = worktree.ownerId || workerId;
           let ds = null;
           try { ds = await this.worktrees.diffStat(project.path, wtOwnerId); } catch { ds = null; }
           if (ds) diffStat = { stat: ds.stat, files: ds.files, empty: Boolean(ds.empty) };
-          const keepBlocked = Boolean(res.blockedByWorker && ds && !ds.empty);
-          if ((!res.ok || res.stopped || userStopped) && !keepBlocked && !worktree.reused) {
-            await cleanupWorktree();
-          } else if (ds?.empty && !worktree.reused) {
+          if (ds?.empty && !worktree.reused) {
             await cleanupWorktree();
           } else {
             wtMeta = { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, ownerId: wtOwnerId, reused: Boolean(worktree.reused) };
@@ -2469,6 +2499,7 @@ export class Orchestrator {
         if (holdsProjectWrite) releaseProjectWrite(workerId);
         release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId);
         this.releaseWorkerClaims(workerId); // v2.0.0 Int 5A
+        if (this.updateHold && this.workingCount() === 0) this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
         settledSignals[idx]?.resolve(finalResult);
       }
     };
@@ -2876,8 +2907,20 @@ export class Orchestrator {
       // v1.2.34: go to the protocol the card names (before: always Normal, so a Full Tilt card never did anything). A plain
       // "let bees start" card lifts a stop to Normal, and never pulls a hive that is already running out of Full Tilt.
       const cur = this.store.getProtocol();
-      const to = permissionTargetProtocol(perm) || (STOPPED_PROTOCOLS.includes(cur) ? "normal" : cur);
-      if (to !== cur) this.store.setProtocol(to, "permission card approved in Hivemind Desktop");
+      const trustedEndNow = perm.userEndNow === true && perm.protocol === "end_now";
+      const to = trustedEndNow ? "end_now" : (permissionTargetProtocol(perm) || (STOPPED_PROTOCOLS.includes(cur) ? "normal" : cur));
+      if (to === "end_now") {
+        if (this.endNowHook) {
+          await Promise.resolve(this.endNowHook("END NOW confirmed from chat permission card"));
+        } else {
+          this.store.latchProtocol?.("end_now");
+          this.stopAllTurns();
+          Promise.resolve(this.runners?.killAll?.()).catch(() => {});
+          this.store.setProtocol("end_now", "END NOW confirmed from chat permission card");
+        }
+      } else if (to !== cur) {
+        this.store.setProtocol(to, "permission card approved in Hivemind Desktop");
+      }
     } else if (perm.kind === "folder_access") {
       const dir = cleanPermissionPath(perm.path, { dataDir: this.store.dataDir });
       if (!dir) throw Object.assign(new Error("that folder cannot be shared with Queen Bee (system, credential, root or Hivemind data folder)"), { status: 400 });
@@ -3304,6 +3347,11 @@ export class Orchestrator {
     else if (stopped || options.protocolApplied !== true) change = this.typedProtocolChange(options);
     const to = intent?.protocol || change?.protocol || (intent ? chatStartTarget(intent, this.store.getLastRunProtocol?.()) : null);
     if (!to || to === from) return null;
+    // v2.2.1: typed END NOW while bees are running asks the same global confirmation as the toolbar button
+    // (plain Stop stays scoped to the current thread).
+    if (to === "end_now" && this.workingCount() > 0 && options.confirmedEndNow !== true) {
+      return { from, to, pendingConfirm: true };
+    }
     const reason = `switched from chat: ${oneLine((intent || change).phrase || "user asked to start", 60)}`;
     if (to === "end_now" && this.endNowHook) {
       // the hook latches END NOW and stops every turn synchronously, then kills the processes and saves
@@ -3316,6 +3364,30 @@ export class Orchestrator {
     this.store.addMessage(threadId, { role: "system", text: `Switched protocol to ${PROTOCOL_LABELS[to]} ${note}.`, meta: { protocolSwitch: { from, to, source: "chat" } } });
     this.emit("orchestrator", { threadId, phase: "protocol_switch", from, to });
     return { from, to };
+  }
+
+  /** v2.2.1: offer an inline confirmation card when typed END NOW would stop running workers across projects. */
+  offerEndNowConfirm(threadId) {
+    const recent = (this.store.getMessages?.(threadId) || []).slice(-40);
+    const exists = recent.some((m) => m?.meta?.permission?.status === "pending" && m.meta.permission.kind === "switch_protocol" && m.meta.permission.protocol === "end_now" && m.meta.permission.userEndNow === true);
+    if (exists) return [];
+    const permission = {
+      id: `perm_${randomUUID().slice(0, 8)}`,
+      kind: "switch_protocol",
+      protocol: "end_now",
+      userEndNow: true,
+      label: "Switch to END NOW (stops all active bees across every project)",
+      detail: `${this.workingCount()} active run(s) will be stopped immediately. Use Stop on this chat to stop only this thread.`,
+      status: "pending",
+      createdAt: Date.now(),
+    };
+    try {
+      const msg = this.store.addMessage(threadId, { role: "system", text: `Permission needed: ${permission.label}`, meta: { permission } });
+      this.emit("orchestrator", { threadId, phase: "permission_requested", messageId: msg.id, permission });
+      return [msg];
+    } catch {
+      return [];
+    }
   }
 
   /** v1.2.34: the protocol change a message the USER typed orders by name, or null (autonomous text never counts). */
@@ -3367,8 +3439,13 @@ export class Orchestrator {
     const project = this.projectFor(thread);
     if (thread.pendingApproval) throw new Error("Resolve the pending plan first");
     if (options.draftToNotes === true) return this.draftToNotes(threadId, text);
-    // v1.2.31: "start working" / "go full tilt" typed by the user lifts END NOW / WIND DOWN before this turn runs
-    if (this.chatProtocolSwitch(threadId, options)?.to === "end_now") return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
+    // v1.2.31 / v2.2.1: "start working" / "go full tilt" lifts END NOW / WIND DOWN; typed "end now" asks confirmation if bees are active
+    const sw = this.chatProtocolSwitch(threadId, options);
+    if (sw?.to === "end_now" && sw?.pendingConfirm) {
+      this.offerEndNowConfirm(threadId);
+      return this.stoppedTurn(threadId);
+    }
+    if (sw?.to === "end_now") return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
     // v1.2.15: "Always allow" on a web-search permission card keeps web access on for this thread
     if (thread.permissionGrants?.webSearch === true && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
     const originalText = text;
@@ -3729,9 +3806,26 @@ export class Orchestrator {
     }
     if (stopRequested()) { release(); return blocked("cancelled by user"); }
     this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
+    const mode = modeNow();
+    const readOnly = forceReadOnly || seatReadOnly || mode !== "turbo";
+    const directProjKey = !readOnly && project?.path ? path.resolve(project.path).toLowerCase() : null;
+    let directHoldsWrite = false;
     try {
-      const mode = modeNow();
-      const readOnly = forceReadOnly || seatReadOnly || mode !== "turbo";
+      if (directProjKey) {
+        // v2.2.1 (WRK-11): serialize writable Direct runs against any active project write on the same folder.
+        while ((this.activeProjectWrites.get(directProjKey)?.size || 0) > 0) {
+          if (stopRequested()) return blocked("cancelled by user");
+          if (modeNow() !== "turbo") return blocked("conversation permission changed before direct write launch");
+          if (Date.now() - t0 >= this.guardMaxWaitMs) return blocked("another writable bee is already editing this project folder");
+          try { await this.waitForGuard({ workerId, guard: "project_write_lock" }); }
+          catch (e) { return blocked(stopRequested() ? "cancelled by user" : e.message); }
+        }
+        if (stopRequested()) return blocked("cancelled by user");
+        if (modeNow() !== "turbo") return blocked("conversation permission changed before direct write launch");
+        let set = this.activeProjectWrites.get(directProjKey);
+        if (!set) { set = new Set(); this.activeProjectWrites.set(directProjKey, set); }
+        set.add(workerId); directHoldsWrite = true;
+      }
       // Aider / OpenCode (generic runner) have no read-only switch: never launch them for a read-only turn.
       if (readOnly && provider.runner === "generic") {
         this.safeUpsertWorker({ id: workerId, status: "blocked", error: "read-only not supported", endedAt: Date.now() });
@@ -3801,7 +3895,14 @@ export class Orchestrator {
       this.linkCheckpoint(threadId, cp, msg);
       this.emit("orchestrator", { threadId, phase: "done", ok: Boolean(res.ok), direct: true });
       return { ok: Boolean(res.ok), direct: true, providerId: provider.id, model, effort: eff, workerId, messageId: msg.id, stopped: Boolean(res.stopped), usage: res.usage || null, durationMs, ...(session ? { session } : {}), ...(cp ? { checkpoint: cp } : {}) };
-    } finally { release?.(); this.trackQueen(threadId, workerId, false); }
+    } finally {
+      if (directHoldsWrite && directProjKey) {
+        const set = this.activeProjectWrites.get(directProjKey);
+        if (set) { set.delete(workerId); if (!set.size) this.activeProjectWrites.delete(directProjKey); }
+        this.wakeGuardWaiters();
+      }
+      release?.(); this.trackQueen(threadId, workerId, false);
+    }
   }
 
   /**
