@@ -19,6 +19,8 @@ import { extractSteps, createBatchChecklist, resultStatus } from "./step_checkli
 import { planWave, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
+import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
+import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -72,6 +74,7 @@ export function sumUsage(a, b) {
   const hasCost = (a.costUsd != null && Number.isFinite(Number(a.costUsd))) || (b.costUsd != null && Number.isFinite(Number(b.costUsd)));
   const costUsd = hasCost ? Math.round(((Number(a.costUsd) || 0) + (Number(b.costUsd) || 0)) * 1e6) / 1e6 : null;
   const ctx = n(b.contextTokens) || n(a.contextTokens);
+  const cumulative = !ctx && (a.cumulative === true || b.cumulative === true);
   return {
     inputTokens: n(a.inputTokens) + n(b.inputTokens),
     outputTokens: n(a.outputTokens) + n(b.outputTokens),
@@ -79,6 +82,7 @@ export function sumUsage(a, b) {
     cacheWriteTokens: n(a.cacheWriteTokens) + n(b.cacheWriteTokens),
     ...(costUsd != null ? { costUsd } : {}),
     ...(ctx ? { contextTokens: ctx } : {}),
+    ...(cumulative ? { cumulative: true } : {}),
   };
 }
 
@@ -444,7 +448,7 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now() } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
@@ -458,6 +462,10 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     board = active.length ? { ...board, title: "", active } : null;
   }
   const beeSummary = beeList.length ? `Live bees: ${beeList.slice(0, 8).map((b) => `${b.id} (${oneLine(b.name || b.taskType || "bee", 24)}, ${b.status}${b.providerId ? `, ${b.providerId}` : ""})`).join(" | ")}` : "";
+  // v2.1.7: one compact line per RUNNING bee (elapsed, seconds since its last output, its current step, stall flag)
+  const activityLines = beeList.filter((b) => b.status === "working" && Number(b.startedAt) > 0).slice(0, 8)
+    .map((b) => formatWorkerActivityLine(b.lastActivityText ? { ...b, lastActivityText: neutralizeControlMarkers(b.lastActivityText) } : b, now));
+  const beeActivity = activityLines.length ? [`Bee activity (STALLED = no output for ${WORKER_STALL_SEC}s+; check on or steer a stalled bee):`, ...activityLines] : [];
   if (resuming) {
     const active = scopeId !== undefined && Array.isArray(liveBees) ? beeList.filter((b) => b.status === "working").length
       : (Number.isFinite(activeWorkers) ? activeWorkers : (board?.active?.length || 0));
@@ -465,6 +473,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${oneLine(project.name, 60)}` : " · no project"}`);
     lines.push(liveUsageLine(routerState, telemetry));
     if (beeSummary) lines.push(beeSummary);
+    if (beeActivity.length) lines.push(...beeActivity);
     if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
     if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
@@ -504,6 +513,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   if (board || beeSummary || latestCheckpointId) {
     lines.push("", "## Board", `Active workers: ${board?.active?.length ?? beeList.filter((b) => b.status === "working").length}${board?.title ? ` · ${board.title}` : ""}`);
     if (beeSummary) lines.push(beeSummary);
+    if (beeActivity.length) lines.push(...beeActivity);
     if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
     if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
@@ -924,6 +934,7 @@ export class Orchestrator {
     this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : s);
     this.activeWorkers = new Set();
     this.heavyWorkers = new Set();
+    this.workerActivity = new Map(); // v2.1.7: workerId -> live activity state (web/worker_activity.js), running bees only
     // Global worker-slot pool (settings.safety.maxParallelWorkers), shared by every thread.
     this.slotsInUse = 0;
     this.slotWaiters = [];
@@ -1272,7 +1283,7 @@ export class Orchestrator {
       if (w.status !== "working" && w.status !== "queued") continue;
       seen.add(w.id);
       if (scoped && (!threadId || w.threadId !== threadId)) continue;
-      out.push({ id: w.id, name: w.name || w.taskType || "bee", providerId: w.providerId || null, status: w.status, threadId: w.threadId || null });
+      out.push({ id: w.id, name: w.name || w.taskType || "bee", providerId: w.providerId || null, status: w.status, threadId: w.threadId || null, ...this.activityFields(w) });
     }
     if (scoped) return out;
     for (const id of this.activeWorkers) {
@@ -1280,6 +1291,19 @@ export class Orchestrator {
       out.push({ id, name: "bee", providerId: null, status: "working", threadId: null });
     }
     return out;
+  }
+
+  /**
+   * v2.1.7: { startedAt, lastActivityAt, lastActivityText } of a running bee: the live in-memory tracker wins over the
+   * (throttled) persisted record. {} for queued bees.
+   */
+  activityFields(w) {
+    if (!w || w.status !== "working") return {};
+    const a = this.workerActivity.get(w.id);
+    const startedAt = Number(w.startedAt) || a?.startedAt || null;
+    const lastActivityAt = a?.lastActivityAt || Number(w.lastActivityAt) || startedAt;
+    const lastActivityText = a?.lastActivityText || (typeof w.lastActivityText === "string" ? w.lastActivityText : "");
+    return startedAt ? { startedAt, lastActivityAt, lastActivityText } : {};
   }
 
   /** v1.3.29 thread isolation: number of bees running right now in ONE thread (the Queen's "Active workers" line). */
@@ -1667,7 +1691,20 @@ export class Orchestrator {
       // and the held tail is flushed before any non-text event and when the run ends.
       // v1.2.26 audit R3: the stored secrets let softFlush() recognise a held half of one (never stored by the scrubber)
       const textScrub = createStreamScrubber(this.scrub, { secrets: () => (typeof this.runners?.secretValues === "function" ? this.runners.secretValues() : []) });
-      const emitEv = (ev) => this.emit("worker_event", { workerId, threadId, providerId: provider.id, model: actualModel, role, event: ev });
+      // v2.1.7 live activity: every (scrubbed) event refreshes lastActivityAt; the clean one-line text + timestamps ride
+      // on the existing worker_event payload, and the worker record is rewritten at most once a minute (reload / API).
+      const act = role === "queen" ? null : createActivityState(Date.now());
+      if (act) this.workerActivity.set(workerId, act);
+      const emitEv = (ev) => {
+        let activity;
+        if (act) {
+          const now = Date.now();
+          noteActivity(act, ev, now);
+          activity = { startedAt: act.startedAt, lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText, stallAfterSec: WORKER_STALL_SEC };
+          if (shouldPersistActivity(act, now)) { act.persistedAt = now; this.safeUpsertWorker({ id: workerId, lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText }); }
+        }
+        this.emit("worker_event", { workerId, threadId, providerId: provider.id, model: actualModel, role, event: ev, ...(activity ? { activity } : {}) });
+      };
       let streamEnded = false;
       const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
       try {
@@ -1728,10 +1765,12 @@ export class Orchestrator {
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
         output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
         ...(res.usage ? { usage: res.usage } : {}),
+        ...(act ? { lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText } : {}),
       });
       return res;
     } finally {
       this.runIdOf.delete(workerId);
+      this.workerActivity.delete(workerId);
       if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, false);
       this.activeWorkers.delete(workerId);
       this.heavyWorkers.delete(workerId);
@@ -1944,6 +1983,8 @@ export class Orchestrator {
     const contractSuffix = formatContractSuffix(item.contract);
     const handoffBlock = this.handoffNotesBlock(workerId, { threadId, item });
     const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
+    // v2.1.7 (WRK-02): only the docs/DESIGN_RULES.md rules matching this bee's files / task ("" = no doc or not a coding bee)
+    const rulesBlock = resolveDesignRulesForTask({ projectPath: runCwd || null, item }).block;
     const briefHead = [
       project ? `Project: ${project.name} at ${runCwd}` : "",
       extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
@@ -1954,6 +1995,7 @@ export class Orchestrator {
     ].filter((x) => x !== "").join("\n");
     const briefTail = [
       item.task,
+      rulesBlock ? `\n${rulesBlock}` : "",
       speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
       handoffBlock ? `\n${handoffBlock}` : "", // v2.0.0 Int 5A: only when notes exist (zero bloat otherwise)
@@ -1986,11 +2028,12 @@ export class Orchestrator {
     const extraDirs = this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
     const steerCwd = item.reviewCwd || worktree?.cwd || project?.path;
+    const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: steerCwd || null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
     const rawPrompt = resume
       ? [header, step.text].join("\n")
       : [
         project ? `Project: ${project.name} at ${steerCwd}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
-        item.brief ? `\n${item.brief}\n` : "", item.task, isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
+        item.brief ? `\n${item.brief}\n` : "", item.task, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         header, step.text,
       ].filter((x) => x !== "").join("\n");
@@ -2439,6 +2482,13 @@ export class Orchestrator {
         this.emit("checkpoint", { threadId, checkpointId: cp.checkpointId, filesChanged: cp.filesChanged });
       }
     }
+    // v2.1.7 (WRK-03): a finished `fix` bee in a project with docs/DESIGN_RULES.md must have updated the rules doc or
+    // tests/guards/ (its worktree diff, else this batch's checkpoint files) or given NO_NEW_GUARD_REASON. Gaps go into
+    // the review audit block so the Queen sees missing regression protection instead of a silent pass.
+    try {
+      const guardGate = checkFixGuardGate(results, { projectPath: project?.path || null, batchFiles: results.checkpoint?.files || null, textOf: (r) => this.resultText(r) });
+      if (guardGate.gaps.length || guardGate.waived.length) audit.guardGate = guardGate;
+    } catch { /* the gate is advisory: never break a finished batch */ }
     return results;
   }
 

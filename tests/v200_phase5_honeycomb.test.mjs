@@ -358,15 +358,15 @@ test("baker requires a real external mesh and validates the lattice", () => {
   assert.match(src, /--validate-lattice/);
   assert.match(src, /HMDHC1/);
   assert.match(src, /1\.0 \+ 2\.0 \* SQRT2/);
-  const py = ["python", "python3"].find((cmd) => spawnSync(cmd, ["--version"], { encoding: "utf8" }).status === 0);
+  const py = ["python", "python3"].find((cmd) => spawnSync(cmd, ["--version"], { encoding: "utf8", windowsHide: true }).status === 0);
   if (!py) return; // python optional
-  const ok = spawnSync(py, [script, "--validate-lattice"], { encoding: "utf8" });
+  const ok = spawnSync(py, [script, "--validate-lattice"], { encoding: "utf8", windowsHide: true });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^OK\s*$/m);
-  const missing = spawnSync(py, [script], { encoding: "utf8" });
+  const missing = spawnSync(py, [script], { encoding: "utf8", windowsHide: true });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /--input/);
-  const absent = spawnSync(py, [script, "--input", path.join(ROOT, "does-not-exist.glb")], { encoding: "utf8" });
+  const absent = spawnSync(py, [script, "--input", path.join(ROOT, "does-not-exist.glb")], { encoding: "utf8", windowsHide: true });
   assert.equal(absent.status, 2);
   assert.match(absent.stderr, /not found/);
 });

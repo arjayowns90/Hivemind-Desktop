@@ -125,7 +125,7 @@ describe("context_meter: Claude Code presets, model-aware Auto, imported archive
     assert.ok(huge.usedTokens <= 300_000 && huge.threadTokens > 300_000, JSON.stringify([huge.usedTokens, huge.threadTokens]));
     assert.ok(huge.trimmedMessages > 0 && huge.needsCompact);
     assert.equal(huge.presets.find((p) => p.value === 300_000).wouldCompactNow, true);
-    const realOver = computeThreadContext({ messages: [{ role: "user", text: "q" }, { role: "worker", text: "a", usage: { inputTokens: 420_000, outputTokens: 2_000 } }], modelHint: { providerId: "claude" } });
+    const realOver = computeThreadContext({ messages: [{ role: "user", text: "q" }, { role: "queen", text: "a", usage: { inputTokens: 420_000, outputTokens: 2_000 } }], modelHint: { providerId: "claude" } });
     assert.ok(realOver.usedTokens > 400_000); assert.equal(realOver.pct, 100);
     assert.equal(clampPct(404_000, 400_000), 100); assert.equal(clampPct(1, 400_000), 0); assert.equal(clampPct(42_500, 400_000), 10.6);
     assert.equal(contextPill({ pct: 101 }).text, "100%", "the client clamps too");

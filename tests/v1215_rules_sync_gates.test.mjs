@@ -579,7 +579,7 @@ describe("v1.2.15 taskbar + Alt+Tab safeguard (src-tauri/src/lib.rs)", () => {
 // ================================================================ 6. release hygiene
 const textFiles = () => {
   let list = [];
-  try { list = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean); } catch { list = []; }
+  try { list = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: ROOT, encoding: "utf8", windowsHide: true }).split("\n").filter(Boolean); } catch { list = []; }
   return list.filter((f) => !/^(?:dist|src-tauri\/target)\//.test(f) && /\.(?:mjs|js|json|md|css|html|rs|toml|nsh|txt|py|yml|yaml)$/i.test(f) && fs.existsSync(path.join(ROOT, f)));
 };
 

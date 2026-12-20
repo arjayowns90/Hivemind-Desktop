@@ -514,10 +514,13 @@ mod imp {
         use windows::Win32::Media::Audio::AudioSessionState;
 
         fn spawn_idle_child() -> std::process::Child {
+            use std::os::windows::process::CommandExt;
+            // Hidden like every app launch (docs/FIX_REGISTRY.md PROC-002): a bare console child pops a cmd window during cargo test.
             std::process::Command::new("cmd")
                 .args(["/d", "/c", "pause"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
+                .creation_flags(crate::CREATE_NO_WINDOW)
                 .spawn()
                 .expect("spawn cmd child")
         }
@@ -616,8 +619,10 @@ mod imp {
             bytes.extend_from_slice(&data_len.to_le_bytes());
             bytes.resize(44 + data_len as usize, 0);
             std::fs::write(&wav, &bytes).expect("write silent wav");
+            use std::os::windows::process::CommandExt;
             let mut child = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", wav.display())])
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", wav.display())])
+                .creation_flags(crate::CREATE_NO_WINDOW)
                 .spawn()
                 .expect("spawn silent player");
             if kind == SessionKind::Browser {

@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.7
+
+**Living Design Rules & Automated Guard Gates, Context Meter / Auto-Compact Fix, Live Bee Stall Visibility & Dictation Fix**
+- **Living design rules & automated guard suite (`docs/DESIGN_RULES.md`, `scripts/run_guards.mjs`):** Consolidated permanent architecture, GPU/DWM, UI, audio, updater, worker, and gate invariants into a single living document backed by fast automated cross-language guards (< 0.5 s). Wired into local checks (`scripts/check.mjs`), npm test/build hooks, Tauri's `beforeBuildCommand`, GitHub CI, and `scripts/publish_release.mjs`, plus per-task rule injection and fix-guard checks for workers.
+- **Fixed false 100%+ Context spikes & premature Auto-Compaction:** Throwaway Hive worker runs no longer contaminate the chat's own Context meter (while Direct-model replies stay accurately measured), multi-step Codex cumulative tool sums no longer masquerade as a single-call window (preserved cleanly through SQLite storage and retry aggregation), and pre-compaction turns are ignored after compaction so the meter never stays stuck over limit.
+- **Live bee activity & stall visibility:** Workers now track elapsed time, last output timestamp, and a privacy-safe live activity summary in both the Bees panel and Queen Bee's live context, flagging any bee with no output for 2+ minutes as stalled so Queen Bee and the UI can spot hung tasks immediately.
+- **Dictation send-clear & thread-switch fix:** Pressing Send while dictating now stops voice capture first so late recognition text can never refill the cleared chat box (and aborts cleanly if you switch threads while dictation is finishing).
+- **Thread-switch diffs visibility & Settings centering:** Fixed a `ReferenceError` on thread switch that could stall unread badge clearing, and kept the Settings dialog cleanly centered.
+
 ## v2.1.6
 
 **Windows 10 Volume Mixer Branding & Separate App / Browser Sliders**

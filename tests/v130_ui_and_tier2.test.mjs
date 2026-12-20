@@ -203,7 +203,7 @@ describe("v1.3.0 Part C: Tier 2 Power-User Features", () => {
     const dataDir = path.join(tmp, "data");
     const repo = path.join(tmp, "repo");
     fs.mkdirSync(repo, { recursive: true });
-    const gitExec = (args) => execFileSync("git", args, { cwd: repo, stdio: "pipe", encoding: "utf8" });
+    const gitExec = (args) => execFileSync("git", args, { cwd: repo, stdio: "pipe", encoding: "utf8", windowsHide: true });
     gitExec(["init"]);
     gitExec(["config", "core.autocrlf", "false"]);
     gitExec(["config", "user.email", "test@hivemind.local"]);

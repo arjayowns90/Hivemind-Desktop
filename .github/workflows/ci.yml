@@ -25,13 +25,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      # Design-rule guard suite (docs/DESIGN_RULES.md, < 2 s): any failure fails CI before the other checks.
+      - run: node scripts/run_guards.mjs
       - run: node scripts/check.mjs
       - run: node scripts/tdz_audit.mjs
       # Phase 1 leaves headless Chrome coverage to the full Windows release suite.
       - run: >-
-          node --test tests/version_sync.test.mjs tests/v131_gpu_design_rules.test.mjs
-          tests/v1319_drag_drop_acl_and_bg_menu.test.mjs tests/publish_release.test.mjs
-          tests/v200_phase1_platform.test.mjs
+          node --test tests/version_sync.test.mjs tests/design_rule_resolver.test.mjs
+          tests/guards_mutation.test.mjs tests/v217_context_meter_worker_codex.test.mjs
+          tests/v217_dictation_send_clears.test.mjs tests/v217_worker_activity.test.mjs
+          tests/v131_gpu_design_rules.test.mjs tests/v1319_drag_drop_acl_and_bg_menu.test.mjs
+          tests/publish_release.test.mjs tests/v200_phase1_platform.test.mjs
 
   rust-checks:
     strategy:

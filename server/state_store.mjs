@@ -1041,6 +1041,7 @@ export function normalizeUsage(u) {
   if (u.costUsd != null && Number.isFinite(cost) && cost >= 0) out.costUsd = Math.round(cost * 1e6) / 1e6;
   const ctx = tokenCount(u.contextTokens); // v1.2.13: the last model call's own context window (see runners.usageContextTokens)
   if (ctx) out.contextTokens = ctx;
+  else if (u.cumulative === true) out.cumulative = true; // v2.1.7: multi-step cumulative sum (never a single-call window)
   return out.inputTokens || out.outputTokens || out.cacheReadTokens || out.cacheWriteTokens || out.costUsd ? out : null;
 }
 

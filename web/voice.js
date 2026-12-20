@@ -602,7 +602,11 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         ? `Dictating (${eng}) — click to stop & insert`
         : `Dictate into chat box (${eng} · Settings › Voice)`;
   }
+  // v2.1.7 invariant: a dictation session writes into the chat box only until it is closed (stopped, cancelled, or
+  // consumed by a send). Late recognizer results / onend / offline final transcripts of a closed session are dropped, so a
+  // sent message can never be written back into the emptied chat box.
   function applyDictatedText(d, spoken, { final = false } = {}) {
+    if (d.closed) return;
     const ta = composerEl(); if (!ta) return;
     const clean = String(spoken || "").trim();
     const joinLeft = d.prefix && clean && !/[\s\n]$/.test(d.prefix) ? " " : "";
@@ -660,6 +664,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         const txt = d.liveText || d.finalText;
         compDict = null; syncDictateBtn();
         if (txt) applyDictatedText(d, txt, { final: true });
+        d.closed = true;
       };
       try { r.start(); } catch (e) { compDict = null; syncDictateBtn(); toast(`Dictation: ${e.message}`, { error: true }); }
       return;
@@ -691,22 +696,33 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       d.src.connect(d.node); d.node.connect(audioCtx.destination);
     } catch (e) { compDict = null; releaseMic(); syncDictateBtn(); toast(`Dictation: ${e.message}`, { error: true }); }
   }
+  /** Stop dictating. Not cancelled: the last words are put in the chat box first. Resolves once the session is closed
+   *  (offline engines: after the final transcript landed), so a send can await it and then read the chat box. */
   async function stopComposeDictate({ cancel = false } = {}) {
     const d = compDict; if (!d) return;
+    if (d.finishing) { // the offline final transcript is already on its way
+      if (!cancel) return d.finishing;
+      d.closed = true; compDict = null; syncDictateBtn(); return;
+    }
     if (d.mode === "windows") {
       compDict = null; syncDictateBtn();
       try { if (cancel) d.sr?.abort(); else d.sr?.stop(); } catch { /* ignore */ }
       if (!cancel && (d.liveText || d.finalText)) applyDictatedText(d, d.liveText || d.finalText, { final: true });
+      d.closed = true;
       return;
     }
     detachDictation(d);
     releaseMic();
     if (cancel) {
-      compDict = null; syncDictateBtn();
+      d.closed = true; compDict = null; syncDictateBtn();
       if (d.streaming) api("/api/voice/stt", { engine: d.engine, session: d.session, pcm: "", final: true }).catch(() => {});
       return;
     }
     d.busy = true; syncDictateBtn();
+    d.finishing = finishOffline(d);
+    return d.finishing;
+  }
+  async function finishOffline(d) {
     const r = await (d.chain = d.chain.then(async () => {
       try { return await sttPush(d, true); }
       catch (e) {
@@ -718,6 +734,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (compDict === d) { compDict = null; syncDictateBtn(); }
     const text = String(r?.text || d.liveText || "").trim();
     if (text) applyDictatedText(d, text, { final: true });
+    d.closed = true;
   }
   function toggleDictate() { if (compDict) stopComposeDictate(); else startComposeDictate(); }
   if (dictateBtn) {

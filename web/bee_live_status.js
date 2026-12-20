@@ -81,10 +81,14 @@ export function createBeeLiveStatus({ root, raf = (fn) => requestAnimationFrame(
     dirty.clear();
   };
   return {
-    /** worker_event payload ({ workerId, role, event }). */
+    /**
+     * worker_event payload ({ workerId, role, event, activity? }). v2.1.7: the server's sanitized one-line
+     * activity.lastActivityText (web/worker_activity.js) wins over the generic per-event line when present.
+     */
     push(d) {
       if (!d?.workerId || d.role === "queen") return;
-      const text = beeLiveLine(d.event);
+      const srv = typeof d.activity?.lastActivityText === "string" ? d.activity.lastActivityText.trim() : "";
+      const text = srv || beeLiveLine(d.event);
       if (text === BEE_LIVE_IDLE && lines.has(d.workerId)) return; // an unknown event keeps the last real action
       if (lines.get(d.workerId) === text) return;
       lines.set(d.workerId, text);
@@ -96,7 +100,8 @@ export function createBeeLiveStatus({ root, raf = (fn) => requestAnimationFrame(
       const keep = new Set(runningIds || []);
       for (const id of [...lines.keys()]) if (!keep.has(id)) { lines.delete(id); dirty.delete(id); }
       if (!root) return;
-      for (const el of root.querySelectorAll("[data-bz-live]")) write(el, lines.get(el.dataset.bzLive) || BEE_LIVE_IDLE);
+      // v2.1.7: no live line yet (e.g. right after a reload) keeps the rendered text (the record's lastActivityText)
+      for (const el of root.querySelectorAll("[data-bz-live]")) { const t = lines.get(el.dataset.bzLive); if (t) write(el, t); }
     },
     get(id) { return lines.get(id) || BEE_LIVE_IDLE; },
   };

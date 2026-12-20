@@ -128,7 +128,7 @@ describe("Wave 7 unit: Rust wiring, page_dock_init.js hygiene, browser_store & i
     const dockJs = read("src-tauri", "src", "page_dock_init.js");
 
     // Syntax check page_dock_init.js directly with Node
-    execFileSync(process.execPath, ["--check", dockJsPath], { stdio: "pipe" });
+    execFileSync(process.execPath, ["--check", dockJsPath], { stdio: "pipe", windowsHide: true });
 
     assert.match(rs, /include_str!\("page_dock_init\.js"\)/, "BROWSER_UX_INIT_JS embeds page_dock_init.js");
     assert.match(rs, /page_bar_docking:\s*AtomicBool/, "NativeBrowser stores page_bar_docking state");

@@ -134,7 +134,7 @@ describe("Blocker 1: zero orphaned processes", () => {
       assert.ok(ms < 8000, `helper exited ${ms} ms after its parent died`);
     } finally {
       try { parent.kill(); } catch { /* gone */ }
-      if (helperPid && pidAlive(helperPid)) { try { execFileSync("taskkill", ["/PID", String(helperPid), "/T", "/F"], { stdio: "ignore" }); } catch { /* gone */ } }
+      if (helperPid && pidAlive(helperPid)) { try { execFileSync("taskkill", ["/PID", String(helperPid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch { /* gone */ } }
     }
   });
 

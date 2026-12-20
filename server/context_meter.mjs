@@ -93,12 +93,19 @@ const enabledOnly = (list) => (Array.isArray(list) ? list.filter((x) => x && x.e
 
 const tok = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
 /**
- * v1.2.5 real usage totals from messages carrying msg.usage (Claude Code / Codex JSON streams). windowTokens = the
- * newest measured turn's full window (input + cache reads + cache writes + its output) plus the estimate of every
- * message after it. null when no message has real usage.
+ * v1.2.5 / v2.1.7 real usage totals from messages carrying msg.usage (Claude Code / Codex JSON streams).
+ * `windowTokens` = the newest measured chat-session turn's real window plus the clipped estimate of messages after it:
+ *  - Worker messages (`role === "worker"`) run in separate throwaway sessions and NEVER enter the chat's window, so
+ *    they contribute to thread cost/totals only — never `lastTurnTokens` or `windowTokens`.
+ *  - Messages from before the newest compaction summary (`at <= compactedAt`) belong to the cleared pre-compaction
+ *    session, so their stale window is ignored once compacted.
+ *  - Multi-step cumulative totals (`usage.cumulative === true` without `usage.contextTokens`, e.g. Codex multi-tool
+ *    `turn.completed`) are never treated as a single-call window (prevents false 963K -> 400K auto-compaction).
  */
 export function realUsage(messages) {
   const msgs = Array.isArray(messages) ? messages : [];
+  const start = historyStart(msgs);
+  const compactedAt = msgs[start]?.meta?.compacted ? (Number(msgs[start].meta.compactedAt) || 0) : 0;
   let last = -1; let turns = 0; let inputTokens = 0; let outputTokens = 0; let cacheReadTokens = 0; let cacheWriteTokens = 0; let costUsd = 0; let costKnown = false;
   msgs.forEach((m, i) => {
     const u = m?.usage;
@@ -107,15 +114,22 @@ export function realUsage(messages) {
     if (!sum && !Number.isFinite(Number(u.costUsd))) return;
     turns++; inputTokens += tok(u.inputTokens); outputTokens += tok(u.outputTokens); cacheReadTokens += tok(u.cacheReadTokens); cacheWriteTokens += tok(u.cacheWriteTokens);
     if (Number.isFinite(Number(u.costUsd)) && u.costUsd != null) { costUsd += Number(u.costUsd); costKnown = true; }
-    if (sum) last = i;
+    // Only chat-session replies (never throwaway Hive worker runs — Direct model replies carry meta.direct: true —
+    // never pre-compaction turns, and never un-windowed cumulative sums)
+    if (!sum) return;
+    if (m?.role === "worker" && !m?.meta?.direct) return;
+    if (i < start) return;
+    if (compactedAt > 0 && Number(m?.at) > 0 && Number(m.at) <= compactedAt) return;
+    if (u.cumulative && !tok(u.contextTokens)) return;
+    last = i;
   });
   if (!turns) return null;
   const lu = last >= 0 ? msgs[last].usage : null;
   // v1.2.13: usage totals of a turn with tool use are summed over all its model calls (several times the real
   // window), so the last call's own window (usage.contextTokens) is used whenever the CLI stream carried it.
   const lastTurnTokens = lu ? (tok(lu.contextTokens) || tok(lu.inputTokens) + tok(lu.cacheReadTokens) + tok(lu.cacheWriteTokens) + tok(lu.outputTokens)) : 0;
-  const after = last >= 0 ? msgs.slice(last + 1).reduce((s, m) => s + estimateTokens(m?.text) + MESSAGE_OVERHEAD_TOKENS, 0) : 0;
-  return { turns, lastTurnTokens, windowTokens: lastTurnTokens + after, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
+  const after = last >= 0 ? msgs.slice(last + 1).reduce((s, m) => s + estimateTokens(queenHistoryLine(m)) + MESSAGE_OVERHEAD_TOKENS, 0) : 0;
+  return { turns, lastTurnTokens, windowTokens: last >= 0 ? lastTurnTokens + after : null, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
 }
 
 /** "auto" / preset + the thread's model -> the concrete Context limit in tokens (the meter's limitTokens). */
@@ -371,10 +385,11 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
   const packed = packAt(limitTokens);
   const breakdown = { messages: packed.tokens, ...fixed };
   const estimated = frameTokens + packed.tokens;
-  const usedTokens = real ? Math.max(estimated, real.windowTokens) : estimated;
+  const hasRealWindow = real != null && real.windowTokens != null;
+  const usedTokens = hasRealWindow ? Math.max(estimated, real.windowTokens) : estimated;
   const threadTokens = frameTokens + rendered.reduce((s, line, i) => s + (i >= start ? estimateTokens(line) + MESSAGE_OVERHEAD_TOKENS : 0), 0);
   // due for compaction at a limit: the packed prompt already trims older messages, or real usage reached the limit
-  const wouldCompact = (lim) => (lim === limitTokens ? packed : packAt(lim)).trimmed > 0 || (real ? real.windowTokens : 0) >= lim;
+  const wouldCompact = (lim) => (lim === limitTokens ? packed : packAt(lim)).trimmed > 0 || (hasRealWindow ? real.windowTokens : 0) >= lim;
   return {
     usedTokens, limitTokens,
     pct: clampPct(usedTokens, limitTokens),

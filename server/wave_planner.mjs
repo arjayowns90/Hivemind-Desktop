@@ -1,6 +1,7 @@
 // v1.3.20 Phase 1: Deterministic wave planning, path-overlap grouping, contract injection,
 // self-reported BLOCKED detection, control-marker neutralization, and post-batch diff audit.
 // Zero model calls, zero network, zero disk side effects.
+import { formatFixGuardGateLines } from "./design_rules.mjs"; // v2.1.7 fix-bee regression-guard gate lines
 
 export const CONTRACT_MAX_CHARS = 1500;
 export const REVIEW_FLAGS_MAX_CHARS = 1500;
@@ -383,12 +384,17 @@ export function auditBatchChanges(results, { caseInsensitive = true } = {}) {
   return { overlaps, outOfClaim };
 }
 
-/** Format the batch overlap/out-of-claim audit as a concise, hard-capped block for Queen review (whole lines only). */
+/**
+ * Format the batch overlap/out-of-claim audit (plus the v2.1.7 fix-bee regression-guard gate, audit.guardGate) as a
+ * concise, hard-capped block for Queen review (whole lines only).
+ */
 export function formatAuditBlock(audit, maxChars = REVIEW_FLAGS_MAX_CHARS) {
   const overlaps = audit?.overlaps || [];
   const outOfClaim = audit?.outOfClaim || [];
-  if (!overlaps.length && !outOfClaim.length) return "";
-  const lines = ["## File overlap & ownership check (read-only — nothing merged automatically)"];
+  const gateLines = formatFixGuardGateLines(audit?.guardGate);
+  if (!overlaps.length && !outOfClaim.length && !gateLines.length) return "";
+  const lines = [];
+  if (overlaps.length || outOfClaim.length) lines.push("## File overlap & ownership check (read-only — nothing merged automatically)");
   for (const o of overlaps) {
     lines.push(`- OVERLAP: ${o.file} edited by ${o.workers.map((w) => w.name).join(", ")}`);
   }
@@ -396,6 +402,7 @@ export function formatAuditBlock(audit, maxChars = REVIEW_FLAGS_MAX_CHARS) {
     const sample = c.files.slice(0, 6).join(", ") + (c.files.length > 6 ? ` (+${c.files.length - 6} more)` : "");
     lines.push(`- OUT OF CLAIM: ${c.name} also touched ${sample}`);
   }
+  if (gateLines.length) lines.push("## Fix regression-guard check (docs/DESIGN_RULES.md)", ...gateLines);
   const out = [];
   let len = 0;
   for (const line of lines) {

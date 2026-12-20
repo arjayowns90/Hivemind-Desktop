@@ -102,7 +102,7 @@ describe("1. P0: Ed25519 Release Signing & Auto-Updater Hardening", () => {
     fs.writeFileSync(binFile, fakeExe(150_000));
 
     const script = path.join(ROOT, "scripts", "sign_release.mjs");
-    const out = execFileSync(process.execPath, [script, binFile, "--version", "1.3.0", "--key", privFile], { encoding: "utf8" });
+    const out = execFileSync(process.execPath, [script, binFile, "--version", "1.3.0", "--key", privFile], { encoding: "utf8", windowsHide: true });
     assert.doesNotMatch(out, /PRIVATE KEY/, "must never print private key");
     const sigFile = `${binFile}.sig`;
     assert.ok(fs.existsSync(sigFile));
@@ -111,13 +111,13 @@ describe("1. P0: Ed25519 Release Signing & Auto-Updater Hardening", () => {
     assert.equal(parsed.sha256, sha256Hex(fs.readFileSync(binFile)));
 
     // Verify succeeds
-    execFileSync(process.execPath, [script, "--verify", binFile, "--pubkey", pubFile], { encoding: "utf8" });
+    execFileSync(process.execPath, [script, "--verify", binFile, "--pubkey", pubFile], { encoding: "utf8", windowsHide: true });
 
     // Tamper 1 byte -> --verify exits non-zero
     const tampered = fs.readFileSync(binFile);
     tampered[500] ^= 0xff;
     fs.writeFileSync(binFile, tampered);
-    assert.throws(() => execFileSync(process.execPath, [script, "--verify", binFile, "--pubkey", pubFile], { stdio: "pipe" }));
+    assert.throws(() => execFileSync(process.execPath, [script, "--verify", binFile, "--pubkey", pubFile], { stdio: "pipe", windowsHide: true }));
   });
 
   test("updater.mjs: extracts sha256 + sigUrl and locks updates.repo to DEFAULT_REPO unless allowCustomRepo: true", async (t) => {
@@ -579,7 +579,7 @@ describe("5. P2 & Low Hardening", () => {
     const root = tmp("git-hard");
     const proj = path.join(root, "repo");
     fs.mkdirSync(proj, { recursive: true });
-    execFileSync("git", ["init"], { cwd: proj, stdio: "ignore" });
+    execFileSync("git", ["init"], { cwd: proj, stdio: "ignore", windowsHide: true });
     const app = await startServer(quietServerOpts(root, { requireAuth: false }));
     t.after(() => app.close());
     await fetch(`${app.url}/api/projects`, {

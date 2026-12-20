@@ -408,11 +408,13 @@ mod tests {
         use std::time::Duration;
         let tok = "feedfacefeedface";
         let ev = HandoffEvents::create(tok).unwrap();
-        // a long-lived child that is not going anywhere during the test
+        use std::os::windows::process::CommandExt;
+        // a long-lived child that is not going anywhere during the test (hidden like every app launch, docs/FIX_REGISTRY.md PROC-002)
         let mut child = std::process::Command::new("cmd.exe")
             .args(["/d", "/c", "pause"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
+            .creation_flags(crate::CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
         assert_eq!(ev.wait(&child, Duration::from_millis(20)), None, "nothing signalled yet: the slice times out");

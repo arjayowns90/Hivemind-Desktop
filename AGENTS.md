@@ -12,11 +12,13 @@ Before adding ANY new window, popup, menu, overlay, tooltip, animation, gesture,
 
 Leaving old fixed code untouched does **not** protect you if a *new* feature introduces a competing surface via a different API. If a new design introduces any competing OS/GPU surface, **STOP immediately** and unify it instead.
 
-Known banned examples (enforced by `tests/v131_gpu_design_rules.test.mjs`): `WS_POPUP`, `CS_DROPSHADOW`, `SetWindowRgn`, `WM_NCACTIVATE`, `WM_NCPAINT`, `Input.synthesizePinchGesture`, mismatched `additionalBrowserArgs`, `transparent: true` on permanent GPU windows, global `*` `WebResourceRequested` filters, default-off `hardwareAcceleration`, and hover `backdrop-filter`/`will-change` layer churn.
+Known banned examples (enforced by `node scripts/run_guards.mjs` and `tests/v131_gpu_design_rules.test.mjs`): `WS_POPUP`, `CS_DROPSHADOW`, `SetWindowRgn`, `WM_NCACTIVATE`, `WM_NCPAINT`, `Input.synthesizePinchGesture`, mismatched `additionalBrowserArgs`, `transparent: true` on permanent GPU windows, global `*` `WebResourceRequested` filters, default-off `hardwareAcceleration`, and hover `backdrop-filter`/`will-change` layer churn.
 
 ## Automated Guard
 
-Run `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src-tauri/`) after every change.
+Run `node scripts/run_guards.mjs` (the unified <2 s cross-language guard suite in `tests/guards/`, one check per rule in `docs/DESIGN_RULES.md`), `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src-tauri/`) after every change.
+
+When a fix covers a reusable mechanism, add or extend its rule in `docs/DESIGN_RULES.md` (`## Mechanism:` / `### <RULE-ID>:` / `Applies-To:` / `Guard:` / `Rule:`) and the matching check in `tests/guards/`; for one-off fixes write `NO_NEW_GUARD_REASON: <why>` in your final report. At most 5 rules may be `MANUAL`.
 
 ## Installer Output Rule
 

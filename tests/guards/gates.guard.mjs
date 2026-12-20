@@ -1,0 +1,131 @@
+// Mechanism: Workers — every check / test / build / release / CI gate runs the design-rule guard suite and stops on
+// a non-zero exit (docs/DESIGN_RULES.md WRK-09). Pure text checks on the shared index, so a gate can never silently
+// stop invoking scripts/run_guards.mjs.
+import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
+
+export const guardMeta = {
+  id: "gates",
+  mechanism: "Workers",
+  rules: ["gates:run-guards-wired"],
+};
+
+const RUNNER = "scripts/run_guards.mjs";
+const RUN_GUARDS_CMD = /\bnode\s+(?:\.\/)?scripts\/run_guards\.mjs\b/;
+/** `const g = runGuardsGate(…); if (g !== 0) process.exit(g);` — the gate call plus a stop with its status. Index or -1. */
+function gateCallIndex(src) {
+  const m = /const\s+([A-Za-z_$][\w$]*)\s*=\s*runGuardsGate\s*\([^)]*\)\s*;\s*if\s*\(\s*\1\s*!==?\s*0\s*\)\s*process\.exit\(\s*\1\s*\)/.exec(src);
+  return m ? m.index : -1;
+}
+const importsGate = (src) => /import\s*\{[^}]*\brunGuardsGate\b[^}]*\}\s*from\s*["']\.\/run_guards\.mjs["']/.test(src);
+
+export async function run(ctx) {
+  const bad = [];
+
+  // 1. the shared gate helper: hidden child process, status propagated
+  const runner = ctx.text(RUNNER);
+  const fnAt = runner == null ? -1 : runner.search(/export\s+function\s+runGuardsGate\s*\(/);
+  const fnOpen = fnAt < 0 ? -1 : runner.indexOf("(", fnAt);
+  const fnClose = fnOpen < 0 ? -1 : matchParen(runner, fnOpen);
+  const helper = fnClose < 0 ? "" : blockAfter(runner, fnClose);
+  if (runner == null) bad.push(`${RUNNER}: missing`);
+  else if (fnAt < 0) bad.push(`${RUNNER}: must export runGuardsGate() (the shared gate helper)`);
+  else {
+    if (!/spawnSync\(\s*process\.execPath/.test(helper) || !/windowsHide\s*:\s*true/.test(helper)) bad.push(`${RUNNER}: runGuardsGate() must run the suite with spawnSync(process.execPath, …, { windowsHide: true })`);
+    if (/\bshell\s*:/.test(helper)) bad.push(`${RUNNER}: runGuardsGate() must not use a shell`);
+    if (!/return\s+status\b/.test(helper) || !/\?\?\s*1/.test(helper)) bad.push(`${RUNNER}: runGuardsGate() must return the child's exit status (1 on error / signal)`);
+  }
+
+  // 2. local check script: gate before any other work
+  const check = ctx.text("scripts/check.mjs");
+  if (check == null) bad.push("scripts/check.mjs: missing");
+  else {
+    const src = stripJsComments(check);
+    const at = gateCallIndex(src);
+    const work = src.search(/\bexecFileSync\s*\(|\bwalk\s*\(\s*["']/);
+    if (!importsGate(src) || at < 0) bad.push("scripts/check.mjs: must call runGuardsGate() from ./run_guards.mjs and process.exit() with its non-zero status");
+    else if (work >= 0 && work < at) bad.push("scripts/check.mjs: runGuardsGate() must run before the syntax / TDZ checks");
+  }
+
+  // 3. release gate: publish path of publish_release.mjs, before any git / GitHub call (--audit-only stays read-only)
+  const pub = ctx.text("scripts/publish_release.mjs");
+  if (pub == null) bad.push("scripts/publish_release.mjs: missing");
+  else {
+    const src = stripJsComments(pub).replace(/\r\n/g, "\n");
+    const mainAt = src.search(/(?:^|\n)(?:async\s+)?function\s+main\s*\(/);
+    const mainOpen = mainAt < 0 ? -1 : src.indexOf("(", mainAt);
+    const mainClose = mainOpen < 0 ? -1 : matchParen(src, mainOpen);
+    let body = mainClose < 0 ? "" : blockAfter(src, mainClose);
+    const audit = body.search(/if\s*\(\s*cfg\.auditOnly\s*\)/);
+    if (audit >= 0) { const blk = blockAfter(body, audit); const s = body.indexOf(blk, audit); if (s >= 0) body = body.slice(0, audit) + body.slice(s + blk.length); }
+    const at = gateCallIndex(body);
+    const firstCall = body.search(/\b(?:gh|listAllReleases|deleteRelease|uploadWithRetry|gitPreflight)\s*\(/);
+    if (!importsGate(src) || at < 0) bad.push("scripts/publish_release.mjs: main() must call runGuardsGate() and process.exit() with its non-zero status on the publish path");
+    else if (firstCall >= 0 && firstCall < at) bad.push("scripts/publish_release.mjs: runGuardsGate() must run before any git preflight or GitHub call");
+  }
+
+  // 4. npm scripts: test / check / every build script runs the guards first
+  const pkg = ctx.json("package.json");
+  const scripts = pkg?.scripts || {};
+  if (!pkg) bad.push("package.json: missing or invalid JSON");
+  else {
+    const gated = (name) => RUN_GUARDS_CMD.test(scripts[`pre${name}`] || "") || RUN_GUARDS_CMD.test(String(scripts[name] || "").split("&&")[0]);
+    if (scripts.test && !gated("test")) bad.push("package.json: scripts.pretest must run node scripts/run_guards.mjs");
+    if (scripts.check && !/scripts\/check\.mjs/.test(scripts.check) && !gated("check")) bad.push("package.json: scripts.check must run scripts/check.mjs (which gates on the guards)");
+    for (const [name, cmd] of Object.entries(scripts)) {
+      if (name.startsWith("pre") || name.startsWith("post")) continue;
+      if (/\bcargo\s+build\b|\btauri\s+build\b|\bmakensis\b/.test(String(cmd)) && !gated(name)) bad.push(`package.json: build script '${name}' needs a 'pre${name}' (or leading) node scripts/run_guards.mjs`);
+    }
+  }
+
+  // 5. Tauri build hook: `tauri build` (local release builds + CI preview bundles) runs the guards first
+  const conf = ctx.json("src-tauri/tauri.conf.json");
+  const hook = conf?.build?.beforeBuildCommand;
+  const hookCmd = typeof hook === "string" ? hook : hook?.script;
+  if (!conf) bad.push("src-tauri/tauri.conf.json: missing or invalid JSON");
+  else if (!RUN_GUARDS_CMD.test(String(hookCmd || "").split("&&")[0])) bad.push("src-tauri/tauri.conf.json: build.beforeBuildCommand must start with node scripts/run_guards.mjs");
+
+  // 6. CI: the main workflow runs the guards; any workflow that compiles without the Tauri hook runs them too
+  const workflows = ctx.list({ under: ".github/workflows", ext: [".yml", ".yaml"] });
+  if (!workflows.length) {
+    bad.push(".github/workflows: no workflow files found to run node scripts/run_guards.mjs");
+  } else {
+    const ci = workflows.find((w) => /\/ci\.ya?ml$/.test(w.rel));
+    if (!ci) bad.push(".github/workflows: no ci.yml found to run node scripts/run_guards.mjs");
+    for (const { rel, text } of workflows) {
+      const runsGuards = workflowRunsGuards(text);
+      if (ci && rel === ci.rel && !runsGuards) bad.push(`${rel}: must have a 'run: node scripts/run_guards.mjs' step`);
+      else if (/\bcargo\s+build\b|\bmakensis\b/.test(text) && !runsGuards) bad.push(`${rel}: builds without the Tauri hook, so it needs a 'run: node scripts/run_guards.mjs' step`);
+    }
+  }
+
+  return [verdict("gates:run-guards-wired", bad)];
+}
+
+/** True when a shell command line actually executes `node scripts/run_guards.mjs` (not commented out or `echo ...`). */
+function lineExecutesGuards(rawLine) {
+  const trimmed = String(rawLine || "").trim();
+  if (!trimmed || trimmed.startsWith("#")) return false;
+  return trimmed.split(/&&|;/).some((seg) => /^node\s+(?:\.\/)?scripts\/run_guards\.mjs(?:\s|$)/.test(seg.trim()));
+}
+
+/** O(N) line-by-line YAML `run:` scanner (zero catastrophic regex backtracking on multi-line workflows). */
+function workflowRunsGuards(text) {
+  const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([ \t]*)(?:-[ \t]+)?run:[ \t]*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const baseIndent = m[1].length + (lines[i].trimStart().startsWith("-") ? 2 : 0);
+    const rest = m[2].trim();
+    if (lineExecutesGuards(rest)) return true;
+    if (!rest || /^[|>]/.test(rest)) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const ln = lines[j];
+        if (!ln.trim()) continue;
+        const ind = ln.length - ln.trimStart().length;
+        if (ind <= baseIndent) break;
+        if (lineExecutesGuards(ln)) return true;
+      }
+    }
+  }
+  return false;
+}

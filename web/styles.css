@@ -1350,6 +1350,11 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
    move the card); textContent-only updates, no transition / will-change / backdrop-filter */
 .bz-live { display: block; flex: none; height: 15px; min-height: 15px; line-height: 15px; font-size: 11px; color: var(--text-2); opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bz-card:not(.working) .bz-live { display: none; }
+/* v2.1.7 idle / stall row under the live line: same reserved height, textContent + one class toggle per tick, no
+   animation / transition / will-change / backdrop-filter (no compositor layer churn) */
+.bz-idle { display: block; flex: none; height: 15px; min-height: 15px; line-height: 15px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bz-idle.stalled { color: #fbbf24; font-weight: 600; }
+.bz-card:not(.working) .bz-idle { display: none; }
 .bz-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 .bz-card.working:not(.bz-queen) .bz-right, .bz-card.queued .bz-right { flex-direction: row; align-items: center; gap: 8px; }
 .bz-time { font-family: var(--mono); font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -3228,7 +3233,8 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) { padding: 3px 8px; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-role,
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-eff,
-.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-live { display: none; }
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-live,
+.dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin):not(.bz-queen) .bz-idle:not(.stalled) { display: none; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-card:not(.fin) .bz-sprite { width: 20px; height: 20px; }
 /* ultrathin chips: one strip for every model - the BURN / NORMAL / SAVE pill becomes a clickable colour dot (tooltip +
    click-to-cycle unchanged) and the % lives on in the always-visible LIVE USAGE header pills */

@@ -698,7 +698,19 @@ export function usageFromEvent(ev) {
   };
   if (ev.type === "turn.completed" && ev.usage && typeof ev.usage === "object") return codexShape(ev.usage);
   const tc = ev.msg?.type === "token_count" ? (ev.msg.info?.total_token_usage || ev.msg.info?.last_token_usage || ev.msg) : null;
-  if (tc && typeof tc === "object" && ("input_tokens" in tc || "output_tokens" in tc)) return codexShape(tc);
+  if (tc && typeof tc === "object" && ("input_tokens" in tc || "output_tokens" in tc)) {
+    const out = codexShape(tc);
+    // v2.1.7: Codex token_count carries BOTH cumulative total_token_usage and single-step last_token_usage.
+    // Record last_token_usage as contextTokens so multi-step cumulative totals never masquerade as window size.
+    const lastU = ev.msg?.info?.last_token_usage;
+    if (lastU && typeof lastU === "object") {
+      const lw = num(lastU.total_tokens) || (num(lastU.input_tokens) + num(lastU.output_tokens));
+      if (lw > 0) out.contextTokens = lw;
+    } else if (ev.msg?.info?.total_token_usage) {
+      out.cumulative = true;
+    }
+    return out;
+  }
   if (ev.type === "result" && (ev.usage || cost != null)) {
     const u = ev.usage && typeof ev.usage === "object" ? ev.usage : {};
     return { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens), cacheReadTokens: num(u.cache_read_input_tokens), cacheWriteTokens: num(u.cache_creation_input_tokens), costUsd: cost };
@@ -715,7 +727,8 @@ export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
-  let lastCallWindow = 0; // v1.2.13: context window of the newest top-level model call (Claude assistant message usage)
+  let lastCallWindow = 0; // v1.2.13 / v2.1.7: context window of the newest top-level model call (Claude assistant / Codex last_token_usage)
+  let codexToolCalls = 0; // v2.1.7: Codex turn.completed usage sums across all tool steps; track steps to flag cumulative totals
   const agySegs = new Map(); const agyTools = new Set(); // agy agent_response text per step_index; tool steps already shown
   const agyEnvelope = (ev, out) => {
     const su = ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object" ? ev.step_update : null;
@@ -773,7 +786,23 @@ export function createStreamParser(kind) {
     const mu = ev.type === "assistant" && !ev.parent_tool_use_id ? ev.message?.usage : null;
     if (mu && typeof mu === "object") { const w = num(mu.input_tokens) + num(mu.cache_read_input_tokens) + num(mu.cache_creation_input_tokens) + num(mu.output_tokens); if (w) lastCallWindow = w; }
     const u = usageFromEvent(ev);
-    if (u) { if (lastCallWindow && ev.type === "result") u.contextTokens = lastCallWindow; usage = u; out.push({ type: "usage", usage: u }); }
+    if (u) {
+      if (num(u.contextTokens) > 0) lastCallWindow = num(u.contextTokens);
+      if (lastCallWindow && (ev.type === "result" || ev.type === "turn.completed")) u.contextTokens = lastCallWindow;
+      else if (ev.type === "turn.completed") {
+        // Codex turn.completed sums input/cache across EVERY model call in the turn. Only a single-step turn (0 tool
+        // calls) represents the live context window; multi-step sums are marked cumulative so the Context meter never
+        // mistakes a 10-call cache sum (e.g. 963K) for a full 400K window and falsely auto-compacts the thread.
+        if (codexToolCalls === 0) {
+          const single = num(u.inputTokens) + num(u.cacheReadTokens) + num(u.outputTokens);
+          if (single > 0) u.contextTokens = single;
+        } else {
+          u.cumulative = true;
+        }
+      }
+      usage = u;
+      out.push({ type: "usage", usage: u });
+    }
     if (ev.type === "rate_limit_event" && ev.rate_limit_info) { rateLimits.push(ev.rate_limit_info); out.push({ type: "rate_limit", info: ev.rate_limit_info }); }
     // Claude-style assistant message blocks
     const content = ev.message?.content;
@@ -787,8 +816,9 @@ export function createStreamParser(kind) {
     const item = ev.item;
     if (item && (ev.type === "item.completed")) {
       if (item.type === "agent_message" && item.text) { texts.push(item.text); out.push({ type: "text", text: item.text }); }
-      else if (item.type === "command_execution") out.push({ type: "tool", name: "shell", detail: item.command || "" });
-      else if (item.type === "file_change") out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
+      else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "" }); }
+      else if (item.type === "file_change") { codexToolCalls++; out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") }); }
+      else if (item.type && item.type !== "reasoning") { codexToolCalls++; }
     }
     if (ev.msg?.type === "agent_message" && ev.msg.message) { texts.push(ev.msg.message); out.push({ type: "text", text: ev.msg.message }); }
     // agy >= 1.5 stream-json uses an `event` envelope (no `type`): text arrives as step_update.text_delta on

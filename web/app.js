@@ -31,6 +31,7 @@ import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_panel.js";
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
+import { idleLabel, isStalled, WORKER_STALL_SEC } from "./worker_activity.js"; // v2.1.7 bee idle / stall row
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { attachRichChat, enhanceLongBlocks, attachBoardKanbanToggle, workersToKanbanCards, attachDiffComments, refreshDiffComments, attachUsageLedgerSummary } from "./v2_ui_bridge.js"; // v2.0.0 Int 4A: Phase 2/3 UI glue
@@ -89,6 +90,7 @@ const IN_SHELL = Boolean(shellIpc);
 const OVERLAY_MENU_SUPPORTED = () => IN_SHELL && Boolean(window.__TAURI_INTERNALS__?.metadata || window.__hmdTestOverlayMenu);
 const shellInvoke = (cmd, args = {}) => (shellIpc ? shellIpc.invoke(cmd, args) : Promise.reject(new Error("only inside the desktop app")));
 let beeLiveCtl = null; // v1.3.10 live bee-card line controller (renderBees can run during module evaluation)
+const beeActivity = new Map(); // v2.1.7: workerId -> { startedAt, lastActivityAt, lastActivityText, stallAfterSec } from worker_event
 let lensZoom = null; // v1.3.31 declared up front so browserPanel cross-pane Left Alt callbacks never hit TDZ
 
 // ------------------------------------------------------------------ v1.2.9 honeycomb jigsaw handoff (main_painted)
@@ -1326,7 +1328,7 @@ function openThread(id) {
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   loadGit(); loadPlanned();
   if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
-  if (isPaneVisible("diffs")) loadDiffs();
+  if (typeof dock !== "undefined" && (dock.isVisible("diffs") || dock.isPopped("diffs"))) loadDiffs();
   syncOpenedThread(id);
   setThreadUnread(id, false); // v1.3.29: the badge clears the moment the thread opens (after renderChat read the flag)
 }
@@ -1406,7 +1408,7 @@ $("#addThread").onclick = async () => {
     await refreshState();
     loadGit(); loadPlanned();
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
-    if (isPaneVisible("diffs")) loadDiffs();
+    if (typeof dock !== "undefined" && (dock.isVisible("diffs") || dock.isPopped("diffs"))) loadDiffs();
     $("#composer").focus();
   } catch (e) { toast(e.message, { error: true }); }
 };
@@ -3804,6 +3806,14 @@ async function send(opts = {}) {
   try { await sendInner(opts); } finally { S.sending = false; if (!S.statusSet) chatPills.status(""); if (fromNew && S.threadId) composerMemory.forget(""); saveDraftNow(); }
 }
 async function sendInner({ now = false } = {}) {
+  // v2.1.7: sending while dictating ends the dictation first (its last words land in the chat box and are sent), so no
+  // late recognizer result can write the sent text back into the emptied chat box. If the user switched threads while
+  // dictation was finishing, abort rather than posting into the wrong chat.
+  const origThreadId = S.threadId;
+  if (voice.dictating) {
+    await voice.stopDictate();
+    if (S.threadId !== origThreadId) return;
+  }
   spellCtl.flushBeforeSend();
   if (!await waitPendingAttachments(S.attachments)) return;
   const sentDraft = composer.value; // v1.2.26 audit R4: what this send consumed (text typed meanwhile is kept)
@@ -4710,14 +4720,28 @@ function renderBees() {
   const f = document.activeElement?.matches?.("[data-bz-filter]") && root.contains(document.activeElement) ? document.activeElement : null;
   const sel = f ? [f.selectionStart, f.selectionEnd] : null;
   const finTop = root.querySelector('.bz-sec[data-sec="finished"]')?.scrollTop || 0; // v1.2.30: the archive scrolls itself
-  const changed = setHtml($("#bees"), beesHtml(S.st?.workers || [], { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter }));
+  // v2.1.7: overlay the live worker_event activity (fresher than the once-a-minute persisted record) on running bees
+  const workers = (S.st?.workers || []).map((w) => (w?.status === "working" && beeActivity.has(w.id) ? { ...w, ...beeActivity.get(w.id) } : w));
+  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter }));
   if (changed && f) { // a re-render replaced the filter box: keep typing where the caret was
     const nf = root.querySelector("[data-bz-filter]");
     if (nf) { nf.focus({ preventScroll: true }); try { nf.setSelectionRange(sel[0], sel[1]); } catch { /* type=search without selection */ } }
   }
   if (changed && finTop) { const fin = root.querySelector('.bz-sec[data-sec="finished"]'); if (fin) fin.scrollTop = finTop; } // a rebuild keeps the reading spot
   beeLive().apply(beeSections(S.st?.workers || []).buzzing.map((w) => w.id)); // v1.3.10: refill live lines, forget finished bees
+  for (const id of [...beeActivity.keys()]) if (workerById(id)?.status !== "working") beeActivity.delete(id); // v2.1.7
   syncTrayBusy();
+}
+/** v2.1.7: rewrite each running bee's "last active Xs ago" / stall row (textContent + one class; no layout churn). */
+function tickBeeIdle(now = Date.now()) {
+  for (const el of $$("[data-act-at]")) {
+    const at = Number(el.dataset.actAt); if (!at) continue;
+    const stallSec = Number(el.dataset.stallSec) || WORKER_STALL_SEC;
+    const idle = Math.max(0, Math.floor((now - at) / 1000));
+    const text = idleLabel(idle, stallSec);
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.toggle("stalled", isStalled(idle, stallSec));
+  }
 }
 function beeLive() { return beeLiveCtl || (beeLiveCtl = createBeeLiveStatus({ root: $("#bees") })); } // v1.3.10: created on first use
 $("#bees").addEventListener("input", (e) => {
@@ -4756,6 +4780,7 @@ async function stopWorker(id, msg = "Worker stopped") {
 }
 setInterval(() => { // tick elapsed timers (text only)
   for (const el of $$("[data-elapsed]")) { const t = Number(el.dataset.elapsed); if (t) el.textContent = fmtElapsed(Date.now() - t); }
+  tickBeeIdle(); // v2.1.7: bee idle / stall rows ride the same 1 s tick
 }, 1000);
 
 // ---- Command Center KPI strip
@@ -4932,6 +4957,11 @@ function connect() {
   on("worker_event", (d) => {
     const ev = d?.event; if (!ev || !d.workerId) return;
     if (d.role !== "queen") beeLive().push(d); // v1.3.10 live line on the running bee card (one write per frame)
+    if (d.role !== "queen" && d.activity && Number(d.activity.lastActivityAt) > 0) { // v2.1.7 live idle / stall row
+      beeActivity.set(d.workerId, d.activity);
+      const at = String(d.activity.lastActivityAt);
+      for (const el of $$("[data-bz-idle]")) if (el.dataset.bzIdle === d.workerId && el.dataset.actAt !== at) { el.dataset.actAt = at; el.classList.remove("stalled"); }
+    }
     if (ev.type === "text" || ev.type === "tool") {
       const add = ev.type === "text" ? ev.text : `\n▸ ${ev.name} ${ev.detail || ""}\n`;
       S.live.set(d.workerId, ((S.live.get(d.workerId) || "") + add).slice(-4000));

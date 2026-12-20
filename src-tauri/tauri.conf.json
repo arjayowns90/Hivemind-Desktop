@@ -2,10 +2,11 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hivemind Desktop",
   "mainBinaryName": "hivemind-desktop",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "identifier": "dev.hivemind.desktop",
   "build": {
-    "frontendDist": "../web"
+    "frontendDist": "../web",
+    "beforeBuildCommand": "node scripts/run_guards.mjs"
   },
   "app": {
     "withGlobalTauri": false,

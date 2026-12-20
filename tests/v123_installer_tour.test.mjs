@@ -560,7 +560,7 @@ describe("v1.2.3 Wave 3: docs, version and privacy", () => {
     const add = (v) => { const t = String(v || "").trim().toLowerCase(); if (t.length >= 3 && !/\s/.test(t) && !["user", "admin", "runner", "root", "owner", "test", "build"].includes(t)) terms.add(t); };
     try { add(os.userInfo().username); } catch { /* none */ }
     add(path.basename(os.homedir()));
-    const git = (k) => { try { return execFileSync("git", ["config", "--get", k], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim(); } catch { return ""; } };
+    const git = (k) => { try { return execFileSync("git", ["config", "--get", k], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, windowsHide: true }).trim(); } catch { return ""; } };
     const name = git("user.name"); add(name); name.split(/[\s._-]+/).forEach(add);
     add(git("user.email").split("@")[0]);
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

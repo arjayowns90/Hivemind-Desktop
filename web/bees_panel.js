@@ -8,6 +8,7 @@
 // Pure string rendering (no DOM), so the section order and markup are unit-tested in Node.
 
 import { cliIconSvg, cliIconKey } from "./cli_icons.js";
+import { activityTiming, idleLabel, sanitizeActivityText, WORKER_STALL_SEC } from "./worker_activity.js";
 
 export const BEE_SECTIONS = Object.freeze(["queen", "queued", "buzzing", "finished"]);
 export const SECTION_LABELS = Object.freeze({
@@ -124,6 +125,18 @@ export function finishedTally(finished = []) {
   return t;
 }
 
+/**
+ * v2.1.7: idle / stall row of a running bee ("last active 12s ago" or a stall warning). data-act-at carries the last
+ * activity time so the app's existing 1 s timer tick rewrites only this text (textContent) and the .stalled class.
+ */
+export function beeIdleHtml(w, now = Date.now()) {
+  const stallSec = Number(w?.stallAfterSec) > 0 ? Number(w.stallAfterSec) : WORKER_STALL_SEC;
+  const at = Number(w?.lastActivityAt) || Number(w?.startedAt) || 0;
+  if (!at) return "";
+  const { idleSec, stalled } = activityTiming({ startedAt: Number(w.startedAt) || at, lastActivityAt: at }, now, stallSec);
+  return `<div class="bz-idle${stalled ? " stalled" : ""}" data-bz-idle="${esc(w.id)}" data-act-at="${esc(at)}" data-stall-sec="${esc(stallSec)}" aria-live="off">${esc(idleLabel(idleSec, stallSec))}</div>`;
+}
+
 /** Split workers into the four sections. */
 export function beeSections(workers = []) {
   const list = Array.isArray(workers) ? workers.filter((w) => w && w.id) : [];
@@ -224,7 +237,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     ? `<div class="bz-list">${buzzing.map((w) => `<div class="bz-card working${w.stopping ? " stopping" : ""}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
-        <div class="bz-role">${esc(firstLine(w.task))}</div>${waveNoteHtml(w)}<div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">Working…</div>${worktreeHtml(w)}</div>
+        <div class="bz-role">${esc(firstLine(w.task))}</div>${waveNoteHtml(w)}<div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">${esc(sanitizeActivityText(w.lastActivityText) || "Working…")}</div>${beeIdleHtml(w, now)}${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`).join("")}</div>`
     : `<div class="bz-empty">No worker bees buzzing right now.</div>`;
 

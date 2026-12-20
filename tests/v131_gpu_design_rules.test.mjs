@@ -91,4 +91,12 @@ describe("GPU Safety & Design Rules Bible Guard (docs/DESIGN_RULES.md)", () => {
     assert.match(css, /\.toast\.over-page\s*\{[^}]*bottom:\s*auto\s*!important/, ".toast.over-page must force bottom: auto !important");
     assert.match(api, /el\.style\.bottom\s*=\s*""/, "toast() must clear inline bottom when over-page");
   });
+
+  test("v2.1.7: the unified guard suite (scripts/run_guards.mjs) passes every Windows & GPU check plus doc sync", async () => {
+    const { runAllGuards } = await import("../scripts/run_guards.mjs");
+    const rep = await runAllGuards({ only: ["gpu_"] });
+    const ran = new Set(rep.results.map((r) => r.guard));
+    for (const g of ["gpu_surface", "gpu_args", "gpu_css", "gpu_docs", "doc_sync"]) assert.ok(ran.has(g), `${g} guard ran`);
+    assert.deepEqual(rep.failures.map((f) => `${f.rule}: ${f.detail}`), []);
+  });
 });

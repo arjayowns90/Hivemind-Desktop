@@ -20,6 +20,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_REPO } from "../server/updater.mjs";
+import { runGuardsGate } from "./run_guards.mjs";
 
 export const CANONICAL_ASSETS = ["Hivemind-Desktop-Setup.exe", "Hivemind-Desktop-Setup.exe.sig"];
 
@@ -194,6 +195,7 @@ function gh(args, opts = {}) {
     stdio: ["pipe", "pipe", "pipe"],
     maxBuffer: 32 * 1024 * 1024,
     ...opts,
+    windowsHide: true,
   }).trim();
 }
 
@@ -265,6 +267,11 @@ function main() {
     console.log(`RELEASE AUDIT OK: ${releases.length} published releases, 0 drafts, 0 duplicates`);
     return;
   }
+
+  // Release gate (docs/DESIGN_RULES.md WRK-09): nothing is read, checked or published unless the design-rule guard
+  // suite passes. --audit-only above stays ungated: it is a read-only check of live GitHub releases.
+  const guardStatus = runGuardsGate({ label: "publish_release" });
+  if (guardStatus !== 0) process.exit(guardStatus);
 
   if (!cfg.tag) throw new Error("--tag is required (e.g. --tag v1.3.20)");
   if (!cfg.notesFile || !fs.existsSync(cfg.notesFile)) throw new Error("--notes-file must point to an existing file");
