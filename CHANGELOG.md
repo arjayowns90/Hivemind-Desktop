@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.6
+
+**Real OS in the Queen's Hardware Context & Auto-Loaded PC Spec Sheet**
+- **Real OS name, version and build:** The Queen's `## Hardware` block now starts with an `- OS:` line (for example `Windows 10 Pro 22H2 (build 19045.xxxx)`), read from the same one-shot read-only hardware probe. Windows 11 is named correctly even though Windows still reports "Windows 10" in its product name, so agents never have to guess the OS.
+- **Generic `pc_specs.md` auto-load:** If a `pc_specs.md` file exists in the Hivemind Desktop data folder, it is loaded (size-capped) into every fresh Queen context and re-sent to resumed sessions whenever it changes. The filename is generic, so no personal name appears in the app code.
+
 ## v2.1.5
 
 **Standalone / New Chat Project Isolation & Project Right-Click New Chat**

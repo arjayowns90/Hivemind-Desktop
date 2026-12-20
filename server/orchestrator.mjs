@@ -7,6 +7,7 @@ import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerCl
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
+import { loadPcSpecs } from "./extensions.mjs"; // v2.1.6
 import { NO_EFFORT } from "./runners.mjs";
 import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
@@ -443,11 +444,15 @@ function liveUsageLine(routerState, telemetry, max = 8) {
  * compact delta header (protocol, live usage, active workers; user rules / skills only when their hash changed and an
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
+ * v2.1.6: pcSpecs = { text, path } from <dataDir>/pc_specs.md (capped), sent with the full frame and re-sent on a
+ * resumed session together with the rules whenever either changed (rulesChanged covers both hashes).
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, pcSpecs = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
+  const pcSpecsText = typeof pcSpecs?.text === "string" ? pcSpecs.text.trim() : "";
+  const pcSpecsHead = `## User PC specs (${pcSpecs?.path || "pc_specs.md"}) - check these for OS, hardware, monitors, audio, drives; never guess`;
   // v1.3.29 thread isolation: when the thread is known, the Board keeps ONLY bees / board entries tagged with it
   // (untagged or other-thread entries are dropped), so one chat's Queen never sees another chat's work.
   const scopeId = threadId !== undefined ? threadId : thread?.id;
@@ -471,6 +476,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     }
     if (autoDelegateReads !== false) lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
+    if (pcSpecsText && rulesChanged) lines.push("", pcSpecsHead, pcSpecsText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
     lines.push("", "## Session", "This turn continues your own native CLI session for this thread: earlier turns, delegation and user rules are in your history. Same structured format. Warm, direct teammate voice; answer questions first. REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply (URL, filepath, .png/.jpg proof, test tally, UNVERIFIED — needs <step>, next step); no padding or essays. End finished work with a next-step question.");
@@ -495,6 +501,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
+  if (pcSpecsText) lines.push("", pcSpecsHead, pcSpecsText);
   lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`, `- ${NO_PREREAD_RULE}`);
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
@@ -3340,7 +3347,11 @@ export class Orchestrator {
     }
     if (turn?.stopped) return this.stoppedTurn(threadId);
     const telemetry = await this.getTelemetry();
-    const rulesHash = rules ? (rules.hash || shortHash(rules.text)) : null;
+    // v2.1.6: the PC spec sheet rides with the rules hash, so editing pc_specs.md re-sends it to a resumed session
+    let pcSpecs = null;
+    try { pcSpecs = loadPcSpecs(this.store?.dataDir); } catch { pcSpecs = null; }
+    const baseRulesHash = rules ? (rules.hash || shortHash(rules.text)) : null;
+    const rulesHash = pcSpecs ? shortHash(`${baseRulesHash || ""}|${pcSpecs.hash}`) : baseRulesHash;
     const skillsHash = extSummary.length ? shortHash(extSummary.join("\n")) : null;
     // v1.2.15: the rules / skills hashes are saved per CLI session only AFTER a Queen run on that session succeeded
     // (ctxFor.commit), so a failed or stopped run never marks rules as "already sent"
@@ -3376,7 +3387,7 @@ export class Orchestrator {
         messages, board: null, hardware, threadId, historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens,
         maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: tailBytes + suggestBytes,
         extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
-        rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
+        rules, pcSpecs, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
         liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees,
       });

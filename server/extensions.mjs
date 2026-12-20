@@ -324,6 +324,26 @@ export function readGlobalRules(dataDir) {
   return readText(path.join(dataDir, HMD_RULES_FILE)) ?? "";
 }
 
+/** v2.1.6: the user's PC spec sheet (<dataDir>/pc_specs.md), auto-loaded into every fresh Queen context. */
+export const HMD_PC_SPECS_FILE = "pc_specs.md";
+/** v2.1.6: cap of the PC spec text injected into the Queen's context. */
+export const PC_SPECS_CAP = 6_000;
+
+/**
+ * v2.1.6: read <dataDir>/pc_specs.md as { text, hash, path, truncated } (null when missing / empty / too big).
+ * Separate from the rules text so the rules cap never pushes the specs out.
+ */
+export function loadPcSpecs(dataDir, { cap = PC_SPECS_CAP } = {}) {
+  if (!dataDir) return null;
+  const file = path.join(dataDir, HMD_PC_SPECS_FILE);
+  const raw = readText(file, RULE_FILE_MAX);
+  let text = typeof raw === "string" ? raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim() : "";
+  if (!text) return null;
+  const truncated = text.length > cap;
+  if (truncated) text = `${text.slice(0, cap - 16).trimEnd()}\n…[truncated]`;
+  return { text, hash: crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16), path: file, truncated };
+}
+
 /** v1.2.15: biggest rules.md the API accepts. */
 export const GLOBAL_RULES_MAX = 64 * 1024;
 
