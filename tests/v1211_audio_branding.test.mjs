@@ -7,7 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
+// CRLF-safe: Windows checkouts (core.autocrlf) give the .rs files CRLF line endings.
+const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8").replace(/\r\n/g, "\n");
 
 describe("v1.2.11/v1.2.12 quieter splash audio (web/splash.js)", () => {
   const js = read("web", "splash.js");
@@ -37,11 +38,30 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
       assert.ok(toml.includes(`"${f}"`), `feature ${f}`);
     }
   });
-  test("sessions renamed to \"Hivemind Desktop\" with the exe icon (index 0), writing only what differs", () => {
+  test("v2.1.6: main = \"Hivemind Desktop\", Browser = \"HmD - Browser\", both the exe icon (index 0), each its own fixed grouping GUID, writing only what differs", () => {
     assert.match(rs, /pub\(crate\) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";/);
+    assert.match(rs, /pub\(crate\) const BROWSER_SESSION_NAME: &str = "HmD - Browser";/);
     assert.match(rs, /format!\("\{\},0", exe\.display\(\)\)/);
-    assert.match(rs, /\.SetDisplayName\(&self\.name, &ctx\)/); assert.match(rs, /\.SetIconPath\(&self\.icon, &ctx\)/);
-    assert.match(rs, /if plan\.set_name \{/); assert.match(rs, /if plan\.set_icon \{/);
+    assert.match(rs, /\.SetDisplayName\(&HSTRING::from\(kind\.display_name\(\)\), &ctx\)/);
+    assert.match(rs, /\.SetIconPath\(icon, &ctx\)/);
+    assert.match(rs, /\.SetGroupingParam\(&GUID::from_u128\(kind\.grouping\(\)\), &ctx\)/);
+    assert.match(rs, /if plan\.set_name \{/); assert.match(rs, /if plan\.set_icon \{/); assert.match(rs, /if plan\.set_group \{/);
+    const main = rs.match(/pub\(crate\) const MAIN_GROUP: u128 = (0x[0-9a-f_]+);/)?.[1];
+    const browser = rs.match(/pub\(crate\) const BROWSER_GROUP: u128 = (0x[0-9a-f_]+);/)?.[1];
+    assert.ok(main && browser, "both grouping GUIDs are fixed constants");
+    assert.notEqual(main.replace(/_/g, ""), browser.replace(/_/g, ""), "main and Browser audio stay on separate sliders");
+    assert.doesNotMatch(main + browser, /^0x0+$/, "never GUID_NULL");
+  });
+  test("v2.1.6: Browser tabs report their WebView2 BrowserProcessId; the separate browser-profile-native environment keeps identical webview_args()", () => {
+    const nb = read("src-tauri", "src", "native_browser.rs");
+    assert.match(nb, /watch_page\(app, &view, id, port, opts\.muted\);\n\s+note_audio_owner\(&view\);/);
+    assert.match(nb, /core\.BrowserProcessId\(&mut pid\)/); assert.match(nb, /crate::audio_branding::note_browser_process\(pid\)/);
+    assert.match(nb, /const PROFILE_DIR: &str = "browser-profile-native";/);
+    assert.match(nb, /\.data_directory\(profile\)\n\s+\.additional_browser_args\(crate::webview_args\(\)\)/);
+    assert.match(rs, /let key = \(pid, creation_time\(pid\)\);/, "roots keyed by creation time (PID reuse can never match)");
+    const note = rs.slice(rs.indexOf("pub(crate) fn note_browser_process"), rs.indexOf("pub(crate) fn own_process_tree"));
+    assert.match(note, /worker\.tx\.send\(Msg::Rescan\)/, "a new Browser process re-brands right away (event, not timer)");
+    assert.match(rs, /let Some\(kind\) = classify\(pid, &self\.tree, &self\.procs, &browser_roots\(\)\) else \{/);
   });
   test("event-driven: OnSessionCreated on EVERY active render endpoint + IMMNotificationClient rescans (no polling timer)", () => {
     assert.match(rs, /#\[implement\(IAudioSessionNotification\)\]/); assert.match(rs, /fn OnSessionCreated\(/);
@@ -58,10 +78,10 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
     assert.match(cb, /self\.tx\.send\(Msg::Session/); assert.match(cb, /self\.tx\.send\(Msg::Rescan\)/);
   });
   test("only our own process tree is touched; tree walk guards PID reuse with creation times", () => {
-    assert.match(rs, /descendants\(std::process::id\(\), &procs\)/);
+    assert.match(rs, /let tree = descendants\(std::process::id\(\), &procs\);/);
     assert.match(rs, /CreateToolhelp32Snapshot\(TH32CS_SNAPPROCESS, 0\)/); assert.match(rs, /GetProcessTimes\(/);
     assert.match(rs, /p\.created < parent_created/);
-    assert.match(rs, /if !session_is_ours\(pid, &self\.tree\)/);
+    assert.match(rs, /if !session_is_ours\(pid, tree\) \{\s*return None;/);
   });
   test("MTA worker: balanced COM init, unregister-before-release teardown, non-blocking stop on exit, never panics", () => {
     assert.match(rs, /CoInitializeEx\(None, COINIT_MULTITHREADED\)/); assert.match(rs, /if com_ok \{\s*unsafe \{ CoUninitialize\(\) \};/);

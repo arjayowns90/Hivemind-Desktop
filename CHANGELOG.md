@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.1.6
+
+**Windows 10 Volume Mixer Branding & Separate App / Browser Sliders**
+- **Hivemind icon in the Volume Mixer:** Hivemind Desktop's audio sessions now show the Hivemind icon instead of the generic Edge / `msedgewebview2` icon in the Windows 10 Volume Mixer (and EarTrumpet).
+- **Separate Hivemind Desktop and HmD - Browser sliders:** App audio (main UI, popouts, voice replies) now sits on its own **Hivemind Desktop** slider, and audio from built-in Browser tabs sits on its own **HmD - Browser** slider, so you can set each volume on its own. Each Browser tab reports its WebView2 browser process, and every audio session is classified by the WebView2 environment that owns it. Fixed grouping IDs keep re-created audio processes on the same slider.
+
 ## v2.1.5
 
 **Standalone / New Chat Project Isolation & Project Right-Click New Chat**

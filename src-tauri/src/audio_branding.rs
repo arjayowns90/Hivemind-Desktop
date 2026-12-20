@@ -1,20 +1,26 @@
-//! Windows Volume Mixer / EarTrumpet branding (v1.2.11; event-driven since v1.3.26).
+//! Windows Volume Mixer / EarTrumpet branding (v1.2.11; event-driven since v1.3.26; split main/Browser v2.1.6).
 //!
-//! WebView2 plays all page audio (main window AND every native Browser tab) from its own
-//! `msedgewebview2.exe --utility-sub-type=audio.mojom.AudioService` child process. Each WebView2 environment
-//! starts that process lazily, on the first sound, so its Core Audio session appears late and gets a new PID
-//! whenever a Browser environment is re-created. Unbranded, the mixer labels it "msedgewebview2" with the generic
-//! WebView2 icon.
+//! WebView2 plays page audio from its own `msedgewebview2.exe --utility-sub-type=audio.mojom.AudioService` child
+//! process, started lazily (on the first sound) once per WebView2 ENVIRONMENT. Hivemind runs two environments:
+//! the app UI (`main`, popouts; default data folder) and the native Browser tabs (`browser-profile-native`). Each has
+//! its own WebView2 browser process and therefore its own audio-service process and Core Audio session.
+//! Unbranded, the mixer labels them "msedgewebview2" with the runtime exe's Edge icon, and both look identical.
 //!
-//! Root cause of the v1.2.11 regression: the old code polled only the DEFAULT console / multimedia endpoints,
-//! fast for the first 6 s and then every 5 s. A Browser tab's audio service starts long after those 6 s, so each
-//! new session stayed unbranded for up to 5 s, and a session on a non-default output device was never branded.
+//! Root cause of the v2.1.6 report (Edge icon + app and Browser audio not told apart): every session in our tree got
+//! one name and no grouping parameter, so the main and Browser sliders were indistinguishable, and Windows grouped
+//! them by its own default rules. Fix: classify each session by the WebView2 environment that owns it.
+//! * Browser tabs report their WebView2 `BrowserProcessId` (`note_browser_process`), stored with its creation time
+//!   so a recycled PID can never match. A session whose parent chain reaches that process is the Browser:
+//!   "HmD - Browser" + `BROWSER_GROUP`. Every other session in our tree (main UI, popouts, backend voice) is
+//!   "Hivemind Desktop" + `MAIN_GROUP`. Both use the Hivemind exe icon (`<exe>,0`).
+//! * The grouping GUIDs are fixed, so audio-service processes that are re-created later rejoin the same slider.
 //!
-//! Fix: one background MTA thread, driven by Core Audio events instead of a timer:
+//! One background MTA thread, driven by Core Audio events instead of a timer:
 //! * `IAudioSessionNotification::OnSessionCreated` on EVERY active render endpoint brands each new session as
 //!   soon as Windows creates it.
 //! * `IMMNotificationClient` (device added / removed / state / default changed) triggers a rescan, which
 //!   registers on new endpoints, drops removed ones, and brands sessions that already exist.
+//! * A newly reported Browser process also triggers a rescan, so a session branded before the report is fixed.
 //! * Only sessions whose PID is in our own process tree are touched (never another app's WebView2). The tree
 //!   walk checks creation times, so a recycled PID cannot pull a foreign process into the tree.
 //!
@@ -24,8 +30,37 @@
 
 use std::collections::{HashMap, HashSet};
 
-/// The label every Hivemind Desktop audio session shows in the Windows Volume Mixer.
+/// The label the main app's audio sessions show in the Windows Volume Mixer.
 pub(crate) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";
+/// The label the native Browser tabs' audio sessions show in the Windows Volume Mixer.
+pub(crate) const BROWSER_SESSION_NAME: &str = "HmD - Browser";
+/// Fixed `SetGroupingParam` GUID for the main app: every main-app session (current and future) shares one slider.
+pub(crate) const MAIN_GROUP: u128 = 0x9b3f6c2e_51d4_4a8e_b7c1_6e2d0f4a8c11;
+/// Fixed `SetGroupingParam` GUID for the Browser tabs. MUST differ from `MAIN_GROUP` (separate slider).
+pub(crate) const BROWSER_GROUP: u128 = 0xd27a8e41_3c6b_4f95_a0e8_17b5c9d2e3f4;
+
+/// Which Hivemind slider a session belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionKind {
+    Main,
+    Browser,
+}
+
+impl SessionKind {
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            SessionKind::Main => AUDIO_SESSION_NAME,
+            SessionKind::Browser => BROWSER_SESSION_NAME,
+        }
+    }
+
+    pub(crate) fn grouping(self) -> u128 {
+        match self {
+            SessionKind::Main => MAIN_GROUP,
+            SessionKind::Browser => BROWSER_GROUP,
+        }
+    }
+}
 
 /// `"<exe>,0"`: the first icon group in the exe (Tauri embeds `icons/icon.ico` as the app icon at index 0).
 pub(crate) fn icon_path_for(exe: &std::path::Path) -> String {
@@ -70,29 +105,62 @@ pub(crate) fn session_is_ours(pid: u32, tree: &HashSet<u32>) -> bool {
     pid != 0 && tree.contains(&pid)
 }
 
+/// The slider a session belongs to, or `None` if it is not ours (never touch it). Walks from the session's process
+/// up its parent chain inside our tree; reaching a reported Browser WebView2 process `(pid, created)` means Browser,
+/// anything else in our tree is the main app. `procs` maps PID -> snapshot row.
+pub(crate) fn classify(
+    pid: u32,
+    tree: &HashSet<u32>,
+    procs: &HashMap<u32, ProcEntry>,
+    browser_roots: &HashSet<(u32, u64)>,
+) -> Option<SessionKind> {
+    if !session_is_ours(pid, tree) {
+        return None;
+    }
+    let mut cur = pid;
+    for _ in 0..64 {
+        let created = procs.get(&cur).map(|p| p.created).unwrap_or(0);
+        if browser_roots.contains(&(cur, created)) {
+            return Some(SessionKind::Browser);
+        }
+        match procs.get(&cur) {
+            Some(p) if p.parent != cur && tree.contains(&p.parent) => cur = p.parent,
+            _ => break,
+        }
+    }
+    Some(SessionKind::Main)
+}
+
 /// Which properties of one of our sessions still need a write. Writing only on change keeps mixers from being
 /// spammed with change notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrandPlan {
     pub set_name: bool,
     pub set_icon: bool,
+    pub set_group: bool,
 }
 
-pub(crate) fn brand_plan(current_name: &str, current_icon: &str, icon_path: &str) -> BrandPlan {
-    BrandPlan { set_name: current_name != AUDIO_SESSION_NAME, set_icon: current_icon != icon_path }
+pub(crate) fn brand_plan(kind: SessionKind, current_name: &str, current_icon: &str, current_group: u128, icon_path: &str) -> BrandPlan {
+    BrandPlan {
+        set_name: current_name != kind.display_name(),
+        set_icon: current_icon != icon_path,
+        set_group: current_group != kind.grouping(),
+    }
 }
 
 #[cfg(windows)]
-pub(crate) use imp::{start, stop};
+pub(crate) use imp::{note_browser_process, start, stop};
 
 #[cfg(not(windows))]
 pub(crate) fn start() {}
 #[cfg(not(windows))]
 pub(crate) fn stop() {}
+#[cfg(not(windows))]
+pub(crate) fn note_browser_process(_pid: u32) {}
 
 #[cfg(windows)]
 mod imp {
-    use super::{brand_plan, descendants, icon_path_for, session_is_ours, ProcEntry, AUDIO_SESSION_NAME};
+    use super::{brand_plan, classify, descendants, icon_path_for, ProcEntry, SessionKind};
     use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Mutex;
@@ -191,8 +259,36 @@ mod imp {
         }
     }
 
-    /// This process + all of its live descendants (WebView2 browser, GPU, renderer and audio-service processes).
-    pub(crate) fn own_process_tree() -> HashSet<u32> {
+    /// Native Browser WebView2 browser processes reported by `note_browser_process`, as `(pid, creation time)`.
+    /// Never pruned: an exited entry can never match again (its creation time differs from any PID reuse), and
+    /// one entry per Browser-environment start is tiny.
+    static BROWSER_ROOTS: Mutex<Option<HashSet<(u32, u64)>>> = Mutex::new(None);
+
+    fn browser_roots() -> HashSet<(u32, u64)> {
+        BROWSER_ROOTS.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Record a native Browser tab's WebView2 browser process (`ICoreWebView2::BrowserProcessId`). Its audio
+    /// service is then branded "HmD - Browser". A new entry makes the worker rescan, so a session that was branded
+    /// as the main app before this report moves to the Browser slider right away. Cheap and non-blocking.
+    pub(crate) fn note_browser_process(pid: u32) {
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        let key = (pid, creation_time(pid));
+        let added = BROWSER_ROOTS.lock().map(|mut g| g.get_or_insert_with(HashSet::new).insert(key)).unwrap_or(false);
+        if added {
+            if let Ok(slot) = WORKER.lock() {
+                if let Some(worker) = slot.as_ref() {
+                    let _ = worker.tx.send(Msg::Rescan);
+                }
+            }
+        }
+    }
+
+    /// This process + all of its live descendants (WebView2 browser, GPU, renderer and audio-service processes),
+    /// plus their snapshot rows by PID (for the parent-chain walk in `classify`).
+    pub(crate) fn own_process_tree() -> (HashSet<u32>, HashMap<u32, ProcEntry>) {
         let mut procs: Vec<ProcEntry> = Vec::new();
         // SAFETY: the snapshot handle is closed on every path; PROCESSENTRY32W is sized as the API requires.
         unsafe {
@@ -212,7 +308,9 @@ mod imp {
         for p in procs.iter_mut() {
             p.created = creation_time(p.pid);
         }
-        descendants(std::process::id(), &procs)
+        let tree = descendants(std::process::id(), &procs);
+        let rows = procs.into_iter().filter(|p| tree.contains(&p.pid)).map(|p| (p.pid, p)).collect();
+        (tree, rows)
     }
 
     /// Worker-thread state. Dropping it unregisters every callback before the COM pointers are released.
@@ -222,8 +320,8 @@ mod imp {
         session_events: IAudioSessionNotification,
         endpoints: HashMap<String, IAudioSessionManager2>,
         tree: HashSet<u32>,
+        procs: HashMap<u32, ProcEntry>,
         icon_path: String,
-        name: HSTRING,
         icon: HSTRING,
     }
 
@@ -239,15 +337,19 @@ mod imp {
                 session_events: SessionEvents { tx: tx.clone() }.into(),
                 endpoints: HashMap::new(),
                 tree: HashSet::new(),
-                name: HSTRING::from(AUDIO_SESSION_NAME),
+                procs: HashMap::new(),
                 icon: HSTRING::from(icon_path.as_str()),
                 icon_path,
             })
         }
 
+        fn refresh_tree(&mut self) {
+            (self.tree, self.procs) = own_process_tree();
+        }
+
         /// Sync the registrations with the current ACTIVE render endpoints and brand every existing session.
         fn rescan(&mut self) {
-            self.tree = own_process_tree();
+            self.refresh_tree();
             let mut active: HashMap<String, windows::Win32::Media::Audio::IMMDevice> = HashMap::new();
             // SAFETY: plain COM calls; every failure skips that endpoint.
             unsafe {
@@ -289,23 +391,32 @@ mod imp {
             let Ok(control2) = session.cast::<IAudioSessionControl2>() else { return };
             let Ok(pid) = (unsafe { control2.GetProcessId() }) else { return };
             if pid != 0 && refresh_tree_on_miss && !self.tree.contains(&pid) {
-                self.tree = own_process_tree(); // a brand-new audio-service process: refresh once
+                self.refresh_tree(); // a brand-new audio-service process: refresh once
             }
-            if !session_is_ours(pid, &self.tree) {
+            let Some(kind) = classify(pid, &self.tree, &self.procs, &browser_roots()) else {
                 return; // never touch another app's sessions (including other apps' WebView2)
+            };
+            apply_brand(session, kind, &self.icon_path, &self.icon);
+        }
+    }
+
+    /// Write the name / icon / grouping GUID that `kind` needs, skipping values that are already right.
+    fn apply_brand(session: &IAudioSessionControl, kind: SessionKind, icon_path: &str, icon: &HSTRING) {
+        let ctx = GUID::zeroed();
+        // SAFETY: plain COM calls on a live session interface; failures are ignored.
+        unsafe {
+            let name = session.GetDisplayName().map(take).unwrap_or_default();
+            let current_icon = session.GetIconPath().map(take).unwrap_or_default();
+            let group = session.GetGroupingParam().map(|g| g.to_u128()).unwrap_or(0);
+            let plan = brand_plan(kind, &name, &current_icon, group, icon_path);
+            if plan.set_name {
+                let _ = session.SetDisplayName(&HSTRING::from(kind.display_name()), &ctx);
             }
-            let ctx = GUID::zeroed();
-            // SAFETY: plain COM calls on a live session interface; failures are ignored.
-            unsafe {
-                let name = session.GetDisplayName().map(take).unwrap_or_default();
-                let icon = session.GetIconPath().map(take).unwrap_or_default();
-                let plan = brand_plan(&name, &icon, &self.icon_path);
-                if plan.set_name {
-                    let _ = session.SetDisplayName(&self.name, &ctx);
-                }
-                if plan.set_icon {
-                    let _ = session.SetIconPath(&self.icon, &ctx);
-                }
+            if plan.set_icon {
+                let _ = session.SetIconPath(icon, &ctx);
+            }
+            if plan.set_group {
+                let _ = session.SetGroupingParam(&GUID::from_u128(kind.grouping()), &ctx);
             }
         }
     }
@@ -400,21 +511,49 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use windows::Win32::Media::Audio::AudioSessionState;
 
-        #[test]
-        fn own_process_tree_contains_self_and_a_live_child_but_not_the_parent() {
-            let mut child = std::process::Command::new("cmd")
+        fn spawn_idle_child() -> std::process::Child {
+            std::process::Command::new("cmd")
                 .args(["/d", "/c", "pause"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .spawn()
-                .expect("spawn cmd child");
-            let tree = own_process_tree();
+                .expect("spawn cmd child")
+        }
+
+        #[test]
+        fn own_process_tree_contains_self_and_a_live_child_but_not_the_parent() {
+            let mut child = spawn_idle_child();
+            let (tree, rows) = own_process_tree();
             let _ = child.kill();
             let _ = child.wait();
             assert!(tree.contains(&std::process::id()));
             assert!(tree.contains(&child.id()), "a child spawned after us is in the tree");
             assert!(!tree.contains(&0));
+            assert_eq!(rows.get(&child.id()).map(|r| r.parent), Some(std::process::id()), "rows keep the parent link");
+            assert!(rows.keys().all(|pid| tree.contains(pid)), "rows only hold processes in our tree");
+        }
+
+        #[test]
+        fn a_reported_browser_process_is_classified_browser_and_the_rest_main() {
+            let (mut browser, mut other) = (spawn_idle_child(), spawn_idle_child());
+            note_browser_process(browser.id());
+            note_browser_process(0); // ignored
+            note_browser_process(std::process::id()); // our own host can never be the Browser
+            let (tree, rows) = own_process_tree();
+            let roots = browser_roots();
+            let kinds = (
+                classify(browser.id(), &tree, &rows, &roots),
+                classify(other.id(), &tree, &rows, &roots),
+                classify(std::process::id(), &tree, &rows, &roots),
+            );
+            for c in [&mut browser, &mut other] {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            assert_eq!(kinds, (Some(SessionKind::Browser), Some(SessionKind::Main), Some(SessionKind::Main)));
+            assert!(!roots.iter().any(|(pid, _)| *pid == 0 || *pid == std::process::id()));
         }
 
         #[test]
@@ -429,11 +568,12 @@ mod imp {
             assert!(joined, "worker thread exits without panicking");
         }
 
-        /// (name, icon) of the first session owned by `pid` on any active render endpoint.
-        fn session_label(pid: u32) -> Option<(String, String)> {
+        /// Every session on every active render endpoint: (pid, state, name, icon, grouping GUID).
+        fn all_sessions() -> Vec<(u32, i32, String, String, u128)> {
+            let mut out = Vec::new();
             unsafe {
-                let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-                let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+                let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+                let Ok(list) = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
                 for i in 0..list.GetCount().unwrap_or(0) {
                     let Ok(device) = list.Item(i) else { continue };
                     let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
@@ -441,28 +581,27 @@ mod imp {
                     for j in 0..sessions.GetCount().unwrap_or(0) {
                         let Ok(session) = sessions.GetSession(j) else { continue };
                         let Ok(c2) = session.cast::<IAudioSessionControl2>() else { continue };
-                        if c2.GetProcessId().ok() == Some(pid) {
-                            return Some((
-                                session.GetDisplayName().map(take).unwrap_or_default(),
-                                session.GetIconPath().map(take).unwrap_or_default(),
-                            ));
-                        }
+                        out.push((
+                            c2.GetProcessId().unwrap_or(0),
+                            session.GetState().unwrap_or(AudioSessionState(-1)).0,
+                            session.GetDisplayName().map(take).unwrap_or_default(),
+                            session.GetIconPath().map(take).unwrap_or_default(),
+                            session.GetGroupingParam().map(|g| g.to_u128()).unwrap_or(0),
+                        ));
                     }
                 }
-                None
             }
+            out
         }
 
-        /// Live end-to-end check (needs a real audio endpoint; plays SILENCE). Run with
-        /// `cargo test live_new_child_session_is_branded -- --ignored`. The worker has no timer, so a session created
-        /// after its first scan can only be branded through `IAudioSessionNotification::OnSessionCreated`.
-        #[test]
-        #[ignore]
-        fn live_new_child_session_is_branded_by_the_session_created_event() {
+        /// Live end-to-end check (needs a real audio endpoint; plays SILENCE). The worker has no timer, so a session
+        /// created after its first scan can only be branded through `IAudioSessionNotification::OnSessionCreated`;
+        /// the Browser variant also proves `note_browser_process` re-brands through a rescan.
+        fn live_child_session_is_branded(kind: SessionKind) {
             let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
             let icon = icon_path_for(&std::env::current_exe().expect("test exe path"));
             let worker = Worker::spawn(icon.clone()).expect("worker spawns");
-            let wav = std::env::temp_dir().join(format!("hmd_silence_{}.wav", std::process::id()));
+            let wav = std::env::temp_dir().join(format!("hmd_silence_{}_{:?}.wav", std::process::id(), kind));
             let (rate, secs) = (8000u32, 4u32);
             let data_len = rate * 2 * secs;
             let mut bytes = Vec::with_capacity(44 + data_len as usize);
@@ -481,13 +620,20 @@ mod imp {
                 .args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", wav.display())])
                 .spawn()
                 .expect("spawn silent player");
+            if kind == SessionKind::Browser {
+                note_browser_process(child.id()); // stands in for a Browser tab's WebView2 browser process
+                let _ = worker.tx.send(Msg::Rescan); // (the app-wide WORKER gets this from note_browser_process)
+            }
+            let want = (kind.display_name().to_string(), icon.clone(), kind.grouping());
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-            let (mut seen_at, mut label) = (None, None);
+            let (mut seen_at, mut last, mut ok) = (None, None, false);
             while std::time::Instant::now() < deadline {
-                if let Some(l) = session_label(child.id()) {
+                if let Some(s) = all_sessions().into_iter().find(|s| s.0 == child.id()) {
                     seen_at.get_or_insert_with(std::time::Instant::now);
-                    if l.0 == AUDIO_SESSION_NAME && l.1 == icon {
-                        label = Some(l);
+                    let got = (s.2, s.3, s.4);
+                    ok = got == want;
+                    last = Some(got);
+                    if ok {
                         break;
                     }
                 }
@@ -502,8 +648,63 @@ mod imp {
                 unsafe { CoUninitialize() };
             }
             assert!(seen_at.is_some(), "child audio session appeared (needs an active audio endpoint)");
-            assert!(label.is_some(), "child session branded as Hivemind Desktop with the exe icon");
-            eprintln!("session branded {:?} after it first appeared", branded_after.unwrap_or_default());
+            assert!(ok, "child session branded {want:?}, last seen {last:?}");
+            eprintln!("{kind:?} session branded {:?} after it first appeared: {want:?}", branded_after.unwrap_or_default());
+        }
+
+        /// `cargo test live_new_child_session_is_branded -- --ignored --test-threads=1`
+        #[test]
+        #[ignore]
+        fn live_new_child_session_is_branded_main_by_the_session_created_event() {
+            live_child_session_is_branded(SessionKind::Main);
+        }
+
+        #[test]
+        #[ignore]
+        fn live_new_child_session_is_branded_browser_after_note_browser_process() {
+            live_child_session_is_branded(SessionKind::Browser);
+        }
+
+        /// Read-only diagnostic: `cargo test live_dump_audio_sessions -- --ignored --nocapture`. Set `HMD_DUMP_ROOT`
+        /// to a running hivemind-desktop.exe PID to mark which sessions belong to that app's process tree.
+        #[test]
+        #[ignore]
+        fn live_dump_audio_sessions() {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let mut procs: Vec<ProcEntry> = Vec::new();
+            let mut names: HashMap<u32, String> = HashMap::new();
+            unsafe {
+                if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                    let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                    if Process32FirstW(snap, &mut e).is_ok() {
+                        loop {
+                            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                            names.insert(e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n]));
+                            procs.push(ProcEntry { pid: e.th32ProcessID, parent: e.th32ParentProcessID, created: creation_time(e.th32ProcessID) });
+                            if Process32NextW(snap, &mut e).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    let _ = CloseHandle(snap);
+                }
+            }
+            let root: u32 = std::env::var("HMD_DUMP_ROOT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let tree = if root != 0 { descendants(root, &procs) } else { HashSet::new() };
+            let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.parent)).collect();
+            for (pid, state, name, icon, group) in all_sessions() {
+                let pp = parent.get(&pid).copied().unwrap_or(0);
+                eprintln!(
+                    "pid={pid} exe={} parent={pp}({}) state={state} ours={} name={name:?} icon={icon:?} group={{{:032x}}}",
+                    names.get(&pid).map(String::as_str).unwrap_or("?"),
+                    names.get(&pp).map(String::as_str).unwrap_or("?"),
+                    tree.contains(&pid),
+                    group,
+                );
+            }
+            if com_ok {
+                unsafe { CoUninitialize() };
+            }
         }
     }
 }
@@ -516,11 +717,29 @@ mod tests {
         ProcEntry { pid, parent, created }
     }
 
+    fn rows(procs: &[ProcEntry]) -> HashMap<u32, ProcEntry> {
+        procs.iter().map(|p| (p.pid, *p)).collect()
+    }
+
     #[test]
     fn icon_path_points_at_the_running_exe_icon_index_0() {
         let exe = std::path::Path::new(r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe");
         assert_eq!(icon_path_for(exe), r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe,0");
+    }
+
+    #[test]
+    fn main_and_browser_sliders_have_fixed_distinct_names_and_grouping_guids() {
         assert_eq!(AUDIO_SESSION_NAME, "Hivemind Desktop");
+        assert_eq!(BROWSER_SESSION_NAME, "HmD - Browser");
+        assert_eq!(SessionKind::Main.display_name(), "Hivemind Desktop");
+        assert_eq!(SessionKind::Browser.display_name(), "HmD - Browser");
+        assert_eq!(SessionKind::Main.grouping(), MAIN_GROUP);
+        assert_eq!(SessionKind::Browser.grouping(), BROWSER_GROUP);
+        assert_ne!(MAIN_GROUP, BROWSER_GROUP, "main and Browser audio must be separate sliders");
+        assert!(MAIN_GROUP != 0 && BROWSER_GROUP != 0, "GUID_NULL would mean 'no grouping'");
+        // Pinned values: changing a GUID silently splits a user's saved slider from the new one.
+        assert_eq!(MAIN_GROUP, 0x9b3f6c2e_51d4_4a8e_b7c1_6e2d0f4a8c11);
+        assert_eq!(BROWSER_GROUP, 0xd27a8e41_3c6b_4f95_a0e8_17b5c9d2e3f4);
     }
 
     #[test]
@@ -563,12 +782,87 @@ mod tests {
         assert!(!session_is_ours(902, &tree), "another app's WebView2 audio is never touched");
     }
 
+    /// host 100; main env browser 200 -> audio 300; Browser env browser 201 -> utility 251 -> audio 301;
+    /// backend 150 (voice); foreign WebView2 900 -> audio 902.
+    fn split_tree() -> (Vec<ProcEntry>, HashSet<u32>) {
+        let procs = vec![
+            p(100, 50, 10),
+            p(150, 100, 11),
+            p(200, 100, 12),
+            p(300, 200, 13),
+            p(201, 100, 20),
+            p(251, 201, 21),
+            p(301, 251, 22),
+            p(900, 901, 30),
+            p(902, 900, 31),
+        ];
+        let tree = descendants(100, &procs);
+        (procs, tree)
+    }
+
+    #[test]
+    fn classify_splits_main_and_browser_environments_by_their_webview2_browser_process() {
+        let (procs, tree) = split_tree();
+        let rows = rows(&procs);
+        let roots = HashSet::from([(201, 20)]);
+        assert_eq!(classify(301, &tree, &rows, &roots), Some(SessionKind::Browser), "Browser audio service (grandchild)");
+        assert_eq!(classify(251, &tree, &rows, &roots), Some(SessionKind::Browser), "any Browser-env child");
+        assert_eq!(classify(201, &tree, &rows, &roots), Some(SessionKind::Browser), "the Browser root itself");
+        assert_eq!(classify(300, &tree, &rows, &roots), Some(SessionKind::Main), "main app audio service");
+        assert_eq!(classify(150, &tree, &rows, &roots), Some(SessionKind::Main), "backend voice audio");
+        assert_eq!(classify(100, &tree, &rows, &roots), Some(SessionKind::Main), "the host itself");
+        assert_eq!(classify(902, &tree, &rows, &roots), None, "another app's WebView2 is never touched");
+        assert_eq!(classify(0, &tree, &rows, &roots), None, "System Sounds is never touched");
+    }
+
+    #[test]
+    fn classify_defaults_to_main_until_the_browser_process_is_reported() {
+        let (procs, tree) = split_tree();
+        let rows = rows(&procs);
+        assert_eq!(classify(301, &tree, &rows, &HashSet::new()), Some(SessionKind::Main));
+        assert_eq!(classify(301, &tree, &rows, &HashSet::from([(201, 20)])), Some(SessionKind::Browser));
+    }
+
+    #[test]
+    fn classify_ignores_a_stale_browser_root_whose_pid_was_recycled() {
+        // The old Browser browser process (pid 200, created t=1) exited; pid 200 now belongs to the MAIN env (t=12).
+        let (procs, tree) = split_tree();
+        let rows = rows(&procs);
+        let stale = HashSet::from([(200, 1)]);
+        assert_eq!(classify(300, &tree, &rows, &stale), Some(SessionKind::Main));
+        assert_eq!(classify(301, &tree, &rows, &stale), Some(SessionKind::Main));
+    }
+
+    #[test]
+    fn classify_survives_parent_cycles_and_missing_rows() {
+        let tree = HashSet::from([100, 7, 8]);
+        let rows = rows(&[p(7, 8, 0), p(8, 7, 0)]);
+        assert_eq!(classify(7, &tree, &rows, &HashSet::from([(999, 0)])), Some(SessionKind::Main));
+        assert_eq!(classify(100, &tree, &HashMap::new(), &HashSet::new()), Some(SessionKind::Main));
+    }
+
     #[test]
     fn brand_plan_writes_only_what_differs() {
         let icon = r"C:\x\hivemind-desktop.exe,0";
-        assert_eq!(brand_plan("", "", icon), BrandPlan { set_name: true, set_icon: true });
-        assert_eq!(brand_plan("msedgewebview2", icon, icon), BrandPlan { set_name: true, set_icon: false });
-        assert_eq!(brand_plan(AUDIO_SESSION_NAME, "", icon), BrandPlan { set_name: false, set_icon: true });
-        assert_eq!(brand_plan(AUDIO_SESSION_NAME, icon, icon), BrandPlan { set_name: false, set_icon: false });
+        let all = BrandPlan { set_name: true, set_icon: true, set_group: true };
+        let none = BrandPlan { set_name: false, set_icon: false, set_group: false };
+        assert_eq!(brand_plan(SessionKind::Main, "", "", 0, icon), all, "fresh msedgewebview2 session");
+        assert_eq!(brand_plan(SessionKind::Main, AUDIO_SESSION_NAME, icon, MAIN_GROUP, icon), none);
+        assert_eq!(brand_plan(SessionKind::Browser, BROWSER_SESSION_NAME, icon, BROWSER_GROUP, icon), none);
+        assert_eq!(
+            brand_plan(SessionKind::Main, AUDIO_SESSION_NAME, icon, 0, icon),
+            BrandPlan { set_name: false, set_icon: false, set_group: true },
+            "v2.1.5 branding (name + icon, no group) gets its grouping GUID",
+        );
+        assert_eq!(
+            brand_plan(SessionKind::Browser, AUDIO_SESSION_NAME, icon, MAIN_GROUP, icon),
+            BrandPlan { set_name: true, set_icon: false, set_group: true },
+            "a session first branded Main moves to the Browser slider once its process is reported",
+        );
+        assert_eq!(
+            brand_plan(SessionKind::Main, AUDIO_SESSION_NAME, r"C:\Edge\msedgewebview2.exe,0", MAIN_GROUP, icon),
+            BrandPlan { set_name: false, set_icon: true, set_group: false },
+            "the Edge icon is always replaced",
+        );
     }
 }

@@ -1776,9 +1776,25 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
         let _ = view.hide();
     }
     watch_page(app, &view, id, port, opts.muted);
+    note_audio_owner(&view);
     raise_resize_borders(&window);
     Ok(view)
 }
+
+/// Tell the Volume Mixer brander which WebView2 browser process runs the Browser environment, so this tab's audio
+/// shows as "HmD - Browser" on its own slider instead of mixing with the main app's "Hivemind Desktop" audio.
+#[cfg(windows)]
+fn note_audio_owner(view: &Webview) {
+    let _ = with_core(view, |_, core| {
+        let mut pid = 0u32;
+        // SAFETY: COM getter on the UI thread that owns this webview.
+        if unsafe { core.BrowserProcessId(&mut pid) }.is_ok() {
+            crate::audio_branding::note_browser_process(pid);
+        }
+    });
+}
+#[cfg(not(windows))]
+fn note_audio_owner(_view: &Webview) {}
 
 // ------------------------------------------------------------------------------------------------ window upkeep
 
