@@ -265,11 +265,12 @@ export function historyStart(messages) {
  */
 /**
  * v1.3.34: hard single-turn stdin prompt byte caps per CLI runner.
- * A model's context window (e.g. 1M tokens) can be much larger than a CLI's single-prompt stdin buffer
- * (agy.exe truncates --input-format text stdin near ~64 KB, slicing off the trailing user message).
+ * A model's context window (e.g. 1M tokens) can be much larger than a CLI's single-prompt stdin buffer.
+ * v2.4.1 (WRK-17): agy now reads `--input-format stream-json` (one NDJSON user event), which takes 90+ KB prompts
+ * whole; the old `--input-format text` scanner cut near ~64 KB and forced a 48 KB cap. agy is no longer the cliff.
  */
 export const CLI_PROMPT_MAX_BYTES = Object.freeze({
-  agy: 48 * 1024,
+  agy: 256 * 1024,
   claude: 180 * 1024,
   codex: 180 * 1024,
   qwen: 64 * 1024,

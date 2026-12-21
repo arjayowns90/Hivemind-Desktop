@@ -60,11 +60,25 @@ const PAINT_NUDGE_JS: &str = "try { document.documentElement.animate([{ opacity:
 ///  2. On all pages: forwards Left Alt+Wheel (v1.3.31; Shift+Wheel stays sideways scroll) & Ctrl+Shift+0 to Rust for
 ///     real optical camera-lens zoom (never reflows!). Must match `web/lens_zoom.js` `isLensWheel` — see `lens_keys_held`.
 ///  3. Wave 7: Universal webpage top-bar & sidebar drag-to-dock engine (`page_dock_init.js`, top-level document only).
+///  5. v2.4.1: on Google hosts only, one `<style id="hmd-no-browser-nag">` hides the browser-download callout
+///     (`ogs.google.com/widget/callout` iframe, "Choose Chrome" dialog, Chrome promo) - never results or sign-in.
 ///  4. v2.3: universal Fill-Pane Theater `window.__hmdToggleFillPane()` for any site's dominant `<video>`
 ///     (`fill_pane_init.js`; YouTube's automatic theater CSS above stays as is).
 const BROWSER_UX_INIT_JS: &str = concat!(
     r#"(function(){
   if (window.__hmdBrowserUx) return; window.__hmdBrowserUx = 1;
+  try {
+    if (/(^|\.)google\.[a-z.]+$/i.test(location.hostname)) {
+      const addNag = () => {
+        if (document.getElementById('hmd-no-browser-nag')) return;
+        const s = document.createElement('style'); s.id = 'hmd-no-browser-nag';
+        s.textContent = 'iframe[name="callout"][src*="ogs.google.com/widget/callout"], div[aria-label*="Choose Chrome"], div[data-promo-id*="chrome"] { display: none !important; }';
+        (document.head || document.documentElement).appendChild(s);
+      };
+      if (document.head || document.documentElement) addNag();
+      document.addEventListener('DOMContentLoaded', addNag, { once: true });
+    }
+  } catch {}
   try {
     if (window === window.top && /(^|\.)youtube\.com$/i.test(location.hostname)) {
       const addStyle = () => {
@@ -1735,6 +1749,51 @@ fn quick_still(_view: &Webview, _timeout: Duration) -> Option<String> {
     None
 }
 
+/// v2.4.1: WebView2's default User-Agent carries an `Edg/<ver>` token (`EdgA/` / `EdgW/` on other builds), so
+/// Google and other sites treat Hivemind Browser as "Microsoft Edge" and show browser-download nags ("Choose Chrome,
+/// the browser built by Google", "Download Chrome", "Try Opera / Firefox / Edge"). Dropping ONLY that token leaves the
+/// standard Chromium UA with the exact real `Chrome/<ver>` / `AppleWebKit` / `Safari` tokens, so sign-in and web apps
+/// keep working natively. Whitespace is normalized (never a double space).
+pub(crate) fn strip_edge_ua_token(ua: &str) -> String {
+    const EDGE_TOKENS: [&str; 4] = ["Edg/", "EdgA/", "EdgW/", "EdgiOS/"];
+    ua.split_whitespace()
+        .filter(|t| !EDGE_TOKENS.iter().any(|p| t.starts_with(p)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The cleaned Browser User-Agent, learned from the first tab's WebView2 default so later tabs and popups are
+/// built with it up front (their very first request already goes out without the Edge token).
+static CLEAN_BROWSER_UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn clean_browser_ua() -> Option<&'static str> {
+    CLEAN_BROWSER_UA.get().map(String::as_str)
+}
+
+/// Read the WebView2 default User-Agent, strip the Edge token and apply it through `ICoreWebView2Settings2`.
+/// Returns true when the UA was changed. Runs on the UI thread that owns `core`.
+#[cfg(windows)]
+fn apply_clean_user_agent(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+    use windows::core::{Interface, HSTRING, PWSTR};
+    // SAFETY: COM calls on the UI thread; take_pwstr frees the string WebView2 allocated.
+    unsafe {
+        let Ok(settings) = core.Settings() else { return false };
+        let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() else { return false };
+        let mut raw = PWSTR::null();
+        if settings2.UserAgent(&mut raw).is_err() {
+            return false;
+        }
+        let current = webview2_com::take_pwstr(raw);
+        let clean = strip_edge_ua_token(&current);
+        if clean.is_empty() || !clean.contains("Chrome/") {
+            return false;
+        }
+        let _ = CLEAN_BROWSER_UA.set(clean.clone());
+        clean != current && settings2.SetUserAgent(&HSTRING::from(clean.as_str())).is_ok()
+    }
+}
+
 /// Guard a newly created controlled popup window (`browser-popup-<n>`).
 #[cfg(windows)]
 fn guard_popup_webview(app: &AppHandle, win: &tauri::WebviewWindow, opener_id: &str, port: u16) {
@@ -1745,6 +1804,7 @@ fn guard_popup_webview(app: &AppHandle, win: &tauri::WebviewWindow, opener_id: &
         // SAFETY: COM call on the UI thread that owns this popup controller.
         unsafe {
             if let Ok(core) = wv.controller().CoreWebView2() {
+                apply_clean_user_agent(&core);
                 apply_tracking_level_core(&core, level);
                 attach_security_and_downloads(&app_c, &core, &id_c, port);
             }
@@ -1782,6 +1842,7 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
 
     let (app, id) = (app.clone(), id.to_string());
     let tracking = app.state::<NativeBrowser>().tracking_level.lock().map(|g| *g).unwrap_or_default();
+    let ua_known_before = clean_browser_ua().is_some();
     let _ = with_core(view, move |controller, core| {
         let mut token = 0i64;
         let send = {
@@ -1795,6 +1856,16 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
             // F12 and the page's own menu may open the developer tools (release builds switch them off by default).
             if let Ok(s) = core.Settings() {
                 let _ = s.SetAreDevToolsEnabled(true);
+            }
+            // v2.4.1: no browser-download nags. Only a tab built before the clean UA was known can have sent a
+            // request with the Edge token; reload it once if it is already on a real (non-loopback) web page.
+            if apply_clean_user_agent(core) && !ua_known_before {
+                let mut src = PWSTR::null();
+                let page = core.Source(&mut src).map(|_| webview2_com::take_pwstr(src)).unwrap_or_default();
+                let web = page.starts_with("https://") || page.starts_with("http://");
+                if web && !page.contains("://127.0.0.1") && !page.contains("://localhost") {
+                    let _ = core.Reload();
+                }
             }
             apply_tracking_level_core(core, tracking);
             attach_security_and_downloads(&app, core, &id, port);
@@ -2208,7 +2279,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
             private.remove(id);
         }
     }
-    let builder = WebviewBuilder::new(tab_label(id)?, WebviewUrl::External(url))
+    let mut builder = WebviewBuilder::new(tab_label(id)?, WebviewUrl::External(url))
         .data_directory(profile)
         .additional_browser_args(crate::webview_args())
         .incognito(is_private)
@@ -2228,7 +2299,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
                     let label = format!("{POPUP_PREFIX}{seq}");
                     let blank: Url = "about:blank".parse().expect("about:blank parses");
                     let title = if u.as_str() == "about:blank" { "Sign in - Hivemind Browser" } else { u.as_str() };
-                    let p_builder = WebviewWindowBuilder::new(&popup_app, &label, WebviewUrl::External(blank))
+                    let mut p_builder = WebviewWindowBuilder::new(&popup_app, &label, WebviewUrl::External(blank))
                         .additional_browser_args(crate::webview_args())
                         .window_features(features)
                         .incognito(is_private)
@@ -2237,6 +2308,9 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
                         .on_document_title_changed(|win, t| {
                             let _ = win.set_title(&t);
                         });
+                    if let Some(ua) = clean_browser_ua() {
+                        p_builder = p_builder.user_agent(ua);
+                    }
                     match p_builder.build() {
                         Ok(pop_win) => {
                             if let Ok(mut list) = popup_app.state::<NativeBrowser>().popup_labels.lock() {
@@ -2282,6 +2356,9 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
             emit(view.app_handle(), &load_id, json!({ "kind": "load", "url": p.url().as_str(), "loading": loading }));
         })
         .on_document_title_changed(move |view, title| emit(view.app_handle(), &title_id, json!({ "kind": "title", "title": title })));
+    if let Some(ua) = clean_browser_ua() {
+        builder = builder.user_agent(ua); // v2.4.1: Edge token already stripped (strip_edge_ua_token)
+    }
     let view = window
         .add_child(builder, LogicalPosition::new(p.x, p.y), LogicalSize::new(p.w, p.h))
         .map_err(|e| format!("could not start the built-in browser: {e}"))?;
@@ -4352,5 +4429,39 @@ mod tests {
         assert_eq!(step_lens_scale(1.0, "hmd_lens:in"), Some(1.15));
         assert_eq!(step_lens_scale(1.15, "hmd_lens:out"), Some(1.0));
         assert_eq!(step_lens_scale(2.0, "hmd_lens:reset"), Some(1.0));
+    }
+
+    #[test]
+    fn strip_edge_ua_token_removes_only_the_edge_token() {
+        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36 Edg/131.0.2903.70";
+        let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36";
+        assert_eq!(strip_edge_ua_token(edge), chrome, "exact real Chromium version kept");
+        assert_eq!(strip_edge_ua_token(chrome), chrome, "a clean Chrome UA is unchanged");
+        let mid = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 EdgA/131.0.0.0 Mobile Safari/537.36";
+        assert_eq!(
+            strip_edge_ua_token(mid),
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        );
+        let w = strip_edge_ua_token(&format!("{chrome} EdgW/131.0.0.0"));
+        assert_eq!(w, chrome);
+        for out in [strip_edge_ua_token(edge), strip_edge_ua_token(mid), w] {
+            assert!(!out.contains("  ") && !out.starts_with(' ') && !out.ends_with(' '), "no double / stray spaces: {out:?}");
+            assert!(!out.contains("Edg"), "{out}");
+            assert!(out.contains("AppleWebKit/537.36") && out.contains("Chrome/131.") && out.contains("Safari/537.36"));
+        }
+        assert_eq!(strip_edge_ua_token(""), "");
+    }
+
+    #[test]
+    fn browser_download_nags_are_hidden_on_google_only_and_never_results_or_sign_in() {
+        let js = BROWSER_UX_INIT_JS;
+        assert!(js.contains("hmd-no-browser-nag"));
+        assert!(js.contains(r#"iframe[name="callout"][src*="ogs.google.com/widget/callout"]"#));
+        assert!(js.contains(r#"div[aria-label*="Choose Chrome"]"#));
+        assert!(js.contains(r#"div[data-promo-id*="chrome"]"#));
+        let at = js.find("hmd-no-browser-nag").unwrap_or(0);
+        let rule = &js[at..at + 600.min(js.len() - at)];
+        assert!(!rule.contains("#search") && !rule.contains("accounts.google.com") && !rule.contains("#rso"), "never hides results / sign-in");
+        assert!(js.contains(r"(^|\.)google\.[a-z.]+$"), "scoped to Google hosts");
     }
 }

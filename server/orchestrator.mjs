@@ -9,7 +9,7 @@ import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, d
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
-import { computeThreadContext, compactMessages, packHistory, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { computeThreadContext, compactMessages, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
@@ -359,6 +359,22 @@ export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slas
 }
 
 /**
+ * v2.4.1 (WRK-17) keep warm Queen sessions continuous. A seat is "warm" on a thread when it holds a stored native CLI
+ * session AND the thread's latest Queen reply came from that same seat (exactly when runQueen would resume it). When a
+ * "fast" turn would cold-switch from a warm Deep Queen session to a Fast Coordinator that has NO warm session there,
+ * the turn stays on the warm Deep Queen session instead of making another CLI re-digest the whole chat from scratch.
+ * A brand-new thread (nothing warm) or a thread already warm on the Fast Coordinator keeps the fast tier.
+ * Returns the (possibly changed) tier object; never touches an explicit deep tier.
+ */
+export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = null, deepProviderId = null, deepRunner = null, lastQueenProviderId = null, sessionFor = () => null, directTurnsSinceQueen = false } = {}) {
+  if (!tier || tier.tier !== "fast" || directTurnsSinceQueen) return tier;
+  if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner)) return tier;
+  const warm = (providerId, runner) => Boolean(runner) && lastQueenProviderId === providerId && Boolean(sessionFor(runner));
+  if (warm(fastProviderId, fastRunner) || !warm(deepProviderId, deepRunner)) return tier;
+  return { tier: "deep", reason: `${tier.reason || "routine turn"} -> staying on the warm Deep Queen session (no cold switch)`, warmSession: true };
+}
+
+/**
  * v1.2.30 Queen Bee quota protection (settings.autoDelegateReads, ON by default): the explicit scout-delegation
  * directive. OFF -> SCOUT_RULE_SOFT (scouts stay available, nothing is forced).
  */
@@ -496,6 +512,9 @@ function liveUsageLine(routerState, telemetry, max = 8) {
   return out.length ? `Live usage: ${out.join(" · ")}` : "Live usage: no providers available";
 }
 
+/** v2.4.1 (WRK-17): the newest chat turns a fresh Queen prompt always keeps whole (static sections trim first). */
+export const RECENT_TURNS_KEPT = 6;
+
 /**
  * Build the Queen Bee's live context frame.
  * v1.2.15: a RESUMED native session (resuming: true) already holds the full frame from its first turn, so it only gets a
@@ -563,7 +582,14 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
-  if (ext.length) lines.push("", "## Skills & rules", ...ext);
+  // v2.4.1 (WRK-17): static sections that may be trimmed (threadIndex first, then skill summaries) before a single
+  // recent chat turn is ever dropped by the prompt byte cap.
+  const trimmable = [];
+  if (ext.length) {
+    const at = lines.length;
+    lines.push("", "## Skills & rules", ...ext);
+    trimmable.push({ start: at, count: lines.length - at, rank: 2, stub: ["", "## Skills & rules", `(${ext.length} skill / rule summar${ext.length === 1 ? "y" : "ies"} left out to fit this CLI's prompt size; ask for one by name if needed.)`] });
+  }
   if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
   if (board || beeSummary || latestCheckpointId) {
     lines.push("", "## Board", `Active workers: ${board?.active?.length ?? beeList.filter((b) => b.status === "working").length}${board?.title ? ` · ${board.title}` : ""}`);
@@ -574,11 +600,28 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
     }
   }
-  if (Array.isArray(threadIndex) && threadIndex.length) lines.push(...threadIndex);
+  if (Array.isArray(threadIndex) && threadIndex.length) {
+    const at = lines.length;
+    lines.push(...threadIndex);
+    trimmable.push({ start: at, count: lines.length - at, rank: 1, stub: ["(Thread index left out to fit this CLI's prompt size.)"] });
+  }
   // v1.3.31: no fixed message-count cap - history is packed newest-first into the thread's Context budget (minus this
   // prompt's real frame, the new message / review tail and the reply reserve), the same packer the Context meter uses.
   // v1.2.15: bee output in the history is clipped (the review digest carries the current batch) - see queenHistoryLine.
   const hist = maxHistory > 0 ? (Number.isFinite(maxHistory) ? messages.slice(-maxHistory) : messages) : [];
+  if (hist.length && Number.isFinite(maxPromptBytes)) {
+    // v2.4.1 (WRK-17): the newest RECENT_TURNS_KEPT turns (since the last compaction) must fit whole. When the static
+    // frame leaves too little room for them, trim static sections (threadIndex, then skill summaries) first.
+    const start = Math.max(historyStart(hist), hist.length - RECENT_TURNS_KEPT);
+    const recentNeed = hist.slice(start).reduce((n, m) => n + Buffer.byteLength(queenHistoryLine(m), "utf8") + 1, 0) + 256;
+    const fixed = Math.max(0, Number(tailBytes) || 0) + 2048;
+    for (const cut of [...trimmable].sort((a, b) => a.rank - b.rank)) {
+      if (Buffer.byteLength(lines.join("\n"), "utf8") + fixed + recentNeed <= maxPromptBytes) break;
+      lines.splice(cut.start, cut.count, ...cut.stub);
+      const delta = cut.stub.length - cut.count;
+      for (const other of trimmable) if (other.start > cut.start) other.start += delta;
+    }
+  }
   if (hist.length) {
     const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + Math.max(0, Number(tailTokens) || 0);
     const frameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Math.max(0, Number(tailBytes) || 0) + 2048;
@@ -1912,8 +1955,25 @@ export class Orchestrator {
     let pick = null; let runModel = null;
     if (tierInfo?.tier === "fast" && !manualProvider) {
       const cp = pickCoordinator(st, this.coordinatorSlot());
-      if (cp.ok) { pick = cp; runModel = cp.model || ""; effort = cp.effort || NO_EFFORT; }
-      else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
+      // v2.4.1 (WRK-17): never cold-switch a thread off its warm resumed Deep Queen session onto a Fast Coordinator
+      // that would have to re-digest the whole chat; stay warm unless the coordinator is already warm here.
+      if (cp.ok && threadId && typeof this.store.cliSessionFor === "function") {
+        const deepPick = pickForTask("queen", st);
+        if (deepPick.ok) {
+          tierInfo = preferWarmQueenTier(tierInfo, {
+            fastProviderId: cp.providerId, fastRunner: cp.provider?.runner || null,
+            deepProviderId: deepPick.providerId, deepRunner: deepPick.provider?.runner || null,
+            lastQueenProviderId: this.lastQueenProviderId(threadId),
+            sessionFor: (runner) => this.store.cliSessionFor(threadId, runner),
+            directTurnsSinceQueen: Boolean(this.directTurnsSinceQueen(threadId)),
+          });
+          if (tierInfo.tier === "deep") effort = "high";
+        }
+      }
+      if (tierInfo.tier === "fast") { // otherwise: stays on the warm Deep Queen session (pick below)
+        if (cp.ok) { pick = cp; runModel = cp.model || ""; effort = cp.effort || NO_EFFORT; }
+        else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
+      }
     }
     if (!pick) pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
     if (!pick.ok) return { ok: false, error: pick.reason };
@@ -1991,6 +2051,13 @@ export class Orchestrator {
       if (t.cliSessions?.[runner] === id) this.store.setCliSession(threadId, runner, null);
       if (t.resumeSessionId === id) this.store.updateThread(threadId, { resumeSessionId: null });
     } catch { /* best effort: a fresh session id replaces it anyway */ }
+  }
+
+  /** v2.4.1: the seat (providerId) of this thread's latest Queen reply, or null. */
+  lastQueenProviderId(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "queen") return list[i].meta?.providerId || null;
+    return null;
   }
 
   /** v1.2.32: did the latest Queen reply in this thread come from a different seat than providerId? */

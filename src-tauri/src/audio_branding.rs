@@ -24,6 +24,16 @@
 //! * Only sessions whose PID is in our own process tree are touched (never another app's WebView2). The tree
 //!   walk checks creation times, so a recycled PID cannot pull a foreign process into the tree.
 //!
+//! v2.4.1:
+//! * The icon is a real standalone `.ico` (`<dataDir>\hivemind-mixer.ico`, written once from the embedded app icon),
+//!   because `"<exe>,0"` (and any `\\?\` path) left the Edge logo in the Windows 10 Settings mixer and EarTrumpet.
+//! * Chromium's audio service can rename / re-icon its session milliseconds AFTER `OnSessionCreated`. Every session
+//!   we brand gets an `IAudioSessionEvents` watch; `OnDisplayNameChanged` / `OnIconPathChanged` /
+//!   `OnGroupingParamChanged` only post `Msg::Rebrand` so the worker puts our brand back. Watches are unregistered
+//!   on `OnSessionDisconnected` / expiry and in `Brander::drop`.
+//! * Two silent anchor sessions (an `IAudioClient` per slider on the default render endpoint, initialized but NEVER
+//!   started: zero CPU, zero audio) keep BOTH "Hivemind Desktop" and "HmD - Browser" visible in the mixer at all times.
+//!
 //! COM callbacks only post a message to the worker channel, so they never block audiosrv or the UI thread.
 //! Every failure is swallowed. If there is no audio endpoint, the worker idles until a device appears.
 //! `stop()` unregisters every callback, releases every COM pointer, then calls `CoUninitialize`.
@@ -62,10 +72,59 @@ impl SessionKind {
     }
 }
 
-/// `"<exe>,0"`: the first icon group in the exe (Tauri embeds `icons/icon.ico` as the app icon at index 0).
-pub(crate) fn icon_path_for(exe: &std::path::Path) -> String {
-    format!("{},0", exe.display())
+/// The Hivemind app icon, embedded so the mixer can be handed a real standalone `.ico` file (v2.4.1).
+pub(crate) const MIXER_ICON: &[u8] = include_bytes!("../icons/icon.ico");
+/// File name of the standalone mixer icon written into the data folder.
+pub(crate) const MIXER_ICON_FILE: &str = "hivemind-mixer.ico";
+
+/// Drop a `\\?\` (or `\\?\UNC\`) verbatim prefix: several icon loaders (Windows 10 Settings "App volume and device
+/// preferences", EarTrumpet) cannot resolve a verbatim path, so they fall back to the runtime's Edge icon.
+pub(crate) fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
+
+/// Fallback `"<exe>,0"`: the first icon group in the exe (Tauri embeds `icons/icon.ico` as the app icon at index 0),
+/// without any `\\?\` prefix. Only used when the standalone `.ico` could not be written.
+pub(crate) fn icon_path_for(exe: &std::path::Path) -> String {
+    format!("{},0", strip_verbatim_prefix(&exe.display().to_string()))
+}
+
+/// Write `MIXER_ICON` to `<dir>\hivemind-mixer.ico` once, atomically (temp file + rename), and return its path.
+/// An existing file with identical bytes is reused untouched. `None` on any I/O failure.
+pub(crate) fn ensure_mixer_icon(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let target = dir.join(MIXER_ICON_FILE);
+    if std::fs::read(&target).map(|b| b == MIXER_ICON).unwrap_or(false) {
+        return Some(target);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let tmp = dir.join(format!("{MIXER_ICON_FILE}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, MIXER_ICON).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        // A concurrent instance may have won the rename; accept its identical file.
+        return std::fs::read(&target).ok().filter(|b| b == MIXER_ICON).map(|_| target);
+    }
+    Some(target)
+}
+
+/// The icon path handed to `SetIconPath`: the standalone `.ico` in the data folder (works in classic `sndvol.exe`,
+/// the Windows 10 Settings mixer and EarTrumpet alike), else the cleaned `"<exe>,0"` fallback.
+pub(crate) fn mixer_icon_path(data_dir: Option<&std::path::Path>, exe: &std::path::Path) -> String {
+    data_dir
+        .and_then(ensure_mixer_icon)
+        .map(|p| strip_verbatim_prefix(&p.display().to_string()))
+        .unwrap_or_else(|| icon_path_for(exe))
+}
+
+/// The two permanent, silent Volume Mixer anchor sessions (one per slider) and their session GUIDs. Reusing the
+/// slider's grouping GUID as the anchor's session GUID keeps both anchors distinct within our process.
+pub(crate) const ANCHOR_KINDS: [SessionKind; 2] = [SessionKind::Main, SessionKind::Browser];
 
 /// One row of a process snapshot. `created` is the process creation time (FILETIME ticks); 0 = unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,17 +219,19 @@ pub(crate) fn note_browser_process(_pid: u32) {}
 
 #[cfg(windows)]
 mod imp {
-    use super::{brand_plan, classify, descendants, icon_path_for, ProcEntry, SessionKind};
+    use super::{brand_plan, classify, descendants, mixer_icon_path, ProcEntry, SessionKind, ANCHOR_KINDS};
     use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Mutex;
     use std::thread::JoinHandle;
-    use windows::core::{implement, Interface, Ref, Result as WinResult, GUID, HSTRING, PCWSTR, PWSTR};
+    use windows::core::{implement, Interface, Ref, Result as WinResult, BOOL, GUID, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, FILETIME, PROPERTYKEY};
     use windows::Win32::Media::Audio::{
-        eRender, EDataFlow, ERole, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
-        IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator, IMMNotificationClient,
-        IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+        eConsole, eRender, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateExpired, EDataFlow, ERole,
+        IAudioClient, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl,
+        IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator,
+        IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE,
+        DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -186,8 +247,59 @@ mod imp {
 
     enum Msg {
         Session(SendSession),
+        /// A watched session's name / icon / grouping changed (e.g. Chromium overwrote our brand): re-apply it.
+        Rebrand(SendSession),
+        /// A watched session disconnected or expired: unregister its `IAudioSessionEvents` watch.
+        Forget(String),
         Rescan,
         Stop,
+    }
+
+    /// `IAudioSessionEvents` on one branded session. Callbacks ONLY post to the worker channel (AUD-02).
+    #[implement(IAudioSessionEvents)]
+    struct BrandWatch {
+        tx: Sender<Msg>,
+        session: SendSession,
+        key: String,
+    }
+
+    impl IAudioSessionEvents_Impl for BrandWatch_Impl {
+        fn OnDisplayNameChanged(&self, _name: &PCWSTR, _ctx: *const GUID) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rebrand(SendSession(self.session.0.clone())));
+            Ok(())
+        }
+        fn OnIconPathChanged(&self, _icon: &PCWSTR, _ctx: *const GUID) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rebrand(SendSession(self.session.0.clone())));
+            Ok(())
+        }
+        fn OnSimpleVolumeChanged(&self, _volume: f32, _mute: BOOL, _ctx: *const GUID) -> WinResult<()> {
+            Ok(())
+        }
+        fn OnChannelVolumeChanged(&self, _count: u32, _volumes: *const f32, _changed: u32, _ctx: *const GUID) -> WinResult<()> {
+            Ok(())
+        }
+        fn OnGroupingParamChanged(&self, _group: *const GUID, _ctx: *const GUID) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Rebrand(SendSession(self.session.0.clone())));
+            Ok(())
+        }
+        fn OnStateChanged(&self, state: AudioSessionState) -> WinResult<()> {
+            if state == AudioSessionStateExpired {
+                let _ = self.tx.send(Msg::Forget(self.key.clone()));
+            }
+            Ok(())
+        }
+        fn OnSessionDisconnected(&self, _reason: AudioSessionDisconnectReason) -> WinResult<()> {
+            let _ = self.tx.send(Msg::Forget(self.key.clone()));
+            Ok(())
+        }
+    }
+
+    /// One silent anchor session: initialized on the default render endpoint but NEVER started (zero CPU, zero
+    /// audio), so its slider stays listed in the Volume Mixer while nothing plays.
+    struct Anchor {
+        kind: SessionKind,
+        key: String,
+        _client: IAudioClient,
     }
 
     #[implement(IAudioSessionNotification)]
@@ -315,14 +427,27 @@ mod imp {
 
     /// Worker-thread state. Dropping it unregisters every callback before the COM pointers are released.
     struct Brander {
+        tx: Sender<Msg>,
         devices: IMMDeviceEnumerator,
         device_events: IMMNotificationClient,
         session_events: IAudioSessionNotification,
         endpoints: HashMap<String, IAudioSessionManager2>,
+        /// `IAudioSessionEvents` watches by session instance identifier (unregistered on disconnect and in drop).
+        watches: HashMap<String, (IAudioSessionControl, IAudioSessionEvents)>,
+        /// The two silent anchors and the default render endpoint they were opened on.
+        anchors: Vec<Anchor>,
+        anchor_device: String,
         tree: HashSet<u32>,
         procs: HashMap<u32, ProcEntry>,
         icon_path: String,
         icon: HSTRING,
+    }
+
+    fn instance_key(session: &IAudioSessionControl) -> Option<String> {
+        let control2 = session.cast::<IAudioSessionControl2>().ok()?;
+        // SAFETY: plain COM call; the returned string is owned and freed by `take`.
+        let key = unsafe { control2.GetSessionInstanceIdentifier() }.map(take).ok()?;
+        (!key.is_empty()).then_some(key)
     }
 
     impl Brander {
@@ -332,15 +457,89 @@ mod imp {
             let device_events: IMMNotificationClient = DeviceEvents { tx: tx.clone() }.into();
             unsafe { devices.RegisterEndpointNotificationCallback(&device_events) }.ok()?;
             Some(Self {
+                tx: tx.clone(),
                 devices,
                 device_events,
                 session_events: SessionEvents { tx: tx.clone() }.into(),
                 endpoints: HashMap::new(),
+                watches: HashMap::new(),
+                anchors: Vec::new(),
+                anchor_device: String::new(),
                 tree: HashSet::new(),
                 procs: HashMap::new(),
                 icon: HSTRING::from(icon_path.as_str()),
                 icon_path,
             })
+        }
+
+        /// Register an `IAudioSessionEvents` watch on a branded session (once per session instance).
+        fn watch(&mut self, session: &IAudioSessionControl, key: &str) {
+            if self.watches.contains_key(key) {
+                return;
+            }
+            let events: IAudioSessionEvents =
+                BrandWatch { tx: self.tx.clone(), session: SendSession(session.clone()), key: key.to_string() }.into();
+            // SAFETY: plain COM call; the pair is kept so exactly this registration is undone later.
+            if unsafe { session.RegisterAudioSessionNotification(&events) }.is_ok() {
+                self.watches.insert(key.to_string(), (session.clone(), events));
+            }
+        }
+
+        /// Undo one watch (session disconnected / expired, or its anchor is being replaced).
+        fn forget(&mut self, key: &str) {
+            if let Some((session, events)) = self.watches.remove(key) {
+                let _ = unsafe { session.UnregisterAudioSessionNotification(&events) };
+            }
+        }
+
+        fn close_anchors(&mut self) {
+            let keys: Vec<String> = self.anchors.iter().map(|a| a.key.clone()).collect();
+            for key in keys {
+                self.forget(&key);
+            }
+            self.anchors.clear(); // releases each IAudioClient: the never-started session goes away with it
+            self.anchor_device.clear();
+        }
+
+        /// Keep one silent, never-started anchor session per slider on the CURRENT default render endpoint, so both
+        /// sliders stay listed even when nothing plays. Reopened only when the default endpoint changes (or none are
+        /// open); otherwise the existing anchors are just re-branded.
+        fn open_anchors(&mut self) {
+            // SAFETY: plain COM calls; every failure leaves the anchors closed until the next device event.
+            let default = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole) }.ok();
+            let Some(device) = default else {
+                self.close_anchors();
+                return;
+            };
+            let id = unsafe { device.GetId() }.map(take).unwrap_or_default();
+            if !id.is_empty() && id == self.anchor_device && self.anchors.len() == ANCHOR_KINDS.len() {
+                return;
+            }
+            self.close_anchors();
+            for kind in ANCHOR_KINDS {
+                let guid = GUID::from_u128(kind.grouping());
+                // SAFETY: the mix format is CoTaskMemAlloc'd by GetMixFormat and freed exactly once right after
+                // Initialize copies it. Start() is deliberately NEVER called: zero CPU, zero audio.
+                let opened = unsafe {
+                    let Ok(client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) else { continue };
+                    let Ok(format) = client.GetMixFormat() else { continue };
+                    if format.is_null() {
+                        continue;
+                    }
+                    let init = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, Some(&guid));
+                    CoTaskMemFree(Some(format as *const _));
+                    if init.is_err() {
+                        continue;
+                    }
+                    client.GetService::<IAudioSessionControl>().ok().map(|control| (client, control))
+                };
+                let Some((client, control)) = opened else { continue };
+                apply_brand(&control, kind, &self.icon_path, &self.icon);
+                let Some(key) = instance_key(&control) else { continue };
+                self.watch(&control, &key);
+                self.anchors.push(Anchor { kind, key, _client: client });
+            }
+            self.anchor_device = id;
         }
 
         fn refresh_tree(&mut self) {
@@ -385,9 +584,16 @@ mod imp {
                     self.brand(session, false);
                 }
             }
+            self.open_anchors();
         }
 
         fn brand(&mut self, session: &IAudioSessionControl, refresh_tree_on_miss: bool) {
+            let key = instance_key(session);
+            // Our own anchors keep their own slider (they live in the host process, which `classify` calls Main).
+            if let Some(anchor) = key.as_deref().and_then(|k| self.anchors.iter().find(|a| a.key == k)) {
+                apply_brand(session, anchor.kind, &self.icon_path, &self.icon);
+                return;
+            }
             let Ok(control2) = session.cast::<IAudioSessionControl2>() else { return };
             let Ok(pid) = (unsafe { control2.GetProcessId() }) else { return };
             if pid != 0 && refresh_tree_on_miss && !self.tree.contains(&pid) {
@@ -397,6 +603,9 @@ mod imp {
                 return; // never touch another app's sessions (including other apps' WebView2)
             };
             apply_brand(session, kind, &self.icon_path, &self.icon);
+            if let Some(key) = key {
+                self.watch(session, &key); // Chromium may overwrite the brand later: re-brand on its change events
+            }
         }
     }
 
@@ -424,6 +633,11 @@ mod imp {
     impl Drop for Brander {
         fn drop(&mut self) {
             // SAFETY: unregister exactly what was registered, on the registering thread, before release.
+            for (session, events) in self.watches.values() {
+                let _ = unsafe { session.UnregisterAudioSessionNotification(events) };
+            }
+            self.watches.clear();
+            self.anchors.clear(); // release both silent anchor IAudioClients before CoUninitialize
             unsafe {
                 for manager in self.endpoints.values() {
                     let _ = manager.UnregisterSessionNotification(&self.session_events);
@@ -447,6 +661,8 @@ mod imp {
                         Msg::Stop => break,
                         Msg::Rescan => brander.rescan(),
                         Msg::Session(SendSession(session)) => brander.brand(&session, true),
+                        Msg::Rebrand(SendSession(session)) => brander.brand(&session, false),
+                        Msg::Forget(key) => brander.forget(&key),
                     }
                 }
                 drop(brander); // unregister every callback first
@@ -495,7 +711,7 @@ mod imp {
         let Ok(exe) = std::env::current_exe() else { return };
         let Ok(mut slot) = WORKER.lock() else { return };
         if slot.is_none() {
-            *slot = Worker::spawn(icon_path_for(&exe));
+            *slot = Worker::spawn(mixer_icon_path(crate::data_dir().as_deref(), &exe));
         }
     }
 
@@ -511,7 +727,7 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use windows::Win32::Media::Audio::AudioSessionState;
+        use crate::audio_branding::icon_path_for;
 
         fn spawn_idle_child() -> std::process::Child {
             use std::os::windows::process::CommandExt;
@@ -569,6 +785,46 @@ mod imp {
             });
             let joined = done_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("worker exits promptly after stop");
             assert!(joined, "worker thread exits without panicking");
+        }
+
+        /// v2.4.1: with an audio endpoint, both silent anchors appear in OUR process as "Hivemind Desktop" /
+        /// "HmD - Browser" with their own grouping GUIDs and the standalone icon, never started (state Inactive = 0),
+        /// and the worker tears down cleanly. (Windows keeps a released inactive session listed for the rest of the
+        /// process's life, which is harmless.) Without any render endpoint there is nothing to anchor (skipped).
+        #[test]
+        fn silent_anchor_sessions_keep_both_sliders_listed_and_never_start() {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let has_endpoint = unsafe {
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .and_then(|d| d.GetDefaultAudioEndpoint(eRender, eConsole))
+                    .is_ok()
+            };
+            let dir = std::env::temp_dir().join(format!("hmd_anchor_test_{}", std::process::id()));
+            let icon = crate::audio_branding::mixer_icon_path(Some(&dir), &std::env::current_exe().expect("test exe path"));
+            let worker = Worker::spawn(icon.clone()).expect("worker spawns");
+            let me = std::process::id();
+            let want = |kind: SessionKind| (kind.display_name().to_string(), icon.clone(), kind.grouping());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let mut found = (false, false);
+            while has_endpoint && std::time::Instant::now() < deadline && !(found.0 && found.1) {
+                let ours: Vec<_> = all_sessions().into_iter().filter(|s| s.0 == me).collect();
+                let has = |kind: SessionKind| ours.iter().any(|s| s.1 == 0 && (s.2.clone(), s.3.clone(), s.4) == want(kind));
+                found = (has(SessionKind::Main), has(SessionKind::Browser));
+                std::thread::yield_now();
+            }
+            assert!(worker.stop_and_join());
+            let ever_active = all_sessions().into_iter().any(|s| s.0 == me && s.1 == 1);
+            let _ = std::fs::remove_dir_all(&dir);
+            if com_ok {
+                unsafe { CoUninitialize() };
+            }
+            if !has_endpoint {
+                eprintln!("no default render endpoint: anchor check skipped");
+                return;
+            }
+            assert!(icon.ends_with(crate::audio_branding::MIXER_ICON_FILE), "standalone .ico used: {icon}");
+            assert_eq!(found, (true, true), "both silent anchors listed (Main, Browser)");
+            assert!(!ever_active, "anchors are never started (no Active session, zero audio)");
         }
 
         /// Every session on every active render endpoint: (pid, state, name, icon, grouping GUID).
@@ -730,6 +986,44 @@ mod tests {
     fn icon_path_points_at_the_running_exe_icon_index_0() {
         let exe = std::path::Path::new(r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe");
         assert_eq!(icon_path_for(exe), r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe,0");
+        let verbatim = std::path::Path::new(r"\\?\C:\Program Files\Hivemind Desktop\hivemind-desktop.exe");
+        assert_eq!(icon_path_for(verbatim), r"C:\Program Files\Hivemind Desktop\hivemind-desktop.exe,0", "no verbatim prefix");
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_cleans_local_and_unc_paths_only() {
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\a\b.ico"), r"C:\a\b.ico");
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\srv\share\b.ico"), r"\\srv\share\b.ico");
+        assert_eq!(strip_verbatim_prefix(r"C:\a\b.ico"), r"C:\a\b.ico");
+        assert_eq!(strip_verbatim_prefix(r"\\srv\share\b.ico"), r"\\srv\share\b.ico");
+    }
+
+    #[test]
+    fn mixer_icon_is_a_real_standalone_ico_written_once_atomically() {
+        assert!(MIXER_ICON.len() > 22 && MIXER_ICON[..4] == [0, 0, 1, 0], "embedded bytes are an ICO (reserved 0, type 1)");
+        let dir = std::env::temp_dir().join(format!("hmd_mixer_icon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let exe = std::path::Path::new(r"C:\x\hivemind-desktop.exe");
+        let first = mixer_icon_path(Some(&dir), exe);
+        let file = dir.join(MIXER_ICON_FILE);
+        assert_eq!(first, file.display().to_string());
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(MIXER_ICON));
+        let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        assert_eq!(mixer_icon_path(Some(&dir), exe), first, "reused");
+        assert_eq!(std::fs::metadata(&file).and_then(|m| m.modified()).ok(), stamp, "identical file is not rewritten");
+        std::fs::write(&file, b"stale").ok();
+        assert_eq!(mixer_icon_path(Some(&dir), exe), first);
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(MIXER_ICON), "a stale icon is replaced");
+        let leftovers = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count()).unwrap_or(0);
+        assert_eq!(leftovers, 0, "no temp files left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mixer_icon_path(None, exe), r"C:\x\hivemind-desktop.exe,0", "falls back to the cleaned exe icon");
+    }
+
+    #[test]
+    fn both_anchor_sliders_are_main_and_browser_with_distinct_session_guids() {
+        assert_eq!(ANCHOR_KINDS, [SessionKind::Main, SessionKind::Browser]);
+        assert_ne!(ANCHOR_KINDS[0].grouping(), ANCHOR_KINDS[1].grouping());
     }
 
     #[test]

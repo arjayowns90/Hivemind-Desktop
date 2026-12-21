@@ -7,11 +7,11 @@ import { packHistory, cliPromptMaxBytes, CLI_PROMPT_MAX_BYTES } from "../server/
 import { buildQueenContext } from "../server/orchestrator.mjs";
 
 describe("v1.3.34 CLI prompt byte cap & fresh-turn unmerged worktrees", () => {
-  test("1. cliPromptMaxBytes maps agy/gemini/gclaude safely below 64 KB stdin limit", () => {
-    assert.equal(cliPromptMaxBytes({ runner: "agy" }), 48 * 1024);
-    assert.equal(cliPromptMaxBytes({ providerId: "gemini" }), 48 * 1024);
-    assert.equal(cliPromptMaxBytes({ providerId: "gclaude" }), 48 * 1024);
-    assert.ok(CLI_PROMPT_MAX_BYTES.agy <= 56 * 1024, "must leave generous safety margin under agy ~64 KB cap");
+  test("1. cliPromptMaxBytes maps agy/gemini/gclaude to the v2.4.1 stream-json cap (no 48 KB cliff)", () => {
+    assert.equal(cliPromptMaxBytes({ runner: "agy" }), 256 * 1024);
+    assert.equal(cliPromptMaxBytes({ providerId: "gemini" }), 256 * 1024);
+    assert.equal(cliPromptMaxBytes({ providerId: "gclaude" }), 256 * 1024);
+    assert.ok(CLI_PROMPT_MAX_BYTES.agy >= CLI_PROMPT_MAX_BYTES.claude, "agy (stream-json stdin) is never the smallest cap any more");
     assert.equal(cliPromptMaxBytes(null), Infinity);
   });
 
@@ -26,7 +26,7 @@ describe("v1.3.34 CLI prompt byte cap & fresh-turn unmerged worktrees", () => {
     assert.match(packed.lines[packed.lines.length - 1], /msg-699/, "newest message must be preserved");
   });
 
-  test("3. buildQueenContext keeps a 700-message agy prompt under 48 KB with tail message intact", () => {
+  test("3. buildQueenContext keeps a 700-message agy prompt under the agy cap with tail message intact", () => {
     const messages = Array.from({ length: 700 }, (_, i) => ({
       role: i % 2 === 0 ? "user" : "queen",
       text: `turn ${i}: ` + "hello world ".repeat(40),

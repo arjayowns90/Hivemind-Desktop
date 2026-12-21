@@ -200,12 +200,12 @@ Core Audio events on one MTA worker thread.
 ### AUD-01: Volume Mixer branding is event-driven
 - Applies-To: src-tauri/src/audio_branding.rs, src-tauri/src/lib.rs
 - Guard: audio:event-driven-no-poll
-- Rule: Branding reacts to `OnSessionCreated` on every active render endpoint plus `IMMNotificationClient` rescans; no polling timer (`thread::sleep`, `recv_timeout(Duration…)`), no default-endpoint-only scan.
+- Rule: Branding reacts to `OnSessionCreated` on every active render endpoint plus `IMMNotificationClient` rescans; no polling timer (`thread::sleep`, `recv_timeout(Duration…)`), no default-endpoint-only scan (`GetDefaultAudioEndpoint` is allowed ONLY inside `open_anchors()` for the AUD-07 silent anchors).
 
 ### AUD-02: COM audio callbacks never block
 - Applies-To: src-tauri/src/audio_branding.rs
 - Guard: audio:callbacks-only-post
-- Rule: `IAudioSessionNotification` / `IMMNotificationClient` callbacks only post a message to the worker channel; never rename, lock a mutex or walk processes on the audiosrv thread.
+- Rule: `IAudioSessionNotification` / `IMMNotificationClient` / `IAudioSessionEvents` callbacks only post a message to the worker channel; never rename, lock a mutex or walk processes on the audiosrv thread.
 
 ### AUD-03: Only our own process tree is touched
 - Applies-To: src-tauri/src/audio_branding.rs
@@ -228,6 +228,12 @@ Core Audio events on one MTA worker thread.
 - Guard: audio:output-level-tap-only
 - Rule: The AI Head lip-sync level (`voice.getOutputLevel()`) comes from `createOutputLevelMeter()` in `web/voice_level.js`, which never creates a sound of its own (no `createOscillator`, `createBufferSource`, `new Audio(` or `speechSynthesis.speak`): GPT Voice's remote stream is measured analyser-only (`tapStream()`, never connected to `destination`), each OpenAI / Edge / Kokoro / Piper sentence `<audio>` is routed element -> `AnalyserNode` -> `destination` only when the context is running (`tapElement()`, else it plays untapped), and the Windows voice drives a decaying word-boundary envelope (`pulseWord()` from `onboundary`). `web/app.js` feeds `head.setAudio()` from that level per frame - never a hardcoded constant.
 - Safe-Wrapper: `createOutputLevelMeter()` in `web/voice_level.js`
+
+### AUD-07: Volume Mixer keeps our icon and both sliders permanently
+- Applies-To: src-tauri/src/audio_branding.rs
+- Guard: audio:mixer-icon-and-anchors
+- Rule: `SetIconPath` gets a real standalone `.ico` (`include_bytes!("../icons/icon.ico")` written once, atomically, to `<dataDir>\hivemind-mixer.ico` by `ensure_mixer_icon()`; only if that fails the `"<exe>,0"` fallback, never with a `\\?\` prefix), because `"<exe>,0"` left the Edge logo in the Windows 10 Settings mixer and EarTrumpet. Every session we brand gets an `IAudioSessionEvents` watch whose `OnDisplayNameChanged` / `OnIconPathChanged` / `OnGroupingParamChanged` only post `Msg::Rebrand` (Chromium overwrites the brand after `OnSessionCreated`) and whose `OnSessionDisconnected` / expiry posts `Msg::Forget`; `Brander::drop` unregisters every watch. `open_anchors()` holds two silent anchor sessions (Main + Browser, `ANCHOR_KINDS`) on the default render endpoint: `IAudioClient::Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, mix format, Some(&group guid))`, the `WAVEFORMATEX` freed with `CoTaskMemFree`, branded through `GetService::<IAudioSessionControl>()`, NEVER `Start()`ed (zero CPU, zero audio), reopened when the default endpoint changes and released in `Brander::drop` before `CoUninitialize`.
+- Safe-Wrapper: `mixer_icon_path()` + `open_anchors()` in `src-tauri/src/audio_branding.rs`
 
 ---
 
@@ -375,6 +381,12 @@ Core Audio events on one MTA worker thread.
 - Rule: The Diffs panel Preview button sends no command: `detectPreviewCommand()` picks the worktree's own `npm run dev|start|preview|serve` script (`PREVIEW_SCRIPT_NAMES`) and only returns it when `validatePreviewCommand()` passes; `POST /api/v2/previews/start` re-validates the final `cmd` / `args` before `spawnHidden()`, rejects UNC / non-existent folders, and every preview is stopped by Stop, `previews.stopAll()` on `v2.close()`, or its own exit.
 - Safe-Wrapper: `detectPreviewCommand()` + `validatePreviewCommand()` in `server/worktree_preview.mjs`
 
+### WRK-17: Agy runs use stream-json and threads keep warm Queen sessions
+- Applies-To: server/runners.mjs, server/context_meter.mjs, server/orchestrator.mjs
+- Guard: workers:agy-stream-json-and-warm-session
+- Rule: `buildAgyArgs()` passes `--input-format stream-json --output-format stream-json` (never `--input-format text`, whose ~64 KB scanner cut off the trailing user message) and the agy run writes exactly one NDJSON user event on stdin (`agyStdinLine()`: `{"event":"user","message":{"role":"user","content":<prompt>}}` + newline), so `CLI_PROMPT_MAX_BYTES.agy` stays >= 180 KB (256 KB). `runQueenUnlocked()` routes every fast turn through `preferWarmQueenTier()`: a thread whose latest Queen reply came from a warm resumed Deep Queen session stays on it instead of cold-switching to a Fast Coordinator with no warm session there (a brand-new thread, or one already warm on the coordinator, keeps the fast tier). `buildQueenContext()` never drops the newest `RECENT_TURNS_KEPT` turns while static boilerplate stays: when the byte cap is tight it first trims the thread index, then skill summaries, before packing history.
+- Safe-Wrapper: `agyStdinLine()` in `server/runners.mjs` + `preferWarmQueenTier()` in `server/orchestrator.mjs`
+
 ---
 
 ## Mechanism: Data & Isolation
@@ -435,6 +447,18 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: browser_privacy:agent-browser-gated
 - Rule: Bees never receive `HIVEMIND_ACCESS_TOKEN` (BG-02); each CLI run gets its own 32-byte `HIVEMIND_BROWSER_TOKEN` from `mintRunBrowserEnv()` (only `HIVEMIND_BROWSER_*` env keys), revoked when the run ends, and accepted ONLY on `POST /api/agent-browser/action` and `/api/agent-browser/snapshot` (401 on every other route; those two routes accept nothing else). `runAction()` asks a one-time per-origin approval per chat scope before any non-`wait` action on a new origin, and password / credential typing, downloads and checkout / payment / purchase actions ALWAYS need an explicit approval (`sensitiveFromRequest()` + the native `needsApproval` preflight). The native commands `browser_native_snapshot` / `browser_native_agent_action` sit behind `only_host()`, a strict action and key allowlist, `validate_agent_tab_id()` (background `agent-*` tabs only) and `validate_native_browser_url()`, and type with `Input.insertText` / click with real `Input.dispatchMouseEvent`.
 - Safe-Wrapper: `createAgentBrowser().runAction()` in `server/agent_browser.mjs` + `mintRunBrowserEnv()` in `server/runners.mjs`
+
+### BRW-05: Watch Agent shows the live agent tab only on a click
+- Applies-To: server/agent_browser.mjs, server/index.mjs, web/app.js, web/browser_panel.js, web/watch_agent.js, web/index.html, web/styles.css
+- Guard: browser_privacy:watch-agent-click-only
+- Rule: Agents always work in their own background `agent-…` tab; `handleAgentRequest()` never switches the tab in front. While a bee's scoped token drives its tab, `runAction()` broadcasts `agent_browser_active` `{ active: true, tabId, url, action, threadId, label }` (`markActive()`, replayed on SSE reconnect via `listActive()`), and revoking the run's token broadcasts `{ active: false, tabId, threadId }` (`endActive()`). The main window shows an in-flow "Watch Agent" pill in `#watchAgentRow` right above `#composerBox` (no absolute / fixed overlay, `transition: none`, GPU-09 / GPU-10) for the current thread; the event only updates the pill, and ONLY a click on it (`watchAgentTab()`) surfaces the Browser (re-docks a popped Browser, keeps a visible docked pane where it is, else `setTab("browser")`) and calls `browserPanel.showAgentTab()`. Closing the agent tab hides the pill.
+- Safe-Wrapper: `createWatchAgent()` in `web/watch_agent.js` + `watchAgentTab()` in `web/app.js`
+
+### BRW-06: Browser tabs and popups send a clean Chromium User-Agent
+- Applies-To: src-tauri/src/native_browser.rs
+- Guard: browser_privacy:clean-chromium-ua
+- Rule: Every native Browser tab (`watch_page`) and popup (`guard_popup_webview`) reads its WebView2 default UA through `ICoreWebView2Settings2::UserAgent`, removes ONLY the `Edg/` / `EdgA/` / `EdgW/` / `EdgiOS/` token with the pure `strip_edge_ua_token()` (real `Chrome/<ver>`, `AppleWebKit` and `Safari` tokens kept, single spaces) and applies it with `SetUserAgent`; later tab / popup builders start with the cached clean UA (`.user_agent(ua)`). This stops "Choose Chrome" / "Download Chrome" / "Try another browser" nags without breaking sign-in. `BROWSER_UX_INIT_JS` additionally hides only Google's browser-download callout (`iframe[name="callout"][src*="ogs.google.com/widget/callout"]`, `div[aria-label*="Choose Chrome"]`, `div[data-promo-id*="chrome"]`) on Google hosts — never results, sign-in or site UI.
+- Safe-Wrapper: `strip_edge_ua_token()` + `apply_clean_user_agent()` in `src-tauri/src/native_browser.rs`
 
 ### RMT-01: Remote approvals resolve the exact desktop card, once
 - Applies-To: server/remote_gateway.mjs, server/v2_routes.mjs, server/orchestrator.mjs, web/remote_companion.js, web/v2_options_panel.js

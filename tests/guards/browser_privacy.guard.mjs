@@ -1,6 +1,7 @@
 // Mechanism: Data & Isolation — Browser Import / Vault flat POST contract, origin-verified autofill, fail-closed private
 // browsing, ONE unified native browser engine and token-scoped / approval-gated agent browsing
-// (docs/DESIGN_RULES.md BRW-01..04).
+// (docs/DESIGN_RULES.md BRW-01..06): v2.4.1 Watch Agent switches tabs only on a click, and Browser tabs / popups send
+// a clean Chromium User-Agent (no Edge token, so no browser-download nags).
 import { stripJsComments, verdict, blockAfter } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -11,6 +12,8 @@ export const guardMeta = {
     "browser_privacy:private-tabs-fail-closed",
     "browser_privacy:single-browser-engine",
     "browser_privacy:agent-browser-gated",
+    "browser_privacy:watch-agent-click-only",
+    "browser_privacy:clean-chromium-ua",
   ],
 };
 
@@ -110,6 +113,45 @@ export async function run(ctx) {
   if (!/const AGENT_ACTIONS: &\[&str\] = &\["click", "type", "press_key", "scroll", "wait", "navigate", "snapshot"\]/.test(nb)) brw4.push("src-tauri/src/native_browser.rs: the agent action allowlist changed");
   if (!/Input\.insertText/.test(nb) || !/Input\.dispatchMouseEvent/.test(nb)) brw4.push("src-tauri/src/native_browser.rs: agents type with Input.insertText and click with real Input.dispatchMouseEvent");
   out.push(verdict("browser_privacy:agent-browser-gated", brw4));
+
+  // BRW-05 (v2.4.1): "Watch Agent" pill — agents never hijack the tab in front; only a click on the pill switches tabs
+  const wa = [];
+  const abSrc = stripJsComments(ctx.text("server/agent_browser.mjs") || "");
+  const abIdx = stripJsComments(ctx.text("server/index.mjs") || "");
+  const appJs = stripJsComments(ctx.text("web/app.js") || "");
+  const html = ctx.text("web/index.html") || "";
+  const css = ctx.text("web/styles.css") || "";
+  const wjs = stripJsComments(ctx.text("web/watch_agent.js") || "");
+  if (!/broadcast\("agent_browser_active", payload\)/.test(fnBody(abSrc, /function markActive\([^)]*\)\s*/))) wa.push("server/agent_browser.mjs: markActive() must broadcast agent_browser_active { active: true, … }");
+  if (!/broadcast\("agent_browser_active", \{ active: false, tabId: cur\.tabId, threadId: cur\.threadId \}\)/.test(fnBody(abSrc, /function endActive\(/))) wa.push("server/agent_browser.mjs: endActive() must broadcast agent_browser_active { active: false }");
+  if (!/endActive\(gone\.scope\)/.test(fnBody(abSrc, /function revokeToken\(/))) wa.push("server/agent_browser.mjs: revoking a run's token must end its Watch Agent state");
+  if (!/markActive\(rec, \{ tabId: pg\.tabId, url: action === "navigate" \? args\.url : pg\.url, action \}\);\s*let res = await call\(\);/.test(fnBody(abSrc, /async function runAction\(/))) wa.push("server/agent_browser.mjs: runAction() must mark the agent tab active when a request starts");
+  if (!/agentBrowser\.listActive\(\)\) res\.write\(sseFrame\("agent_browser_active", live\)\)/.test(abIdx)) wa.push("server/index.mjs: live agent tabs must be replayed on SSE reconnect");
+  const handle = fnBody(bpCode, /async function handleAgentRequest\(/);
+  if (/activateTab\(|showAgentTab\(|setTab\(/.test(handle)) wa.push("web/browser_panel.js: handleAgentRequest() must never switch the tab in front (agents work in the background)");
+  if (!/on\("agent_browser_active", \(d\) => \{ if \(S\.watchAgent\.apply\(d\)\) renderWatchAgent\(\); \}\)/.test(appJs)) wa.push("web/app.js: agent_browser_active may only update the pill (never switch tabs)");
+  const calls = (appJs.match(/\bwatchAgentTab\(/g) || []).length;
+  if (calls !== 2 || !/\$\("#watchAgentRow"\)\.addEventListener\("click", \(e\) => \{ const b = e\.target\.closest\("\[data-watch-agent\]"\); if \(b\) watchAgentTab\(b\.dataset\.watchAgent\); \}\)/.test(appJs)) wa.push("web/app.js: watchAgentTab() runs only from a click on the Watch Agent pill");
+  if ((appJs.match(/\bshowAgentTab\(/g) || []).length !== 1) wa.push("web/app.js: browserPanel.showAgentTab() is called only by watchAgentTab()");
+  const rowAt = html.indexOf('id="watchAgentRow"'); const boxAt = html.indexOf('id="composerBox"');
+  if (rowAt < 0 || boxAt < 0 || rowAt > boxAt) wa.push("web/index.html: #watchAgentRow must sit right above #composerBox");
+  const rowCss = /\.watch-agent-row \{[^}]*\}/.exec(css)?.[0] || ""; const btnCss = /\.watch-agent-btn \{[^}]*\}/.exec(css)?.[0] || "";
+  if (!rowCss || /position:\s*(?:absolute|fixed)/.test(rowCss + btnCss) || !/transition: none/.test(btnCss)) wa.push("web/styles.css: the Watch Agent row stays in-flow (no absolute / fixed overlay) with transition: none");
+  if (!/export function createWatchAgent\(/.test(wjs) || !/AGENT_TAB_RE = \/\^agent-/.test(wjs)) wa.push("web/watch_agent.js: createWatchAgent() must only track agent-… tabs");
+  out.push(verdict("browser_privacy:watch-agent-click-only", wa));
+
+  // BRW-06 (v2.4.1): every native Browser tab / popup sends the clean Chromium UA (no Edg/ token -> no browser nags)
+  const ua = [];
+  const strip = fnBody(nb, /fn strip_edge_ua_token\(/);
+  if (!/\["Edg\/", "EdgA\/", "EdgW\/", "EdgiOS\/"\]/.test(strip) || !/split_whitespace\(\)/.test(strip) || !/\.join\(" "\)/.test(strip)) ua.push("src-tauri/src/native_browser.rs: strip_edge_ua_token() must drop only Edg/ EdgA/ EdgW/ EdgiOS/ tokens and normalize spaces");
+  const apply = fnBody(nb, /fn apply_clean_user_agent\(/);
+  if (!/settings2\.UserAgent\(&mut raw\)/.test(apply) || !/strip_edge_ua_token\(&current\)/.test(apply) || !/settings2\.SetUserAgent\(/.test(apply)) ua.push("src-tauri/src/native_browser.rs: apply_clean_user_agent() must read ICoreWebView2Settings2::UserAgent, strip it and SetUserAgent");
+  if (!/apply_clean_user_agent\(core\)/.test(fnBody(nb, /fn watch_page\(app: &AppHandle/))) ua.push("src-tauri/src/native_browser.rs: every Browser tab (watch_page) must apply the clean UA");
+  if (!/apply_clean_user_agent\(&core\)/.test(fnBody(nb, /fn guard_popup_webview\(app: &AppHandle/))) ua.push("src-tauri/src/native_browser.rs: every Browser popup (guard_popup_webview) must apply the clean UA");
+  if ((nb.match(/\.user_agent\(ua\)/g) || []).length < 2) ua.push("src-tauri/src/native_browser.rs: tab and popup builders must start with the cached clean UA");
+  if (!/hmd-no-browser-nag/.test(nb) || !/iframe\[name="callout"\]\[src\*="ogs\.google\.com\/widget\/callout"\]/.test(nb)) ua.push("src-tauri/src/native_browser.rs: BROWSER_UX_INIT_JS must hide Google's browser-download callout");
+  if (!/google\\\.\[a-z\.\]\+\$\/i\.test\(location\.hostname\)\) \{\s*const addNag/.test(nb)) ua.push("src-tauri/src/native_browser.rs: the browser-nag CSS is scoped to Google hosts only");
+  out.push(verdict("browser_privacy:clean-chromium-ua", ua));
 
   return out;
 }

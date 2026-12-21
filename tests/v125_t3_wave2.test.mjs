@@ -125,7 +125,7 @@ describe("2. true CLI session continuity", () => {
   test("store: cliSessions per runner, imported Claude / Codex resume ids, unsafe ids rejected", () => {
     const st = new StateStore({ dataDir: tmp("store"), swarmStatePath: path.join(tmp("sw"), "b.json") });
     const t = st.addThread({ title: "x" });
-    assert.deepEqual([...CLI_SESSION_RUNNERS], ["claude", "codex"]);
+    assert.deepEqual([...CLI_SESSION_RUNNERS], ["claude", "codex", "agy"]); // v2.4.1: agy Fast Coordinator sessions resume too
     assert.equal(st.cliSessionFor(t.id, "claude"), null);
     st.setCliSession(t.id, "claude", "11111111-aaaa-4bbb-8ccc-000000000001");
     assert.equal(st.cliSessionFor(t.id, "claude"), "11111111-aaaa-4bbb-8ccc-000000000001");
@@ -133,7 +133,8 @@ describe("2. true CLI session continuity", () => {
     st.setCliSession(t.id, "claude", "--dangerous flag"); // never a command-line flag
     assert.equal(st.getThread(t.id).cliSessions.claude, undefined);
     assert.equal(SESSION_ID_RE.test("-x"), false); assert.equal(SESSION_ID_RE.test("abc def"), false);
-    assert.equal(st.setCliSession(t.id, "agy", "abcd"), null, "only claude / codex");
+    assert.equal(st.setCliSession(t.id, "qwen", "abcd"), null, "only claude / codex / agy (v2.4.1)");
+    assert.equal(st.setCliSession(t.id, "agy", "agy-conv-0001")?.agy, "agy-conv-0001", "v2.4.1: agy Fast Coordinator sessions resume");
     const imp = st.importThread({ title: "imp", importedFrom: "codex", importedKey: "codex:k1", resumeSessionId: "22222222-bbbb-4ccc-8ddd-000000000002", messages: [{ role: "user", text: "hi" }] }).thread;
     assert.equal(st.cliSessionFor(imp.id, "codex"), "22222222-bbbb-4ccc-8ddd-000000000002", "imported Codex chat resumes its own session");
     assert.equal(st.cliSessionFor(imp.id, "claude"), null, "never a Codex id for Claude");

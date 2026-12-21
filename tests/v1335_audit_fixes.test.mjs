@@ -326,7 +326,8 @@ describe("v1.3.35 UNC / network paths are refused", () => {
 
 // ------------------------------------------------------------------------------------------------ 5. byte cap + safeSlice
 describe("v1.3.35 hard prompt byte cap and surrogate-safe trimming", () => {
-  const AGY = 48 * 1024;
+  const AGY = 48 * 1024; // pure helper cap for the fitPromptBytes / clip tests below
+  const AGY_CAP = cliPromptMaxBytes({ runner: "agy" }); // v2.4.1: the real agy cap (256 KB, stream-json stdin)
 
   test("safeSlice never splits a surrogate pair; clipMiddle / clipMiddleBytes never emit U+FFFD halves", () => {
     const t = `a${"😀".repeat(40)}b${"𝄞".repeat(10)}`;
@@ -367,12 +368,12 @@ describe("v1.3.35 hard prompt byte cap and surrogate-safe trimming", () => {
     assert.equal(fitPromptBytes("a", "b", AGY), "a\n\nb", "under the cap: unchanged");
   });
 
-  test("Direct prompt for an agy model stays <= 48 KB even when the frame (rules) alone is over it", () => {
+  test("Direct prompt for an agy model stays <= the agy cap even when the frame (rules) alone is over it", () => {
     const o = Object.create(Orchestrator.prototype);
     const msgs = [{ role: "user", text: "old" }, { role: "queen", text: "older reply" }, { role: "user", text: "TRAILING_USER_MESSAGE 🙂" }];
     o.store = { state: { settings: { promptSuggestions: false } }, getThread: () => ({ id: "t1", title: "T" }), getMessages: () => msgs, getContextSettings: () => ({ autoCompactAt: "auto" }) };
     const runHint = { providerId: "gemini", runner: "agy" };
-    const rules = `## User rules\n${"Always be careful with ünïcödé 😀.\n".repeat(4000)}`;
+    const rules = `## User rules\n${"Always be careful with ünïcödé 😀.\n".repeat(12000)}`; // v2.4.1: > the 256 KB agy cap
     const p = o.directPrompt("t1", { text: "TRAILING_USER_MESSAGE 🙂", label: "Gemini", rules, runHint });
     assert.ok(bytes(p) <= cliPromptMaxBytes(runHint), `${bytes(p)} bytes`);
     assert.ok(p.endsWith("TRAILING_USER_MESSAGE 🙂"));
@@ -383,11 +384,11 @@ describe("v1.3.35 hard prompt byte cap and surrogate-safe trimming", () => {
     const o = Object.create(Orchestrator.prototype);
     o.store = { state: { settings: { promptSuggestions: false } }, getWorker: () => null };
     o.reviewTotalChars = 12_000; o.reviewCharLimit = 6_000; o.maxReworkRounds = 4;
-    const context = `# Hivemind Desktop — Queen Bee context\n${"history ✓\n".repeat(20_000)}`;
+    const context = `# Hivemind Desktop — Queen Bee context\n${"history ✓\n".repeat(60_000)}`; // v2.4.1: > the 256 KB agy cap
     const budget = o.queenPromptBytes({ runner: "agy" });
-    assert.equal(budget, AGY, "no suggestion line reserved when suggestions are off");
+    assert.equal(budget, AGY_CAP, "no suggestion line reserved when suggestions are off");
     const p = o.reviewPrompt({ context, userText: "do it", results: [{ workerId: "w1", name: "Fix bee", ok: true, text: "done", item: { task: "fix" } }], maxBytes: budget });
-    assert.ok(bytes(p) <= AGY);
+    assert.ok(bytes(p) <= AGY_CAP);
     assert.ok(p.startsWith("# Hivemind Desktop"));
     assert.match(p, /## Original request\ndo it/);
     assert.match(p, /REVIEW_SCORES/);
@@ -399,10 +400,10 @@ describe("v1.3.35 hard prompt byte cap and surrogate-safe trimming", () => {
     o.steerNotes = new Map();
     let sent = null;
     o.runProvider = (opts) => { sent = opts.prompt; return { ok: true }; };
-    const task = `Combined job\n${"step ✓ 😀 do the thing\n".repeat(9000)}TASK_END_MARKER`;
+    const task = `Combined job\n${"step ✓ 😀 do the thing\n".repeat(30000)}TASK_END_MARKER`; // v2.4.1: > the 256 KB agy cap
     const item = { taskType: "fix", task, contract: "POST /x returns {ok:true}" };
     o.launchWorker(item, { providerId: "gemini", provider: { id: "gemini", runner: "agy" } }, { workerId: "w1", threadId: "t1", project: null });
-    assert.ok(bytes(sent) <= AGY, `${bytes(sent)} bytes`);
+    assert.ok(bytes(sent) <= AGY_CAP, `${bytes(sent)} bytes`);
     assert.ok(sent.startsWith("Task type: fix"));
     assert.match(sent, /TASK_END_MARKER/);
     assert.match(sent, /## Shared contract[^\n]*\nPOST \/x returns \{ok:true\}\nDo not change this contract[^\n]*BLOCKED: <your short question>$/, "the contract suffix stays last, intact");

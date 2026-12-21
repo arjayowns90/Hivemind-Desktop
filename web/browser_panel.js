@@ -65,7 +65,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
   onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null,
-  onLeftAltSync = null, onLensZoom = null, onTabAudio = null, onTabMuted = null, onTabGone = null } = {}) {
+  onLeftAltSync = null, onLensZoom = null, onTabAudio = null, onTabMuted = null, onTabGone = null, onAgentTabClosed = null } = {}) {
   root.classList.add("br-panel");
   root.innerHTML = `
     <div class="br-shell" data-tabs-edge="top" data-addr-edge="top">
@@ -1562,6 +1562,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
     if (view) for (const id of gone) { onTabGone?.(id); view.closeTab(id).catch((e) => console.warn("[browser] close tab", e)); }
+    for (const id of gone) if (T.isAgentTabId(id)) onAgentTabClosed?.(id); // v2.4.1: the Watch Agent pill goes away
     let done = Promise.resolve();
     if (moved) done = showFront({ focusPage, load, focusUrlAfter, fromPage }); else render();
     return done;
@@ -2093,6 +2094,15 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     noteOpened(info) { if (info?.tabId && T.tabById(tabs, info.tabId)) render(); },
     /** v2.3 (BRW-03/04): run one "agent_browser_request" on the native Browser; resolves with the result for the server. */
     handleAgentRequest,
+    /** v2.4.1 Watch Agent: does this Browser have that agent tab in its strip? */
+    hasAgentTab(tabId) { return T.isAgentTabId(String(tabId || "")) && Boolean(T.tabById(tabs, String(tabId))); },
+    /** v2.4.1 Watch Agent: switch the Browser's tab in front to that live background agent tab (only on a click). */
+    showAgentTab(tabId) {
+      const id = String(tabId || "");
+      if (!T.isAgentTabId(id) || !T.tabById(tabs, id)) return false;
+      activateTab(id, { focusPage: false });
+      return true;
+    },
     /** v1.2.34 native page: keep it hidden while `reason` applies (several may; it returns when the last one is gone). */
     setObscured(reason, on) { return view ? view.setObscured(reason, Boolean(on)) : Promise.resolve(); },
     /** v2.3: native optical lens step for Left Alt+Wheel over the Browser pane (true = handled, nothing frozen). */

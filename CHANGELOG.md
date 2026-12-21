@@ -2,6 +2,14 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.1
+
+**"Watch Agent" Pill, No Browser-Download Popups, Permanent Branded Dual Volume Mixer Sliders & Official `agy` Stream-JSON + Warm Queen Continuity**
+- **"Watch Agent" pill above the chat bar (`BRW-05`):** Whenever an agent drives a background `agent-...` Browser tab, a compact **Watch Agent** button appears above the chat composer (never stealing focus automatically); clicking it opens/surfaces the Browser pane and switches straight to that live tab so you can watch in real time.
+- **No browser-download nags (`BRW-06`):** Strips the `Edg/` token from the built-in Browser's User-Agent string (producing standard clean Chromium UA for all tabs and popups) and adds a targeted CSS backstop hiding Google's *"Choose Chrome"* promo callout.
+- **Fixed Windows Volume Mixer Edge icon & permanent dual sliders (`AUD-07`):** Writes a real `<dataDir>\hivemind-mixer.ico` file for `SetIconPath`, registers an event-driven `IAudioSessionEvents` watch on branded sessions to immediately re-brand if `msedgewebview2` overwrites icon/name after creation, and holds two zero-CPU silent WASAPI anchor sessions so both **Hivemind Desktop** and **HmD - Browser** sliders remain visible in Volume Mixer permanently (even when no audio is playing) and automatically rejoin on default audio device changes.
+- **Proper `agy.exe` transport & warm Queen session continuity (`WRK-17`):** Switched `agy.exe` from `--input-format text` (which had a ~64 KB stdin cutoff) to official `--input-format stream-json` (raising the cap from 48 KB to 256 KB), added `agy` to `CLI_SESSION_RUNNERS` so Fast Coordinator saves and resumes its own `--conversation` sessions, kept threads with a warm resumed Deep Queen session continuous instead of cold-switching mid-chat, and made `buildQueenContext()` trim static index/skill boilerplate before ever dropping recent chat turns.
+
 ## v2.4.0
 
 **Full Real v2 Wiring, Real Audio AI Head Lip-Sync, Minimal Usage Zoom, 7-CLI Chat Import & Updated Welcome Tour**

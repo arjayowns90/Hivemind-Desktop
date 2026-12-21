@@ -71,6 +71,7 @@ import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, f
 import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
 import { watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
 import { createTopNoticeDock } from "./top_notices.js"; // v2.3 MNU-07: update card + lens pill sit in the top bar over a Browser
+import { createWatchAgent, watchAgentHtml } from "./watch_agent.js"; // v2.4.1: "Watch Agent" pill above the chat box
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -156,6 +157,7 @@ const S = {
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
   pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
   browserApprovals: new Map(), // v2.3 (BRW-04): approvalId -> pending agent browser approval card (new site / password / download / purchase)
+  watchAgent: createWatchAgent(), // v2.4.1: live background agent-… Browser tabs (agent_browser_active) for the Watch Agent pill
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -229,6 +231,7 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   onTabAudio: (id, playing, opts) => S.audioFocus?.onTabAudio(id, playing, opts),
   onTabMuted: (id, muted, opts) => S.audioFocus?.onTabMuted(id, muted, opts),
   onTabGone: (id) => S.audioFocus?.onTabGone(id),
+  onAgentTabClosed: (id) => { if (S.watchAgent.tabClosed(id)) renderWatchAgent(); }, // v2.4.1: the user closed the agent tab
   // v2.3: a pop-out's notice button brings the main window's Browser tab forward (BroadcastChannel; no focus-stealing HWND calls)
   focusMainBrowser: new URLSearchParams(location.search).has("popout") ? () => focusMainBrowserFromPopout() : null,
   // v1.2.34: the main desktop window shows a real docked page (v2.3: the ONLY browser engine; no live-picture fallback)
@@ -1819,6 +1822,7 @@ function isChoiceReadOnly(t) {
 
 let chatRendered = { threadId: null, count: 0, sigs: [] };
 function renderChat(force = false) {
+  renderWatchAgent(); // v2.4.1: the pill follows the thread in view
   const list = $("#chatList");
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
   const thr = currentThread();
@@ -3839,6 +3843,8 @@ async function sendQueuedNow(tid, qid) {
   } catch (err) { toast(err.message, { error: true }); }
   loadQueue(tid);
 }
+// v2.4.1 Watch Agent pill: one click shows the Browser on that exact live background agent tab.
+$("#watchAgentRow").addEventListener("click", (e) => { const b = e.target.closest("[data-watch-agent]"); if (b) watchAgentTab(b.dataset.watchAgent); });
 $("#queueRow").addEventListener("click", async (e) => {
   const jump = e.target.closest("[data-jump-choice]");
   if (jump) {
@@ -5246,6 +5252,27 @@ function browserApprovalCardHtml(c) {
   const [ico, kind] = AB_KIND[c.kind] || AB_KIND.origin; const id = esc(c.approvalId);
   return `<div class="msg perm-row ab-row"><section class="perm-card ab-card" role="group" aria-label="${esc(kind)} request"><div class="perm-head"><span class="perm-ico" aria-hidden="true">${ico}</span><span class="perm-kind">${esc(kind)}</span><span class="perm-label">${esc(c.origin || "")}</span></div>${c.detail ? `<p class="perm-detail">${esc(c.detail)}</p>` : ""}<div class="perm-actions"><button type="button" class="btn sm primary" data-ab-id="${id}" data-ab-decision="allow">${c.kind === "origin" ? "Allow this site" : "Allow once"}</button><button type="button" class="btn sm ghost" data-ab-id="${id}" data-ab-decision="deny">Deny</button></div></section></div>`;
 }
+/**
+ * v2.4.1 "Watch Agent": a compact pill right above the chat box while an agent drives a background agent-… Browser tab on
+ * this thread. Only the main window (the native Browser host) shows it; it never moves the Browser by itself. The row
+ * is in-flow above #composerBox and only re-renders when the shown tab / page changes (no layout churn, GPU-09/10).
+ */
+function renderWatchAgent() {
+  const row = $("#watchAgentRow"); if (!row) return;
+  const info = browserPanel.hostsNativeBrowser ? S.watchAgent.current(S.threadId) : null;
+  const key = info ? `${info.tabId}|${info.url}|${info.label}` : "";
+  if (row.dataset.key === key) return;
+  row.dataset.key = key;
+  row.innerHTML = info ? watchAgentHtml(info, esc) : "";
+  row.hidden = !info;
+}
+/** v2.4.1: surface the Browser (docked pane stays where it is) and switch it to that exact live agent tab. */
+function watchAgentTab(tabId) {
+  if (!browserPanel.hasAgentTab(tabId)) { if (S.watchAgent.tabClosed(tabId)) renderWatchAgent(); toast("That agent tab is no longer open in the Browser", { ms: 2400 }); return false; }
+  if (dock.isPopped("browser")) redockBrowserForMain();
+  else if (!dock.isVisible("browser")) setTab("browser");
+  return browserPanel.showAgentTab(tabId);
+}
 /** v2.3 (BRW-03): run an agent request on this window's native Browser and post the answer (or the honest error) back. */
 function answerAgentBrowser(d) {
   if (!d?.requestId || !browserPanel.hostsNativeBrowser) return;
@@ -5278,6 +5305,7 @@ function connect() {
   on("agent_browser_request", (d) => answerAgentBrowser(d));
   on("agent_browser_approval", (c) => { if (!c?.approvalId) return; S.browserApprovals.set(c.approvalId, c); renderChat(); if (!POPOUT) toast(`${(AB_KIND[c.kind] || AB_KIND.origin)[0]} ${c.label || "A bee"} is waiting for your OK in chat`, { ms: 3200 }); });
   on("agent_browser_approval_resolved", (d) => { if (S.browserApprovals.delete(d?.approvalId)) renderChat(); });
+  on("agent_browser_active", (d) => { if (S.watchAgent.apply(d)) renderWatchAgent(); }); // v2.4.1 Watch Agent pill
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());

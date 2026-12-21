@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  buildAgyArgs, agyModelId, resolveAgyModel, buildRunInvocation, buildClaudeArgs, buildCodexArgs, buildCopilotArgs,
+  buildAgyArgs, agyStdinLine, agyModelId, resolveAgyModel, buildRunInvocation, buildClaudeArgs, buildCodexArgs, buildCopilotArgs,
   buildGenericArgs, startRun, argvLength, ARGV_PROMPT_MAX, NO_EFFORT,
 } from "../server/runners.mjs";
 import { PROVIDER_CATALOG, buildModelCatalog } from "../server/discovery.mjs";
@@ -48,15 +48,16 @@ function assertAgyPairOk(args, label) {
 }
 
 describe("v1.2.33 agy prompt over stdin (no ENAMETOOLONG)", () => {
-  test("a 60,000-char Queen / Fast Coordinator prompt: tiny argv, --input-format text, full prompt on stdin", () => {
+  test("a 60,000-char Queen / Fast Coordinator prompt: tiny argv, --input-format stream-json (v2.4.1), full prompt on stdin", () => {
     const prompt = BIG(60000);
     for (const id of ["gemini", "gclaude"]) {
       const provider = { id, ...PROVIDER_CATALOG[id], binPath: "agy" };
       const inv = buildRunInvocation({ provider, fullPrompt: prompt, model: provider.model, effort: "medium", readOnly: true });
-      assert.equal(inv.stdinText, prompt, `${id}: the whole prompt is piped over stdin`);
-      assert.equal(inv.stdinText.length, 60000);
+      assert.equal(inv.stdinText, agyStdinLine(prompt), `${id}: the whole prompt is piped over stdin as one NDJSON user event`);
+      assert.equal(JSON.parse(inv.stdinText).message.content.length, 60000);
+      assert.ok(inv.stdinText.endsWith("}\n") && inv.stdinText.split("\n").length === 2, `${id}: exactly one NDJSON line`);
       assert.equal(inv.promptFile, null);
-      assert.equal(valueOf(inv.args, "--input-format"), "text");
+      assert.equal(valueOf(inv.args, "--input-format"), "stream-json");
       assert.equal(valueOf(inv.args, "--output-format"), "stream-json");
       assert.ok(!inv.args.includes("-p") && !inv.args.includes("--print"), `${id}: never -p <prompt>`);
       assert.ok(!inv.args.some((a) => a.includes("Queen context line")), `${id}: no prompt text on argv`);
@@ -79,8 +80,10 @@ let input = ""; process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { input += c; });
 process.stdin.on("end", () => {
   const argv = process.argv.slice(2);
-  fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ argv, argvChars: argv.join(" ").length, stdinChars: input.length, tail: input.slice(-24) }));
-  process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "c-demo", status: "SUCCESS", response: "OK " + input.length } }) + "\\n");
+  const ev = JSON.parse(input.trim());
+  const content = ev.message.content;
+  fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ argv, argvChars: argv.join(" ").length, event: ev.event, role: ev.message.role, stdinChars: content.length, tail: content.slice(-24) }));
+  process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "c-demo", status: "SUCCESS", response: "OK " + content.length } }) + "\\n");
 });\n`);
       const shim = path.join(dir, process.platform === "win32" ? "agy.cmd" : "agy");
       if (process.platform === "win32") fs.writeFileSync(shim, `@ECHO off\r\nnode "%~dp0\\fake_agy.mjs" %*\r\n`);
@@ -94,9 +97,10 @@ process.stdin.on("end", () => {
       assert.equal(res.code, 0);
       const r = JSON.parse(fs.readFileSync(report, "utf8"));
       assert.equal(r.stdinChars, 60000, "the full prompt arrived on stdin");
+      assert.equal(r.event, "user"); assert.equal(r.role, "user");
       assert.ok(r.tail.endsWith("END-MARKER"));
       assert.ok(r.argvChars < 500, `argv ${r.argvChars} chars`);
-      assert.deepEqual(r.argv.slice(0, 2), ["--input-format", "text"]);
+      assert.deepEqual(r.argv.slice(0, 2), ["--input-format", "stream-json"]);
       assert.match(res.text, /OK 60000/);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
@@ -242,12 +246,12 @@ describe("v1.2.33 ALL-MODELS MATRIX: every Fast Coordinator & Scout choice", () 
               const argv = argvLength(provider.binPath, inv.args);
               assert.ok(argv < 4000, `${label}: argv ${argv} chars`);
               assert.ok(!inv.args.some((a) => a.includes("Queen context line")), `${label}: prompt text on argv`);
-              assert.ok(inv.stdinText === prompt || (inv.promptFile && fs.readFileSync(inv.promptFile.file, "utf8") === prompt), `${label}: prompt delivered whole`);
+              assert.ok(inv.stdinText === prompt || (provider.runner === "agy" && inv.stdinText === agyStdinLine(prompt)) || (inv.promptFile && fs.readFileSync(inv.promptFile.file, "utf8") === prompt), `${label}: prompt delivered whole`);
               const m = valueOf(inv.args, "--model") ?? valueOf(inv.args, "-m");
               switch (provider.runner) {
                 case "agy":
                   assertAgyPairOk(inv.args, label);
-                  assert.equal(valueOf(inv.args, "--input-format"), "text");
+                  assert.equal(valueOf(inv.args, "--input-format"), "stream-json");
                   assert.ok(!inv.args.includes("--dangerously-skip-permissions"), `${label}: read-only`);
                   break;
                 case "claude":

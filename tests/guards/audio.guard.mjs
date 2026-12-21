@@ -1,11 +1,11 @@
 // Mechanism: Audio — Volume Mixer branding is event-driven, non-blocking and touches only our own sessions
-// (docs/DESIGN_RULES.md AUD-01..AUD-06).
+// (docs/DESIGN_RULES.md AUD-01..AUD-07).
 import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -16,23 +16,27 @@ export async function run(ctx) {
   const code = ctx.rust(FILE); // tests stripped
   const lib = ctx.rust("src-tauri/src/lib.rs") || "";
   const need = (bad, re, msg) => { if (!re.test(code)) bad.push(`${FILE}: ${msg}`); };
+  // v2.4.1 (AUD-07): the default endpoint is read ONLY to open the two silent anchors; branding stays on every endpoint
+  const anchorsAt = code.search(/\n\s*fn open_anchors\(/);
+  const anchors = anchorsAt >= 0 ? blockAfter(code, code.indexOf("{", anchorsAt)) : "";
+  const outsideAnchors = anchors ? code.replace(anchors, "") : code;
 
   const ev = [];
   need(ev, /fn OnSessionCreated\(/, "must react to IAudioSessionNotification::OnSessionCreated");
   need(ev, /RegisterEndpointNotificationCallback\(/, "must register an IMMNotificationClient for device changes");
   need(ev, /EnumAudioEndpoints\(eRender, DEVICE_STATE_ACTIVE\)/, "must watch EVERY active render endpoint");
   for (const [re, what] of [[/GetDefaultAudioEndpoint/, "default-endpoint-only scan"], [/thread::sleep/, "thread::sleep poll"], [/recv_timeout\(\s*(?:std::time::)?Duration/, "recv_timeout poll timer"]]) {
-    if (re.test(code)) ev.push(`${FILE}: ${what} (branding must be event-driven)`);
+    if (re.test(outsideAnchors)) ev.push(`${FILE}: ${what} (branding must be event-driven)`);
   }
   if (/spawn_audio_session_branding|AUDIO_BRANDING_STOP/.test(lib)) ev.push("src-tauri/src/lib.rs: the old polling brander is back");
   const out = [verdict("audio:event-driven-no-poll", ev)];
 
   const cb = [];
-  const impls = [...code.matchAll(/impl\s+(I(?:AudioSessionNotification|MMNotificationClient)_Impl)\s+for\s+\w+/g)];
+  const impls = [...code.matchAll(/impl\s+(I(?:AudioSessionNotification|MMNotificationClient|AudioSessionEvents)_Impl)\s+for\s+\w+/g)];
   if (impls.length < 2) cb.push(`${FILE}: IAudioSessionNotification_Impl and IMMNotificationClient_Impl callbacks not found`);
   for (const m of impls) {
     const body = blockAfter(code, m.index);
-    if (/SetDisplayName|own_process_tree|Mutex|\.lock\(\)|thread::sleep/.test(body)) cb.push(`${FILE}: ${m[1]} does blocking work on the audiosrv thread (only post to the channel)`);
+    if (/SetDisplayName|SetIconPath|SetGroupingParam|apply_brand|own_process_tree|Mutex|\.lock\(\)|thread::sleep/.test(body)) cb.push(`${FILE}: ${m[1]} does blocking work on the audiosrv thread (only post to the channel)`);
     if (!/\.tx\.send\(/.test(body)) cb.push(`${FILE}: ${m[1]} must post to the worker channel (self.tx.send)`);
   }
   out.push(verdict("audio:callbacks-only-post", cb));
@@ -96,5 +100,38 @@ export async function run(ctx) {
   if (!/outLevel\.tapStream\(/.test(voice) || !/outLevel\.tapElement\(/.test(voice) || !/onboundary[\s\S]{0,160}outLevel\.pulseWord\(/.test(voice)) lv.push("web/voice.js: every voice engine must feed the output meter (tapStream / tapElement / onboundary pulseWord)");
   if (/setAudio\(\s*[^)]*\b0\.\d+\s*:/.test(app) || !/head\.setAudio\(level\)/.test(app)) lv.push("web/app.js: head.setAudio() must use voice.getOutputLevel(), never a hardcoded constant");
   out.push(verdict("audio:output-level-tap-only", lv));
+
+  // AUD-07 (v2.4.1): standalone .ico, re-brand on Chromium overwrites (events only post), two silent never-started anchors
+  const mx = [];
+  need(mx, /include_bytes!\("\.\.\/icons\/icon\.ico"\)/, "the mixer icon must be the embedded app icon (include_bytes!)");
+  need(mx, /MIXER_ICON_FILE: &str = "hivemind-mixer\.ico"/, "the icon must be written to <dataDir>\\hivemind-mixer.ico");
+  const ensure = code.search(/fn ensure_mixer_icon\(/) >= 0 ? blockAfter(code, code.indexOf("{", code.search(/fn ensure_mixer_icon\(/))) : "";
+  if (!/fs::rename\(&tmp, &target\)/.test(ensure)) mx.push(`${FILE}: ensure_mixer_icon() must write atomically (temp file + rename)`);
+  need(mx, /Worker::spawn\(mixer_icon_path\(crate::data_dir\(\)\.as_deref\(\), &exe\)\)/, "start() must hand SetIconPath the standalone .ico (mixer_icon_path)");
+  need(mx, /fn strip_verbatim_prefix\(/, "the exe,0 fallback must drop any \\\\?\\ prefix");
+  const evAt = code.search(/impl IAudioSessionEvents_Impl for \w+/);
+  const evBody = evAt >= 0 ? blockAfter(code, evAt) : "";
+  if (!evBody) mx.push(`${FILE}: every branded session needs an IAudioSessionEvents watch`);
+  for (const cbName of ["OnDisplayNameChanged", "OnIconPathChanged", "OnGroupingParamChanged"]) {
+    const at = evBody.indexOf(`fn ${cbName}(`);
+    const body = at >= 0 ? blockAfter(evBody, at) : "";
+    if (!/self\.tx\.send\(Msg::Rebrand\(/.test(body)) mx.push(`${FILE}: ${cbName} must post Msg::Rebrand to the worker`);
+  }
+  const disc = evBody.indexOf("fn OnSessionDisconnected(");
+  if (disc < 0 || !/self\.tx\.send\(Msg::Forget\(/.test(blockAfter(evBody, disc))) mx.push(`${FILE}: OnSessionDisconnected must post Msg::Forget (unregister the watch)`);
+  need(mx, /RegisterAudioSessionNotification\(&events\)/, "watches must be registered with RegisterAudioSessionNotification");
+  const dropAt = code.indexOf("impl Drop for Brander");
+  if (dropAt < 0 || !/UnregisterAudioSessionNotification\(/.test(blockAfter(code, dropAt))) mx.push(`${FILE}: Brander::drop must unregister every IAudioSessionEvents watch`);
+  if (!anchors) mx.push(`${FILE}: fn open_anchors() (two silent Volume Mixer anchors) is missing`);
+  else {
+    if (!/GetDefaultAudioEndpoint\(eRender, eConsole\)/.test(anchors)) mx.push(`${FILE}: anchors open on the default render endpoint (eRender, eConsole)`);
+    if (!/\.Initialize\(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, Some\(&guid\)\)/.test(anchors)) mx.push(`${FILE}: anchors must Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, mix format, Some(&group guid))`);
+    if (!/CoTaskMemFree\(Some\(format/.test(anchors)) mx.push(`${FILE}: the GetMixFormat WAVEFORMATEX must be freed with CoTaskMemFree`);
+    if (!/GetService::<IAudioSessionControl>\(\)/.test(anchors)) mx.push(`${FILE}: each anchor must brand its own IAudioSessionControl`);
+  }
+  if (/\.Start\(\)/.test(code)) mx.push(`${FILE}: anchors must NEVER call IAudioClient::Start() (zero CPU, zero audio)`);
+  need(mx, /const ANCHOR_KINDS: \[SessionKind; 2\] = \[SessionKind::Main, SessionKind::Browser\]/, "both sliders (Main + Browser) get an anchor");
+  if (!/self\.open_anchors\(\);\s*\}/.test(code)) mx.push(`${FILE}: rescan() (device events / Rescan) must (re)open the anchors`);
+  out.push(verdict("audio:mixer-icon-and-anchors", mx));
   return out;
 }

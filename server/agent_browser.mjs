@@ -10,6 +10,10 @@
 //    sensitive actions (password / credential typing, downloads, checkout / payment / purchase) ALWAYS need an explicit
 //    approval, every time. Read-only snapshot / scroll / wait on an approved origin never prompt.
 //  - Agent tabs are always normal tabs (never private) in the background: the user's tab in front is never hijacked.
+//  - v2.4.1 "Watch Agent": while a bee's token drives its agent tab, every window gets `agent_browser_active`
+//    { active: true, tabId, url, action, threadId, label } (sent when a request starts and again with the page it
+//    reached); { active: false, tabId, threadId } follows when the run ends and its token is revoked. The chat box
+//    shows a "Watch Agent" pill that switches the Browser to that live tab on demand (never automatically).
 import crypto from "node:crypto";
 import { validateBrowserUrl } from "./browser_engine.mjs";
 
@@ -113,6 +117,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
   const approvals = new Map(); // approvalId -> { rec data, resolve, timer }
   const approvedOrigins = new Map(); // scope -> Set(origin)
   const pages = new Map(); // scope -> { tabId, url }
+  const active = new Map(); // scope -> last agent_browser_active payload (v2.4.1 Watch Agent)
 
   // ---------------------------------------------------------------- scoped tokens
   function mintToken({ scope = null, threadId = null, label = "" } = {}) {
@@ -125,10 +130,32 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
   /** Revoke by token id or by the raw token. Returns true when something was revoked. */
   function revokeToken(idOrToken) {
     const key = String(idOrToken || "");
-    if (tokens.delete(sha(key))) return true;
-    for (const [h, rec] of tokens) if (rec.id === key) { tokens.delete(h); return true; }
-    return false;
+    let gone = tokens.get(sha(key)) || null;
+    if (gone) tokens.delete(gone.hash);
+    else for (const [h, rec] of tokens) if (rec.id === key) { tokens.delete(h); gone = rec; break; }
+    if (!gone) return false;
+    endActive(gone.scope);
+    return true;
   }
+
+  // ---------------------------------------------------------------- v2.4.1 Watch Agent state
+  /** A bee's agent tab is (still) working: tell every window (the pill above the chat box). */
+  function markActive(rec, { tabId, url = "", action = "" }) {
+    const payload = { active: true, tabId, url: String(url || ""), action: String(action || ""), threadId: rec.threadId || null, label: rec.label || "" };
+    const prev = active.get(rec.scope);
+    active.set(rec.scope, payload);
+    if (!prev || prev.url !== payload.url || prev.action !== payload.action || prev.tabId !== payload.tabId) broadcast("agent_browser_active", payload);
+  }
+  /** The run behind a scope ended (its last live token was revoked): the pill goes away. */
+  function endActive(scope) {
+    const cur = active.get(scope);
+    if (!cur) return;
+    for (const rec of tokens.values()) if (rec.scope === scope) return; // another live run still drives this tab
+    active.delete(scope);
+    broadcast("agent_browser_active", { active: false, tabId: cur.tabId, threadId: cur.threadId });
+  }
+  /** Live agent tabs (replayed to a window that (re)connects). */
+  const listActive = () => [...active.values()];
   /** The live token record for a raw token (constant-time compare of the hashes), or null. */
   function authenticate(raw) {
     const s = String(raw || "");
@@ -226,6 +253,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
       approvedSensitive = true;
     }
     const call = () => request({ action, ...args, tabId: pg.tabId, threadId: rec.threadId, background: true, private: false, approvedSensitive });
+    markActive(rec, { tabId: pg.tabId, url: action === "navigate" ? args.url : pg.url, action });
     let res = await call();
     if (res?.needsApproval) {
       const kind = SENSITIVE_KINDS.includes(res.needsApproval) ? res.needsApproval : "purchase";
@@ -237,6 +265,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     }
     const now = res?.pageUrl || res?.url;
     if (typeof now === "string" && originOf(now)) pg.url = now;
+    if (tokens.has(rec.hash)) markActive(rec, { tabId: pg.tabId, url: pg.url, action });
     return finishShot({ ...res, action, tabId: pg.tabId });
   }
 
@@ -252,11 +281,12 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     pending.clear();
     for (const id of [...approvals.keys()]) settle(id, "expired");
     tokens.clear();
+    active.clear();
   }
 
   return {
     mintToken, revokeToken, authenticate, request, deliver, requestApproval, approve, deny, listApprovals, isOriginApproved,
-    approveOrigin, runAction, openAndSnapshot, close,
+    approveOrigin, runAction, openAndSnapshot, listActive, close,
     get tokenCount() { return tokens.size; },
     get pendingCount() { return pending.size; },
   };

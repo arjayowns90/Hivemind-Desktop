@@ -587,17 +587,25 @@ export function agyModelId(model, effort) { return resolveAgyModel(model, effort
 export const AGY_READONLY_SETTINGS = JSON.stringify({ permissions: { allow: ["git status", "git status --short", "git log", "git diff", "git diff --stat"].map((c) => `command(${c})`) } });
 
 /**
- * v1.2.33: the prompt is NEVER on the agy command line. It is piped over stdin (`--input-format text`, print mode
- * implied by --output-format stream-json): a long Queen / Fast Coordinator prompt used to overflow the 32,767-char
- * Windows command line and crashed the launch with ENAMETOOLONG. `prompt` is accepted for call-site compatibility only.
+ * v1.2.33: the prompt is NEVER on the agy command line. It is piped over stdin (print mode implied by
+ * --output-format stream-json): a long Queen / Fast Coordinator prompt used to overflow the 32,767-char Windows
+ * command line and crashed the launch with ENAMETOOLONG. `prompt` is accepted for call-site compatibility only.
+ * v2.4.1 (WRK-17): stdin uses agy's official `--input-format stream-json` (one NDJSON user event, `agyStdinLine()`).
+ * The old `--input-format text` scanner cut stdin near ~64 KB, which forced the tiny 48 KB prompt cap; stream-json
+ * takes 90+ KB prompts whole (verified live), so `CLI_PROMPT_MAX_BYTES.agy` is 256 KB.
  */
 export function buildAgyArgs({ model, effort, readOnly, resume, addDirs = [] } = {}) {
   const r = resolveAgyModel(model, effort);
-  const a = ["--input-format", "text", "--output-format", "stream-json", "--model", r.model, ...(r.effort ? ["--effort", r.effort] : [])];
+  const a = ["--input-format", "stream-json", "--output-format", "stream-json", "--model", r.model, ...(r.effort ? ["--effort", r.effort] : [])];
   if (resume) a.push("--conversation", resume);
   if (readOnly) a.push("--settings", AGY_READONLY_SETTINGS); else a.push("--dangerously-skip-permissions");
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
   return a;
+}
+
+/** v2.4.1 (WRK-17): the one agy stdin line for `--input-format stream-json`: a single NDJSON user event. */
+export function agyStdinLine(prompt) {
+  return JSON.stringify({ event: "user", message: { role: "user", content: String(prompt ?? "") } }) + "\n";
 }
 
 /** v1.2.33: Codex reasoning effort for a model: "max" -> "xhigh"; o-series minis top out at "high". */
@@ -685,7 +693,7 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
     case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; break; // v1.2.14: web = WebSearch + WebFetch for a read-only run
-    case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs }); parserKind = "agy"; break; // v1.2.33: prompt over stdin
+    case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd }); parserKind = "codex"; break;
     case "qwen": args = buildQwenArgs({ model, readOnly }); break;
     case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;

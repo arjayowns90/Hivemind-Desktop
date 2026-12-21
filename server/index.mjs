@@ -2716,6 +2716,7 @@ export async function startServer({
         const isNativeHost = url.searchParams.get("host") === "native-browser"; // v2.3: the main window that hosts the native Browser
         if (isNativeHost) nativeHosts.add(res);
         for (const card of agentBrowser.listApprovals()) res.write(sseFrame("agent_browser_approval", card)); // cards survive a reconnect
+        for (const live of agentBrowser.listActive()) res.write(sseFrame("agent_browser_active", live)); // v2.4.1 Watch Agent pill survives a reconnect
         req.on("close", () => { clients.delete(res); nativeHosts.delete(res); });
         return;
       }

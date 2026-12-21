@@ -1047,8 +1047,9 @@ const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 
 // ------------------------------------------------ v1.2.5 session continuity / usage / review / search helpers
 
-/** CLIs whose native session HMD resumes on the next turn of the same thread. */
-export const CLI_SESSION_RUNNERS = Object.freeze(["claude", "codex"]);
+/** CLIs whose native session HMD resumes on the next turn of the same thread. v2.4.1 (WRK-17): agy too (its
+ * `--conversation` resume already served Direct chats), so a Fast Coordinator thread stays on its own warm session. */
+export const CLI_SESSION_RUNNERS = Object.freeze(["claude", "codex", "agy"]);
 /** A CLI session id is a short opaque token (uuid-like); anything else is never passed to a command line. */
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,199}$/;
 

@@ -38,10 +38,11 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
       assert.ok(toml.includes(`"${f}"`), `feature ${f}`);
     }
   });
-  test("v2.1.6: main = \"Hivemind Desktop\", Browser = \"HmD - Browser\", both the exe icon (index 0), each its own fixed grouping GUID, writing only what differs", () => {
+  test("v2.1.6: main = \"Hivemind Desktop\", Browser = \"HmD - Browser\", both the Hivemind icon (v2.4.1: standalone .ico, exe,0 fallback), each its own fixed grouping GUID, writing only what differs", () => {
     assert.match(rs, /pub\(crate\) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";/);
     assert.match(rs, /pub\(crate\) const BROWSER_SESSION_NAME: &str = "HmD - Browser";/);
-    assert.match(rs, /format!\("\{\},0", exe\.display\(\)\)/);
+    assert.match(rs, /format!\("\{\},0", strip_verbatim_prefix\(&exe\.display\(\)\.to_string\(\)\)\)/, "exe,0 fallback without a \\\\?\\ prefix");
+    assert.match(rs, /Worker::spawn\(mixer_icon_path\(crate::data_dir\(\)\.as_deref\(\), &exe\)\)/, "v2.4.1: standalone hivemind-mixer.ico first");
     assert.match(rs, /\.SetDisplayName\(&HSTRING::from\(kind\.display_name\(\)\), &ctx\)/);
     assert.match(rs, /\.SetIconPath\(icon, &ctx\)/);
     assert.match(rs, /\.SetGroupingParam\(&GUID::from_u128\(kind\.grouping\(\)\), &ctx\)/);
@@ -69,7 +70,11 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
     assert.match(rs, /EnumAudioEndpoints\(eRender, DEVICE_STATE_ACTIVE\)/);
     assert.match(rs, /RegisterSessionNotification\(&self\.session_events\)/);
     assert.ok(rs.indexOf("RegisterSessionNotification(&self.session_events)") < rs.indexOf("manager.GetSessionEnumerator()"), "enumerate after registering");
-    assert.doesNotMatch(rs, /GetDefaultAudioEndpoint|thread::sleep|recv_timeout\(Duration|from_secs\(6\)/, "no default-only scan, no poll timer");
+    const anchors = rs.slice(rs.indexOf("fn open_anchors("), rs.indexOf("fn brand(&mut self"));
+    const imp = rs.slice(rs.indexOf("mod imp {"), rs.indexOf("#[cfg(test)]\n    mod tests"));
+    assert.doesNotMatch(imp.replace(anchors, ""), /GetDefaultAudioEndpoint/, "no default-only scan (v2.4.1: only the silent anchors use the default endpoint)");
+    assert.match(anchors, /GetDefaultAudioEndpoint\(eRender, eConsole\)/);
+    assert.doesNotMatch(imp, /thread::sleep|recv_timeout\(Duration|from_secs\(6\)/, "no poll timer");
     assert.doesNotMatch(lib, /spawn_audio_session_branding|AUDIO_BRANDING_STOP|fn own_process_tree/, "old poller removed from lib.rs");
   });
   test("COM callbacks only post to the worker channel (never block audiosrv / UI)", () => {

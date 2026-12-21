@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-16).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-17).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session"],
 };
 
 const ORCH = "server/orchestrator.mjs";
@@ -170,5 +170,24 @@ export async function run(ctx) {
   if (!/isUnc\(wt\)/.test(startRoute) || !/const cmdError = wp\.validatePreviewCommand\(cmd, args\);\s*if \(cmdError\) throw/.test(startRoute)) pv.push("server/v2_routes.mjs: /api/v2/previews/start must reject UNC paths and re-validate the final cmd / args");
   if (!/spawnImpl = spawnHidden\b/.test(wp)) pv.push("server/worktree_preview.mjs: previews must start through spawnHidden() by default");
   out.push(verdict("workers:preview-allowlisted", pv));
+
+  // WRK-17 (v2.4.1): agy reads official stream-json stdin (no ~64 KB text cutoff / 48 KB cap) and threads keep warm
+  // Queen sessions; buildQueenContext() trims static sections before ever dropping recent chat turns.
+  const agy = [];
+  const run = stripJsComments(ctx.text("server/runners.mjs") || "");
+  const argsFn = fnBody(run, /export function buildAgyArgs\(/);
+  if (!/"--input-format", "stream-json", "--output-format", "stream-json"/.test(argsFn) || /"--input-format", "text"/.test(run)) agy.push("server/runners.mjs: buildAgyArgs() must use --input-format stream-json (never text)");
+  if (!/JSON\.stringify\(\{ event: "user", message: \{ role: "user", content: String\(prompt \?\? ""\) \} \}\) \+ "\\n"/.test(fnBody(run, /export function agyStdinLine\(/))) agy.push("server/runners.mjs: agyStdinLine() must write ONE NDJSON user event line");
+  if (!/case "agy": args = buildAgyArgs\([^)]*\); stdinText = agyStdinLine\(text\);/.test(run)) agy.push("server/runners.mjs: the agy run must send its prompt as agyStdinLine(text)");
+  const cm = stripJsComments(ctx.text("server/context_meter.mjs") || "");
+  const cap = /CLI_PROMPT_MAX_BYTES = Object\.freeze\(\{\s*agy: (\d+) \* 1024,/.exec(cm);
+  if (!cap || Number(cap[1]) < 180) agy.push("server/context_meter.mjs: CLI_PROMPT_MAX_BYTES.agy must be >= 180 KB (stream-json has no 64 KB cliff)");
+  const warmFn = fnBody(orch, /export function preferWarmQueenTier\(/);
+  if (!/lastQueenProviderId === providerId && Boolean\(sessionFor\(runner\)\)/.test(warmFn) || !/if \(warm\(fastProviderId, fastRunner\) \|\| !warm\(deepProviderId, deepRunner\)\) return tier;/.test(warmFn)) agy.push(`${ORCH}: preferWarmQueenTier() must keep a warm Deep Queen session unless the Fast Coordinator is warm`);
+  if (!/tierInfo = preferWarmQueenTier\(tierInfo, \{/.test(methodBody(orch, "runQueenUnlocked"))) agy.push(`${ORCH}: runQueenUnlocked() must route fast turns through preferWarmQueenTier()`);
+  const bqc = fnBody(orch, /export function buildQueenContext\(/);
+  const trimAt = bqc.indexOf("const recentNeed = hist.slice(start)");
+  if (trimAt < 0 || trimAt > bqc.indexOf("packHistory(hist,") || !/lines\.splice\(cut\.start, cut\.count, \.\.\.cut\.stub\)/.test(bqc) || !/rank: 1, stub: \["\(Thread index left out/.test(bqc)) agy.push(`${ORCH}: buildQueenContext() must trim threadIndex / skill summaries BEFORE packing (never drop recent turns first)`);
+  out.push(verdict("workers:agy-stream-json-and-warm-session", agy));
   return out;
 }

@@ -2150,6 +2150,12 @@ body[data-palette="light"] .chat .msg .msg-body :not(pre) > code { color: #1e3a8
 
 /* ---- v1.2.5 Wave 2: queued messages, Edit & Resend, paste / drop, usage pills, search hits, update pill (no horizontal scrollbars) */
 .queue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; min-width: 0; overflow-x: hidden; }
+/* v2.4.1 "Watch Agent" pill: in-flow right above the chat box (no absolute overlay, no layer churn on hover: GPU-09/10) */
+.watch-agent-row { display: flex; justify-content: flex-start; margin-bottom: 6px; min-width: 0; }
+.watch-agent-row[hidden] { display: none; }
+.watch-agent-btn { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: none; }
+.watch-agent-btn:hover { border-color: var(--accent); color: var(--text); }
+.watch-agent-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* v1.3.26 unified spellcheck: Hivemind's own red wavy underlines drawn by a plain sibling mirror of the chat box
    (web/spell_underline.js). Transparent text, never takes clicks, no layer hints (will-change / backdrop-filter / transform). */
 .spell-marks { position: absolute; margin: 0; box-sizing: border-box; overflow: hidden; pointer-events: none; user-select: none; color: transparent; background: transparent; border-style: solid; border-color: transparent; caret-color: transparent; text-shadow: none; }
