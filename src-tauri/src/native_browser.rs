@@ -849,8 +849,8 @@ fn check_agent_text(raw: Option<&str>) -> Result<String, String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 enum AgentStep {
     Navigate(Url),
-    Click { sel: String, approved: bool },
-    Type { sel: String, text: String, approved: bool },
+    Click { sel: String, approved: bool, approved_kind: Option<String> },
+    Type { sel: String, text: String, approved: bool, approved_kind: Option<String> },
     PressKey(AgentKey),
     Scroll { dx: f64, dy: f64 },
     Wait { ms: u64, sel: Option<String> },
@@ -868,10 +868,19 @@ struct AgentArgs<'a> {
     ms: Option<f64>,
     url: Option<&'a str>,
     approved_sensitive: bool,
+    approved_sensitive_kind: Option<&'a str>,
+}
+
+fn normalize_approved_kind(raw: Option<&str>) -> Option<String> {
+    match raw.map(str::trim) {
+        Some("password" | "download" | "purchase") => raw.map(|s| s.trim().to_string()),
+        _ => None,
+    }
 }
 
 fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, String> {
     let sel = || agent_selector(a.selector.unwrap_or(""));
+    let approved_kind = normalize_approved_kind(a.approved_sensitive_kind);
     Ok(match action {
         "navigate" => {
             let url = validate_native_browser_url(a.url.unwrap_or(""), hmd_port)?;
@@ -880,8 +889,8 @@ fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, S
             }
             AgentStep::Navigate(url)
         }
-        "click" => AgentStep::Click { sel: sel()?, approved: a.approved_sensitive },
-        "type" => AgentStep::Type { sel: sel()?, text: check_agent_text(a.text)?, approved: a.approved_sensitive },
+        "click" => AgentStep::Click { sel: sel()?, approved: a.approved_sensitive, approved_kind },
+        "type" => AgentStep::Type { sel: sel()?, text: check_agent_text(a.text)?, approved: a.approved_sensitive, approved_kind },
         "press_key" => AgentStep::PressKey(agent_key(a.key.unwrap_or("")).ok_or_else(|| "that key is not allowed".to_string())?),
         "scroll" => AgentStep::Scroll { dx: clamp_agent_scroll(a.dx), dy: clamp_agent_scroll(a.dy) },
         "wait" => AgentStep::Wait {
@@ -3523,8 +3532,9 @@ const AGENT_NO_PAGE: &str = "the agent tab has no page yet — navigate first";
 /// Preflight for click / type: find the element, scroll it to the middle, and classify whether acting on it is
 /// sensitive (`password` / `download` / `purchase`). Only for `type` (and only when allowed) is it focused.
 #[cfg(windows)]
-fn agent_preflight_js(sel: &str, focus_if_allowed: bool, approved: bool) -> String {
+fn agent_preflight_js(sel: &str, focus_if_allowed: bool, approved: bool, approved_kind: Option<&str>) -> String {
     let sel = js_str(sel);
+    let ak = approved_kind.map(js_str).unwrap_or_else(|| "''".into());
     format!(
         r#"(function(){{var el=document.querySelector({sel});if(!el)return {{found:false}};
 try{{el.scrollIntoView({{block:'center',inline:'center',behavior:'instant'}});}}catch(e){{}}
@@ -3537,14 +3547,16 @@ if(!kind){{var a=el.closest?el.closest('a[href]'):null;if(a){{if(a.hasAttribute(
 var c=(el.closest&&el.closest('button,a[href],input,[role="button"],[role="link"]'))||el;
 var ctype=String(c.getAttribute('type')||'').toLowerCase();
 var words=String(c.innerText||'').slice(0,200)+' '+(c.getAttribute('aria-label')||'')+' '+(c.getAttribute('title')||'')+' '+((c.tagName==='INPUT'&&/^(submit|button)$/.test(ctype))?(c.getAttribute('value')||''):'');
-if(!kind&&/\b(buy|checkout|check out|purchase|pay|place order|subscribe|confirm payment|complete order)\b/i.test(words))kind='purchase';
+if(kind!=='password'&&/\b(buy|check[\s-]*out|purchase|pay|payment|place order|subscribe|confirm payment|complete order)\b/i.test(words))kind='purchase';
 var editable=tag==='textarea'||(tag==='input'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type))||!!el.isContentEditable;
 var label=String(el.getAttribute('aria-label')||el.getAttribute('placeholder')||(tag==='input'?'':el.innerText)||el.getAttribute('title')||'').replace(/\s+/g,' ').trim().slice(0,60);
 var detail=tag+(type?'[type='+type+']':'')+(label?' "'+label+'"':'');
-if({focus}&&editable&&(!kind||{approved})){{try{{el.focus();}}catch(e){{}}}}
+var okKind=!kind||({approved}&&(!{ak}||{ak}===kind));
+if({focus}&&editable&&okKind){{try{{el.focus();}}catch(e){{}}}}
 return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.height/2,kind:kind,detail:detail,editable:editable}};}})()"#,
         focus = focus_if_allowed,
         approved = approved,
+        ak = ak,
     )
 }
 
@@ -3664,18 +3676,21 @@ fn agent_navigate(app: &AppHandle, id: &str, url: Url, port: u16) -> Result<Valu
 #[cfg(windows)]
 fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Result<Value, String> {
     let needs_approval = |pre: &Value| json!({ "ok": false, "needsApproval": pre["kind"], "detail": pre["detail"], "action": action });
-    let preflight = |sel: &str, focus: bool, approved: bool| -> Result<Value, String> {
-        let pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved))?;
+    let preflight = |sel: &str, focus: bool, approved: bool, approved_kind: Option<&str>| -> Result<Value, String> {
+        let pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved, approved_kind))?;
         if pre["found"].as_bool() != Some(true) {
             return Err("no element matches that selector".into());
         }
         Ok(pre)
     };
-    let sensitive = |pre: &Value| pre["kind"].as_str().is_some_and(|k| !k.is_empty());
+    let is_allowed_sensitive = |pre: &Value, approved: bool, approved_kind: Option<&str>| -> bool {
+        let Some(kind) = pre["kind"].as_str().filter(|k| !k.is_empty()) else { return true; };
+        approved && match approved_kind { Some(ak) => ak == kind, None => true }
+    };
     match step {
-        AgentStep::Click { sel, approved } => {
-            let pre = preflight(&sel, false, approved)?;
-            if sensitive(&pre) && !approved {
+        AgentStep::Click { sel, approved, approved_kind } => {
+            let pre = preflight(&sel, false, approved, approved_kind.as_deref())?;
+            if !is_allowed_sensitive(&pre, approved, approved_kind.as_deref()) {
                 return Ok(needs_approval(&pre));
             }
             if pre["visible"].as_bool() != Some(true) {
@@ -3691,14 +3706,14 @@ fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Resu
             }
             Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
         }
-        AgentStep::Type { sel, text, approved } => {
+        AgentStep::Type { sel, text, approved, approved_kind } => {
             // a hidden background page is never OS-focused: let it act focused so the insert lands (best effort)
             let _ = call_cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#.into(), CDP_TIMEOUT);
-            let pre = preflight(&sel, true, approved)?;
+            let pre = preflight(&sel, true, approved, approved_kind.as_deref())?;
             if pre["editable"].as_bool() != Some(true) {
                 return Err("that element cannot be typed into".into());
             }
-            if sensitive(&pre) && !approved {
+            if !is_allowed_sensitive(&pre, approved, approved_kind.as_deref()) {
                 return Ok(needs_approval(&pre));
             }
             call_cdp(view, "Input.insertText", json!({ "text": text }).to_string(), CDP_TIMEOUT)?;
@@ -3788,6 +3803,7 @@ pub async fn browser_native_agent_action(
     ms: Option<f64>,
     url: Option<String>,
     approved_sensitive: Option<bool>,
+    approved_sensitive_kind: Option<String>,
 ) -> Result<Value, String> {
     only_host(&webview)?;
     let app = webview.app_handle().clone();
@@ -3804,6 +3820,7 @@ pub async fn browser_native_agent_action(
         ms,
         url: url.as_deref(),
         approved_sensitive: approved_sensitive == Some(true),
+        approved_sensitive_kind: approved_sensitive_kind.as_deref(),
     };
     let step = agent_step(action, &args, port)?;
     let view = match step {
@@ -4278,8 +4295,11 @@ mod tests {
         // embedded into the real preflight script it stays one JSON string literal, never raw source
         #[cfg(windows)]
         {
-            let js = agent_preflight_js(nasty, true, false);
+            let js = agent_preflight_js(nasty, true, false, None);
             assert!(js.contains(&format!("document.querySelector({lit})")));
+            // v2.4.4 (BRW-04): purchase wording (including Check-out / Payment) outranks a download link, and kind-bound approval prevents cross-kind bypass
+            assert!(js.contains("if(kind!=='password'&&/\\b(buy|check[\\s-]*out|purchase|pay|payment"), "purchase must override download");
+            assert!(js.contains("(!''||''===kind)"), "kind-bound approval check");
             assert!(!js.contains("</script>\n"), "raw selector text never reaches the script");
         }
         assert_eq!(agent_selector("17").unwrap(), "[data-hmd-ref=\"17\"]");
@@ -4345,9 +4365,9 @@ mod tests {
         assert!(agent_step("navigate", &none, PORT).is_err());
         assert!(agent_step("click", &none, PORT).is_err(), "click needs a selector");
         let click = agent_step("click", &AgentArgs { selector: Some("5"), ..AgentArgs::default() }, PORT).unwrap();
-        assert_eq!(click, AgentStep::Click { sel: "[data-hmd-ref=\"5\"]".into(), approved: false });
-        let approved = AgentArgs { selector: Some("#buy"), approved_sensitive: true, ..AgentArgs::default() };
-        assert_eq!(agent_step("click", &approved, PORT).unwrap(), AgentStep::Click { sel: "#buy".into(), approved: true });
+        assert_eq!(click, AgentStep::Click { sel: "[data-hmd-ref=\"5\"]".into(), approved: false, approved_kind: None });
+        let approved = AgentArgs { selector: Some("#buy"), approved_sensitive: true, approved_sensitive_kind: Some("purchase"), ..AgentArgs::default() };
+        assert_eq!(agent_step("click", &approved, PORT).unwrap(), AgentStep::Click { sel: "#buy".into(), approved: true, approved_kind: Some("purchase".into()) });
         assert!(agent_step("type", &AgentArgs { selector: Some("#q"), ..AgentArgs::default() }, PORT).is_err(), "type needs text");
         assert!(agent_step("press_key", &AgentArgs { key: Some("F12"), ..AgentArgs::default() }, PORT).is_err());
         let scroll = agent_step("scroll", &AgentArgs { dy: Some(1e12), ..AgentArgs::default() }, PORT).unwrap();

@@ -120,7 +120,7 @@ export const OPTIONS_TREE = Object.freeze([
     id: "cat_safety", label: "Safety & Hardware", children: Object.freeze([
       Object.freeze({
         id: "sub_safety", label: "Safety & Limits", children: Object.freeze([ // v2.4 Wave C3: focused sub-pages
-          Object.freeze({ id: "safety::approvals", sec: "safety", label: "Permission Modes & Approvals", keywords: "permissions default conversation turbo request review read-only approvals anthropic api key mode prefer safe pools loops" }),
+          Object.freeze({ id: "safety::approvals", sec: "safety", label: "Permission Modes & Approvals", keywords: "permissions default conversation turbo request review read-only approvals anthropic api key mode prefer safe pools loops agent browser sites downloads allow always reset" }),
           Object.freeze({ id: "safety::workers", sec: "safety", label: "Concurrency, Worktrees & Caps", keywords: "account safety claude concurrency cooldown parallel workers local model hang watchdog stall isolated git worktrees caps" }),
         ]),
       }),
@@ -270,6 +270,29 @@ export function coordinatorRoutingHtml(s = {}, catalog = null) {
 }
 
 /** v1.2.34: uptime as "3h 05m" / "12m" / "40s". */
+/**
+ * v2.4.4 (BRW-04) Settings › Safety "Agent Browser Permissions": the two all-sites switches, the remembered sites with a
+ * per-item × and one-click reset. Edits apply at once through POST /api/agent-browser/permissions (never the Save draft).
+ */
+export function browserPermissionsHtml(policy = {}, escFn = (x) => String(x ?? "")) {
+  const p = policy && typeof policy === "object" ? policy : {};
+  const sites = Array.isArray(p.allowedOrigins) ? p.allowedOrigins : [];
+  const dl = Array.isArray(p.allowedDownloadOrigins) ? p.allowedDownloadOrigins : [];
+  const tg = (key, on, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" data-abp-toggle="${key}" ${on ? "checked" : ""}></label>`;
+  const list = (items, kind, empty) => items.length
+    ? `<ul class="abp-list" data-abp-list="${kind}">${items.map((o) => `<li class="opt-row"><span class="opt-row-title">${escFn(o)}</span><button type="button" class="btn sm ghost" data-abp-revoke="${kind}" data-abp-origin="${escFn(o)}" aria-label="Remove ${escFn(o)}" title="Remove">×</button></li>`).join("")}</ul>`
+    : `<p class="desc" data-abp-empty="${kind}">${empty}</p>`;
+  return `<div class="set-sec" data-subpage="approvals" data-abp><h3>Agent Browser Permissions</h3>
+        <div class="opt-card">
+          ${tg("allowAllOrigins", p.allowAllOrigins === true, "Allow agents on all sites without asking", "Bees and chat can open any site in your signed-in Browser without a new-site prompt.")}
+          ${tg("allowAllDownloads", p.allowAllDownloads === true, "Allow agent file downloads without asking", "Agents can download files on any site without a download prompt.")}
+          <p class="desc" data-abp-note>Password typing and checkout/payment actions always ask every time.</p>
+          <h4>Allowed sites</h4>${list(sites, "origin", p.allowAllOrigins === true ? "Allowed on all sites (switch above is on)." : "No saved sites — agents ask before each new site.")}
+          <h4>Allowed download sites</h4>${list(dl, "download", p.allowAllDownloads === true ? "Allowed on all sites for downloads (switch above is on)." : "No saved download sites — agents ask before each download.")}
+          <button type="button" class="btn sm ghost" data-abp-reset>Reset all browser approvals</button>
+        </div></div>`;
+}
+
 export function fmtUptime(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   if (s < 60) return `${s}s`;
@@ -338,6 +361,34 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     section = id;
     deferApi = false;
     try { render(); } finally { deferApi = prevDefer; section = prev; }
+  }
+
+  /** v2.4.4 (BRW-04): Agent Browser Permissions edits apply immediately (revocable remembered approvals). */
+  function wireBrowserPermissions(slot) {
+    if (!slot) return;
+    let abpSeq = 0;
+    const paint = (policy) => {
+      const st = getState(); if (st?.settings && policy) st.settings.browserApprovals = policy;
+      slot.innerHTML = browserPermissionsHtml(policy || st?.settings?.browserApprovals, esc);
+      wire();
+    };
+    const post = (patch, done) => {
+      const seq = ++abpSeq;
+      return api("/api/agent-browser/permissions", patch)
+        .then((p) => { if (seq !== abpSeq) return; if (p) delete p.forgotten; paint(p); if (done) toast(done, { ms: 1800 }); })
+        .catch((err) => { if (seq !== abpSeq) return; toast(err.message, { error: true }); paint(null); });
+    };
+    function wire() {
+      slot.querySelectorAll("[data-abp-toggle]").forEach((i) => (i.onchange = () => post({ [i.dataset.abpToggle]: i.checked })));
+      slot.querySelectorAll("[data-abp-revoke]").forEach((b) => (b.onclick = () => post(b.dataset.abpRevoke === "download" ? { revokeDownloadOrigin: b.dataset.abpOrigin } : { revokeOrigin: b.dataset.abpOrigin }, "Removed")));
+      const reset = slot.querySelector("[data-abp-reset]");
+      if (reset) reset.onclick = () => post({ reset: true }, "Browser approvals reset — agents will ask again");
+    }
+    wire();
+    if (!deferApi) {
+      const seq = ++abpSeq;
+      api("/api/agent-browser/permissions").then((p) => { if (seq === abpSeq) paint(p); }).catch(() => {});
+    }
   }
 
   let openOpts = {};
@@ -868,7 +919,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="opt-card">
           ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees work in their own branch worktree so they never overwrite each other.")}
           <label class="field" data-localmodel-row${localOpts ? "" : " hidden"}>Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localOpts}</select><small>Discovered from Ollama / LM Studio.</small></label>
-        </div></div>`;
+        </div></div>
+        <div data-abp-slot>${browserPermissionsHtml(getState()?.settings?.browserApprovals, esc)}</div>`;
+      wireBrowserPermissions(c.querySelector("[data-abp-slot]"));
       c.querySelector("[data-permission-default]").onchange = e => { draft.safety.defaultPermissionMode = e.target.value; };
       c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
       c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; if (i.dataset.safetyB === "claudeApiKeyMode") rerender("voice"); }));

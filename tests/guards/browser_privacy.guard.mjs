@@ -97,9 +97,28 @@ export async function run(ctx) {
     if (/HIVEMIND_ACCESS_TOKEN/.test(ab)) brw4.push("server/agent_browser.mjs: must never touch HIVEMIND_ACCESS_TOKEN (BG-02)");
     if (!/SENSITIVE_KINDS = Object\.freeze\(\["password", "download", "purchase"\]\)/.test(ab)) brw4.push("server/agent_browser.mjs: password / download / purchase must stay sensitive kinds");
     const runAction = fnBody(ab, /async function runAction\(/);
-    if (!/action !== "wait" && !isOriginApproved\(scope, origin\)\)[\s\S]*?requestApproval\(\{[^}]*kind: "origin"/.test(runAction)) brw4.push("server/agent_browser.mjs: runAction() must ask a per-origin approval before acting on a new origin");
+    if (!/action !== "wait" && !isOriginApproved\(scope, origin\) && !storedAllows\("origin", origin\)\)[\s\S]*?requestApproval\(\{[^}]*kind: "origin"/.test(runAction)) brw4.push("server/agent_browser.mjs: runAction() must ask a per-origin approval before acting on a new origin");
     if (!/sensitiveFromRequest\(action, args\)[\s\S]*?requestApproval\(/.test(runAction) || !/res\?\.needsApproval[\s\S]*?requestApproval\(/.test(runAction)) brw4.push("server/agent_browser.mjs: runAction() must always gate sensitive actions (pre-check + native needsApproval)");
+    // v2.4.4 approval scopes: password / purchase are never remembered nor bypassed by allowAll*
+    if (!/const storedAllows = \(kind, origin\) => !ONCE_ONLY_APPROVAL_KINDS\.includes\(kind\) && policyAllows\(/.test(ab)) brw4.push("server/agent_browser.mjs: storedAllows() must refuse ONCE_ONLY_APPROVAL_KINDS before reading the stored policy");
+    const settleFn = fnBody(ab, /function settle\([^)]*\)\s*/);
+    if (!/normalizeApprovalDecision\(kind, decision\)/.test(settleFn) || !/d !== "allow_once" && !ONCE_ONLY_APPROVAL_KINDS\.includes\(kind\)/.test(settleFn)) brw4.push("server/agent_browser.mjs: settle() must validate the decision and never persist allow_once or a password / purchase approval");
+    if (!/internal && decision === "expired"/.test(settleFn)) brw4.push("server/agent_browser.mjs: settle() must restrict 'expired' to internal timeouts only");
+    if (/if \(allowed && a\.card\.kind === "origin"\) approveOrigin/.test(settleFn)) brw4.push("server/agent_browser.mjs: allow_once must never remember the origin in the chat scope");
   }
+  const appr = stripJsComments(ctx.text("server/browser_approvals.mjs") || "");
+  if (!appr) brw4.push("server/browser_approvals.mjs: missing (approval scope policy)");
+  else {
+    if (!/ONCE_ONLY_APPROVAL_KINDS = Object\.freeze\(\["password", "purchase"\]\)/.test(appr) || !/PERSISTABLE_APPROVAL_KINDS = Object\.freeze\(\["origin", "download"\]\)/.test(appr)) brw4.push("server/browser_approvals.mjs: only origin / download may be remembered; password / purchase are once-only");
+    if (!/APPROVAL_DECISIONS = Object\.freeze\(\["allow_once", "allow_site", "allow_always", "deny"\]\)/.test(appr)) brw4.push("server/browser_approvals.mjs: decisions must be allow_once / allow_site / allow_always / deny");
+    if (!/export function policyAllows\([^)]*\)\s*\{\s*if \(ONCE_ONLY_APPROVAL_KINDS\.includes\(kind\)\) return false;/.test(appr)) brw4.push("server/browser_approvals.mjs: policyAllows() must return false for password / purchase before reading allowAll*");
+    if (!/\(d === "allow_site" \|\| d === "allow_always"\) && !PERSISTABLE_APPROVAL_KINDS\.includes\(k\)\)\s*\{\s*throw httpErr\(/.test(appr)) brw4.push("server/browser_approvals.mjs: normalizeApprovalDecision() must reject allow_site / allow_always on password / purchase");
+    if (!/export function policyAfterDecision\([^)]*\)\s*\{\s*if \(!PERSISTABLE_APPROVAL_KINDS\.includes\(kind\)\) return null;/.test(appr)) brw4.push("server/browser_approvals.mjs: policyAfterDecision() must never persist a password / purchase decision");
+  }
+  if (!/r === "permissions" && m === "POST"[\s\S]{0,400}agentBrowser\.forgetApprovals\(\)/.test(idx) || !/r === "approval" \|\| r === "approve" \|\| r === "deny"/.test(idx)) brw4.push("server/index.mjs: /api/agent-browser/approval + /permissions (reset also forgets in-memory chat approvals) must stay wired");
+  const appSrc = stripJsComments(ctx.text("web/app.js") || "");
+  if (!/password: \[\["allow_once", "Allow once", true\], \["deny", "Deny"\]\],\s*purchase: \[\["allow_once", "Allow once", true\], \["deny", "Deny"\]\],/.test(appSrc)) brw4.push("web/app.js: password / purchase approval cards must offer ONLY Allow once / Deny");
+  if (!/data-abp-reset/.test(ctx.text("web/settings_modal.js") || "") || !/Password typing and checkout\/payment actions always ask every time\./.test(ctx.text("web/settings_modal.js") || "")) brw4.push("web/settings_modal.js: Settings › Safety must keep the revocable Agent Browser Permissions block");
   if (!/isScopedBrowserPath\(p\) \? agentBrowser\.authenticate\(/.test(idx) || !/\(browserTok !== undefined && !agentRec\) \|\| \(isScopedBrowserPath\(p\) && !agentRec\)/.test(idx)) {
     brw4.push("server/index.mjs: browser tokens must be accepted ONLY on the scoped routes, and those routes ONLY with a live browser token");
   }

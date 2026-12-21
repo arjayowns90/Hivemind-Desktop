@@ -20,8 +20,13 @@
 //    timeout strictly exceeds the native step budget (`NATIVE_STEP_BUDGET_MS`), and when a bee's last token is revoked
 //    the host gets `agent_tab_release` { tabId, threadId } so it closes the unviewed tab (a tab the user is watching
 //    stays open, released to normal sleep / eviction).
+//  - v2.4.4 approval scopes (server/browser_approvals.mjs): an "origin" / "download" card answers allow_once (this one
+//    call), allow_site (remember this origin; persisted in settings.browserApprovals) or allow_always (the persisted
+//    all-sites switch), all revocable in Settings › Safety. "password" / "purchase" NEVER read or write that policy:
+//    they ask allow_once / deny every single time.
 import crypto from "node:crypto";
 import { validateBrowserUrl } from "./browser_engine.mjs";
+import { ONCE_ONLY_APPROVAL_KINDS, normalizeApprovalDecision, normalizeBrowserApprovals, policyAfterDecision, policyAllows } from "./browser_approvals.mjs";
 
 export const AGENT_BROWSER_SCOPED_PATHS = Object.freeze(["/api/agent-browser/action", "/api/agent-browser/snapshot"]);
 export const AGENT_BROWSER_ACTIONS = Object.freeze(["navigate", "snapshot", "click", "type", "press_key", "scroll", "wait"]);
@@ -82,8 +87,9 @@ const PURCHASE_HINT_RE = /\b(?:buy|checkout|check-out|purchase|place.?order|pay(
 export function sensitiveFromRequest(action, args = {}) {
   if (action === "navigate" && DOWNLOAD_RE.test(String(args.url || ""))) return "download";
   if (action === "type" && PASSWORD_HINT_RE.test(String(args.selector || ""))) return "password";
-  if (action === "click" && DOWNLOAD_RE.test(String(args.selector || ""))) return "download";
+  // v2.4.4: purchase wins over download (a "Buy" link to a file can never ride on a remembered download approval)
   if (action === "click" && PURCHASE_HINT_RE.test(String(args.selector || ""))) return "purchase";
+  if (action === "click" && DOWNLOAD_RE.test(String(args.selector || ""))) return "download";
   return null;
 }
 
@@ -131,11 +137,12 @@ export function normalizeAgentAction(body, { blockedPort = null } = {}) {
  *   hostConnected(): is a main desktop window with the native Browser connected?,
  *   blockedPort: number | () => number (Hivemind's own port; never browsable),
  *   saveShot?(dataUrl) -> { path, url } (snapshot screenshots become files, never huge JSON for bees),
+ *   getApprovalPolicy?() -> settings.browserApprovals, saveApprovalPolicy?(next) (v2.4.4 persisted approval scopes),
  *   requestTimeoutMs?, approvalTimeoutMs?, randomBytes? (tests)
  * }
  */
 export function createAgentBrowser({ send = () => {}, broadcast = () => {}, hostConnected = () => false, blockedPort = null, saveShot = null,
-  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS, randomBytes = crypto.randomBytes } = {}) {
+  getApprovalPolicy = () => null, saveApprovalPolicy = null, requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS, randomBytes = crypto.randomBytes } = {}) {
   const port = () => { const v = typeof blockedPort === "function" ? blockedPort() : blockedPort; const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
   const tokens = new Map(); // sha256(token) -> rec
   const pending = new Map(); // requestId -> { resolve, reject, timer }
@@ -254,29 +261,61 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     if (!approvedOrigins.has(scope)) approvedOrigins.set(scope, new Set());
     approvedOrigins.get(scope).add(origin);
   }
+  /** v2.4.4: the stored (persisted) policy — password / purchase never reach it (policyAllows() is always false there). */
+  const currentPolicy = () => { try { return normalizeBrowserApprovals(getApprovalPolicy?.()); } catch { return normalizeBrowserApprovals(null); } };
+  const storedAllows = (kind, origin) => !ONCE_ONLY_APPROVAL_KINDS.includes(kind) && policyAllows(currentPolicy(), kind, origin);
+  /** v2.4.4: forget in-memory chat-scope approvals (every one, or just these origins). */
+  function forgetApprovals(origins = null) {
+    if (!origins) { const n = approvedOrigins.size; approvedOrigins.clear(); return n; }
+    let n = 0;
+    for (const set of approvedOrigins.values()) for (const o of origins) if (set.delete(o)) n++;
+    return n;
+  }
   /** Ask the user (inline chat card). Resolves true (allowed) / false (denied or timed out). */
   function requestApproval({ scope, threadId = null, origin = null, kind = "origin", action = "", detail = "", label = "" }) {
     const approvalId = `aba_${randomBytes(9).toString("hex")}`;
     const card = { approvalId, scope, threadId, origin, kind, action, detail: String(detail || "").slice(0, 300), label: String(label || "").slice(0, 80), at: Date.now() };
     return new Promise((resolve) => {
-      const timer = setTimeout(() => settle(approvalId, "expired"), approvalTimeoutMs);
+      const timer = setTimeout(() => settle(approvalId, "expired", { internal: true }), approvalTimeoutMs);
       timer.unref?.();
       approvals.set(approvalId, { card, resolve, timer });
       broadcast("agent_browser_approval", card);
     });
   }
-  function settle(approvalId, status) {
+  /**
+   * Settle one waiting card. decision: allow_once | allow_site | allow_always | deny (bare "allow" = the
+   * legacy per-kind default; "expired" is internal timeout-only). Password / purchase: only allow_once / deny (400 otherwise; never persisted).
+   */
+  function settle(approvalId, decision, { internal = false } = {}) {
     const a = approvals.get(String(approvalId || ""));
     if (!a) return null;
+    const { kind, scope, origin } = a.card;
+    const d = internal && decision === "expired" ? "expired" : normalizeApprovalDecision(kind, decision); // throws 400 before any change
+    const allowed = d === "allow_once" || d === "allow_site" || d === "allow_always";
+    if (allowed && d !== "allow_once" && !ONCE_ONLY_APPROVAL_KINDS.includes(kind)) {
+      const prev = currentPolicy();
+      const next = policyAfterDecision(prev, kind, origin, d);
+      if (next) {
+        if (saveApprovalPolicy) {
+          try { saveApprovalPolicy(next); } catch (e) { throw httpErr(`could not save browser approval: ${e?.message || e}`, 500); }
+        }
+        // If the 200-origin cap evicted older origins, clear their in-memory chat approvals too so Settings and runtime stay in sync.
+        if (kind === "origin") {
+          const evicted = (prev.allowedOrigins || []).filter((o) => !(next.allowedOrigins || []).includes(o));
+          if (evicted.length) forgetApprovals(evicted);
+        }
+      }
+      if (kind === "origin" && d === "allow_site") approveOrigin(scope, origin);
+    }
     approvals.delete(a.card.approvalId); clearTimeout(a.timer);
-    const allowed = status === "allowed";
-    if (allowed && a.card.kind === "origin") approveOrigin(a.card.scope, a.card.origin);
-    broadcast("agent_browser_approval_resolved", { approvalId: a.card.approvalId, threadId: a.card.threadId, status });
+    const status = allowed ? "allowed" : d === "expired" ? "expired" : "denied";
+    broadcast("agent_browser_approval_resolved", { approvalId: a.card.approvalId, threadId: a.card.threadId, status, decision: d });
     a.resolve(allowed);
-    return { approvalId: a.card.approvalId, status };
+    return { approvalId: a.card.approvalId, status, decision: d };
   }
-  const approve = (approvalId) => settle(approvalId, "allowed");
-  const deny = (approvalId) => settle(approvalId, "denied");
+  const decide = (approvalId, decision) => settle(approvalId, decision);
+  const approve = (approvalId) => settle(approvalId, "allow");
+  const deny = (approvalId) => settle(approvalId, "deny");
   const listApprovals = () => [...approvals.values()].map((a) => a.card);
 
   const pageOf = (rec) => { const key = keyOf(rec); if (!pages.has(key)) pages.set(key, { tabId: tabIdForRecord(rec), url: "", used: false }); return pages.get(key); };
@@ -296,26 +335,29 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     const who = rec.label || "A bee";
     const origin = action === "navigate" ? originOf(args.url) : originOf(pg.url);
     if (action !== "navigate" && action !== "wait" && !pg.url) throw httpErr("the agent tab has no page yet — run navigate <url> first", 409);
-    if (action !== "wait" && !isOriginApproved(scope, origin)) {
+    if (action !== "wait" && !isOriginApproved(scope, origin) && !storedAllows("origin", origin)) {
       const ok = await requestApproval({ scope, threadId: rec.threadId, origin, kind: "origin", action, label: who, detail: `${who} wants to ${action === "navigate" ? "open" : action} ${origin} in your signed-in Hivemind Browser` });
       if (!ok) throw httpErr(`the user did not allow browsing ${origin}`, 403);
     }
-    let approvedSensitive = false;
+    let approvedSensitiveKind = null;
     const pre = sensitiveFromRequest(action, args);
-    if (pre) {
+    if (pre && !storedAllows(pre, origin)) {
       const ok = await requestApproval({ scope, threadId: rec.threadId, origin, kind: pre, action, label: who, detail: `${who} wants to ${action} (${pre}) on ${origin}: ${args.selector || args.url || ""}` });
       if (!ok) throw httpErr(`the user did not allow this ${pre} action`, 403);
-      approvedSensitive = true;
+      approvedSensitiveKind = pre;
     }
     // v2.4.2 (BRW-07): page steps on one tab never overlap (the approval prompts above may wait; the page work may not)
-    const call = () => withTabLock(pg.tabId, () => { pg.used = true; return request({ action, ...args, tabId: pg.tabId, threadId: rec.threadId, background: true, private: false, approvedSensitive }); });
+    // v2.4.4 (BRW-04): bind sensitive approval to its exact kind so a download approval can NEVER cover a purchase or password element.
+    const call = () => withTabLock(pg.tabId, () => { pg.used = true; return request({ action, ...args, tabId: pg.tabId, threadId: rec.threadId, background: true, private: false, approvedSensitive: Boolean(approvedSensitiveKind), ...(approvedSensitiveKind ? { approvedSensitiveKind } : {}) }); });
     markActive(rec, { tabId: pg.tabId, url: action === "navigate" ? args.url : pg.url, action });
     let res = await call();
     if (res?.needsApproval) {
       const kind = SENSITIVE_KINDS.includes(res.needsApproval) ? res.needsApproval : "purchase";
-      const ok = await requestApproval({ scope, threadId: rec.threadId, origin, kind, action, label: who, detail: `${who} wants to ${action} a ${kind} element on ${origin}${res.detail ? `: ${res.detail}` : ""}` });
+      // a remembered download scope covers ONLY the native "download" verdict (the native check ranks password and
+      // purchase first); password / purchase always ask
+      const ok = storedAllows(kind, origin) || await requestApproval({ scope, threadId: rec.threadId, origin, kind, action, label: who, detail: `${who} wants to ${action} a ${kind} element on ${origin}${res.detail ? `: ${res.detail}` : ""}` });
       if (!ok) throw httpErr(`the user did not allow this ${kind} action`, 403);
-      approvedSensitive = true;
+      approvedSensitiveKind = kind;
       res = await call();
       if (res?.needsApproval) throw httpErr("the page asked for approval again; stopped", 409);
     }
@@ -346,7 +388,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
 
   return {
     mintToken, revokeToken, authenticate, request, deliver, requestApproval, approve, deny, listApprovals, isOriginApproved,
-    approveOrigin, runAction, openAndSnapshot, listActive, withTabLock, close,
+    approveOrigin, decide, forgetApprovals, runAction, openAndSnapshot, listActive, withTabLock, close,
     get tokenCount() { return tokens.size; },
     get pendingCount() { return pending.size; },
   };

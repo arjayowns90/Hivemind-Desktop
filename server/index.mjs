@@ -48,6 +48,7 @@ import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
 import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from "./agent_browser.mjs"; // v2.3 (BRW-03/04) one signed-in native Browser
+import { applyPermissionsPatch } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable approval scopes
 import { createBrowserStore } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
@@ -1257,6 +1258,8 @@ export async function startServer({
   const agentBrowser = createAgentBrowser({
     send: sendToNativeHosts, broadcast, hostConnected: () => nativeHosts.size > 0, blockedPort: () => boundPort,
     saveShot: (dataUrl) => saveBrowserShot({ dataUrl }),
+    // v2.4.4 (BRW-04): remembered origin / download approvals live in settings.browserApprovals (DAT-06 one kv row)
+    getApprovalPolicy: () => store.getBrowserApprovals(), saveApprovalPolicy: (next) => store.setBrowserApprovals(next),
     ...(abRequestMs ? { requestTimeoutMs: abRequestMs } : {}), ...(abApprovalMs ? { approvalTimeoutMs: abApprovalMs } : {}),
   });
   // v2.3 (BRW-04): every CLI bee gets a per-run scoped browser token + the zero-dep CLI path (never the access token)
@@ -2592,10 +2595,21 @@ export async function startServer({
           return send(res, 200, await agentBrowser.runAction(agentRec, r === "snapshot" ? { ...body, action: "snapshot" } : body));
         }
         if (m === "GET" && r === "approvals") return send(res, 200, { approvals: agentBrowser.listApprovals() });
-        if (m === "POST" && (r === "approve" || r === "deny")) {
+        // v2.4.4: { approvalId, decision: allow_once | allow_site | allow_always | deny } (bare "allow" stays compatible);
+        // password / purchase answer 400 for anything but allow_once / deny (never remembered)
+        if (m === "POST" && (r === "approval" || r === "approve" || r === "deny")) {
           const body = await readBody(req, 4 * 1024);
-          const out = r === "approve" ? agentBrowser.approve(body?.approvalId) : agentBrowser.deny(body?.approvalId);
+          const out = agentBrowser.decide(body?.approvalId, r === "approval" ? body?.decision : r === "approve" ? "allow" : "deny");
           return out ? send(res, 200, out) : send(res, 404, { error: "that approval request is no longer waiting" });
+        }
+        // v2.4.4 Settings › Safety: view / revoke remembered approvals; reset also forgets every in-memory chat approval
+        if (r === "permissions" && m === "GET") return send(res, 200, store.getBrowserApprovals());
+        if (r === "permissions" && m === "POST") {
+          const body = await readBody(req, 4 * 1024);
+          const { policy, revokedOrigins, reset } = applyPermissionsPatch(store.getBrowserApprovals(), body);
+          const saved = store.setBrowserApprovals(policy);
+          const forgotten = reset ? agentBrowser.forgetApprovals() : revokedOrigins.length ? agentBrowser.forgetApprovals(revokedOrigins) : 0;
+          return send(res, 200, { ...saved, forgotten });
         }
         return send(res, 404, { error: "not found" });
       }

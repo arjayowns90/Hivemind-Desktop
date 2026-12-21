@@ -2055,6 +2055,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const extra = {};
     for (const k of AGENT_ARG_KEYS) if (req[k] !== undefined && req[k] !== null) extra[k] = req[k];
     if (req.approvedSensitive === true) extra.approvedSensitive = true;
+    if (typeof req.approvedSensitiveKind === "string" && req.approvedSensitiveKind) extra.approvedSensitiveKind = req.approvedSensitiveKind;
     const res = await run(action, extra);
     if (action === "navigate") opened(res, req.url);
     return { ...(res && typeof res === "object" ? res : {}), tabId, pageUrl: T.tabById(tabs, tabId)?.url || res?.url || "" };

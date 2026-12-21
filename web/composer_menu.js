@@ -235,7 +235,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     }
   }
   function permissions() {
-    start("permission", "This Conversation", true);
+    start("permission", "Folder & Terminal · This Conversation", true);
     const global = S.st?.settings?.safety?.defaultPermissionMode || "turbo";
     for (const [id,[icon,,label,desc]] of Object.entries(modes)) {
       const selected = (thread()?.permissionMode || global) === id;
@@ -244,6 +244,30 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
       const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = desc; b.append(help);
     }
     if (thread()?.permissionMode) button("Use settings default", async () => { await setPermission("inherit"); close(); sync(); });
+    // v2.4.4 (BRW-04): browser site & download permissions live right inside the same chat-bar shield menu (separate from Turbo, never bypassing password/purchase).
+    const bh = document.createElement("div"); bh.className = "menu-sec"; bh.textContent = "🌐 Browser (Sites & Downloads)"; pop.append(bh);
+    const ba = S.st?.settings?.browserApprovals || {};
+    const updateBa = async (patch) => {
+      try {
+        const next = await api("/api/agent-browser/permissions", patch);
+        if (S.st?.settings && next) S.st.settings.browserApprovals = next;
+        permissions();
+      } catch (e) { toast(e?.message || "Could not update browser permissions", { error: true }); }
+    };
+    const mkBaToggle = (label, desc, key, on) => {
+      const b = button(label, () => updateBa({ [key]: !on }), on ? "✓ On" : "Ask");
+      b.setAttribute("aria-pressed", String(Boolean(on)));
+      b.dataset.abMenuKey = key;
+      const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = desc; b.append(help);
+    };
+    mkBaToggle("🌐 Allow all sites", "Let bees open and browse any site without asking.", "allowAllOrigins", Boolean(ba.allowAllOrigins));
+    mkBaToggle("⬇ Allow all downloads", "Let bees download files without asking.", "allowAllDownloads", Boolean(ba.allowAllDownloads));
+    const savedCount = (ba.allowedOrigins?.length || 0) + (ba.allowedDownloadOrigins?.length || 0);
+    if (ba.allowAllOrigins || ba.allowAllDownloads || savedCount > 0) {
+      button("↺ Reset saved browser approvals", () => updateBa({ reset: true }), savedCount ? `${savedCount} saved` : "");
+    }
+    const note = document.createElement("div"); note.className = "mode-desc"; note.style.padding = "4px 10px 6px";
+    note.textContent = "Passwords and checkout / payment actions always ask every time."; pop.append(note);
   }
   function showFlags() {
     const row = $("#modeRow"); row.replaceChildren();

@@ -2489,12 +2489,17 @@ $("#chatList").addEventListener("click", (e) => {
   if (e.target.closest("[data-edit-cancel]")) { S.editing = null; renderChat(); return; }
   const abBtn = e.target.closest("[data-ab-decision]"); // v2.3 (BRW-04) agent browser approval card
   if (abBtn) {
-    for (const b of abBtn.closest(".ab-card")?.querySelectorAll("button") || []) b.disabled = true;
-    const approvalId = abBtn.dataset.abId; const allow = abBtn.dataset.abDecision === "allow";
-    api(allow ? "/api/agent-browser/approve" : "/api/agent-browser/deny", { approvalId })
-      .then(() => toast(allow ? "Allowed in your Browser" : "Denied", { ms: 1600 }))
-      .catch((err) => toast(err.message, { error: true }))
-      .finally(() => { S.browserApprovals.delete(approvalId); renderChat(); });
+    const card = abBtn.closest(".ab-card");
+    for (const b of card?.querySelectorAll("button") || []) b.disabled = true;
+    // v2.4.4: allow_once | allow_site | allow_always | deny (password / purchase cards only offer allow_once / deny)
+    const approvalId = abBtn.dataset.abId; const decision = abBtn.dataset.abDecision;
+    api("/api/agent-browser/approval", { approvalId, decision })
+      .then(() => { S.browserApprovals.delete(approvalId); toast(AB_DECISION_TOAST[decision] || "Allowed in your Browser", { ms: 1600 }); renderChat(); })
+      .catch((err) => {
+        toast(err.message, { error: true });
+        if (err?.status === 404) { S.browserApprovals.delete(approvalId); renderChat(); }
+        else for (const b of card?.querySelectorAll("button") || []) b.disabled = false;
+      });
     return;
   }
   const permBtn = e.target.closest("[data-perm-decision]"); // v1.2.15 inline permission card
@@ -5298,9 +5303,22 @@ const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(()
 let schedT = 0;
 /** v2.3 (BRW-04): one inline approval card (rendered in the chat list; never a separate surface over the Browser). */
 const AB_KIND = { origin: ["🌐", "Use your Browser on a new site"], password: ["🔑", "Type into a password / credential field"], download: ["⬇", "Download a file"], purchase: ["💳", "Checkout / payment / purchase"] };
+/**
+ * v2.4.4 approval scopes: [decision, label, primary?] per kind. Origin / download can be remembered (revocable in
+ * Settings › Safety); password / purchase ONLY ever offer "Allow once" / "Deny".
+ */
+const AB_BUTTONS = {
+  origin: [["allow_once", "Allow once"], ["allow_site", "Allow this site", true], ["allow_always", "Allow always (all sites)"], ["deny", "Deny"]],
+  download: [["allow_once", "Allow once", true], ["allow_site", "Allow downloads on this site"], ["allow_always", "Allow downloads always"], ["deny", "Deny"]],
+  password: [["allow_once", "Allow once", true], ["deny", "Deny"]],
+  purchase: [["allow_once", "Allow once", true], ["deny", "Deny"]],
+};
+const AB_DECISION_TOAST = { allow_once: "Allowed once", allow_site: "Allowed for this site", allow_always: "Allowed always (change in Settings › Safety)", deny: "Denied" };
 function browserApprovalCardHtml(c) {
-  const [ico, kind] = AB_KIND[c.kind] || AB_KIND.origin; const id = esc(c.approvalId);
-  return `<div class="msg perm-row ab-row"><section class="perm-card ab-card" role="group" aria-label="${esc(kind)} request"><div class="perm-head"><span class="perm-ico" aria-hidden="true">${ico}</span><span class="perm-kind">${esc(kind)}</span><span class="perm-label">${esc(c.origin || "")}</span></div>${c.detail ? `<p class="perm-detail">${esc(c.detail)}</p>` : ""}<div class="perm-actions"><button type="button" class="btn sm primary" data-ab-id="${id}" data-ab-decision="allow">${c.kind === "origin" ? "Allow this site" : "Allow once"}</button><button type="button" class="btn sm ghost" data-ab-id="${id}" data-ab-decision="deny">Deny</button></div></section></div>`;
+  const k = AB_KIND[c.kind] ? c.kind : "purchase"; // an unknown kind gets the strictest card (once / deny)
+  const [ico, kind] = AB_KIND[k]; const id = esc(c.approvalId);
+  const btns = AB_BUTTONS[k].map(([d, label, primary]) => `<button type="button" class="btn sm ${primary ? "primary" : "ghost"}" data-ab-id="${id}" data-ab-decision="${d}">${esc(label)}</button>`).join("");
+  return `<div class="msg perm-row ab-row"><section class="perm-card ab-card" role="group" aria-label="${esc(kind)} request"><div class="perm-head"><span class="perm-ico" aria-hidden="true">${ico}</span><span class="perm-kind">${esc(kind)}</span><span class="perm-label">${esc(c.origin || "")}</span></div>${c.detail ? `<p class="perm-detail">${esc(c.detail)}</p>` : ""}<div class="perm-actions">${btns}</div></section></div>`;
 }
 /**
  * v2.4.1 "Watch Agent": a compact pill right above the chat box while an agent drives a background agent-… Browser tab on

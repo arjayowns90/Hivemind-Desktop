@@ -207,8 +207,16 @@ describe("permanent guard suite", () => {
     ["browser_privacy:single-browser-engine", (f) => append(f, "web/browser_panel.js", "async function pictureLoad(url) { return api(\"/api/browser/navigate\", { url }); }")],
     ["browser_privacy:single-browser-engine", (f) => edit(f, "server/index.mjs", "const snap = await agentBrowser.openAndSnapshot(url, { threadId });", "const snap = await hiddenChrome.navigate(url);")],
     ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/index.mjs", " || (isScopedBrowserPath(p) && !agentRec)", "")],
-    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/agent_browser.mjs", "if (action !== \"wait\" && !isOriginApproved(scope, origin)) {", "if (false) {")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/agent_browser.mjs", "if (action !== \"wait\" && !isOriginApproved(scope, origin) && !storedAllows(\"origin\", origin)) {", "if (false) {")],
     ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/agent_browser.mjs", "    if (res?.needsApproval) {", "    if (false) {")],
+    // v2.4.4 approval scopes: password / purchase can never ride on allowAll* or a remembered scope
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/agent_browser.mjs", "const storedAllows = (kind, origin) => !ONCE_ONLY_APPROVAL_KINDS.includes(kind) && policyAllows(", "const storedAllows = (kind, origin) => policyAllows(")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/browser_approvals.mjs", "  if (ONCE_ONLY_APPROVAL_KINDS.includes(kind)) return false;\n  const p = normalizeBrowserApprovals(policy);", "  const p = normalizeBrowserApprovals(policy);\n  if (p.allowAllOrigins && p.allowAllDownloads) return true;")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/browser_approvals.mjs", "&& !PERSISTABLE_APPROVAL_KINDS.includes(k)) {", "&& k === \"never\") {")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/browser_approvals.mjs", "  if (!PERSISTABLE_APPROVAL_KINDS.includes(kind)) return null;\n", "")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/agent_browser.mjs", "if (allowed && d !== \"allow_once\" && !ONCE_ONLY_APPROVAL_KINDS.includes(kind)) {", "if (allowed) {")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "web/app.js", "  password: [[\"allow_once\", \"Allow once\", true], [\"deny\", \"Deny\"]],", "  password: [[\"allow_once\", \"Allow once\", true], [\"allow_always\", \"Allow always\"], [\"deny\", \"Deny\"]],")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/index.mjs", "reset ? agentBrowser.forgetApprovals() :", "reset ? 0 :")],
     ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/runners.mjs", "    cleanupPrompt(); browser.revoke();\n    const r = parserKind", "    cleanupPrompt();\n    const r = parserKind")],
     ["browser_privacy:agent-browser-gated", (f) => append(f, "server/agent_browser.mjs", "export const leak = () => process.env.HIVEMIND_ACCESS_TOKEN;")],
     // BG-05 (v2.4): CLI auto-update stays opt-in, gated, allowlisted and hidden

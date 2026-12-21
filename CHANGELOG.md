@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.4
+
+**Agent Browser Approval Scopes (`Allow once` / `Allow this site` / `Allow always`) & Unified Chat-Bar Permissions Menu**
+- **Granular Browser approval cards (`BRW-04`):** New-site prompts now offer **Allow once**, **Allow this site**, **Allow always (all sites)**, and **Deny**; download prompts offer **Allow once**, **Allow downloads on this site**, **Allow downloads always**, and **Deny**.
+- **Strict safety line on passwords & payments:** Password/credential typing and checkout/payment/purchase clicks ALWAYS require explicit per-action **`Allow once`** approval — never bypassed by `Allow always` switches and never persisted, with kind-bound native preflight approval (`approvedSensitiveKind`) so a download approval can never bleed into a checkout or password action.
+- **Unified chat-bar **`🛡 Turbo`** menu + **Settings › Safety**:** Clicking the shield button on the chat bar now controls both **Folder & Terminal** (`Turbo` / `Request Review` / `Read-Only`) and **Browser (Sites & Downloads)** (`Allow all sites`, `Allow all downloads`, and `Reset saved browser approvals`) in one place, backed by persisted, revocable per-site management in Settings › Safety (with Astra 6.3 High diff sweep fixes applied).
+
 ## v2.4.3
 
 **Built-in AppData Self-Cleaning, Custom Offline Voice Models Folder & Voice Clipping / Speed Fixes**

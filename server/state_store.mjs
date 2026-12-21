@@ -26,6 +26,7 @@ import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
+import { normalizeBrowserApprovals } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable agent browser approval scopes
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
@@ -1392,6 +1393,8 @@ function freshState() {
       layout: defaultLayout(),
       localModel: "",
       safety: { ...DEFAULT_SAFETY },
+      // v2.4.4 (BRW-04): remembered agent browser approvals (origin / download only; password / purchase never stored)
+      browserApprovals: normalizeBrowserApprovals(null),
       // v1.2: skills / rules / MCP servers are ON unless listed; HMD UI plugins are OFF unless listed.
       extensions: normalizeExtensions(null),
       // v1.2.2: Context Window Meter auto-compact threshold.
@@ -1808,6 +1811,7 @@ export class StateStore {
       Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });
     }
     try { this.state.settings.safety = normalizeSafety(this.state.settings.safety || {}); } catch { this.state.settings.safety = { ...DEFAULT_SAFETY }; }
+    this.state.settings.browserApprovals = normalizeBrowserApprovals(this.state.settings.browserApprovals); // v2.4.4
     try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     Object.assign(this.state.settings, migrateBackgrounds(this.state.settings)); // v1.2.30
@@ -2011,6 +2015,18 @@ export class StateStore {
     this.save();
     this.emit("settings", { setupPreset: this.state.setupPreset });
     return this.state.setupPreset;
+  }
+
+  /** v2.4.4 (BRW-04): remembered agent browser approvals (a normalized copy). */
+  getBrowserApprovals() { return normalizeBrowserApprovals(this.state.settings.browserApprovals); }
+
+  /** v2.4.4 (BRW-04): replace the remembered approvals; DAT-06 one kv row, rolled back when the save fails. */
+  setBrowserApprovals(next) {
+    const prev = this.state.settings.browserApprovals;
+    this.state.settings.browserApprovals = normalizeBrowserApprovals(next);
+    try { this.saveRows({ kv: ["settings"] }); } catch (e) { this.state.settings.browserApprovals = prev; throw e; }
+    this.emit("settings", { browserApprovals: this.getBrowserApprovals() });
+    return this.getBrowserApprovals();
   }
 
   setSafety(patch = {}) {
