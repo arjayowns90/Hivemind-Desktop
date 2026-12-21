@@ -20,6 +20,7 @@ import { extractSteps, createBatchChecklist, resultStatus } from "./step_checkli
 import { planWave, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
+import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-ordered worker rules cap
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -246,8 +247,17 @@ export const REVIEW_WORKER_CHARS = 3000;
 export const REVIEW_TOTAL_CHARS = 12_000;
 /** v1.2.15: a [worker] line in a fresh session's "Recent thread history" is clipped to this many chars (lives in context_meter.mjs). */
 export { HISTORY_WORKER_CHARS };
-/** v1.2.15: user rules passed to worker bees (the Queen gets the full, ~10 KB capped text on fresh sessions). */
-export const WORKER_RULES_CHARS = 4000;
+/**
+ * v1.2.15 / v2.4.2 (H5): user rules passed to worker bees (the Queen gets the full, ~32 KB capped text on fresh
+ * sessions). Re-fitted by priority (project rules first) with explicit truncation markers - never a head slice.
+ */
+export const WORKER_RULES_CHARS = 12_000;
+/** v2.4.2 (H5): the worker rules text: project rules keep their room first when the cap is tight. */
+export function workerRulesText(rules, max = WORKER_RULES_CHARS) {
+  if (!rules) return "";
+  if (Array.isArray(rules.sections) && rules.sections.length) return fitRulesSections(rules.sections, max).text;
+  return clipText(rules.text, max);
+}
 
 const DELEGATION_RULES = [
   "Bulk reading, log digests, codebase scans, web research, doc drafting, simple formatting -> taskType read_heavy / web_research / summarize / boilerplate (routed to local or budget models first).",
@@ -1603,7 +1613,15 @@ export class Orchestrator {
     try { inputs = (await this.getContextInputs?.({ project })) || {}; } catch { inputs = {}; }
     const thread = this.store.getThread?.(threadId) || null;
     const modelHint = this.contextModelHint(thread);
-    return computeThreadContext({ thread, messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint, historyStyle: thread?.directModel?.providerId ? "direct" : "queen" });
+    // v2.4.2 (H3): pack under the active CLI's single-turn byte cap too, exactly like buildQueenContext() does
+    return computeThreadContext({ thread, messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint, historyStyle: thread?.directModel?.providerId ? "direct" : "queen", maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) });
+  }
+
+  /** v2.4.2 (H3): { providerId, runner } of the CLI a fresh turn of this thread runs on (its byte cap feeds the meter). */
+  contextRunHint(thread) {
+    const { providerId } = this.contextModelHint(thread);
+    const provs = (this.getCachedProviders ? this.getCachedProviders() : null) || this.lastProviders || null;
+    return { providerId, runner: provs?.[providerId]?.runner || null };
   }
 
   /**
@@ -1839,6 +1857,7 @@ export class Orchestrator {
           provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
+          ...(workerId ? { browserTabKey: `bee:${workerId}` } : {}), // v2.4.2 (BRW-07): each bee drives its OWN agent tab
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
           ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
           onEvent: (ev) => {
@@ -3037,7 +3056,8 @@ export class Orchestrator {
       this.notifyPermission({ type: "resolved", threadId, messageId, status: "denied" });
       this.emitQueue(threadId);
       if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
-      return { ok: true, status: "denied", retried: false };
+      const planRun = this.reconcilePlanRunAfterDenial(threadId, perm.kind); // v2.4.2 (M8): never wedged in "waiting"
+      return { ok: true, status: "denied", retried: false, ...(planRun ? { planRun } : {}) };
     }
     const options = { ...retryOptions(perm.retry?.options) };
     if (perm.kind === "web_search") {
@@ -3567,6 +3587,28 @@ export class Orchestrator {
     try { this.store.addMessage(threadId, { role: "system", text, meta: { planRun: status } }); } catch { /* notice only */ }
   }
 
+  /**
+   * v2.4.2 (M8, WRK-12): a permission card was denied (or otherwise resolved without running). An armed plan run on
+   * this thread must never stay wedged in "waiting": once no card is left, it stops with an explicit reason and a chat
+   * notice (Start resumes it). Returns the new plan-run record, or null when there is nothing to reconcile.
+   */
+  reconcilePlanRunAfterDenial(threadId, kind = "permission") {
+    try {
+      const run = this.store.planRunForThread?.(threadId);
+      if (!run || !run.active || !PLAN_RUN_ARMED.includes(run.status)) return null;
+      const card = this.pendingCard(threadId);
+      if (card) return null; // another card still waits: the run keeps waiting for THAT one
+      const label = String(kind || "permission").replace(/_/g, " ");
+      const reason = `permission denied (${label}) - click Start to continue`;
+      const next = this.store.setPlanRun(run.projectId, { ...run, active: false, status: "stopped", reason });
+      this.planNotice(threadId, `Start Work stopped: you denied the ${label} permission card, so “${run.currentWaveTitle || "this wave"}” cannot continue as planned. Click Start to continue the plan.`, "stopped");
+      return next || { ...run, active: false, status: "stopped", reason };
+    } catch (e) {
+      this.emit("error", { threadId, error: `plan run: ${String(e?.message || e)}` });
+      return null;
+    }
+  }
+
   /** Explicit chat Stop / thread gone: drop the thread's plan run completely. */
   clearPlanRunForThread(threadId) {
     const run = this.store.planRunForThread?.(threadId);
@@ -3603,13 +3645,16 @@ export class Orchestrator {
     if (!th) th = this.store.addThread({ projectId: project.id, title: `Start Work: ${open.title}`.slice(0, 60) });
     const base = { projectId: project.id, threadId: th.id, active: true, currentWaveTitle: open.title, attemptsOnWave: 1, zeroProgressPasses: 0, lastDone: open.done, lastOpenCount: open.total - open.done, startedAt: Date.now(), reason: "" };
     const out = { ok: true, threadId: th.id, wave: open.title, source };
+    // v2.4.2 (M7): armed behind a card or an unrelated busy turn = NO wave pass dispatched yet (attemptsOnWave: 0), so
+    // that unrelated turn's exit starts pass #1 cleanly instead of burning it.
+    const armed = { ...base, attemptsOnWave: 0 };
     const card = this.pendingCard(th.id);
     if (card) {
-      const planRun = this.store.setPlanRun(project.id, { ...base, status: "waiting", reason: `waiting for your answer on the ${card} card` });
+      const planRun = this.store.setPlanRun(project.id, { ...armed, status: "waiting", reason: `waiting for your answer on the ${card} card` });
       return { ...out, started: false, waiting: card, planRun, message: `Start Work armed — waiting for you to resolve the ${card} card first` };
     }
     if (this.isThreadBusy(th.id) || this.hasQueued(th.id) || this.updateHold) {
-      const planRun = this.store.setPlanRun(project.id, { ...base, status: "running" });
+      const planRun = this.store.setPlanRun(project.id, { ...armed, status: "running" });
       return { ...out, started: false, armed: true, planRun, message: `Start Work armed — “${open.title}” follows when the current turn finishes` };
     }
     const planRun = this.store.setPlanRun(project.id, { ...base, status: "running" });
@@ -3642,7 +3687,9 @@ export class Orchestrator {
     if (proto !== "normal" && proto !== "full_tilt") return { action: "held", gate: "protocol" };
     if (this.updateHold || result?.held === "update" || result?.reason === "update_pending") return { action: "held", gate: "update" };
     if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)) return { action: "held", gate: "stopped" };
-    if (error || result?.ok === false) {
+    // v2.4.2 (M7): attemptsOnWave 0 = armed while an UNRELATED turn was busy; that turn's own failure is not the wave's
+    const firstPass = run.attemptsOnWave === 0;
+    if (!firstPass && (error || result?.ok === false)) {
       const why = oneLine(String(error?.message || error || result?.error || result?.reason || "the turn failed"), 160);
       return stop("stopped", `error: ${why}`, `Start Work stopped: the last turn ended with an error (${why}). Fix it, then click Start to continue the plan.`);
     }
@@ -3663,7 +3710,8 @@ export class Orchestrator {
     if (index < 0) return stop("completed", "", `Start Work complete: every wave in planned.md is checked off (${waves.length} wave${waves.length === 1 ? "" : "s"}).`);
     const open = waves[index];
     let patch;
-    if (open.title === run.currentWaveTitle) {
+    if (firstPass) patch = { attemptsOnWave: 1, zeroProgressPasses: 0 }; // pass #1 of the wave, never a burned retry
+    else if (open.title === run.currentWaveTitle) {
       const zero = open.done > run.lastDone ? 0 : run.zeroProgressPasses + 1;
       if (zero >= PLAN_RUN_MAX_ZERO_PASSES) return stop("stopped", "no checklist progress", `Start Work stopped: ${zero} passes in a row on “${open.title}” ticked no checklist items in planned.md. Check the wave, then click Start to try again.`);
       if (run.attemptsOnWave >= PLAN_RUN_MAX_ATTEMPTS) return stop("stopped", "attempt cap", `Start Work stopped: “${open.title}” is still open after ${run.attemptsOnWave} attempts (${open.done}/${open.total} done). Check the wave, then click Start to try again.`);
@@ -3747,7 +3795,7 @@ export class Orchestrator {
     let rules = null;
     try { rules = (await this.getRules?.({ project })) || null; } catch { rules = null; }
     if (rules && !String(rules.text || "").trim()) rules = null;
-    const rulesBlock = rules ? `## User rules (follow them - writing style, honesty, safety)\n${clipText(rules.text, WORKER_RULES_CHARS)}` : "";
+    const rulesBlock = rules ? `## User rules (follow them - writing style, honesty, safety)\n${workerRulesText(rules, WORKER_RULES_CHARS)}` : "";
     const correctionMode = isCorrectionTurn(slash.text);
     const workerBrief = [
       options.deepResearch === true ? "Research only. Compare multiple angles and synthesize findings without editing files." : "",

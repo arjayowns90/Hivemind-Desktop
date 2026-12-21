@@ -37,6 +37,24 @@ export const PLUGIN_JSON_MAX_FILES = 64;
 export const PLUGIN_JSON_MAX_BYTES = 1024 * 1024;
 /** The sandboxed frame serves an entry of at most this size. */
 export const PLUGIN_ENTRY_MAX_BYTES = 512 * 1024;
+/** v2.4.2 R2-M10: entries the sandboxed frame can actually run — `.html` / `.htm` as-is, `.js` as one classic <script>. */
+export const PLUGIN_ENTRY_EXTS = Object.freeze([".html", ".htm", ".js"]);
+const ESM_SYNTAX_RE = /^[ \t]*(?:import\s*(?:[\w$*{]|["'])|export\s+(?:default\b|const\b|let\b|var\b|function\b|async\b|class\b|\{|\*))/m;
+
+/**
+ * v2.4.2 R2-M10: the staging-time twin of frameDocument()'s runtime checks, so an upgrade the frame would refuse is
+ * rejected BEFORE anything is swapped: at most PLUGIN_ENTRY_MAX_BYTES, a PLUGIN_ENTRY_EXTS extension, and a `.js`
+ * entry must not be an ES module (`.mjs` / top-level import / export) because it runs as a classic <script>.
+ * Returns an error string or null.
+ */
+export function pluginEntryStagingError(entry, { size = 0, text = "" } = {}) {
+  const ext = path.extname(String(entry || "")).toLowerCase();
+  if (ext === ".mjs" || ext === ".cjs") return `entry ${entry} is an ES module (${ext}); plugin frames run one classic script — ship an .html or a plain .js entry`;
+  if (!PLUGIN_ENTRY_EXTS.includes(ext)) return `entry ${entry} must be an .html or .js file`;
+  if (!(Number(size) <= PLUGIN_ENTRY_MAX_BYTES)) return `entry ${entry} is larger than ${PLUGIN_ENTRY_MAX_BYTES / 1024} KiB (the sandboxed frame limit)`;
+  if (ext === ".js" && ESM_SYNTAX_RE.test(String(text))) return `entry ${entry} uses ES module import / export; plugin frames run one classic script — bundle it or use an .html entry`;
+  return null;
+}
 const MAX_COPY_BYTES = 50 * 1024 * 1024;
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -150,7 +168,7 @@ function safeCopyDir(src, dest, budget = { files: 0, bytes: 0 }) {
   }
 }
 
-export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
+export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");
   const registryFile = path.join(dataDir, "plugins.json");
   const pluginsRoot = path.join(dataDir, PLUGINS_V2_DIR);
@@ -173,6 +191,17 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
   }
   const save = () => atomicWriteJson(registryFile, { version: 1, localOnly: true, plugins: state.plugins });
   const clone = (r) => (r ? JSON.parse(JSON.stringify(r)) : null);
+  let swapSeq = 0;
+  // v2.4.2 R2-H3: an upgrade interrupted between "old folder -> backup" and "new folder in place" (crash / power loss)
+  // is healed on the next start: a lone <id>.bak-<ts> whose <id> is missing is moved back; one whose swap finished is removed.
+  try {
+    for (const ent of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+      const m = /^([a-z0-9][a-z0-9-]{1,48})\.bak-[0-9a-z-]+$/.exec(ent.name);
+      if (!m || !ent.isDirectory()) continue;
+      const bak = path.join(pluginsRoot, ent.name); const live = path.join(pluginsRoot, m[1]);
+      try { if (!fs.existsSync(live)) fs.renameSync(bak, live); else fs.rmSync(bak, { recursive: true, force: true }); } catch { /* retried next start */ }
+    }
+  } catch { /* no plugins-v2 folder yet */ }
 
   function installFromDir(srcDir, { source = "local" } = {}) {
     if (typeof srcDir !== "string" || !srcDir.trim()) throw new Error("source directory is required");
@@ -195,26 +224,54 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
     return commitInstall(manifest, (staging) => safeCopyDir(srcDir, staging), source);
   }
 
-  /** Copy into a staging folder, swap it into <pluginsRoot>/<id>, then record it (permission re-approval on change). */
+  /**
+   * v2.4.2 R2-H3: strictly transactional install / upgrade. Stage + validate the entry (pluginEntryStagingError), move
+   * the working folder to <id>.bak-<ts> (never deleted up front), swap the staged folder in, commit the registry, and
+   * ONLY THEN delete the backup. Any failure during the swap or the registry write restores the backup folder (and the
+   * previous registry record) intact, so a failed upgrade never destroys the working plugin.
+   */
   function commitInstall(manifest, fill, source) {
     fs.mkdirSync(pluginsRoot, { recursive: true });
     const installDir = path.join(pluginsRoot, manifest.id);
-    const staging = path.join(pluginsRoot, `.staging-${manifest.id}-${now()}`);
+    const tag = `${now()}-${process.pid}-${++swapSeq}`;
+    const staging = path.join(pluginsRoot, `.staging-${manifest.id}-${tag}`);
+    const backup = `${installDir}.bak-${tag}`;
+    let movedOld = false; let swapped = false;
     try {
       fill(staging);
-      if (!fs.existsSync(path.join(staging, manifest.entry))) throw new Error("entry was not copied (symlinked entries are refused)");
+      const stagedEntry = path.join(staging, manifest.entry);
+      if (!fs.existsSync(stagedEntry)) throw new Error("entry was not copied (symlinked entries are refused)");
+      const est = fs.statSync(stagedEntry);
+      const head = est.size <= PLUGIN_ENTRY_MAX_BYTES && /\.js$/i.test(manifest.entry) ? fs.readFileSync(stagedEntry, "utf8") : "";
+      const entryErr = pluginEntryStagingError(manifest.entry, { size: est.size, text: head });
+      if (entryErr) throw new Error(entryErr);
       if (fs.existsSync(installDir)) {
         if (!isPathContained(pluginsRoot, installDir).ok) throw new Error("existing install dir escapes the plugins root");
-        fs.rmSync(installDir, { recursive: true, force: true });
+        fs.renameSync(installDir, backup);
+        movedOld = true;
       }
+      hooks.beforeSwap?.({ installDir, staging, backup });
       fs.renameSync(staging, installDir);
+      swapped = true;
+      const rec = recordInstall(manifest, installDir, source);
+      if (movedOld) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* removed on the next start */ } }
+      return rec;
+    } catch (e) {
+      if (movedOld) {
+        try {
+          if (swapped && fs.existsSync(installDir)) fs.rmSync(installDir, { recursive: true, force: true });
+          fs.renameSync(backup, installDir);
+        } catch (re) { e.message = `${e.message} (the previous version is kept in ${path.basename(backup)} and restored on the next start: ${re?.message || re})`; }
+      } else if (swapped && fs.existsSync(installDir)) {
+        try { fs.rmSync(installDir, { recursive: true, force: true }); } catch { /* fresh install folder; harmless */ }
+      }
+      throw e;
     } finally {
       if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
     }
-
-    return recordInstall(manifest, installDir, source);
   }
 
+  /** Record (or update) the registry entry; a failed write restores the previous in-memory record (R2-H3). */
   function recordInstall(manifest, installDir, source) {
     const ts = now();
     const prev = state.plugins[manifest.id];
@@ -238,7 +295,10 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
       };
     }
     state.plugins[manifest.id] = record;
-    save();
+    try { save(); } catch (e) {
+      if (prev) state.plugins[manifest.id] = prev; else delete state.plugins[manifest.id];
+      throw e;
+    }
     return clone(record);
   }
 

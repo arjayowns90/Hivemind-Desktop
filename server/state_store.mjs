@@ -19,7 +19,7 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
-import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck } from "./db_store.mjs"; // v2.0 Phase 1
+import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
 import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
@@ -1716,7 +1716,14 @@ export class StateStore {
     // v1.3.0: debounced disk flushes for high-frequency non-transition worker updates (immediate on status transitions & shutdown)
     this.saveDebounceMs = Number.isFinite(saveDebounceMs) && saveDebounceMs >= 0 ? saveDebounceMs : 150;
     this.saveTimer = null;
-    this.saveDirty = false;
+    // v2.4.2 (DAT-06): SQLite routine saves write only the rows that changed; dirtyFull = a whole-state write is due
+    this.dirtyFull = false;
+    this.dirtyMessages = new Map(); // `${threadId}\u0000${messageId}` -> { threadId, id }
+    this.dirtyThreads = new Set();
+    this.dirtyWorkers = new Set();
+    this.dirtyKv = new Set();
+    this.dirtyWorkerPrune = false;
+    this.dbTableKeys = null;
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
@@ -1762,6 +1769,11 @@ export class StateStore {
     const planRunsBefore = JSON.stringify(this.state.planRuns ?? {});
     this.state.planRuns = normalizePlanRuns(this.state.planRuns, { projects: this.state.projects, threads: this.state.threads, boot: true });
     const planRunsChanged = Boolean(saved) && JSON.stringify(this.state.planRuns) !== planRunsBefore;
+    // v2.4.2 (DAT-01): legacy thread.compactedArchive arrays move into the append-only compacted_archives table once
+    let archivesMoved = false;
+    if (this.db) {
+      try { archivesMoved = this.state.threads.some((t) => Array.isArray(t?.compactedArchive)) && (migrateCompactedArchives(this.db, this.state), true); } catch { archivesMoved = false; /* kept on the thread; retried next open */ }
+    }
     if (this.state.updateResume != null) this.state.updateResume = normalizeUpdateResume(this.state.updateResume, this.state.threads);
     if (this.state.updateResume == null) delete this.state.updateResume;
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
@@ -1921,7 +1933,7 @@ export class StateStore {
         }
       }
     }
-    if (stale || timesFixed || migrated || repaired || bgZonesMoved || planRunsChanged || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || repaired || bgZonesMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -1948,7 +1960,7 @@ export class StateStore {
   setWorkTimers(next, { rollback = false } = {}) {
     const prev = this.state.settings.workTimers;
     this.state.settings.workTimers = normalizeWorkTimers(next);
-    try { this.save(); } catch (e) { if (rollback) this.state.settings.workTimers = prev; throw e; }
+    try { this.saveRows({ kv: ["settings"] }); } catch (e) { if (rollback) this.state.settings.workTimers = prev; throw e; } // DAT-06: one kv row
     return this.getWorkTimers();
   }
 
@@ -1959,7 +1971,7 @@ export class StateStore {
     const next = normalizeContextSettings(patch, this.getContextSettings());
     const prev = this.state.settings.context;
     this.state.settings.context = next;
-    try { this.save(); } catch (e) { this.state.settings.context = prev; throw e; }
+    try { this.saveRows({ kv: ["settings"] }); } catch (e) { this.state.settings.context = prev; throw e; }
     this.emit("settings", { context: next });
     return { ...next };
   }
@@ -1988,43 +2000,134 @@ export class StateStore {
 
   setSafety(patch = {}) {
     this.state.settings.safety = normalizeSafety(patch, this.state.settings.safety);
-    this.save();
+    this.saveRows({ kv: ["settings"] });
     this.emit("safety", this.state.settings.safety);
     return this.getSafety();
   }
 
+  /** Something (a whole-state write or changed rows) is still waiting to reach disk. Setting it marks a full write due. */
+  get saveDirty() {
+    return this.dirtyFull || this.dirtyMessages.size > 0 || this.dirtyThreads.size > 0 || this.dirtyWorkers.size > 0 || this.dirtyKv.size > 0 || this.dirtyWorkerPrune;
+  }
+
+  set saveDirty(v) { this.dirtyFull = Boolean(v); }
+
+  clearDirtyRows() {
+    this.dirtyMessages.clear(); this.dirtyThreads.clear(); this.dirtyWorkers.clear(); this.dirtyKv.clear(); this.dirtyWorkerPrune = false;
+  }
+
+  /**
+   * Whole-state write (state.json, or writeFullState() in SQLite mode). Used for bulk / structural changes; routine
+   * SQLite saves go through saveRows() instead. A failure keeps dirtyFull set so the next save / flush() retries it.
+   */
   save() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
-    this.saveDirty = false;
+    this.dirtyFull = false;
+    this.clearDirtyRows(); // a whole-state write covers every pending row
     const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
     try {
       if (this.storage === "sqlite") {
         if (!this.db) throw new Error("state store is closed");
         writeFullState(this.db, JSON.parse(JSON.stringify(diskState)));
+        this.dbTableKeys = null;
       } else writeStateJsonAtomic(this.statePath, diskState);
     } catch (e) {
-      this.saveDirty = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
+      this.dirtyFull = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
       throw e;
     }
   }
 
-  /** Coalesce rapid non-transition disk writes (e.g. streaming worker updates) into one atomic flush. */
-  scheduleSave() {
-    this.saveDirty = true;
-    if (this.saveDebounceMs <= 0) { this.save(); return; }
+  /** v2.4.2 (DAT-06): remember which rows changed: { messages: [[threadId, messageId]], threads, workers, kv, pruneWorkers }. */
+  markRows({ messages = [], threads = [], workers = [], kv = [], pruneWorkers = false } = {}) {
+    for (const [threadId, id] of messages) this.dirtyMessages.set(`${threadId}\u0000${id}`, { threadId, id });
+    for (const id of threads) this.dirtyThreads.add(id);
+    for (const id of workers) this.dirtyWorkers.add(id);
+    for (const k of kv) this.dirtyKv.add(k);
+    if (pruneWorkers) this.dirtyWorkerPrune = true;
+  }
+
+  /** v2.4.2 (DAT-06): persist just these rows now (SQLite), or the whole state (JSON mode). Throws on failure. */
+  saveRows(spec) {
+    if (this.storage !== "sqlite") { this.save(); return; }
+    this.markRows(spec);
+    this.persistDirty();
+  }
+
+  /** v2.4.2 (DAT-06): debounced saveRows() for high-frequency updates (streaming worker ticks). */
+  scheduleRows(spec) {
+    if (this.storage !== "sqlite") { this.scheduleSave(); return; }
+    this.markRows(spec);
+    if (this.saveDebounceMs <= 0) { this.persistDirty(); return; }
+    this.armSaveTimer();
+  }
+
+  /**
+   * Write every pending changed row in ONE small transaction (O(changed rows), never a deep clone of the whole state).
+   * Falls back to the whole-state save() when one is already due or the database has no table layout yet.
+   */
+  persistDirty() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.dirtyFull || this.storage !== "sqlite") { this.save(); return; }
+    if (!this.saveDirty) return;
+    if (!this.db) throw new Error("state store is closed");
+    if (!this.dbTableKeys) this.dbTableKeys = tableBackedKeys(this.db);
+    const need = [...(this.dirtyMessages.size ? ["messages"] : []), ...(this.dirtyThreads.size || this.dirtyMessages.size ? ["threads"] : []), ...(this.dirtyWorkers.size || this.dirtyWorkerPrune ? ["workers"] : [])];
+    const tableShapedNow = (k) => (k === "messages" ? isPlainObject(this.state.messages) : Array.isArray(this.state[k]));
+    const layoutOk = need.every((k) => this.dbTableKeys.has(k) && tableShapedNow(k)) && ![...this.dirtyKv].some((k) => ["projects", "threads", "workers", "messages"].includes(k));
+    if (!layoutOk) { this.save(); return; }
+    const messages = [];
+    for (const { threadId, id } of this.dirtyMessages.values()) {
+      const list = this.state.messages[threadId];
+      if (!Array.isArray(list)) continue;
+      const seq = list[list.length - 1]?.id === id ? list.length - 1 : list.findIndex((m) => m?.id === id);
+      if (seq >= 0) messages.push({ threadId, seq, msg: list[seq] });
+    }
+    const threads = [...this.dirtyThreads].map((id) => this.getThread(id)).filter(Boolean);
+    const workers = [...this.dirtyWorkers].map((id) => this.getWorker(id)).filter(Boolean).map(compactWorkerForDisk);
+    const keepWorkerIds = this.dirtyWorkerPrune ? this.state.workers.map((w) => w?.id) : null;
+    const kv = [...this.dirtyKv].map((k) => [k, this.state[k]]);
+    const pending = { messages: new Map(this.dirtyMessages), threads: new Set(this.dirtyThreads), workers: new Set(this.dirtyWorkers), kv: new Set(this.dirtyKv), prune: this.dirtyWorkerPrune };
+    this.clearDirtyRows();
+    let ok;
+    try {
+      ok = writeRowsIncremental(this.db, { messages, threads, workers, keepWorkerIds, kv });
+    } catch (e) {
+      // kept pending: the next save / flush() retries exactly these rows
+      for (const [k, v] of pending.messages) this.dirtyMessages.set(k, v);
+      for (const x of pending.threads) this.dirtyThreads.add(x);
+      for (const x of pending.workers) this.dirtyWorkers.add(x);
+      for (const x of pending.kv) this.dirtyKv.add(x);
+      if (pending.prune) this.dirtyWorkerPrune = true;
+      throw e;
+    }
+    if (!ok) this.save(); // a thread row was missing (layout drift): fall back to one whole-state write
+  }
+
+  armSaveTimer() {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       if (!this.saveDirty) return;
-      try { this.save(); } catch { this.saveDirty = true; /* v1.3.35: kept dirty; retried by the next save / flush() */ }
+      try { this.flush(); } catch { /* v1.3.35: kept dirty; retried by the next save / flush() */ }
     }, this.saveDebounceMs);
     this.saveTimer.unref?.();
   }
 
-  /** Flush any pending debounced state.json write immediately (used on shutdown / close / tests). */
+  /** Coalesce rapid non-transition disk writes into one whole-state flush (JSON mode). */
+  scheduleSave() {
+    this.dirtyFull = true;
+    if (this.saveDebounceMs <= 0) { this.save(); return; }
+    this.armSaveTimer();
+  }
+
+  /**
+   * Flush every pending write synchronously (DAT-02 shutdown / close / tests): a due whole-state write, or else every
+   * pending changed row in one transaction. Nothing waiting is ever dropped.
+   */
   flush() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
-    if (this.saveDirty) this.save();
+    if (this.dirtyFull) this.save();
+    else if (this.saveDirty) this.persistDirty();
   }
 
   /** v2.0 Phase 1: flush, then (sqlite mode) checkpoint the WAL and close the database. Safe to call twice. */
@@ -2055,7 +2158,7 @@ export class StateStore {
     const prev = this.state.quotaPaused;
     if (JSON.stringify(next) === JSON.stringify(prev || {})) return next;
     this.state.quotaPaused = next;
-    try { this.save(); } catch (e) { this.state.quotaPaused = prev; throw e; }
+    try { this.saveRows({ kv: ["quotaPaused"] }); } catch (e) { this.state.quotaPaused = prev; throw e; }
     return next;
   }
 
@@ -2152,7 +2255,7 @@ export class StateStore {
     const run = next == null ? null : normalizePlanRun({ ...next, updatedAt: Date.now() }, projectId);
     if (run) map[projectId] = run; else delete map[projectId];
     this.state.planRuns = map;
-    try { this.save(); } catch (e) { this.state.planRuns = prev; throw e; }
+    try { this.saveRows({ kv: ["planRuns"] }); } catch (e) { this.state.planRuns = prev; throw e; }
     this.emit("plan_run", { projectId, planRun: run });
     return run;
   }
@@ -2509,7 +2612,7 @@ export class StateStore {
     if (!thread) throw new Error("unknown thread");
     const previous = { ...thread };
     Object.assign(thread, patch);
-    try { this.save(); } catch (error) {
+    try { this.saveRows({ threads: [id] }); } catch (error) {
       for (const key of Object.keys(patch)) delete thread[key];
       Object.assign(thread, previous);
       throw error;
@@ -2536,7 +2639,7 @@ export class StateStore {
     if ((t.nextSuggestion ?? null) === next) return next;
     const prev = t.nextSuggestion;
     t.nextSuggestion = next;
-    try { this.save(); } catch (e) { t.nextSuggestion = prev; throw e; }
+    try { this.saveRows({ threads: [threadId] }); } catch (e) { t.nextSuggestion = prev; throw e; }
     this.emit("thread", t);
     return next;
   }
@@ -2961,7 +3064,8 @@ export class StateStore {
     t.updatedAt = msg.at;
     // v1.2.19: the user moved on - the old next-prompt suggestion no longer applies
     if (role === "user" && t.nextSuggestion != null) { t.nextSuggestion = null; this.emit("thread", t); }
-    this.save();
+    // v2.4.2 (DAT-06): O(1) - one message row + one thread header row, never a rewrite of every thread / message
+    this.saveRows({ messages: [[threadId, msg.id]], threads: [threadId] });
     this.emit("message", msg);
     // v1.2.8: a Hivemind turn on an Antigravity-imported thread refreshes its catch-up handoff file (deferred, error-safe)
     try { if (shouldAutoHandoff(t, msg)) this.queueHandoff(t.id); } catch { /* never breaks message saving */ }
@@ -2974,7 +3078,7 @@ export class StateStore {
     if (!msg) throw Object.assign(new Error("unknown message"), { status: 404 });
     const prev = msg.meta;
     msg.meta = { ...(msg.meta || {}), ...patch };
-    try { this.save(); } catch (e) { msg.meta = prev; throw e; }
+    try { this.saveRows({ messages: [[threadId, messageId]] }); } catch (e) { msg.meta = prev; throw e; }
     this.emit("message_meta", { id: msg.id, threadId, meta: msg.meta });
     return msg;
   }
@@ -3104,9 +3208,11 @@ export class StateStore {
   }
 
   /**
-   * v1.2.2 / v1.3.0 / v2.2.1 (DAT-01): replace a thread's message list (auto-compact / Compact now).
-   * Non-destructive compaction: before replacing messages with a compacted summary, archives the full prior transcript
-   * into `t.compactedArchive` (kept capped to the last 2 snapshots) so original messages are never permanently deleted.
+   * v1.2.2 / v1.3.0 / v2.2.1 / v2.4.2 (DAT-01): replace a thread's message list (auto-compact / Compact now).
+   * Non-destructive compaction: before replacing messages with a compacted summary, the FULL prior transcript is
+   * appended as a new snapshot - in SQLite mode to the append-only `compacted_archives` table (the thread keeps only
+   * `compactedArchiveMeta` { count, latestAt }), in JSON mode to `t.compactedArchive`. Every snapshot is kept forever:
+   * there is no cap, so compaction #N never deletes the original transcript.
    * Clears stored CLI sessions so resumed Claude/Codex sessions never stay stuck on old uncompacted context.
    */
   setMessages(threadId, list) {
@@ -3118,10 +3224,18 @@ export class StateStore {
     const prevResume = t.resumeSessionId;
     const prevHash = t.queenCtxHash;
     const prevArchive = Array.isArray(t.compactedArchive) ? [...t.compactedArchive] : undefined;
+    const prevArchiveMeta = t.compactedArchiveMeta;
     const frozen = this.freezeSync(t);
     if (list[0]?.meta?.compacted === true && Array.isArray(prev) && prev.length > list.length) {
-      const snap = { at: Date.now(), count: prev.length, messages: prev.map((m) => ({ ...m })) };
-      t.compactedArchive = [...(Array.isArray(t.compactedArchive) ? t.compactedArchive : []), snap].slice(-2);
+      const snap = { at: Date.now(), count: prev.length, summary: typeof list[0]?.text === "string" ? list[0].text : null, messages: prev.map((m) => ({ ...m })) };
+      if (this.db) {
+        // durable first: if this INSERT fails nothing below runs and the transcript stays untouched
+        appendCompactedArchive(this.db, { threadId, compactedAt: snap.at, summary: snap.summary, messages: snap.messages });
+        t.compactedArchiveMeta = compactedArchiveMeta(this.db, threadId);
+      } else {
+        t.compactedArchive = [...(Array.isArray(t.compactedArchive) ? t.compactedArchive : []), snap];
+        t.compactedArchiveMeta = { count: t.compactedArchive.length, latestAt: snap.at };
+      }
     }
     this.state.messages[threadId] = list.map((m) => ({ ...m, threadId }));
     t.cliSessions = {};
@@ -3134,6 +3248,7 @@ export class StateStore {
       if (prevResume === undefined) delete t.resumeSessionId; else t.resumeSessionId = prevResume;
       if (prevHash !== undefined) t.queenCtxHash = prevHash;
       if (prevArchive === undefined) delete t.compactedArchive; else t.compactedArchive = prevArchive;
+      if (prevArchiveMeta === undefined) delete t.compactedArchiveMeta; else t.compactedArchiveMeta = prevArchiveMeta;
       this.unfreezeSync(t, frozen);
       throw e;
     }
@@ -3142,11 +3257,16 @@ export class StateStore {
     return this.state.messages[threadId];
   }
 
-  /** v2.2.1 (DAT-01): return archived pre-compaction message snapshots for a thread (read-only copy). */
+  /**
+   * v2.2.1 / v2.4.2 (DAT-01): EVERY archived pre-compaction snapshot of a thread, oldest first (read-only copies):
+   * from `compacted_archives` in SQLite mode (plus any not-yet-migrated legacy array), else `t.compactedArchive`.
+   */
   getCompactedArchive(threadId) {
     const t = this.getThread(threadId);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
-    return Array.isArray(t.compactedArchive) ? t.compactedArchive.map((s) => ({ ...s, messages: [...(s.messages || [])] })) : [];
+    const legacy = Array.isArray(t.compactedArchive) ? t.compactedArchive.map((s) => ({ ...s, messages: [...(s.messages || [])] })) : [];
+    if (!this.db) return legacy;
+    return [...legacy, ...readCompactedArchives(this.db, threadId)];
   }
 
   // ------------------------------------------------ workers
@@ -3156,10 +3276,12 @@ export class StateStore {
     const prevStatus = i >= 0 ? this.state.workers[i]?.status : null;
     const rec = { ...(i >= 0 ? this.state.workers[i] : {}), ...w, updatedAt: Date.now() };
     if (i >= 0) this.state.workers[i] = rec; else this.state.workers.push(rec);
-    capWorkerHistory(this.state); // v1.2.30: finished history is kept (the old 200-record cut is gone)
+    const dropped = capWorkerHistory(this.state); // v1.2.30: finished history is kept (the old 200-record cut is gone)
     const statusChanged = i < 0 || (w.status !== undefined && w.status !== prevStatus);
     const immediate = defer === false || (defer !== true && statusChanged);
-    if (immediate) this.save(); else this.scheduleSave();
+    // v2.4.2 (DAT-06): only this worker's row (plus a prune when the history cap dropped records), never all 500
+    const rows = { workers: [rec.id], pruneWorkers: dropped > 0 };
+    if (immediate) this.saveRows(rows); else this.scheduleRows(rows);
     this.emit("worker", rec);
     return rec;
   }
@@ -3183,6 +3305,62 @@ export class StateStore {
       storage: this.syncOn ? "antigravity-sync" : "standalone",
     };
   }
+
+  /**
+   * v2.4.2 (DAT-08): slim GET /api/state?compact=1 payload. Only the requested (open) threads ship their full
+   * messages[]; every other thread ships a tiny tail (compactMessageTail()) plus messageCount, and older finished bees
+   * ship a head + tail of their output (compactWorkerOutput()). Bare snapshot() stays the full, unchanged payload.
+   */
+  compactSnapshot({ threadIds = [] } = {}) {
+    const full = new Set((Array.isArray(threadIds) ? threadIds : []).filter((id) => typeof id === "string" && Array.isArray(this.state.messages[id])));
+    const messages = {};
+    for (const [tid, list] of Object.entries(this.state.messages)) messages[tid] = full.has(tid) || !Array.isArray(list) ? list : compactMessageTail(list);
+    const threads = this.state.threads.map((t) => {
+      const { compactedArchive: _legacyArchive, ...rest } = t || {};
+      return { ...rest, messageCount: (this.state.messages[t?.id] || []).length };
+    });
+    return { ...this.snapshot(), threads, messages, workers: compactWorkersForState(this.state.workers), compact: true, fullThreadIds: [...full] };
+  }
+}
+
+/** v2.4.2 (DAT-08): how many trailing messages an inactive thread ships in a compact snapshot. */
+export const COMPACT_TAIL_MESSAGES = 3;
+/** ...plus every permission / choice card among this many newest messages (board "awaiting you" reads the last 40). */
+export const COMPACT_TAIL_CARD_SCAN = 40;
+/** Finished bees beyond this many newest ones ship a head + tail of their output in a compact snapshot. */
+export const COMPACT_FULL_FINISHED_WORKERS = 10;
+/** Chars of an older finished bee's output kept in a compact snapshot (its first line, for the Bees list summary). */
+export const COMPACT_OUTPUT_HEAD = 200;
+
+/** The newest few messages + every permission / choice card among the newest COMPACT_TAIL_CARD_SCAN (order kept). */
+export function compactMessageTail(list) {
+  if (!Array.isArray(list) || list.length <= COMPACT_TAIL_MESSAGES) return Array.isArray(list) ? list : [];
+  const from = Math.max(0, list.length - COMPACT_TAIL_CARD_SCAN);
+  const keepFrom = list.length - COMPACT_TAIL_MESSAGES;
+  const out = [];
+  for (let i = from; i < list.length; i++) {
+    const m = list[i];
+    if (i >= keepFrom || m?.meta?.permission || m?.meta?.questions) out.push(m);
+  }
+  return out;
+}
+
+/**
+ * Older finished bee: its (up to 64 KB) output becomes only its first line (outputOmitted + outputChars); the bee
+ * inspector fetches the full record on demand from GET /api/workers/:id.
+ */
+export function compactWorkerOutput(w) {
+  const out = typeof w?.output === "string" ? w.output : null;
+  if (!out || out.length <= COMPACT_OUTPUT_HEAD) return w;
+  return { ...w, output: out.slice(0, COMPACT_OUTPUT_HEAD), outputOmitted: true, outputChars: out.length };
+}
+
+/** Live / queued bees and the newest COMPACT_FULL_FINISHED_WORKERS finished ones stay whole; older ones are slimmed. */
+export function compactWorkersForState(workers) {
+  const list = Array.isArray(workers) ? workers : [];
+  const recent = new Set(list.filter((w) => !STALE_WORKER_STATUSES.includes(w?.status))
+    .sort((a, b) => workerFinishedMs(b) - workerFinishedMs(a)).slice(0, COMPACT_FULL_FINISHED_WORKERS));
+  return list.map((w) => (STALE_WORKER_STATUSES.includes(w?.status) || recent.has(w) ? w : compactWorkerOutput(w)));
 }
 
 // ------------------------------------------------ deterministic planned.md updater

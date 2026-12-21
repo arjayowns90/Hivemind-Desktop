@@ -35,7 +35,10 @@ export const syncedTip = (ctx) => `Synced archive from ${archiveSourceName(ctx?.
 export function contextPill(ctx) {
   if (ctx?.importedArchive) return { text: "Synced", level: "synced", ring: 0, archive: true };
   const pct = Math.min(100, Math.max(0, Number(ctx?.pct) || 0));
-  return { text: `${Math.round(pct)}%`, level: contextLevel(pct), ring: Math.min(1, pct / 100) };
+  // v2.4.2 (H3): older history dropped by the CLI's byte cap is never shown behind a green meter
+  const byteCap = Number(ctx?.byteTrimmed) > 0;
+  const level = contextLevel(pct);
+  return { text: `${Math.round(pct)}%`, level: byteCap && level === "ok" ? "warn" : level, ring: Math.min(1, pct / 100), ...(byteCap ? { byteCap: true } : {}) };
 }
 
 /** Bar segments in CONTEXT_SEGMENTS order: [{ key, label, color, tokens, width (% of the limit, total capped at 100) }]. */
@@ -81,6 +84,13 @@ export function contextPopoverHtml(ctx, { busy = false } = {}) {
     <button type="button" class="ctx-compact" data-ctx-act="compact"${busy || !ctx.compactable ? " disabled" : ""} data-tip="Condense older turns into one summary (the latest 4 messages stay verbatim)">${busy ? "Compacting…" : "Compact now"}</button>`;
 }
 
+/** v2.4.2 (H3): "N older messages exceed this CLI's single-turn byte cap — compact to fold them cleanly". */
+export function byteCapNote(ctx) {
+  const n = Number(ctx?.byteTrimmed) || 0;
+  if (n <= 0) return "";
+  return `${n} older message${n === 1 ? "" : "s"} exceed${n === 1 ? "s" : ""} this CLI's single-turn byte cap${ctx.byteCapLabel ? ` (${ctx.byteCapLabel})` : ""} — compact to fold them cleanly`;
+}
+
 /** v1.3.31: how much of the thread a fresh turn really sends (server packHistory); flags budget trims / clipped pastes. */
 export function historyNoteHtml(ctx) {
   const sent = Number(ctx?.sentMessages);
@@ -89,7 +99,8 @@ export function historyNoteHtml(ctx) {
   const text = trimmed
     ? `Sending the newest ${sent} messages · ${trimmed} older left out to fit the budget`
     : `Sending all ${sent} message${sent === 1 ? "" : "s"}${clipped ? ` · ${clipped} huge paste${clipped === 1 ? "" : "s"} clipped` : ""}`;
-  return `<div class="ctx-hint" data-ctx-history>${esc(text)}</div>`;
+  const cap = byteCapNote(ctx);
+  return `<div class="ctx-hint" data-ctx-history>${esc(text)}</div>${cap ? `<div class="ctx-hint" data-ctx-bytecap role="status">⚠ ${esc(cap)}</div>` : ""}`;
 }
 
 /** v1.2.5: real CLI token usage line (only when the thread's replies carried usage from Claude Code / Codex). */
@@ -118,7 +129,7 @@ export function createContextWidget({ pill, pop, api, getThreadId, toast = () =>
     pill.classList.toggle("synced", Boolean(st.archive));
     // v1.2.19: an untouched imported archive gets a calm muted "Synced" pill (no ring, no percentage)
     pill.innerHTML = st.archive ? `<b class="ctx-pill-pct ctx-pill-synced">Synced</b>` : `${ringSvg(ctx ? st.ring : 0)}<b class="ctx-pill-pct">${ctx ? st.text : "0%"}</b>`;
-    pill.dataset.tip = st.archive ? syncedTip(ctx) : "Context window usage & auto-compact";
+    pill.dataset.tip = st.archive ? syncedTip(ctx) : st.byteCap ? byteCapNote(ctx) : "Context window usage & auto-compact";
     pill.setAttribute("aria-label", st.archive ? `${syncedTip(ctx)} — auto-compact settings` : `Context window usage ${ctx ? st.text : "0%"} — auto-compact settings`);
     if (open) pop.innerHTML = contextPopoverHtml(ctx, { busy });
   };

@@ -2,6 +2,30 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.2
+
+**Real-Scale Speed, Data Preservation, Per-Bee Browser Isolation, Audio Recovery & v2 Module Hardening**
+- **Complete Backups & Append-Only Compaction Archives (`DAT-01`, `DAT-03`, `DAT-05`):**
+  - Removed the silent 25 MB attachment cliff in Backup/Restore (async gzip + streamed attachment bundling with explicit `skippedAttachments` reporting in API & UI) and added `rules.md`, `mcp_servers.json`, `adblock.json`, `cli_watcher_state.json`, `plugins.json`, and `plugins-v2/` plugin files to backups.
+  - Moved compacted thread archives into an append-only SQLite `compacted_archives` table so compacting a thread 3+ times never drops its original transcript.
+  - Wired per-CLI byte budgets into the Context meter so byte-capped runners warn accurately before trimming history, and raised the Rules budget to 32 KB (12 KB for workers) with project rules prioritized first.
+- **Real-Scale Persistence & Sync Speed (`DAT-06`, `DAT-07`, `DAT-08`):**
+  - Replaced full-database rewrites on every message and 150 ms bee-stream tick with O(1) incremental per-row SQLite writes (dropping `addMessage()` from ~152 ms to ~0.28 ms and streaming bee updates to ~0.11 ms on 5,000+ message databases), while keeping `flush()` atomic on shutdown.
+  - Added compact `/api/state?compact=1` payloads (~23× smaller on large profiles, loading inactive threads and archived bee logs on demand) plus a monotonic sequence guard in `refreshState()` so slower responses never overwrite newer UI state.
+  - Switched `browser_data.json` to compact debounced JSON, coalesced rapid page-load history saves, persisted downloads only on start and terminal state, and throttled Rust download progress events to 250 ms.
+- **Per-Bee Browser Isolation, Thread Pinning, Start Work & Audio Recovery (`BRW-07`, `AUD-08`, `WRK-12`, `CTX-01`):**
+  - Isolated parallel bees onto dedicated per-bee agent browser tabs (`agent-bee-<hash>`) and per-thread chat browser tabs (`agent-chat-<hash>`) with a per-tab async action lock, aligned 35 s server timeout (above the 25.9 s native step budget), and automatic background tab cleanup when a bee exits (preserving any tab you opened with Watch Agent or pinned).
+  - Pinned the Capability Picker to the original thread ID before awaiting user choice so switching chats mid-pick can never send into the wrong thread.
+  - Fixed Start Work armed during an unrelated busy turn so it no longer burns pass #1 or halts on the unrelated turn's exit, and reconciled denied permission cards so plans never stall in `"waiting"`.
+  - Fixed Windows Volume Mixer anchor recovery on same-device disconnects (audio service restart, sample-rate change, exclusive-mode game release) with bounded backoff, and made `web/voice_level.js` schedule idle `AudioContext` suspend on `reset()`.
+- **v2 Module Hardening (`V2M-01`–`V2M-07`, `RMT-03`):**
+  - **Peer Sync:** Unified 2 MiB transfer ceiling, strict failure preservation (never wipes last known-good notes on truncated/corrupt payloads), serialized `start()`/`stop()` preventing leaked listeners, and cleanup of superseded peer IDs on re-pair.
+  - **Plugins v2:** Transactional upgrades with automatic backup rollback on swap/registry error, upfront staging validation (<= 512 KiB classic script/HTML), and generation-guarded `plugin_sandbox.js` open/close preventing leaked `message` listeners.
+  - **CLI Auto-Update:** Preserves last good capability flags when `--help` times out, holds per-CLI lock through verification & save, and separates `installExitOk` from `versionVerified`.
+  - **Remote Companion:** Surfaces `onApprove`/`onDeny` callback failures instead of reporting success, prunes expired/excess approval tickets, and reuses verified auth + coalesced `lastSeenAt` saves on polls.
+  - **Account Pool:** Keeps `null`/blank quota as unknown (`null`) instead of `0%`, unifies the 30-minute freshness window, blocks older machine snapshots from overwriting newer ones, and clears in-memory usage on account removal.
+  - **Chat Import:** Unified deterministic candidate selection across listing and loading, single-line JSONL support, OpenCode sibling message/part mtime cache invalidation, bounded async/streaming reads for the 4 newer importers + 32 MiB aggregate image cap, and honest save-error reporting in `autoImportChats`.
+
 ## v2.4.1
 
 **"Watch Agent" Pill, No Browser-Download Popups, Permanent Branded Dual Volume Mixer Sliders & Official `agy` Stream-JSON + Warm Queen Continuity**

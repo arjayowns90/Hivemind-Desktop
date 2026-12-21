@@ -69,7 +69,7 @@ export async function run(ctx) {
   if (entries.length !== 3 || want.some((w) => !entries.includes(w)) || (block.match(/method:/g) || []).length !== 3) ps.push(`${PC}: PEER_SYNC_ROUTES must stay exactly POST /peer/join, GET /peer/shared, POST /peer/push`);
   if (!/const host = lan === true \? "0\.0\.0\.0" : "127\.0\.0\.1";/.test(pc)) ps.push(`${PC}: the peer listener must bind 127.0.0.1 unless the user explicitly ticked LAN`);
   if (!/export const PEER_SYNC_INVITE_TTL_MS = 5 \* 60 \* 1000;/.test(pc)) ps.push(`${PC}: invite codes must expire after 5 minutes`);
-  if (!/export const PEER_PUSH_MAX_BYTES = 64 \* 1024;/.test(pc)) ps.push(`${PC}: pushed snapshots must stay capped at 64 KB`);
+  if (!/export const PEER_PUSH_MAX_BYTES = PEER_TRANSFER_MAX_BYTES;/.test(pc) || !/export const PEER_TRANSFER_MAX_BYTES = \d+ \* 1024 \* 1024;/.test(pc)) ps.push(`${PC}: pushed snapshots must stay capped by the one PEER_TRANSFER_MAX_BYTES ceiling (V2M-01)`);
   const hashEq = fnBody(pc, /\bfunction hashEquals\(/);
   if (!/timingSafeEqual\(/.test(hashEq)) ps.push(`${PC}: invite / token hashes must be compared with crypto.timingSafeEqual`);
   const redeem = fnBody(pc, /\n\s+function redeemInvite\(/);

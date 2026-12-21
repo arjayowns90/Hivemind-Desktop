@@ -723,7 +723,8 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       await body(req, 1024);
       const w = await cliWatcher();
       const r = await w.updateCli(mt[1], { forceManual: true, activeWorkerClis: activeClis() });
-      if (!r.ok) throw httpError(409, r.reason || "update refused");
+      // R2-M6: a refused / failed / unverified update is an error; "unchanged" (already the latest) is reported honestly as such
+      if (!r.ok && r.status !== "unchanged") throw httpError(409, r.reason || "update refused");
       return ok(res, { ...r, cli: w.status()[mt[1]] });
     }
     if ((mt = new RegExp(`^/api/v2/cli-watcher/${ID_SEG}/pin$`).exec(p)) && m === "POST") {
@@ -1032,6 +1033,7 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       if (act === "unshare") { if (!pc.sync.unshare(String(b?.id ?? ""))) throw httpError(404, "shared item not found"); return ok(res, { ok: true, ...peerSyncView(pc) }); }
       if (act === "now") {
         const r = await pc.m.syncWithPeer(pc.sync, String(b?.remoteId ?? ""), { fetchImpl: fetchFn(), label: peerLabel() });
+        if (!r.ok) throw httpError(r.status === 401 ? 401 : r.status === 413 ? 413 : 409, r.error || "peer sync failed"); // R2-H1: honest failure, last good snapshot kept
         return ok(res, { ok: true, receivedCount: r.received, pushedCount: r.pushed, ...peerSyncView(pc) });
       }
       if (act === "revoke") {

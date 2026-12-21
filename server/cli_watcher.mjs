@@ -148,7 +148,7 @@ const cleanVersion = (v) => (typeof v === "string" && SEMVER_STRICT_RE.test(v) ?
 const cleanTime = (t) => (Number.isFinite(t) && t >= 0 ? t : null);
 
 function emptyEntry() {
-  return { version: null, checkedAt: null, latestVersion: null, pinnedVersion: null, previousVersion: null, capabilities: null, pendingDiff: null };
+  return { version: null, checkedAt: null, latestVersion: null, pinnedVersion: null, previousVersion: null, capabilities: null, pendingDiff: null, probeError: null, probeTimedOut: false };
 }
 
 function sanitizeEntry(e) {
@@ -161,6 +161,8 @@ function sanitizeEntry(e) {
   out.previousVersion = cleanVersion(e.previousVersion);
   out.capabilities = sanitizeCaps(e.capabilities);
   out.pendingDiff = sanitizeDiff(e.pendingDiff);
+  out.probeError = typeof e.probeError === "string" && e.probeError ? e.probeError.replace(CONTROL_RE, " ").slice(0, 160) : null;
+  out.probeTimedOut = e.probeTimedOut === true;
   return out;
 }
 
@@ -219,8 +221,10 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
   async function run(exePath, args) {
     try {
       const r = await execImpl(exePath, [...args], { timeout: PROBE_TIMEOUT_MS });
-      return { ok: Boolean(r?.ok), text: `${String(r?.stdout ?? "")}\n${String(r?.stderr ?? "")}` };
-    } catch { return { ok: false, text: "" }; }
+      const err = String(r?.error ?? "");
+      const timedOut = r?.timedOut === true || r?.killed === true || r?.signal === "SIGTERM" || /\bETIMEDOUT\b|timed? ?out/i.test(err);
+      return { ok: Boolean(r?.ok), timedOut, error: err, text: `${String(r?.stdout ?? "")}\n${String(r?.stderr ?? "")}` };
+    } catch (e) { return { ok: false, timedOut: /timed? ?out|ETIMEDOUT/i.test(String(e?.message || e)), error: String(e?.message || e), text: "" }; }
   }
 
   async function probeCli(cliId, exePath = cliId) {
@@ -234,17 +238,28 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     const changed = Boolean(version) && version !== entry.version;
     entry.checkedAt = now();
     let diff = null;
-    if (version && (changed || neverProbed)) {
-      const h = await run(exePath, meta.helpArgs);
-      const capabilities = parseHelpCapabilities(h.text);
-      diff = diffCliCapabilities(entry.capabilities || { flags: [] }, capabilities, meta.requiredFlags);
+    let probeFailed = false;
+    // R2-H4: a previous --help that failed / timed out is retried even when the version is unchanged.
+    if (version && (changed || neverProbed || entry.probeError)) {
       if (entry.version && changed) entry.previousVersion = entry.version;
       entry.version = version;
-      entry.capabilities = sanitizeCaps(capabilities);
-      entry.pendingDiff = sanitizeDiff(diff);
+      const h = await run(exePath, meta.helpArgs);
+      const capabilities = h.ok ? parseHelpCapabilities(h.text) : null;
+      if (!capabilities || !capabilities.flags.length) {
+        // v2.4.2 R2-H4: a failed, timed-out or empty --help is NOT a capability snapshot. Keep the last known-good
+        // capabilities + diff untouched (never an empty-flags diff that fakes a breaking change) and flag the probe.
+        probeFailed = true;
+        entry.probeTimedOut = h.timedOut === true;
+        entry.probeError = h.timedOut ? "--help timed out" : !h.ok ? `--help failed${h.error ? `: ${capText(h.error, 120).replace(CONTROL_RE, " ").trim()}` : ""}` : "--help printed no flags";
+      } else {
+        diff = diffCliCapabilities(entry.capabilities || { flags: [] }, capabilities, meta.requiredFlags);
+        entry.capabilities = sanitizeCaps(capabilities);
+        entry.pendingDiff = sanitizeDiff(diff);
+        entry.probeError = null; entry.probeTimedOut = false;
+      }
     }
     persist();
-    return { cliId, version, changed, diff, capabilities: entry.capabilities };
+    return { cliId, version, changed, diff, capabilities: entry.capabilities, ...(probeFailed ? { probeError: entry.probeError, probeTimedOut: entry.probeTimedOut } : {}) };
   }
 
   /** Read-only npm registry lookup for the CLI's latest published version (only for CLIs with an npm package). */
@@ -299,24 +314,36 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     if (!gate.allowed) return { ok: false, cliId, reason: gate.reason };
     const e = entries[cliId];
     const before = e.version;
+    // v2.4.2 R2-H4 / R2-M6: the per-CLI lock covers install + post-install version verification + state persistence,
+    // so a second update / auto tick can never interleave with this one's probe or save.
     updating.add(cliId);
-    let r;
     try {
-      r = await runImpl("npm", ["install", "-g", `${pkg}@latest`], { timeout: UPDATE_TIMEOUT_MS });
-    } catch (err) {
-      r = { ok: false, stderr: String(err?.message || err) };
+      let r;
+      try {
+        r = await runImpl("npm", ["install", "-g", `${pkg}@latest`], { timeout: UPDATE_TIMEOUT_MS });
+      } catch (err) {
+        r = { ok: false, stderr: String(err?.message || err) };
+      }
+      const installExitOk = Boolean(r?.ok);
+      if (!installExitOk) {
+        const why = capText(String(r?.stderr || r?.error || "npm install failed"), 600).replace(CONTROL_RE, " ").trim().split("\n")[0];
+        return { ok: false, cliId, status: "failed", installExitOk, versionVerified: false, reason: why || "npm install failed" };
+      }
+      let probe = null;
+      try { probe = await probeCli(cliId, exePath); } catch { probe = null; }
+      const version = probe?.version || null;
+      const changed = Boolean(version && version !== before);
+      if (before && cleanVersion(before) && changed) { e.previousVersion = cleanVersion(before); persist(); }
+      // Honest result: the installer exiting 0 is not an upgrade. Only a re-probed, NEW binary version is `updated`.
+      const status = !version ? "unverified" : changed ? "updated" : "unchanged";
+      const versionVerified = status === "updated";
+      const reason = status === "unverified" ? "npm finished but the CLI's version could not be verified afterwards"
+        : status === "unchanged" ? `still at ${version} after the update` : "ok";
+      return {
+        ok: versionVerified, cliId, package: pkg, status, installExitOk, versionVerified, reason,
+        previousVersion: cleanVersion(before), version: version ?? e.version, changed, diff: probe?.diff ?? null,
+      };
     } finally { updating.delete(cliId); }
-    if (!r?.ok) {
-      const why = capText(String(r?.stderr || r?.error || "npm install failed"), 600).replace(CONTROL_RE, " ").trim().split("\n")[0];
-      return { ok: false, cliId, reason: why || "npm install failed" };
-    }
-    let probe = null;
-    try { probe = await probeCli(cliId, exePath); } catch { probe = null; }
-    if (before && cleanVersion(before) && probe?.version && probe.version !== before) { e.previousVersion = cleanVersion(before); persist(); }
-    return {
-      ok: true, cliId, package: pkg, previousVersion: cleanVersion(before), version: probe?.version ?? e.version,
-      changed: Boolean(probe?.version && probe.version !== before), diff: probe?.diff ?? null,
-    };
   }
 
   /**
@@ -327,6 +354,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     if (!autoUpdate || autoRunning) return { ran: false, updated: [] };
     autoRunning = true;
     const updated = [];
+    const failed = [];
     try {
       lastAutoCheckAt = now();
       for (const id of WATCHED_CLI_IDS) {
@@ -340,10 +368,11 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
         const active = typeof activeWorkerClis === "function" ? activeWorkerClis() : activeWorkerClis;
         if (!canAutoUpdate(id, { activeWorkerClis: active }).allowed) continue;
         const r = await updateCli(id, { activeWorkerClis: active });
-        if (r.ok) updated.push(id);
+        if (r.ok && r.versionVerified) updated.push(id); // R2-M6: only a verified new binary counts as updated
+        else failed.push({ cliId: id, status: r.status || "failed", reason: r.reason || "update failed" });
       }
     } finally { autoRunning = false; }
-    return { ran: true, updated };
+    return { ran: true, ok: failed.length === 0, updated, failed };
   }
 
   /** v2.4: start the periodic background check (unref'd: never keeps the process alive). Idempotent. */
@@ -419,6 +448,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
         pendingDiff: e.pendingDiff ? JSON.parse(JSON.stringify(e.pendingDiff)) : null,
         updateAvailable: Boolean(e.version && e.latestVersion && compareSemver(e.latestVersion, e.version) > 0),
         updatable: Boolean(WATCHED_CLIS[id].npmPackage), updating: updating.has(id),
+        probeError: e.probeError, probeTimedOut: e.probeTimedOut,
       };
     }
     return out;

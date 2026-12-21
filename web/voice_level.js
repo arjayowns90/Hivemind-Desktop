@@ -71,19 +71,23 @@ export function createOutputLevelMeter({ makeContext = () => new (globalThis.Aud
     if (ctx.state === "suspended") { try { ctx.resume?.().catch?.(() => {}); } catch { /* ignore */ } }
     return ctx;
   }
+  /** Idle a few seconds with no taps -> suspend the context (back-to-back sentences reuse the running context). */
+  function scheduleIdleSuspend() {
+    if (taps.size || !ctx || ctx.state !== "running") return false;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (!taps.size && ctx && ctx.state === "running") { try { ctx.suspend?.().catch?.(() => {}); } catch { /* ignore */ } } }, IDLE_SUSPEND_MS);
+    idleTimer?.unref?.();
+    return true;
+  }
   function addTap(source, analyser, routed) {
     const tap = { source, analyser, routed, buf: new Uint8Array(analyser.fftSize || 512) };
+    clearTimeout(idleTimer); // a new sentence / stream: never suspend under it
     taps.add(tap);
     return () => {
       if (!taps.delete(tap)) return;
       try { source.disconnect(); } catch { /* ignore */ }
       try { analyser.disconnect(); } catch { /* ignore */ } // the sentence ended (routed) or the stream went away
-      // idle a few seconds with no taps -> suspend (back-to-back sentences reuse the running context)
-      if (!taps.size && ctx) {
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => { if (!taps.size && ctx && ctx.state === "running") { try { ctx.suspend?.().catch?.(() => {}); } catch { /* ignore */ } } }, IDLE_SUSPEND_MS);
-        idleTimer?.unref?.();
-      }
+      scheduleIdleSuspend();
     };
   }
   function makeAnalyser(c) {
@@ -145,10 +149,14 @@ export function createOutputLevelMeter({ makeContext = () => new (globalThis.Aud
       return level;
     },
     get tapCount() { return taps.size; },
-    /** Stop / cancel: drop the sentence <audio> taps and the word envelope (a live GPT Voice stream tap stays). */
+    /**
+     * Stop / cancel: drop the sentence <audio> taps and the word envelope (a live GPT Voice stream tap stays). v2.4.2
+     * (M12): with no tap left, the idle AudioContext suspend is scheduled too (the next prepare() / tap clears it).
+     */
     reset() {
-      for (const tap of [...taps]) if (tap.routed) { taps.delete(tap); try { tap.source.disconnect(); } catch { /* ignore */ } }
+      for (const tap of [...taps]) if (tap.routed) { taps.delete(tap); try { tap.source.disconnect(); } catch { /* ignore */ } try { tap.analyser.disconnect(); } catch { /* ignore */ } }
       wordAt = -Infinity;
+      scheduleIdleSuspend();
     },
   };
 }

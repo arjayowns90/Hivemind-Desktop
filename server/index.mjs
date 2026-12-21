@@ -39,7 +39,7 @@ import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAU
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
-import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE } from "./extensions.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
@@ -1220,8 +1220,8 @@ export async function startServer({
   // v2.3 (BRW-04): every CLI bee gets a per-run scoped browser token + the zero-dep CLI path (never the access token)
   const agentBrowserCli = path.join(HERE, "agent_browser_cli.mjs");
   runners.configureAgentBrowser?.({
-    mint: ({ scope, label }) => {
-      const t = agentBrowser.mintToken({ scope, threadId: /^thread:/.test(String(scope || "")) ? String(scope).slice(7) : null, label });
+    mint: ({ scope, label, tabKey = null }) => {
+      const t = agentBrowser.mintToken({ scope, threadId: /^thread:/.test(String(scope || "")) ? String(scope).slice(7) : null, label, tabKey });
       return { env: { HIVEMIND_BROWSER_TOKEN: t.token, HIVEMIND_BROWSER_URL: `http://127.0.0.1:${boundPort}/api/agent-browser`, HIVEMIND_BROWSER_CLI: agentBrowserCli, HIVEMIND_BROWSER_NODE: process.execPath }, revoke: t.revoke };
     },
   });
@@ -1427,7 +1427,10 @@ export async function startServer({
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
         try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
-        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        // v2.4.2 (DAT-08): ?compact=1[&threadId=a,b] ships full messages only for the open thread(s); bare /api/state is unchanged
+        const compact = url.searchParams.get("compact") === "1";
+        const openIds = compact ? url.searchParams.getAll("threadId").flatMap((v) => String(v).split(",")).map((v) => v.trim()).filter((v) => /^[\w-]{1,80}$/.test(v)).slice(0, 16) : [];
+        return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
       if (m === "GET" && p === "/api/onboarding") {
@@ -2016,7 +2019,9 @@ export async function startServer({
         return send(res, 200, store.deleteThread(tid));
       }
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/compacted-archive$/))) {
-        return send(res, 200, { threadId: mm[1], snapshots: store.getCompactedArchive(mm[1]) });
+        // v2.4.2 (DAT-01): ALL snapshots from the append-only compacted_archives table (never a capped tail)
+        const snapshots = store.getCompactedArchive(mm[1]);
+        return send(res, 200, { threadId: mm[1], count: snapshots.length, snapshots });
       }
       if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
       if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) return send(res, 200, store.removeProject(mm[1]));
@@ -2261,6 +2266,10 @@ export async function startServer({
         orchestrator.handleMessage(tid, prompt, { chatText: String(r.message.text || "") }).catch((e) => broadcast("error", { threadId: tid, error: String(e?.message || e) }));
         return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed, threadId: tid, ...(forked ? { forkedFromImported: mm[1] } : {}) });
       }
+      if (m === "GET" && (mm = p.match(/^\/api\/workers\/([\w-]+)$/))) { // v2.4.2 (DAT-08): one bee's full record on demand
+        const w = store.getWorker(mm[1]);
+        return w ? send(res, 200, { worker: w }) : send(res, 404, { error: "unknown worker" });
+      }
       if (m === "POST" && (mm = p.match(/^\/api\/workers\/([\w-]+)\/stop$/))) {
         // v1.2.15 one-click Stop: sticky user-stopped flag (never relaunched), queued / launching bees cancelled, the live
         // process tree killed and confirmed gone (one retry). Already finished: never relabelled "stopped".
@@ -2331,7 +2340,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/rules/global") {
         const sources = globalRuleSources(homeDir).map((g) => { let bytes = null; try { const st = fs.statSync(g.file); bytes = st.isFile() ? st.size : null; } catch { bytes = null; } return { source: g.source, label: g.label, path: g.file, exists: bytes != null, bytes }; });
         const active = loadRulesText(skillsFor(activeProjectPath()).rules);
-        return send(res, 200, { path: path.join(dataDir, HMD_RULES_FILE), text: readGlobalRules(dataDir), maxBytes: GLOBAL_RULES_MAX, sources, active: { files: active.files, chars: active.text.length, truncated: active.truncated, hash: active.hash } });
+        return send(res, 200, { path: path.join(dataDir, HMD_RULES_FILE), text: readGlobalRules(dataDir), maxBytes: GLOBAL_RULES_MAX, sources, active: { files: active.files, chars: active.text.length, truncated: active.truncated, omitted: active.omitted, cap: RULES_TEXT_CAP, hash: active.hash } });
       }
       if (m === "PUT" && p === "/api/rules/global") {
         const body = await readBody(req, GLOBAL_RULES_MAX * 2);
@@ -2685,15 +2694,19 @@ export async function startServer({
       if (m === "POST" && p === "/api/shutdown") {
         try { store.flushHandoffs?.(); } catch { /* best effort */ }
         try { store.flush?.(); } catch { /* best effort */ }
+        try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
         return send(res, 200, { ok: true, flushed: true });
       }
       // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
       if (m === "POST" && (p.startsWith("/api/backup/") || p.startsWith("/api/sync/"))) {
         const body = await readBody(req, 16 * 1024);
+        try { browserStore.flush(); } catch { /* DAT-07: the backup reads browser_data.json from disk */ }
         try { store.flush?.(); if (!store.db && !fs.existsSync(path.join(dataDir, "state.json"))) store.save(); } catch { /* the backup reads the last saved copy */ }
         const vaultExport = () => passwordVault.exportForBackup();
         if (p === "/api/backup/export") {
-          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport }));
+          // v2.4.2 (DAT-03 / H1): streamed export; the response always carries includedAttachments + skippedAttachments
+          // (an optional smaller maxAttachmentBytes ceiling is honoured, never a bigger one than BACKUP_ATT_MAX_BYTES)
+          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport, maxAttachmentBytes: body?.maxAttachmentBytes }));
         }
         if (p === "/api/backup/inspect") { const r = inspectEncryptedBackup(body?.filePath); return send(res, r.valid ? 200 : 400, r); }
         if (p === "/api/backup/restore") {
@@ -2790,6 +2803,7 @@ export async function startServer({
     clearInterval(syncTimer); syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
     try { store.flush?.(); } catch { /* best effort: flush any pending debounced state write */ }
+    try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
     try { store.close?.(); } catch { /* best effort: checkpoint & close SQLite WAL cleanly */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }

@@ -11,6 +11,10 @@ export { DEFAULT_HOMEPAGE };
 export const HISTORY_MAX = 5000;
 export const BOOKMARKS_MAX = 5000;
 export const DOWNLOADS_MAX = 500;
+/** v2.4.2 (DAT-07): non-critical updates (history visits, Google badge) coalesce into one write this long after the last. */
+export const BROWSER_SAVE_DEBOUNCE_MS = 500;
+/** Download states that reach disk; live "progress" ticks stay in memory only. */
+export const DOWNLOAD_PERSIST_STATES = Object.freeze(["started", "paused", "resumed", "done", "failed", "canceled"]);
 export const SEARCH_ENGINE_IDS = Object.freeze(["google", "duckduckgo", "bing", "brave", "perplexity", "custom"]);
 export const TRACKING_LEVELS = Object.freeze(["none", "basic", "balanced", "strict"]);
 export const POPUP_POLICIES = Object.freeze(["signin_only", "allow", "block"]);
@@ -266,7 +270,7 @@ function defaultData() {
 /**
  * Create the persistent browser store backed by `<dataDir>/browser_data.json`.
  */
-export function createBrowserStore({ dataDir }) {
+export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE_MS } = {}) {
   const dir = path.resolve(String(dataDir || "."));
   const dataPath = path.join(dir, "browser_data.json");
 
@@ -295,13 +299,38 @@ export function createBrowserStore({ dataDir }) {
     data = defaultData();
   }
 
+  // v2.4.2 (DAT-07): compact JSON (no pretty-print), explicit user actions write at once, routine updates are debounced
+  // (.unref()'d timer) and flush() (server close / POST /api/shutdown) writes anything pending synchronously.
+  let saveTimer = null;
+  let dirty = false;
+  let writes = 0;
+  const waitMs = Number.isFinite(debounceMs) && debounceMs >= 0 ? debounceMs : BROWSER_SAVE_DEBOUNCE_MS;
   function save() {
-    fs.mkdirSync(dir, { recursive: true });
-    writeFileAtomic(dataPath, JSON.stringify(data, null, 2));
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    dirty = false;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      writeFileAtomic(dataPath, JSON.stringify(data));
+      writes++;
+    } catch (e) { dirty = true; throw e; } // kept pending: the next save / flush() retries it
+  }
+  function scheduleSave() {
+    dirty = true;
+    if (waitMs <= 0) { save(); return; }
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => { saveTimer = null; if (dirty) { try { save(); } catch { /* retried by flush() */ } } }, waitMs);
+    saveTimer.unref?.();
+  }
+  function flush() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (dirty) save();
   }
 
   return {
     dataPath,
+    flush,
+    get pendingWrite() { return dirty; },
+    get diskWrites() { return writes; },
 
     // ---- History
     getHistory({ q = "", limit = 200 } = {}) {
@@ -338,7 +367,7 @@ export function createBrowserStore({ dataDir }) {
       }
       data.history.unshift(item);
       if (data.history.length > HISTORY_MAX) data.history.length = HISTORY_MAX;
-      save();
+      scheduleSave(); // a page load's title + loaded visits coalesce into one write
       return item;
     },
 
@@ -545,7 +574,7 @@ export function createBrowserStore({ dataDir }) {
         || prev.email !== next.email
         || prev.avatarUrl !== next.avatarUrl;
       data.googleProfile = next;
-      if (changed) save();
+      if (changed) save(); // rare (sign-in / sign-out), so it stays an immediate write
       return { ...data.googleProfile };
     },
 
@@ -568,8 +597,10 @@ export function createBrowserStore({ dataDir }) {
       const now = Date.now();
       const idx = data.downloads.findIndex((d) => d.id === id);
       let item;
+      let prevState = null;
       if (idx >= 0) {
         const prev = data.downloads[idx];
+        prevState = prev.state;
         item = {
           ...prev,
           name: name || prev.name,
@@ -587,7 +618,10 @@ export function createBrowserStore({ dataDir }) {
         data.downloads.unshift(item);
         if (data.downloads.length > DOWNLOADS_MAX) data.downloads.length = DOWNLOADS_MAX;
       }
-      save();
+      // v2.4.2 (DAT-07): only a new download or a state change (paused / resumed / done / failed / canceled) is written;
+      // progress ticks stay in memory (the next real write or flush() carries the latest bytes)
+      if (idx < 0 || (state !== prevState && DOWNLOAD_PERSIST_STATES.includes(state))) save();
+      else dirty = true;
       return item;
     },
 

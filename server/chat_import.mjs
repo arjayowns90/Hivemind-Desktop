@@ -359,6 +359,12 @@ export function saveImportedImage(attachmentsDir, b64, { name = "Image" } = {}) 
   return { name: clip(name, 200) || "Image", kind: "image", url: `/api/attachments/${file}` };
 }
 /** Pending pasted image: decoded + saved when the chat is finished, so turns dropped by the cap never write files. */
+/**
+ * v2.4.2 R2-M15: aggregate cap on pasted-image base64 held in RAM while ONE log streams by (all of a parser's Turns
+ * views share it). Past the cap an image stays a name-only placeholder instead of growing the heap without bound;
+ * messages trimmed out of the ring buffer give their bytes back.
+ */
+export const PENDING_IMAGE_RAM_MAX = 32 * 1024 * 1024;
 export const pendingImage = (b64, name, keep) => ({ kind: "image", path: null, name, ...(keep && typeof b64 === "string" && b64 && b64.length <= IMPORT_IMAGE_B64_MAX ? { _img: b64 } : {}) });
 
 const splitLines = (s) => { const t = String(s ?? "").replace(/\r\n?/g, "\n"); if (!t) return []; const l = t.split("\n"); if (l[l.length - 1] === "") l.pop(); return l; };
@@ -486,7 +492,7 @@ class Turns {
    * (kept as a "note" step in the collapsible activity list, not the reply); attachmentsDir = where pasted images are
    * saved when the chat is finished (null = placeholders only, e.g. while listing).
    */
-  constructor(max = MAX_MESSAGES, { narrate = false, attachmentsDir = null } = {}) {
+  constructor(max = MAX_MESSAGES, { narrate = false, attachmentsDir = null, imageBudget = null } = {}) {
     this.max = Math.max(1, max); this.msgs = []; this.dropped = 0; this.total = 0;
     this.lastAt = null; this.turnStart = null; this.pending = []; this.byId = new Map(); this.queue = [];
     this.turnHasAssistant = false; this.firstUser = null;
@@ -494,10 +500,17 @@ class Turns {
     this.textBuf = []; this.turnNotes = []; this.noteSrc = new Map(); this.turnFiles = []; this.fileById = new Map();
     // v1.2.15: inside a Hivemind-internal turn (its prompt and everything the CLI answered to it are dropped)
     this.skipTurn = false; this.internal = 0; this.realUsers = 0;
+    this.imgBudget = imageBudget && typeof imageBudget === "object" ? imageBudget : { left: PENDING_IMAGE_RAM_MAX }; this.imgDropped = 0;
   }
   get keepImages() { return Boolean(this.attachmentsDir); }
   touch(at) { if (at && (!this.lastAt || at > this.lastAt)) this.lastAt = at; }
-  trim() { if (this.msgs.length > this.max * 2) { const cut = this.msgs.length - this.max; this.msgs.splice(0, cut); this.dropped += cut; } }
+  trim() {
+    if (this.msgs.length > this.max * 2) {
+      const cut = this.msgs.length - this.max;
+      for (const m of this.msgs.splice(0, cut)) for (const a of m.attachments || []) if (typeof a?._img === "string") this.imgBudget.left += a._img.length; // R2-M15
+      this.dropped += cut;
+    }
+  }
   addStep(step, id = null) {
     if (!step || this.skipTurn) return null;
     // v1.2.7: text written before this work step was progress narration -> note steps, ahead of the step itself
@@ -580,7 +593,13 @@ class Turns {
     this.skipTurn = false; this.realUsers++;
     this.touch(at);
     const m = { role: "user", text: capText(text), at: at || null };
-    if (atts.length) m.attachments = atts.slice(0, 20);
+    if (atts.length) {
+      m.attachments = atts.slice(0, 20);
+      for (const a of m.attachments) { // R2-M15: the aggregate pending-image RAM cap
+        if (typeof a?._img !== "string") continue;
+        if (a._img.length > this.imgBudget.left) { delete a._img; this.imgDropped++; } else this.imgBudget.left -= a._img.length;
+      }
+    }
     this.msgs.push(m); this.total++;
     if (this.firstUser == null && text) this.firstUser = text;
     this.turnStart = at || null; this.turnHasAssistant = false; this.byId.clear(); this.queue = [];
@@ -637,7 +656,7 @@ class Turns {
     msgs = msgs.map(({ durationFixed, ...m }) => this.finishMessage(m));
     if (dropped > 0) msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
     // v1.2.15 hivemindInternal: how many Hivemind-internal turns were dropped; hivemindOnly: nothing else was left
-    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, hivemindInternal: this.internal, hivemindOnly: this.internal > 0 && this.realUsers === 0 };
+    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, hivemindInternal: this.internal, hivemindOnly: this.internal > 0 && this.realUsers === 0, imagesOverBudget: this.imgDropped };
   }
   /** v1.2.7: kept turns only - pasted images saved (deduped) or left as placeholders; visualization titles from the file. */
   finishMessage(m) {
@@ -730,7 +749,8 @@ function codexUserParts(content, keep) {
 
 function codexHandler(stem, max, { attachmentsDir = null } = {}) {
   // Two views of the same log: response_item messages (preferred) and event_msg items (fallback for logs without them).
-  const R = new Turns(max, { attachmentsDir }); const E = new Turns(max, { attachmentsDir });
+  const imageBudget = { left: PENDING_IMAGE_RAM_MAX }; // R2-M15: both views share ONE aggregate image budget
+  const R = new Turns(max, { attachmentsDir, imageBudget }); const E = new Turns(max, { attachmentsDir, imageBudget });
   let id = null; let cwd = null; let rNotes = []; let eNotes = [];
   const endTurn = (T, notes, at) => { if (!T.turnHasAssistant && notes.length) T.assistant(notes[notes.length - 1], at); notes.length = 0; };
   const both = (fn) => { fn(R); fn(E); };
@@ -902,6 +922,38 @@ function recordsOf(doc) {
   return [];
 }
 const strOf = (...vals) => { for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim(); return null; };
+/** The speaker role feedFlexibleRecord() would read from one record ("" when it carries none). */
+function flexRole(rec) {
+  const data = rec?.data && typeof rec.data === "object" && !Array.isArray(rec.data) ? rec.data : null;
+  const m = rec?.message && typeof rec.message === "object" && !Array.isArray(rec.message) ? rec.message : (data || rec);
+  return String(m?.role ?? rec?.role ?? rec?.type ?? rec?.speaker ?? rec?.author ?? rec?.from ?? "").toLowerCase();
+}
+/**
+ * v2.4.2 R2-M13: ONE record feeder for documents and JSONL alike. A record that carries no speaker role but holds a turn
+ * list is a whole (single-line) document: its turns are fed and it becomes the head; anything else is one turn record —
+ * so a one-line JSONL transcript imports its single record instead of being dropped.
+ */
+function createFlexibleFeeder(T, meta) {
+  let head = null;
+  const feed = (rec) => {
+    if (Array.isArray(rec)) { for (const r of rec) feedFlexibleRecord(T, r, meta); return; }
+    if (!rec || typeof rec !== "object") return;
+    const role = flexRole(rec);
+    if (!USER_ROLES.has(role) && !ASSISTANT_ROLES.has(role)) {
+      const nested = recordsOf(rec);
+      if (nested.length) { head ||= rec; for (const r of nested) feedFlexibleRecord(T, r, meta); return; }
+    }
+    feedFlexibleRecord(T, rec, meta);
+  };
+  return { feed, head: () => head };
+}
+function flexibleResult(T, id, head, meta) {
+  const r = T.finish();
+  return {
+    id, projectPath: strOf(head?.cwd, head?.projectPath, head?.directory, head?.workspace, meta.cwd),
+    customTitle: strOf(head?.title, head?.name, head?.summary), ...r, resumeSessionId: null,
+  };
+}
 
 /**
  * Qwen Code / GitHub Copilot CLI / OpenCode export: parse a whole transcript document (`{ messages | chatMessages |
@@ -911,45 +963,102 @@ const strOf = (...vals) => { for (const v of vals) if (typeof v === "string" && 
 export function parseFlexibleTranscript(text, id, { max = MAX_MESSAGES } = {}) {
   const T = new Turns(max);
   const meta = { cwd: null };
+  const feeder = createFlexibleFeeder(T, meta);
   const raw = String(text ?? "").replace(/^\uFEFF/, "");
   let doc = null;
   const trimmed = raw.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) { try { doc = JSON.parse(raw); } catch { doc = null; } }
-  let records;
-  if (doc != null) records = recordsOf(doc);
-  else records = raw.split(/\r?\n/).map((l) => parseJsonLine(l)).filter(Boolean);
-  for (const rec of records) feedFlexibleRecord(T, rec, meta);
-  const head = doc && !Array.isArray(doc) && typeof doc === "object" ? doc : null;
-  const r = T.finish();
-  return {
-    id, projectPath: strOf(head?.cwd, head?.projectPath, head?.directory, head?.workspace, meta.cwd),
-    customTitle: strOf(head?.title, head?.name, head?.summary), ...r, resumeSessionId: null,
-  };
+  if (doc != null && typeof doc === "object") feeder.feed(doc); // a document, OR a single-record (one-line) JSONL transcript
+  else for (const l of raw.split(/\r?\n/)) { const j = parseJsonLine(l); if (j) feeder.feed(j); }
+  return flexibleResult(T, id, feeder.head(), meta);
+}
+
+/** v2.4.2 R2-M14: whole JSON documents are read (async) and parsed in one piece only up to this size; JSONL streams. */
+export const DOC_JSON_MAX_BYTES = 32 * 1024 * 1024;
+const DOC_YIELD_EVERY = 2000;
+/**
+ * v2.4.2 R2-M14: async, bounded twin of parseFlexibleTranscript for files. JSONL is streamed line by line
+ * (streamLines, yielding to the event loop); a whole JSON document is read with fs.promises and parsed only when
+ * <= DOC_JSON_MAX_BYTES, its turns fed in yielding chunks — never a blocking 64 MiB readFileSync + JSON.parse.
+ */
+async function parseFlexibleFile(file, id, max) {
+  const T = new Turns(max);
+  const meta = { cwd: null };
+  const feeder = createFlexibleFeeder(T, meta);
+  let st = null;
+  try { st = await fs.promises.stat(file); } catch { st = null; }
+  if (!st?.isFile() || st.size > DOC_READ_MAX) return flexibleResult(T, id, null, meta);
+  const head = (await readHead(file, 64 * 1024, { zstd: false })).replace(/^\uFEFF/, "").trimStart();
+  const nl = head.indexOf("\n");
+  const firstLine = nl < 0 ? head : head.slice(0, nl);
+  const wholeDoc = head.startsWith("[") || (head.startsWith("{") && !parseJsonLine(firstLine));
+  if (wholeDoc && st.size <= DOC_JSON_MAX_BYTES) {
+    let doc = null;
+    try { doc = JSON.parse((await fs.promises.readFile(file, "utf8")).replace(/^\uFEFF/, "")); } catch { doc = null; }
+    if (doc && typeof doc === "object") {
+      const role = Array.isArray(doc) ? "" : flexRole(doc);
+      const isRecord = !Array.isArray(doc) && (USER_ROLES.has(role) || ASSISTANT_ROLES.has(role));
+      const list = isRecord ? [] : Array.isArray(doc) ? doc : recordsOf(doc);
+      if (!list.length) { feeder.feed(doc); return flexibleResult(T, id, feeder.head(), meta); } // one record (R2-M13)
+      for (let i = 0; i < list.length; i++) { feedFlexibleRecord(T, list[i], meta); if ((i + 1) % DOC_YIELD_EVERY === 0) await yieldToLoop(); }
+      return flexibleResult(T, id, Array.isArray(doc) ? null : doc, meta);
+    }
+  }
+  let n = 0;
+  try {
+    for await (const line of streamLines(file, { zstd: false })) {
+      if (++n % DOC_YIELD_EVERY === 0) await yieldToLoop();
+      const j = parseJsonLine(line);
+      if (j) feeder.feed(j);
+    }
+  } catch { /* unreadable mid-stream: whatever streamed so far */ }
+  return flexibleResult(T, id, feeder.head(), meta);
 }
 
 /**
  * Aider `.aider.chat.history.md`: `# aider chat started at <date>` session headers, `#### ` user prompts (consecutive
  * lines join), `> ` blockquote tool output (kept as activity steps) and plain markdown assistant replies.
  */
-export function parseAiderHistory(text, id, { max = MAX_MESSAGES, projectPath = null } = {}) {
+function createAiderParser(id, max, projectPath) {
   const T = new Turns(max);
   let at = null; let user = null; let reply = []; let quote = [];
   const flushQuote = () => { const q = quote.join(" ").trim(); quote = []; if (q) T.addStep(mkStep("Aider", q)); };
   const flushReply = () => { const r = reply.join("\n").replace(/^\n+|\n+$/g, ""); reply = []; if (r.trim()) T.assistant(r, at); };
   const flushUser = () => { if (user != null) { T.user(user.join("\n"), at); user = null; } };
-  for (const line of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const started = /^# aider chat started at (.+)$/.exec(line);
-    if (started) { flushUser(); flushQuote(); flushReply(); at = tsOf(started[1].trim().replace(" ", "T")) || at; continue; }
-    const prompt = /^#### ?(.*)$/.exec(line);
-    if (prompt) { if (user == null) { flushQuote(); flushReply(); user = []; } user.push(prompt[1]); continue; }
-    if (user != null) flushUser();
-    if (/^>( |$)/.test(line)) { flushReply(); quote.push(line.replace(/^> ?/, "")); continue; }
-    if (quote.length && !line.trim()) { flushQuote(); continue; }
-    if (quote.length) flushQuote();
-    reply.push(line);
-  }
-  flushUser(); flushQuote(); flushReply();
-  return { id, projectPath, customTitle: null, ...T.finish(), resumeSessionId: null };
+  return {
+    line(line) {
+      const started = /^# aider chat started at (.+)$/.exec(line);
+      if (started) { flushUser(); flushQuote(); flushReply(); at = tsOf(started[1].trim().replace(" ", "T")) || at; return; }
+      const prompt = /^#### ?(.*)$/.exec(line);
+      if (prompt) { if (user == null) { flushQuote(); flushReply(); user = []; } user.push(prompt[1]); return; }
+      if (user != null) flushUser();
+      if (/^>( |$)/.test(line)) { flushReply(); quote.push(line.replace(/^> ?/, "")); return; }
+      if (quote.length && !line.trim()) { flushQuote(); return; }
+      if (quote.length) flushQuote();
+      reply.push(line);
+    },
+    finish() {
+      flushUser(); flushQuote(); flushReply();
+      return { id, projectPath, customTitle: null, ...T.finish(), resumeSessionId: null };
+    },
+  };
+}
+export function parseAiderHistory(text, id, { max = MAX_MESSAGES, projectPath = null } = {}) {
+  const p = createAiderParser(id, max, projectPath);
+  for (const line of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) p.line(line);
+  return p.finish();
+}
+/** v2.4.2 R2-M14: Aider history streamed line by line (yielding), never one blocking read of the whole file. */
+async function parseAiderFile(file, id, max, projectPath) {
+  const p = createAiderParser(id, max, projectPath);
+  let st = null;
+  try { st = await fs.promises.stat(file); } catch { st = null; }
+  if (!st?.isFile() || st.size > DOC_READ_MAX) return p.finish();
+  let n = 0;
+  try {
+    for await (const line of streamLines(file, { zstd: false })) { if (++n % DOC_YIELD_EVERY === 0) await yieldToLoop(); p.line(line); }
+  } catch { /* unreadable mid-stream: whatever streamed so far */ }
+  return p.finish();
 }
 
 /**
@@ -971,32 +1080,76 @@ export function parseOpenCodeMessages(session, messages, id, { max = MAX_MESSAGE
   return { id, projectPath: strOf(session?.directory, session?.cwd), customTitle: strOf(session?.title), ...T.finish(), resumeSessionId: null };
 }
 const DOC_READ_MAX = 64 * 1024 * 1024;
-const readJsonFile = (f, max = 8 * 1024 * 1024) => { const t = readText(f, max); return t == null ? null : parseJsonLine(t.replace(/^\uFEFF/, "")); };
+/** v2.4.2 R2-M14: async, size-capped JSON file read (null when missing / too big / not a JSON object). */
+async function readJsonFileAsync(f, max = 8 * 1024 * 1024) {
+  try {
+    const st = await fs.promises.stat(f);
+    if (!st.isFile() || st.size > max) return null;
+    return parseJsonLine((await fs.promises.readFile(f, "utf8")).replace(/^\uFEFF/, ""));
+  } catch { return null; }
+}
+async function jsonFilesInAsync(dir, cap = 5000) {
+  let ents = [];
+  try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { ents = []; }
+  return ents.filter((e) => e.isFile() && /\.json$/i.test(e.name)).slice(0, cap).map((e) => path.join(dir, e.name)).sort();
+}
 const jsonFilesIn = (dir, cap = 5000) => listDir(dir).filter((e) => e.isFile() && /\.json$/i.test(e.name)).slice(0, cap).map((e) => path.join(dir, e.name)).sort();
-/** OpenCode session file -> parsed chat (reads its sibling storage/message + storage/part folders, read-only). */
-function loadOpenCodeSession(c, max) {
-  const session = readJsonFile(c.file);
+/** The OpenCode `storage` folder that holds a session file's sibling `message/` and `part/` folders. */
+function openCodeStorageOf(file) {
+  let storage = path.dirname(file);
+  for (let i = 0; i < 6 && path.basename(storage).toLowerCase() !== "storage"; i++) storage = path.dirname(storage);
+  return storage;
+}
+/**
+ * v2.4.2 R2-M12 (OpenCode): the session file barely changes while a session grows — its turns live in sibling
+ * storage/message/<sid>/*.json and storage/part/<sid>/<msg>/*.json files. This fingerprint (file count + newest mtime of
+ * those folders and files) joins the summary cache key, so an updated OpenCode session never serves a stale import.
+ */
+export function openCodeSiblingFingerprint(file) {
+  const storage = openCodeStorageOf(file);
+  const sid = path.basename(file, ".json");
+  if (!CHAT_ID_RE.test(sid)) return "0:0";
+  let n = 0; let newest = 0;
+  const seen = (p) => { const st = safeStat(p); if (st) { n++; if ((st.mtimeMs || 0) > newest) newest = st.mtimeMs || 0; } return st; };
+  const msgDir = path.join(storage, "message", sid);
+  if (seen(msgDir)) for (const f of jsonFilesIn(msgDir)) seen(f);
+  const partDir = path.join(storage, "part", sid);
+  if (seen(partDir)) {
+    for (const e of listDir(partDir).slice(0, 5000)) {
+      if (!e.isDirectory()) continue;
+      const d = path.join(partDir, e.name);
+      if (seen(d)) for (const f of jsonFilesIn(d, 2000)) seen(f);
+    }
+  }
+  return `${n}:${newest}`;
+}
+/** OpenCode session file -> parsed chat (reads its sibling storage/message + storage/part folders, read-only, async). */
+async function loadOpenCodeSession(c, max) {
+  const session = await readJsonFileAsync(c.file);
   if (!session) return parseFlexibleTranscript("", c.stem, { max });
   if (recordsOf(session).length) { const r = parseFlexibleTranscript(JSON.stringify(session), c.stem, { max }); return r; }
-  let storage = path.dirname(c.file);
-  for (let i = 0; i < 6 && path.basename(storage).toLowerCase() !== "storage"; i++) storage = path.dirname(storage);
+  const storage = openCodeStorageOf(c.file);
   const sid = typeof session.id === "string" && CHAT_ID_RE.test(session.id) ? session.id : path.basename(c.file, ".json");
   const msgs = [];
-  for (const f of jsonFilesIn(path.join(storage, "message", sid))) {
-    const info = readJsonFile(f, 4 * 1024 * 1024); if (!info) continue;
+  let n = 0;
+  for (const f of await jsonFilesInAsync(path.join(storage, "message", sid))) {
+    const info = await readJsonFileAsync(f, 4 * 1024 * 1024); if (!info) continue;
     let parts = Array.isArray(info.parts) ? info.parts : null;
-    if (!parts && typeof info.id === "string" && CHAT_ID_RE.test(info.id)) parts = jsonFilesIn(path.join(storage, "part", sid, info.id), 2000).map((p) => readJsonFile(p, 4 * 1024 * 1024)).filter(Boolean);
+    if (!parts && typeof info.id === "string" && CHAT_ID_RE.test(info.id)) {
+      parts = [];
+      for (const p of await jsonFilesInAsync(path.join(storage, "part", sid, info.id), 2000)) { const part = await readJsonFileAsync(p, 4 * 1024 * 1024); if (part) parts.push(part); }
+    }
     msgs.push({ info, parts: parts || [] });
+    if (++n % 50 === 0) await yieldToLoop();
   }
   return parseOpenCodeMessages(session, msgs, c.stem, { max });
 }
 const DOC_SOURCES = new Set(EXTRA_IMPORT_SOURCES);
-/** Parse one extra-source candidate (whole document, size-capped, read-only). */
-function parseDocChat(c, max) {
+/** Parse one extra-source candidate (size-capped, read-only, async and yielding — R2-M14). */
+async function parseDocChat(c, max) {
   if (c.source === "opencode") return loadOpenCodeSession(c, max);
-  const text = readText(c.file, DOC_READ_MAX) || "";
-  if (c.source === "aider") return parseAiderHistory(text, c.stem, { max, projectPath: path.resolve(c.root) === path.resolve(os.homedir()) ? null : c.root });
-  return parseFlexibleTranscript(text, c.stem, { max });
+  if (c.source === "aider") return parseAiderFile(c.file, c.stem, max, path.resolve(c.root) === path.resolve(os.homedir()) ? null : c.root);
+  return parseFlexibleFile(c.file, c.stem, max);
 }
 const runSync = (h, lines) => { for (const j of lines) if (j && typeof j === "object") h.feed(j); return h.result(); };
 
@@ -1007,7 +1160,7 @@ export function parseAntigravityTranscript(lines, folderId, { max = MAX_MESSAGES
 
 /** Stream-parse one candidate file (any size; .zst decompressed on the fly). */
 export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORTED, attachmentsDir = null } = {}) {
-  if (DOC_SOURCES.has(c.source)) { const parsed = parseDocChat(c, max); rememberSummary(c, parsed); return parsed; } // v2.4 Wave C3
+  if (DOC_SOURCES.has(c.source)) { const parsed = await parseDocChat(c, max); rememberSummary(c, parsed); return parsed; } // v2.4 Wave C3
   const h = HANDLERS[c.source](c.stem, max, { attachmentsDir });
   let n = 0;
   for await (const line of streamLines(c.file, { zstd })) {
@@ -1334,7 +1487,12 @@ async function firstUserFromHead(c) {
 // ---------------------------------------------------------------- summary cache (counts of big chats parsed once)
 
 const summaryCache = new Map();
-const cacheKey = (c) => { const st = safeStat(c.file); return st ? `${c.file}|${st.size}|${st.mtimeMs}` : null; };
+const cacheKey = (c) => {
+  const st = safeStat(c.file);
+  if (!st) return null;
+  const base = `${c.file}|${st.size}|${st.mtimeMs}`;
+  return c.source === "opencode" ? `${base}|oc:${openCodeSiblingFingerprint(c.file)}` : base; // R2-M12: sibling message / part mtimes
+};
 function rememberSummary(c, parsed) {
   const k = cacheKey(c); if (!k) return;
   if (summaryCache.size > 4000) summaryCache.delete(summaryCache.keys().next().value);
@@ -1342,6 +1500,26 @@ function rememberSummary(c, parsed) {
 }
 
 // ---------------------------------------------------------------- scanning
+
+/**
+ * v2.4.2 R2-H5: ONE deterministic order for duplicate chat candidates (the same id found in several folders): newest
+ * mtime first, then the normalized path as a stable tie-break. Listing (scanImportableChats) and loadChat() both use it,
+ * so clicking a listed chat always loads the very transcript that was listed.
+ */
+export const canonicalPathKey = (file) => { try { return path.resolve(String(file)).replace(/\\/g, "/").toLowerCase(); } catch { return String(file); } };
+export function compareCandidates(a, b) {
+  const d = (Number(b?.mtime) || 0) - (Number(a?.mtime) || 0);
+  if (d) return d;
+  const pa = canonicalPathKey(a?.file); const pb = canonicalPathKey(b?.file);
+  return pa < pb ? -1 : pa > pb ? 1 : 0;
+}
+/** The canonical candidate among duplicates (an explicit `preferFile` that is among them wins). null when empty. */
+export function selectCanonicalCandidate(cands, { preferFile = null } = {}) {
+  const list = (Array.isArray(cands) ? cands : []).filter(Boolean);
+  if (!list.length) return null;
+  if (preferFile) { const want = canonicalPathKey(preferFile); const hit = list.find((c) => canonicalPathKey(c.file) === want); if (hit) return hit; }
+  return [...list].sort(compareCandidates)[0];
+}
 
 /** Every candidate file per source with stat info (no contents read). */
 function discover(rootLists, sources) {
@@ -1392,7 +1570,7 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
   }
   const chats = [];
   for (const s of sources) {
-    const list = kept.filter((c) => c.source === s).sort((a, b) => b.mtime - a.mtime);
+    const list = kept.filter((c) => c.source === s).sort(compareCandidates); // R2-H5: same order loadChat() uses
     const visible = list.filter((c) => c.kind === "chat" || c.kind === "unreadable").slice(0, lim);
     const extra = includeHidden ? list.filter((c) => c.kind in hidden).slice(0, lim) : [];
     for (const c of [...visible, ...extra]) {
@@ -1439,7 +1617,7 @@ export async function loadChatFile(c, { zstd = ZSTD_SUPPORTED, max = MAX_MESSAGE
 export async function listImportableChats(opts = {}) { return (await scanImportableChats(opts)).chats; }
 
 /** Load the full (newest MAX_MESSAGES) turns of one chat. Throws {status: 400} on a bad id / source, {status: 404} when not found. */
-export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {}, projectDirs = [], roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
+export async function loadChat({ homeDir = os.homedir(), source, id, file = null, extraDirs = {}, projectDirs = [], roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
   if (!ALL_IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${ALL_IMPORT_SOURCES.join(", ")}`), { status: 400 });
   if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes("..")) throw Object.assign(new Error("invalid chat id"), { status: 400 });
   const roots = rootsOverride?.[source] || importRootLists(homeDir, extraDirs, { projectDirs })[source];
@@ -1454,10 +1632,15 @@ export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs =
       for (const c of all) { if ((await readHead(c.file, 64 * 1024, { zstd })).includes(id)) cands.push(c); }
     }
   }
+  // v2.4.2 R2-H5: stat every duplicate, then walk them in the SAME canonical order the listing used (newest mtime, path
+  // tie-break); an explicit candidate `file` (when it is one of them) goes first.
+  for (const c of cands) { const st = safeStat(c.file); c.mtime = st?.mtimeMs || 0; c.size = st?.size ?? null; }
+  cands.sort(compareCandidates);
+  const preferred = file ? selectCanonicalCandidate(cands, { preferFile: file }) : null;
+  if (preferred && cands[0] !== preferred) cands = [preferred, ...cands.filter((c) => c !== preferred)];
   for (const c of cands) {
     const resolved = path.resolve(c.file);
     if (!roots.some((r) => resolved.startsWith(path.resolve(r) + path.sep))) continue; // containment (defence in depth)
-    const st = safeStat(c.file); c.mtime = st?.mtimeMs || Date.now(); c.size = st?.size ?? null;
     const parsed = await parseChatFile(c, { zstd, max, attachmentsDir });
     if (!parsed.messages.some((m) => m.role !== "system")) continue;
     const title = await resolveTitle(c, parsed);
@@ -1553,6 +1736,18 @@ export async function autoImportChats(store, dirs = {}, { roots = null, limit = 
     } catch { result.failed++; }
     if ((i + 1) % step === 0) await yieldToLoop();
   }
-  if (dirty) { try { store.save(); } catch { result.failed++; } }
+  // v2.4.2 R2-M16: the import only counts once it is on disk. A failed final save() is surfaced (ok: false + the error),
+  // never reported as `imported: N`.
+  if (dirty) {
+    try { store.save(); } catch (e) {
+      result.ok = false;
+      result.saveError = String(e?.message || e || "save failed").slice(0, 200);
+      result.unsaved = result.imported;
+      result.failed += result.imported;
+      result.imported = 0;
+      return result;
+    }
+  }
+  result.ok = true;
   return result;
 }

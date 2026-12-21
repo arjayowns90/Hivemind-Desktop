@@ -494,13 +494,13 @@ export function configureMcp({ mcpConfig = null, disallow = [], dataDir = undefi
 // short-lived HIVEMIND_BROWSER_TOKEN (accepted ONLY by /api/agent-browser/action + /snapshot, never the access token,
 // BG-02) before a CLI bee starts and revokes it as soon as that run ends, however it ends.
 let agentBrowserHook = null;
-/** hook: { mint({ scope, label }) -> { env: { HIVEMIND_BROWSER_TOKEN, HIVEMIND_BROWSER_URL, ... }, revoke() } } | null. */
+/** hook: { mint({ scope, label, tabKey }) -> { env: { HIVEMIND_BROWSER_TOKEN, HIVEMIND_BROWSER_URL, ... }, revoke() } } | null. */
 export function configureAgentBrowser(hook = null) { agentBrowserHook = hook && typeof hook.mint === "function" ? hook : null; return Boolean(agentBrowserHook); }
 /** Mint the run's browser env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
-export function mintRunBrowserEnv({ scope = null, label = "" } = {}) {
+export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = {}) {
   if (!agentBrowserHook) return { env: {}, revoke: () => {} };
   let minted = null;
-  try { minted = agentBrowserHook.mint({ scope, label }); } catch { minted = null; }
+  try { minted = agentBrowserHook.mint({ scope, label, ...(tabKey ? { tabKey } : {}) }); } catch { minted = null; }
   const env = {};
   for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
   let done = false;
@@ -1005,7 +1005,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, accountEnv = null } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1048,7 +1048,8 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   // v2.3 (BRW-04): a scoped browser token for this run only (revoked in finish() / on a failed spawn)
-  const browser = mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id });
+  // v2.4.2 (BRW-07): approvals stay per chat (browserScope); the agent tab is this bee's own (browserTabKey = bee:<workerId>)
+  const browser = mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id, tabKey: browserTabKey });
   // v2.4 Wave C2: a pooled account only adds its provider's config-dir variable; spawnTracked() still strips the access
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...sanitizeAccountEnv(accountEnv), ...browser.env };

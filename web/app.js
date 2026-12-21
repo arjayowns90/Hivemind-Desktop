@@ -6,7 +6,7 @@ import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_paint
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 import { api, esc, $, $$, bus, toast, providerColor, setProviderMeta, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
-import { capabilityPickerHtml, routedPillHtml } from "./capability_picker.js";
+import { capabilityPickerHtml, routedPillHtml, capPickTarget } from "./capability_picker.js";
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
@@ -42,6 +42,7 @@ import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide camera-lens 
 import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work / Stop Work timers
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
+import { stateRefreshSeq, compactStateUrl, threadMessagesComplete, completeThreadIds, mergeLoadedMessages } from "./state_refresh.js"; // v2.4.2 DAT-08
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { createFirstLaunchSetup, shouldAutoOpenSetup } from "./first_launch_setup.js"; // v1.3.18 First-Time Launch / Quick Setup
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
@@ -180,6 +181,7 @@ const board = createBoard($("#view-board"), {
   getHives: () => ({ projects: S.st?.projects || [], threads: S.st?.threads || [], messages: S.st?.messages || {}, activeProjectId: S.st?.activeProjectId || null,
     planned: { ...hivePlanned.map, ...(S.st?.activeProjectId && S.planned?.current ? { [S.st.activeProjectId]: S.planned.current } : {}) } }),
   onSelectProject: (id) => { if (id && id !== S.st?.activeProjectId) selectProject(id).then(() => board.refresh()); },
+  loadWorker: (id) => api(`/api/workers/${encodeURIComponent(id)}`).then((r) => r?.worker || null), // v2.4.2 DAT-08: full bee output on demand
 });
 // v2.0.0 Int 4A: Graph | Kanban toggle (defaults to Graph; dropping a card on Done always asks first).
 try { attachBoardKanbanToggle($("#view-board"), { getCards: () => workersToKanbanCards((S.st?.workers || []).filter((w) => !S.st?.activeProjectId || (S.st.threads || []).find((t) => t.id === w.threadId)?.projectId === S.st.activeProjectId)),
@@ -1303,6 +1305,7 @@ function createChatPane(id) {
 function renderChatPane(id, force = false) {
   const cp = chatPanes.get(id); if (!cp) return;
   const tid = threadOfPane(id); const th = S.st?.threads?.find((x) => x.id === tid);
+  if (!threadMessagesLoaded(tid)) { cp.sig = ""; cp.el.querySelector(".cp-list").innerHTML = `<div class="muted" data-chat-loading>Loading chat…</div>`; ensureThreadMessages(tid); return; } // v2.4.2 DAT-08
   const msgs = S.st?.messages?.[tid] || [];
   const latestChoiceId = isChoiceReadOnly(th) ? null : latestChoiceCardId(msgs);
   const choiceSig = msgs.map((m) => (m?.meta?.questions ? `${m.id}:${m.meta.questions.status}:${m.meta.questions.summary || ""}` : m?.meta?.stepChecklist ? `${m.id}:steps` : "")).filter(Boolean).join(",");
@@ -1824,6 +1827,8 @@ let chatRendered = { threadId: null, count: 0, sigs: [] };
 function renderChat(force = false) {
   renderWatchAgent(); // v2.4.1: the pill follows the thread in view
   const list = $("#chatList");
+  // v2.4.2 DAT-08: an inactive thread from a compact snapshot holds only a tail; never render (or index) a partial list
+  if (S.threadId && !threadMessagesLoaded(S.threadId)) { list.innerHTML = `<div class="muted" data-chat-loading>Loading chat…</div>`; ensureThreadMessages(S.threadId); return; }
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
   const thr = currentThread();
   const latestChoiceId = isChoiceReadOnly(thr) ? null : latestChoiceCardId(msgs);
@@ -2808,7 +2813,9 @@ function transcriptHtml(m) {
 }
 function splitThread(t, { focus = true } = {}) {
   const th = S.st?.threads?.find((x) => x.id === t.id) || t;
-  sidePreview.showThread({ id: th.id, title: th.title, html: (S.st?.messages?.[th.id] || []).map(transcriptHtml).join("") });
+  const loaded = threadMessagesLoaded(th.id); // v2.4.2 DAT-08: a compact snapshot's inactive thread loads on demand
+  if (!loaded) ensureThreadMessages(th.id);
+  sidePreview.showThread({ id: th.id, title: th.title, html: loaded ? (S.st?.messages?.[th.id] || []).map(transcriptHtml).join("") : `<div class="muted" data-chat-loading>Loading chat…</div>` });
   if (focus) setTab("chat");
 }
 async function goToThread(id) {
@@ -4018,10 +4025,12 @@ async function sendInner({ now = false, batchApproved = null } = {}) {
     const sentAtt = [...S.attachments]; // snapshot: files added while the request / picker is open stay queued
     const localFiles = outgoingLocalFiles(sentAtt);
     const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(batchOk ? { batchApproved: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt), ...(localFiles.length ? { localFiles } : {}) };
-    const sent = await api(`/api/threads/${S.threadId}/message`, payload);
+    const sendThreadId = S.threadId; // v2.4.2 (M9): pinned BEFORE the await — the picker / afterSent never follow a thread switch
+    const sendComposerText = composer.value;
+    const sent = await api(`/api/threads/${sendThreadId}/message`, payload);
     // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
-    if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: composer.value, attachments: sentAtt }); return; }
-    await afterSent(sent, sentAtt, { sentDraft });
+    if (sent?.needsChoice) { openCapPicker({ threadId: sendThreadId, payload, choice: sent.choice, composerText: sendComposerText, attachments: sentAtt }); return; }
+    await afterSent(sent, sentAtt, { sentDraft, threadId: sendThreadId, keepComposer: S.threadId !== sendThreadId });
   } catch (e) { toast(e.message, { error: true }); }
 }
 /** v1.2.26 audit R4: the composer text after a send resolved. Unchanged -> cleared. The user kept typing after Enter
@@ -4035,12 +4044,12 @@ function composerAfterSend(sentDraft) {
   return now;
 }
 /** After a message was accepted: toasts, clear the composer + its attachments, refresh and scroll. */
-async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null } = {}) {
+async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null, threadId = S.threadId } = {}) {
   // v2.2.1: clear visible warning badge/notice when manual routing overrides a SAVE or capped model (no extra click).
   if (sent?.routed?.saveOverride) toast(`⚠ Manual override — running on ${sent.routed.providerLabel || sent.routed.providerId || "SAVE model"} (SAVE / capped)`, { ms: 3400 });
-  if (sent?.now && sent.mode !== "idle") { chatNotice(sentNowToast(sent)); loadQueue(S.threadId); }
+  if (sent?.now && sent.mode !== "idle") { chatNotice(sentNowToast(sent)); loadQueue(threadId); }
   // v1.2.5: Queen busy on this thread -> the message waits in its queue (chip above the composer)
-  if (sent?.queued) { const dm = currentThread()?.directModel; chatNotice(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`); loadQueue(S.threadId); }
+  if (sent?.queued) { const dm = currentThread()?.directModel; chatNotice(`${sent.routed ? sent.routed.providerLabel : dm ? dm.label || "This model" : "Queen Bee"} is busy — message queued (#${sent.position})`); loadQueue(threadId); }
   if (!keepComposer) { composer.value = composerAfterSend(sentDraft); composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
   S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); $("#slashPop").hidden = true; autosizeComposer();
   await refreshState();
@@ -4080,12 +4089,17 @@ function closeCapPicker({ restore = false } = {}) {
 }
 async function resolveCapPicker(capabilityChoice) {
   const p = S.capPick; if (!p || p.busy) return;
+  // v2.4.2 (M9): the answer goes ONLY to the chat the message was typed in (p.threadId, pinned before every await);
+  // a gone chat aborts with a notice instead of silently posting into whatever thread is focused now.
+  const target = capPickTarget(p, { currentThreadId: S.threadId, threads: S.st?.threads || null });
+  if (!target.ok) { closeCapPicker({ restore: !target.switched }); toast("Send cancelled — the chat this message belonged to is gone", { error: true, ms: 3000 }); return; }
+  const origThreadId = target.threadId;
   p.busy = true; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = true; });
   try {
-    const sent = await api(`/api/threads/${p.threadId}/message`, { ...p.payload, capabilityChoice });
+    const sent = await api(`/api/threads/${origThreadId}/message`, { ...p.payload, capabilityChoice });
     closeCapPicker();
-    const sameText = composer.value.trim() === String(p.composerText || "").trim();
-    await afterSent(sent, p.attachments, { keepComposer: p.keepComposer || !sameText });
+    const sameText = S.threadId === origThreadId && composer.value.trim() === String(p.composerText || "").trim();
+    await afterSent(sent, p.attachments, { threadId: origThreadId, keepComposer: p.keepComposer || !sameText });
   } catch (e) {
     p.busy = false; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = false; });
     toast(e.message, { error: true });
@@ -5179,9 +5193,45 @@ function syncMetricsBtn() {
 const idleWork = new Map();
 function whenIdle(key, fn) { if (isResizing()) { idleWork.set(key, fn); return; } fn(); }
 onResizeEnd(() => { const fns = [...idleWork.values()]; idleWork.clear(); for (const fn of fns) { try { fn(); } catch (e) { console.warn("[resize] deferred", e); } } });
+/** v2.4.2 DAT-08: threads whose FULL message list the compact /api/state must ship (main chat, chat panes, side preview). */
+function openThreadIds() {
+  const ids = [S.threadId];
+  try { for (const id of chatPanes.keys()) ids.push(threadOfPane(id)); } catch { /* panes not set up yet */ }
+  try { if (sidePreview.mode === "thread") ids.push(sidePreview.threadId); } catch { /* side preview not set up yet */ }
+  return ids.filter(Boolean);
+}
+/** v2.4.2 DAT-08: does the client hold this thread's complete message list (else load it with ensureThreadMessages)? */
+function threadMessagesLoaded(tid) { return threadMessagesComplete(S.st, S.fullThreads, tid); }
+/** v2.4.2 DAT-08: load one inactive thread's full message list on demand (GET /api/threads/:id/messages), then re-render it. */
+function ensureThreadMessages(tid) {
+  if (!tid || threadMessagesLoaded(tid)) return Promise.resolve(false);
+  const loads = (S.threadLoads ||= new Map());
+  if (loads.has(tid)) return loads.get(tid);
+  const p = api(`/api/threads/${encodeURIComponent(tid)}/messages`).then((list) => {
+    if (!Array.isArray(list) || !S.st?.messages) return false;
+    S.st.messages[tid] = mergeLoadedMessages(list, S.st.messages[tid]);
+    S.fullThreads?.add(tid);
+    if (tid === S.threadId) { S.autoReadLastTid = null; S.aiHeadLastTid = null; unseenFrom.delete(tid); renderChat(true); } // re-baseline: old history is not "new"
+    for (const id of chatPanes.keys()) if (threadOfPane(id) === tid) renderChatPane(id, true);
+    if (sidePreview.mode === "thread" && sidePreview.threadId === tid) { const t = S.st.threads.find((x) => x.id === tid); if (t) splitThread(t, { focus: false }); }
+    return true;
+  }).catch(() => false).finally(() => loads.delete(tid));
+  loads.set(tid, p);
+  return p;
+}
 async function refreshState() {
-  let st; try { st = await api("/api/state"); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
+  const reqSeq = stateRefreshSeq.next(); // v2.4.2 DAT-08: sequence guard
+  let st; try { st = await api(compactStateUrl(openThreadIds())); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
+  if (!stateRefreshSeq.accept(reqSeq)) return; // an older, slower snapshot never overwrites a newer one already applied
   if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
+  if (st?.compact) { // keep an open thread's full list when this snapshot was requested before it opened
+    const full = completeThreadIds(st); // fixed per snapshot: a live SSE insert into a tail never makes it look complete
+    for (const tid of openThreadIds()) {
+      if (full.has(tid) || !Array.isArray(S.st?.messages?.[tid]) || !threadMessagesLoaded(tid) || !Array.isArray(st.messages?.[tid])) continue;
+      st.messages[tid] = mergeLoadedMessages(S.st.messages[tid], st.messages[tid]); full.add(tid);
+    }
+    S.fullThreads = full;
+  } else S.fullThreads = null;
   S.st = st;
   setProviderMeta(st.providerMeta); // v2.2.2 SET-05: provider labels / colors from the single server table
   spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
@@ -5303,6 +5353,7 @@ function connect() {
   on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.url || d?.title || "a page"} in the built-in Browser`, { ms: 2400 }); });
   // v2.3 (BRW-03/04): agent browsing runs on the ONE signed-in native Browser; approvals are inline chat cards
   on("agent_browser_request", (d) => answerAgentBrowser(d));
+  on("agent_tab_release", (d) => { try { browserPanel.releaseAgentTab(d?.tabId); } catch (e) { console.warn("[browser] agent tab release", e); } }); // v2.4.2 (BRW-07)
   on("agent_browser_approval", (c) => { if (!c?.approvalId) return; S.browserApprovals.set(c.approvalId, c); renderChat(); if (!POPOUT) toast(`${(AB_KIND[c.kind] || AB_KIND.origin)[0]} ${c.label || "A bee"} is waiting for your OK in chat`, { ms: 3200 }); });
   on("agent_browser_approval_resolved", (d) => { if (S.browserApprovals.delete(d?.approvalId)) renderChat(); });
   on("agent_browser_active", (d) => { if (S.watchAgent.apply(d)) renderWatchAgent(); }); // v2.4.1 Watch Agent pill
@@ -5764,6 +5815,7 @@ function emergencyLayoutReset() {
 /** v1.2.5: open a Ctrl+K message hit: its thread in the main chat, scrolled to (and briefly highlighting) the message. */
 async function jumpToMessage(r) {
   await goToThread(r.threadId);
+  await ensureThreadMessages(r.threadId); // v2.4.2 DAT-08
   const msgs = S.st?.messages?.[r.threadId] || [];
   const byId = r.messageId ? msgs.findIndex((m) => m.id === r.messageId) : -1;
   const mi = byId >= 0 ? byId : r.messageIndex;

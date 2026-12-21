@@ -1581,6 +1581,15 @@ struct DownloadMeta<'a> {
 }
 
 #[cfg(windows)]
+/// v2.4.2 (DAT-07): at most one live download "progress" UI event per this many ms; state changes
+/// (done / failed / interrupted) always go out at once through the StateChanged handler.
+const DOWNLOAD_PROGRESS_MIN_INTERVAL_MS: u64 = 250;
+
+/// Pure throttle decision for download progress events (unit-tested).
+fn download_progress_due(last: Option<Instant>, now: Instant) -> bool {
+    last.map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(DOWNLOAD_PROGRESS_MIN_INTERVAL_MS))
+}
+
 unsafe fn wire_download_operation(app: &AppHandle, op: &ICoreWebView2DownloadOperation, meta: DownloadMeta<'_>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
@@ -1614,8 +1623,14 @@ unsafe fn wire_download_operation(app: &AppHandle, op: &ICoreWebView2DownloadOpe
         url.to_string(),
         path.to_string(),
     );
+    let last_progress: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
     let progress = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
         let Some(op) = op else { return Ok(()) };
+        let now = Instant::now();
+        if !download_progress_due(last_progress.get(), now) {
+            return Ok(()); // throttled: the UI only needs ~4 progress updates a second
+        }
+        last_progress.set(Some(now));
         let (mut recv, mut tot) = (0i64, 0i64);
         let _ = op.BytesReceived(&mut recv);
         let _ = op.TotalBytesToReceive(&mut tot);
@@ -3940,6 +3955,15 @@ mod tests {
         assert_eq!(popup_policy("https://ads.example.com/pop", true, PORT, PopupPolicyMode::Block), Popup::Deny);
         assert_eq!(popup_policy("about:blank", false, PORT, PopupPolicyMode::Block), Popup::Deny);
         assert_eq!(popup_policy("https://accounts.google.com/o/oauth2/auth", true, PORT, PopupPolicyMode::Block), Popup::Window);
+    }
+
+    #[test]
+    fn download_progress_events_are_throttled() {
+        let t0 = Instant::now();
+        assert!(download_progress_due(None, t0), "the first progress tick always goes out");
+        assert!(!download_progress_due(Some(t0), t0 + Duration::from_millis(DOWNLOAD_PROGRESS_MIN_INTERVAL_MS - 1)));
+        assert!(download_progress_due(Some(t0), t0 + Duration::from_millis(DOWNLOAD_PROGRESS_MIN_INTERVAL_MS)));
+        assert!(!download_progress_due(Some(t0 + Duration::from_millis(5)), t0), "a clock step back never floods");
     }
 
     #[test]

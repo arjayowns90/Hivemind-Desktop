@@ -55,6 +55,33 @@ export function groupHistoryByDay(items, now = Date.now()) {
 /**
  * Create the Chrome-parity data & drawer controller attached to a Browser panel root.
  */
+/** v2.4.2 (DAT-07): download states sent to the server (and so to disk); "progress" ticks stay client-side. */
+export const PERSISTED_DOWNLOAD_STATES = Object.freeze(["started", "paused", "resumed", "done", "failed", "canceled"]);
+export const shouldPersistDownload = (state) => PERSISTED_DOWNLOAD_STATES.includes(state || "started");
+/** How long a page's visits wait for the matching "loaded" / "title" visit before one history POST goes out. */
+export const VISIT_COALESCE_MS = 400;
+
+/**
+ * v2.4.2 (DAT-07): coalesce rapid visits of the same URL (a page load reports its title, then "loaded"). push() resolves
+ * the LAST visit of a burst with the merged { url, title, favicon } and every earlier one with null.
+ */
+export function createVisitCoalescer({ delayMs = VISIT_COALESCE_MS, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  const pending = new Map(); // url -> { visit, resolve, timer }
+  return {
+    push(v) {
+      const url = String(v?.url || "");
+      const prev = pending.get(url);
+      if (prev) { clearTimer(prev.timer); prev.resolve(null); }
+      const visit = { url, title: v?.title || prev?.visit.title || "", favicon: v?.favicon || prev?.visit.favicon || "" };
+      return new Promise((resolve) => {
+        const timer = setTimer(() => { pending.delete(url); resolve(visit); }, delayMs);
+        pending.set(url, { visit, resolve, timer });
+      });
+    },
+    get size() { return pending.size; },
+  };
+}
+
 export function createBrowserData(root, {
   api, apiPatch, apiDelete, withToken, esc, toast, native = null, pickFolder = null,
   getTabs, getActiveTab, onNavigate, onOpenTab, onSwitchTab, onDownloadAction, onSettingsApplied, onFind, onOverlayChange, onDownloadsChange, onPositionOmnibox,
@@ -718,6 +745,8 @@ export function createBrowserData(root, {
     return settings.pageBarDocking !== false;
   }
 
+  const visitCoalescer = createVisitCoalescer(); // v2.4.2 (DAT-07)
+
   return {
     loadAll,
     get loaded() { return loaded; },
@@ -755,8 +784,11 @@ export function createBrowserData(root, {
     },
     async recordVisit({ url, title, favicon, isPrivate }) {
       if (isPrivate || !url || !/^https?:\/\//i.test(url)) return;
+      // v2.4.2 (DAT-07): a page load's "title" + "loaded" visits of the same URL coalesce into ONE history POST
+      const merged = await visitCoalescer.push({ url, title, favicon });
+      if (!merged) return; // folded into a newer pending visit of the same page
       try {
-        const res = await api("/api/browser-data/history", { url, title, favicon, private: false });
+        const res = await api("/api/browser-data/history", { url: merged.url, title: merged.title, favicon: merged.favicon, private: false });
         if (res?.item) {
           history = [res.item, ...history.filter((h) => h.id !== res.item.id && h.url !== res.item.url)].slice(0, 5000);
           if (activeDrawer === "history") renderDrawer();
@@ -782,7 +814,8 @@ export function createBrowserData(root, {
       else downloads.unshift(row);
       onDownloadsChange?.(activeDownloadStats());
       if (activeDrawer === "downloads") renderDrawer();
-      if (!isPrivate) {
+      // v2.4.2 (DAT-07): live progress ticks stay in memory for the UI; only start / state changes reach the server
+      if (!isPrivate && shouldPersistDownload(row.state)) {
         api("/api/browser-data/downloads", { ...row, private: false }).catch(() => {});
       }
     },

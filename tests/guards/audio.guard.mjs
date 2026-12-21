@@ -5,7 +5,7 @@ import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors", "audio:anchor-same-device-recovery"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -96,6 +96,9 @@ export async function run(ctx) {
     const te = lvl.indexOf("tapElement(el)");
     const teBody = te >= 0 ? blockAfter(lvl, lvl.indexOf("{", te)) : "";
     if (te < 0 || !/state !== "running"\) return null/.test(teBody)) lv.push("web/voice_level.js: tapElement() must refuse to route an element while the context is not running");
+    const rs = lvl.indexOf("reset() {");
+    const rsBody = rs >= 0 ? blockAfter(lvl, lvl.indexOf("{", rs)) : "";
+    if (!/scheduleIdleSuspend\(\);/.test(rsBody)) lv.push("web/voice_level.js: reset() must schedule the idle AudioContext suspend (v2.4.2 M12)");
   }
   if (!/outLevel\.tapStream\(/.test(voice) || !/outLevel\.tapElement\(/.test(voice) || !/onboundary[\s\S]{0,160}outLevel\.pulseWord\(/.test(voice)) lv.push("web/voice.js: every voice engine must feed the output meter (tapStream / tapElement / onboundary pulseWord)");
   if (/setAudio\(\s*[^)]*\b0\.\d+\s*:/.test(app) || !/head\.setAudio\(level\)/.test(app)) lv.push("web/app.js: head.setAudio() must use voice.getOutputLevel(), never a hardcoded constant");
@@ -133,5 +136,17 @@ export async function run(ctx) {
   need(mx, /const ANCHOR_KINDS: \[SessionKind; 2\] = \[SessionKind::Main, SessionKind::Browser\]/, "both sliders (Main + Browser) get an anchor");
   if (!/self\.open_anchors\(\);\s*\}/.test(code)) mx.push(`${FILE}: rescan() (device events / Rescan) must (re)open the anchors`);
   out.push(verdict("audio:mixer-icon-and-anchors", mx));
+
+  // AUD-08 (v2.4.2): an anchor that disconnects on the SAME default device is reopened at once (capped, backed off)
+  const rec = [];
+  need(rec, /Msg::Forget\(key\) => brander\.forget_and_recover\(&key\)/, "Msg::Forget must go through forget_and_recover() (anchor slots recover)");
+  const far = (() => { const i = code.search(/\n\s*fn forget_and_recover\(/); return i >= 0 ? blockAfter(code, code.indexOf("{", i)) : ""; })();
+  if (!/if self\.forget\(key\) \{\s*self\.open_anchors\(\);/.test(far)) rec.push(`${FILE}: forget_and_recover() must reopen a disconnected anchor slot right away`);
+  if (anchors && (!/self\.anchor_recovery\.plan\(&id, self\.anchors\.len\(\), now_ms\)/.test(anchors) || !/AnchorStep::ReopenMissing => \{\}/.test(anchors) || !/AudioSessionStateExpired/.test(anchors))) rec.push(`${FILE}: open_anchors() must check anchor liveness and reopen missing slots on the same device through AnchorRecovery`);
+  if (/id == self\.anchor_device && self\.anchors\.len\(\) == ANCHOR_KINDS\.len\(\)/.test(anchors)) rec.push(`${FILE}: the old same-device early return is back (a disconnected anchor would stay missing)`);
+  need(rec, /pub\(crate\) const ANCHOR_REOPEN_MAX_ATTEMPTS: u32 = [1-9]\d?;/, "same-device reopens must be capped (ANCHOR_REOPEN_MAX_ATTEMPTS)");
+  need(rec, /attempts >= ANCHOR_REOPEN_MAX_ATTEMPTS \{\s*return AnchorStep::GiveUp;/, "AnchorRecovery::plan() must give up after the cap (no busy-spin)");
+  if (!/fn same_device_anchor_reopens_after_disconnect_with_backoff_and_cap\(/.test(full)) rec.push(`${FILE}: the same-device anchor recovery unit test is missing`);
+  out.push(verdict("audio:anchor-same-device-recovery", rec));
   return out;
 }

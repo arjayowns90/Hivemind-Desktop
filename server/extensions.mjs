@@ -235,8 +235,22 @@ export function discoverSkills({ homeDir = os.homedir(), dataDir = null, project
 
 /** v1.2.15: Hivemind Desktop's own global rules file (<dataDir>/rules.md), highest priority. */
 export const HMD_RULES_FILE = "rules.md";
-/** v1.2.15: cap of the rule text injected into the Queen's context (all files together, deduplicated). */
-export const RULES_TEXT_CAP = 10_000;
+/**
+ * v1.2.15 / v2.4.2 (H5): cap of the rule text injected into the Queen's context (all files together, deduplicated).
+ * 32K chars sits well inside every CLI's 64-256 KB single-turn byte cap (real profiles already passed the old 10K).
+ */
+export const RULES_TEXT_CAP = 32_000;
+/**
+ * v2.4.2 (H5): budget priority when rules do not fit. Project rules (AGENTS.md / CLAUDE.md) come FIRST, then the
+ * Hivemind rules.md, then inherited global CLI rule files - so a big global file can never silently cut project rules.
+ * (The text keeps discovery order; only the space is allocated by this priority.)
+ */
+export const RULE_SCOPE_PRIORITY = Object.freeze({ project: 0, global: 1, user: 2 });
+/** Room reserved per file for an explicit truncation marker. */
+const RULE_MARK_RESERVE = 200;
+const rulePriority = (r) => RULE_SCOPE_PRIORITY[r?.scope] ?? (r?.source === "project" ? 0 : r?.source === "hivemind" ? 1 : 2);
+/** `…[rules truncated: N chars omitted from <file>]` */
+export const rulesTruncatedMarker = (n, file) => `…[rules truncated: ${Number(n).toLocaleString("en-US")} chars omitted from ${String(file || "rules").slice(0, 120)}]`;
 /** v1.2.15: biggest rule file ever read (bigger files are skipped, never half-parsed into a prompt). */
 export const RULE_FILE_MAX = 256 * 1024;
 
@@ -292,30 +306,62 @@ function freshParagraphs(raw, seen) {
 }
 
 /**
- * v1.2.15: the TEXT of every enabled rule file (priority order), deduplicated (identical files and identical
- * paragraphs from different files are kept once - e.g. a rules.md imported from CLAUDE.md does not repeat it; repeats
- * inside one file and structural lines like --- or ``` fences are kept) and capped at `cap` chars.
- * Returns { text, hash (sha256 hex, 16 chars), files: [{ id, label, path, chars }], truncated } - text "" when none.
+ * v1.2.15 / v2.4.2 (H5): the TEXT of every enabled rule file (discovery order), deduplicated (identical files and
+ * identical paragraphs from different files are kept once - the HIGHER-priority file keeps a shared paragraph; repeats
+ * inside one file and structural lines like --- or ``` fences are kept) and capped at `cap` chars. Space is allocated
+ * project rules first (RULE_SCOPE_PRIORITY); whatever does not fit is cut from the lowest-priority files and replaced
+ * by an explicit rulesTruncatedMarker() line - never a silent slice.
+ * Returns { text, hash (sha256 hex, 16 chars), files: [{ id, label, path, chars }], truncated, omitted: [{ id, label,
+ * path, omittedChars }] } - text "" when none. `sections` (non-enumerable) lets fitRulesSections() re-fit a smaller cap.
  */
 export function loadRulesText(rules, { cap = RULES_TEXT_CAP } = {}) {
-  const seen = new Set(); const files = []; const parts = []; let used = 0; let truncated = false;
-  for (const r of (rules || []).filter((x) => x && x.enabled !== false)) {
+  const list = (rules || []).filter((x) => x && x.enabled !== false);
+  const ordered = list.map((r, order) => ({ r, order, rank: rulePriority(r) })).sort((a, b) => a.rank - b.rank || a.order - b.order);
+  const seen = new Set(); const sections = [];
+  for (const { r, order, rank } of ordered) {
     if (Number(r.bytes) > RULE_FILE_MAX) continue;
-    const raw = readText(r.path);
+    const raw = readText(r.path, RULE_FILE_MAX);
     if (raw == null) continue;
     const keep = freshParagraphs(raw, seen);
     if (!keep.length) continue;
-    const head = `### ${r.label || r.name} (${r.path})`;
-    let body = keep.join("\n\n").trim();
-    const room = cap - used - head.length - 2;
-    if (room < 200) { truncated = true; break; }
-    if (body.length > room) { body = `${body.slice(0, room - 24).trimEnd()}\n…[truncated]`; truncated = true; }
-    parts.push(`${head}\n${body}`); used += head.length + body.length + 2;
-    files.push({ id: r.id, label: r.label || r.name, path: r.path, chars: body.length });
-    if (truncated) break;
+    const label = r.label || r.name;
+    sections.push({ id: r.id, label, path: r.path, file: path.basename(String(r.path || label)), rank, order, head: `### ${label} (${r.path})`, body: keep.join("\n\n").trim() });
+  }
+  return fitRulesSections(sections, cap);
+}
+
+/** v2.4.2 (H5): fit prepared rule sections into `cap` chars by priority (see loadRulesText); used for worker caps too. */
+export function fitRulesSections(sections, cap = RULES_TEXT_CAP) {
+  const secs = Array.isArray(sections) ? sections : [];
+  const total = secs.reduce((n, x) => n + x.head.length + 1 + x.body.length + 2, 0);
+  const budget = total <= cap ? cap : Math.max(0, cap - RULE_MARK_RESERVE * secs.length);
+  const alloc = new Map(); let used = 0;
+  for (const x of [...secs].sort((a, b) => a.rank - b.rank || a.order - b.order)) {
+    const room = budget - used - x.head.length - 3;
+    let body = x.body;
+    if (room < 200) body = "";
+    else if (body.length > room) {
+      const nl = body.lastIndexOf("\n", room);
+      body = body.slice(0, nl > room * 0.6 ? nl : room).trimEnd();
+    }
+    if (body) used += x.head.length + 3 + body.length;
+    alloc.set(x, body);
+  }
+  const parts = []; const files = []; const omitted = [];
+  for (const x of [...secs].sort((a, b) => a.order - b.order)) {
+    const body = alloc.get(x) || "";
+    const lost = x.body.length - body.length;
+    const mark = lost > 0 ? rulesTruncatedMarker(lost, x.file || x.label) : "";
+    if (lost > 0) omitted.push({ id: x.id, label: x.label, path: x.path, omittedChars: lost });
+    if (body) {
+      parts.push(`${x.head}\n${body}${mark ? `\n${mark}` : ""}`);
+      files.push({ id: x.id, label: x.label, path: x.path, chars: body.length });
+    } else if (mark) parts.push(mark);
   }
   const text = parts.join("\n\n");
-  return { text, hash: text ? crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16) : null, files, truncated };
+  const out = { text, hash: text ? crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16) : null, files, truncated: omitted.length > 0, omitted };
+  Object.defineProperty(out, "sections", { value: secs, enumerable: false });
+  return out;
 }
 
 /** v1.2.15: read <dataDir>/rules.md ("" when missing). */

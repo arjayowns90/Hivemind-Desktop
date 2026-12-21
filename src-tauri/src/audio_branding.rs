@@ -126,6 +126,91 @@ pub(crate) fn mixer_icon_path(data_dir: Option<&std::path::Path>, exe: &std::pat
 /// slider's grouping GUID as the anchor's session GUID keeps both anchors distinct within our process.
 pub(crate) const ANCHOR_KINDS: [SessionKind; 2] = [SessionKind::Main, SessionKind::Browser];
 
+/// v2.4.2 (AUD-08): consecutive same-device anchor reopen attempts before the worker waits for the next device event.
+pub(crate) const ANCHOR_REOPEN_MAX_ATTEMPTS: u32 = 5;
+/// v2.4.2 (AUD-08): backoff between same-device reopen attempts: 0, 250 ms, 500 ms, 1 s, 2 s ... capped at 30 s.
+pub(crate) const ANCHOR_REOPEN_BASE_MS: u64 = 250;
+pub(crate) const ANCHOR_REOPEN_MAX_BACKOFF_MS: u64 = 30_000;
+/// v2.4.2 (AUD-08): anchors that stayed up this long since the last reopen count as healthy again (attempts reset).
+pub(crate) const ANCHOR_REOPEN_HEALTHY_MS: u64 = 60_000;
+
+/// What `open_anchors()` should do now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnchorStep {
+    /// Both anchors are open on the current default endpoint.
+    Keep,
+    /// The default endpoint changed: close everything and open both anchors there.
+    ReopenAll,
+    /// Same endpoint, but an anchor disconnected (audio service restart, format change, exclusive mode): reopen
+    /// only the missing slot(s) right now, WITHOUT waiting for a device switch.
+    ReopenMissing,
+    /// Same endpoint, still inside the backoff window: the next worker event retries (no timer, no poll).
+    Defer,
+    /// Too many failed reopens in a row: wait for a device event (`Rescan` resets) so a dead service never spins.
+    GiveUp,
+}
+
+/// v2.4.2 (AUD-08): pure, platform-independent recovery policy for the two silent anchors (unit-tested below).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AnchorRecovery {
+    device: String,
+    attempts: u32,
+    last_attempt_ms: Option<u64>,
+}
+
+impl AnchorRecovery {
+    pub(crate) fn backoff_ms(attempts: u32) -> u64 {
+        if attempts == 0 {
+            0
+        } else {
+            (ANCHOR_REOPEN_BASE_MS << (attempts - 1).min(16)).min(ANCHOR_REOPEN_MAX_BACKOFF_MS)
+        }
+    }
+
+    fn effective_attempts(&self, now_ms: u64) -> u32 {
+        match self.last_attempt_ms {
+            Some(last) if now_ms.saturating_sub(last) >= ANCHOR_REOPEN_HEALTHY_MS => 0,
+            _ => self.attempts,
+        }
+    }
+
+    /// Decide from the current default endpoint id and how many anchors are still open (and alive).
+    pub(crate) fn plan(&self, device: &str, open: usize, now_ms: u64) -> AnchorStep {
+        if device != self.device {
+            return AnchorStep::ReopenAll;
+        }
+        if open >= ANCHOR_KINDS.len() {
+            return AnchorStep::Keep;
+        }
+        let attempts = self.effective_attempts(now_ms);
+        if attempts >= ANCHOR_REOPEN_MAX_ATTEMPTS {
+            return AnchorStep::GiveUp;
+        }
+        match self.last_attempt_ms {
+            Some(last) if attempts > 0 && now_ms.saturating_sub(last) < Self::backoff_ms(attempts) => AnchorStep::Defer,
+            _ => AnchorStep::ReopenMissing,
+        }
+    }
+
+    /// An (re)open attempt is about to run on `device`.
+    pub(crate) fn note_attempt(&mut self, device: &str, now_ms: u64) {
+        if device != self.device {
+            self.device = device.to_string();
+            self.attempts = 0;
+        } else {
+            self.attempts = self.effective_attempts(now_ms);
+        }
+        self.attempts = self.attempts.saturating_add(1);
+        self.last_attempt_ms = Some(now_ms);
+    }
+
+    /// A real device event (`Rescan`): give the anchors a fresh set of attempts.
+    pub(crate) fn reset(&mut self) {
+        self.attempts = 0;
+        self.last_attempt_ms = None;
+    }
+}
+
 /// One row of a process snapshot. `created` is the process creation time (FILETIME ticks); 0 = unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProcEntry {
@@ -219,7 +304,7 @@ pub(crate) fn note_browser_process(_pid: u32) {}
 
 #[cfg(windows)]
 mod imp {
-    use super::{brand_plan, classify, descendants, mixer_icon_path, ProcEntry, SessionKind, ANCHOR_KINDS};
+    use super::{brand_plan, classify, descendants, mixer_icon_path, AnchorRecovery, AnchorStep, ProcEntry, SessionKind, ANCHOR_KINDS};
     use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Mutex;
@@ -299,6 +384,7 @@ mod imp {
     struct Anchor {
         kind: SessionKind,
         key: String,
+        control: IAudioSessionControl,
         _client: IAudioClient,
     }
 
@@ -437,6 +523,9 @@ mod imp {
         /// The two silent anchors and the default render endpoint they were opened on.
         anchors: Vec<Anchor>,
         anchor_device: String,
+        /// v2.4.2 (AUD-08): same-device anchor recovery (attempt cap + backoff) and the worker's monotonic clock.
+        anchor_recovery: AnchorRecovery,
+        started: std::time::Instant,
         tree: HashSet<u32>,
         procs: HashMap<u32, ProcEntry>,
         icon_path: String,
@@ -465,6 +554,8 @@ mod imp {
                 watches: HashMap::new(),
                 anchors: Vec::new(),
                 anchor_device: String::new(),
+                anchor_recovery: AnchorRecovery::default(),
+                started: std::time::Instant::now(),
                 tree: HashSet::new(),
                 procs: HashMap::new(),
                 icon: HSTRING::from(icon_path.as_str()),
@@ -485,10 +576,22 @@ mod imp {
             }
         }
 
-        /// Undo one watch (session disconnected / expired, or its anchor is being replaced).
-        fn forget(&mut self, key: &str) {
+        /// Undo one watch (session disconnected / expired, or its anchor is being replaced). Returns true when the
+        /// key was one of our silent anchors (its slot is now missing).
+        fn forget(&mut self, key: &str) -> bool {
             if let Some((session, events)) = self.watches.remove(key) {
                 let _ = unsafe { session.UnregisterAudioSessionNotification(&events) };
+            }
+            let before = self.anchors.len();
+            self.anchors.retain(|a| a.key != key);
+            self.anchors.len() != before
+        }
+
+        /// v2.4.2 (AUD-08): `Msg::Forget`. An anchor that disconnected on the SAME device (audio service restart,
+        /// sample-rate change, exclusive-mode takeover) is reopened at once instead of waiting for a device switch.
+        fn forget_and_recover(&mut self, key: &str) {
+            if self.forget(key) {
+                self.open_anchors();
             }
         }
 
@@ -502,8 +605,9 @@ mod imp {
         }
 
         /// Keep one silent, never-started anchor session per slider on the CURRENT default render endpoint, so both
-        /// sliders stay listed even when nothing plays. Reopened only when the default endpoint changes (or none are
-        /// open); otherwise the existing anchors are just re-branded.
+        /// sliders stay listed even when nothing plays. All are reopened when the default endpoint changes; on the
+        /// SAME endpoint a disconnected / expired anchor slot is reopened alone (v2.4.2 AUD-08, `AnchorRecovery`
+        /// caps and backs off the attempts); otherwise the existing anchors are just re-branded.
         fn open_anchors(&mut self) {
             // SAFETY: plain COM calls; every failure leaves the anchors closed until the next device event.
             let default = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole) }.ok();
@@ -512,11 +616,27 @@ mod imp {
                 return;
             };
             let id = unsafe { device.GetId() }.map(take).unwrap_or_default();
-            if !id.is_empty() && id == self.anchor_device && self.anchors.len() == ANCHOR_KINDS.len() {
-                return;
+            // Liveness: an anchor whose session expired is a missing slot, even if no disconnect event arrived.
+            let dead: Vec<String> = self
+                .anchors
+                .iter()
+                .filter(|a| matches!(unsafe { a.control.GetState() }, Ok(state) if state == AudioSessionStateExpired))
+                .map(|a| a.key.clone())
+                .collect();
+            for key in dead {
+                self.forget(&key);
             }
-            self.close_anchors();
+            let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            match self.anchor_recovery.plan(&id, self.anchors.len(), now_ms) {
+                AnchorStep::Keep | AnchorStep::Defer | AnchorStep::GiveUp => return,
+                AnchorStep::ReopenAll => self.close_anchors(),
+                AnchorStep::ReopenMissing => {}
+            }
+            self.anchor_recovery.note_attempt(&id, now_ms);
             for kind in ANCHOR_KINDS {
+                if self.anchors.iter().any(|a| a.kind == kind) {
+                    continue; // this slot is still alive on the same endpoint
+                }
                 let guid = GUID::from_u128(kind.grouping());
                 // SAFETY: the mix format is CoTaskMemAlloc'd by GetMixFormat and freed exactly once right after
                 // Initialize copies it. Start() is deliberately NEVER called: zero CPU, zero audio.
@@ -537,7 +657,7 @@ mod imp {
                 apply_brand(&control, kind, &self.icon_path, &self.icon);
                 let Some(key) = instance_key(&control) else { continue };
                 self.watch(&control, &key);
-                self.anchors.push(Anchor { kind, key, _client: client });
+                self.anchors.push(Anchor { kind, key, control, _client: client });
             }
             self.anchor_device = id;
         }
@@ -584,6 +704,7 @@ mod imp {
                     self.brand(session, false);
                 }
             }
+            self.anchor_recovery.reset(); // a device event: fresh reopen attempts
             self.open_anchors();
         }
 
@@ -662,7 +783,7 @@ mod imp {
                         Msg::Rescan => brander.rescan(),
                         Msg::Session(SendSession(session)) => brander.brand(&session, true),
                         Msg::Rebrand(SendSession(session)) => brander.brand(&session, false),
-                        Msg::Forget(key) => brander.forget(&key),
+                        Msg::Forget(key) => brander.forget_and_recover(&key),
                     }
                 }
                 drop(brander); // unregister every callback first
@@ -973,6 +1094,42 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v2.4.2 (AUD-08): an anchor that disconnects on the SAME default device is reopened at once (no device switch
+    /// or restart needed), with backoff and a cap so a dead audio service never busy-spins.
+    #[test]
+    fn same_device_anchor_reopens_after_disconnect_with_backoff_and_cap() {
+        let mut r = AnchorRecovery::default();
+        // first open on device A
+        assert_eq!(r.plan("dev-a", 0, 0), AnchorStep::ReopenAll);
+        r.note_attempt("dev-a", 0);
+        assert_eq!(r.plan("dev-a", 2, 10), AnchorStep::Keep, "both anchors open on the same device");
+        // an anchor disconnects (audio service restart) on the SAME device: reopen the missing slot right away
+        r.reset(); // healthy for a while / Rescan
+        assert_eq!(r.plan("dev-a", 1, 100), AnchorStep::ReopenMissing);
+        r.note_attempt("dev-a", 100);
+        // it dies again at once: backoff defers, then allows the next attempt
+        assert_eq!(r.plan("dev-a", 1, 150), AnchorStep::Defer);
+        assert_eq!(r.plan("dev-a", 1, 100 + AnchorRecovery::backoff_ms(1)), AnchorStep::ReopenMissing);
+        // a dead service: capped, never spins
+        let mut t = 100;
+        for _ in 1..ANCHOR_REOPEN_MAX_ATTEMPTS {
+            t += ANCHOR_REOPEN_MAX_BACKOFF_MS;
+            assert_eq!(r.plan("dev-a", 0, t), AnchorStep::ReopenMissing);
+            r.note_attempt("dev-a", t);
+        }
+        assert_eq!(r.plan("dev-a", 0, t + 1), AnchorStep::GiveUp);
+        // a device event resets the attempts
+        r.reset();
+        assert_eq!(r.plan("dev-a", 0, t + 2), AnchorStep::ReopenMissing);
+        // anchors that stayed up long enough count as healthy again
+        r.note_attempt("dev-a", t + 2);
+        assert_eq!(r.plan("dev-a", 1, t + 2 + ANCHOR_REOPEN_HEALTHY_MS), AnchorStep::ReopenMissing);
+        // a new default device always reopens everything there
+        assert_eq!(r.plan("dev-b", 2, t + 3), AnchorStep::ReopenAll);
+        assert_eq!(AnchorRecovery::backoff_ms(0), 0);
+        assert_eq!(AnchorRecovery::backoff_ms(40), ANCHOR_REOPEN_MAX_BACKOFF_MS);
+    }
 
     fn p(pid: u32, parent: u32, created: u64) -> ProcEntry {
         ProcEntry { pid, parent, created }

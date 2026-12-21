@@ -130,6 +130,12 @@ export async function run(ctx) {
     if (r.p?.status !== "paused_on_restart" || r.p.active !== false || r.q?.active !== false) pr.push("server/state_store.mjs: normalizePlanRuns({ boot: true }) must load armed runs as paused_on_restart (active: false)");
   } catch (e) { pr.push(`server/state_store.mjs: plan-run boot self-test failed: ${e?.message || e}`); }
   if (!/normalizePlanRuns\(this\.state\.planRuns, \{[^}]*boot: true/.test(ctx.text("server/state_store.mjs") || "")) pr.push("server/state_store.mjs: the loader must normalize planRuns with { boot: true }");
+  // v2.4.2 (M7 / M8): arming behind an unrelated turn burns no pass; a denied card never wedges the run in "waiting"
+  if (!/const armed = \{ \.\.\.base, attemptsOnWave: 0 \};/.test(methodBody(orchCode, "startPlanRun"))) pr.push(`${ORCH}: startPlanRun() must arm behind a card / busy turn with attemptsOnWave: 0 (no wave pass dispatched yet)`);
+  const advBody = methodBody(orchCode, "advancePlanRun");
+  if (!/const firstPass = run\.attemptsOnWave === 0;/.test(advBody) || !/if \(firstPass\) patch = \{ attemptsOnWave: 1, zeroProgressPasses: 0 \}/.test(advBody)) pr.push(`${ORCH}: advancePlanRun() must start pass #1 cleanly after an unrelated turn (never burn attemptsOnWave)`);
+  if (!/this\.reconcilePlanRunAfterDenial\(threadId, perm\.kind\)/.test(methodBody(orchCode, "respondPermission"))) pr.push(`${ORCH}: denying a permission card must reconcile the plan run (reconcilePlanRunAfterDenial)`);
+  if (!/status: "stopped", reason/.test(methodBody(orchCode, "reconcilePlanRunAfterDenial"))) pr.push(`${ORCH}: reconcilePlanRunAfterDenial() must move the run out of "waiting" with an explicit reason`);
   out.push(verdict("workers:plan-run-gated", pr));
   // WRK-14 (v2.4): saved workflows run through submitMessage and schedule through the ONE scheduler.mjs engine
   const fnBody = (src, re) => { const m = re.exec(src); if (!m) return ""; const close = matchParen(src, src.indexOf("(", m.index)); return close < 0 ? "" : blockAfter(src, close); };

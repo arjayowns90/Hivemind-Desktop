@@ -478,12 +478,12 @@ describe("v1.2.15 Global User Rules", { timeout: 60_000 }, () => {
     assert.doesNotMatch(t.text, /\r/);
   });
 
-  test("loadRulesText caps the total (~10 KB) and marks truncation", () => {
+  test("loadRulesText caps the total (v2.4.2: ~32 KB) and marks truncation explicitly", () => {
     const d = tmp("cap");
     fs.writeFileSync(path.join(d, "rules.md"), Array.from({ length: 900 }, (_, i) => `Rule number ${i} says something unique.`).join("\n\n"));
     const t = loadRulesText(discoverRules({ homeDir: tmp("emptyhome"), dataDir: d }));
-    assert.ok(t.text.length <= RULES_TEXT_CAP, `${t.text.length}`); assert.equal(t.truncated, true); assert.match(t.text, /…\[truncated\]$/);
-    assert.deepEqual(loadRulesText([]), { text: "", hash: null, files: [], truncated: false });
+    assert.ok(t.text.length <= RULES_TEXT_CAP, `${t.text.length}`); assert.equal(t.truncated, true); assert.match(t.text, /…\[rules truncated: [\d,]+ chars omitted from rules\.md\]$/);
+    assert.deepEqual(loadRulesText([]), { text: "", hash: null, files: [], truncated: false, omitted: [] });
   });
 
   test("buildRulesImport merges GEMINI.md + CLAUDE.md + AGENTS.md once (read-only); importing again adds nothing", () => {

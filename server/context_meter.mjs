@@ -317,6 +317,8 @@ export function packHistory(messages, { budgetTokens = 0, maxBytes = Infinity, r
         lb = Buffer.byteLength(line, "utf8") + (out.length ? 1 : 0);
         clipped++;
       }
+      // costsOnly (the meter) never clips the line, so count it at the size the real prompt clips it to
+      if (costsOnly && lb > byteCap) lb = Math.min(lb, Math.max(64, Math.floor(byteCap * 0.85)) + 1);
       if (usedBytes + lb > byteCap) break;
       usedBytes += lb;
     }
@@ -326,6 +328,21 @@ export function packHistory(messages, { budgetTokens = 0, maxBytes = Infinity, r
   const included = msgs.length - 1 - i;
   return { lines: costsOnly ? null : out.reverse(), tokens: used, bytes: usedBytes, included, trimmed: i - start + 1, clipped, firstIndex: i + 1, startIndex: start, total: msgs.length };
 }
+
+/**
+ * v2.4.2 (H3): bytes the Queen / Direct prompt frame takes around the history on a fresh turn (rules, skills, system
+ * prompt, the new message / review tail + framing). Mirrors buildQueenContext's frameBytes (lines + tailBytes + 2048).
+ */
+export const FRAME_TAIL_RESERVE_BYTES = 12_000 + 4096 + 2048;
+/** Direct handoff prompts carry no Queen system prompt / review tail: the intro line, the new message and framing. */
+export const DIRECT_FRAME_RESERVE_BYTES = 2048 + 1024;
+export function estimateFrameBytes({ systemPromptTokens = SYSTEM_PROMPT_TOKENS, skillTokens = 0, ruleTokens = 0, historyStyle = "queen" } = {}) {
+  if (historyStyle === "direct") return Math.max(0, Math.ceil(Number(ruleTokens) || 0) * 4) + DIRECT_FRAME_RESERVE_BYTES;
+  return Math.max(0, Math.ceil((Number(systemPromptTokens) || 0) + (Number(skillTokens) || 0)) * 4) + FRAME_TAIL_RESERVE_BYTES;
+}
+
+/** "180 KB" label of a CLI byte cap. */
+export const fmtKb = (bytes) => `${Math.round((Number(bytes) || 0) / 1024)} KB`;
 
 /** v1.2.19: an imported CLI chat nobody has answered in Hivemind yet (every message came from the import). */
 export function isImportedArchive(thread, messages) {
@@ -346,8 +363,12 @@ export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, u
  * v1.3.31: the messages bucket is exactly what packHistory() puts in a fresh prompt (same budget, same lines), so the
  * meter never shows a low % while older messages are silently dropped: `sentMessages` / `trimmedMessages` say how
  * many go out, and any budget trim makes the thread due for auto-compact (older turns are summarised, not lost).
+ * v2.4.2 (H3): `maxPromptBytes` = the active CLI's single-turn byte cap (cliPromptMaxBytes(runHint)). History is packed
+ * under that cap minus the estimated frame (`frameBytes`), exactly like buildQueenContext(), so `trimmedMessages`,
+ * `usedTokens` and `needsCompact` stay honest when a 400 KB thread runs on claude (180 KB) or qwen (64 KB);
+ * `byteTrimmed` = how many older messages ONLY the byte cap drops (the widget warns; never hidden behind a green meter).
  */
-export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen" } = {}) {
+export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen", maxPromptBytes = Infinity, frameBytes = null } = {}) {
   const all = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
   const setting = autoCompactAt === "auto" ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
   const autoResolvedTokens = resolveAutoCompact("auto", modelHint || {});
@@ -382,8 +403,12 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
   const render = historyStyle === "direct" ? directHistoryLine : queenHistoryLine;
   const start = historyStart(all);
   const rendered = all.map((m, i) => (i >= start ? render(m) : ""));
-  const packAt = (lim) => packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), rendered, costsOnly: true });
+  const promptCap = Number.isFinite(Number(maxPromptBytes)) && Number(maxPromptBytes) > 0 ? Math.floor(Number(maxPromptBytes)) : Infinity;
+  const frameB = Number.isFinite(Number(frameBytes)) && frameBytes !== null ? Math.max(0, Math.ceil(Number(frameBytes))) : estimateFrameBytes({ systemPromptTokens: fixed.systemPrompt, skillTokens: fixed.skills, ruleTokens, historyStyle });
+  const historyMaxBytes = promptCap === Infinity ? Infinity : Math.max(0, promptCap - frameB);
+  const packAt = (lim, maxBytes = historyMaxBytes) => packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), maxBytes, rendered, costsOnly: true });
   const packed = packAt(limitTokens);
+  const byteTrimmed = historyMaxBytes === Infinity ? 0 : Math.max(0, packed.trimmed - packAt(limitTokens, Infinity).trimmed);
   const breakdown = { messages: packed.tokens, ...fixed };
   const estimated = frameTokens + packed.tokens;
   const hasRealWindow = real != null && real.windowTokens != null;
@@ -398,6 +423,8 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     breakdown,
     messageCount: all.length,
     sentMessages: packed.included, trimmedMessages: packed.trimmed, clippedMessages: packed.clipped,
+    byteTrimmed, maxPromptBytes: promptCap === Infinity ? null : promptCap, historyMaxBytes: historyMaxBytes === Infinity ? null : historyMaxBytes, historyBytes: packed.bytes,
+    ...(promptCap === Infinity ? {} : { byteCapLabel: fmtKb(promptCap) }),
     historyBudgetTokens: historyBudgetTokens(limitTokens, frameTokens), threadTokens,
     needsCompact: wouldCompact(limitTokens),
     compactable: all.length > 4,

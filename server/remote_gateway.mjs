@@ -206,6 +206,8 @@ export function createPairingManager({
 // ---------------------------------------------------------------------------
 
 const VALID_SCOPES = new Set(["read", "approve"]);
+/** v2.4.2 R2-M3: a poll only re-writes remote_devices.json when a device's lastSeenAt advanced at least this much. */
+export const DEVICE_LAST_SEEN_SAVE_MS = 60_000;
 
 function publicRecord(r) {
   const { tokenHash, ...rest } = r;
@@ -227,10 +229,24 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
     devices = []; // missing or corrupt -> fail closed (no devices authorized)
   }
 
-  const save = () => writeJsonAtomic(file, { version: 1, devices });
+  // R2-M3: lastSeenAt bumps from polls are coalesced. `savedSeen` remembers what is on disk per device; verify() only
+  // writes when lastSeenAt moved >= DEVICE_LAST_SEEN_SAVE_MS, and flush() (pair / revoke / listener stop) writes the rest.
+  const savedSeen = new Map(devices.map((d) => [d.deviceId, d.lastSeenAt ?? null]));
+  let seenDirty = false;
+  const save = () => {
+    writeJsonAtomic(file, { version: 1, devices });
+    for (const d of devices) savedSeen.set(d.deviceId, d.lastSeenAt ?? null);
+    seenDirty = false;
+  };
 
   return {
     file,
+    /** Persist any coalesced lastSeenAt bumps now (explicit pair / revoke / shutdown). */
+    flush() {
+      if (!seenDirty) return false;
+      save();
+      return true;
+    },
     issue({ label = "Remote device", scopes = ["read", "approve"], ttlMs } = {}) {
       const cleanScopes = [...new Set((Array.isArray(scopes) ? scopes : []).filter((s) => VALID_SCOPES.has(s)))];
       const token = crypto.randomBytes(32).toString("base64url");
@@ -261,7 +277,9 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
       }
       if (!match || match.revokedAt || (match.expiresAt && match.expiresAt <= t)) return null;
       match.lastSeenAt = t;
-      save();
+      const onDisk = savedSeen.get(match.deviceId);
+      if (!Number.isFinite(onDisk) || t - onDisk >= DEVICE_LAST_SEEN_SAVE_MS) save();
+      else seenDirty = true;
       return publicRecord(match);
     },
     revoke(deviceId) {
@@ -321,15 +339,41 @@ function ticketView(t) {
   });
 }
 
-export function createCommandApprovalStore({ now = Date.now, defaultTtlMs = 5 * 60 * 1000 } = {}) {
+/** v2.4.2 R2-M2: at most this many settled (denied / consumed / expired / failed) tickets are kept in memory. */
+export const MAX_TERMINAL_TICKETS = 100;
+const TERMINAL_TICKET_STATUSES = new Set(["denied", "consumed", "expired", "failed"]);
+
+export function createCommandApprovalStore({ now = Date.now, defaultTtlMs = 5 * 60 * 1000, maxTerminal = MAX_TERMINAL_TICKETS } = {}) {
   const tickets = new Map();
+  const keepTerminal = Number.isInteger(maxTerminal) && maxTerminal >= 0 ? maxTerminal : MAX_TERMINAL_TICKETS;
 
   function expired(t) {
     return t.expiresAt <= now();
   }
+  const settle = (t, status) => { t.status = status; t.settledAt = now(); };
+
+  /**
+   * R2-M2: bounded memory. Pending / approved tickets past their expiry become `expired`, and only the newest
+   * `maxTerminal` settled tickets are kept (oldest dropped first). Runs on every create / list / decide / consume.
+   */
+  function prune() {
+    const terminal = [];
+    for (const t of tickets.values()) {
+      if ((t.status === "pending" || t.status === "approved") && expired(t)) settle(t, "expired");
+      if (TERMINAL_TICKET_STATUSES.has(t.status)) terminal.push(t);
+    }
+    if (terminal.length <= keepTerminal) return 0;
+    terminal.sort((a, b) => (a.settledAt ?? 0) - (b.settledAt ?? 0));
+    const drop = terminal.slice(0, terminal.length - keepTerminal);
+    for (const t of drop) tickets.delete(t.id);
+    return drop.length;
+  }
 
   return {
+    prune,
+    size: () => tickets.size,
     create({ command, args = [], cwd, reason = "", ttlMs } = {}) {
+      prune();
       const binding = computeCommandBinding({ command, args, cwd });
       const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : defaultTtlMs;
       const t = {
@@ -348,17 +392,19 @@ export function createCommandApprovalStore({ now = Date.now, defaultTtlMs = 5 * 
     },
     decide(id, { decision, deviceId, binding } = {}) {
       const t = tickets.get(id);
-      if (!t) return { ok: false, reason: "not_found" };
+      if (!t) { prune(); return { ok: false, reason: "not_found" }; }
       if (t.status !== "pending") return { ok: false, reason: "already_decided" };
       if (expired(t)) {
-        t.status = "expired";
+        settle(t, "expired");
+        prune();
         return { ok: false, reason: "expired" };
       }
       if (decision !== "approve" && decision !== "deny") return { ok: false, reason: "invalid_decision" };
       if (typeof deviceId !== "string" || !deviceId) return { ok: false, reason: "missing_device" };
       if (!safeEqualStrings(binding, t.binding)) return { ok: false, reason: "binding_mismatch" };
-      t.status = decision === "approve" ? "approved" : "denied";
+      if (decision === "approve") t.status = "approved"; else settle(t, "denied");
       t.decidedBy = deviceId;
+      prune();
       return { ok: true, ticket: ticketView(t) };
     },
     consume(id, { command, args = [], cwd } = {}) {
@@ -367,7 +413,7 @@ export function createCommandApprovalStore({ now = Date.now, defaultTtlMs = 5 * 
       if (t.status === "consumed") return { ok: false, reason: "already_consumed" };
       if (t.status !== "approved") return { ok: false, reason: "not_approved" };
       if (expired(t)) {
-        t.status = "expired";
+        settle(t, "expired");
         return { ok: false, reason: "expired" };
       }
       let candidate;
@@ -377,14 +423,28 @@ export function createCommandApprovalStore({ now = Date.now, defaultTtlMs = 5 * 
         return { ok: false, reason: "binding_mismatch" };
       }
       if (!safeEqualStrings(candidate, t.binding)) return { ok: false, reason: "binding_mismatch" };
-      t.status = "consumed";
+      settle(t, "consumed");
+      prune();
       return { ok: true, ticket: ticketView(t) };
+    },
+    /**
+     * R2-M1: the decision was recorded but the desktop action behind it (onApprove / onDeny) threw or refused.
+     * The ticket becomes `failed` (terminal, never re-decidable) so nobody is told it went through.
+     */
+    markFailed(id, reason = "failed") {
+      const t = tickets.get(id);
+      if (!t) return false;
+      settle(t, "failed");
+      t.failureReason = String(reason || "failed").slice(0, 120);
+      prune();
+      return true;
     },
     get(id) {
       const t = tickets.get(id);
       return t ? ticketView(t) : null;
     },
     listPending() {
+      prune();
       return [...tickets.values()].filter((t) => t.status === "pending" && !expired(t)).map(ticketView);
     },
   };
@@ -436,10 +496,13 @@ export function handleRemotePair({ pairing, devices, body, clientIp = "unknown",
   return { status: 200, body: { ok: true, token: issued.token, deviceId: issued.deviceId } };
 }
 
-/** GET /remote/approvals (Bearer, `approve` scope) -> `{ ok, approvals: [{ id, command, args, cwd, binding, expiresAt }] }`. */
-export function handleRemoteApprovals({ devices, approvals, headers = {} } = {}) {
+/**
+ * GET /remote/approvals (Bearer, `approve` scope) -> `{ ok, approvals: [{ id, command, args, cwd, binding, expiresAt }] }`.
+ * v2.4.2 R2-M3: the listener passes the `device` it already verified, so a poll never re-verifies (and re-saves) twice.
+ */
+export function handleRemoteApprovals({ devices, approvals, headers = {}, device: verified = null } = {}) {
   if (!devices || !approvals) throw new Error("devices and approvals are required");
-  const device = authenticateBearer(devices, headerValue(headers, "authorization"));
+  const device = verified && Array.isArray(verified.scopes) ? verified : authenticateBearer(devices, headerValue(headers, "authorization"));
   if (!device) return { status: 401, body: { ok: false, reason: "unauthorized" } };
   if (!device.scopes.includes("approve")) return { status: 403, body: { ok: false, reason: "insufficient_scope" } };
   const list = approvals.listPending().map((t) => ({
@@ -719,7 +782,7 @@ export function createRemoteGatewayServer({
       if (action === "status") { sendJsonRes(res, 200, { ok: true, ...((await provide("status")) || {}) }); return; }
       if (action === "bees") { const b = await provide("bees"); sendJsonRes(res, 200, { ok: true, bees: Array.isArray(b) ? b : [] }); return; }
       if (action === "diffs") { const d = await provide("diffs"); sendJsonRes(res, 200, { ok: true, diffs: Array.isArray(d) ? d : [] }); return; }
-      if (action === "approvals") { const r = handleRemoteApprovals({ devices, approvals, headers: req.headers }); sendJsonRes(res, r.status, r.body); return; }
+      if (action === "approvals") { const r = handleRemoteApprovals({ devices, approvals, device }); sendJsonRes(res, r.status, r.body); return; }
     }
 
     if (action === "approve" || action === "deny") {
@@ -735,8 +798,18 @@ export function createRemoteGatewayServer({
       const r = approvals.decide(id, { decision: approve ? "approve" : "deny", deviceId, binding });
       audit("command_decision", { deviceId, ticketId: id, decision: approve ? "approve" : "deny", ok: r.ok, reason: r.ok ? undefined : r.reason });
       if (!r.ok) { sendJsonRes(res, decisionStatus(r.reason), { ok: false, reason: r.reason }); return; }
-      try { await (approve ? onApprove : onDeny)?.(r.ticket, { deviceId }); } catch { /* the decision itself is recorded */ }
-      sendJsonRes(res, 200, { ok: true, id: r.ticket.id, status: r.ticket.status });
+      // v2.4.2 R2-M1: the desktop action behind the decision must succeed before the phone hears `ok`. A throw or an
+      // `{ ok: false }` result marks the ticket `failed` (terminal) and is surfaced, never swallowed.
+      let applied;
+      try { applied = await (approve ? onApprove : onDeny)?.(r.ticket, { deviceId }); } catch (e) { applied = { ok: false, reason: String(e?.message || e || "failed") }; }
+      if (applied && typeof applied === "object" && applied.ok === false) {
+        const why = typeof applied.reason === "string" && applied.reason ? applied.reason.slice(0, 80) : "failed";
+        approvals.markFailed(r.ticket.id, why);
+        audit("command_apply_failed", { deviceId, ticketId: r.ticket.id, decision: approve ? "approve" : "deny", reason: why });
+        sendJsonRes(res, 502, { ok: false, reason: "apply_failed", detail: why, id: r.ticket.id, status: "failed" });
+        return;
+      }
+      sendJsonRes(res, 200, { ok: true, id: r.ticket.id, status: approvals.get(r.ticket.id)?.status || r.ticket.status });
       return;
     }
 
@@ -803,6 +876,7 @@ export function createRemoteGatewayServer({
     server = null;
     bound = null;
     try { pairing.cancel?.(); } catch { /* ignore */ }
+    try { devices.flush?.(); } catch { /* best effort (R2-M3): coalesced lastSeenAt bumps */ }
     if (!srv) return;
     await new Promise((resolve) => {
       srv.close(() => resolve());

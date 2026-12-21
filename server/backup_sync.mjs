@@ -2,7 +2,8 @@
 // Contract: docs/V2_PHASE1_SPEC.md §4. Node built-ins only (node:crypto, node:sqlite, node:zlib, node:fs, node:path).
 //
 // File layout:  "HMDBK1" (6 bytes) | uint32 BE header length | canonical-JSON header (UTF-8) | 16-byte GCM tag | ciphertext
-// Ciphertext = AES-256-GCM( gzip( JSON bundle ) ), key = scrypt(password, salt, 32, { N: 16384, r: 8, p: 1 }),
+// Ciphertext = AES-256-GCM( gzip( bundle ) ) - v2.4.2 bundle v3 = magic | raw blobs | JSON index | uint32 index length
+// (legacy v1 / v2 single-JSON bundles still restore), key = scrypt(password, salt, 32, { N: 16384, r: 8, p: 1 }),
 // AAD = the exact header bytes, so changing any header field (or any ciphertext byte) fails decryption.
 //
 // Safety rules:
@@ -13,11 +14,15 @@
 // - Sync snapshots are immutable files; pruning only ever removes this device's own oldest snapshots, and the live
 //   data folder can never be used as (or live inside) the sync folder.
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
-import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint } from "./db_store.mjs";
+import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
 import { isUncPath } from "./local_open.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
@@ -40,7 +45,9 @@ const TAG_LEN = 16;
 const HEADER_MAX = 16 * 1024;
 const PASSWORD_MIN = 4;
 const PASSWORD_MAX = 1024;
-const MAX_PLAIN_BYTES = 1024 * 1024 * 1024; // gunzip ceiling (1 GiB) so a crafted file cannot exhaust memory
+const MAX_PLAIN_BYTES = 2 * 1024 * 1024 * 1024; // gunzip ceiling (2 GiB: DB + 512 MiB attachments + plugins) so a crafted file cannot exhaust memory
+const gunzipAsync = promisify(zlib.gunzip);
+const gzipAsync = promisify(zlib.gzip);
 const PUBLIC_HEADER_OMIT = new Set(["salt", "iv"]);
 
 function backupErr(message, status = 400, code = "EBACKUP") {
@@ -167,12 +174,12 @@ async function readSourceData({ dataDir, dbWorkerClient }) {
     const tmp = path.join(dataDir, `${DB_FILENAME}.backup-${rand()}.tmp`);
     try {
       const meta = await onlineBackupDb(dbPath, tmp, dbWorkerClient);
-      return { sourceType: "sqlite", dbBytes: fs.readFileSync(tmp), meta };
+      return { sourceType: "sqlite", dbBytes: await fsp.readFile(tmp), meta };
     } finally { rmDbFiles(tmp); }
   }
   const statePath = path.join(dataDir, STATE_FILE);
   if (fs.existsSync(statePath)) {
-    const stateJson = fs.readFileSync(statePath, "utf8");
+    const stateJson = await fsp.readFile(statePath, "utf8");
     let parsed;
     try { parsed = JSON.parse(stateJson); } catch { throw backupErr(`${STATE_FILE} is not valid JSON; nothing was backed up`, 409); }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw backupErr(`${STATE_FILE} is not an object; nothing was backed up`, 409);
@@ -186,53 +193,190 @@ function defaultVaultExport(dataDir) {
   return () => createPasswordVault({ dataDir }).exportForBackup();
 }
 
-/** Build the encrypted container in memory: { container, header }. */
-/** v2.2.1 (DAT-03): Registered persistent data stores included in encrypted backups (legacy v1 restores stay valid). */
-export const BACKUP_STORES = Object.freeze(["browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json"]);
-const BACKUP_ATT_MAX_BYTES = 25 * 1024 * 1024; // cap managed attachments bundle to 25 MB safely
+/**
+ * v2.2.1 / v2.4.2 (DAT-03): registered persistent user-config stores included in encrypted backups (legacy v1 / v2
+ * restores stay valid). `.json` stores are JSON-validated before restore; TEXT_STORES (rules.md) are restored verbatim.
+ */
+export const BACKUP_STORES = Object.freeze([
+  "browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json",
+  "rules.md", "mcp_servers.json", "adblock.json", "cli_watcher_state.json", "plugins.json",
+]);
+const TEXT_STORES = new Set(["rules.md"]);
+/** v2.4.2: installed plugin code (<dataDir>/plugins-v2/**) travels with plugins.json so restored plugins can run. */
+export const BACKUP_PLUGIN_DIR = "plugins-v2";
+/**
+ * v2.4.2: machine-local secrets that are deliberately NEVER exported: paired remote devices (hashed device tokens),
+ * the vault / secrets keys and per-machine audit logs. Saved browser logins travel only re-wrapped (includeVault).
+ */
+export const BACKUP_MACHINE_LOCAL = Object.freeze(["remote_devices.json", "remote_audit.jsonl", "secrets.key", "secrets.bin", "browser_vault.bin"]);
+/**
+ * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)
+ * back up completely; only when a ceiling is genuinely hit are the NEWEST files kept first, and every file left out is
+ * reported in `skippedAttachments` (never a silent success). Callers may pass a smaller `maxAttachmentBytes`.
+ */
+export const BACKUP_ATT_MAX_BYTES = 512 * 1024 * 1024;
+export const BUNDLE_MANIFEST_VERSION = 3;
+/** v3 plaintext: magic | raw blobs (db / state, attachments, plugin files) | JSON index | uint32 BE JSON length. */
+const BUNDLE3_MAGIC = Buffer.from("HMDBUNDLE3\n", "ascii");
+const SAFE_ATT_NAME = /^[\w.-]{1,120}$/;
+const PLUGIN_MAX_FILES = 5000;
+const DECRYPT_SLICE = 8 * 1024 * 1024;
 
-function collectBackupExtras(dir) {
+const attachmentCap = (v) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, BACKUP_ATT_MAX_BYTES) : BACKUP_ATT_MAX_BYTES; };
+
+/** Relative plugin path (forward slashes) when it is safe to write under plugins-v2, else null. */
+export function safePluginRelPath(rel) {
+  if (typeof rel !== "string" || !rel || rel.length > 260 || /[\u0000-\u001f:*?"<>|]/.test(rel) || /^[\\/]/.test(rel)) return null;
+  const segs = rel.split(/[\\/]+/);
+  if (segs.some((s) => !s || s === "." || s === "..")) return null;
+  return segs.join("/");
+}
+
+async function listPluginFiles(dir) {
+  const root = path.join(dir, BACKUP_PLUGIN_DIR);
+  const out = [];
+  const walk = async (abs, rel) => {
+    let ents = [];
+    try { ents = await fsp.readdir(abs, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of ents) {
+      if (out.length >= PLUGIN_MAX_FILES) return;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink() || !safePluginRelPath(r)) continue;
+      if (e.isDirectory()) await walk(path.join(abs, e.name), r);
+      else if (e.isFile()) out.push({ rel: r, fp: path.join(abs, e.name) });
+    }
+  };
+  await walk(root, "");
+  return out;
+}
+
+/**
+ * Collect every registered store, the managed attachments (under the ceiling) and the plugins-v2 files. Files are only
+ * stat'ed here; their bytes are streamed one at a time by encodeBundle3(), so nothing is base64-inflated in memory.
+ */
+async function collectBackupExtras(dir, { maxAttachmentBytes = BACKUP_ATT_MAX_BYTES } = {}) {
+  const cap = attachmentCap(maxAttachmentBytes);
   const stores = {};
   for (const name of BACKUP_STORES) {
     const p = path.join(dir, name);
-    try { if (fs.existsSync(p) && fs.statSync(p).isFile()) stores[name] = fs.readFileSync(p, "utf8"); } catch { /* skip unreadable */ }
+    try { if ((await fsp.stat(p)).isFile()) stores[name] = await fsp.readFile(p, "utf8"); } catch { /* not created yet */ }
   }
-  const attachments = [];
+  const candidates = [];
   const skippedAttachments = [];
   const attDir = path.join(dir, "attachments");
-  let attTotal = 0;
-  try {
-    if (fs.existsSync(attDir) && fs.statSync(attDir).isDirectory()) {
-      for (const f of fs.readdirSync(attDir).sort()) {
-        if (!/^[\w.-]{1,120}$/.test(f)) continue;
-        try {
-          const fp = path.join(attDir, f);
-          const st = fs.statSync(fp);
-          if (!st.isFile()) continue;
-          if (attTotal + st.size > BACKUP_ATT_MAX_BYTES) {
-            skippedAttachments.push({ name: f, reason: "exceeds_25mb_cap", size: st.size });
-            continue;
-          }
-          attTotal += st.size;
-          attachments.push({ name: f, base64: fs.readFileSync(fp).toString("base64") });
-        } catch (e) {
-          skippedAttachments.push({ name: f, reason: String(e?.code || "read_error") });
-        }
-      }
+  let names = [];
+  try { names = (await fsp.readdir(attDir)).sort(); } catch { names = []; }
+  for (const f of names) {
+    const fp = path.join(attDir, f);
+    try {
+      const st = await fsp.lstat(fp);
+      if (!st.isFile()) continue;
+      if (!SAFE_ATT_NAME.test(f)) { skippedAttachments.push({ name: f.slice(0, 160), size: st.size, reason: "unsafe_name" }); continue; }
+      candidates.push({ name: f, fp, size: st.size, mtimeMs: st.mtimeMs });
+    } catch (e) { skippedAttachments.push({ name: f.slice(0, 160), reason: String(e?.code || "read_error") }); }
+  }
+  let attachments = candidates;
+  if (candidates.reduce((s, c) => s + c.size, 0) > cap) {
+    // only when the ceiling is genuinely hit: newest first, every file left out is reported
+    attachments = [];
+    let used = 0;
+    for (const c of [...candidates].sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? -1 : 1))) {
+      if (used + c.size > cap) { skippedAttachments.push({ name: c.name, size: c.size, reason: "exceeds_backup_cap" }); continue; }
+      used += c.size;
+      attachments.push(c);
     }
-  } catch { /* ignore missing attachments dir */ }
-  return { manifestVersion: 2, stores, attachments, ...(skippedAttachments.length ? { skippedAttachments } : {}) };
+    attachments.sort((a, b) => (a.name < b.name ? -1 : 1));
+  }
+  return { stores, attachments, pluginFiles: await listPluginFiles(dir), skippedAttachments, cap };
+}
+
+/**
+ * v2.4.2: stream the v3 bundle plaintext. Every blob is read once (async), hashed (SHA-256) and yielded; the JSON index
+ * (offsets, sizes, hashes, stores, vault, skipped list) goes LAST, so nothing is held twice and nothing is base64'd.
+ * `parts` entries carry either `fp` (read from disk) or `data` (already in memory, e.g. a staged restore).
+ */
+async function* encodeBundle3({ sourceType, dbBytes = null, stateJson = null, vault = null, meta = {}, extras }, onIndex = () => {}) {
+  yield BUNDLE3_MAGIC;
+  let off = 0;
+  const ref = (buf) => { const r = { off, len: buf.length, sha256: sha256(buf) }; off += buf.length; return r; };
+  const skippedAttachments = [...(extras.skippedAttachments || [])];
+  const index = {
+    format: "hmd-bundle", manifestVersion: BUNDLE_MANIFEST_VERSION, sourceType, vault, meta: { ...meta, manifestVersion: BUNDLE_MANIFEST_VERSION },
+    extras: { manifestVersion: BUNDLE_MANIFEST_VERSION, stores: extras.stores || {}, attachments: [], pluginFiles: [], skippedAttachments },
+  };
+  if (sourceType === "sqlite") { index.db = ref(dbBytes); yield dbBytes; } else { const b = Buffer.from(String(stateJson), "utf8"); index.state = ref(b); yield b; }
+  for (const a of extras.attachments || []) {
+    let buf;
+    try { buf = a.data ?? await fsp.readFile(a.fp); } catch (e) { skippedAttachments.push({ name: a.name, size: a.size, reason: String(e?.code || "read_error") }); continue; }
+    index.extras.attachments.push({ name: a.name, ...ref(buf) });
+    yield buf;
+  }
+  for (const p of extras.pluginFiles || []) {
+    let buf;
+    try { buf = p.data ?? await fsp.readFile(p.fp); } catch { continue; }
+    index.extras.pluginFiles.push({ path: p.rel ?? p.path, ...ref(buf) });
+    yield buf;
+  }
+  const jb = Buffer.from(JSON.stringify(index), "utf8");
+  const len = Buffer.alloc(4); len.writeUInt32BE(jb.length);
+  onIndex(index);
+  yield jb;
+  yield len;
+}
+
+/** Decode a decrypted + gunzipped plaintext: v3 framing (verified SHA-256 per blob) or a legacy v1 / v2 JSON bundle. */
+export function decodeBundle(plain) {
+  if (plain.length >= BUNDLE3_MAGIC.length + 4 && plain.subarray(0, BUNDLE3_MAGIC.length).equals(BUNDLE3_MAGIC)) {
+    const jlen = plain.readUInt32BE(plain.length - 4);
+    const jStart = plain.length - 4 - jlen;
+    if (jStart < BUNDLE3_MAGIC.length) throw new Error("bad bundle index");
+    const j = JSON.parse(plain.subarray(jStart, plain.length - 4).toString("utf8"));
+    const base = BUNDLE3_MAGIC.length;
+    const blob = (r) => {
+      const o = Number(r?.off); const l = Number(r?.len);
+      if (!Number.isSafeInteger(o) || !Number.isSafeInteger(l) || o < 0 || l < 0 || base + o + l > jStart) throw new Error("bad bundle blob");
+      const data = plain.subarray(base + o, base + o + l);
+      return { data, verified: sha256(data) === r.sha256 };
+    };
+    const out = { sourceType: j.sourceType, vault: j.vault ?? null, meta: j.meta || {}, manifestVersion: BUNDLE_MANIFEST_VERSION };
+    if (j.sourceType === "sqlite") { const d = blob(j.db); if (!d.verified) throw new Error("database checksum mismatch"); out.dbBytes = d.data; }
+    else if (j.sourceType === "json") { const s = blob(j.state); if (!s.verified) throw new Error("state checksum mismatch"); out.stateJson = s.data.toString("utf8"); }
+    const ex = j.extras && typeof j.extras === "object" ? j.extras : {};
+    out.extras = {
+      manifestVersion: BUNDLE_MANIFEST_VERSION,
+      stores: ex.stores && typeof ex.stores === "object" ? ex.stores : {},
+      attachments: (Array.isArray(ex.attachments) ? ex.attachments : []).map((a) => ({ name: a?.name, sha256: a?.sha256, ...blob(a) })),
+      pluginFiles: (Array.isArray(ex.pluginFiles) ? ex.pluginFiles : []).map((p) => ({ path: p?.path, sha256: p?.sha256, ...blob(p) })),
+      skippedAttachments: Array.isArray(ex.skippedAttachments) ? ex.skippedAttachments : [],
+    };
+    return out;
+  }
+  const b = JSON.parse(plain.toString("utf8")); // legacy v1 / v2 single-JSON bundle
+  if (!b || typeof b !== "object" || Array.isArray(b)) throw new Error("bundle is not an object");
+  const out = { ...b };
+  if (typeof b.dbBase64 === "string") { out.dbBytes = Buffer.from(b.dbBase64, "base64"); delete out.dbBase64; }
+  if (b.extras && typeof b.extras === "object") {
+    out.extras = {
+      ...b.extras,
+      attachments: (Array.isArray(b.extras.attachments) ? b.extras.attachments : []).filter((a) => a && typeof a.base64 === "string").map((a) => ({ name: a.name, data: Buffer.from(a.base64, "base64"), verified: null })),
+      pluginFiles: [],
+    };
+  }
+  return out;
 }
 
 function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.now() } = {}) {
-  if (!extras || typeof extras !== "object") return { restoredStores: [], restoredAttachments: 0, extraErrors: [] };
+  const empty = { restoredStores: [], restoredAttachments: 0, verifiedAttachments: 0, restoredPluginFiles: 0, extraErrors: [] };
+  if (!extras || typeof extras !== "object") return empty;
   const restoredStores = [];
   const extraErrors = [];
-  // Pre-validate all JSON stores before touching disk
+  // Pre-validate all JSON stores before touching disk (TEXT_STORES such as rules.md are plain text)
   const validStores = [];
   if (extras.stores && typeof extras.stores === "object") {
     for (const name of BACKUP_STORES) {
       if (typeof extras.stores[name] !== "string") continue;
+      if (TEXT_STORES.has(name)) { validStores.push([name, extras.stores[name]]); continue; }
       try {
         JSON.parse(extras.stores[name]);
         validStores.push([name, extras.stores[name]]);
@@ -254,23 +398,50 @@ function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.
     }
   }
   let restoredAttachments = 0;
+  let verifiedAttachments = 0;
   if (Array.isArray(extras.attachments) && extras.attachments.length) {
     const attDir = path.join(dir, "attachments");
     fs.mkdirSync(attDir, { recursive: true });
     for (const a of extras.attachments) {
-      if (!a || typeof a.name !== "string" || !/^[\w.-]{1,120}$/.test(a.name) || typeof a.base64 !== "string") continue;
+      if (!a || typeof a.name !== "string" || !SAFE_ATT_NAME.test(a.name) || !Buffer.isBuffer(a.data)) continue;
+      if (a.verified === false) { extraErrors.push({ target: `attachments/${a.name}`, error: "checksum mismatch (not restored)" }); continue; }
       try {
-        writeFileAtomic(path.join(attDir, a.name), Buffer.from(a.base64, "base64"));
+        writeFileAtomic(path.join(attDir, a.name), a.data);
         restoredAttachments++;
+        if (a.verified === true) verifiedAttachments++;
       } catch (e) {
         extraErrors.push({ target: `attachments/${a.name}`, error: String(e?.message || e) });
       }
     }
   }
-  return { restoredStores, restoredAttachments, extraErrors };
+  let restoredPluginFiles = 0;
+  if (Array.isArray(extras.pluginFiles) && extras.pluginFiles.length) {
+    const root = path.resolve(dir, BACKUP_PLUGIN_DIR);
+    for (const p of extras.pluginFiles) {
+      const rel = safePluginRelPath(p?.path);
+      const dest = rel ? path.resolve(root, ...rel.split("/")) : null;
+      if (!dest || !dest.startsWith(root + path.sep) || !Buffer.isBuffer(p.data)) { extraErrors.push({ target: `${BACKUP_PLUGIN_DIR}/${String(p?.path || "").slice(0, 120)}`, error: "unsafe plugin path (not restored)" }); continue; }
+      if (p.verified === false) { extraErrors.push({ target: `${BACKUP_PLUGIN_DIR}/${rel}`, error: "checksum mismatch (not restored)" }); continue; }
+      try { writeFileAtomic(dest, p.data); restoredPluginFiles++; } catch (e) { extraErrors.push({ target: `${BACKUP_PLUGIN_DIR}/${rel}`, error: String(e?.message || e) }); }
+    }
+  }
+  return { restoredStores, restoredAttachments, verifiedAttachments, restoredPluginFiles, extraErrors };
 }
 
-async function buildEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, now = Date.now } = {}) {
+async function hashFile(fp) {
+  const h = crypto.createHash("sha256");
+  let bytes = 0;
+  for await (const c of fs.createReadStream(fp)) { h.update(c); bytes += c.length; }
+  return { bytes, sha256: h.digest("hex") };
+}
+
+/**
+ * v2.4.2 (H1): build + encrypt + write the container WITHOUT blocking the event loop: the v3 bundle is streamed through
+ * zlib.createGzip() and the AES-256-GCM cipher into a 0o600 tmp file (the GCM tag slot is filled in after final()),
+ * fsync'd, then renamed. `outPathFor(header)` picks the final name (sync snapshots need the header first).
+ * Returns { header, outPath, bytes, sha256, report } where report lists included / skipped attachments.
+ */
+async function writeEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, maxAttachmentBytes, now = Date.now } = {}, outPathFor) {
   validatePassword(password);
   const dir = assertLocalPath(dataDir, "dataDir");
   const src = await readSourceData({ dataDir: dir, dbWorkerClient });
@@ -296,38 +467,61 @@ async function buildEncryptedBackup({ dataDir, password, includeVault = true, de
     appVersion: String(appVersion || "").slice(0, 64),
   };
   const headerBytes = Buffer.from(canonicalJson(header), "utf8");
-  const extras = collectBackupExtras(dir);
-  const bundle = {
-    sourceType: src.sourceType,
-    ...(src.sourceType === "sqlite" ? { dbBase64: src.dbBytes.toString("base64") } : { stateJson: src.stateJson }),
-    vault,
-    extras,
-    meta: { createdAt, deviceId: header.deviceId, revision: header.revision, manifestVersion: 2 },
-  };
-  const plain = Buffer.from(JSON.stringify(bundle), "utf8");
-  const gz = zlib.gzipSync(plain);
-  plain.fill(0);
+  const extras = await collectBackupExtras(dir, { maxAttachmentBytes });
+  const outPath = outPathFor(header);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const tmp = `${outPath}.${process.pid}.${rand()}.tmp`;
   const key = await deriveKey(password, Buffer.from(header.salt, "base64"));
+  let index = null;
+  let fh = null;
   try {
+    fh = await fsp.open(tmp, "wx", 0o600);
+    const len = Buffer.alloc(4); len.writeUInt32BE(headerBytes.length);
+    const prefix = Buffer.concat([MAGIC_BUF, len, headerBytes]);
+    await fh.write(prefix, 0, prefix.length, 0);
+    const tagPos = prefix.length;
+    await fh.write(Buffer.alloc(TAG_LEN), 0, TAG_LEN, tagPos);
+    let pos = tagPos + TAG_LEN;
     const cipher = crypto.createCipheriv("aes-256-gcm", key, Buffer.from(header.iv, "base64"), { authTagLength: TAG_LEN });
     cipher.setAAD(headerBytes);
-    const ct = Buffer.concat([cipher.update(gz), cipher.final()]);
-    const len = Buffer.alloc(4); len.writeUInt32BE(headerBytes.length);
-    return { container: Buffer.concat([MAGIC_BUF, len, headerBytes, cipher.getAuthTag(), ct]), header };
-  } finally { key.fill(0); gz.fill(0); }
+    const bundle = { sourceType: src.sourceType, dbBytes: src.dbBytes, stateJson: src.stateJson, vault, extras, meta: { createdAt, deviceId: header.deviceId, revision: header.revision } };
+    await pipeline(Readable.from(encodeBundle3(bundle, (i) => { index = i; })), zlib.createGzip(), cipher, async (source) => {
+      for await (const c of source) { await fh.write(c, 0, c.length, pos); pos += c.length; }
+    });
+    await fh.write(cipher.getAuthTag(), 0, TAG_LEN, tagPos);
+    await fh.sync();
+    await fh.close(); fh = null;
+    renameWithRetry(tmp, outPath);
+  } catch (e) {
+    if (fh) { try { await fh.close(); } catch { /* ignore */ } }
+    rmQuiet(tmp);
+    throw e;
+  } finally { key.fill(0); }
+  const { bytes, sha256: digest } = await hashFile(outPath);
+  const ex = index?.extras || { attachments: [], pluginFiles: [], skippedAttachments: [], stores: {} };
+  const report = {
+    includedAttachments: ex.attachments.length,
+    includedAttachmentBytes: ex.attachments.reduce((s, a) => s + a.len, 0),
+    skippedAttachments: ex.skippedAttachments,
+    skippedAttachmentCount: ex.skippedAttachments.length,
+    attachmentCapBytes: extras.cap,
+    includedStores: Object.keys(ex.stores),
+    includedPluginFiles: ex.pluginFiles.length,
+    machineLocalNotExported: [...BACKUP_MACHINE_LOCAL],
+  };
+  return { header, outPath, bytes, sha256: digest, report };
 }
 
 /**
  * Create an encrypted `.hmdbackup` of the data folder (hivemind.db via the online backup API, else state.json), with
- * the saved browser logins re-wrapped inside unless includeVault is false. Atomic write (0o600).
+ * the saved browser logins re-wrapped inside unless includeVault is false. Atomic, streamed write (0o600).
  */
 export async function createEncryptedBackup(opts = {}) {
   const out = assertLocalPath(opts.outPath, "outPath");
   if (path.extname(out).toLowerCase() !== BACKUP_EXT) throw backupErr(`Backup file name must end with ${BACKUP_EXT}`);
   validatePassword(opts.password);
-  const { container, header } = await buildEncryptedBackup(opts);
-  writeFileAtomic(out, container);
-  return { ok: true, outPath: out, bytes: container.length, sha256: sha256(container), header: publicHeader(header) };
+  const r = await writeEncryptedBackup(opts, () => out);
+  return { ok: true, outPath: out, bytes: r.bytes, sha256: r.sha256, header: publicHeader(r.header), ...r.report };
 }
 
 /** Read ONLY the magic + header (never decrypts). Throws on a bad / UNC path; { valid: false } on bad content. */
@@ -348,7 +542,7 @@ export async function decryptBackupFile({ filePath, password } = {}) {
   const fp = assertLocalPath(filePath, "filePath");
   validatePassword(password);
   let buf;
-  try { buf = fs.readFileSync(fp); } catch { throw backupErr("Backup file not found or unreadable", 404); }
+  try { buf = await fsp.readFile(fp); } catch { throw backupErr("Backup file not found or unreadable", 404); }
   const { header, headerBytes, tag, ciphertext } = parseContainer(buf);
   const key = await deriveKey(password, Buffer.from(header.salt, "base64"));
   let gz;
@@ -356,21 +550,31 @@ export async function decryptBackupFile({ filePath, password } = {}) {
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(header.iv, "base64"), { authTagLength: TAG_LEN });
     decipher.setAAD(headerBytes);
     decipher.setAuthTag(tag);
-    gz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    // v2.4.2: decrypt in slices, yielding between them, so a large backup never stalls the event loop
+    const parts = [];
+    for (let o = 0; o < ciphertext.length; o += DECRYPT_SLICE) {
+      parts.push(decipher.update(ciphertext.subarray(o, o + DECRYPT_SLICE)));
+      if (o + DECRYPT_SLICE < ciphertext.length) await new Promise((r) => setImmediate(r));
+    }
+    parts.push(decipher.final());
+    gz = Buffer.concat(parts);
   } catch {
     throw backupErr(WRONG_PASSWORD_ERROR, 400, "EBADPASSWORD");
   } finally { key.fill(0); }
   let bundle;
   try {
-    const plain = zlib.gunzipSync(gz, { maxOutputLength: MAX_PLAIN_BYTES });
-    bundle = JSON.parse(plain.toString("utf8"));
-    plain.fill(0);
+    bundle = decodeBundle(await gunzipAsync(gz, { maxOutputLength: MAX_PLAIN_BYTES }));
   } catch { throw backupErr(`${WRONG_PASSWORD_ERROR} (payload unreadable)`, 400, "EBADBACKUP"); }
-  if (!bundle || bundle.sourceType !== header.sourceType) throw backupErr(`${WRONG_PASSWORD_ERROR} (payload does not match header)`, 400, "EBADBACKUP");
-  if (bundle.sourceType === "sqlite" && typeof bundle.dbBase64 !== "string") throw backupErr(`${WRONG_PASSWORD_ERROR} (database missing)`, 400, "EBADBACKUP");
+  validateBundle(bundle, header);
+  return { header, bundle, bytes: buf.length, sha256: sha256(buf) };
+}
+
+function validateBundle(bundle, header = null) {
+  if (!bundle || (header && bundle.sourceType !== header.sourceType)) throw backupErr(`${WRONG_PASSWORD_ERROR} (payload does not match header)`, 400, "EBADBACKUP");
+  if (bundle.sourceType === "sqlite" && !Buffer.isBuffer(bundle.dbBytes)) throw backupErr(`${WRONG_PASSWORD_ERROR} (database missing)`, 400, "EBADBACKUP");
   if (bundle.sourceType === "json" && typeof bundle.stateJson !== "string") throw backupErr(`${WRONG_PASSWORD_ERROR} (state missing)`, 400, "EBADBACKUP");
   if (bundle.vault !== null && bundle.vault !== undefined && !Array.isArray(bundle.vault)) throw backupErr(`${WRONG_PASSWORD_ERROR} (bad vault)`, 400, "EBADBACKUP");
-  return { header, bundle, bytes: buf.length, sha256: sha256(buf) };
+  return bundle;
 }
 
 // ------------------------------------------------------------------------------------------------ restore
@@ -385,7 +589,7 @@ function detectTargetStorage(dataDir, bundleType) {
 function materializeBundleDb(bundle, tmpPath) {
   rmDbFiles(tmpPath);
   if (bundle.sourceType === "sqlite") {
-    fs.writeFileSync(tmpPath, Buffer.from(bundle.dbBase64, "base64"), { mode: 0o600 });
+    fs.writeFileSync(tmpPath, bundle.dbBytes, { mode: 0o600 });
     const db = new DatabaseSync(tmpPath);
     try {
       db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = DELETE;");
@@ -445,7 +649,7 @@ export async function applyRestorePayload({ dataDir, bundle, backupExisting = tr
       else {
         materializeBundleDb(bundle, tmp);
         const { db } = openDatabase(tmp);
-        try { stateText = JSON.stringify(readFullState(db)); } finally { db.close(); }
+        try { stateText = JSON.stringify(foldCompactedArchivesIntoState(db, readFullState(db))); } finally { db.close(); } // DAT-01: archives stay with their threads
       }
       const parsed = JSON.parse(stateText);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw backupErr("Backup state is not an object", 400);
@@ -487,7 +691,11 @@ export async function stageEncryptedRestore({ filePath, password, dataDir, vault
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
   const { vault, ...data } = bundle;
-  writeFileAtomic(path.join(stageDir, "payload.json.gz"), zlib.gzipSync(Buffer.from(JSON.stringify(data), "utf8")));
+  // v2.4.2: the staged payload is the same v3 framing (no vault), gzipped asynchronously
+  const ex = data.extras && typeof data.extras === "object" ? data.extras : {};
+  const chunks = [];
+  for await (const c of encodeBundle3({ ...data, vault: null, extras: { stores: ex.stores || {}, skippedAttachments: ex.skippedAttachments || [], attachments: (ex.attachments || []).filter((a) => a.verified !== false), pluginFiles: (ex.pluginFiles || []).filter((p) => p.verified !== false).map((p) => ({ rel: p.path, data: p.data })) } })) chunks.push(c);
+  writeFileAtomic(path.join(stageDir, "payload.json.gz"), await gzipAsync(Buffer.concat(chunks)));
   writeFileAtomic(path.join(stageDir, "restore.json"), Buffer.from(JSON.stringify({ stagedAt: Number(now()), sourceType: bundle.sourceType, header: publicHeader(header) }), "utf8"));
   const restoredVaultCount = await importVault({ vault }, vaultImport);
   return { ok: true, staged: true, restartRequired: true, sourceType: bundle.sourceType, restoredVaultCount, header: publicHeader(header) };
@@ -499,7 +707,7 @@ export async function applyStagedRestore(dataDir, { now = Date.now } = {}) {
   const payload = path.join(stageDir, "payload.json.gz");
   if (!dataDir || !fs.existsSync(payload)) return null;
   try {
-    const bundle = JSON.parse(zlib.gunzipSync(fs.readFileSync(payload), { maxOutputLength: MAX_PLAIN_BYTES }).toString("utf8"));
+    const bundle = validateBundle(decodeBundle(await gunzipAsync(await fsp.readFile(payload), { maxOutputLength: MAX_PLAIN_BYTES })));
     const r = await applyRestorePayload({ dataDir, bundle: { ...bundle, vault: null }, backupExisting: true, now });
     fs.rmSync(stageDir, { recursive: true, force: true });
     return { ok: true, ...r };
@@ -535,18 +743,19 @@ export async function publishSyncSnapshot({ dataDir, syncDir, password, includeV
   let st;
   try { st = fs.statSync(s); } catch { throw backupErr("Sync folder does not exist", 404); }
   if (!st.isDirectory()) throw backupErr("Sync folder is not a folder");
-  const { container, header } = await buildEncryptedBackup({ dataDir, password, includeVault, deviceId, revision, now, ...rest });
-  const safeId = safeDeviceId(header.deviceId);
-  const rev = String(header.revision).padStart(6, "0");
-  let ts = Number(now());
   let filename;
-  for (;;) { // immutable: never overwrite an existing snapshot
-    filename = `hmd-sync-${safeId}-r${rev}-${ts}${BACKUP_EXT}`;
-    if (!fs.existsSync(path.join(s, filename))) break;
-    ts++;
-  }
-  const filePath = path.join(s, filename);
-  writeFileAtomic(filePath, container);
+  const { header, outPath: filePath, bytes, sha256: digest, report } = await writeEncryptedBackup({ dataDir, password, includeVault, deviceId, revision, now, ...rest }, (h) => {
+    const safeId = safeDeviceId(h.deviceId);
+    const rev = String(h.revision).padStart(6, "0");
+    let ts = Number(now());
+    for (;;) { // immutable: never overwrite an existing snapshot
+      filename = `hmd-sync-${safeId}-r${rev}-${ts}${BACKUP_EXT}`;
+      if (!fs.existsSync(path.join(s, filename))) break;
+      ts++;
+    }
+    return path.join(s, filename);
+  });
+  const safeId = safeDeviceId(header.deviceId);
   const keep = Math.max(1, Math.trunc(Number(retain)) || 10);
   const own = [];
   for (const name of fs.readdirSync(s)) {
@@ -559,7 +768,7 @@ export async function publishSyncSnapshot({ dataDir, syncDir, password, includeV
     if (f.name === filename) continue;
     try { fs.unlinkSync(path.join(s, f.name)); pruned.push(f.name); } catch { /* cloud client lock: retried next publish */ }
   }
-  return { ok: true, filename, filePath, deviceId: header.deviceId, revision: header.revision, bytes: container.length, sha256: sha256(container), pruned };
+  return { ok: true, filename, filePath, deviceId: header.deviceId, revision: header.revision, bytes, sha256: digest, pruned, ...report };
 }
 
 /** Every valid `hmd-sync-*.hmdbackup` in the folder (header only, never decrypted), newest first. */

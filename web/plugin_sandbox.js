@@ -115,8 +115,15 @@ export function allowedHostMethods(approvedPermissions) {
 export function createPluginHost({ api, toast = () => {}, esc = defaultEsc, target } = {}) {
   if (typeof api !== "function") throw new Error("api is required");
   const frames = new Map(); // pluginId -> { iframe, bridge }
+  // v2.4.2 R2-M11: a monotonic open generation per plugin. open() / close() / closeAll() bump it, so an earlier open()
+  // that is still awaiting its frame URL sees a newer generation and bails out BEFORE it mounts a frame or registers a
+  // `message` listener — concurrent opens never leak a duplicate bridge.
+  const openGen = new Map(); // pluginId -> generation
+  let genSeq = 0;
+  const bumpGen = (pluginId) => { const g = ++genSeq; openGen.set(pluginId, g); return g; };
 
   function close(pluginId) {
+    bumpGen(pluginId); // cancels any open() of this plugin still awaiting
     const f = frames.get(pluginId);
     if (!f) return false;
     frames.delete(pluginId);
@@ -131,7 +138,10 @@ export function createPluginHost({ api, toast = () => {}, esc = defaultEsc, targ
     if (!id || !mountEl) throw new Error("plugin and mount element are required");
     if (!plugin.enabled) throw new Error("enable the plugin first");
     close(id);
+    const gen = bumpGen(id);
+    const stale = () => openGen.get(id) !== gen;
     const r = await api(`/api/v2/plugins/${encodeURIComponent(id)}/frame-url`, {});
+    if (stale()) return { pluginId: id, methods: [], cancelled: true }; // a newer open() / close() won: register nothing
     if (!isAllowedPluginSrc(r?.url)) throw new Error("the plugin frame URL was rejected");
     mountEl.innerHTML = sandboxIframeHtml(id, r.url, { title: plugin?.manifest?.name || id, esc });
     const iframe = mountEl.querySelector("iframe");
@@ -156,6 +166,6 @@ export function createPluginHost({ api, toast = () => {}, esc = defaultEsc, targ
     return { pluginId: id, methods };
   }
 
-  const closeAll = () => { for (const id of [...frames.keys()]) close(id); };
+  const closeAll = () => { for (const id of new Set([...frames.keys(), ...openGen.keys()])) close(id); };
   return { open, close, closeAll, active: () => [...frames.keys()] };
 }

@@ -59,3 +59,16 @@ export function capabilityDefaultsRows(defaults) {
   return Object.keys(CAPABILITY_LABELS).filter((k) => typeof d[k] === "string" && d[k])
     .map((k) => ({ capability: k, label: CAPABILITY_LABELS[k], optionId: d[k], optionLabel: optionLabel(d[k]) }));
 }
+
+/**
+ * v2.4.2 (M9, CTX-01): where a capability-picker answer goes. The card is pinned to the thread its message was typed in
+ * (`p.threadId`, captured BEFORE any await); a thread switch while the card is open never re-routes the message into
+ * the newly focused chat. Returns { threadId, ok, switched, reason }: ok = false when the original chat is gone.
+ */
+export function capPickTarget(p, { currentThreadId = null, threads = null } = {}) {
+  const threadId = p && typeof p.threadId === "string" && p.threadId ? p.threadId : null;
+  if (!threadId) return { threadId: null, ok: false, switched: false, reason: "no-thread" };
+  const exists = !Array.isArray(threads) || threads.some((t) => t && t.id === threadId);
+  if (!exists) return { threadId, ok: false, switched: currentThreadId !== threadId, reason: "thread-gone" };
+  return { threadId, ok: true, switched: currentThreadId !== threadId, reason: "" };
+}

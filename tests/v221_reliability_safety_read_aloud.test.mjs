@@ -20,7 +20,7 @@ import { permissionCardHtml } from "../web/render_utils.js";
 const tmpDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
 describe("v2.2.1 DAT-01: Non-destructive compaction archive", () => {
-  it("archives original transcript before compaction and caps at 2 snapshots", () => {
+  it("archives original transcript before compaction and keeps EVERY snapshot (v2.4.2: no 2-snapshot cap)", () => {
     const dir = tmpDir("hmd-v221-compact-");
     try {
       const store = new StateStore({ dataDir: dir });
@@ -37,15 +37,16 @@ describe("v2.2.1 DAT-01: Non-destructive compaction archive", () => {
       assert.equal(arch1[0].count, 4);
       assert.equal(arch1[0].messages[0].text, "First detailed question about architecture");
 
-      // Add more messages and compact twice more -> capped at 2 snapshots
+      // Add more messages and compact twice more -> all 3 snapshots kept (v2.4.2 DAT-01)
       store.addMessage(t.id, { role: "user", text: "Round 2 msg" });
       store.setMessages(t.id, [{ role: "system", text: "Compacted summary 2", meta: { compacted: true } }]);
       store.addMessage(t.id, { role: "user", text: "Round 3 msg" });
       store.setMessages(t.id, [{ role: "system", text: "Compacted summary 3", meta: { compacted: true } }]);
 
       const arch3 = store.getCompactedArchive(t.id);
-      assert.equal(arch3.length, 2, "compactedArchive must stay capped at last 2 snapshots");
-      assert.ok(arch3[1].messages.some((m) => m.text === "Round 3 msg"));
+      assert.equal(arch3.length, 3, "every compaction snapshot is kept");
+      assert.equal(arch3[0].messages[0].text, "First detailed question about architecture", "the original transcript survives compaction #3");
+      assert.ok(arch3[2].messages.some((m) => m.text === "Round 3 msg"));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -69,7 +70,7 @@ describe("v2.2.1 DAT-03: Full encrypted backup includes browser_data, scheduled_
       fs.mkdirSync(path.join(srcDir, "attachments"), { recursive: true });
       fs.writeFileSync(path.join(srcDir, "attachments", "sample.txt"), "hello attachment", "utf8");
 
-      assert.deepEqual([...BACKUP_STORES], ["browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json"]);
+      for (const s of ["browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json"]) assert.ok(BACKUP_STORES.includes(s), s);
 
       await createEncryptedBackup({ dataDir: srcDir, outPath: outFile, password: "strong-test-password-99", includeVault: false });
       const res = await restoreEncryptedBackup({ filePath: outFile, password: "strong-test-password-99", dataDir: dstDir, backupExisting: false });

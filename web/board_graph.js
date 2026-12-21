@@ -158,7 +158,8 @@ function ringCoords(n, maxRing = 5) {
   return ring;
 }
 
-export function createBoard(root, { onStop, getHives = null, onSelectProject = null, storage = (typeof localStorage !== "undefined" ? localStorage : null) } = {}) {
+export function createBoard(root, { onStop, getHives = null, onSelectProject = null, loadWorker = null, storage = (typeof localStorage !== "undefined" ? localStorage : null) } = {}) {
+  const fullOutputs = new Map(); // v2.4.2 DAT-08: workerId -> full output fetched on demand (compact /api/state omits it)
   let mode = "project";
   try { if (storage?.getItem(GRAPH_MODE_KEY) === "all") mode = "all"; } catch { /* default */ }
   root.innerHTML = `<div class="board">
@@ -439,9 +440,18 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
   tbody.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) inspect(tr.dataset.id); });
 
   function inspect(id) {
-    const w = workers.find((x) => x.id === id);
-    if (!w) return;
+    const listed = workers.find((x) => x.id === id);
+    if (!listed) return;
     selected = id;
+    // v2.4.2 DAT-08: an older finished bee arrives with only its first output line; fetch the full record once
+    const w = listed.outputOmitted && fullOutputs.has(id) ? { ...listed, output: fullOutputs.get(id), outputOmitted: false } : listed;
+    if (w.outputOmitted && loadWorker) {
+      Promise.resolve(loadWorker(id)).then((full) => {
+        if (typeof full?.output !== "string") return;
+        fullOutputs.set(id, full.output);
+        if (selected === id && insp.classList.contains("open")) inspect(id);
+      }).catch(() => {});
+    }
     const reviews = Array.isArray(w.reviews) ? w.reviews : [];
     const seats = reviews.length ? reviews : (council.seats || []).map((s) => ({ seat: s, score: null, verdict: "pending", notes: "No council review recorded for this worker yet." }));
     const iters = Array.isArray(w.iterations) && w.iterations.length ? w.iterations : [{ title: `Started on ${longName(w.providerId || "")}`, at: w.startedAt }, ...(w.endedAt ? [{ title: `Finished: ${w.status}`, at: w.endedAt }] : [])];
@@ -454,7 +464,7 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
         return `<div class="scard"><div class="sc-top"><span>${esc(longName(s.seat))}</span><span style="color:${providerColor(s.seat)}">●</span></div><div class="sc-score">${esc(sc)}</div><div class="sc-verdict" style="color:${col}">${esc(s.verdict || "")}</div><div class="sc-notes">${esc(s.notes || "")}</div></div>`;
       }).join("")}</div></div>
       <div class="insp-sec"><h4>ITERATION HISTORY</h4><ul class="iters">${iters.map((it) => `<li><b style="color:var(--text)">${esc(it.title)}</b>${it.at ? ` <span class="muted">· ${new Date(it.at).toLocaleTimeString()}</span>` : ""}${it.detail ? `<div>${esc(it.detail)}</div>` : ""}</li>`).join("")}</ul></div>
-      ${w.output || w.error ? `<div class="insp-sec"><h4>OUTPUT</h4><div class="insp-out">${esc(String(w.output || w.error).slice(-6000))}</div></div>` : ""}
+      ${w.output || w.error ? `<div class="insp-sec"><h4>OUTPUT</h4><div class="insp-out">${esc(String(w.output || w.error).slice(-6000))}${w.outputOmitted ? "<span class=\"muted\"> … loading full output</span>" : ""}</div></div>` : ""}
       ${w.status === "working" ? `<div class="insp-sec">${w.stopping ? `<button class="btn danger sm" disabled>Stopping…</button>` : `<button class="btn danger sm" data-stop>■ Stop worker</button>`}</div>` : ""}`;
     insp.classList.add("open");
     insp.querySelector(".close").onclick = () => { insp.classList.remove("open"); selected = null; };

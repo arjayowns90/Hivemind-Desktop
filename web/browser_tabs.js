@@ -265,6 +265,28 @@ export function togglePinTab(s, id) {
 }
 export const toggleMuteTab = (s, id) => updateTab(s, id, { muted: !tabById(s, id)?.muted });
 
+// ------------------------------------------------------------------ v2.4.2 (BRW-07) agent tab lifecycle
+/** At most this many idle (no bee driving them), unviewed agent tabs stay open; older ones close automatically. */
+export const MAX_IDLE_AGENT_TABS = 3;
+/**
+ * A bee ended (`agent_tab_release`): "close" its unviewed background tab, or "keep" it when the user is watching it
+ * (in front), pinned it, it plays audio or the user opened it before (`watchedIds`). "none" = no such agent tab.
+ */
+export function agentTabReleaseDecision(s, id, { watchedIds = new Set() } = {}) {
+  const t = isAgentTabId(id) ? tabById(s, id) : null;
+  if (!t) return "none";
+  return id === s.activeId || t.pinned || t.playingAudio || watchedIds.has(id) ? "keep" : "close";
+}
+/** Idle, unviewed agent tabs beyond MAX_IDLE_AGENT_TABS (oldest first) — never one a bee still drives (`ownedIds`). */
+export function pickExcessIdleAgentTabs(s, ownedIds = new Set(), { max = MAX_IDLE_AGENT_TABS, watchedIds = new Set() } = {}) {
+  const idle = s.tabs.filter((t) => isAgentTabId(t.id) && !ownedIds.has(t.id) && agentTabReleaseDecision(s, t.id, { watchedIds }) === "close");
+  if (idle.length <= max) return [];
+  idle.sort((a, b) => (a.lastActiveAt || 0) - (b.lastActiveAt || 0));
+  return idle.slice(0, idle.length - max).map((t) => t.id);
+}
+/** Close agent tabs without adding them to the "reopen closed tab" list (they were never the user's own tabs). */
+export const closeAgentTabs = (s, ids) => { const next = closeMany(s, (ids || []).filter((id) => isAgentTabId(id))); return next === s ? s : { ...next, closed: s.closed }; };
+
 // ------------------------------------------------------------------ LRU discard & auto-sleep
 const isProtected = (t, activeId, downloadingIds, beeTabIds) =>
   t.id === activeId || t.pinned || t.playingAudio || downloadingIds?.has?.(t.id) || beeTabIds?.has?.(t.id);

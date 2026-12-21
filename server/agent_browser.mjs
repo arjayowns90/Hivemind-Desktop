@@ -14,6 +14,12 @@
 //    { active: true, tabId, url, action, threadId, label } (sent when a request starts and again with the page it
 //    reached); { active: false, tabId, threadId } follows when the run ends and its token is revoked. The chat box
 //    shows a "Watch Agent" pill that switches the Browser to that live tab on demand (never automatically).
+//  - v2.4.2 (BRW-07): every bee drives its OWN background tab (`agent-bee-<hash of its workerId>`), and chat "open <url>"
+//    uses one tab per thread (`agent-chat-<hash of the thread id>`), so sibling bees never click / type / navigate over
+//    each other. Every page step on one tab runs through a per-tab async queue (`withTabLock()`), the server request
+//    timeout strictly exceeds the native step budget (`NATIVE_STEP_BUDGET_MS`), and when a bee's last token is revoked
+//    the host gets `agent_tab_release` { tabId, threadId } so it closes the unviewed tab (a tab the user is watching
+//    stays open, released to normal sleep / eviction).
 import crypto from "node:crypto";
 import { validateBrowserUrl } from "./browser_engine.mjs";
 
@@ -26,9 +32,18 @@ export const SENSITIVE_KINDS = Object.freeze(["password", "download", "purchase"
 export const BROWSER_TOKEN_ENV = "HIVEMIND_BROWSER_TOKEN";
 export const BROWSER_URL_ENV = "HIVEMIND_BROWSER_URL";
 export const BROWSER_TOKEN_HEADER = "x-hivemind-browser-token";
-export const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+/** v2.4.2 (BRW-07): native load (15 s) + settle (0.4 s) + snapshot (8 s) + screenshot (2.5 s) for one agent step. */
+export const NATIVE_LOAD_MS = 15_000;
+export const NATIVE_SETTLE_MS = 400;
+export const NATIVE_SNAPSHOT_MS = 8_000;
+export const NATIVE_SHOT_MS = 2_500;
+export const NATIVE_STEP_BUDGET_MS = NATIVE_LOAD_MS + NATIVE_SETTLE_MS + NATIVE_SNAPSHOT_MS + NATIVE_SHOT_MS;
+/** The server never gives up before the native step's own timeouts do (the margin covers IPC + SSE round trips). */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 35_000;
 export const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
 export const CHAT_AGENT_TAB = "agent-chat";
+export const BEE_TAB_PREFIX = "agent-bee-";
+export const CHAT_TAB_PREFIX = "agent-chat-";
 export const TEXT_MAX = 4000;
 export const SELECTOR_MAX = 512;
 
@@ -45,6 +60,16 @@ export function originOf(url) {
 
 /** The background agent tab of a scope: `agent-<10 hex>` (a valid native tab id; never a user tab). */
 export const agentTabId = (scope) => (scope ? `agent-${sha(scope).slice(0, 10)}` : CHAT_AGENT_TAB);
+/** v2.4.2 (BRW-07): one background tab per bee (its own workerId), never shared with sibling bees of the thread. */
+export const beeTabId = (workerId) => `${BEE_TAB_PREFIX}${sha(`bee:${workerId}`).slice(0, 10)}`;
+/** v2.4.2 (BRW-07): chat "open <url>" gets one tab per thread instead of one global `agent-chat` tab. */
+export const chatTabId = (threadId) => (threadId ? `${CHAT_TAB_PREFIX}${sha(`chat:${threadId}`).slice(0, 10)}` : CHAT_AGENT_TAB);
+/** The tab a token record drives: its bee's own tab when it has a tabKey (`bee:<workerId>`), else its scope's tab. */
+export function tabIdForRecord(rec) {
+  const key = String(rec?.tabKey || "");
+  if (key.startsWith("bee:") && key.length > 4) return beeTabId(key.slice(4));
+  return agentTabId(rec?.scope || null);
+}
 
 const DOWNLOAD_RE = /\.(?:exe|msi|zip|dmg|apk|bat|cmd|ps1|scr|7z|rar|iso)(?:[?#]|$)/i;
 const PASSWORD_HINT_RE = /pass(?:word|wd|code)?\b|\bpwd\b|\bcvc\b|\bcvv\b|card.?number|\bcc-|credit.?card|\botp\b|one.?time/i;
@@ -117,13 +142,29 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
   const approvals = new Map(); // approvalId -> { rec data, resolve, timer }
   const approvedOrigins = new Map(); // scope -> Set(origin)
   const pages = new Map(); // scope -> { tabId, url }
-  const active = new Map(); // scope -> last agent_browser_active payload (v2.4.1 Watch Agent)
+  const active = new Map(); // tabKey -> last agent_browser_active payload (v2.4.1 Watch Agent; v2.4.2 one per bee tab)
+  const tabQueues = new Map(); // tabId -> tail promise (v2.4.2 BRW-07 per-tab serialization)
+
+  /** v2.4.2 (BRW-07): run `fn` only after every earlier step on the same tab settled (strict one-at-a-time per tab). */
+  function withTabLock(tabId, fn) {
+    const key = String(tabId || "");
+    const prev = tabQueues.get(key);
+    // an idle tab runs at once (no added latency); a busy one chains behind its current tail
+    const run = prev ? prev.then(() => fn()) : new Promise((resolve) => resolve(fn()));
+    const tail = run.then(() => {}, () => {});
+    tabQueues.set(key, tail);
+    tail.then(() => { if (tabQueues.get(key) === tail) tabQueues.delete(key); });
+    return run;
+  }
+  const keyOf = (rec) => String(rec?.tabKey || rec?.scope || "");
 
   // ---------------------------------------------------------------- scoped tokens
-  function mintToken({ scope = null, threadId = null, label = "" } = {}) {
+  function mintToken({ scope = null, threadId = null, label = "", tabKey = null } = {}) {
     const token = randomBytes(32).toString("hex");
     const id = `abt_${randomBytes(6).toString("hex")}`;
     const rec = { id, hash: sha(token), scope: scope ? String(scope) : `token:${id}`, threadId: threadId || null, label: String(label || "").slice(0, 80), createdAt: Date.now() };
+    // v2.4.2 (BRW-07): approvals stay per chat (scope); the page / tab belongs to this bee alone (tabKey)
+    rec.tabKey = tabKey ? String(tabKey) : rec.scope;
     tokens.set(rec.hash, rec);
     return { token, id, scope: rec.scope, revoke: () => revokeToken(id) };
   }
@@ -134,7 +175,21 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     if (gone) tokens.delete(gone.hash);
     else for (const [h, rec] of tokens) if (rec.id === key) { tokens.delete(h); gone = rec; break; }
     if (!gone) return false;
-    endActive(gone.scope);
+    endActive(keyOf(gone));
+    releaseTab(gone);
+    return true;
+  }
+  /**
+   * v2.4.2 (BRW-07): the bee behind a tab ended — forget its page and ask the host to close that background tab. The
+   * host keeps a tab the user is watching (Watch Agent / in front / pinned) and only clears its agent lock.
+   */
+  function releaseTab(rec) {
+    const key = keyOf(rec);
+    for (const r of tokens.values()) if (keyOf(r) === key) return false; // another live run still drives this tab
+    const pg = pages.get(key);
+    pages.delete(key);
+    if (!pg || !pg.used) return false; // the bee never opened a page: nothing to close
+    try { send("agent_tab_release", { tabId: pg.tabId, threadId: rec.threadId || null }); } catch { /* host gone: its tabs went with it */ }
     return true;
   }
 
@@ -142,16 +197,16 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
   /** A bee's agent tab is (still) working: tell every window (the pill above the chat box). */
   function markActive(rec, { tabId, url = "", action = "" }) {
     const payload = { active: true, tabId, url: String(url || ""), action: String(action || ""), threadId: rec.threadId || null, label: rec.label || "" };
-    const prev = active.get(rec.scope);
-    active.set(rec.scope, payload);
+    const prev = active.get(keyOf(rec));
+    active.set(keyOf(rec), payload);
     if (!prev || prev.url !== payload.url || prev.action !== payload.action || prev.tabId !== payload.tabId) broadcast("agent_browser_active", payload);
   }
   /** The run behind a scope ended (its last live token was revoked): the pill goes away. */
-  function endActive(scope) {
-    const cur = active.get(scope);
+  function endActive(key) {
+    const cur = active.get(key);
     if (!cur) return;
-    for (const rec of tokens.values()) if (rec.scope === scope) return; // another live run still drives this tab
-    active.delete(scope);
+    for (const rec of tokens.values()) if (keyOf(rec) === key) return; // another live run still drives this tab
+    active.delete(key);
     broadcast("agent_browser_active", { active: false, tabId: cur.tabId, threadId: cur.threadId });
   }
   /** Live agent tabs (replayed to a window that (re)connects). */
@@ -224,7 +279,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
   const deny = (approvalId) => settle(approvalId, "denied");
   const listApprovals = () => [...approvals.values()].map((a) => a.card);
 
-  const pageOf = (scope) => { if (!pages.has(scope)) pages.set(scope, { tabId: agentTabId(scope), url: "" }); return pages.get(scope); };
+  const pageOf = (rec) => { const key = keyOf(rec); if (!pages.has(key)) pages.set(key, { tabId: tabIdForRecord(rec), url: "", used: false }); return pages.get(key); };
   const finishShot = (res) => {
     if (!res || typeof res.screenshot !== "string" || !res.screenshot.startsWith("data:image/")) return res;
     const out = { ...res }; delete out.screenshot;
@@ -237,7 +292,7 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     if (!rec) throw httpErr("unauthorized: a valid HIVEMIND_BROWSER_TOKEN is required", 401);
     const { action, args } = normalizeAgentAction(body, { blockedPort: port() });
     const scope = rec.scope;
-    const pg = pageOf(scope);
+    const pg = pageOf(rec);
     const who = rec.label || "A bee";
     const origin = action === "navigate" ? originOf(args.url) : originOf(pg.url);
     if (action !== "navigate" && action !== "wait" && !pg.url) throw httpErr("the agent tab has no page yet — run navigate <url> first", 409);
@@ -252,7 +307,8 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
       if (!ok) throw httpErr(`the user did not allow this ${pre} action`, 403);
       approvedSensitive = true;
     }
-    const call = () => request({ action, ...args, tabId: pg.tabId, threadId: rec.threadId, background: true, private: false, approvedSensitive });
+    // v2.4.2 (BRW-07): page steps on one tab never overlap (the approval prompts above may wait; the page work may not)
+    const call = () => withTabLock(pg.tabId, () => { pg.used = true; return request({ action, ...args, tabId: pg.tabId, threadId: rec.threadId, background: true, private: false, approvedSensitive }); });
     markActive(rec, { tabId: pg.tabId, url: action === "navigate" ? args.url : pg.url, action });
     let res = await call();
     if (res?.needsApproval) {
@@ -265,13 +321,15 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     }
     const now = res?.pageUrl || res?.url;
     if (typeof now === "string" && originOf(now)) pg.url = now;
+    if (!tokens.has(rec.hash)) releaseTab(rec); // the run ended while this step was in flight
     if (tokens.has(rec.hash)) markActive(rec, { tabId: pg.tabId, url: pg.url, action });
     return finishShot({ ...res, action, tabId: pg.tabId });
   }
 
   /** Chat "open <url>": open in the background agent tab of the signed-in Browser and return a snapshot. */
   async function openAndSnapshot(url, { threadId = null } = {}) {
-    const res = await request({ action: "open_and_snapshot", url, threadId, tabId: CHAT_AGENT_TAB, background: true, private: false });
+    const tabId = chatTabId(threadId); // v2.4.2 (BRW-07): one chat tab per thread, serialized like bee tabs
+    const res = await withTabLock(tabId, () => request({ action: "open_and_snapshot", url, threadId, tabId, background: true, private: false }));
     if (!res || res.ok === false) throw httpErr(String(res?.error || "the Hivemind Browser could not open the page"), 502);
     return res;
   }
@@ -282,11 +340,13 @@ export function createAgentBrowser({ send = () => {}, broadcast = () => {}, host
     for (const id of [...approvals.keys()]) settle(id, "expired");
     tokens.clear();
     active.clear();
+    pages.clear();
+    tabQueues.clear();
   }
 
   return {
     mintToken, revokeToken, authenticate, request, deliver, requestApproval, approve, deny, listApprovals, isOriginApproved,
-    approveOrigin, runAction, openAndSnapshot, listActive, close,
+    approveOrigin, runAction, openAndSnapshot, listActive, withTabLock, close,
     get tokenCount() { return tokens.size; },
     get pendingCount() { return pending.size; },
   };

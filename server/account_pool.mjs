@@ -138,7 +138,7 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
     if (idx < 0) return false;
     const [gone] = accounts.splice(idx, 1);
     // Never auto-promote another account: the user picks the next active one explicitly.
-    void gone;
+    usage.delete(gone.id); // v2.4.2 R2-M9: a removed account leaves no stale usage / cooldown entry behind
     persist();
     return true;
   }
@@ -251,16 +251,25 @@ export function envForAccount(account, baseEnv = {}) {
   return env;
 }
 
-function finitePct(v) {
+/**
+ * v2.4.2 R2-M7: a usage percentage, or null when it is unknown. `null`, `undefined`, blank strings and booleans are
+ * "unknown" — never coerced by Number() into a fake 0 % — and anything finite is clamped to [0, 100].
+ */
+export function finitePct(v) {
+  if (v === null || v === undefined || typeof v === "boolean" || (typeof v === "string" && v.trim() === "")) return null;
+  if (typeof v !== "number" && typeof v !== "string") return null;
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
 }
+
+/** v2.4.2 R2-M8: the ONE freshness window for usage / machine quota snapshots (every helper and route uses it). */
+export const DEFAULT_USAGE_FRESHNESS_MS = 30 * 60 * 1000;
 
 /**
  * Advisory multi-machine quota summary. Purely informational: it never selects or rotates accounts.
  * Stale machines are reported but excluded from the max/total figures.
  */
-export function combineMachineQuotas(snapshots, { now = Date.now, staleMs = 5 * 60 * 1000 } = {}) {
+export function combineMachineQuotas(snapshots, { now = Date.now, staleMs = DEFAULT_USAGE_FRESHNESS_MS } = {}) {
   const t = now();
   const out = {};
   for (const snap of Array.isArray(snapshots) ? snapshots : []) {
@@ -298,7 +307,7 @@ export function combineMachineQuotas(snapshots, { now = Date.now, staleMs = 5 * 
 export const MACHINE_QUOTAS_FILE = "machine_quotas.json";
 export const MACHINE_SNAPSHOT_MAX_PROVIDERS = 32;
 export const MACHINE_SNAPSHOT_MAX_MACHINES = 16;
-export const MACHINE_STALE_MS = 30 * 60 * 1000;
+export const MACHINE_STALE_MS = DEFAULT_USAGE_FRESHNESS_MS;
 const MACHINE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const SNAP_PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -347,6 +356,9 @@ export function createMachineQuotaStore({ dataDir, now = Date.now } = {}) {
     const snap = validateMachineSnapshot(raw, { now });
     if (snap.machineId === localId) throw badRequest("that snapshot came from this machine");
     const rec = { ...snap, source: source === "peer" ? "peer" : "import", ...(peerUrl ? { peerUrl: String(peerUrl).slice(0, 300) } : {}) };
+    // v2.4.2 R2-M8: monotonic — an older snapshot of a machine never overwrites a newer one already pooled.
+    const existing = machines.find((m) => m.machineId === snap.machineId);
+    if (existing && !(snap.updatedAt >= existing.updatedAt)) return { ...existing, providers: { ...existing.providers }, ignoredOlder: true };
     const rest = machines.filter((m) => m.machineId !== snap.machineId);
     if (rest.length >= MACHINE_SNAPSHOT_MAX_MACHINES) throw badRequest(`at most ${MACHINE_SNAPSHOT_MAX_MACHINES} other machines can be pooled`);
     machines = [...rest, rec];

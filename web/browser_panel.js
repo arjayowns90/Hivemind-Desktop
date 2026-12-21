@@ -208,6 +208,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   const downloadingIds = new Set(); // tab ids with active downloads (protected from LRU eviction & sleep)
   const dlTabById = new Map(); // download id -> tab id
   const beeTabIds = new Set(); // agent-opened tabs (protected from LRU eviction & sleep)
+  const watchedAgentIds = new Set(); // v2.4.2 (BRW-07): agent tabs the user brought to the front (Watch Agent / a click)
 
   // v1.3.0 Wave 6: Dockable Browser bar layout state (persisted in hmd_browser_bar_layout_v1)
   let barLayout = readBarLayout();
@@ -1558,7 +1559,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const gone = tabs.tabs.filter((t) => !T.tabById(next, t.id)).map((t) => t.id); const moved = next.activeId !== tabs.activeId;
     tabs = T.setActiveTab(next, next.activeId, Date.now());
     for (const id of gone) {
-      attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); pageDockedByTab.delete(id); pendingRestore.delete(id);
+      attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); watchedAgentIds.delete(id); pageDockedByTab.delete(id); pendingRestore.delete(id);
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
     if (view) for (const id of gone) { onTabGone?.(id); view.closeTab(id).catch((e) => console.warn("[browser] close tab", e)); }
@@ -1569,6 +1570,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   async function showFront({ focusPage = false, load = true, focusUrlAfter = false, fromPage = false } = {}) {
     const t = front(); editingUrl = false; fullscreen = false; if (document.activeElement === urlInput) urlInput.blur();
+    if (T.isAgentTabId(t.id)) watchedAgentIds.add(t.id); // v2.4.2 (BRW-07): the user looked at it — never auto-closed
     data.hideOmnibox();
     st = frontState(); render();
     if (focusUrlAfter) focusUrl(fromPage);
@@ -2037,11 +2039,16 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     };
     if (action === "open_and_snapshot") {
       if (!ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
-      const nav = await run("navigate", { url: String(req.url || "") });
-      opened(nav, req.url);
-      await new Promise((r) => setTimeout(r, AGENT_SETTLE_MS)); // late scripts paint / log
-      const snap = await native.invoke("browser_native_snapshot", { tabId, screenshot: true });
-      return { ok: true, ...snap, tabId };
+      try {
+        const nav = await run("navigate", { url: String(req.url || "") });
+        opened(nav, req.url);
+        await new Promise((r) => setTimeout(r, AGENT_SETTLE_MS)); // late scripts paint / log
+        const snap = await native.invoke("browser_native_snapshot", { tabId, screenshot: true });
+        return { ok: true, ...snap, tabId };
+      } finally {
+        beeTabIds.delete(tabId); // v2.4.2 (BRW-07): a one-shot chat snapshot owns its tab only while it runs
+        capIdleAgentTabs();
+      }
     }
     if (action !== "navigate" && !view.live.has(tabId)) throw new Error("the agent tab has no page yet — navigate first");
     if (action === "navigate" && !ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
@@ -2051,6 +2058,26 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const res = await run(action, extra);
     if (action === "navigate") opened(res, req.url);
     return { ...(res && typeof res === "object" ? res : {}), tabId, pageUrl: T.tabById(tabs, tabId)?.url || res?.url || "" };
+  }
+
+  /**
+   * v2.4.2 (BRW-07): a bee ended (`agent_tab_release`). Its unviewed background tab closes; a tab the user is watching
+   * (Watch Agent / in front), pinned or opened before stays open with its agent lock cleared, so normal sleep / LRU
+   * eviction manages it from now on. Returns "close" | "keep" | "none".
+   */
+  function releaseAgentTab(tabId) {
+    const id = String(tabId || "");
+    if (!T.isAgentTabId(id)) return "none";
+    beeTabIds.delete(id);
+    const decision = T.agentTabReleaseDecision(tabs, id, { watchedIds: watchedAgentIds });
+    if (decision === "close") setTabs(T.closeAgentTabs(tabs, [id]), { load: false });
+    capIdleAgentTabs();
+    return decision;
+  }
+  /** v2.4.2 (BRW-07): never more than T.MAX_IDLE_AGENT_TABS idle, unviewed agent tabs (oldest close first). */
+  function capIdleAgentTabs() {
+    const extra = T.pickExcessIdleAgentTabs(tabs, beeTabIds, { watchedIds: watchedAgentIds });
+    if (extra.length) setTabs(T.closeAgentTabs(tabs, extra), { load: false });
   }
 
   /** A link from outside the browser: in the tab in front, but a pinned or sleeping page is never replaced. */
@@ -2094,6 +2121,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     noteOpened(info) { if (info?.tabId && T.tabById(tabs, info.tabId)) render(); },
     /** v2.3 (BRW-03/04): run one "agent_browser_request" on the native Browser; resolves with the result for the server. */
     handleAgentRequest,
+    /** v2.4.2 (BRW-07): a bee ended — close its unviewed agent tab, keep (and unlock) one the user is watching. */
+    releaseAgentTab,
     /** v2.4.1 Watch Agent: does this Browser have that agent tab in its strip? */
     hasAgentTab(tabId) { return T.isAgentTabId(String(tabId || "")) && Boolean(T.tabById(tabs, String(tabId))); },
     /** v2.4.1 Watch Agent: switch the Browser's tab in front to that live background agent tab (only on a click). */

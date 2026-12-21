@@ -13,7 +13,7 @@ export function backupSyncCardHtml() {
     <div class="set-sec" data-bs-root>
       <h3>Encrypted Backup (.hmdbackup)</h3>
       <div class="opt-card opt-card-pad">
-        <p class="desc" style="margin:0 0 10px">Save or restore one password-encrypted file containing your chats, settings, learned words, and bookmarks. Passwords are re-wrapped under your backup password so they work on another PC.</p>
+        <p class="desc" style="margin:0 0 10px">Save or restore one password-encrypted file containing your chats, settings, learned words, and bookmarks. Passwords are re-wrapped under your backup password so they work on another PC. Rules, MCP servers, ad-block, CLI watcher and installed plugins are included; paired remote devices and this PC's vault keys stay machine-local.</p>
         <div data-bs-export-form>
           <label class="field">Output file path<input type="text" data-bs-export-path placeholder="Full path ending in .hmdbackup" spellcheck="false"></label>
           <label class="field">Backup password<input type="password" data-bs-export-pw minlength="${MIN_PASSWORD}" autocomplete="new-password" placeholder="At least ${MIN_PASSWORD} characters"></label>
@@ -76,6 +76,24 @@ function fmtBytes(n) {
   if (v < 1024) return `${v} B`;
   if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
   return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * v2.4.2 (DAT-03 / H1): export result. Lists what was included and, whenever ANY attachment was left out, a clear
+ * warning with the count and the first file names (never a silent success).
+ */
+export function exportResultHtml(res, esc = defaultEsc, fallbackPath = "") {
+  const size = fmtBytes(res?.bytes);
+  const inc = Number(res?.includedAttachments);
+  const parts = [`Backup saved to <code>${esc(res?.outPath || fallbackPath)}</code>${size ? ` (${esc(size)})` : ""}.`];
+  if (Number.isFinite(inc)) parts.push(`<br><small data-bs-export-included>${esc(inc)} attachment${inc === 1 ? "" : "s"} (${esc(fmtBytes(res?.includedAttachmentBytes) || "0 B")})${Number(res?.includedPluginFiles) ? ` · ${esc(res.includedPluginFiles)} plugin file${res.includedPluginFiles === 1 ? "" : "s"}` : ""}${Array.isArray(res?.includedStores) && res.includedStores.length ? ` · ${esc(res.includedStores.length)} settings store${res.includedStores.length === 1 ? "" : "s"}` : ""}</small>`);
+  const skipped = Array.isArray(res?.skippedAttachments) ? res.skippedAttachments : [];
+  if (skipped.length) {
+    const names = skipped.slice(0, 10).map((x) => `${esc(x?.name || "?")}${x?.size != null ? ` (${esc(fmtBytes(x.size))})` : ""}`).join(", ");
+    parts.push(`<br><b class="kb-warn" data-bs-export-skipped role="alert">⚠ ${esc(skipped.length)} attachment${skipped.length === 1 ? " was" : "s were"} NOT included in this backup${res?.attachmentCapBytes ? ` (size ceiling ${esc(fmtBytes(res.attachmentCapBytes))})` : ""}: ${names}${skipped.length > 10 ? ` and ${esc(skipped.length - 10)} more` : ""}.</b>`);
+  }
+  if (res?.sha256) parts.push(`<br><small>SHA-256 ${esc(res.sha256)}</small>`);
+  return parts.join("");
 }
 
 /** Plain header summary (primitive values only, capped) — every key and value escaped. */
@@ -174,9 +192,10 @@ export function wireBackupSyncCard(container, { api = defaultApi, toast = defaul
     try {
       const res = await api("/api/backup/export", { outPath, password, includeVault: Boolean(exportVault?.checked) });
       if (exportPw) exportPw.value = "";
-      const size = fmtBytes(res?.bytes);
-      show(exportMsg, `Backup saved to <code>${esc(res?.outPath || outPath)}</code>${size ? ` (${esc(size)})` : ""}.${res?.sha256 ? `<br><small>SHA-256 ${esc(res.sha256)}</small>` : ""}`);
-      toast("Encrypted backup saved", { ms: 2600 });
+      show(exportMsg, exportResultHtml(res, esc, outPath));
+      const skipped = Array.isArray(res?.skippedAttachments) ? res.skippedAttachments.length : 0;
+      if (skipped) toast(`Backup saved, but ${skipped} attachment${skipped === 1 ? " was" : "s were"} NOT included`, { error: true, ms: 6000 });
+      else toast("Encrypted backup saved", { ms: 2600 });
     } catch (err) {
       show(exportMsg, `Export failed: ${esc(errText(err))}`);
       toast("Backup export failed", { error: true });

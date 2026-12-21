@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS usage_events (
 );
 CREATE INDEX IF NOT EXISTS usage_at ON usage_events(at);
 CREATE INDEX IF NOT EXISTS usage_project ON usage_events(project_id, at);
+-- v2.4.2 (DAT-01): append-only pre-compaction transcripts. Rows are only ever INSERTed (never updated, never trimmed)
+-- and live outside writeFullState(), so a whole-state save can never drop them. Additive table: schema_version unchanged.
+CREATE TABLE IF NOT EXISTS compacted_archives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, compacted_at INTEGER NOT NULL, summary TEXT,
+  message_count INTEGER NOT NULL, payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS compacted_archives_thread ON compacted_archives(thread_id, id);
 CREATE TABLE IF NOT EXISTS sync_revisions (
   device_id TEXT NOT NULL, revision INTEGER NOT NULL, sha256 TEXT NOT NULL, applied_at INTEGER NOT NULL, filename TEXT NOT NULL,
   PRIMARY KEY (device_id, revision)
@@ -221,6 +228,172 @@ export function readFullState(db) {
     } else if (TABLE_KEYS.includes(r.key)) {
       setOwn(state, r.key, db.prepare(`SELECT payload FROM ${r.key} ORDER BY seq`).all().map((x) => JSON.parse(x.payload)));
     }
+  }
+  return state;
+}
+
+// ---------------------------------------------------------------- v2.4.2 (DAT-06) incremental per-row writes
+// Routine saves (a new chat message, a streaming worker tick, one settings key) touch ONE row each instead of
+// re-writing every kv / thread / worker row and re-upserting every message like writeFullState() does. Rows keep the
+// exact payload shape writeFullState() produces, so readFullState() returns the identical state either way.
+// writeFullState() stays the path for bulk changes (compaction, thread deletion, restore, migration, save({ full })).
+const stmtCache = new WeakMap();
+function stmt(db, sql) {
+  let m = stmtCache.get(db);
+  if (!m) { m = new Map(); stmtCache.set(db, m); }
+  let s = m.get(sql);
+  if (!s) { s = db.prepare(sql); m.set(sql, s); }
+  return s;
+}
+
+/** Keys whose rows live in their own table (kv in_table = 1) in this database; incremental writes need them. */
+export function tableBackedKeys(db) {
+  return new Set(stmt(db, "SELECT key FROM kv WHERE in_table = 1").all().map((r) => r.key));
+}
+
+/** Upsert ONE message row at (threadId, seq) and make sure the thread has a message_lists entry (appended last). */
+export function appendMessageRow(db, threadId, seq, msg) {
+  const tid = String(threadId);
+  stmt(db, "INSERT OR IGNORE INTO message_lists (thread_id, seq) SELECT ?, COALESCE(MAX(seq), -1) + 1 FROM message_lists").run(tid);
+  stmt(db, `INSERT INTO messages (thread_id, seq, id, role, at, text, payload) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(thread_id, seq) DO UPDATE SET id = excluded.id, role = excluded.role, at = excluded.at, text = excluded.text, payload = excluded.payload
+    WHERE messages.payload IS NOT excluded.payload`)
+    .run(tid, Math.trunc(Number(seq)), strOrNull(msg?.id), strOrNull(msg?.role), intOrNull(msg?.at), typeof msg?.text === "string" ? msg.text : "", toJson(msg));
+}
+
+/** Rewrite ONE thread header row (matched by id, its position kept). Returns false when no row has that id. */
+export function updateThreadMetaRow(db, thread) {
+  if (!strOrNull(thread?.id)) return false;
+  const r = stmt(db, "UPDATE threads SET project_id = ?, updated_at = ?, payload = ? WHERE id = ?")
+    .run(strOrNull(thread.projectId), intOrNull(thread.updatedAt), toJson(thread), thread.id);
+  return Number(r.changes) > 0;
+}
+
+/** Update ONE worker row by id, or append it after the last row (array order is kept). */
+export function upsertWorkerRow(db, worker) {
+  const id = strOrNull(worker?.id);
+  if (!id) throw new TypeError("upsertWorkerRow requires a worker id");
+  const vals = [strOrNull(worker.threadId), strOrNull(worker.status), intOrNull(worker.updatedAt), toJson(worker)];
+  const r = stmt(db, "UPDATE workers SET thread_id = ?, status = ?, updated_at = ?, payload = ? WHERE id = ?").run(...vals, id);
+  if (Number(r.changes) > 0) return;
+  stmt(db, "INSERT INTO workers (seq, id, thread_id, status, updated_at, payload) SELECT COALESCE(MAX(seq), -1) + 1, ?, ?, ?, ?, ? FROM workers").run(id, ...vals);
+}
+
+/** Delete worker rows whose id is not in keepIds (capped finished history). Returns the number of rows removed. */
+export function pruneWorkerRows(db, keepIds) {
+  const keep = JSON.stringify([...(keepIds || [])].filter((x) => typeof x === "string"));
+  const r = stmt(db, "DELETE FROM workers WHERE id IS NULL OR id NOT IN (SELECT value FROM json_each(?))").run(keep);
+  return Number(r.changes) || 0;
+}
+
+/** Upsert ONE non-table top-level key in kv (appended in key order when new); undefined deletes it. */
+export function upsertKvKey(db, key, value) {
+  const k = String(key);
+  if (TABLE_KEYS.includes(k)) throw new TypeError(`upsertKvKey: ${k} lives in its own table`);
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") { stmt(db, "DELETE FROM kv WHERE key = ? AND in_table = 0").run(k); return; }
+  stmt(db, `INSERT INTO kv (key, seq, in_table, value) SELECT ?, COALESCE(MAX(seq), -1) + 1, 0, ? FROM kv WHERE true
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE kv.in_table = 0`).run(k, toJson(value));
+}
+
+function bumpRevision(db) {
+  stmt(db, "INSERT INTO meta (key, value) VALUES ('revision', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").run();
+  stmt(db, "INSERT INTO meta (key, value) VALUES ('updated_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(Date.now()));
+}
+
+/**
+ * Write a batch of changed rows in ONE small transaction: { messages: [{ threadId, seq, msg }], threads: [thread],
+ * workers: [worker], keepWorkerIds: [id] | null, kv: [[key, value]] }. Returns false (and rolls back, writing
+ * nothing) when a thread row is missing, so the caller falls back to writeFullState().
+ */
+export function writeRowsIncremental(db, { messages = [], threads = [], workers = [], keepWorkerIds = null, kv = [] } = {}) {
+  const MISSING = Symbol("missing-row");
+  try {
+    inTransaction(db, () => {
+      for (const t of threads) if (!updateThreadMetaRow(db, t)) throw MISSING;
+      for (const m of messages) appendMessageRow(db, m.threadId, m.seq, m.msg);
+      if (keepWorkerIds) pruneWorkerRows(db, keepWorkerIds);
+      for (const w of workers) upsertWorkerRow(db, w);
+      for (const [k, v] of kv) upsertKvKey(db, k, v);
+      bumpRevision(db);
+    });
+  } catch (e) {
+    if (e === MISSING) return false;
+    throw e;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- v2.4.2 (DAT-01) durable compaction archives
+/**
+ * Append ONE full pre-compaction snapshot ({ messages: [...] }) for a thread. Append-only: there is no update, trim or
+ * delete helper for this table. Returns { id, compactedAt, count }.
+ */
+export function appendCompactedArchive(db, { threadId, compactedAt = Date.now(), summary = null, messages = [] } = {}) {
+  if (!threadId) throw new TypeError("appendCompactedArchive requires a threadId");
+  const list = Array.isArray(messages) ? messages : [];
+  const at = intOrNull(compactedAt) ?? Date.now();
+  const r = db.prepare("INSERT INTO compacted_archives (thread_id, compacted_at, summary, message_count, payload) VALUES (?, ?, ?, ?, ?)")
+    .run(String(threadId), at, typeof summary === "string" ? summary : null, list.length, toJson({ messages: list }));
+  return { id: Number(r.lastInsertRowid), compactedAt: at, count: list.length };
+}
+
+/** Every archived snapshot of a thread, oldest first: [{ id, at, count, summary, messages }]. */
+export function readCompactedArchives(db, threadId) {
+  return db.prepare("SELECT id, compacted_at, summary, message_count, payload FROM compacted_archives WHERE thread_id = ? ORDER BY id").all(String(threadId)).map((r) => {
+    let messages = [];
+    try { const p = JSON.parse(r.payload); messages = Array.isArray(p?.messages) ? p.messages : []; } catch { messages = []; }
+    return { id: Number(r.id), at: Number(r.compacted_at), count: Number(r.message_count), summary: r.summary ?? null, messages };
+  });
+}
+
+/** { count, latestAt } of a thread's archive (lightweight metadata kept on the thread object). */
+export function compactedArchiveMeta(db, threadId) {
+  const r = db.prepare("SELECT COUNT(*) AS n, MAX(compacted_at) AS latest FROM compacted_archives WHERE thread_id = ?").get(String(threadId)) || {};
+  return { count: Number(r.n) || 0, latestAt: r.latest == null ? null : Number(r.latest) };
+}
+
+/**
+ * One-time, idempotent migration: move legacy `thread.compactedArchive` snapshot arrays (v2.2.1 - v2.4.1 kept them
+ * inside thread.payload) into compacted_archives. A snapshot already present (same thread, time and count) is never
+ * inserted twice. Mutates `state.threads` (array -> { count, latestAt } in compactedArchiveMeta) and returns the
+ * number of snapshots moved; the caller saves the slimmer state afterwards.
+ */
+export function migrateCompactedArchives(db, state) {
+  const threads = Array.isArray(state?.threads) ? state.threads : [];
+  if (!threads.some((t) => Array.isArray(t?.compactedArchive))) return 0;
+  let moved = 0;
+  inTransaction(db, () => {
+    const exists = db.prepare("SELECT 1 AS x FROM compacted_archives WHERE thread_id = ? AND compacted_at = ? AND message_count = ? LIMIT 1");
+    for (const t of threads) {
+      if (!t?.id || !Array.isArray(t.compactedArchive)) continue;
+      for (const snap of t.compactedArchive) {
+        const msgs = Array.isArray(snap?.messages) ? snap.messages : [];
+        const at = intOrNull(snap?.at) ?? 0;
+        if (exists.get(String(t.id), at, msgs.length)) continue;
+        appendCompactedArchive(db, { threadId: t.id, compactedAt: at, summary: typeof snap?.summary === "string" ? snap.summary : null, messages: msgs });
+        moved++;
+      }
+    }
+  });
+  for (const t of threads) {
+    if (!t?.id || !Array.isArray(t.compactedArchive)) continue;
+    delete t.compactedArchive;
+    t.compactedArchiveMeta = compactedArchiveMeta(db, t.id);
+  }
+  return moved;
+}
+
+/** For a JSON-target restore of a SQLite bundle: put every archived snapshot back on its thread (`compactedArchive`). */
+export function foldCompactedArchivesIntoState(db, state) {
+  let has = false;
+  try { has = Boolean(db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'compacted_archives'").get()); } catch { has = false; }
+  if (!has || !Array.isArray(state?.threads)) return state;
+  for (const t of state.threads) {
+    if (!t?.id) continue;
+    const snaps = readCompactedArchives(db, t.id);
+    if (!snaps.length) continue;
+    t.compactedArchive = snaps.map(({ id, ...s }) => s);
+    delete t.compactedArchiveMeta;
   }
   return state;
 }

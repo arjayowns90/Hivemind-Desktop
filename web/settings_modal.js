@@ -154,6 +154,17 @@ function findBranch(branchId, nodes = OPTIONS_TREE, parentIds = []) {
   return null;
 }
 
+/**
+ * v2.4.2 (H5): visible badge when the active rules hit the cap - names every file whose tail was omitted (project rules
+ * get their room first, so this normally lists only inherited global files). "" when nothing was cut.
+ */
+export function rulesTruncatedBadgeHtml(active, escFn = (x) => String(x ?? "")) {
+  const om = Array.isArray(active?.omitted) ? active.omitted.filter((o) => Number(o?.omittedChars) > 0) : [];
+  if (!active?.truncated && !om.length) return "";
+  const list = om.map((o) => `${escFn(o.label || o.path || "rules")}: ${escFn(Number(o.omittedChars).toLocaleString("en-US"))} chars omitted`).join(" · ");
+  return `<br><span class="kb-warn" data-rules-truncated role="status">⚠ Rules truncated at ${escFn(Number(active?.cap || 32000).toLocaleString("en-US"))} chars${list ? ` — ${list}` : ""}</span>`;
+}
+
 /** Pure helper: resolve a section id or bgFocus hint into its leaf id. */
 export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
   const bf = String(bgFocus || "").trim();
@@ -909,7 +920,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         if (r.path) c.querySelector("[data-rules-path]").textContent = r.path;
         const src = (r.sources || []).map((x) => `${esc(x.label)}: ${x.exists ? "found" : "not found"}`).join(" · ");
         const act = r.active ? ` · Active now: ${r.active.files.length} rule file(s), ${r.active.chars} chars${r.active.truncated ? " (capped)" : ""}` : "";
-        c.querySelector("[data-rules-src]").innerHTML = src ? `Import sources (read-only): ${src}${esc(act)}` : esc(act);
+        c.querySelector("[data-rules-src]").innerHTML = (src ? `Import sources (read-only): ${src}${esc(act)}` : esc(act)) + rulesTruncatedBadgeHtml(r.active, esc);
       };
       if (!deferApi) api("/api/rules/global").then((r) => { show(r); msg.textContent = ""; }).catch((e) => { msg.textContent = e.message; });
       else msg.textContent = "";

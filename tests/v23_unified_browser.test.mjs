@@ -16,7 +16,7 @@ import * as runners from "../server/runners.mjs";
 import * as engine from "../server/browser_engine.mjs";
 import {
   createAgentBrowser, normalizeAgentAction, sensitiveFromRequest, agentTabId, originOf, isScopedBrowserPath,
-  AGENT_BROWSER_SCOPED_PATHS, AGENT_BROWSER_ACTIONS, AGENT_KEYS, CHAT_AGENT_TAB,
+  AGENT_BROWSER_SCOPED_PATHS, AGENT_BROWSER_ACTIONS, AGENT_KEYS, CHAT_AGENT_TAB, chatTabId,
 } from "../server/agent_browser.mjs";
 import { parseCliArgs, runCli } from "../server/agent_browser_cli.mjs";
 import * as T from "../web/browser_tabs.js";
@@ -313,12 +313,12 @@ describe("v2.3 browseForAgent routes through the SSE bridge to the signed-in Bro
       assert.equal((await api("POST", `/api/threads/${tid}/message`, { text: "open https://example.com/ in the browser and summarize it", now: true })).status, 202);
       await waitFor(() => seen.length === 2, { what: "second prompt" });
       const req = host.requests.at(-1);
-      assert.deepEqual([req.action, req.url, req.tabId, req.background, req.private, req.threadId], ["open_and_snapshot", "https://example.com/", "agent-chat", true, false, tid]);
+      assert.deepEqual([req.action, req.url, req.tabId, req.background, req.private, req.threadId], ["open_and_snapshot", "https://example.com/", chatTabId(tid), true, false, tid]);
       assert.match(seen[1], /Title: Example Domain/); assert.match(seen[1], /This domain is for use in examples\./); assert.match(seen[1], /- \[1\] a More/);
       const shot = /Screenshot of the visible viewport[^:]*: (.+\.jpg)/.exec(seen[1])?.[1];
       assert.ok(shot && fs.existsSync(shot), "the screenshot the model reads exists");
       assert.deepEqual([...fs.readFileSync(shot).subarray(0, 2)], [0xff, 0xd8]);
-      await waitFor(() => host.events.some((e) => e.ev === "browser_opened" && e.d.url === "https://example.com/" && e.d.tabId === "agent-chat"), { what: "browser_opened toast (only when the native Browser opened it)" });
+      await waitFor(() => host.events.some((e) => e.ev === "browser_opened" && e.d.url === "https://example.com/" && e.d.tabId === chatTabId(tid)), { what: "browser_opened toast (only when the native Browser opened it)" });
       assert.equal(host.events.filter((e) => e.ev === "browser_opened").length, 1, "no toast for the failed attempt");
       const user = app.store.getMessages(tid).filter((m) => m.role === "user").at(-1);
       assert.equal(user.meta.browser.url, "https://example.com/");

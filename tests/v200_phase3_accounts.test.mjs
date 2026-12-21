@@ -119,7 +119,7 @@ test("combineMachineQuotas aggregates fresh machines and flags stale ones", () =
       providers: { claude: { weeklyPct: 40, fiveHourPct: 70, activeBees: 2 }, codex: { weeklyPct: 10, fiveHourPct: 5, activeBees: 1 } } },
     { machineId: "m2", label: "Laptop", updatedAt: 10_000_000 - 2000,
       providers: { claude: { weeklyPct: 65, fiveHourPct: 20, activeBees: 3 } } },
-    { machineId: "m3", label: "Old", updatedAt: 10_000_000 - 10 * 60 * 1000,
+    { machineId: "m3", label: "Old", updatedAt: 10_000_000 - 40 * 60 * 1000, // v2.4.2 R2-M8: one shared 30-minute freshness window
       providers: { claude: { weeklyPct: 99, fiveHourPct: 99, activeBees: 9 } } },
   ], { now });
   assert.equal(out.claude.advisory, true);

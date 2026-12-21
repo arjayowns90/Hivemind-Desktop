@@ -107,14 +107,19 @@ describe("v1.3.31 budget-aware history packing", () => {
       const ctx = await o.threadContext("t1");
       // the next turn: the user's new message lands, then the Direct handoff prompt is built
       o.store.getMessages = () => [...msgs, { role: "user", text: "next" }];
-      const sent = histOf(o.directPrompt("t1", { text: "next" }), "## Recent thread history (handoff)\n");
-      assert.equal(ctx.sentMessages, sent.length, `${n}x${chars}@${limit}`);
+      // v2.4.2 (H3): the real Direct turn runs with its provider's runHint, so the claude 180 KB byte cap applies; the
+      // meter packs under that same cap (frame estimated), so it matches the real prompt within one message
+      const sent = histOf(o.directPrompt("t1", { text: "next", runHint: { providerId: "claude", model: "claude-sonnet-5-5" } }), "## Recent thread history (handoff)\n");
+      assert.ok(Math.abs(ctx.sentMessages - sent.length) <= 1, `${n}x${chars}@${limit}: meter ${ctx.sentMessages} vs real ${sent.length}`);
       assert.equal(ctx.sentMessages + ctx.trimmedMessages, n);
-      const expect = packHistory(msgs, { budgetTokens: historyBudgetTokens(limit), render: directHistoryLine, costsOnly: true });
+      assert.equal(ctx.maxPromptBytes, 180 * 1024);
+      const expect = packHistory(msgs, { budgetTokens: historyBudgetTokens(limit), maxBytes: ctx.historyMaxBytes, render: directHistoryLine, costsOnly: true });
       assert.equal(ctx.breakdown.messages, expect.tokens, "messages bucket = packed tokens");
       assert.equal(ctx.needsCompact, ctx.trimmedMessages > 0, "any trim makes the thread due for auto-compact");
       assert.ok(ctx.usedTokens <= ctx.limitTokens, "never above the limit (and never a low % while dropping)");
-      if (ctx.trimmedMessages) assert.ok(ctx.pct >= 90, `trimmed thread reads near-full: ${ctx.pct}`);
+      // token-budget trims read near-full; byte-cap-only trims (v2.4.2 H3) are flagged by byteTrimmed + needsCompact
+      if (ctx.trimmedMessages && !ctx.byteTrimmed) assert.ok(ctx.pct >= 90, `trimmed thread reads near-full: ${ctx.pct}`);
+      if (ctx.byteTrimmed) assert.equal(ctx.needsCompact, true, "byte-cap trims are never hidden behind a green meter");
     }
     // Queen / Fast Coordinator meter style matches the Queen prompt
     const msgs = thread(120, 12_000);

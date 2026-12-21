@@ -402,13 +402,17 @@ export function sanitizePrForReadOnlyReview(pr) {
 // OFF by default: nothing listens until the user clicks Start Peer Listener / Create Invite. Binds 127.0.0.1 unless the
 // user ticks the LAN box. Exactly three routes (PEER_SYNC_ROUTES); a one-time 5-minute invite code (constant-time
 // compare, rate-limited) buys a per-peer Bearer token whose SHA-256 hash is stored atomically. Peers only ever see the
-// plans / notes / thread summaries the user explicitly shared, and may push a bounded (<= 64 KB) snapshot of the same
+// plans / notes / thread summaries the user explicitly shared, and may push a bounded (PEER_TRANSFER_MAX_BYTES) snapshot of the same
 // kinds — never the vault, settings, raw database, files or a shell.
 // ---------------------------------------------------------------------------------------------
 
 export const PEER_SYNC_FILE = "peer_sync.json";
 export const PEER_SYNC_INVITE_TTL_MS = 5 * 60 * 1000;
-export const PEER_PUSH_MAX_BYTES = 64 * 1024;
+// v2.4.2 R2-H1: ONE validated transfer ceiling for pull, push and the listener. A full valid collection is
+// PEER_MAX_ITEMS (50) x PEER_ITEM_MAX_BODY (16 KiB), and JSON escaping can at most double a body, so 2 MiB always fits
+// 50 x (32 KiB + title / metadata) — a valid collection never truncates, and anything bigger is refused, never cut.
+export const PEER_TRANSFER_MAX_BYTES = 2 * 1024 * 1024;
+export const PEER_PUSH_MAX_BYTES = PEER_TRANSFER_MAX_BYTES;
 export const PEER_JOIN_MAX_BYTES = 4 * 1024;
 export const PEER_JOIN_MAX_ATTEMPTS = 10; // per remote address per minute
 export const PEER_SYNC_TIMEOUT_MS = 8000;
@@ -477,6 +481,7 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     if (raw && typeof raw === "object") {
       if (typeof raw.selfId === "string" && PEER_ITEM_ID_RE.test(raw.selfId)) data.selfId = raw.selfId;
       data.peers = (Array.isArray(raw.peers) ? raw.peers : []).filter((p) => p && PEER_ITEM_ID_RE.test(String(p.peerId)) && /^[0-9a-f]{64}$/.test(String(p.tokenHash)));
+      for (const p of data.peers) if (p.clientId != null && !PEER_ITEM_ID_RE.test(String(p.clientId))) delete p.clientId;
       data.remotes = (Array.isArray(raw.remotes) ? raw.remotes : []).filter((r) => r && PEER_ITEM_ID_RE.test(String(r.remoteId)) && cleanPeerUrl(r.url) && typeof r.token === "string");
       data.shared = cleanSharedItems(raw.shared, { now });
       for (const [k, v] of Object.entries(raw.received && typeof raw.received === "object" ? raw.received : {})) {
@@ -507,8 +512,23 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     if (joinAttempts.size > 500) joinAttempts.delete(joinAttempts.keys().next().value);
     return recent.length <= PEER_JOIN_MAX_ATTEMPTS;
   }
+  /**
+   * v2.4.2 R2-H2: a peer that re-pairs (same `clientId` = the joiner's own selfId) supersedes its older peer ids: they
+   * are revoked and their received collections pruned, so a rejoin never leaves an orphaned snapshot behind.
+   */
+  function pruneSupersededPeers(clientId, keepPeerId) {
+    if (!clientId) return 0;
+    let n = 0;
+    for (const p of data.peers) {
+      if (p.peerId === keepPeerId || p.clientId !== clientId) continue;
+      if (!p.revoked) { p.revoked = true; n++; }
+      delete data.received[p.peerId];
+    }
+    data.peers = data.peers.filter((p) => !(p.revoked && p.clientId === clientId && p.peerId !== keepPeerId));
+    return n;
+  }
   /** Burn a one-time invite (constant-time compare over every pending code) and mint a peer token. */
-  function redeemInvite(code, { label = "" } = {}) {
+  function redeemInvite(code, { label = "", clientId = "" } = {}) {
     if (typeof code !== "string" || code.length > 200) return null;
     const t = now();
     const h = sha256(code);
@@ -519,7 +539,9 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     if (!(match.expiresAt > t)) return null;
     const token = `hmps_${randomBytes(32).toString("base64url")}`;
     const peerId = `peer_${randomBytes(6).toString("hex")}`;
-    data.peers.push({ peerId, label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", tokenHash: sha256(token), createdAt: t, revoked: false, lastSeenAt: t });
+    const cid = typeof clientId === "string" && PEER_ITEM_ID_RE.test(clientId) ? clientId : undefined;
+    data.peers.push({ peerId, label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", tokenHash: sha256(token), createdAt: t, revoked: false, lastSeenAt: t, ...(cid ? { clientId: cid } : {}) });
+    pruneSupersededPeers(cid, peerId);
     save();
     return { peerId, token };
   }
@@ -540,7 +562,9 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     save();
     return true;
   }
+  /** Replace a peer's received snapshot. Callers only reach this with a fully validated payload (R2-H1). */
   function receive(peerKey, label, items) {
+    if (!Array.isArray(items)) throw Object.assign(new Error("peer snapshot must carry an items array"), { status: 400 });
     data.received[peerKey] = { label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", at: now(), items: cleanSharedItems(items, { now }) };
     save();
     return data.received[peerKey].items.length;
@@ -558,11 +582,16 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     if (data.shared.length !== before) save();
     return data.shared.length !== before;
   }
-  function addRemote({ url, token, label }) {
+  function addRemote({ url, token, label, hostId }) {
     const origin = cleanPeerUrl(url);
     if (!origin || typeof token !== "string" || !token.startsWith("hmps_")) throw Object.assign(new Error("invalid peer"), { status: 400 });
     const remoteId = `r_${randomBytes(6).toString("hex")}`;
-    data.remotes = [...data.remotes.filter((r) => r.url !== origin), { remoteId, url: origin, token, label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", createdAt: now(), lastSyncAt: null, lastError: null }];
+    const hid = typeof hostId === "string" && PEER_ITEM_ID_RE.test(hostId) ? hostId : undefined;
+    // R2-H2: re-pairing the same origin (or the same host id at a new address) supersedes the old remote id — prune
+    // its received collection too, never leave an orphan behind.
+    const superseded = (r) => r.url === origin || (hid && r.hostId === hid);
+    for (const r of data.remotes) if (superseded(r)) delete data.received[r.remoteId];
+    data.remotes = [...data.remotes.filter((r) => !superseded(r)), { remoteId, url: origin, token, label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", createdAt: now(), lastSyncAt: null, lastError: null, ...(hid ? { hostId: hid } : {}) }];
     save();
     return remoteId;
   }
@@ -637,6 +666,7 @@ const bearerOf = (req) => { const m = /^Bearer ([A-Za-z0-9_-]{8,200})$/.exec(Str
 export function createPeerSyncServer({ state, label = "Hivemind peer" } = {}) {
   if (!state || typeof state.verifyToken !== "function") throw new Error("peer sync state required");
   let server = null; let bound = null; const sockets = new Set();
+  let pendingStart = null; // R2-M4: start()/stop() serialize on the in-flight bind (remote_gateway.mjs pattern)
 
   async function handle(req, res) {
     let u;
@@ -647,7 +677,7 @@ export function createPeerSyncServer({ state, label = "Hivemind peer" } = {}) {
       if (!state.allowJoinAttempt(req.socket?.remoteAddress)) return sendPeerJson(res, 429, { error: "too many attempts" });
       let b;
       try { b = await readPeerBody(req, PEER_JOIN_MAX_BYTES); } catch (e) { return sendPeerJson(res, e.status || 400, { error: "invalid request" }); }
-      const r = state.redeemInvite(b?.code, { label: b?.label });
+      const r = state.redeemInvite(b?.code, { label: b?.label, clientId: b?.clientId });
       if (!r) return sendPeerJson(res, 401, { error: "invalid or expired invite" });
       return sendPeerJson(res, 200, { ok: true, token: r.token, peerId: r.peerId, hostId: state.selfId(), label: cleanStr(label, MAX_LABEL_CHARS) });
     }
@@ -656,6 +686,7 @@ export function createPeerSyncServer({ state, label = "Hivemind peer" } = {}) {
     if (route.path === "/peer/shared") return sendPeerJson(res, 200, { ok: true, hostId: state.selfId(), label: cleanStr(label, MAX_LABEL_CHARS), items: state.sharedItems() });
     let b;
     try { b = await readPeerBody(req, PEER_PUSH_MAX_BYTES); } catch (e) { return sendPeerJson(res, e.status || 400, { error: e.status === 413 ? "snapshot too large" : "invalid request" }); }
+    if (!b || !Array.isArray(b.items)) return sendPeerJson(res, 400, { error: "snapshot must carry an items array" }); // never wipe on a malformed push
     const n = state.receive(peer.peerId, b?.label || peer.label, b?.items);
     return sendPeerJson(res, 200, { ok: true, received: n });
   }
@@ -667,19 +698,24 @@ export function createPeerSyncServer({ state, label = "Hivemind peer" } = {}) {
   }
   async function start({ lan = false, port = 0 } = {}) {
     if (server) return status();
+    if (pendingStart) return pendingStart;
     const host = lan === true ? "0.0.0.0" : "127.0.0.1";
     const p = Number(port) || 0;
     if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error("port must be an integer 0-65535");
-    const srv = http.createServer((req, res) => { handle(req, res).catch(() => sendPeerJson(res, 400, { error: "invalid request" })); });
-    srv.keepAliveTimeout = 5000; srv.headersTimeout = 10_000; srv.requestTimeout = 15_000; srv.maxHeadersCount = 32;
-    srv.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
-    srv.on("clientError", (_e, s) => { try { s.destroy(); } catch { /* ignore */ } });
-    await new Promise((resolve, reject) => { srv.once("error", reject); srv.listen(p, host, () => { srv.off("error", reject); resolve(); }); });
-    server = srv;
-    bound = { host, port: srv.address().port, lan: host === "0.0.0.0" };
-    return status();
+    pendingStart = (async () => {
+      const srv = http.createServer((req, res) => { handle(req, res).catch(() => sendPeerJson(res, 400, { error: "invalid request" })); });
+      srv.keepAliveTimeout = 5000; srv.headersTimeout = 10_000; srv.requestTimeout = 15_000; srv.maxHeadersCount = 32;
+      srv.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+      srv.on("clientError", (_e, s) => { try { s.destroy(); } catch { /* ignore */ } });
+      await new Promise((resolve, reject) => { srv.once("error", reject); srv.listen(p, host, () => { srv.off("error", reject); resolve(); }); });
+      server = srv;
+      bound = { host, port: srv.address().port, lan: host === "0.0.0.0" };
+      return status();
+    })();
+    try { return await pendingStart; } finally { pendingStart = null; }
   }
   async function stop() {
+    if (pendingStart) { try { await pendingStart; } catch { /* a failed bind leaves nothing to close */ } }
     const srv = server;
     server = null; bound = null;
     if (!srv) return;
@@ -698,11 +734,16 @@ async function peerFetchJson(url, { method = "GET", token = null, body = null, f
   if (token) headers.authorization = `Bearer ${token}`;
   if (body !== null) headers["content-type"] = "application/json";
   const r = await fetchImpl(url, { method, headers, body: body === null ? undefined : JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-  const text = (await r.text()).slice(0, 512 * 1024);
+  // R2-H1: a reply past PEER_TRANSFER_MAX_BYTES or that is not a JSON object is an ERROR — never sliced, never `{}`.
+  const declared = Number(r.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > PEER_TRANSFER_MAX_BYTES) throw Object.assign(new Error("peer reply is larger than the sync limit"), { status: 413 });
+  const text = await r.text();
+  if (Buffer.byteLength(text, "utf8") > PEER_TRANSFER_MAX_BYTES) throw Object.assign(new Error("peer reply is larger than the sync limit"), { status: 413 });
   let json = null;
   try { json = JSON.parse(text); } catch { json = null; }
   if (!r.ok) throw Object.assign(new Error(json?.error ? `peer said: ${cleanStr(json.error, 120)}` : `peer returned HTTP ${r.status}`), { status: r.status === 401 ? 401 : 409 });
-  return json || {};
+  if (!json || typeof json !== "object" || Array.isArray(json)) throw Object.assign(new Error("peer reply was not valid JSON"), { status: 502 });
+  return json;
 }
 
 /** Exchange a one-time invite code at a peer's listener for a token (kept only in peer_sync.json). */
@@ -710,26 +751,36 @@ export async function joinPeer(state, { url, code, label = "" } = {}, { fetchImp
   const origin = cleanPeerUrl(url);
   if (!origin) throw Object.assign(new Error("peer URL must be http(s)://host:port"), { status: 400 });
   if (typeof code !== "string" || !/^hms_[A-Za-z0-9_-]{8,80}$/.test(code.trim())) throw Object.assign(new Error("invite code looks wrong"), { status: 400 });
-  const r = await peerFetchJson(`${origin}/peer/join`, { method: "POST", body: { code: code.trim(), label: cleanStr(label, MAX_LABEL_CHARS) }, fetchImpl, timeoutMs });
+  const r = await peerFetchJson(`${origin}/peer/join`, { method: "POST", body: { code: code.trim(), label: cleanStr(label, MAX_LABEL_CHARS), clientId: state.selfId() }, fetchImpl, timeoutMs });
   if (typeof r.token !== "string" || !r.token.startsWith("hmps_")) throw Object.assign(new Error("peer did not return a token"), { status: 409 });
-  const remoteId = state.addRemote({ url: origin, token: r.token, label: r.label || origin });
+  const remoteId = state.addRemote({ url: origin, token: r.token, label: r.label || origin, hostId: r.hostId });
   return { remoteId, label: cleanStr(r.label, MAX_LABEL_CHARS) };
 }
 
-/** Sync Now: pull the peer's shared items, then push ours (bounded to PEER_PUSH_MAX_BYTES). */
+/**
+ * Sync Now: pull the peer's shared items, then push ours (one PEER_TRANSFER_MAX_BYTES ceiling both ways).
+ * R2-H1: any HTTP error, oversized reply, JSON parse failure or missing `items` array returns `{ ok: false, error }`
+ * and NEVER calls receive() — the last known-good received snapshot stays intact. A push that would not fit is refused
+ * whole (never silently trimmed).
+ */
 export async function syncWithPeer(state, remoteId, { fetchImpl, timeoutMs, label = "Hivemind peer" } = {}) {
   const remote = state.getRemote(remoteId);
   if (!remote) throw Object.assign(new Error("peer not found"), { status: 404 });
-  try {
-    const pulled = await peerFetchJson(`${remote.url}/peer/shared`, { token: remote.token, fetchImpl, timeoutMs });
-    const received = state.receive(remote.remoteId, pulled.label || remote.label, pulled.items);
-    let items = state.sharedItems();
-    while (items.length && Buffer.byteLength(JSON.stringify({ label, items }), "utf8") > PEER_PUSH_MAX_BYTES) items = items.slice(1);
-    const pushed = await peerFetchJson(`${remote.url}/peer/push`, { method: "POST", token: remote.token, body: { label: cleanStr(label, MAX_LABEL_CHARS), items }, fetchImpl, timeoutMs });
-    state.noteRemote(remote.remoteId, { lastSyncAt: Date.now(), lastError: null });
-    return { ok: true, received, pushed: Number(pushed.received) || 0 };
-  } catch (e) {
-    state.noteRemote(remote.remoteId, { lastError: cleanStr(String(e?.message || e), 160) });
-    throw e;
-  }
+  const fail = (e) => {
+    const error = cleanStr(String(e?.message || e), 160) || "sync failed";
+    state.noteRemote(remote.remoteId, { lastError: error });
+    return { ok: false, error, status: Number(e?.status) || 409, received: 0, pushed: 0 };
+  };
+  let pulled;
+  try { pulled = await peerFetchJson(`${remote.url}/peer/shared`, { token: remote.token, fetchImpl, timeoutMs }); } catch (e) { return fail(e); }
+  if (!Array.isArray(pulled.items)) return fail(Object.assign(new Error("peer snapshot had no items array"), { status: 502 }));
+  if (pulled.items.length > PEER_MAX_ITEMS) return fail(Object.assign(new Error(`peer shared more than ${PEER_MAX_ITEMS} items`), { status: 413 }));
+  const received = state.receive(remote.remoteId, pulled.label || remote.label, pulled.items);
+  const items = state.sharedItems();
+  const payload = { label: cleanStr(label, MAX_LABEL_CHARS), items };
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > PEER_TRANSFER_MAX_BYTES) return fail(Object.assign(new Error("our shared items exceed the sync limit"), { status: 413 }));
+  let pushed;
+  try { pushed = await peerFetchJson(`${remote.url}/peer/push`, { method: "POST", token: remote.token, body: payload, fetchImpl, timeoutMs }); } catch (e) { return { ...fail(e), received }; }
+  state.noteRemote(remote.remoteId, { lastSyncAt: Date.now(), lastError: null });
+  return { ok: true, received, pushed: Number(pushed.received) || 0 };
 }

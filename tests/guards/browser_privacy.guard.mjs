@@ -14,6 +14,7 @@ export const guardMeta = {
     "browser_privacy:agent-browser-gated",
     "browser_privacy:watch-agent-click-only",
     "browser_privacy:clean-chromium-ua",
+    "browser_privacy:agent-tabs-per-bee",
   ],
 };
 
@@ -124,7 +125,7 @@ export async function run(ctx) {
   const wjs = stripJsComments(ctx.text("web/watch_agent.js") || "");
   if (!/broadcast\("agent_browser_active", payload\)/.test(fnBody(abSrc, /function markActive\([^)]*\)\s*/))) wa.push("server/agent_browser.mjs: markActive() must broadcast agent_browser_active { active: true, … }");
   if (!/broadcast\("agent_browser_active", \{ active: false, tabId: cur\.tabId, threadId: cur\.threadId \}\)/.test(fnBody(abSrc, /function endActive\(/))) wa.push("server/agent_browser.mjs: endActive() must broadcast agent_browser_active { active: false }");
-  if (!/endActive\(gone\.scope\)/.test(fnBody(abSrc, /function revokeToken\(/))) wa.push("server/agent_browser.mjs: revoking a run's token must end its Watch Agent state");
+  if (!/endActive\(keyOf\(gone\)\)/.test(fnBody(abSrc, /function revokeToken\(/))) wa.push("server/agent_browser.mjs: revoking a run's token must end its Watch Agent state");
   if (!/markActive\(rec, \{ tabId: pg\.tabId, url: action === "navigate" \? args\.url : pg\.url, action \}\);\s*let res = await call\(\);/.test(fnBody(abSrc, /async function runAction\(/))) wa.push("server/agent_browser.mjs: runAction() must mark the agent tab active when a request starts");
   if (!/agentBrowser\.listActive\(\)\) res\.write\(sseFrame\("agent_browser_active", live\)\)/.test(abIdx)) wa.push("server/index.mjs: live agent tabs must be replayed on SSE reconnect");
   const handle = fnBody(bpCode, /async function handleAgentRequest\(/);
@@ -139,6 +140,31 @@ export async function run(ctx) {
   if (!rowCss || /position:\s*(?:absolute|fixed)/.test(rowCss + btnCss) || !/transition: none/.test(btnCss)) wa.push("web/styles.css: the Watch Agent row stays in-flow (no absolute / fixed overlay) with transition: none");
   if (!/export function createWatchAgent\(/.test(wjs) || !/AGENT_TAB_RE = \/\^agent-/.test(wjs)) wa.push("web/watch_agent.js: createWatchAgent() must only track agent-… tabs");
   out.push(verdict("browser_privacy:watch-agent-click-only", wa));
+
+  // BRW-07 (v2.4.2): per-bee agent tabs, per-tab serialized steps, aligned timeout, release on exit
+  const iso = [];
+  const tabsJs = stripJsComments(ctx.text("web/browser_tabs.js") || "");
+  const orchSrc = stripJsComments(ctx.text("server/orchestrator.mjs") || "");
+  const runSrc = stripJsComments(ctx.text("server/runners.mjs") || "");
+  const numOf = (name) => { const m = new RegExp(`export const ${name} = ([0-9_]+);`).exec(abSrc); return m ? Number(m[1].replace(/_/g, "")) : NaN; };
+  if (!/export const beeTabId = \(workerId\) =>/.test(abSrc) || !/key\.startsWith\("bee:"\)[\s\S]{0,40}return beeTabId\(/.test(fnBody(abSrc, /export function tabIdForRecord\(/))) iso.push("server/agent_browser.mjs: each bee must get its own agent-bee-<hash of workerId> tab (tabIdForRecord / beeTabId)");
+  if (!/tabId: tabIdForRecord\(rec\)/.test(abSrc) || !/const pg = pageOf\(rec\);/.test(fnBody(abSrc, /async function runAction\(/))) iso.push("server/agent_browser.mjs: runAction() pages must be keyed by the bee's own tab (pageOf(rec))");
+  if (!/const call = \(\) => withTabLock\(pg\.tabId,/.test(fnBody(abSrc, /async function runAction\(/))) iso.push("server/agent_browser.mjs: every runAction() page step must run through withTabLock(pg.tabId, …)");
+  const oas = fnBody(abSrc, /async function openAndSnapshot\(url, \{ threadId = null \} = \{\}\)\s*/);
+  if (!/const tabId = chatTabId\(threadId\);/.test(oas) || !/withTabLock\(tabId,/.test(oas) || /tabId: CHAT_AGENT_TAB/.test(oas)) iso.push("server/agent_browser.mjs: chat open <url> must use a per-thread chatTabId() tab through withTabLock (never one global agent-chat tab)");
+  if (!/const run = prev \? prev\.then\(\(\) => fn\(\)\)/.test(fnBody(abSrc, /function withTabLock\(/))) iso.push("server/agent_browser.mjs: withTabLock() must chain each tab's steps on its own queue");
+  const budget = numOf("NATIVE_LOAD_MS") + numOf("NATIVE_SETTLE_MS") + numOf("NATIVE_SNAPSHOT_MS") + numOf("NATIVE_SHOT_MS");
+  if (!/NATIVE_STEP_BUDGET_MS = NATIVE_LOAD_MS \+ NATIVE_SETTLE_MS \+ NATIVE_SNAPSHOT_MS \+ NATIVE_SHOT_MS/.test(abSrc) || !(numOf("DEFAULT_REQUEST_TIMEOUT_MS") > budget)) iso.push("server/agent_browser.mjs: DEFAULT_REQUEST_TIMEOUT_MS must exceed the native load + settle + snapshot + screenshot budget");
+  if (!/const AGENT_LOAD_TIMEOUT: Duration = Duration::from_secs\(15\);/.test(nb) || !/const AGENT_SHOT_TIMEOUT: Duration = Duration::from_millis\(2500\);/.test(nb) || numOf("NATIVE_LOAD_MS") !== 15000 || numOf("NATIVE_SHOT_MS") !== 2500) iso.push("server/agent_browser.mjs: NATIVE_LOAD_MS / NATIVE_SHOT_MS must mirror the native AGENT_LOAD_TIMEOUT / AGENT_SHOT_TIMEOUT");
+  if (!/releaseTab\(gone\)/.test(fnBody(abSrc, /function revokeToken\(/)) || !/send\("agent_tab_release", \{ tabId: pg\.tabId/.test(fnBody(abSrc, /function releaseTab\(/))) iso.push("server/agent_browser.mjs: revoking a bee's last token must send agent_tab_release for its tab");
+  if (!/browserTabKey: `bee:\$\{workerId\}`/.test(orchSrc) || !/tabKey: browserTabKey/.test(runSrc)) iso.push("server/orchestrator.mjs + server/runners.mjs: each run's browser token must carry its own bee:<workerId> tab key");
+  if (!/on\("agent_tab_release", \(d\) => \{ try \{ browserPanel\.releaseAgentTab\(d\?\.tabId\)/.test(appJs)) iso.push("web/app.js: agent_tab_release must call browserPanel.releaseAgentTab()");
+  const rel = fnBody(bpCode, /function releaseAgentTab\(/);
+  if (!/beeTabIds\.delete\(id\)/.test(rel) || !/T\.agentTabReleaseDecision\(tabs, id, \{ watchedIds: watchedAgentIds \}\)/.test(rel) || !/capIdleAgentTabs\(\)/.test(rel)) iso.push("web/browser_panel.js: releaseAgentTab() must unlock the tab, close it only when unviewed, and cap idle agent tabs");
+  if (!/if \(T\.isAgentTabId\(t\.id\)\) watchedAgentIds\.add\(t\.id\)/.test(bpCode)) iso.push("web/browser_panel.js: an agent tab the user brings to the front must be remembered as watched (never auto-closed)");
+  const dec = fnBody(tabsJs, /export function agentTabReleaseDecision\(s, id, \{ watchedIds = new Set\(\) \} = \{\}\)\s*/);
+  if (!/id === s\.activeId \|\| t\.pinned \|\| t\.playingAudio \|\| watchedIds\.has\(id\) \? "keep" : "close"/.test(dec) || !/export const MAX_IDLE_AGENT_TABS = [1-9];/.test(tabsJs)) iso.push("web/browser_tabs.js: agentTabReleaseDecision() must keep watched / front / pinned tabs and MAX_IDLE_AGENT_TABS must cap idle ones");
+  out.push(verdict("browser_privacy:agent-tabs-per-bee", iso));
 
   // BRW-06 (v2.4.1): every native Browser tab / popup sends the clean Chromium UA (no Edg/ token -> no browser nags)
   const ua = [];
