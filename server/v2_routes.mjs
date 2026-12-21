@@ -255,13 +255,38 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     }
 
     // ---- ad blocker
-    if (m === "GET" && p === "/api/v2/adblock/status") return ok(res, (await adblock()).stats());
+    if (m === "GET" && p === "/api/v2/adblock/status") return ok(res, (await adblock()).details());
+    // v2.3 (GPU-12): what the host pushes into the native Browser (Rust re-validates every field)
+    if (m === "GET" && p === "/api/v2/adblock/config") return ok(res, (await adblock()).nativeConfig({ webkit: process.platform !== "win32" }));
+    if (m === "GET" && p === "/api/v2/adblock/rules") return ok(res, { text: (await adblock()).customRules });
     if (m === "POST" && p === "/api/v2/adblock/toggle") {
       const b = await body(req, 1024);
       const e = await adblock();
       e.setEnabled(typeof b?.enabled === "boolean" ? b.enabled : !e.stats().enabled);
       saveAdblock(e);
-      return ok(res, e.stats());
+      return ok(res, e.details());
+    }
+    if (m === "POST" && p === "/api/v2/adblock/cosmetic") {
+      const b = await body(req, 1024);
+      const e = await adblock();
+      e.setCosmeticEnabled(typeof b?.enabled === "boolean" ? b.enabled : !e.details().cosmeticEnabled);
+      saveAdblock(e);
+      return ok(res, e.details());
+    }
+    if (m === "POST" && p === "/api/v2/adblock/rules") {
+      const b = await body(req, 600 * 1024);
+      if (typeof b?.text !== "string") throw httpError(400, "text must be a string");
+      const e = await adblock();
+      const parsed = e.setCustomRules(b.text);
+      saveAdblock(e);
+      return ok(res, { ...e.details(), parsed });
+    }
+    if (m === "POST" && p === "/api/v2/adblock/count") {
+      const b = await body(req, 1024);
+      const e = await adblock();
+      e.addBlocked(b?.blocked);
+      saveAdblock(e);
+      return ok(res, e.details());
     }
     if (m === "POST" && p === "/api/v2/adblock/allow") {
       const b = await body(req, 4 * 1024);
@@ -269,7 +294,7 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       const changed = b?.allow === false ? e.unallowSite(b?.host) : e.allowSite(b?.host);
       if (!changed && b?.allow !== false) throw httpError(400, "invalid host");
       saveAdblock(e);
-      return ok(res, { ok: true, ...e.stats() });
+      return ok(res, { ok: true, ...e.details() });
     }
 
     // ---- remote gateway (disabled by default; these are local management routes only)

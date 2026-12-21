@@ -69,10 +69,15 @@ Alternatives evaluated:
 
 ## 6. Risks and limits (honest)
 
-- Domain-level blocking only: no cosmetic (element-hiding) rules and no path-level rules in Phase 2.
+- v2.3 adds generic cosmetic (element-hiding) `##selector` rules: built-in ad-slot selectors plus the user's
+  custom list, injected as one `<style id="hmd-adblock-cosmetic">` per page (WebKit: `css-display-none` rules).
+  Selectors are strictly validated and must carry a class / id / attribute, so no rule can hide a whole page.
+  Site-specific cosmetics, exceptions (`@@`), scriptlets and path-level rules are still not supported.
 - `load-type: third-party` on WebKit means first-party tracker requests are not blocked there; Windows
   uses the engine's own logic, so behaviour can differ slightly per platform.
-- The WebView2 pattern cap bounds how many user-list domains get native filtering; domains past the cap
-  are not enforced on Windows until a smarter strategy (CDP list) is adopted; the UI should surface this.
+- The WebView2 pattern cap (`ADBLOCK_MAX_SCOPED_PATTERNS = 250`, i.e. 125 domains) bounds native filtering;
+  since v2.3 domains past the cap are pushed per page through CDP `Network.setBlockedURLs` (fire-and-forget,
+  never on the UI thread). That layer cannot see the per-site allowlist per request, so allowlisted sites simply
+  skip the push. The Options card states this coverage split honestly.
 - Some sites break without their ad/analytics scripts; the per-site allowlist is the escape hatch and
   must be one click away in the Browser UI.

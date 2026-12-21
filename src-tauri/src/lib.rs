@@ -3137,12 +3137,17 @@ pub fn run() {
             native_browser::browser_native_visible,
             native_browser::browser_native_nav,
             native_browser::browser_native_capture,
+            native_browser::browser_native_snapshot,
+            native_browser::browser_native_agent_action,
             native_browser::browser_native_close,
             native_browser::browser_native_download_action,
             native_browser::browser_native_clear_data,
             native_browser::browser_native_configure,
             native_browser::browser_native_save_page,
-            native_browser::browser_native_view_source
+            native_browser::browser_native_view_source,
+            native_browser::browser_native_adblock_stats,
+            native_browser::browser_native_toggle_theater,
+            native_browser::browser_native_lens_zoom
         ])
         .on_window_event(|window, event| {
             // v1.3.17: forward native Windows Explorer file drops to the frontend with exact local disk paths

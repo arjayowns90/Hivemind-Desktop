@@ -15,7 +15,7 @@ import {
   chevronSvg, pushEdgeDock, removeEdgeDock, popEdgeDock, syncEdgeDock,
 } from "../web/browser_bar_layout.js";
 import { dockAt, openAt } from "../web/flex_tree.js";
-import { clampAvoidRect } from "../web/context_menu.js";
+import * as contextMenuMod from "../web/context_menu.js";
 import {
   TOPBAR_AUTOHIDE_KEY, readTopBarAutoHide, writeTopBarAutoHide,
   edgeRevealPlan, BROWSER_EDGE_HOLD_MS,
@@ -72,12 +72,10 @@ describe("Wave 6 unit: dockable browser bar model, top-bar auto-hide, Google hom
     assert.equal(dropUnstack.edge, "top"); assert.equal(dropUnstack.stacked, false);
     const dropLeft = barDropTarget(18, 400, rBox, { kind: "tabs", otherEdge: "top", stacked: false });
     assert.equal(dropLeft.edge, "left"); assert.equal(dropLeft.stacked, false);
-    // Context menu & submenu avoid live Browser rect (flips cleanly into own pane instead of freezing video)
-    const brAvoid = { left: 500, top: 40, right: 1400, bottom: 900, width: 900, height: 860 };
-    const mLeft = clampAvoidRect(485, 300, 220, 240, 1440, 900, brAvoid);
-    assert.ok(mLeft.x + 220 <= brAvoid.left, `root menu flips left of divider (${mLeft.x + 220} <= ${brAvoid.left})`);
-    const subLeft = clampAvoidRect(0, 0, 180, 120, 1440, 900, brAvoid, { parentRect: { left: 274, right: 494, top: 300, bottom: 326 } });
-    assert.ok(subLeft.x + 180 <= brAvoid.left, `submenu flips left instead of crossing into Browser (${subLeft.x + 180} <= ${brAvoid.left})`);
+    // v2.3 MNU-07: menus never dodge the live Browser any more (they open at the cursor and mirror over the page), so the
+    // old flip-away helper is gone for good.
+    assert.equal(contextMenuMod.clampAvoidRect, undefined, "dead clampAvoidRect removed from web/context_menu.js");
+    assert.equal(typeof contextMenuMod.clampToViewport, "function", "plain viewport clamping stays");
     assert.deepEqual(edgeAssignments(def), { top: ["tabs", "addr"], bottom: [], left: [], right: [] });
     assert.deepEqual(activeEdges(def), ["top"]);
     // Guard: never allows both halves shut simultaneously on a shared edge
@@ -853,6 +851,29 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.equal(ovCheck.moreHidden, true, "ZERO blocking DOM .br-more-pop over Browser");
     assert.equal(ovCheck.onScreen, curTab, "video stayed 100% LIVE across all right-click menus and •••");
     assert.equal(ovCheck.hides, 0, `ZERO WebView2 hide/freeze calls across overlapping right-click & ••• menus (got ${ovCheck.hides})`);
+    // v2.3 MNU-07: a top-bar dropdown that would reach over the live page opens through the mirrored menu engine at the
+    // same spot (never pushed sideways, never a freeze); one that stays clear of the page keeps its rich DOM menu.
+    await ev(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); window.__native.calls.length = 0; true`);
+    await click("#btnLayout");
+    await sleep(90);
+    const topMenu = await ev(`(() => {
+      const m = document.querySelector("#layoutMenu");
+      const s = document.querySelector("#browserStage").getBoundingClientRect();
+      const r = m.hidden ? null : m.getBoundingClientRect();
+      return {
+        domOpen: !m.hidden,
+        domOverlaps: Boolean(r && r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top),
+        mirrored: document.querySelectorAll(".ctx-menu[data-overlay-mirror='1']").length,
+        styleLeft: m.style.left,
+        onScreen: window.__native.onScreen,
+        hides: window.__native.calls.filter(([k, a]) => k === "visible" && a.visible === false).length,
+      };
+    })()`);
+    assert.ok(topMenu.domOpen ? !topMenu.domOverlaps : topMenu.mirrored === 1, `Layout menu is either clear of the page or mirrored over it (${JSON.stringify(topMenu)})`);
+    assert.equal(topMenu.styleLeft, "", "top-bar menus are never nudged sideways (dodgeTopMenuFromBrowser is gone)");
+    assert.equal(topMenu.onScreen, curTab, "video stays LIVE with the Layout menu open");
+    assert.equal(topMenu.hides, 0, "ZERO WebView2 hide/freeze calls for the Layout menu");
+    await ev(`document.querySelector("#layoutMenu").hidden = true; true`);
     // Pressing Escape in host dismisses BOTH host .ctx-menu and Browser overlay cleanly via hide_menu
     await ev(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); window.__hmdTestOverlayMenu = false; true`);
     await sleep(60);

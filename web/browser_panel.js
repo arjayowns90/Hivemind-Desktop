@@ -7,7 +7,10 @@
 // Wave 6: Unified single-row 50/50 dockable Browser bar (Tabs + Address independently dockable to Top / Left / Right /
 // Bottom with draggable middle divider & edge-to-stage border splitters), ultra-clean toolbar + ••• overflow menu,
 // independent Browser Bar Auto-Hide (0.2 s edge hold + WebView2 airspace), and Google default homepage.
-// Pure helpers (keyEventPayload, modifiersOf, pointerButton, wheelDelta, canvasPoint) are unit-tested in Node.
+// v2.3 (BRW-03): ONE browser engine. Pages only ever load in the user's native, signed-in WebView2 tabs; the old hidden
+// Chrome picture-mode fallback is gone. A window without the native page (a pop-out, a plain browser tab) shows an honest
+// notice instead. Agent browsing / bee actions arrive as "agent_browser_request" and run in background agent tabs
+// (handleAgentRequest), never in a private tab and never by taking over the tab in front.
 
 import { resolveAddressInput, SEARCH_ENGINES, DEFAULT_HOMEPAGE } from "./address_bar.js";
 import { createNativeView } from "./native_view.js";
@@ -30,44 +33,10 @@ import {
 export { DEFAULT_HOMEPAGE };
 /** v1.3.12: the home page Local Dev strip (the general sites live in the Speed Dial). */
 export const QUICK_LAUNCH = DEV_SERVERS;
-export const MOVE_THROTTLE_MS = 33;
-export const VIEWPORT_DEBOUNCE_MS = 220;
-
-/** CDP modifier bitmask: Alt 1, Ctrl 2, Meta 4, Shift 8. */
-export const modifiersOf = (e) => (e?.altKey ? 1 : 0) | (e?.ctrlKey ? 2 : 0) | (e?.metaKey ? 4 : 0) | (e?.shiftKey ? 8 : 0);
-/** DOM PointerEvent.button -> CDP button name. */
-export const pointerButton = (b) => ({ 0: "left", 1: "middle", 2: "right", 3: "back", 4: "forward" }[b] || "left");
-/** DOM WheelEvent delta (pixels / lines / pages) -> pixels. */
-export function wheelDelta(e, pageH = 800) {
-  const k = e?.deltaMode === 1 ? 40 : e?.deltaMode === 2 ? pageH : 1;
-  return { deltaX: Math.round((Number(e?.deltaX) || 0) * k), deltaY: Math.round((Number(e?.deltaY) || 0) * k) };
-}
-/** Client point -> page (viewport) coordinates for a canvas shown at `rect` while the page is `vw` x `vh`. */
-export function canvasPoint(clientX, clientY, rect, vw, vh) {
-  const w = rect?.width || 1; const h = rect?.height || 1;
-  return { x: Math.max(0, Math.min(vw, Math.round(((clientX - rect.left) * vw) / w))), y: Math.max(0, Math.min(vh, Math.round(((clientY - rect.top) * vh) / h))) };
-}
-const KEY_TEXT = { Enter: "\r", Tab: "\t" };
-/** DOM KeyboardEvent -> /api/browser/input key payload (printable keys carry `text`, shortcuts never do). */
-export function keyEventPayload(e, type) {
-  const mods = modifiersOf(e);
-  const p = { kind: "key", type, key: String(e.key || "").slice(0, 32), code: String(e.code || "").slice(0, 32), windowsVirtualKeyCode: Number(e.keyCode) || 0, modifiers: mods };
-  if (type === "keyDown") {
-    const printable = typeof e.key === "string" && [...e.key].length === 1 && !e.ctrlKey && !e.metaKey;
-    const text = printable ? e.key : KEY_TEXT[e.key];
-    if (text) p.text = text;
-    else p.type = "rawKeyDown";
-    if (e.repeat) p.autoRepeat = true;
-  }
-  return p;
-}
-
 const GLOBE = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-globe"/></svg>';
 
 /** v1.2.34 Full State Memory: last page shown in the built-in browser. */
 export const LAST_URL_KEY = "hmd_browser_url";
-/** v1.2.34: "0" = the user switched the native page off. */
-export const NATIVE_KEY = "hmd_browser_native";
 export const ZOOM_STEPS = Object.freeze([0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5]);
 /** Next zoom step up (dir > 0) or down, from any current zoom. */
 export const nextZoom = (z, dir) => (dir > 0 ? ZOOM_STEPS.find((s) => s > z + 0.005) ?? ZOOM_STEPS.at(-1) : ZOOM_STEPS.findLast((s) => s < z - 0.005) ?? ZOOM_STEPS[0]);
@@ -80,14 +49,19 @@ export function pageBounds(rect, vw, vh, dpr = 1) {
 /** The shell said no to this address (as opposed to: the native page does not work here). */
 const isAddressError = (m) => /^(?:only http|blocked:|that does not look|addresses with)/i.test(m);
 
+/** v2.3: what a window without the native page shows (pop-outs keep every other panel). */
+export const HOST_ONLY_NOTICE = "The built-in Browser lives in the main Hivemind window";
+/** v2.3: longest wait for an agent tab's first load before its snapshot is taken anyway. */
+export const AGENT_SETTLE_MS = 400;
+
 /**
  * root: the #view-browser section. deps: { api, apiPatch?, apiDelete?, withToken, esc, toast, attach(file),
- * annotate(target), openExternal(url), pickFolder?, EventSourceImpl?, native?: { invoke(cmd, args), listen(fn) },
+ * annotate(target), openExternal(url), pickFolder?, focusMainBrowser?(), native?: { invoke(cmd, args), listen(fn) },
  * attachShot?(dataUrl, name), getBlockedCombos?(), runCombo?(combo), promptText?({ title, label, value }),
  * isMenuOpen?(), getTopBarAutoHide?(), toggleTopBarAutoHide?(), onBarLayoutChange?() }.
  */
 export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = null, withToken, esc, toast, attach, annotate, openExternal, pickFolder = null,
-  EventSourceImpl = globalThis.EventSource, native = null, attachShot = null,
+  native = null, attachShot = null, focusMainBrowser = null,
   getBlockedCombos = () => new Set(), runCombo = () => {}, promptText = async () => null, promptColor = async () => null,
   isMenuOpen = () => false, openOverlayMenu = null, getTopBarAutoHide = () => false, toggleTopBarAutoHide = null, onBarLayoutChange = () => {},
   onPaneDrag = null, onPaneMiddleClick = null, paneMenu = null, openOptionsPage = null,
@@ -109,13 +83,27 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         <div class="br-center">
           <div class="br-bbar" hidden data-no-hold></div>
           <div class="br-progress" hidden></div>
+          <div class="br-omnibox" role="listbox" aria-label="Address suggestions" hidden data-no-hold></div>
+          <div class="br-find" hidden data-no-hold>
+            <input type="text" placeholder="Find in page…" aria-label="Find in page">
+            <button type="button" class="br-btn" data-find="prev" aria-label="Previous match" title="Previous">↑</button>
+            <button type="button" class="br-btn" data-find="next" aria-label="Next match" title="Next">↓</button>
+            <button type="button" class="br-btn" data-find="close" aria-label="Close find" title="Close">×</button>
+          </div>
+          <div class="br-pop" hidden data-no-hold></div>
           <div class="br-stage" id="browserStage" data-no-hold>
-            <canvas class="br-canvas" tabindex="0" aria-label="Web page (click to interact, type to send keys)" hidden></canvas>
             <img class="br-still" alt="" hidden>
-            <div class="br-idle">${homeMarkup({ esc, globe: GLOBE, nativeToggle: Boolean(native) })}</div>
+            <div class="br-idle">${homeMarkup({ esc, globe: GLOBE })}</div>
+            <div class="br-hostonly" role="status" hidden>
+              <div class="br-hostonly-ico" aria-hidden="true">${GLOBE}</div>
+              <div class="br-hostonly-title">${HOST_ONLY_NOTICE}</div>
+              <div class="br-hostonly-sub">Pages, sign-ins and AI browsing all run in that one signed-in Browser — nothing loads in a second hidden browser.</div>
+              ${focusMainBrowser ? `<button type="button" class="btn sm primary br-hostonly-go" data-br="focus-main">Open the Browser in the main window</button>` : ""}
+            </div>
             <div class="br-err" hidden></div>
           </div>
         </div>
+        <div class="br-drawer" hidden data-no-hold></div>
         <div class="br-edge-splitter" data-br-edge-split="right" role="separator" aria-orientation="vertical" aria-label="Resize right browser bar" data-tip="Resize bar" data-no-hold hidden></div>
         <div class="br-edge br-edge-right" data-br-edge="right" data-no-hold hidden>
           <div class="br-edge-inner"></div>
@@ -128,16 +116,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         <button type="button" class="br-edge-expand" data-br-expand="bottom" data-side="bottom" aria-label="Show bottom browser bar" data-tip="Show Browser bar" hidden><span class="br-arrow" aria-hidden="true"></span></button>
       </div>
     </div>
-    <div class="br-omnibox" role="listbox" aria-label="Address suggestions" hidden data-no-hold></div>
-    <div class="br-more-pop" role="menu" aria-label="Browser menu" hidden data-no-hold></div>
-    <div class="br-pop" hidden data-no-hold></div>
-    <div class="br-drawer" hidden data-no-hold></div>
-    <div class="br-find" hidden data-no-hold>
-      <input type="text" placeholder="Find in page…" aria-label="Find in page">
-      <button type="button" class="br-btn" data-find="prev" aria-label="Previous match" title="Previous">↑</button>
-      <button type="button" class="br-btn" data-find="next" aria-label="Next match" title="Next">↓</button>
-      <button type="button" class="br-btn" data-find="close" aria-label="Close find" title="Close">×</button>
-    </div>`;
+    <div class="br-more-pop" role="menu" aria-label="Browser menu" hidden data-no-hold></div>`;
 
   // Create the two movable strips + middle divider once so DOM listeners and focus survive docking changes
   const tabsStripEl = document.createElement("div");
@@ -207,14 +186,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   // Mount default layout immediately so queries inside init find .br-tabs and .br-bar
   edgeInners.top.append(tabsStripEl, midSplitEl, addrBarEl);
 
-  const canvas = $(".br-canvas"); const ctx = canvas.getContext("2d");
   const stage = $(".br-stage"); const urlInput = addrBarEl.querySelector(".br-url");
-  const idle = $(".br-idle"); const errBox = $(".br-err"); const progress = $(".br-progress");
+  const idle = $(".br-idle"); const hostOnly = $(".br-hostonly"); const errBox = $(".br-err"); const progress = $(".br-progress");
   const btn = (k) => root.querySelector(`[data-br="${k}"]`);
 
   let st = { running: false, url: "", title: "", loading: false, canGoBack: false, canGoForward: false, viewport: { width: 1280, height: 800 }, error: null };
-  let active = false; let es = null; let retryT = 0;
-  let page = { running: false, url: "", title: "", error: null }; let pageTab = null; let ownerless = null; let navBusy = 0; let navCount = 0;
+  let active = false;
   let editingUrl = false;
   let moreOpen = false;
   let morePopMode = "more"; // "more" | "profile"
@@ -315,12 +292,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (v === saved || (saved === null && !tabs.closed.length && tabs.tabs.length === 1 && (!tabs.tabs[0].url || initialDefaultHome))) return;
     saved = v; store.write(v);
   }
-  const isLive = (id) => (usesNative() ? view.live.has(id) : page.running && pageTab === id);
+  const isLive = (id) => usesNative() && view.live.has(id);
 
   // ---- v1.2.34 native page
   const still = $(".br-still"); const note = $(".br-note"); const sub = $(".br-idle-sub");
   const IDLE = { sub: sub.textContent, note: note.textContent };
-  let nativeOn = Boolean(native); try { if (localStorage.getItem(NATIVE_KEY) === "0") nativeOn = false; } catch { /* storage blocked */ }
   let fullscreen = false; let waiting = ""; let pointerGone = false;
   const attempts = new Map(); // tab id -> what its address bar tries next when a page cannot be reached
   const stageBounds = () => pageBounds(fullscreen ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight } : stage.getBoundingClientRect(), innerWidth, innerHeight, globalThis.devicePixelRatio || 1);
@@ -375,35 +351,16 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       view.sync();
     }
   });
-  const usesNative = () => Boolean(view && nativeOn);
+  const usesNative = () => Boolean(view); // v2.3 (BRW-03): the native page is the only engine
   // Keep airspace watching modals even while fullscreen!
   function watchAir() { if (airspace) { if (usesNative() && active && view.loaded) airspace.start(); else airspace.stop(); } }
 
+  // v2.3 (MNU-07): the omnibox is an in-flow panel of .br-center that follows the Address strip's dock edge through CSS
+  // (`.br-shell[data-addr-edge="bottom"]` puts it under the stage). It reserves its own height, the stage shrinks and the
+  // ResizeObserver re-syncs WebView2 — no absolute overlay, no freeze, and private history never enters a web page.
   function positionOmnibox(omniEl) {
-    if (!omniEl || omniEl.hidden) return;
-    const z = cssZoom(root) || 1;
-    const rr = root.getBoundingClientRect();
-    const fr = addrBarEl.querySelector(".br-form")?.getBoundingClientRect() || urlInput.getBoundingClientRect();
-    if (!rr.width || !fr.width) return;
-    const edge = barLayout.addrEdge;
-    const pw = rr.width / z; const ph = rr.height / z;
-    const fl = (fr.left - rr.left) / z; const ft = (fr.top - rr.top) / z;
-    const fw = fr.width / z; const fh = fr.height / z;
-    const w = Math.min(pw - 16, Math.max(280, Math.min(560, fw + 40)));
-    let left = fl;
-    if (edge === "right") left = Math.max(8, fl - w - 8);
-    else if (edge === "left") left = Math.min(pw - w - 8, fl + fw + 8);
-    else left = Math.max(8, Math.min(pw - w - 8, fl));
-    omniEl.style.left = `${Math.round(left)}px`;
-    omniEl.style.right = "auto";
-    omniEl.style.width = `${Math.round(w)}px`;
-    if (edge === "bottom") {
-      omniEl.style.top = "auto";
-      omniEl.style.bottom = `${Math.max(8, Math.round(ph - ft + 4))}px`;
-    } else {
-      omniEl.style.bottom = "auto";
-      omniEl.style.top = `${Math.max(8, Math.round(ft + fh + 4))}px`;
-    }
+    if (!omniEl) return;
+    for (const k of ["left", "right", "top", "bottom", "width"]) omniEl.style.removeProperty(k);
   }
 
   function positionOverlays() {
@@ -453,6 +410,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     },
     onDownloadsChange: () => { renderMoreMenu(); updateMoreDot(); },
     onPositionOmnibox: (el) => positionOmnibox(el),
+    // v2.3 (MNU-07): a bookmark folder over a live page opens in the mirrored DOM menu engine (no video freeze)
+    onFolderMenu: (items, anchorEl) => {
+      if (typeof openOverlayMenu !== "function" || !liveStageInfo()) return false;
+      const r = anchorEl?.getBoundingClientRect?.();
+      return Boolean(openOverlayMenu(items, r ? Math.round(r.left) : 120, r ? Math.round(r.bottom + 4) : 72));
+    },
   });
   // ---- v1.3.12 New Tab / Home page (web/browser_home.js): lives inside .br-idle, navigates through go()
   const home = createBrowserHome(idle, { esc, withToken, go: (v, o) => go(v, o) });
@@ -499,6 +462,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       </div>
       <div class="br-mp-sep"></div>
       <div class="br-mp-sec">
+        ${nat ? `<button type="button" class="br-mp-item" role="menuitem" data-br="fill-pane"${dis}><span class="br-mp-ico">⛶</span><span class="br-mp-lbl">Fill-Pane Video</span><span class="br-mp-hint">Esc restores</span></button>` : ""}
+        ${nat && adblockCfg?.enabled && hasWebUrl ? `<button type="button" class="br-mp-item" role="menuitem" data-br="site-ads"><span class="br-mp-ico">🛡</span><span class="br-mp-lbl">${siteAllowEntry(pageSiteHost()) ? "Block ads on this site" : "Allow ads on this site"}</span></button>` : ""}
         ${nat ? `<button type="button" class="br-mp-item" role="menuitem" data-br="pip"${dis}><span class="br-mp-ico">⧉</span><span class="br-mp-lbl">Picture-in-Picture</span></button>
         <button type="button" class="br-mp-item" role="menuitem" data-br="devtools"${dis}><span class="br-mp-ico">&lt;/&gt;</span><span class="br-mp-lbl">DevTools / Inspect</span><span class="br-mp-hint">F12</span></button>` : ""}
         <button type="button" class="br-mp-item" role="menuitem" data-br="print"${dis}><span class="br-mp-ico">🖨</span><span class="br-mp-lbl">Print</span><span class="br-mp-hint">Ctrl+P</span></button>
@@ -830,6 +795,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       { label: "New Private Tab", icon: "🕶", hint: "Ctrl+Shift+N", action: () => runBrAction("private") },
       "-",
       ...(nat ? [
+        { label: "Fill-Pane Video", icon: "⛶", hint: "Esc restores", disabled: dis, action: () => runBrAction("fill-pane") },
+        ...(adblockCfg?.enabled && hasWebUrl ? [{ label: siteAllowEntry(pageSiteHost()) ? "Block ads on this site" : "Allow ads on this site", icon: "🛡", action: () => runBrAction("site-ads") }] : []),
         { label: "Picture-in-Picture", icon: "⧉", disabled: dis, action: () => runBrAction("pip") },
         { label: "DevTools / Inspect", icon: "</>", hint: "F12", disabled: dis, action: () => runBrAction("devtools") },
       ] : []),
@@ -1071,7 +1038,6 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     renderMoreMenu();
     positionOverlays();
     if (view?.loaded) { airspace?.soon(); view.sync(); }
-    syncViewport();
     onBarLayoutChange?.(barLayout);
   }
 
@@ -1370,7 +1336,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   }
 
-  /** Load an address in the tab in front. False = the native page does not work here (the hidden browser takes over). */
+  /** Load an address in the tab in front. False = the native page could not open it (never any fallback, BRW-03). */
   async function nativeLoad(url) {
     const id = tabs.activeId; const first = view.live.size === 0;
     try {
@@ -1397,14 +1363,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const msg = String(e?.message || e || "Browser error");
       patchTab(id, { loading: false });
       if (isAddressError(msg) || !first || view.live.size) { toast(msg, { error: true }); return true; }
-      // v2.2.1 (BRW-02): Private tabs MUST fail closed — never silently fall back to shared persistent picture-mode storage.
-      if (T.tabById(tabs, id)?.private) {
-        toast("Private tabs require the built-in browser view and will not fall back to shared storage.", { error: true, ms: 3600 });
-        return true;
-      }
-      console.warn("[browser] native page unavailable, using the hidden browser", msg);
-      nativeOn = false; toast("The built-in page view did not start — showing a live picture instead", { ms: 2600 }); render();
-      if (active) connect();
+      // v2.2.1 (BRW-02) + v2.3 (BRW-03): fail closed — a private tab never reaches shared storage and no tab ever falls
+      // back to a second hidden browser. The honest error stays on the page.
+      if (T.tabById(tabs, id)?.private) toast("Private tabs require the built-in browser view and will not fall back to shared storage.", { error: true, ms: 3600 });
+      else toast(`The built-in Browser could not open this page: ${msg}`, { error: true, ms: 3600 });
+      if (tabs.activeId === id) { st = { ...st, error: msg }; render(); }
       return false;
     }
   }
@@ -1580,7 +1543,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   /** `st` for the tab in front. */
   function frontState() {
     const t = front(); const on = isLive(t.id);
-    return { ...st, running: on, url: t.url, title: t.title, loading: t.loading, canGoBack: on && t.canGoBack, canGoForward: on && t.canGoForward, error: !usesNative() && on ? page.error : null };
+    return { ...st, running: on, url: t.url, title: t.title, loading: t.loading, canGoBack: on && t.canGoBack, canGoForward: on && t.canGoForward, error: null };
   }
   /** What a page reported about itself. */
   function patchTab(id, patch) {
@@ -1596,7 +1559,6 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     tabs = T.setActiveTab(next, next.activeId, Date.now());
     for (const id of gone) {
       attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); pageDockedByTab.delete(id); pendingRestore.delete(id);
-      if (pageTab === id) { pageTab = null; ownerless = page.url; }
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
     if (view) for (const id of gone) { onTabGone?.(id); view.closeTab(id).catch((e) => console.warn("[browser] close tab", e)); }
@@ -1628,14 +1590,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   async function loadFront(url) {
     initialDefaultHome = false;
     patchTab(tabs.activeId, { loading: true });
-    if (usesNative() && await nativeLoad(url)) return true;
-    // v2.2.1 (BRW-02): fail closed for private tabs — never load private tabs in shared persistent picture mode.
-    if (front()?.private) {
-      patchTab(tabs.activeId, { loading: false });
-      toast("Private tabs require the native built-in browser view (blocked shared storage fallback).", { error: true, ms: 3600 });
-      return false;
-    }
-    return pictureLoad(url);
+    if (usesNative()) return nativeLoad(url);
+    // v2.2.1 (BRW-02) + v2.3 (BRW-03): no native page in this window -> fail closed (private tabs above all), never a fallback.
+    patchTab(tabs.activeId, { loading: false });
+    if (front()?.private) toast("Private tabs require the native built-in browser view (blocked shared storage fallback).", { error: true, ms: 3600 });
+    else showHostOnly();
+    return false;
   }
   function activateTab(id, opts = { focusPage: true }) {
     initialDefaultHome = false;
@@ -1679,8 +1639,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   function reloadTab(id) {
     if (!isLive(id)) return activateTab(id);
-    if (usesNative()) return view.nav("reload", id === tabs.activeId ? {} : { tabId: id }).catch(() => {});
-    return call("/api/browser/nav", { action: "reload" });
+    return view.nav("reload", id === tabs.activeId ? {} : { tabId: id }).catch(() => {});
   }
 
   async function saveCurrentPage() {
@@ -1749,7 +1708,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     e.preventDefault(); e.stopPropagation(); if (!e.repeat) runShortcut(action);
   }, true);
   addEventListener("storage", (e) => { // another window of this app (a pop-out) changed the tabs while this panel sleeps
-    if (e.key !== T.BROWSER_TABS_KEY || !e.newValue || active || page.running || view?.live.size) return;
+    if (e.key !== T.BROWSER_TABS_KEY || !e.newValue || active || view?.live.size) return;
     saved = e.newValue; tabs = T.normalizeTabsState(saved); st = frontState(); render();
   });
 
@@ -1837,24 +1796,23 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       for (const el of root.querySelectorAll(".br-native-only")) el.hidden = !nat;
       for (const k of ["zoom-out", "zoom-reset", "zoom-in"]) if (btn(k)) btn(k).disabled = !st.running;
       if (btn("zoom-reset")) btn("zoom-reset").textContent = `${Math.round(tab.zoom * 100)}%`;
-      if (btn("mode")) btn("mode").textContent = nat ? "Show pages as a live picture instead" : "Use the full page view";
     }
     root.classList.toggle("is-private", Boolean(tab.private));
     sub.textContent = tab.private ? "Private tab — pages here are never saved to History, Downloads log, or session restore." : nat ? "A full browser in this panel: sign in, search, watch and download like anywhere else." : IDLE.sub;
-    note.textContent = nat ? "Your sign-ins here stay in their own profile, apart from your everyday browser. AI models only see a page when you send it with To Chat or Annotate." : IDLE.note;
+    note.textContent = nat ? "Your sign-ins here stay in their own profile, apart from your everyday browser. AI models open pages in their own background tab here, and new sites, passwords, downloads and purchases wait for your OK." : IDLE.note;
     btn("back").disabled = !st.running || !st.canGoBack;
     btn("forward").disabled = !st.running || !st.canGoForward;
     btn("reload").disabled = !st.running;
     btn("annotate").disabled = !st.running;
-    btn("stop").disabled = !st.running && !(nat ? view.live.size : page.running);
+    btn("stop").disabled = !st.running && !(nat && view.live.size);
     btn("reload").textContent = st.loading ? "✕" : "↻";
     btn("reload").dataset.tip = st.loading ? "Stop loading" : "Reload";
     if (!editingUrl && document.activeElement !== urlInput) urlInput.value = st.url || tab.url;
     rememberUrl();
-    idle.hidden = st.running;
+    idle.hidden = st.running || !nat;
+    hostOnly.hidden = nat; // v2.3 (BRW-03): no native page here -> the honest notice, never a hidden-browser picture
     syncHome();
     btn("resume").hidden = !tab.url; btn("resume").textContent = `Open ${tabTitle(tab)}`;
-    canvas.hidden = !st.running || nat;
     root.dataset.native = nat ? "1" : "0";
     progress.hidden = !st.loading;
     errBox.hidden = !st.error;
@@ -1865,126 +1823,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (morePopMode === "more") renderMoreMenu();
   }
 
-  // ---- frames (latest wins; a frame arriving mid-decode replaces the queued one)
-  let decoding = false; let queued = null;
-  function drawFrame(f) {
-    if (decoding) { queued = f; return; }
-    decoding = true;
-    const img = new Image();
-    img.onload = () => {
-      if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) { canvas.width = img.naturalWidth; canvas.height = img.naturalHeight; }
-      ctx.drawImage(img, 0, 0);
-      next();
-    };
-    img.onerror = next;
-    img.src = `data:image/jpeg;base64,${f.data}`;
-    function next() { decoding = false; if (queued) { const q = queued; queued = null; drawFrame(q); } }
-  }
-
-  // ---- v1.3.0: the hidden browser has ONE page; pageTab is the tab it belongs to
-  /** Its newest state. While an address is loading for another tab, its old address and title are not news. */
-  function applyPage(s, { answer = false } = {}) {
-    page = { ...page, ...s };
-    if (!page.running) pageTab = null;
-    else if (!pageTab && page.url !== ownerless) { // an AI model (or an earlier session) opened it
-      const t = front();
-      const untouchedDefault = initialDefaultHome && tabs.tabs.length === 1 && !t.title;
-      if (t.url && !untouchedDefault && page.url && t.url !== page.url && /^https?:/i.test(page.url) && tabs.tabs.length < T.MAX_TABS) tabs = T.addTab(tabs, { url: page.url, title: page.title, afterId: t.id });
-      initialDefaultHome = false;
-      pageTab = tabs.activeId;
-    }
-    if (pageTab) {
-      const { url, title, loading, canGoBack, canGoForward } = page; const settled = answer || !navBusy;
-      tabs = T.updateTab(tabs, pageTab, { loading, canGoBack, canGoForward, ...(settled && url ? { url } : {}), ...(settled ? { title } : {}) });
-    }
-    st = { ...frontState(), viewport: page.viewport || st.viewport }; if (!page.running) st.error = page.error || null;
-    render();
-  }
-  async function pictureLoad(url, body = {}) {
-    if (front()?.private) {
-      // v2.2.1 (BRW-02): fail closed inside pictureLoad() too so go() / address bar can never leak a private tab into shared persistent Chromium.
-      toast("Private tabs require native browser mode — blocked fallback to shared session", { error: true, ms: 3400 });
-      patchTab(tabs.activeId, { loading: false });
-      return false;
-    }
-    const id = tabs.activeId; const mine = navBusy = ++navCount; pageTab = id; ownerless = null; if (active) connect();
-    const s = await call("/api/browser/navigate", { url, ...body }, { apply: () => navBusy === mine && pageTab === id });
-    if (navBusy === mine) navBusy = 0;
-    if (!s) { patchTab(id, { loading: false }); return false; }
-    syncViewport(); if (tabs.activeId === id) canvas.focus({ preventScroll: true });
-    return true;
-  }
-
-  // ---- live stream (only while visible)
-  function connect() {
-    if (es || !active || !EventSourceImpl || usesNative()) return;
-    es = new EventSourceImpl(withToken("/api/browser/stream"));
-    es.addEventListener("state", (ev) => { try { applyPage(JSON.parse(ev.data)); } catch { /* ignore */ } });
-    es.addEventListener("frame", (ev) => { try { drawFrame(JSON.parse(ev.data)); } catch { /* ignore */ } });
-    es.onerror = () => { if (es?.readyState === 2) { es = null; clearTimeout(retryT); retryT = setTimeout(connect, 2000); } };
-  }
-  function disconnect() { clearTimeout(retryT); if (es) { try { es.close(); } catch { /* closed */ } es = null; } queued = null; }
-
-  // ---- viewport follows the stage size (debounced)
-  let vpT = 0; let lastVp = "";
-  function syncViewport() {
-    clearTimeout(vpT);
-    vpT = setTimeout(() => {
-      if (!active || usesNative()) return;
-      const r = stage.getBoundingClientRect();
-      const width = Math.round(r.width); const height = Math.round(r.height);
-      if (width < 50 || height < 50) return;
-      const key = `${width}x${height}`; if (key === lastVp) return;
-      lastVp = key;
-      api("/api/browser/viewport", { width, height }).then((s) => { if (s) applyPage(s); }).catch(() => { lastVp = ""; });
-    }, VIEWPORT_DEBOUNCE_MS);
-  }
-  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => { syncViewport(); positionOverlays(); }) : null;
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => positionOverlays()) : null;
   ro?.observe(stage);
 
-  // ---- input forwarding (ordered queue; pointer moves coalesce)
-  let chain = Promise.resolve(); let pendingMove = null; let moveT = 0; let lastMoveAt = 0;
-  const sendInput = (ev) => { chain = chain.then(() => api("/api/browser/input", ev)).catch(() => { /* page gone / browser stopped */ }); };
-  const point = (e) => canvasPoint(e.clientX, e.clientY, canvas.getBoundingClientRect(), st.viewport.width, st.viewport.height);
-  function flushMove() { clearTimeout(moveT); moveT = 0; if (pendingMove) { const m = pendingMove; pendingMove = null; lastMoveAt = Date.now(); sendInput(m); } }
-  let pressed = 0;
-  canvas.addEventListener("pointerdown", (e) => {
-    if (!st.running) return;
-    if (e.button === 1 && (e.ctrlKey || e.metaKey)) return; // let flex_dock handle Ctrl+Middle-click (closes the Browser pane)
-    e.preventDefault(); canvas.focus({ preventScroll: true });
-    try { canvas.setPointerCapture(e.pointerId); } catch { /* */ }
-    flushMove(); pressed = e.buttons || 1;
-    sendInput({ kind: "mouse", type: "mousePressed", ...point(e), button: pointerButton(e.button), buttons: pressed, clickCount: Math.max(1, Math.min(3, e.detail || 1)), modifiers: modifiersOf(e) });
-  });
-  canvas.addEventListener("pointerup", (e) => {
-    if (!st.running) return;
-    e.preventDefault(); flushMove(); pressed = 0;
-    sendInput({ kind: "mouse", type: "mouseReleased", ...point(e), button: pointerButton(e.button), buttons: 0, clickCount: Math.max(1, Math.min(3, e.detail || 1)), modifiers: modifiersOf(e) });
-  });
-  canvas.addEventListener("pointermove", (e) => {
-    if (!st.running) return;
-    pendingMove = { kind: "mouse", type: "mouseMoved", ...point(e), button: pressed ? "left" : "none", buttons: pressed, modifiers: modifiersOf(e) };
-    const wait = MOVE_THROTTLE_MS - (Date.now() - lastMoveAt);
-    if (wait <= 0) flushMove(); else if (!moveT) moveT = setTimeout(flushMove, wait);
-  });
-  canvas.addEventListener("contextmenu", (e) => e.preventDefault()); // right-click goes to the page, not the app menu
-  canvas.addEventListener("wheel", (e) => {
-    if (!st.running) return;
-    e.preventDefault();
-    sendInput({ kind: "wheel", ...point(e), ...wheelDelta(e, st.viewport.height), modifiers: modifiersOf(e) });
-  }, { passive: false });
-  canvas.addEventListener("keydown", (e) => {
-    if (!st.running || e.isComposing) return;
-    e.preventDefault(); e.stopPropagation(); // keys belong to the page while the canvas has focus
-    sendInput(keyEventPayload(e, "keyDown"));
-  });
-  canvas.addEventListener("keyup", (e) => { if (!st.running) return; e.preventDefault(); e.stopPropagation(); sendInput(keyEventPayload(e, "keyUp")); });
-  canvas.addEventListener("paste", (e) => {
-    const text = e.clipboardData?.getData("text/plain") || "";
-    if (!st.running || !text) return;
-    e.preventDefault();
-    for (const ch of [...text.slice(0, 2000)]) sendInput({ kind: "key", type: "char", text: ch === "\n" ? "\r" : ch });
-  });
+  /** v2.3 (BRW-03): this window has no native page (a pop-out or a plain browser tab). */
+  function showHostOnly() {
+    toast(`${HOST_ONLY_NOTICE} — ${focusMainBrowser ? "opening it there" : "open Hivemind Desktop to browse"}.`, { ms: 2600 });
+    focusMainBrowser?.();
+  }
 
   // ---- native page off / on
   async function closeNative() {
@@ -1994,41 +1840,25 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     await view.close().catch(() => {});
     dropStill(); render();
   }
-  async function switchMode(on) {
-    if (view.live.size) await closeNative();
-    nativeOn = on; try { if (on) localStorage.removeItem(NATIVE_KEY); else localStorage.setItem(NATIVE_KEY, "0"); } catch { /* storage blocked */ }
-    if (on) pageTab = null; st = frontState(); render();
-    view.setActive(active && on);
-    if (on) disconnect(); else if (active) { connect(); syncViewport(); call("/api/browser/status", undefined, { quiet: true }); }
-  }
-
   // ---- toolbar
-  async function call(path, body, { quiet = false, apply = null } = {}) {
-    try { const s = await api(path, body); if (s && typeof s === "object" && "running" in s && !usesNative() && (!apply || apply())) applyPage(s, { answer: true }); return s; }
-    catch (e) { if (!quiet) toast(e.message || "Browser error", { error: true }); return null; }
-  }
   async function go(raw, { ctrlEnter = false, focus = true } = {}) {
     const url = String(raw || "").trim(); if (!url) { urlInput.focus(); return; }
     initialDefaultHome = false;
     editingUrl = false; urlInput.blur(); data.hideOmnibox(); closeMoreMenu();
-    if (usesNative()) {
+    if (!usesNative()) { showHostOnly(); return; } // v2.3 (BRW-03): never a hidden-browser fallback
+    {
       let target;
       try { target = resolveAddressInput(url, { ctrlEnter: Boolean(ctrlEnter), searchEngine: data.settings.searchEngine, customSearchUrl: data.settings.customSearchUrl }); }
       catch (e) { toast(e.message, { error: true }); return; }
       const id = tabs.activeId; attempts.set(id, target); st = { ...st, error: null };
       patchTab(id, { url: target.url, title: "", loading: true, ...(hostOf(target.url) === hostOf(front().url) ? {} : { favicon: "" }) });
-      if (await nativeLoad(target.url)) { if (focus && tabs.activeId === id && view.shown) view.nav("focus").catch(() => {}); return; }
+      if (await nativeLoad(target.url)) { if (focus && tabs.activeId === id && view.shown) view.nav("focus").catch(() => {}); }
     }
-    st = { ...st, error: null }; patchTab(tabs.activeId, { loading: true });
-    await pictureLoad(url, { ctrlEnter: Boolean(ctrlEnter) });
   }
-  async function shot(save) {
-    if (!st.running) return null;
-    if (usesNative()) {
-      let host = "page"; try { host = new URL(st.url).hostname.replace(/^www\./, "") || host; } catch { /* blank page */ }
-      try { return { dataUrl: await view.capture(), url: st.url, title: st.title, name: `${host}.png` }; } catch (e) { toast(String(e?.message || e || "Screenshot failed"), { error: true }); return null; }
-    }
-    try { return await api("/api/browser/screenshot", save ? { save: true } : {}); } catch (e) { toast(e.message || "Screenshot failed", { error: true }); return null; }
+  async function shot() {
+    if (!st.running || !usesNative()) return null;
+    let host = "page"; try { host = new URL(st.url).hostname.replace(/^www\./, "") || host; } catch { /* blank page */ }
+    try { return { dataUrl: await view.capture(), url: st.url, title: st.title, name: `${host}.png` }; } catch (e) { toast(String(e?.message || e || "Screenshot failed"), { error: true }); return null; }
   }
   addrBarEl.querySelector(".br-form").addEventListener("submit", (e) => { e.preventDefault(); go(urlInput.value); });
   urlInput.addEventListener("focus", () => { editingUrl = true; urlInput.select(); });
@@ -2040,8 +1870,52 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (e.key === "Escape") { urlInput.value = st.url || front().url; data.hideOmnibox(); urlInput.blur(); }
   });
 
+  // ---- v2.3 (GPU-12) Ad & Tracker Blocker: the server owns the rules; Rust gets them through browser_native_configure
+  let adblockCfg = null;
+  async function syncAdblock() {
+    if (!native?.invoke) return;
+    try {
+      adblockCfg = await api("/api/v2/adblock/config");
+      await native.invoke("browser_native_configure", { adblock: adblockCfg });
+    } catch { /* offline / older shell: the page simply runs unfiltered */ }
+  }
+  const pageSiteHost = () => {
+    try { const u = new URL(st.url || front()?.url || ""); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/\.$/, "") : ""; } catch { return ""; }
+  };
+  /** The allowlist entry covering `host` (itself or a parent site), or "". */
+  const siteAllowEntry = (host) => (host && (adblockCfg?.allowlist || []).find((a) => host === a || host.endsWith(`.${a}`))) || "";
+  async function toggleSiteAds() {
+    const host = pageSiteHost();
+    if (!host) { toast("Open a web page first", { ms: 1500 }); return; }
+    const entry = siteAllowEntry(host);
+    const allow = !entry;
+    try {
+      await api("/api/v2/adblock/allow", { host: allow ? host.replace(/^www\./, "") : entry, allow });
+      await syncAdblock();
+      toast(allow ? `Ads allowed on ${host.replace(/^www\./, "")}` : `Blocking ads on ${host.replace(/^www\./, "")} again`, { ms: 1800 });
+      if (usesNative() && st.running) view.nav("reload").catch(() => {});
+    } catch (err) { toast(`Could not change the ad blocker: ${String(err?.message || err)}`, { error: true }); }
+  }
+  globalThis.addEventListener?.("hmd-adblock-changed", () => { syncAdblock(); });
+
+  // ---- v2.3 universal Fill-Pane Theater: any site's main video fills the Browser pane (in-page CSS, Esc restores)
+  async function toggleFillPane() {
+    if (!usesNative() || !st.running || !native?.invoke) { toast("Open a page with a video first", { ms: 1600 }); return; }
+    try {
+      await native.invoke("browser_native_toggle_theater", { tabId: tabs.activeId });
+      toast("Fill-Pane Video — press Esc or choose it again to restore", { ms: 1800 });
+    } catch (err) { toast(String(err?.message || err), { error: true }); }
+  }
+
+  /** v2.3: Left Alt+Wheel over the Browser pane's own chrome drives the page's native optical zoom (never a freeze). */
+  function nativeLensStep(deltaY) {
+    if (!usesNative() || !active || !view?.loaded || !st.running || !native?.invoke || !Number(deltaY)) return false;
+    native.invoke("browser_native_lens_zoom", { tabId: tabs.activeId, step: deltaY < 0 ? "in" : "out" }).catch(() => {});
+    return true;
+  }
+
   async function runBrAction(k) {
-    if (k === "mode") { switchMode(!usesNative()); return; }
+    if (k === "focus-main") { focusMainBrowser?.(); return; }
     if (k === "resume") { activateTab(tabs.activeId); return; }
     if (k === "home") { go(data.settings.homepage || DEFAULT_HOMEPAGE); return; }
     if (k === "bookmark") { data.openBookmarkPopover(); return; }
@@ -2063,6 +1937,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (k === "toggle-bar-autohide") { setBarLayout({ autoHide: !barLayout.autoHide }); return; }
     if (k === "toggle-top-autohide") { toggleTopBarAutoHide?.(); renderMoreMenu(); return; }
     if (k === "save-page") { saveCurrentPage(); return; }
+    if (k === "fill-pane") { toggleFillPane(); return; }
+    if (k === "site-ads") { toggleSiteAds(); return; }
     if (k === "view-source") { viewCurrentSource(); return; }
 
     if (usesNative()) {
@@ -2077,18 +1953,16 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       }
       if (k === "stop") { await closeNative(); toast("Built-in browser stopped", { ms: 1400 }); return; }
     }
-    if (k === "back" || k === "forward") call("/api/browser/nav", { action: k });
-    else if (k === "reload") call("/api/browser/nav", { action: st.loading ? "stop" : "reload" });
+    if (k === "back" || k === "forward" || k === "reload" || k === "stop") { if (!usesNative()) showHostOnly(); }
     else if (k === "print") toast("Open a page in the desktop app to print", { ms: 1800 });
     else if (k === "external") { if (st.url) openExternal?.(st.url); }
-    else if (k === "stop") { await call("/api/browser/close", {}); ctx.clearRect(0, 0, canvas.width, canvas.height); toast("Built-in browser stopped", { ms: 1400 }); }
     else if (k === "capture") {
-      const s = await shot(false); if (!s?.dataUrl) return;
-      if (usesNative() && attachShot) await attachShot(s.dataUrl, s.name); else attach?.({ name: s.name || "browser.png", dataUrl: s.dataUrl });
+      const s = await shot(); if (!s?.dataUrl) return;
+      if (attachShot) await attachShot(s.dataUrl, s.name); else attach?.({ name: s.name || "browser.png", dataUrl: s.dataUrl });
       toast(`📷 Screenshot of ${s.title || s.url || "the page"} attached to chat`, { ms: 2000 });
     } else if (k === "annotate") {
-      const s = await shot(true); if (!s) return;
-      annotate?.(s.attachmentUrl || s.dataUrl);
+      const s = await shot(); if (!s) return;
+      annotate?.(s.dataUrl);
     }
   }
 
@@ -2132,6 +2006,52 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return view ? view.setObscured(reason, false) : Promise.resolve();
   }
 
+  // ---- v2.3 (BRW-03 / BRW-04) agent browsing on the ONE signed-in native Browser
+  /** The background agent tab (created in the strip on first use; never private, never brought to the front). */
+  function ensureAgentTab(tabId, url = "") {
+    if (T.tabById(tabs, tabId)) return true;
+    if (tabs.tabs.length >= T.MAX_TABS) return false;
+    tabs = T.addTab(tabs, { agentId: tabId, url, title: "AI browsing", activate: false, private: false, muted: true, lastActiveAt: Date.now() });
+    if (!T.tabById(tabs, tabId)) return false;
+    beeTabIds.add(tabId); render();
+    return true;
+  }
+  const AGENT_ARG_KEYS = ["selector", "text", "key", "dx", "dy", "ms", "url"];
+  /**
+   * One "agent_browser_request" from the server: { requestId, action, tabId, url?, selector?, text?, key?, dx?, dy?, ms?,
+   * approvedSensitive? }. Runs ONLY on the native WebView2 Browser (no native page here = a clear error, never a fallback)
+   * and only in a normal background agent tab; resolves with the result object posted back to /api/browser/agent-result.
+   */
+  async function handleAgentRequest(req) {
+    if (!view || !native?.invoke) throw new Error(`${HOST_ONLY_NOTICE} (it is not open in this window)`);
+    if (req?.private === true) throw new Error("agent browsing never uses private tabs");
+    const tabId = String(req?.tabId || "");
+    if (!T.isAgentTabId(tabId)) throw new Error("agent browsing only runs in its own background agent tab");
+    if (T.tabById(tabs, tabId)?.private) throw new Error("agent browsing never uses private tabs");
+    const action = String(req?.action || "");
+    const run = (name, extra = {}) => native.invoke("browser_native_agent_action", { tabId, action: name, ...extra });
+    const opened = (res, url) => {
+      view.live.add(tabId); beeTabIds.add(tabId);
+      patchTab(tabId, { url: String(res?.url || url || ""), title: String(res?.title || T.tabById(tabs, tabId)?.title || ""), loading: false });
+    };
+    if (action === "open_and_snapshot") {
+      if (!ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
+      const nav = await run("navigate", { url: String(req.url || "") });
+      opened(nav, req.url);
+      await new Promise((r) => setTimeout(r, AGENT_SETTLE_MS)); // late scripts paint / log
+      const snap = await native.invoke("browser_native_snapshot", { tabId, screenshot: true });
+      return { ok: true, ...snap, tabId };
+    }
+    if (action !== "navigate" && !view.live.has(tabId)) throw new Error("the agent tab has no page yet — navigate first");
+    if (action === "navigate" && !ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
+    const extra = {};
+    for (const k of AGENT_ARG_KEYS) if (req[k] !== undefined && req[k] !== null) extra[k] = req[k];
+    if (req.approvedSensitive === true) extra.approvedSensitive = true;
+    const res = await run(action, extra);
+    if (action === "navigate") opened(res, req.url);
+    return { ...(res && typeof res === "object" ? res : {}), tabId, pageUrl: T.tabById(tabs, tabId)?.url || res?.url || "" };
+  }
+
   /** A link from outside the browser: in the tab in front, but a pinned or sleeping page is never replaced. */
   function openFromOutside(url, opts) {
     const t = front();
@@ -2148,6 +2068,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   applyBarLayout({ persistLayout: false });
   render();
   data.loadAll();
+  syncAdblock();
   renderProfileBadge();
   loadGoogleProfile();
 
@@ -2163,23 +2084,21 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       } else delete document.body.dataset.browserVisible;
       if (!active && fullscreen && usesNative()) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
       if (!active) { closeMoreMenu(); data.closeAllOverlays(); }
-      if (view) view.setActive(active && nativeOn);
-      if (usesNative()) { watchAir(); if (active && waiting) openFromOutside(waiting, { focus: false }); waiting = active ? "" : waiting; return; }
-      if (active) { connect(); syncViewport(); call("/api/browser/status", undefined, { quiet: true }); }
-      else disconnect();
+      if (view) view.setActive(active);
+      if (usesNative()) { watchAir(); if (active && waiting) openFromOutside(waiting, { focus: false }); waiting = active ? "" : waiting; }
     },
     /** Open a URL (chat link "Open in Built-in Browser", agent browsing). */
     open(url) { urlInput.value = url; return openFromOutside(url); },
-    /** An agent opened a page: refresh the toolbar (the stream delivers the frames). */
-    noteOpened(info) {
-      if (info?.url && usesNative()) { // AI models browse in their own hidden browser; show the page here unless one is open
-        if (!view.live.size) { if (active) openFromOutside(info.url, { focus: false }); else waiting = info.url; }
-        return;
-      }
-      if (info?.url) applyPage({ running: true, url: info.url, title: info.title || page.title });
-    },
+    /** An agent opened a page in a background agent tab of this signed-in Browser: the strip already shows it. */
+    noteOpened(info) { if (info?.tabId && T.tabById(tabs, info.tabId)) render(); },
+    /** v2.3 (BRW-03/04): run one "agent_browser_request" on the native Browser; resolves with the result for the server. */
+    handleAgentRequest,
     /** v1.2.34 native page: keep it hidden while `reason` applies (several may; it returns when the last one is gone). */
     setObscured(reason, on) { return view ? view.setObscured(reason, Boolean(on)) : Promise.resolve(); },
+    /** v2.3: native optical lens step for Left Alt+Wheel over the Browser pane (true = handled, nothing frozen). */
+    nativeLensStep(deltaY) { return nativeLensStep(deltaY); },
+    /** v2.3: does `el` contain the live Browser stage (a CSS lens zoom on it would have to freeze the page)? */
+    holdsStage(el) { return Boolean(el && typeof el.contains === "function" && el.contains(stage)); },
     /** Freeze & hide the native page BEFORE an auto-hide sidebar/bar starts sliding out (zero behind-page pop). */
     prepareOverlay,
     releaseOverlay,
@@ -2236,6 +2155,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     /** v1.3.0 tabs + Wave 3 menus & helpers. */
     get tabs() { return tabs; }, tabMenu, groupMenu, newTabMenu, bookmarkMenu: (id) => data.bookmarkMenu(id), openTab, newPrivateTab, sleepTab, runShortcut, data,
     get state() { return { ...st }; },
-    get streaming() { return Boolean(es); },
+    /** v2.3: true only in the window that hosts the native signed-in Browser (it answers agent requests). */
+    get hostsNativeBrowser() { return Boolean(view); },
   };
 }

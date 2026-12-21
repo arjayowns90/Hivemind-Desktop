@@ -152,26 +152,25 @@ describe("v1.3.17 browser home: component (fake DOM)", () => {
 
 describe("v1.3.17 browser home: panel wiring + markup + GPU CSS guard", () => {
   const panel = read("web/browser_panel.js");
-  test("markup keeps every panel hook (idle, sub, resume, live-picture toggle, note, dev chips)", () => {
-    const html = homeMarkup({ esc, globe: "<svg></svg>", nativeToggle: true });
-    for (const must of ['class="br-idle-sub"', 'class="br-resume" data-br="resume" hidden', 'class="br-mode" data-br="mode"', 'class="br-note"', "isolated profile",
+  test("markup keeps every panel hook (idle, sub, resume, note, dev chips) and v2.3 drops the live-picture toggle", () => {
+    const html = homeMarkup({ esc, globe: "<svg></svg>" });
+    for (const must of ['class="br-idle-sub"', 'class="br-resume" data-br="resume" hidden', 'class="br-note"', "One signed-in Browser",
       'placeholder="Search Google or type a URL…"', 'class="bh-modal" hidden', 'data-bh="clear-recent"']) assert.ok(html.includes(must), must);
-    assert.ok(!homeMarkup({ esc, globe: "", nativeToggle: false }).includes('data-br="mode"'), "no live-picture toggle outside the desktop app");
+    assert.ok(!html.includes('data-br="mode"') && !/hidden Chrome|live picture/i.test(html), "v2.3 (BRW-03): no live-picture toggle or hidden-Chrome note anywhere");
     for (const u of DEV_SERVERS) assert.ok(html.includes(`class="br-chip bh-dev-pill" data-br-go="${u}"`), u);
     assert.deepEqual([...DEV_SERVERS], ["localhost:3000", "localhost:5173", "localhost:8080", "localhost:1420"]);
     assert.equal(QUICK_LAUNCH, DEV_SERVERS);
     assert.ok(!/<(?:iframe|dialog)\b|window\.open\(/.test(read("web/browser_home.js")), "no native popups / new surfaces");
   });
-  test("panel mounts the home inside .br-idle, navigates through the address bar's go(), and keeps the toggle + privacy note", () => {
-    assert.match(panel, /<div class="br-idle">\$\{homeMarkup\(\{ esc, globe: GLOBE, nativeToggle: Boolean\(native\) \}\)\}<\/div>/);
+  test("panel mounts the home inside .br-idle, navigates through the address bar's go(), and keeps the privacy note", () => {
+    assert.match(panel, /<div class="br-idle">\$\{homeMarkup\(\{ esc, globe: GLOBE \}\)\}<\/div>/);
     assert.match(panel, /createBrowserHome\(idle, \{ esc, withToken, go: \(v, o\) => go\(v, o\) \}\)/);
-    assert.match(panel, /idle\.hidden = st\.running;\n\s*syncHome\(\);/);
-    assert.match(panel, /active = Boolean\(on\);\n\s*syncHome\(\);/);
+    assert.match(panel, /idle\.hidden = st\.running \|\| !nat;\r?\n\s*hostOnly\.hidden = nat;[^\n]*\r?\n[\s\S]{0,120}syncHome\(\);/);
+    assert.match(panel, /active = Boolean\(on\);\r?\n\s*syncHome\(\);/);
     assert.match(panel, /function recordVisit\(v\) \{ data\.recordVisit\(v\); home\.recordVisit\(v\); \}/);
     assert.ok(!/[^.]data\.recordVisit\(\{/.test(panel), "every visit goes through recordVisit() so Recent stays in step with History");
-    assert.match(panel, /btn\("mode"\)\.textContent = nat \? "Show pages as a live picture instead" : "Use the full page view"/);
-    assert.match(panel, /if \(k === "mode"\) \{ switchMode\(!usesNative\(\)\); return; \}/);
-    assert.ok(panel.includes("Your sign-ins here stay in their own profile, apart from your everyday browser. AI models only see a page when you send it with To Chat or Annotate."));
+    assert.ok(!/btn\("mode"\)|switchMode\(|live picture/.test(panel), "v2.3 (BRW-03): the live-picture mode switch is gone");
+    assert.ok(panel.includes("Your sign-ins here stay in their own profile, apart from your everyday browser. AI models open pages in their own background tab here"));
     assert.match(panel, /const chip = e\.target\.closest\("\[data-br-go\]"\); if \(chip\) \{ urlInput\.value = chip\.dataset\.brGo; go\(chip\.dataset\.brGo\); return; \}/);
   });
   test("home CSS: no backdrop-filter / will-change / endless animation, 980px column, max 6 columns", () => {

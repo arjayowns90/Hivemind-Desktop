@@ -488,6 +488,22 @@ export function configureMcp({ mcpConfig = null, disallow = [], dataDir = undefi
   };
   return { ...mcpLaunch };
 }
+// v2.3 (BRW-04): per-run scoped browser token for the agent browser bridge (server/agent_browser.mjs). The hook mints a
+// short-lived HIVEMIND_BROWSER_TOKEN (accepted ONLY by /api/agent-browser/action + /snapshot, never the access token,
+// BG-02) before a CLI bee starts and revokes it as soon as that run ends, however it ends.
+let agentBrowserHook = null;
+/** hook: { mint({ scope, label }) -> { env: { HIVEMIND_BROWSER_TOKEN, HIVEMIND_BROWSER_URL, ... }, revoke() } } | null. */
+export function configureAgentBrowser(hook = null) { agentBrowserHook = hook && typeof hook.mint === "function" ? hook : null; return Boolean(agentBrowserHook); }
+/** Mint the run's browser env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
+export function mintRunBrowserEnv({ scope = null, label = "" } = {}) {
+  if (!agentBrowserHook) return { env: {}, revoke: () => {} };
+  let minted = null;
+  try { minted = agentBrowserHook.mint({ scope, label }); } catch { minted = null; }
+  const env = {};
+  for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
+  let done = false;
+  return { env, revoke: () => { if (done) return; done = true; try { minted?.revoke?.(); } catch { /* already gone */ } } };
+}
 export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLaunch.disallow] }; }
 
 // v1.2.5: read-only Claude runs (the Queen, Read-Only mode, END NOW) run under bypassPermissions, and `--tools` only
@@ -960,7 +976,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1002,7 +1018,9 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   const rawLines = []; let stderr = "";
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
-  const env = provider.runner === "claude" ? claudeChildEnv(process.env) : process.env;
+  // v2.3 (BRW-04): a scoped browser token for this run only (revoked in finish() / on a failed spawn)
+  const browser = mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id });
+  const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...browser.env };
   const spawnNow = (runId) => {
     let handle = null;
     handle = spawnTracked(provider.binPath, args, {
@@ -1020,14 +1038,14 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     return handle;
   };
   const finish = ({ code, stopped, error, stalled }) => {
-    cleanupPrompt();
+    cleanupPrompt(); browser.revoke();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
     return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
   if (provider.runner !== "claude") {
     let h;
-    try { h = spawnNow(null); } catch (e) { cleanupPrompt(); throw e; }
+    try { h = spawnNow(null); } catch (e) { cleanupPrompt(); browser.revoke(); throw e; }
     const { runId, pid, done } = h;
     return { runId, pid, promise: done.then(finish) };
   }
@@ -1044,7 +1062,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
       if (abort.signal.aborted) { release(); return finish({ code: null, stopped: true }); }
       let h;
       try { h = spawnNow(runId); } catch (e) {
-        release();
+        release(); browser.revoke();
         // v1.2.26 audit: a synchronous spawn failure (e.g. an unsafe .cmd argument) must not leave a phantom
         // "claude-queued" run tracked forever (END NOW counted it, the runs list showed a ghost entry).
         if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }

@@ -51,48 +51,6 @@ export function clampToViewport(x, y, w, h, vw, vh, margin = 6) {
 
 const rectsOverlap = (x, y, w, h, r) => Boolean(r && r.width > 0 && r.height > 0 && x < r.right && x + w > r.left && y < r.bottom && y + h > r.top);
 
-/**
- * Place a w x h menu at (x, y) inside (vw x vh) while staying completely outside `avoid` (e.g. a live
- * native Browser pane) whenever any clear side around `avoid` can hold it — flipping menus & submenus
- * cleanly into their own pane instead of spilling across a divider and freezing playing video.
- */
-export function clampAvoidRect(x, y, w, h, vw, vh, avoid, { parentRect = null, margin = 6 } = {}) {
-  let px = x; let py = y;
-  if (parentRect) {
-    px = parentRect.right - 2;
-    if (px + w > vw - margin) px = parentRect.left - w + 2;
-    py = parentRect.top - 5;
-  }
-  const base = clampToViewport(px, py, w, h, vw, vh, margin);
-  if (!avoid || !rectsOverlap(base.x, base.y, w, h, avoid)) return base;
-
-  const fits = (cx, cy) => {
-    const rx = Math.round(cx); const ry = Math.round(cy);
-    return rx >= margin && ry >= margin && rx + w <= vw - margin && ry + h <= vh - margin && !rectsOverlap(rx, ry, w, h, avoid);
-  };
-  const cyClamped = Math.max(margin, Math.min(base.y, vh - h - margin));
-  const cxClamped = Math.max(margin, Math.min(base.x, vw - w - margin));
-  const leftOfAvoid = [Math.min(parentRect ? parentRect.left - w + 2 : x, avoid.left - w - margin), cyClamped];
-  const rightOfAvoid = [Math.max(parentRect ? parentRect.right - 2 : x, avoid.right + margin), cyClamped];
-  const aboveAvoid = [cxClamped, Math.min(y, avoid.top - h - margin)];
-  const belowAvoid = [cxClamped, Math.max(y, avoid.bottom + margin)];
-
-  const cands = [];
-  if (parentRect) {
-    cands.push([parentRect.left - w + 2, cyClamped], [parentRect.right - 2, cyClamped], leftOfAvoid, rightOfAvoid, aboveAvoid, belowAvoid);
-  } else {
-    if (x <= avoid.left + 8) cands.push(leftOfAvoid, aboveAvoid, belowAvoid, rightOfAvoid);
-    else if (x >= avoid.right - 8) cands.push(rightOfAvoid, aboveAvoid, belowAvoid, leftOfAvoid);
-    else if (y <= avoid.top + 8) cands.push(aboveAvoid, leftOfAvoid, rightOfAvoid, belowAvoid);
-    else if (y >= avoid.bottom - 8) cands.push(belowAvoid, leftOfAvoid, rightOfAvoid, aboveAvoid);
-    else cands.push(leftOfAvoid, rightOfAvoid, aboveAvoid, belowAvoid);
-  }
-  for (const [cx, cy] of cands) {
-    if (fits(cx, cy)) return { x: Math.round(cx), y: Math.round(cy) };
-  }
-  return base;
-}
-
 /** v1.2.5: input types that hold editable text (checkboxes, buttons, ranges... are not text fields). */
 const TEXT_INPUTS = new Set(["", "text", "search", "url", "tel", "email", "password", "number"]);
 /** The text field a right-click landed in (input / textarea / contenteditable), or null. */

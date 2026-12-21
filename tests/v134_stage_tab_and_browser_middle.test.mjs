@@ -100,7 +100,9 @@ describe("v1.3.4: Ctrl+Middle-click over live Built-in Browser pages", () => {
     const app = read("web", "app.js");
     assert.match(bp, /ev\.kind === "pane_middle"/);
     assert.match(bp, /onPaneMiddleClick\?\.\(ev\.combo\)/);
-    assert.match(bp, /if \(e\.button === 1 && \(e\.ctrlKey \|\| e\.metaKey\)\) return;/);
+    // v2.3 (BRW-03): the picture-mode canvas and its pointer forwarding are gone; Ctrl+Middle-click on the native pane
+    // arrives only as the pane_middle event above, so no canvas pointerdown handler may swallow it.
+    assert.doesNotMatch(bp, /canvas\.addEventListener\("pointerdown"/);
     assert.match(bs, /if \(e\.ctrlKey \|\| e\.metaKey\) return;/);
     assert.match(app, /onPaneMiddleClick:/);
     assert.match(app, /dock\.activateStage\(tab\)/);

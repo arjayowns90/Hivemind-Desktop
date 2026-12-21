@@ -22,7 +22,8 @@ import { Orchestrator } from "../server/orchestrator.mjs";
 import { startServer } from "../server/index.mjs";
 import { scrubWorkerText } from "../server/keystore.mjs";
 import * as realRunners from "../server/runners.mjs";
-import { createBrowserEngine, blockedRequestPatterns } from "../server/browser_engine.mjs";
+import * as browserHelpers from "../server/browser_engine.mjs";
+const { blockedRequestPatterns } = browserHelpers;
 import { extractYoutubeUrls } from "../server/capabilities.mjs";
 import { buildRouterState } from "../server/router.mjs";
 import { createPlanPanel } from "../web/plan_panel.js";
@@ -412,48 +413,9 @@ describe("E. built-in browser: CDP socket drop + interception patterns", () => {
     assert.ok(pats.includes("http://localhost.:4789/*") && pats.includes("http://*.localhost.:4789/*"));
   });
 
-  test("a dropped DevTools socket with Chrome still alive resets state and kills the orphan (no 2nd Chrome on the profile)", async () => {
-    const children = []; const sockets = [];
-    const spawnImpl = () => {
-      const child = new EventEmitter();
-      // ODD fake pids: real Windows pids are multiples of 4, so killProc's taskkill can never hit a real process
-      child.pid = 999_999 - 2 * children.length; child.exitCode = null; child.signalCode = null;
-      child.stderr = new EventEmitter();
-      child.kill = () => { child.exitCode = 0; child.emit("exit", 0); return true; };
-      children.push(child);
-      setImmediate(() => child.stderr.emit("data", "DevTools listening on ws://127.0.0.1:1/devtools/browser/x\n"));
-      return child;
-    };
-    class FakeWS {
-      constructor() { this.readyState = 0; sockets.push(this); setImmediate(() => { this.readyState = 1; this.onopen?.(); }); }
-      send(raw) {
-        const m = JSON.parse(raw);
-        const result = m.method === "Target.getTargets" ? { targetInfos: [{ type: "page", targetId: "t1" }] }
-          : m.method === "Target.attachToTarget" ? { sessionId: "s1" }
-            : m.method === "Page.getFrameTree" ? { frameTree: { frame: { id: "f1" } } }
-              : m.method === "Page.navigate" ? { frameId: "f1" } : {};
-        setImmediate(() => this.onmessage?.({ data: JSON.stringify({ id: m.id, result }) }));
-        if (m.method === "Page.navigate") setImmediate(() => this.onmessage?.({ data: JSON.stringify({ method: "Page.loadEventFired", sessionId: "s1", params: {} }) }));
-      }
-      close() { this.readyState = 3; setImmediate(() => this.onclose?.()); }
-    }
-    const eng = createBrowserEngine({ dataDir: tmpDir(), browserPath: "fake-chrome", findBrowser: () => "fake-chrome", spawnImpl, wsImpl: FakeWS, loadTimeoutMs: 500, launchTimeoutMs: 2000 });
-    await eng.navigate("https://example.com/");
-    assert.equal(eng.status().running, true);
-    const first = children[0];
-    // simulate the CDP socket dropping while the process stays alive (taskkill on an odd fake pid fails harmlessly)
-    const origExitCode = first.exitCode;
-    sockets[0].readyState = 3; sockets[0].onclose();
-    first.exitCode = 0; first.emit("exit", 0); // the orphan kill completes
-    assert.equal(eng.status().running, false, "no longer reports running with a dead socket");
-    assert.match(String(eng.status().error || ""), /lost the connection/);
-    assert.equal(eng.process, null, "the orphaned process handle is released");
-    assert.equal(origExitCode, null);
-    await eng.navigate("https://example.com/again");
-    assert.equal(children.length, 2, "a fresh browser is launched");
-    assert.equal(eng.status().running, true);
-    children[1].exitCode = 0; // fake process: nothing to kill on close
-    await eng.close().catch(() => {});
+  test("v2.3 (BRW-03): the hidden Chrome engine (and its DevTools socket / orphan-kill machinery) is gone for good", () => {
+    for (const gone of ["createBrowserEngine", "findSystemBrowser", "killTreeAsync", "browserCandidates", "inputToCdp"]) assert.equal(browserHelpers[gone], undefined, gone);
+    assert.doesNotMatch(read("server/browser_engine.mjs").replace(/\/\/.*$/gm, ""), /child_process|WebSocket|--headless|remote-debugging/);
   });
 
   test("http:// YouTube links are upgraded to https (parseYoutubeUrl only accepts https)", () => {

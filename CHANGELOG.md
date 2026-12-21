@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.3.0
+
+**One Unified Signed-In Browser, Interactive Agent Browsing, Video-Safe Popovers, Real Ad Blocker & Universal Fill-Pane Theater**
+- **One unified Google-signed-in Browser (`BRW-02`, `BRW-03`):** Deleted the separate hidden unlogged-in headless Chrome engine and *"Show pages as a live picture instead"* fallback. AI agent browsing now opens directly inside your real persistent WebView2 Hivemind Browser profile via native CDP `browser_native_snapshot` (returning page text, links, interactive refs, and best-effort screenshots) with zero hidden fallback.
+- **Interactive Agent Browser actions (`BRW-04`):** Added native CDP `browser_native_agent_action` (`click`, `type`, `press_key`, `scroll`, `wait`, `navigate`, `snapshot`) plus a zero-dep CLI bridge (`server/agent_browser_cli.mjs`) secured by short-lived per-bee `HIVEMIND_BROWSER_TOKEN` credentials (never exposing `HIVEMIND_ACCESS_TOKEN`), with per-origin approval gates and mandatory approval before downloads, password fields, or purchases.
+- **Popovers stop freezing playing Browser videos (`MNU-02`, `MNU-07`):** Moved `.br-find`, `.br-drawer`, `.br-omnibox`, `.upd-card`, `.ts-card`, and `.lens-pill` in-flow (zero browsing-history leak into web pages), height-clamped `.composer-menu` and `.slash-pop` cleanly inside Chat, mirrored flat dropdown menus (`.menu`, `.br-pop`, `.br-more-pop`, `[role='listbox']`) via the existing Shadow DOM overlay mirror, and deleted `dodgeTopMenuFromBrowser` and dead `clampAvoidRect`.
+- **Real Ad & Tracker Blocker (`GPU-07`, `GPU-12`):** Wired real domain-level blocking on Windows WebView2 via capped scoped `WebResourceRequested` filters (never global `*`), CDP `Network.setBlockedURLs` overflow for large user filter lists (up to 5,000 rules), safe cosmetic element-hiding CSS rules (blocking overly broad selectors like `##body`/`##*`), macOS/Linux WebKit content rule exporters, live blocked counter, and one-click per-site allowlist in the Browser More menu.
+- **Universal Fill-Pane Theater & smooth Lens Zoom:** Added one-click in-page **Fill-Pane Video** (`browser_native_toggle_theater` / `fill_pane_init.js`) for dominant `<video>` players on any site beyond YouTube, and made Left Alt+Wheel lens zoom over the Browser drive native optical `Emulation.setPageScaleFactor` without freezing playing videos.
+
 ## v2.2.2
 
 **Whole-Plan Start Work, Strict Model Controls Routing Order, New Chat Isolation, Real Model Sync Head & Cleanup**

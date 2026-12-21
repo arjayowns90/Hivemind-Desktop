@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { StateStore, sensitiveFolderReason, unsafePathShape, isLoopbackHost, antigravityWorkspaceRest } from "../server/state_store.mjs";
 import { Orchestrator, cleanPermissionPath } from "../server/orchestrator.mjs";
 import { scrubWorkerText, redactSecrets, createStreamScrubber, looksLikeCredentialStart } from "../server/keystore.mjs";
-import { createBrowserEngine } from "../server/browser_engine.mjs";
+import * as browserHelpers from "../server/browser_engine.mjs";
 import { killProcessTree } from "../server/runners.mjs";
 import { LiveSync, LIVE_SYNC_TRANSIENT_TRIES } from "../server/live_sync.mjs";
 import { findChatFilesStrict, importRootLists, isTransientFsError } from "../server/chat_import.mjs";
@@ -693,45 +693,9 @@ describe("R3-9. checkpoint Undo: restore before delete, per-file retry, partial 
 
 // =================================================================================== R3-10 small races
 describe("R3-10. races: Chrome kill awaited before relaunch, Stop hold kept for card answers / retries, async kill", () => {
-  test("a relaunch after a dropped DevTools socket waits until the old Chrome is really gone", async () => {
-    const children = []; const sockets = []; const kills = [];
-    const spawnImpl = () => {
-      const child = new EventEmitter();
-      child.pid = 999_999 - 2 * children.length; child.exitCode = null; child.signalCode = null;
-      child.stderr = new EventEmitter();
-      child.kill = () => true; // exit is driven by the test
-      children.push(child);
-      setImmediate(() => child.stderr.emit("data", "DevTools listening on ws://127.0.0.1:1/devtools/browser/x\n"));
-      return child;
-    };
-    class FakeWS {
-      constructor() { this.readyState = 0; sockets.push(this); setImmediate(() => { this.readyState = 1; this.onopen?.(); }); }
-      send(raw) {
-        const m = JSON.parse(raw);
-        const result = m.method === "Target.getTargets" ? { targetInfos: [{ type: "page", targetId: "t1" }] }
-          : m.method === "Target.attachToTarget" ? { sessionId: "s1" }
-            : m.method === "Page.getFrameTree" ? { frameTree: { frame: { id: "f1" } } }
-              : m.method === "Page.navigate" ? { frameId: "f1" } : {};
-        setImmediate(() => this.onmessage?.({ data: JSON.stringify({ id: m.id, result }) }));
-        if (m.method === "Page.navigate") setImmediate(() => this.onmessage?.({ data: JSON.stringify({ method: "Page.loadEventFired", sessionId: "s1", params: {} }) }));
-      }
-      close() { this.readyState = 3; setImmediate(() => this.onclose?.()); }
-    }
-    let releaseKill;
-    const killTreeImpl = (pid) => { kills.push(pid); return new Promise((r) => { releaseKill = r; }); };
-    const eng = createBrowserEngine({ dataDir: tmpDir(), browserPath: "fake-chrome", findBrowser: () => "fake-chrome", spawnImpl, wsImpl: FakeWS, killTreeImpl, loadTimeoutMs: 500, launchTimeoutMs: 2000 });
-    await eng.navigate("https://example.com/");
-    const first = children[0];
-    sockets[0].readyState = 3; sockets[0].onclose(); // socket dropped, Chrome still alive
-    const nav = eng.navigate("https://example.com/again");
-    await sleep(60);
-    assert.equal(children.length, 1, "no 2nd Chrome while the old one still holds the profile");
-    if (isWin) { assert.equal(kills.length, 1); releaseKill({ ok: true }); }
-    first.exitCode = 0; first.emit("exit", 0);
-    await nav;
-    assert.equal(children.length, 2, "relaunched once the old Chrome was gone");
-    children[1].exitCode = 0;
-    await eng.close?.();
+  test("v2.3 (BRW-03): no hidden Chrome is ever relaunched — the engine (and its DevTools socket) no longer exists", () => {
+    assert.equal(browserHelpers.createBrowserEngine, undefined);
+    assert.doesNotMatch(read("server", "index.mjs"), /\bbrowserEngine\b/, "no hidden browser instance left in the server");
   });
 
   const setup = () => {
@@ -805,7 +769,7 @@ describe("R3-10. races: Chrome kill awaited before relaunch, Stop hold kept for 
     clearInterval(iv);
     assert.equal(r.pid, 999_999);
     if (isWin) assert.ok(ticks >= 1, `timers kept firing while taskkill ran (${ticks})`);
-    assert.match(read("server", "index.mjs"), /process\.on\("exit", \(\) => \{[\s\S]{0,300}browserEngine\.killOnExit\(\)/, "the exit hook kills what is left (v1.2.34: the whole Chrome tree, without blocking)");
+    assert.doesNotMatch(read("server", "index.mjs"), /killOnExit/, "v2.3 (BRW-03): no hidden Chrome tree is left to kill on exit");
   });
 });
 

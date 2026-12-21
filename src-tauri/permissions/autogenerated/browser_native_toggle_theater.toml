@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-native-toggle-theater"
+description = "Enables the browser_native_toggle_theater command without any pre-configured scope."
+commands.allow = ["browser_native_toggle_theater"]
+
+[[permission]]
+identifier = "deny-browser-native-toggle-theater"
+description = "Denies the browser_native_toggle_theater command without any pre-configured scope."
+commands.deny = ["browser_native_toggle_theater"]

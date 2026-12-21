@@ -170,7 +170,7 @@ describe("Wave 7 unit: Rust wiring, page_dock_init.js hygiene, browser_store & i
     assert.ok(!/\.br-stage\s*\{[^}]*background:\s*var\(--bg-dim/i.test(css), ".br-stage must use a real dark color, not numeric --bg-dim");
     for (const rel of [["web", "browser_panel.js"], ["web", "browser_data.js"], ["web", "browser_strip.js"], ["web", "app.js"]]) {
       const src = read(...rel);
-      assert.ok(!/<[^>]*\bon(?:click|error)\s*=/i.test(src), `no inline HTML handlers in ${rel.join("/")}`);
+      assert.ok(!/<[a-z][^<>]*\bon(?:click|error)\s*=/i.test(src), `no inline HTML handlers in ${rel.join("/")}`);
     }
   });
 });

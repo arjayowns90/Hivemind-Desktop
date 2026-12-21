@@ -30,7 +30,7 @@ WebView2. Leaving old fixed code untouched does NOT protect you if a new feature
 different API.
 
 ### GPU-00: Pre-build gate for every new surface
-- Applies-To: src-tauri/**, web/**, server/browser_engine.mjs
+- Applies-To: src-tauri/**, web/**
 - Guard: MANUAL
 - Rule: Before adding ANY window, popup, menu, overlay, tooltip, animation, gesture or browser hook, answer: (1) does it draw inside the single host compositor, or stack a separate HWND, shadow, clipped region or overlay plane over a live GPU WebView2? (2) does it bounce focus/activation or churn compositor layers while WebView2 paints? (3) does every WebView2 surface keep one identical GPU configuration? If any answer adds a competing surface, STOP and unify it into the single pipeline, or tell the user the platform limit up front.
 
@@ -65,10 +65,16 @@ different API.
 - Guard: gpu_surface:clip-styles-enforced
 - Rule: Keep `WS_CLIPSIBLINGS | WS_CLIPCHILDREN` enforced on `WRY_WEBVIEW` HWNDs so sibling child webviews never overlap unclipped.
 
-### GPU-07: Resource filters stay loopback-only
+### GPU-07: Resource filters stay narrowly scoped
 - Applies-To: src-tauri/**
 - Guard: gpu_surface:no-global-resource-filter
-- Rule: `WebResourceRequested` filters stay narrowed to the loopback `hmd_port` origin; never a global `*` filter (plain `w!("*")` or any `HSTRING::from("*")` form).
+- Rule: `WebResourceRequested` filters are only the loopback `hmd_port` origin patterns plus the capped scoped ad-block tracker-host patterns (`https://<host>/*`, `https://*.<host>/*`, see GPU-12); never a global `*` filter (plain `w!("*")` or any `HSTRING::from("*")` form), never `*://*`, `http://*/*` or `https://*/*`.
+
+### GPU-12: Ad-block filters stay strictly scoped, capped, and non-blocking
+- Applies-To: src-tauri/src/native_browser.rs, server/adblock_rules.mjs, server/v2_routes.mjs, web/browser_panel.js, web/v2_options_panel.js
+- Guard: gpu_surface:adblock-filters-scoped
+- Rule: The Ad & Tracker Blocker registers at most `ADBLOCK_MAX_SCOPED_PATTERNS` (250) WebView2 filters, built in Rust by `scoped_adblock_patterns()` as only `https://<host>/*` + `https://*.<host>/*` for validated, non-loopback hosts (`server/adblock_rules.mjs` mirrors the same cap); domains past the cap go through per-tab CDP `Network.setBlockedURLs` (re-pushed on navigation and cleared on allowlisted / loopback pages). Inside the `WebResourceRequested` handler the check is in-memory only — an atomic `enabled` flag, a non-blocking `try_read()` and the pure `adblock_decision()` (no `.lock()`, IPC, HTTP, CDP or `emit`) — and never blocks top-level documents, loopback or allowlisted sites; blocked requests get a 403 and bump an atomic counter read by `browser_native_adblock_stats`. Cosmetic `##selector` rules are strictly validated (no braces, `@import`, `url(` / `expression(`) and live in one `<style id="hmd-adblock-cosmetic">` that is removed at once when disabled or the site is allowlisted.
+- Safe-Wrapper: `scoped_adblock_patterns()` + `adblock_decision()` in `src-tauri/src/native_browser.rs`
 
 ### GPU-08: No synthetic pinch gestures
 - Applies-To: src-tauri/**, web/**, server/**
@@ -103,10 +109,10 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Rule: Context menus and popovers are rendered by the DOM menu engine (`web/context_menu.js`); never `TrackPopupMenu`, `CreatePopupMenu` or a Tauri `popup_menu` over a WebView2 (the tray icon's shell menu is the only native menu).
 - Safe-Wrapper: `createContextMenu()` in `web/context_menu.js`
 
-### MNU-02: Every overlay is visible to airspace
+### MNU-02: Every modal and un-mirrored menu is visible to airspace
 - Applies-To: web/airspace.js, web/context_menu.js, web/composer_menu.js, web/app.js
 - Guard: menus_overlays:airspace-covers-overlays
-- Rule: `web/airspace.js` watches every menu, modal and notice class (`.ctx-menu`, `.menu`, `[role='menu']`, `.composer-menu`, `dialog[open]`, …) so the native Browser page yields to them; a new overlay class must be added to its selector lists.
+- Rule: `web/airspace.js` watches every modal (`#modalBack`, `dialog[open]`, `#lightbox`, …) and, as a safety net, every flat menu that could NOT be mirrored (`.ctx-menu`, `.menu`, `[role='menu']` without `data-overlay-mirror="1"`), plus the 4 × 4 point probe, drag and auto-hide checks, so the native Browser page yields to them; popovers are handled by MNU-07 instead (in-flow, clamped or mirrored), never by a freeze.
 
 ### MNU-03: Tooltips never cover the hovered control
 - Applies-To: web/app.js, web/styles.css
@@ -128,6 +134,12 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Guard: menus_overlays:browser-bar-geometry
 - Rule: Horizontal Browser bar rows stay `36px` tall; inner Browser dividers stay muted until hovered while main dividers keep the accent; dragging empty Tabs/Address space docks that strip Top/Left/Right/Bottom (or 2-row stacked); double-clicking a divider docks its panel/bar into an edge chevron tab, and items docked on one edge share ONE stacked chevron that restores in strict LIFO order.
 - Safe-Wrapper: `pushEdgeDock()` / `removeEdgeDock()` in `web/browser_bar_layout.js`
+
+### MNU-07: Popovers mirror or stay in-flow instead of dodging or freezing video
+- Applies-To: web/airspace.js, web/app.js, web/context_menu.js, web/browser_panel.js, web/browser_data.js, web/styles.css, web/popover_room.js, web/top_notices.js, web/lens_zoom.js
+- Guard: menus_overlays:popovers-mirror-or-inflow
+- Rule: No popover may freeze a playing Browser video or be pushed sideways around it. Browser find bar, drawer, omnibox and bookmark popover are in-flow (`.br-find` / `.br-omnibox` / `.br-pop` rows of `.br-center`, `.br-drawer` a column of `.br-mid`, `transition: none`, never `position: absolute|fixed`) so the stage shrinks and WebView2 re-syncs; the composer, slash and context popovers clamp their height to the room above the composer inside the Chat pane (`watchPopoverRoom()`); the update card and lens pill move into the top bar (`#tbNotices`) while the Browser is visible; top-bar `.menu` dropdowns, •••, profile and bookmark-folder menus that would reach over a live page open through the mirrored DOM menu engine (`mirrorTopMenu()` → `createContextMenu()`); and none of these classes appear in airspace's `MENU` freeze list. `dodgeTopMenuFromBrowser` and `clampAvoidRect` stay deleted. A Left Alt+Wheel lens over the Browser pane drives native `browser_native_lens_zoom`, and elsewhere zooms only the hovered pane.
+- Safe-Wrapper: `mirrorTopMenu()` in `web/app.js` + `watchPopoverRoom()` in `web/popover_room.js` + `createTopNoticeDock()` in `web/top_notices.js`
 
 ### MNU-08: No horizontal or resting scrollbars
 - Applies-To: web/styles.css, web/side_preview.js, web/bees.js
@@ -378,6 +390,18 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Rule: Browser Import and Password Vault calls to `api()` pass flat JSON payloads (never `{ method: "POST", body: ... }` double-wrapping), and `autofillLoginById()` re-verifies both active tab id and origin after async secret reveal before injecting credentials.
 
 ### BRW-02: Private tabs never fall back to persistent storage
-- Applies-To: web/browser_panel.js
+- Applies-To: web/browser_panel.js, src-tauri/src/native_browser.rs
 - Guard: browser_privacy:private-tabs-fail-closed
-- Rule: Private Browser tabs fail closed whenever the native isolated WebView2 surface is unavailable — they must never fall back to shared persistent `pictureLoad()` storage.
+- Rule: Private Browser tabs fail closed whenever the native isolated (incognito) WebView2 surface is unavailable: `loadFront()` returns `false` with a toast for a private tab instead of loading it anywhere else (there is no other engine, BRW-03), and agent browsing never touches a private tab — `handleAgentRequest()` refuses `private` requests / tabs and the native agent commands reject ids in `private_tabs` (`agent_tab_allowed()`).
+
+### BRW-03: One unified native browser engine
+- Applies-To: server/browser_engine.mjs, server/index.mjs, server/agent_browser.mjs, web/browser_panel.js, web/browser_home.js, web/app.js
+- Guard: browser_privacy:single-browser-engine
+- Rule: Hivemind has exactly ONE browser engine: the user's native, signed-in WebView2 Browser in the main window. `server/browser_engine.mjs` keeps only pure URL-policy / prompt helpers and never spawns Chrome / Edge / Brave (no `child_process`, `--headless`, `--remote-debugging-port`, DevTools WebSocket or `createBrowserEngine`); `server/index.mjs` has no hidden-browser routes (`/api/browser/navigate|nav|input|viewport|stream|screenshot|close`) and `browseForAgent()` goes through `agentBrowser.openAndSnapshot()` (SSE `agent_browser_request` -> `POST /api/browser/agent-result`, bounded timeout) with an honest error block when no host answers; `web/browser_panel.js` has no `pictureLoad()`, screencast canvas or "live picture" fallback — a window without the native page (pop-out / plain tab) shows the "lives in the main Hivemind window" notice.
+- Safe-Wrapper: `createAgentBrowser().request()` in `server/agent_browser.mjs` + `handleAgentRequest()` in `web/browser_panel.js`
+
+### BRW-04: Agent browser actions stay token-scoped and approval-gated
+- Applies-To: server/agent_browser.mjs, server/agent_browser_cli.mjs, server/index.mjs, server/runners.mjs, src-tauri/src/native_browser.rs
+- Guard: browser_privacy:agent-browser-gated
+- Rule: Bees never receive `HIVEMIND_ACCESS_TOKEN` (BG-02); each CLI run gets its own 32-byte `HIVEMIND_BROWSER_TOKEN` from `mintRunBrowserEnv()` (only `HIVEMIND_BROWSER_*` env keys), revoked when the run ends, and accepted ONLY on `POST /api/agent-browser/action` and `/api/agent-browser/snapshot` (401 on every other route; those two routes accept nothing else). `runAction()` asks a one-time per-origin approval per chat scope before any non-`wait` action on a new origin, and password / credential typing, downloads and checkout / payment / purchase actions ALWAYS need an explicit approval (`sensitiveFromRequest()` + the native `needsApproval` preflight). The native commands `browser_native_snapshot` / `browser_native_agent_action` sit behind `only_host()`, a strict action and key allowlist, `validate_agent_tab_id()` (background `agent-*` tabs only) and `validate_native_browser_url()`, and type with `Input.insertText` / click with real `Input.dispatchMouseEvent`.
+- Safe-Wrapper: `createAgentBrowser().runAction()` in `server/agent_browser.mjs` + `mintRunBrowserEnv()` in `server/runners.mjs`

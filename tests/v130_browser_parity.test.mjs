@@ -432,7 +432,7 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
   });
   after(async () => { await page?.close(); await demo?.close(); await rmDirRetry(demo?.dataDir); });
 
-  test("Bookmarks (Ctrl+D + Bar), History (Ctrl+H), and Omnibox dropdown hide native page via airspace", async () => {
+  test("Bookmarks (Ctrl+D + Bar), History (Ctrl+H), and Omnibox stay in-flow beside the LIVE native page (v2.3 MNU-07)", async () => {
     await ev(`window.__hmd.browserPanel.open("https://docs.example/guide").then(() => true)`);
     await onScreen("t1");
     await ev(`__fire({ kind: "title", tabId: "t1", title: "Docs Guide" }); __fire({ kind: "done", tabId: "t1", ok: true }); true`);
@@ -444,7 +444,8 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     await onScreen(null, "••• menu hides HWND");
     await click('[data-br="bookmark"]');
     await page.waitFor(`!document.querySelector(".br-pop").hidden`);
-    await onScreen(null, "bookmark popover hides HWND");
+    await onScreen("t1", "bookmark popover is an in-flow row: the page stays live");
+    assert.ok(await ev(`document.querySelector(".br-pop").parentElement.classList.contains("br-center")`), "bookmark popover lives in .br-center");
     await ev(`(() => { const f = document.querySelector(".br-bm-form"); f.title.value = "My Guide"; f.requestSubmit(); return true; })()`);
     await page.waitFor(`document.querySelector(".br-pop").hidden`);
     await onScreen("t1", "HWND returns after bookmark saved");
@@ -454,7 +455,8 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     await click('[data-br="more"]');
     await click('[data-br="settings"]');
     await page.waitFor(`!document.querySelector(".br-drawer").hidden`);
-    await onScreen(null, "settings drawer hides HWND");
+    await onScreen("t1", "settings drawer is an in-flow column: the page stays live");
+    assert.ok(await ev(`document.querySelector(".br-drawer").parentElement.classList.contains("br-mid")`), "drawer lives in .br-mid beside the stage");
     await ev(`(() => { const f = document.querySelector(".br-set-form"); f.showBookmarksBar.checked = true; f.searchEngine.value = "duckduckgo"; f.requestSubmit(); return true; })()`);
     await sleep(150);
     assert.equal(await ev(`document.querySelector(".br-bbar").hidden`), false);
@@ -466,15 +468,16 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     // History drawer via Ctrl+H shortcut event
     await ev(`__fire({ kind: "shortcut", tabId: "t1", action: "history", combo: "Ctrl+H" }); true`);
     await page.waitFor(`!document.querySelector(".br-drawer").hidden && document.querySelector(".br-drawer h3").textContent === "History"`);
-    await onScreen(null, "history drawer hides HWND");
+    await onScreen("t1", "history drawer keeps the page live");
     assert.ok(await ev(`document.querySelector(".br-drawer").textContent.includes("Docs Guide")`));
     await click('[data-brd="close-drawer"]');
     await onScreen("t1");
 
-    // Omnibox autocomplete dropdown hides HWND via airspace
+    // Omnibox autocomplete is an in-flow panel under the Address strip: the page shrinks, never freezes
     await ev(`(() => { const i = document.querySelector(".br-url"); i.focus(); i.value = "guide"; i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
     await page.waitFor(`!document.querySelector(".br-omnibox").hidden`);
-    await onScreen(null, "omnibox hides HWND");
+    await onScreen("t1", "omnibox keeps the page live");
+    assert.ok(await ev(`getComputedStyle(document.querySelector(".br-omnibox")).position !== "absolute"`), "omnibox is in-flow");
     assert.ok(await ev(`document.querySelector(".br-omnibox").textContent.includes("My Guide")`));
     await ev(`document.querySelector(".br-url").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); document.querySelector(".br-url").blur(); true`);
     await page.waitFor(`document.querySelector(".br-omnibox").hidden`);
@@ -484,7 +487,7 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
   test("Downloads drawer (Ctrl+J) with risky download confirm + Clear Browsing Data", async () => {
     await ev(`__fire({ kind: "download_confirm", tabId: "t1", id: "dl-99", name: "setup.exe", url: "https://dl.example/setup.exe", dangerous: true, totalBytes: 4096 }); true`);
     await page.waitFor(`!document.querySelector(".br-drawer").hidden && !!document.querySelector('[data-dl-confirm="dl-99"]')`);
-    await onScreen(null, "downloads drawer hides HWND");
+    await onScreen("t1", "downloads drawer keeps the page live");
     await click('[data-dl-act="reject"][data-dl-id="dl-99"]');
     await sleep(100);
     assert.ok(await ev(`window.__native.calls.some((c) => c[0] === "download_action" && c[1].id === "dl-99" && c[1].action === "reject")`));
@@ -515,15 +518,27 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     assert.equal(await ev(`(localStorage.getItem("hmd_browser_tabs_v1") || "").includes("incognito.example")`), false);
   });
 
-  test("Lens Zoom decouples WebView2 HWND with reason 'lens' and fullscreen exits on modal", async () => {
+  test("Lens Zoom over the Browser stays native & live (v2.3); a whole-app lens still decouples with reason 'lens'; fullscreen exits on modal", async () => {
     await click('[data-br-tab="t1"]');
     await onScreen("t1");
-
-    // Trigger app-level lens zoom (v1.3.31: Left Alt + Mouse wheel up on window)
-    await ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", code: "AltLeft", altKey: true, bubbles: true, cancelable: true }));
-      window.dispatchEvent(new WheelEvent("wheel", { altKey: true, deltaY: -120, clientX: 500, clientY: 400, bubbles: true, cancelable: true }));
+    const altWheel = (x, y) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", code: "AltLeft", altKey: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new WheelEvent("wheel", { altKey: true, deltaY: -120, clientX: ${x}, clientY: ${y}, bubbles: true, cancelable: true }));
       window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", code: "AltLeft", bubbles: true, cancelable: true })); true`);
-    await onScreen(null, "lens zoom hides HWND");
+
+    // v2.3: Left Alt + wheel over the Browser pane drives the page's native optical zoom — the video never freezes
+    const bar = await ev(`(() => { const r = document.querySelector("#view-browser .br-url").getBoundingClientRect(); return { x: Math.round(r.left + 6), y: Math.round(r.top + r.height / 2) }; })()`);
+    await ev(`window.__native.calls.length = 0; true`);
+    await altWheel(bar.x, bar.y);
+    await sleep(120);
+    assert.ok(await ev(`window.__native.calls.some(([k, a]) => k === "lens_zoom" && a.step === "in" && a.tabId === "t1")`), "native optical lens step sent");
+    assert.equal(await ev(`window.__hmd.browserPanel.nativeState.reasons.includes("lens")`), false, "no 'lens' freeze reason over the Browser");
+    assert.equal(await ev(`window.__native.onScreen`), "t1", "the page stays live while zooming over the Browser");
+    assert.equal(await ev(`document.querySelector("#appRoot").style.transform`), "", "the host UI is not CSS-zoomed");
+
+    // Whole-app lens from the top bar (no pane under the cursor) still needs the still picture
+    const tb = await ev(`(() => { const r = document.querySelector("#btnSettings").getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    await altWheel(tb.x, tb.y);
+    await onScreen(null, "whole-app lens zoom hides HWND");
     assert.ok(await ev(`window.__hmd.browserPanel.nativeState.reasons.includes("lens")`));
     assert.equal(await ev(`document.querySelector(".br-still").hidden`), false, "still picture scales smoothly");
     // Reset lens zoom

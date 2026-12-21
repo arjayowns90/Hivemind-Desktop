@@ -1,5 +1,8 @@
 // v1.3.0 App-Wide Camera-Lens Zoom (v1.3.31: Left Alt + Mouse wheel; Ctrl + Shift + 0 resets).
-// Pure optical magnification of #appRoot around the mouse cursor without reflowing layout or touching saved --ui-scale.
+// Pure optical magnification around the mouse cursor without reflowing layout or touching saved --ui-scale.
+// v2.3: the zoom lands on the pane under the cursor (resolveTarget) instead of the whole #appRoot, and over the Browser
+// pane it drives the page's native optical Emulation.setPageScaleFactor (routeWheel) — so a playing Browser video is
+// never swapped for a frozen still picture while you zoom anywhere.
 
 export const LENS_MIN = 1;
 export const LENS_MAX = 3;
@@ -70,12 +73,14 @@ export function stepLensViewport({ scale = 1, tx = 0, ty = 0, nextScale = 1, x =
  * `checkLeftAlt` (optional) queries the OS physical Left Alt state when a wheel event arrives while another pane or
  * app owns keyboard focus; `onLeftAltChange` (optional) relays local Left Alt transitions to sibling panes.
  */
-export function createLensZoom(target, { onChange = () => {}, checkLeftAlt = null, onLeftAltChange = null } = {}) {
+export function createLensZoom(target, { onChange = () => {}, checkLeftAlt = null, onLeftAltChange = null, resolveTarget = null, routeWheel = null } = {}) {
   const doc = target.ownerDocument;
   const win = doc.defaultView || globalThis;
   let scale = 1;
   let tx = 0;
   let ty = 0;
+  let cur = target; // the element carrying the lens transform (a pane body, or the whole app)
+  let box = null; // cur's untransformed viewport box, measured when its zoom starts
   // Which Alt key is physically down (WheelEvent.altKey cannot tell Left from Right).
   let leftAlt = false;
   let rightAlt = false;
@@ -100,23 +105,45 @@ export function createLensZoom(target, { onChange = () => {}, checkLeftAlt = nul
   pill.dataset.tip = `Camera-lens zoom (${LENS_WHEEL_BIND}; ${LENS_RESET_BIND} to reset)`;
   doc.body.appendChild(pill);
 
+  const clipOf = (el) => (el && el !== target ? el.parentElement : null);
+  function clear(el) {
+    if (!el?.style) return;
+    el.style.removeProperty("transform");
+    el.style.removeProperty("transform-origin");
+    clipOf(el)?.classList?.remove("lens-clip");
+  }
+  /** Untransformed viewport box of the element being zoomed (the whole window for the app root). */
+  function measure(el) {
+    if (el === target || typeof el?.getBoundingClientRect !== "function") return { left: 0, top: 0, width: win.innerWidth || 1, height: win.innerHeight || 1 };
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: Math.max(1, r.width), height: Math.max(1, r.height) };
+  }
+  /** Switch the lens to `el` (resetting whatever was zoomed before). */
+  function useTarget(el) {
+    const next = el || target;
+    if (next === cur && (cur === target || cur.isConnected !== false)) return;
+    clear(cur);
+    cur = next; scale = 1; tx = 0; ty = 0; box = null;
+  }
+
   function apply() {
     if (scale <= 1.001) {
       scale = 1;
       tx = 0;
       ty = 0;
-      target.style.removeProperty("transform");
-      target.style.removeProperty("transform-origin");
+      box = null;
+      clear(cur);
       doc.body.classList.remove("lens-zoomed");
       pill.hidden = true;
     } else {
-      target.style.transformOrigin = "0 0";
-      target.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+      clipOf(cur)?.classList?.add("lens-clip");
+      cur.style.transformOrigin = "0 0";
+      cur.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
       doc.body.classList.add("lens-zoomed");
       pill.textContent = `🔍 ${Math.round(scale * 100)}% ×`;
       pill.hidden = false;
     }
-    onChange(scale);
+    onChange(scale, cur);
   }
 
   function reset() {
@@ -129,12 +156,23 @@ export function createLensZoom(target, { onChange = () => {}, checkLeftAlt = nul
 
   function applyWheelStep(deltaY, x, y) {
     zoomedWhileAlt = true;
+    if (typeof routeWheel === "function") {
+      let handled = false;
+      try { handled = Boolean(routeWheel(Number(deltaY), x, y)); } catch { handled = false; }
+      if (handled) return; // the Browser page zoomed natively: nothing here moves, nothing freezes
+    }
+    if (typeof resolveTarget === "function") {
+      let el = null;
+      try { el = resolveTarget(x, y); } catch { el = null; }
+      useTarget(el);
+    }
     const next = nextLensScale(scale, Number(deltaY));
     if (next === scale) return;
+    if (!box) box = measure(cur);
     const step = stepLensViewport({
       scale, tx, ty, nextScale: next,
-      x, y,
-      width: win.innerWidth || 1, height: win.innerHeight || 1,
+      x: x - box.left, y: y - box.top,
+      width: box.width, height: box.height,
     });
     scale = step.scale;
     tx = step.tx;
@@ -238,12 +276,15 @@ export function createLensZoom(target, { onChange = () => {}, checkLeftAlt = nul
     noteExternalZoom() {
       if (leftAlt) zoomedWhileAlt = true;
     },
+    /** The element currently carrying the lens (a pane body, or the app root). */
+    get target() { return cur; },
     setScale(v, pt = null) {
+      if (!box) box = measure(cur);
       const step = stepLensViewport({
         scale, tx, ty, nextScale: v,
-        x: pt?.x ?? (win.innerWidth || 1) / 2,
-        y: pt?.y ?? (win.innerHeight || 1) / 2,
-        width: win.innerWidth || 1, height: win.innerHeight || 1,
+        x: (pt?.x ?? box.left + box.width / 2) - box.left,
+        y: (pt?.y ?? box.top + box.height / 2) - box.top,
+        width: box.width, height: box.height,
       });
       scale = step.scale; tx = step.tx; ty = step.ty; apply();
     },

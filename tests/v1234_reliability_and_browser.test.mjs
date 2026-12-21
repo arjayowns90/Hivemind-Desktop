@@ -13,7 +13,8 @@ import { StateStore, normalizeSafety, DEFAULT_SAFETY } from "../server/state_sto
 import { Orchestrator, AGY_READONLY_NOTE, looksLikeResumeFailure } from "../server/orchestrator.mjs";
 import { buildRouterState } from "../server/router.mjs";
 import { detectProtocolChange, detectChoiceProtocolChange, permissionTargetProtocol } from "../server/chat_protocol.mjs";
-import { resolveAddressInput, createBrowserEngine, findSystemBrowser } from "../server/browser_engine.mjs";
+import * as browserHelpers from "../server/browser_engine.mjs";
+const { resolveAddressInput } = browserHelpers;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v1234rel-"));
@@ -341,32 +342,6 @@ describe("3. protocol switching between every state", { timeout: 60_000 }, () =>
 });
 
 // ============================================================ 4. address bar
-/** A fake Chrome: errors maps a URL to the net error its navigation reports. */
-function fakeEngine(errors, opts = {}) {
-  const opened = [];
-  const spawnImpl = () => {
-    const child = new EventEmitter(); Object.assign(child, { pid: undefined, exitCode: null, signalCode: null, stderr: new EventEmitter(), kill: () => true });
-    setImmediate(() => child.stderr.emit("data", "DevTools listening on ws://127.0.0.1:1/devtools/browser/x\n"));
-    return child;
-  };
-  class FakeWS {
-    constructor() { this.readyState = 0; setImmediate(() => { this.readyState = 1; this.onopen?.(); }); }
-    send(raw) {
-      const m = JSON.parse(raw); const reply = (o) => setImmediate(() => this.onmessage?.({ data: JSON.stringify(o) }));
-      let result = m.method === "Target.getTargets" ? { targetInfos: [{ type: "page", targetId: "t1" }] } : m.method === "Target.attachToTarget" ? { sessionId: "s1" } : m.method === "Page.getFrameTree" ? { frameTree: { frame: { id: "f1" } } } : {};
-      if (m.method === "Page.navigate") { opened.push(m.params.url); const errorText = errors[m.params.url]; result = { frameId: "f1", loaderId: `l${opened.length}`, ...(errorText ? { errorText } : {}) }; }
-      reply({ id: m.id, result });
-      if (m.method === "Page.navigate") {
-        reply({ method: "Page.frameNavigated", sessionId: "s1", params: { frame: { id: "f1", loaderId: result.loaderId, url: result.errorText ? "chrome-error://chromewebdata/" : m.params.url } } });
-        reply({ method: "Page.loadEventFired", sessionId: "s1", params: {} });
-      }
-    }
-    close() { this.readyState = 3; }
-  }
-  const eng = createBrowserEngine({ dataDir: tmp("eng"), browserPath: "fake", findBrowser: () => "fake", spawnImpl, wsImpl: FakeWS, killTreeImpl: async () => ({ ok: true }), loadTimeoutMs: 500, ...opts });
-  return { eng, opened };
-}
-const DNS = "net::ERR_NAME_NOT_RESOLVED";
 const google = (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`;
 
 describe("4. Chrome-style address bar", { timeout: 60_000 }, () => {
@@ -389,45 +364,18 @@ describe("4. Chrome-style address bar", { timeout: 60_000 }, () => {
     for (const t of ["javascript:alert(1)", "JavaScript:alert(1)", "file:///C:/x", "data:text/html,<b>a b</b>", "chrome://settings", "about:config", "view-source:https://a.com", "foo://bar", "", "   ", null]) assert.throws(() => resolveAddressInput(t), (e) => e.status === 400, String(t));
   });
 
-  test("navigate: an unreachable domain retries www., then searches; the page that opens wins", async () => {
-    const a = fakeEngine({ "https://only-www.com/": DNS });
-    assert.equal((await a.eng.navigate("only-www.com")).error, null);
-    assert.deepEqual(a.opened, ["https://only-www.com/", "https://www.only-www.com/"]);
-    const b = fakeEngine({ "https://gone.com/x": DNS, "https://www.gone.com/x": "net::ERR_CONNECTION_REFUSED" });
-    assert.equal((await b.eng.navigate("gone.com/x")).error, null);
-    assert.deepEqual(b.opened, ["https://gone.com/x", "https://www.gone.com/x", google("gone.com/x")]);
+  test("v2.3 (BRW-03): the www. / search retries live in the native panel (attempts), never in a hidden Chrome", () => {
+    for (const gone of ["createBrowserEngine", "findSystemBrowser"]) assert.equal(browserHelpers[gone], undefined, gone);
+    const panel = fs.readFileSync(path.join(ROOT, "web", "browser_panel.js"), "utf8");
+    assert.match(panel, /const www = a\.retryWithWww \? a\.url\.replace\(/);
+    assert.match(panel, /next = www \|\| a\.fallbackSearchUrl;/);
   });
 
-  test("navigate: no retry for explicit URLs, localhost, certificate errors or no internet; the error stays visible", async () => {
-    const cases = [["https://gone.com", "https://gone.com/", DNS], ["localhost:3999", "http://localhost:3999/", "net::ERR_CONNECTION_REFUSED"], ["bad-cert.com", "https://bad-cert.com/", "net::ERR_CERT_DATE_INVALID"], ["off.com", "https://off.com/", "net::ERR_INTERNET_DISCONNECTED"]];
-    for (const [typed, url, err] of cases) {
-      const f = fakeEngine({ [url]: err });
-      const st = await f.eng.navigate(typed);
-      assert.deepEqual(f.opened, [url]); assert.equal(st.error, `${err} — could not load ${url}`);
-      await sleep(30); assert.equal(f.eng.status().error, st.error);
-    }
+
+  test("ctrlEnter still resolves to .com and Hivemind's own port stays blocked by the shared URL policy", () => {
+    assert.equal(resolveAddressInput("youtube", { ctrlEnter: true }).url, "https://www.youtube.com/");
+    assert.throws(() => browserHelpers.validateBrowserUrl("http://127.0.0.1:4789/api/state", { blockedPort: 4789 }), /blocked/);
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, "server", "index.mjs"), "utf8"), /browserEngine\.navigate/);
   });
 
-  test("navigate: ctrlEnter works, Hivemind's own port stays blocked, the route passes ctrlEnter", async () => {
-    const f = fakeEngine({}, { blockedPort: 4242 });
-    await f.eng.navigate("youtube", { ctrlEnter: true }); assert.deepEqual(f.opened, ["https://www.youtube.com/"]);
-    for (const t of ["localhost:4242", "127.0.0.1:4242/api/state", "http://[::1]:4242", "javascript:alert(1)"]) await assert.rejects(f.eng.navigate(t), (e) => e.status === 400, t);
-    assert.equal(f.opened.length, 1);
-    assert.match(fs.readFileSync(path.join(ROOT, "server", "index.mjs"), "utf8"), /browserEngine\.navigate\(body\.url, \{ ctrlEnter: Boolean\(body\.ctrlEnter\) \}\)/);
-  });
-
-  test("real Chrome: close() and an abrupt process exit (also in the middle of close) leave no browser behind", { skip: findSystemBrowser() ? false : "no Chrome / Edge on this machine" }, async () => {
-    const eng = createBrowserEngine({ dataDir: tmp("real") });
-    await eng.navigate("about:blank"); const pid = eng.pid; assert.ok(pidAlive(pid));
-    await eng.close(); await waitFor(() => !pidAlive(pid), "Chrome gone after close()");
-    const url = pathToFileURL(path.join(ROOT, "server", "browser_engine.mjs")).href;
-    for (const last of ["", "eng.close();"]) {
-      const script = path.join(tmp("exit"), "exit.mjs");
-      fs.writeFileSync(script, `import { createBrowserEngine } from ${JSON.stringify(url)};\nconst eng = createBrowserEngine({ dataDir: ${JSON.stringify(tmp("exitdata"))} });\nawait eng.navigate("about:blank");\nprocess.stdout.write(String(eng.pid), () => { ${last} process.exit(0); });\n`);
-      const child = spawn(process.execPath, [script], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
-      let out = ""; child.stdout.on("data", (c) => { out += c; });
-      await new Promise((r) => child.on("close", r));
-      assert.ok(Number(out) > 0); await waitFor(() => !pidAlive(Number(out)), `Chrome gone after exit (${last || "idle"})`);
-    }
-  });
 });

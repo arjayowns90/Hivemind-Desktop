@@ -26,6 +26,9 @@ export const groupColorHex = (c) => GROUP_HEX[c] || (typeof c === "string" && HE
 
 const TITLE_MAX = 200; const GROUP_TITLE_MAX = 40; const URL_MAX = 8192; const ICON_MAX = 2048;
 const ID_RE = /^[a-z0-9_-]{1,32}$/;
+/** v2.3 (BRW-04): background agent tabs of the signed-in Browser (`agent-chat`, `agent-<10 hex>`); never private. */
+export const AGENT_TAB_RE = /^agent-[a-z0-9_-]{1,26}$/;
+export const isAgentTabId = (id) => typeof id === "string" && AGENT_TAB_RE.test(id);
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
 const webUrl = (v, max = URL_MAX) => (typeof v === "string" && v.length <= max && /^https?:\/\//i.test(v) ? v : "");
 const makeTab = (id, t = {}) => ({
@@ -202,9 +205,10 @@ export function setActiveTab(s, id, now = 0) {
  * New tab at the end, or right after `afterId`. groupId: undefined = the group of `afterId`, null = none.
  * Returns the same state when MAX_TABS are open.
  */
-export function addTab(s, { url = "", title = "", afterId = null, groupId, pinned = false, activate = true, muted = false, zoom = 1, favicon = "", private: isPrivate = false, lastActiveAt = 0 } = {}) {
+export function addTab(s, { url = "", title = "", afterId = null, groupId, pinned = false, activate = true, muted = false, zoom = 1, favicon = "", private: isPrivate = false, lastActiveAt = 0, agentId = null } = {}) {
   if (s.tabs.length >= MAX_TABS) return s;
-  const id = nextId(s); const from = afterId ? s.tabs.findIndex((t) => t.id === afterId) : -1;
+  if (agentId != null && (!isAgentTabId(agentId) || isPrivate || tabById(s, agentId))) return s; // an agent tab is unique and never private
+  const id = agentId != null ? agentId : nextId(s); const from = afterId ? s.tabs.findIndex((t) => t.id === afterId) : -1;
   const gid = groupId === undefined ? (from >= 0 ? s.tabs[from].groupId : null) : groupById(s, groupId) ? groupId : null;
   let at = from >= 0 ? from + 1 : s.tabs.length;
   const members = (g) => s.tabs.reduce((a, t, i) => (t.groupId === g ? [...a, i] : a), []);

@@ -12,14 +12,17 @@
 //!   and tracked guarded popups (`browser-popup-<n>` via `NewWindowResponse::Create`).
 //! - `add_WebResourceRequested` blocks every sub-resource request to loopback `hmd_port` while allowing all other
 //!   `localhost` dev ports (`localhost:3000`, `5173`, etc.).
+//! - v2.3 (GPU-12) ad & tracker blocking: at most `ADBLOCK_MAX_SCOPED_PATTERNS` scoped `https://<host>/*` +
+//!   `https://*.<host>/*` filters (never `*`), checked in-memory with a non-blocking `try_read`; domains past the cap go
+//!   through CDP `Network.setBlockedURLs` per tab, and cosmetic rules inject one `<style id="hmd-adblock-cosmetic">`.
 //! - Single native download handler (`ICoreWebView2_4::add_DownloadStarting`) with dangerous-extension confirmation,
 //!   custom folder enforcement, and live Pause / Resume / Cancel tracking.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -57,6 +60,8 @@ const PAINT_NUDGE_JS: &str = "try { document.documentElement.animate([{ opacity:
 ///  2. On all pages: forwards Left Alt+Wheel (v1.3.31; Shift+Wheel stays sideways scroll) & Ctrl+Shift+0 to Rust for
 ///     real optical camera-lens zoom (never reflows!). Must match `web/lens_zoom.js` `isLensWheel` — see `lens_keys_held`.
 ///  3. Wave 7: Universal webpage top-bar & sidebar drag-to-dock engine (`page_dock_init.js`, top-level document only).
+///  4. v2.3: universal Fill-Pane Theater `window.__hmdToggleFillPane()` for any site's dominant `<video>`
+///     (`fill_pane_init.js`; YouTube's automatic theater CSS above stays as is).
 const BROWSER_UX_INIT_JS: &str = concat!(
     r#"(function(){
   if (window.__hmdBrowserUx) return; window.__hmdBrowserUx = 1;
@@ -122,7 +127,9 @@ const BROWSER_UX_INIT_JS: &str = concat!(
     "\n",
     include_str!("overlay_menu_init.js"),
     "\n",
-    include_str!("page_state_init.js")
+    include_str!("page_state_init.js"),
+    "\n",
+    include_str!("fill_pane_init.js")
 );
 
 /// v1.3.12 page memory: asks the page script for its latest video second / scroll offset (tab switch, tab close).
@@ -204,6 +211,10 @@ pub struct NativeBrowser {
     menu_nonce: Mutex<Option<(String, String)>>,
     /// origin -> (permission_kind -> "allow" | "deny" | "default")
     site_permissions: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// Tabs whose page runs in a private (incognito) session: never available to agent browsing.
+    private_tabs: Mutex<HashSet<String>>,
+    /// v2.3 (GPU-12): ad & tracker blocker shared with every tab's `WebResourceRequested` handler.
+    adblock: Arc<Adblock>,
 }
 
 impl Default for NativeBrowser {
@@ -230,6 +241,8 @@ impl Default for NativeBrowser {
             page_bar_docking: AtomicBool::new(true),
             menu_nonce: Mutex::new(None),
             site_permissions: Mutex::new(HashMap::new()),
+            private_tabs: Mutex::new(HashSet::new()),
+            adblock: Arc::new(Adblock::default()),
         }
     }
 }
@@ -417,9 +430,456 @@ pub fn is_blocked_subresource_url(raw: &str, hmd_port: u16) -> bool {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ ad blocker (GPU-12)
+
+/// GPU-12: hard cap on scoped `WebResourceRequested` filter patterns (2 per domain). Never a global `*` filter.
+const ADBLOCK_MAX_SCOPED_PATTERNS: usize = 250;
+/// Largest domain list accepted from the host (EasyList / AdGuard imports); past the scoped cap they go through CDP.
+const ADBLOCK_MAX_DOMAINS: usize = 5000;
+const ADBLOCK_MAX_COSMETIC: usize = 1000;
+const ADBLOCK_SELECTOR_MAX: usize = 200;
+const ADBLOCK_HOST_MAX: usize = 253;
+const ADBLOCK_STYLE_ID: &str = "hmd-adblock-cosmetic";
+
+/// The rules in force. Swapped whole under the write lock; request handlers only ever `try_read` it.
+#[derive(Default)]
+struct AdblockRules {
+    /// Blocked hosts (a request host matches itself or any parent label suffix).
+    domains: HashSet<String>,
+    /// Pages on these sites (and their subdomains) are never filtered.
+    allowlist: HashSet<String>,
+    /// The scoped WebView2 filter patterns registered on every tab (<= ADBLOCK_MAX_SCOPED_PATTERNS).
+    scoped: Vec<String>,
+    /// CDP `Network.setBlockedURLs` patterns for domains past the scoped cap.
+    overflow: Vec<String>,
+    /// Ready-made CSS for the cosmetic `<style>` (built from validated selectors only).
+    cosmetic_css: String,
+    cosmetic_count: usize,
+    /// macOS / Linux hook: WebKit content-rule-list JSON pushed by the host (`toWebKitContentRuleList`).
+    webkit_rules: Option<Value>,
+}
+
+/// Ad & tracker blocker state shared (via `Arc`) with every tab's request handler.
+#[derive(Default)]
+pub struct Adblock {
+    enabled: AtomicBool,
+    cosmetic: AtomicBool,
+    /// Requests answered with the blocked 403 since launch.
+    blocked: AtomicU64,
+    /// Set once any tab received a CDP overflow list, so turning the list off clears it again.
+    cdp_used: AtomicBool,
+    rules: RwLock<AdblockRules>,
+}
+
+/// What `browser_native_configure({ adblock })` carries. Every field is re-validated here: patterns are built in Rust.
+#[derive(serde::Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AdblockConfig {
+    enabled: bool,
+    cosmetic_enabled: Option<bool>,
+    domains: Vec<String>,
+    allowlist: Vec<String>,
+    cosmetic_selectors: Vec<String>,
+    large_list_urls: Vec<String>,
+    webkit_rules: Option<Value>,
+}
+
+/// A strict lower-case rule host (`ads.example.com`): letters, digits, `-` and `.`, a dotted TLD, never loopback.
+fn clean_adblock_host(raw: &str) -> Option<String> {
+    let h = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.len() > ADBLOCK_HOST_MAX || !h.contains('.') || is_loopback_host(&h) {
+        return None;
+    }
+    if !h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
+        return None;
+    }
+    let labels: Vec<&str> = h.split('.').collect();
+    if labels.iter().any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-')) {
+        return None;
+    }
+    let tld = labels.last()?;
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    Some(h)
+}
+
+/// GPU-12: ONLY `https://<host>/*` + `https://*.<host>/*`, capped at `ADBLOCK_MAX_SCOPED_PATTERNS`.
+fn scoped_adblock_patterns(domains: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for host in domains.iter().filter_map(|d| clean_adblock_host(d)) {
+        if out.len() + 2 > ADBLOCK_MAX_SCOPED_PATTERNS {
+            break;
+        }
+        out.push(format!("https://{host}/*"));
+        out.push(format!("https://*.{host}/*"));
+    }
+    out
+}
+
+/// CDP `Network.setBlockedURLs` patterns (`*://<host>/*`, `*://*.<host>/*`) for hosts past the scoped cap.
+fn cdp_blocked_url_patterns(domains: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for host in domains.iter().filter_map(|d| clean_adblock_host(d)) {
+        out.push(format!("*://{host}/*"));
+        out.push(format!("*://*.{host}/*"));
+    }
+    out
+}
+
+/// Accept a host-built CDP pattern only in the exact `*://<host>/*` / `*://*.<host>/*` shape.
+fn clean_cdp_pattern(raw: &str) -> Option<String> {
+    let body = raw.trim().strip_prefix("*://")?.strip_suffix("/*")?;
+    let host = body.strip_prefix("*.").unwrap_or(body);
+    let clean = clean_adblock_host(host)?;
+    Some(if body.starts_with("*.") { format!("*://*.{clean}/*") } else { format!("*://{clean}/*") })
+}
+
+/// A plain CSS selector that is safe inside `<selector> { display: none !important; }`: no braces, `;`, `@`, `\`,
+/// `<`, comments, `url(` / `expression(`, only allowlisted pseudo-class functions, balanced quotes and brackets.
+fn clean_cosmetic_selector(raw: &str) -> Option<String> {
+    let sel = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if sel.is_empty() || sel.len() > ADBLOCK_SELECTOR_MAX {
+        return None;
+    }
+    if !sel.chars().all(|c| c.is_ascii_alphanumeric() || " #.-_[]=\"'^$*~|:(),>+".contains(c)) {
+        return None;
+    }
+    let lower = sel.to_ascii_lowercase();
+    if ["url(", "expression(", "image(", "javascript:", "/*", "*/"].iter().any(|b| lower.contains(b)) {
+        return None;
+    }
+    const FUNCS: [&str; 8] = [":not(", ":is(", ":where(", ":has(", ":nth-child(", ":nth-of-type(", ":nth-last-child(", ":nth-last-of-type("];
+    for (i, _) in lower.match_indices('(') {
+        let head = &lower[..=i];
+        if !FUNCS.iter().any(|f| head.ends_with(f)) {
+            return None;
+        }
+    }
+    let (mut paren, mut bracket, mut quote) = (0i32, 0i32, None::<char>);
+    for c in sel.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '[' => bracket += 1,
+            ']' => bracket -= 1,
+            _ => {}
+        }
+        if paren < 0 || bracket < 0 {
+            return None;
+        }
+    }
+    if quote.is_some() || paren != 0 || bracket != 0 {
+        return None;
+    }
+    // Every comma-separated part must carry a class / id / attribute outside :not(): a bare `*`, `body`, `html`,
+    // `div` or `script` rule would hide whole pages, not ad slots.
+    sel.split(',').all(selector_part_is_qualified).then_some(sel)
+}
+
+/// True when `part` has a `.class`, `#id` or `[attr]` anchor outside any `:not(...)`.
+fn selector_part_is_qualified(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    let mut outside = String::new();
+    while let Some(at) = rest.find(":not(") {
+        outside.push_str(&rest[..at]);
+        let mut depth = 0i32;
+        let mut end = rest.len();
+        for (i, c) in rest[at + 4..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + 4 + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    outside.push_str(rest);
+    outside.contains(['.', '#', '['])
+}
+
+/// One `display: none` rule per selector, so one selector the engine does not know never voids the others.
+fn cosmetic_css(selectors: &[String]) -> String {
+    selectors.iter().map(|s| format!("{s} {{ display: none !important; }}")).collect::<Vec<_>>().join("\n")
+}
+
+/// `host` equals an entry or is a subdomain of one (label-aligned suffix walk, no regex on request URLs).
+fn host_in(host: &str, set: &HashSet<String>) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    let mut cand = host;
+    loop {
+        if set.contains(cand) {
+            return true;
+        }
+        match cand.find('.') {
+            Some(i) => cand = &cand[i + 1..],
+            None => return false,
+        }
+    }
+}
+
+/// True when the page's own site is on the allowlist (its subdomains too).
+fn adblock_site_allowed(rules: &AdblockRules, page_url: &str) -> bool {
+    Url::parse(page_url).ok().and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())).is_some_and(|h| host_in(&h, &rules.allowlist))
+}
+
+/// GPU-12 request check. Pure and in-memory: no lock, IPC, HTTP or CDP. Top-level documents, non-http(s), loopback
+/// and allowlisted pages are never blocked; WebView2's loose glob match is re-checked against the real host here.
+fn adblock_decision(rules: &AdblockRules, url: &str, page_url: &str, is_document: bool) -> bool {
+    if is_document {
+        return false;
+    }
+    let Ok(u) = Url::parse(url) else { return false };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else { return false };
+    if is_loopback_host(&host) || adblock_site_allowed(rules, page_url) {
+        return false;
+    }
+    host_in(&host, &rules.domains)
+}
+
+/// Build the rules from a host config (every field validated; nothing from the host is used verbatim).
+fn build_adblock_rules(cfg: &AdblockConfig) -> AdblockRules {
+    let mut seen = HashSet::new();
+    let domains: Vec<String> = cfg.domains.iter().filter_map(|d| clean_adblock_host(d)).filter(|d| seen.insert(d.clone())).take(ADBLOCK_MAX_DOMAINS).collect();
+    let scoped = scoped_adblock_patterns(&domains);
+    let mut overflow = cdp_blocked_url_patterns(&domains[(scoped.len() / 2).min(domains.len())..]);
+    let mut known: HashSet<String> = overflow.iter().cloned().collect();
+    for p in cfg.large_list_urls.iter().filter_map(|p| clean_cdp_pattern(p)) {
+        if overflow.len() >= ADBLOCK_MAX_DOMAINS * 2 {
+            break;
+        }
+        if known.insert(p.clone()) {
+            overflow.push(p);
+        }
+    }
+    let mut seen_sel = HashSet::new();
+    let selectors: Vec<String> = cfg.cosmetic_selectors.iter().filter_map(|s| clean_cosmetic_selector(s)).filter(|s| seen_sel.insert(s.clone())).take(ADBLOCK_MAX_COSMETIC).collect();
+    AdblockRules {
+        domains: domains.into_iter().collect(),
+        allowlist: cfg.allowlist.iter().filter_map(|d| clean_adblock_host(d)).collect(),
+        scoped,
+        overflow,
+        cosmetic_css: cosmetic_css(&selectors),
+        cosmetic_count: selectors.len(),
+        webkit_rules: cfg.webkit_rules.clone().filter(Value::is_array),
+    }
+}
+
+/// Page script that adds, updates or removes the single `<style id="hmd-adblock-cosmetic">` (CSS travels as a JSON
+/// string, never spliced into code).
+fn cosmetic_apply_js(css: Option<&str>) -> String {
+    let arg = css.filter(|c| !c.is_empty()).map(|c| Value::String(c.to_string()).to_string()).unwrap_or_else(|| "null".into());
+    format!(
+        "(function(c){{try{{var id='{ADBLOCK_STYLE_ID}';var put=function(){{var o=document.getElementById(id);if(!c){{if(o)o.remove();return;}}if(!o){{o=document.createElement('style');o.id=id;(document.head||document.documentElement).appendChild(o);}}if(o.textContent!==c)o.textContent=c;}};put();if(c&&document.readyState==='loading')document.addEventListener('DOMContentLoaded',put,{{once:true}});}}catch(e){{}}}})({arg});"
+    )
+}
+
+/// What one page should get right now: (cosmetic CSS or None, CDP overflow list). Non-blocking (`try_read`).
+fn adblock_page_plan(ab: &Adblock, page_url: &str) -> Option<(Option<String>, Vec<String>)> {
+    let rules = ab.rules.try_read().ok()?;
+    // Only real web pages; loopback pages (local dev servers, our own UI) are always exempt, like the network rules.
+    let web = Url::parse(page_url).ok().is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !is_loopback_host(h)));
+    let on = ab.enabled.load(Ordering::Relaxed) && web && !adblock_site_allowed(&rules, page_url);
+    let css = (on && ab.cosmetic.load(Ordering::Relaxed) && !rules.cosmetic_css.is_empty()).then(|| rules.cosmetic_css.clone());
+    let overflow = if on { rules.overflow.clone() } else { Vec::new() };
+    Some((css, overflow))
+}
+
+/// Apply the cosmetic style + (Windows) the CDP overflow list to one page. Everything here is fire-and-forget.
+fn apply_adblock_to_page(view: &Webview, ab: &Arc<Adblock>, page_url: &str, cosmetic: bool, network: bool) {
+    let Some((css, overflow)) = adblock_page_plan(ab, page_url) else { return };
+    if cosmetic {
+        let _ = view.eval(cosmetic_apply_js(css.as_deref()));
+    }
+    #[cfg(windows)]
+    if network && (!overflow.is_empty() || ab.cdp_used.load(Ordering::Relaxed)) {
+        ab.cdp_used.store(true, Ordering::Relaxed);
+        let _ = with_core(view, move |_, core| push_blocked_urls(core, &overflow));
+    }
+    #[cfg(not(windows))]
+    let _ = (network, overflow); // WebKit engines enforce the compiled content-rule list instead (see `webkit_rules`).
+}
+
 /// A site icon the UI may load itself: http(s) only, and never from our own server.
 fn favicon_url(raw: &str, hmd_port: u16) -> Option<String> {
     validate_native_browser_url(raw, hmd_port).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string())
+}
+
+// ------------------------------------------------------------------------------------------------ agent browsing rules
+
+/// Agent-driven tabs are always named `agent-<suffix>`, so an agent can never steer one of the user's own tabs.
+const AGENT_TAB_PREFIX: &str = "agent-";
+/// The only things an agent may do in its tab (no eval, no downloads, no arbitrary CDP).
+const AGENT_ACTIONS: &[&str] = &["click", "type", "press_key", "scroll", "wait", "navigate", "snapshot"];
+const AGENT_SELECTOR_MAX: usize = 512;
+const AGENT_TEXT_MAX: usize = 4000;
+const AGENT_SCROLL_MAX: f64 = 10_000.0;
+const AGENT_WAIT_MAX_MS: u64 = 5000;
+const AGENT_WAIT_DEFAULT_MS: u64 = 1000;
+
+/// A tab id an agent may drive: a valid tab id that starts with `agent-` and has something after it.
+fn validate_agent_tab_id(raw: &str) -> Result<String, String> {
+    let id = validate_tab_id(Some(raw))?;
+    if id.len() > AGENT_TAB_PREFIX.len() && id.starts_with(AGENT_TAB_PREFIX) {
+        Ok(id)
+    } else {
+        Err("agents can only drive their own agent- tabs".into())
+    }
+}
+
+/// Private (incognito) tabs are never readable or drivable by an agent.
+fn agent_tab_allowed(id: &str, private: &HashSet<String>) -> Result<(), String> {
+    if private.contains(id) {
+        Err("private tabs are never available to agents".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_agent_action(raw: &str) -> Result<&'static str, String> {
+    let want = raw.trim().to_ascii_lowercase();
+    AGENT_ACTIONS.iter().copied().find(|a| *a == want).ok_or_else(|| "unsupported agent browser action".to_string())
+}
+
+/// One allowlisted key an agent may press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct AgentKey {
+    key: &'static str,
+    code: &'static str,
+    vk: u32,
+    text: Option<&'static str>,
+}
+
+fn agent_key(raw: &str) -> Option<AgentKey> {
+    let k = |key, code, vk, text| Some(AgentKey { key, code, vk, text });
+    match raw.trim() {
+        "Enter" => k("Enter", "Enter", 13, Some("\r")),
+        "Escape" => k("Escape", "Escape", 27, None),
+        "Tab" => k("Tab", "Tab", 9, None),
+        "Backspace" => k("Backspace", "Backspace", 8, None),
+        "ArrowDown" => k("ArrowDown", "ArrowDown", 40, None),
+        "ArrowUp" => k("ArrowUp", "ArrowUp", 38, None),
+        "Space" => k(" ", "Space", 32, Some(" ")),
+        _ => None,
+    }
+}
+
+/// A CSS selector for `document.querySelector`; a bare snapshot ref number (`17`) becomes `[data-hmd-ref="17"]`.
+fn agent_selector(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("a selector is required for this action".into());
+    }
+    if (1..=6).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(format!("[data-hmd-ref=\"{s}\"]"));
+    }
+    if s.chars().count() > AGENT_SELECTOR_MAX || s.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+        return Err("that selector is not allowed".into());
+    }
+    Ok(s.to_string())
+}
+
+/// A JSON string literal: the ONLY way user text or selectors are ever embedded into page JavaScript.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn clamp_agent_scroll(v: Option<f64>) -> f64 {
+    match v {
+        Some(v) if v.is_finite() => v.clamp(-AGENT_SCROLL_MAX, AGENT_SCROLL_MAX),
+        _ => 0.0,
+    }
+}
+
+fn clamp_agent_wait_ms(v: Option<f64>) -> u64 {
+    match v {
+        Some(v) if v.is_finite() => v.clamp(0.0, AGENT_WAIT_MAX_MS as f64) as u64,
+        _ => AGENT_WAIT_DEFAULT_MS,
+    }
+}
+
+fn check_agent_text(raw: Option<&str>) -> Result<String, String> {
+    let text = raw.unwrap_or("");
+    if text.is_empty() {
+        return Err("text is required for the type action".into());
+    }
+    if text.chars().count() > AGENT_TEXT_MAX {
+        return Err(format!("text is limited to {AGENT_TEXT_MAX} characters"));
+    }
+    Ok(text.to_string())
+}
+
+/// One fully validated agent step (everything checked before any page is touched).
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum AgentStep {
+    Navigate(Url),
+    Click { sel: String, approved: bool },
+    Type { sel: String, text: String, approved: bool },
+    PressKey(AgentKey),
+    Scroll { dx: f64, dy: f64 },
+    Wait { ms: u64, sel: Option<String> },
+    Snapshot,
+}
+
+/// Raw arguments of one agent action as they arrive from the UI.
+#[derive(Default)]
+struct AgentArgs<'a> {
+    selector: Option<&'a str>,
+    text: Option<&'a str>,
+    key: Option<&'a str>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+    ms: Option<f64>,
+    url: Option<&'a str>,
+    approved_sensitive: bool,
+}
+
+fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, String> {
+    let sel = || agent_selector(a.selector.unwrap_or(""));
+    Ok(match action {
+        "navigate" => {
+            let url = validate_native_browser_url(a.url.unwrap_or(""), hmd_port)?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err("agents can only open http:// and https:// pages".into());
+            }
+            AgentStep::Navigate(url)
+        }
+        "click" => AgentStep::Click { sel: sel()?, approved: a.approved_sensitive },
+        "type" => AgentStep::Type { sel: sel()?, text: check_agent_text(a.text)?, approved: a.approved_sensitive },
+        "press_key" => AgentStep::PressKey(agent_key(a.key.unwrap_or("")).ok_or_else(|| "that key is not allowed".to_string())?),
+        "scroll" => AgentStep::Scroll { dx: clamp_agent_scroll(a.dx), dy: clamp_agent_scroll(a.dy) },
+        "wait" => AgentStep::Wait {
+            ms: clamp_agent_wait_ms(a.ms),
+            sel: match a.selector.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => Some(agent_selector(s)?),
+                None => None,
+            },
+        },
+        "snapshot" => AgentStep::Snapshot,
+        _ => return Err("unsupported agent browser action".into()),
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -797,6 +1257,16 @@ fn forget(app: &AppHandle, id: &str) {
     if let Ok(mut tabs) = app.state::<NativeBrowser>().open_tabs.lock() {
         tabs.retain(|x| x != id);
     }
+    if let Ok(mut private) = app.state::<NativeBrowser>().private_tabs.lock() {
+        private.remove(id);
+    }
+}
+
+/// Reject agent access to a private tab (checked against the live private-tab set).
+fn agent_tab_check(app: &AppHandle, id: &str) -> Result<(), String> {
+    let st = app.state::<NativeBrowser>();
+    let private = st.private_tabs.lock().map_err(|_| "the built-in browser is not available".to_string())?;
+    agent_tab_allowed(id, &private)
 }
 
 fn tab_view(app: &AppHandle, id: &str) -> Option<Webview> {
@@ -921,12 +1391,14 @@ unsafe fn apply_tracking_level_core(core: &ICoreWebView2, level: TrackingLevel) 
 #[cfg(windows)]
 unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, id: &str, port: u16) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
     use webview2_com::{DownloadStartingEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
     use windows::core::{w, HSTRING, Interface, PWSTR};
 
     let mut token = 0i64;
+    let ab = app.state::<NativeBrowser>().adblock.clone();
 
     // 1. Sub-frame navigation guard: cancel any iframe navigation that fails validate_native_browser_url.
     let frame_nav = NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -954,19 +1426,43 @@ unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, i
     ] {
         let _ = core.AddWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     }
+    // 2b. GPU-12 ad & tracker blocker: ONLY the capped scoped `https://<host>/*` + `https://*.<host>/*` patterns.
+    let scoped = ab.rules.read().map(|r| r.scoped.clone()).unwrap_or_default();
+    add_adblock_filters(core, &scoped);
+    let res_ab = ab.clone();
     let res_req = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
         let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
         let Ok(req) = args.Request() else { return Ok(()) };
         let mut uri = PWSTR::null();
         req.Uri(&mut uri)?;
         let raw = webview2_com::take_pwstr(uri);
-        if is_blocked_subresource_url(&raw, port) {
+        let respond_blocked = || {
             if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
                 if let Ok(env) = core2.Environment() {
                     if let Ok(resp) = env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain")) {
                         let _ = args.SetResponse(&resp);
                     }
                 }
+            }
+        };
+        if is_blocked_subresource_url(&raw, port) {
+            respond_blocked();
+            return Ok(());
+        }
+        // In-memory only: an atomic flag, a non-blocking `try_read` and a pure host check (no IPC / HTTP / waits).
+        if res_ab.enabled.load(Ordering::Relaxed) {
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            let _ = args.ResourceContext(&mut ctx);
+            let mut src = PWSTR::null();
+            let page_url = if core.Source(&mut src).is_ok() { webview2_com::take_pwstr(src) } else { String::new() };
+            let block = res_ab
+                .rules
+                .try_read()
+                .map(|r| adblock_decision(&r, &raw, &page_url, ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT))
+                .unwrap_or(false);
+            if block {
+                respond_blocked();
+                res_ab.blocked.fetch_add(1, Ordering::Relaxed);
             }
         }
         Ok(())
@@ -1705,6 +2201,13 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
     let (popup_app, popup_id) = (app.clone(), id.to_string());
     let (load_id, title_id) = (id.to_string(), id.to_string());
     let is_private = opts.private;
+    if let Ok(mut private) = app.state::<NativeBrowser>().private_tabs.lock() {
+        if is_private {
+            private.insert(id.to_string());
+        } else {
+            private.remove(id);
+        }
+    }
     let builder = WebviewBuilder::new(tab_label(id)?, WebviewUrl::External(url))
         .data_directory(profile)
         .additional_browser_args(crate::webview_args())
@@ -1762,6 +2265,9 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
             })
         .on_page_load(move |view, p| {
             let loading = p.event() == PageLoadEvent::Started;
+            // GPU-12: Started re-pushes the CDP overflow list for the new site; Finished (re)applies the cosmetic style.
+            let ab = view.app_handle().state::<NativeBrowser>().adblock.clone();
+            apply_adblock_to_page(&view, &ab, p.url().as_str(), !loading, loading);
             if loading {
                 if let Ok(mut scales) = view.app_handle().state::<NativeBrowser>().lens_scales.lock() {
                     scales.remove(&load_id);
@@ -1850,6 +2356,45 @@ fn apply_lens_scale(core: &ICoreWebView2, scale: f64) {
     // SAFETY: COM call on the UI thread that owns this core webview.
     unsafe {
         let _ = core.CallDevToolsProtocolMethod(w!("Emulation.setPageScaleFactor"), &args, &handler);
+    }
+}
+
+/// GPU-12: register the capped scoped ad-block patterns (built by `scoped_adblock_patterns`, never `*`).
+#[cfg(windows)]
+fn add_adblock_filters(core: &ICoreWebView2, patterns: &[String]) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    use windows::core::HSTRING;
+    for pat in patterns.iter().take(ADBLOCK_MAX_SCOPED_PATTERNS) {
+        // SAFETY: COM call on the UI thread that owns this core webview.
+        let _ = unsafe { core.AddWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) };
+    }
+}
+
+/// Drop scoped ad-block patterns that are no longer in force.
+#[cfg(windows)]
+fn remove_adblock_filters(core: &ICoreWebView2, patterns: &[String]) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    use windows::core::HSTRING;
+    for pat in patterns {
+        // SAFETY: COM call on the UI thread that owns this core webview.
+        let _ = unsafe { core.RemoveWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) };
+    }
+}
+
+/// Fire-and-forget CDP `Network.setBlockedURLs` for the large-list overflow (an empty list clears it).
+#[cfg(windows)]
+fn push_blocked_urls(core: &ICoreWebView2, urls: &[String]) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::{w, HSTRING};
+    let params = HSTRING::from(json!({ "urls": urls }).to_string());
+    // SAFETY: COM calls on the UI thread that owns this core webview; replies are ignored (never waited on).
+    unsafe {
+        if !urls.is_empty() {
+            let enable = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = core.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), &enable);
+        }
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        let _ = core.CallDevToolsProtocolMethod(w!("Network.setBlockedURLs"), &params, &done);
     }
 }
 
@@ -2006,6 +2551,9 @@ pub fn close_page(app: &AppHandle) {
         }
         if let Ok(mut scales) = st.lens_scales.lock() {
             scales.clear();
+        }
+        if let Ok(mut private) = st.private_tabs.lock() {
+            private.clear();
         }
         if let Ok(mut pre) = st.pre_fs_bounds.lock() {
             *pre = None;
@@ -2523,9 +3071,13 @@ pub fn browser_native_configure(
     popup_policy: Option<String>,
     page_bar_docking: Option<bool>,
     site_permissions: Option<HashMap<String, HashMap<String, String>>>,
+    adblock: Option<AdblockConfig>,
 ) -> Result<(), String> {
     only_host(&webview)?;
     let app = webview.app_handle();
+    if let Some(cfg) = adblock {
+        apply_adblock_config(app, &cfg);
+    }
     let st = app.state::<NativeBrowser>();
     let mut new_tracking: Option<TrackingLevel> = None;
     if let Some(ref raw) = tracking_prevention {
@@ -2578,6 +3130,103 @@ pub fn browser_native_configure(
     #[cfg(not(windows))]
     let _ = new_tracking;
     Ok(())
+}
+
+/// GPU-12: swap in new ad-block rules, re-register only the changed scoped filters on every tab / popup, and re-apply
+/// the cosmetic style + CDP overflow list to every open tab (removed at once when disabled or the site is allowlisted).
+fn apply_adblock_config(app: &AppHandle, cfg: &AdblockConfig) {
+    let ab = app.state::<NativeBrowser>().adblock.clone();
+    let next = build_adblock_rules(cfg);
+    let new_scoped = next.scoped.clone();
+    let Ok(old_scoped) = ab.rules.write().map(|mut g| std::mem::replace(&mut *g, next).scoped) else { return };
+    ab.enabled.store(cfg.enabled, Ordering::SeqCst);
+    ab.cosmetic.store(cfg.cosmetic_enabled.unwrap_or(true), Ordering::SeqCst);
+    let gone: Vec<String> = old_scoped.iter().filter(|p| !new_scoped.contains(p)).cloned().collect();
+    let added: Vec<String> = new_scoped.iter().filter(|p| !old_scoped.contains(p)).cloned().collect();
+    for (label, view) in app.webviews() {
+        if !(label.starts_with(TAB_PREFIX) || label.starts_with(POPUP_PREFIX)) {
+            continue;
+        }
+        #[cfg(windows)]
+        if !gone.is_empty() || !added.is_empty() {
+            let (g, a) = (gone.clone(), added.clone());
+            let _ = with_core(&view, move |_, core| {
+                remove_adblock_filters(core, &g);
+                add_adblock_filters(core, &a);
+            });
+        }
+        if label.starts_with(TAB_PREFIX) {
+            let url = view.url().map(|u| u.to_string()).unwrap_or_default();
+            apply_adblock_to_page(&view, &ab, &url, true, true);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (gone, added);
+}
+
+/// GPU-12 live counter + coverage for the Options card and the Browser ••• menu.
+#[tauri::command]
+pub fn browser_native_adblock_stats(webview: Webview) -> Result<Value, String> {
+    only_host(&webview)?;
+    let ab = webview.app_handle().state::<NativeBrowser>().adblock.clone();
+    let (scoped, overflow, cosmetic, webkit) = ab
+        .rules
+        .read()
+        .map(|r| (r.scoped.len(), r.overflow.len(), r.cosmetic_count, r.webkit_rules.as_ref().and_then(Value::as_array).map_or(0, Vec::len)))
+        .unwrap_or_default();
+    Ok(json!({
+        "enabled": ab.enabled.load(Ordering::SeqCst),
+        "cosmeticEnabled": ab.cosmetic.load(Ordering::SeqCst),
+        "blocked": ab.blocked.load(Ordering::SeqCst),
+        "scopedPatterns": scoped,
+        "maxScopedPatterns": ADBLOCK_MAX_SCOPED_PATTERNS,
+        "overflowPatterns": overflow,
+        "cosmeticSelectors": cosmetic,
+        "webkitRules": webkit,
+        "engine": if cfg!(windows) { "webview2" } else { "webkit" },
+    }))
+}
+
+/// v2.3 universal Fill-Pane Theater: toggle the in-page `window.__hmdToggleFillPane()` (pure CSS inside the same
+/// WebView2 — no new window, surface or overlay).
+#[tauri::command]
+pub fn browser_native_toggle_theater(webview: Webview, tab_id: Option<String>) -> Result<(), String> {
+    only_host(&webview)?;
+    let view = page(webview.app_handle(), tab_id.as_deref())?;
+    view.eval("try { window.__hmdToggleFillPane && window.__hmdToggleFillPane(); } catch (e) {}").map_err(|e| e.to_string())
+}
+
+/// v2.3 Left Alt+Wheel over the Browser pane's host chrome: drive the page's native optical
+/// `Emulation.setPageScaleFactor` directly, so the live page (and its video) is never frozen or hidden.
+#[tauri::command]
+pub fn browser_native_lens_zoom(webview: Webview, tab_id: Option<String>, step: String) -> Result<f64, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle();
+    let cmd = match step.as_str() {
+        "in" => "hmd_lens:in",
+        "out" => "hmd_lens:out",
+        "reset" => "hmd_lens:reset",
+        _ => return Err("unknown lens step".into()),
+    };
+    let id = match tab_id.as_deref() {
+        Some(id) => validate_tab_id(Some(id))?,
+        None => active_tab(app).unwrap_or_else(|| DEFAULT_TAB.to_string()),
+    };
+    let view = page(app, tab_id.as_deref())?;
+    let next = {
+        let st = app.state::<NativeBrowser>();
+        let mut map = st.lens_scales.lock().map_err(|_| "lens state unavailable".to_string())?;
+        let cur = map.get(&id).copied().unwrap_or(1.0);
+        let n = step_lens_scale(cur, cmd).unwrap_or(cur);
+        map.insert(id.clone(), n);
+        n
+    };
+    #[cfg(windows)]
+    with_core(&view, move |_, core| apply_lens_scale(core, next))?;
+    #[cfg(not(windows))]
+    let _ = view; // WebKit hook: optical page magnification lands with the macOS / Linux engine port.
+    emit(app, &id, json!({ "kind": "lens", "scale": next }));
+    Ok(next)
 }
 
 /// Clear browsing data ONLY on the isolated `browser-profile-native` WebView2 profile (never touches HMD's UI storage!).
@@ -2731,6 +3380,359 @@ pub async fn browser_native_capture(webview: Webview, tab_id: Option<String>, qu
     })
     .await
     .map_err(|e| format!("built-in browser: {e}"))?
+}
+
+// ------------------------------------------------------------------------------------------------ agent browsing
+
+/// Read-only page summary for agents. Never reads form field contents (`.value`); only tags elements with a stable
+/// `data-hmd-ref` number so later actions can target them.
+#[cfg(windows)]
+const AGENT_SNAPSHOT_JS: &str = r#"(function(){
+var out={url:'',title:'',text:'',textLength:0,links:[],interactive:[]};
+try{out.url=String(location.href);out.title=String(document.title||'');}catch(e){}
+var clip=function(s,n){s=String(s==null?'':s).replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n):s;};
+var shown=function(el){try{var r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;var cs=getComputedStyle(el);return cs.visibility!=='hidden'&&cs.display!=='none'&&parseFloat(cs.opacity)!==0;}catch(e){return false;}};
+try{var raw=document.body?String(document.body.innerText||''):'';
+var clean=raw.replace(/[ \t ]+/g,' ').replace(/ *\n[ \n]*/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+out.textLength=clean.length;out.text=clean.length>12288?clean.slice(0,12288):clean;}catch(e){}
+try{var seen={};var as=document.querySelectorAll('a[href]');
+for(var i=0;i<as.length&&out.links.length<40;i++){var a=as[i];var href=String(a.href||'');
+if(!/^https?:\/\//i.test(href)||href.length>500||seen[href]||!shown(a))continue;seen[href]=1;
+out.links.push({text:clip(a.innerText||a.getAttribute('aria-label')||a.getAttribute('title'),120),href:href});}}catch(e){}
+try{var max=0;var tagged=document.querySelectorAll('[data-hmd-ref]');
+for(var j=0;j<tagged.length;j++){var v=parseInt(tagged[j].getAttribute('data-hmd-ref'),10);if(v>max)max=v;}
+var taken={};
+var els=document.querySelectorAll('a[href],button,input:not([type="hidden" i]),textarea,select,[role="button"],[role="link"],[contenteditable="true"],[contenteditable=""],summary');
+for(var k=0;k<els.length&&out.interactive.length<60;k++){var el=els[k];if(!shown(el))continue;
+var ref=el.getAttribute('data-hmd-ref');var n=parseInt(ref,10);
+if(!(n>0)||String(n)!==ref||taken[n]){max+=1;n=max;el.setAttribute('data-hmd-ref',String(n));}taken[n]=1;
+var tag=el.tagName.toLowerCase();var type=tag==='input'?String(el.type||'').toLowerCase():String(el.getAttribute('type')||'').toLowerCase();
+var field=tag==='input'||tag==='textarea'||tag==='select';
+var name=el.getAttribute('aria-label')||'';
+if(!name&&!field)name=el.innerText||'';
+if(!name)name=el.getAttribute('placeholder')||'';
+if(!name&&el.labels&&el.labels.length)name=el.labels[0].innerText||'';
+if(!name&&tag==='input'&&/^(submit|button|reset)$/.test(type))name=el.getAttribute('value')||'';
+if(!name)name=el.getAttribute('title')||el.getAttribute('name')||'';
+out.interactive.push({ref:n,tag:tag,type:type,role:el.getAttribute('role')||'',name:clip(name,80),selector:'[data-hmd-ref="'+n+'"]'});}}catch(e){}
+return out;})()"#;
+
+/// Page load state polled after an agent navigation.
+#[cfg(windows)]
+const AGENT_LOAD_STATE_JS: &str =
+    "({href:String(location.href),title:String(document.title||''),ready:document.readyState==='complete'&&location.href!=='about:blank'})";
+
+#[cfg(windows)]
+const AGENT_SHOT_TIMEOUT: Duration = Duration::from_millis(2500);
+#[cfg(windows)]
+const AGENT_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const AGENT_NO_PAGE: &str = "the agent tab has no page yet — navigate first";
+
+/// Preflight for click / type: find the element, scroll it to the middle, and classify whether acting on it is
+/// sensitive (`password` / `download` / `purchase`). Only for `type` (and only when allowed) is it focused.
+#[cfg(windows)]
+fn agent_preflight_js(sel: &str, focus_if_allowed: bool, approved: bool) -> String {
+    let sel = js_str(sel);
+    format!(
+        r#"(function(){{var el=document.querySelector({sel});if(!el)return {{found:false}};
+try{{el.scrollIntoView({{block:'center',inline:'center',behavior:'instant'}});}}catch(e){{}}
+var r=el.getBoundingClientRect();var tag=el.tagName.toLowerCase();
+var type=String(el.getAttribute('type')||'').toLowerCase();var ac=String(el.getAttribute('autocomplete')||'').toLowerCase();
+var ident=String((el.getAttribute('name')||'')+' '+(el.id||''));
+var kind='';
+if((tag==='input'&&type==='password')||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||/passw|cvv|cvc|card.?num/i.test(ident))kind='password';
+if(!kind){{var a=el.closest?el.closest('a[href]'):null;if(a){{if(a.hasAttribute('download'))kind='download';else{{try{{var p=new URL(a.href,location.href).pathname.toLowerCase();if(/\.(exe|msi|zip|dmg|apk|bat|cmd|ps1|scr|7z|rar|iso)$/.test(p))kind='download';}}catch(e){{}}}}}}}}
+var c=(el.closest&&el.closest('button,a[href],input,[role="button"],[role="link"]'))||el;
+var ctype=String(c.getAttribute('type')||'').toLowerCase();
+var words=String(c.innerText||'').slice(0,200)+' '+(c.getAttribute('aria-label')||'')+' '+(c.getAttribute('title')||'')+' '+((c.tagName==='INPUT'&&/^(submit|button)$/.test(ctype))?(c.getAttribute('value')||''):'');
+if(!kind&&/\b(buy|checkout|check out|purchase|pay|place order|subscribe|confirm payment|complete order)\b/i.test(words))kind='purchase';
+var editable=tag==='textarea'||(tag==='input'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type))||!!el.isContentEditable;
+var label=String(el.getAttribute('aria-label')||el.getAttribute('placeholder')||(tag==='input'?'':el.innerText)||el.getAttribute('title')||'').replace(/\s+/g,' ').trim().slice(0,60);
+var detail=tag+(type?'[type='+type+']':'')+(label?' "'+label+'"':'');
+if({focus}&&editable&&(!kind||{approved})){{try{{el.focus();}}catch(e){{}}}}
+return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.height/2,kind:kind,detail:detail,editable:editable}};}})()"#,
+        focus = focus_if_allowed,
+        approved = approved,
+    )
+}
+
+/// `Runtime.evaluate` returning the value; a page exception becomes an error.
+#[cfg(windows)]
+fn agent_eval(view: &Webview, expr: &str, context_id: Option<i64>, timeout: Duration) -> Result<Value, String> {
+    let mut params = json!({ "expression": expr, "returnByValue": true });
+    if let Some(id) = context_id {
+        params["contextId"] = json!(id);
+    }
+    let reply = call_cdp(view, "Runtime.evaluate", params.to_string(), timeout)?;
+    if let Some(ex) = reply.get("exceptionDetails") {
+        let msg = ex["exception"]["description"].as_str().or_else(|| ex["text"].as_str()).unwrap_or("script error");
+        let first: String = msg.lines().next().unwrap_or("script error").chars().take(200).collect();
+        return Err(format!("the page rejected that: {first}"));
+    }
+    Ok(reply["result"]["value"].clone())
+}
+
+/// Evaluate in an isolated world (page scripts cannot tamper with our DOM helpers); main world if that fails.
+#[cfg(windows)]
+fn agent_eval_isolated(view: &Webview, expr: &str) -> Result<Value, String> {
+    let context = call_cdp(view, "Page.getFrameTree", "{}".into(), CDP_TIMEOUT).ok().and_then(|tree| {
+        let frame = tree["frameTree"]["frame"]["id"].as_str()?.to_string();
+        let params = json!({ "frameId": frame, "worldName": "hmd-agent" }).to_string();
+        call_cdp(view, "Page.createIsolatedWorld", params, CDP_TIMEOUT).ok()?["executionContextId"].as_i64()
+    });
+    agent_eval(view, expr, context, CDP_TIMEOUT)
+}
+
+/// Text snapshot of an agent's page, plus a best-effort JPEG (`null` when it cannot be taken quickly).
+#[cfg(windows)]
+fn snapshot_blocking(view: &Webview, shot: bool) -> Result<Value, String> {
+    let mut snap = agent_eval_isolated(view, AGENT_SNAPSHOT_JS)?;
+    if !snap.is_object() {
+        return Err("could not read the page".into());
+    }
+    let picture = if shot {
+        call_cdp(view, "Page.captureScreenshot", r#"{"format":"jpeg","quality":70}"#.into(), AGENT_SHOT_TIMEOUT)
+            .ok()
+            .and_then(|v| v["data"].as_str().filter(|d| !d.is_empty()).map(|d| format!("data:image/jpeg;base64,{d}")))
+    } else {
+        None
+    };
+    snap["screenshot"] = picture.map_or(Value::Null, Value::String);
+    Ok(snap)
+}
+
+/// Navigate an agent tab, building its page in the background (hidden, muted, never private, never brought to the
+/// front) when it has none yet; then wait (bounded) for the load to finish.
+#[cfg(windows)]
+fn agent_navigate(app: &AppHandle, id: &str, url: Url, port: u16) -> Result<Value, String> {
+    let fallback_url = url.to_string();
+    let view = match tab_view(app, id) {
+        Some(view) => {
+            view.navigate(url).map_err(|e| e.to_string())?;
+            view
+        }
+        None => {
+            let t = Instant::now();
+            while !app.state::<Shell>().revealed.load(Ordering::SeqCst) {
+                if t.elapsed() > REVEAL_WAIT {
+                    return Err("the window is still starting".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let st = app.state::<NativeBrowser>();
+            let _one = st.opening.lock().map_err(|_| "the built-in browser is not available".to_string())?;
+            if let Some(view) = tab_view(app, id) {
+                view.navigate(url).map_err(|e| e.to_string())?;
+                view
+            } else {
+                {
+                    let mut tabs = st.open_tabs.lock().map_err(|_| "the built-in browser is not available".to_string())?;
+                    reserve(&mut tabs, id)?;
+                }
+                if let Ok(mut opts) = st.pending_opts.lock() {
+                    *opts = PendingCreateOpts { muted: true, private: false };
+                }
+                // The docked page size (so the layout matches what the user would see), but built off-screen and
+                // hidden right away: the tab in front is never covered, hijacked or flashed over.
+                let size = st.last_bounds.lock().ok().and_then(|g| *g).filter(|p| !p.tiny).unwrap_or_else(|| clean_bounds(0.0, 0.0, 1280.0, 800.0));
+                let at = clean_bounds(-32_000.0, -32_000.0, size.w, size.h);
+                let view = create(app, id, url, port, at).inspect_err(|_| forget(app, id))?;
+                let _ = view.hide();
+                if !is_open(app, id) {
+                    let _ = view.close();
+                    return Err("the tab was closed".to_string());
+                }
+                view
+            }
+        }
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    let mut state = Value::Null;
+    let mut loaded = false;
+    loop {
+        if let Ok(v) = agent_eval(&view, AGENT_LOAD_STATE_JS, None, Duration::from_millis(2000)) {
+            loaded = v["ready"].as_bool() == Some(true);
+            state = v;
+            if loaded {
+                break;
+            }
+        }
+        if t.elapsed() >= AGENT_LOAD_TIMEOUT {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let href = state["href"].as_str().map(str::to_string).unwrap_or(fallback_url);
+    let title = state["title"].as_str().unwrap_or("").to_string();
+    Ok(json!({ "ok": true, "action": "navigate", "url": href, "title": title, "loaded": loaded }))
+}
+
+/// Run one validated non-navigate step against an existing agent page.
+#[cfg(windows)]
+fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Result<Value, String> {
+    let needs_approval = |pre: &Value| json!({ "ok": false, "needsApproval": pre["kind"], "detail": pre["detail"], "action": action });
+    let preflight = |sel: &str, focus: bool, approved: bool| -> Result<Value, String> {
+        let pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved))?;
+        if pre["found"].as_bool() != Some(true) {
+            return Err("no element matches that selector".into());
+        }
+        Ok(pre)
+    };
+    let sensitive = |pre: &Value| pre["kind"].as_str().is_some_and(|k| !k.is_empty());
+    match step {
+        AgentStep::Click { sel, approved } => {
+            let pre = preflight(&sel, false, approved)?;
+            if sensitive(&pre) && !approved {
+                return Ok(needs_approval(&pre));
+            }
+            if pre["visible"].as_bool() != Some(true) {
+                return Err("that element is not visible".into());
+            }
+            let (x, y) = (pre["x"].as_f64().unwrap_or(0.0), pre["y"].as_f64().unwrap_or(0.0));
+            for (kind, button, buttons) in [("mouseMoved", "none", 0), ("mousePressed", "left", 1), ("mouseReleased", "left", 0)] {
+                let mut params = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons });
+                if kind != "mouseMoved" {
+                    params["clickCount"] = json!(1);
+                }
+                call_cdp(view, "Input.dispatchMouseEvent", params.to_string(), CDP_TIMEOUT)?;
+            }
+            Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
+        }
+        AgentStep::Type { sel, text, approved } => {
+            // a hidden background page is never OS-focused: let it act focused so the insert lands (best effort)
+            let _ = call_cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#.into(), CDP_TIMEOUT);
+            let pre = preflight(&sel, true, approved)?;
+            if pre["editable"].as_bool() != Some(true) {
+                return Err("that element cannot be typed into".into());
+            }
+            if sensitive(&pre) && !approved {
+                return Ok(needs_approval(&pre));
+            }
+            call_cdp(view, "Input.insertText", json!({ "text": text }).to_string(), CDP_TIMEOUT)?;
+            Ok(json!({ "ok": true, "action": action, "typed": text.chars().count() }))
+        }
+        AgentStep::PressKey(k) => {
+            let _ = call_cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#.into(), CDP_TIMEOUT);
+            let mut down = json!({
+                "type": if k.text.is_some() { "keyDown" } else { "rawKeyDown" },
+                "key": k.key, "code": k.code, "windowsVirtualKeyCode": k.vk, "nativeVirtualKeyCode": k.vk,
+            });
+            if let Some(t) = k.text {
+                down["text"] = json!(t);
+                down["unmodifiedText"] = json!(t);
+            }
+            call_cdp(view, "Input.dispatchKeyEvent", down.to_string(), CDP_TIMEOUT)?;
+            let up = json!({ "type": "keyUp", "key": k.key, "code": k.code, "windowsVirtualKeyCode": k.vk, "nativeVirtualKeyCode": k.vk });
+            call_cdp(view, "Input.dispatchKeyEvent", up.to_string(), CDP_TIMEOUT)?;
+            Ok(json!({ "ok": true, "action": action, "key": k.code }))
+        }
+        AgentStep::Scroll { dx, dy } => {
+            let js = format!("(function(){{window.scrollBy({dx:?},{dy:?});return {{x:window.scrollX,y:window.scrollY}};}})()");
+            let pos = agent_eval(view, &js, None, CDP_TIMEOUT)?;
+            Ok(json!({ "ok": true, "action": action, "scrollX": pos["x"], "scrollY": pos["y"] }))
+        }
+        AgentStep::Wait { ms, sel } => {
+            let limit = Duration::from_millis(ms);
+            let Some(sel) = sel else {
+                std::thread::sleep(limit);
+                return Ok(json!({ "ok": true, "action": action, "waitedMs": ms }));
+            };
+            let js = format!("!!document.querySelector({})", js_str(&sel));
+            let t = Instant::now();
+            loop {
+                let found = agent_eval(view, &js, None, CDP_TIMEOUT)?.as_bool() == Some(true);
+                if found || t.elapsed() >= limit {
+                    return Ok(json!({ "ok": true, "action": action, "found": found }));
+                }
+                std::thread::sleep(Duration::from_millis(100).min(limit.saturating_sub(t.elapsed())));
+            }
+        }
+        AgentStep::Snapshot => {
+            let mut snap = snapshot_blocking(view, true)?;
+            snap["ok"] = json!(true);
+            snap["action"] = json!(action);
+            Ok(snap)
+        }
+        AgentStep::Navigate(_) => Err("unsupported agent browser action".into()),
+    }
+}
+
+/// Read-only summary of a tab's page for an agent (text, links, interactive elements with stable refs) plus a
+/// best-effort JPEG. Private tabs are refused.
+#[tauri::command]
+pub async fn browser_native_snapshot(webview: Webview, tab_id: String, screenshot: Option<bool>) -> Result<Value, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let id = validate_tab_id(Some(&tab_id))?;
+    agent_tab_check(&app, &id)?;
+    let view = page(&app, Some(&id))?;
+    #[cfg(windows)]
+    {
+        let shot = screenshot != Some(false);
+        tauri::async_runtime::spawn_blocking(move || snapshot_blocking(&view, shot))
+            .await
+            .map_err(|e| format!("built-in browser: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (view, screenshot);
+        Err("agent browsing requires Windows WebView2".into())
+    }
+}
+
+/// One allowlisted agent action in an `agent-` tab: real CDP input, sensitive clicks / typing gated on approval.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn browser_native_agent_action(
+    webview: Webview,
+    tab_id: String,
+    action: String,
+    selector: Option<String>,
+    text: Option<String>,
+    key: Option<String>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+    ms: Option<f64>,
+    url: Option<String>,
+    approved_sensitive: Option<bool>,
+) -> Result<Value, String> {
+    only_host(&webview)?;
+    let app = webview.app_handle().clone();
+    let id = validate_agent_tab_id(&tab_id)?;
+    let action = parse_agent_action(&action)?;
+    agent_tab_check(&app, &id)?;
+    let port = own_port(&app)?;
+    let args = AgentArgs {
+        selector: selector.as_deref(),
+        text: text.as_deref(),
+        key: key.as_deref(),
+        dx,
+        dy,
+        ms,
+        url: url.as_deref(),
+        approved_sensitive: approved_sensitive == Some(true),
+    };
+    let step = agent_step(action, &args, port)?;
+    let view = match step {
+        AgentStep::Navigate(_) => None,
+        _ => Some(page(&app, Some(&id)).map_err(|_| AGENT_NO_PAGE.to_string())?),
+    };
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || match (step, view) {
+            (AgentStep::Navigate(url), _) => agent_navigate(&app, &id, url, port),
+            (step, Some(view)) => agent_run_step(&view, action, step),
+            (_, None) => Err(AGENT_NO_PAGE.to_string()),
+        })
+        .await
+        .map_err(|e| format!("built-in browser: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (step, view);
+        Err("agent browsing requires Windows WebView2".into())
+    }
 }
 
 #[tauri::command]
@@ -3138,5 +4140,217 @@ mod tests {
         let js = autofill_js(r#"{"username":"a@b.com","password":"p\"'\\</script>"}"#).unwrap();
         assert!(js.contains("HTMLInputElement.prototype"));
         assert!(!js.contains("p\"'\\</script>"), "password must stay JSON-escaped");
+    }
+
+    #[test]
+    fn agent_actions_are_strictly_allowlisted() {
+        for ok in AGENT_ACTIONS {
+            assert_eq!(parse_agent_action(ok), Ok(*ok));
+        }
+        assert_eq!(parse_agent_action("  Navigate "), Ok("navigate"));
+        for bad in ["eval", "download", "", "CLICK; drop", "exec", "evaluate", "press-key", "screenshot", "click\0"] {
+            assert!(parse_agent_action(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn agent_keys_are_strictly_allowlisted() {
+        for (name, vk) in [("Enter", 13), ("Escape", 27), ("Tab", 9), ("Backspace", 8), ("ArrowDown", 40), ("ArrowUp", 38), ("Space", 32)] {
+            let k = agent_key(name).unwrap_or_else(|| panic!("{name} must be allowed"));
+            assert_eq!(k.vk, vk, "{name}");
+        }
+        assert_eq!(agent_key("Enter").and_then(|k| k.text), Some("\r"));
+        assert_eq!(agent_key("Space").and_then(|k| k.text), Some(" "));
+        assert_eq!(agent_key("Escape").and_then(|k| k.text), None);
+        for bad in ["F12", "Control", "a", "Delete", "", "enter", "Meta", "Alt", "F5", "Control+W"] {
+            assert_eq!(agent_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn agent_selectors_are_escaped_and_validated() {
+        let nasty = "a[title=\"x\\\"y\"] </script>\n<b>";
+        let lit = js_str(nasty);
+        assert!(lit.starts_with('"') && lit.ends_with('"'));
+        assert!(!lit.contains('\n'), "newline must be escaped");
+        assert_eq!(serde_json::from_str::<String>(&lit).unwrap(), nasty, "round-trips");
+        // embedded into the real preflight script it stays one JSON string literal, never raw source
+        #[cfg(windows)]
+        {
+            let js = agent_preflight_js(nasty, true, false);
+            assert!(js.contains(&format!("document.querySelector({lit})")));
+            assert!(!js.contains("</script>\n"), "raw selector text never reaches the script");
+        }
+        assert_eq!(agent_selector("17").unwrap(), "[data-hmd-ref=\"17\"]");
+        assert_eq!(agent_selector("  42 ").unwrap(), "[data-hmd-ref=\"42\"]");
+        assert_eq!(agent_selector("#login > button.primary").unwrap(), "#login > button.primary");
+        assert!(agent_selector("").is_err());
+        assert!(agent_selector("   ").is_err());
+        assert!(agent_selector("a\u{0}b").is_err());
+        assert!(agent_selector("a\u{1b}b").is_err());
+        assert!(agent_selector("a\u{7f}b").is_err());
+        assert!(agent_selector("div\tspan").is_err());
+        assert!(agent_selector(&"a".repeat(513)).is_err());
+        assert!(agent_selector(&"a".repeat(512)).is_ok());
+    }
+
+    #[test]
+    fn agent_tab_ids_need_the_agent_prefix() {
+        assert_eq!(validate_agent_tab_id("agent-1"), Ok("agent-1".to_string()));
+        assert!(validate_agent_tab_id("agent-research_2").is_ok());
+        for bad in ["t3", "agent-", "agent-UP", "../x", "", "default", "agent", "xagent-1", "agent-1/../t3", &format!("agent-{}", "a".repeat(40))] {
+            assert!(validate_agent_tab_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn private_tabs_are_never_available_to_agents() {
+        let mut private = HashSet::new();
+        assert!(agent_tab_allowed("agent-1", &private).is_ok());
+        private.insert("agent-1".to_string());
+        assert_eq!(agent_tab_allowed("agent-1", &private), Err("private tabs are never available to agents".to_string()));
+        assert!(agent_tab_allowed("agent-2", &private).is_ok());
+    }
+
+    #[test]
+    fn agent_scroll_wait_and_text_are_clamped() {
+        assert_eq!(clamp_agent_scroll(Some(250.0)), 250.0);
+        assert_eq!(clamp_agent_scroll(Some(1e9)), 10_000.0);
+        assert_eq!(clamp_agent_scroll(Some(-1e9)), -10_000.0);
+        assert_eq!(clamp_agent_scroll(Some(f64::NAN)), 0.0);
+        assert_eq!(clamp_agent_scroll(Some(f64::INFINITY)), 0.0);
+        assert_eq!(clamp_agent_scroll(None), 0.0);
+        assert_eq!(clamp_agent_wait_ms(None), 1000);
+        assert_eq!(clamp_agent_wait_ms(Some(f64::NAN)), 1000);
+        assert_eq!(clamp_agent_wait_ms(Some(-5.0)), 0);
+        assert_eq!(clamp_agent_wait_ms(Some(250.0)), 250);
+        assert_eq!(clamp_agent_wait_ms(Some(60_000.0)), 5000);
+        assert!(check_agent_text(None).is_err());
+        assert!(check_agent_text(Some("")).is_err());
+        assert_eq!(check_agent_text(Some("héllo")), Ok("héllo".to_string()));
+        assert!(check_agent_text(Some(&"é".repeat(4000))).is_ok());
+        assert!(check_agent_text(Some(&"x".repeat(4001))).is_err());
+    }
+
+    #[test]
+    fn agent_steps_validate_every_argument() {
+        let none = AgentArgs::default();
+        let nav = |u: &str| agent_step("navigate", &AgentArgs { url: Some(u), ..AgentArgs::default() }, PORT);
+        assert!(matches!(nav("https://example.com/"), Ok(AgentStep::Navigate(_))));
+        assert!(nav("about:blank").is_err(), "agents never open about:");
+        assert!(nav("http://127.0.0.1:4789/api/state").is_err(), "never our own server");
+        assert!(nav("javascript:alert(1)").is_err());
+        assert!(nav("file:///C:/Windows/win.ini").is_err());
+        assert!(agent_step("navigate", &none, PORT).is_err());
+        assert!(agent_step("click", &none, PORT).is_err(), "click needs a selector");
+        let click = agent_step("click", &AgentArgs { selector: Some("5"), ..AgentArgs::default() }, PORT).unwrap();
+        assert_eq!(click, AgentStep::Click { sel: "[data-hmd-ref=\"5\"]".into(), approved: false });
+        let approved = AgentArgs { selector: Some("#buy"), approved_sensitive: true, ..AgentArgs::default() };
+        assert_eq!(agent_step("click", &approved, PORT).unwrap(), AgentStep::Click { sel: "#buy".into(), approved: true });
+        assert!(agent_step("type", &AgentArgs { selector: Some("#q"), ..AgentArgs::default() }, PORT).is_err(), "type needs text");
+        assert!(agent_step("press_key", &AgentArgs { key: Some("F12"), ..AgentArgs::default() }, PORT).is_err());
+        let scroll = agent_step("scroll", &AgentArgs { dy: Some(1e12), ..AgentArgs::default() }, PORT).unwrap();
+        assert_eq!(scroll, AgentStep::Scroll { dx: 0.0, dy: 10_000.0 });
+        assert_eq!(agent_step("wait", &none, PORT).unwrap(), AgentStep::Wait { ms: 1000, sel: None });
+        assert!(agent_step("wait", &AgentArgs { selector: Some("a\u{0}"), ..AgentArgs::default() }, PORT).is_err());
+        assert_eq!(agent_step("snapshot", &none, PORT).unwrap(), AgentStep::Snapshot);
+        assert!(agent_step("eval", &none, PORT).is_err());
+    }
+
+    #[test]
+    fn adblock_filters_stay_scoped_capped_and_never_global() {
+        let mut many: Vec<String> = (0..400).map(|i| format!("ads{i}.example.com")).collect();
+        many.extend(["localhost", "127.0.0.1", "*", "[::1]", "app.localhost", "bad_host!.com", "nodot"].map(String::from));
+        many.rotate_right(7);
+        let pats = scoped_adblock_patterns(&many);
+        assert!(!pats.is_empty() && pats.len() <= ADBLOCK_MAX_SCOPED_PATTERNS);
+        assert_eq!(ADBLOCK_MAX_SCOPED_PATTERNS, 250);
+        for p in &pats {
+            assert!(p.starts_with("https://") && p.ends_with("/*"), "{p}");
+            assert!(!["*", "*://*", "*://*/*", "http://*/*", "https://*/*"].contains(&p.as_str()), "{p}");
+            assert!(!p.contains("localhost") && !p.contains("127.0.0.1") && !p.contains("::1"), "{p}");
+        }
+        let cfg = AdblockConfig { enabled: true, domains: many.clone(), ..Default::default() };
+        let rules = build_adblock_rules(&cfg);
+        assert_eq!(rules.scoped.len(), ADBLOCK_MAX_SCOPED_PATTERNS);
+        assert_eq!(rules.overflow.len(), (400 - 125) * 2, "domains past the cap go to the CDP list");
+        assert!(rules.overflow.iter().all(|p| p.starts_with("*://") && p.ends_with("/*") && !p.contains("localhost")));
+        assert_eq!(clean_cdp_pattern("*://*.ads.example.org/*").as_deref(), Some("*://*.ads.example.org/*"));
+        for bad in ["*", "*://*/*", "*://localhost/*", "https://x.com/*", "*://*.127.0.0.1/*"] {
+            assert!(clean_cdp_pattern(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adblock_decision_exempts_documents_loopback_and_allowlisted_sites() {
+        let cfg = AdblockConfig {
+            enabled: true,
+            domains: vec!["doubleclick.net".into(), "localhost".into()],
+            allowlist: vec!["news.example.org".into()],
+            ..Default::default()
+        };
+        let r = build_adblock_rules(&cfg);
+        assert!(adblock_decision(&r, "https://ads.doubleclick.net/x.js", "https://site.example.com/", false));
+        assert!(!adblock_decision(&r, "https://ads.doubleclick.net/x.js", "https://site.example.com/", true), "top-level documents load");
+        assert!(!adblock_decision(&r, "https://notdoubleclick.net/x.js", "https://site.example.com/", false), "label-aligned suffix");
+        assert!(!adblock_decision(&r, "https://doubleclick.net/x", "https://m.news.example.org/a", false), "allowlisted page");
+        assert!(!adblock_decision(&r, "http://localhost:3000/api", "https://site.example.com/", false), "loopback is exempt");
+        assert!(!adblock_decision(&r, "data:text/plain,doubleclick.net", "", false));
+        assert!(!adblock_decision(&r, "not a url", "", false));
+    }
+
+    #[test]
+    fn cosmetic_selectors_are_strictly_validated() {
+        for ok in ["ins.adsbygoogle", "[id^=\"div-gpt-ad\"]", "div.ad-box > iframe", "a.ad:not(.keep)", "li.promo:nth-child(2n+1)", ".a, #b"] {
+            assert_eq!(clean_cosmetic_selector(ok).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in ["a{color:red}", "a;b", "@import url(x)", "x[style*=url(x)]", "a\\62", "</style><script>", "div /* c */", ".x:foo(b)", "[a=\"b]", "a)", "", "*", "body", "html", "div", "script", "a:not(.keep)", ".ok, body"] {
+            assert!(clean_cosmetic_selector(bad).is_none(), "{bad}");
+        }
+        let css = cosmetic_css(&["ins.adsbygoogle".into(), ".OUTBRAIN".into()]);
+        assert_eq!(css, "ins.adsbygoogle { display: none !important; }\n.OUTBRAIN { display: none !important; }");
+        let js = cosmetic_apply_js(Some("a { display: none !important; }"));
+        assert!(js.contains("hmd-adblock-cosmetic") && js.contains("\"a { display: none !important; }\""));
+        assert!(cosmetic_apply_js(None).ends_with("(null);"));
+    }
+
+    #[test]
+    fn adblock_page_plan_removes_cosmetics_when_disabled_or_allowlisted() {
+        let ab = Adblock::default();
+        let cfg = AdblockConfig {
+            enabled: true,
+            domains: (0..200).map(|i| format!("t{i}.example.net")).collect(),
+            allowlist: vec!["ok.example.org".into()],
+            cosmetic_selectors: vec![".ad-slot".into()],
+            ..Default::default()
+        };
+        *ab.rules.write().unwrap() = build_adblock_rules(&cfg);
+        ab.enabled.store(true, Ordering::SeqCst);
+        ab.cosmetic.store(true, Ordering::SeqCst);
+        let (css, overflow) = adblock_page_plan(&ab, "https://site.example.com/").unwrap();
+        assert!(css.is_some() && !overflow.is_empty());
+        let (css, overflow) = adblock_page_plan(&ab, "https://ok.example.org/").unwrap();
+        assert!(css.is_none() && overflow.is_empty(), "allowlisted site: nothing applied");
+        let (css, overflow) = adblock_page_plan(&ab, "http://localhost:5173/").unwrap();
+        assert!(css.is_none() && overflow.is_empty(), "local dev pages are always exempt");
+        ab.enabled.store(false, Ordering::SeqCst);
+        let (css, overflow) = adblock_page_plan(&ab, "https://site.example.com/").unwrap();
+        assert!(css.is_none() && overflow.is_empty(), "disabled: removed at once");
+    }
+
+    #[test]
+    fn fill_pane_theater_is_embedded_and_reversible() {
+        assert!(BROWSER_UX_INIT_JS.contains("window.__hmdToggleFillPane"));
+        assert!(BROWSER_UX_INIT_JS.contains("data-hmd-fill-pane"));
+        assert!(BROWSER_UX_INIT_JS.contains("shadowRoot"));
+        assert!(BROWSER_UX_INIT_JS.contains("'Escape'"));
+        assert!(BROWSER_UX_INIT_JS.contains("hmd-theater-full"), "YouTube theater CSS stays");
+    }
+
+    #[test]
+    fn host_lens_steps_match_the_page_steps() {
+        assert_eq!(step_lens_scale(1.0, "hmd_lens:in"), Some(1.15));
+        assert_eq!(step_lens_scale(1.15, "hmd_lens:out"), Some(1.0));
+        assert_eq!(step_lens_scale(2.0, "hmd_lens:reset"), Some(1.0));
     }
 }

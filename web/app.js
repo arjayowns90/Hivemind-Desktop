@@ -69,6 +69,8 @@ import { createSpellController } from "./spell_ui.js"; // right-click spelling s
 import { createSpellUnderlines } from "./spell_underline.js"; // v1.3.26 red wavy underlines from Hivemind's own checker
 import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
 import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
+import { watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
+import { createTopNoticeDock } from "./top_notices.js"; // v2.3 MNU-07: update card + lens pill sit in the top bar over a Browser
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -153,6 +155,7 @@ const S = {
   busy: new Set(), queue: new Map(), editing: null, reopenChoice: null, choiceDrafts: new Map(), newChatReady: !localStorage.getItem("hmd_thread") && localStorage.getItem("hmd_new_chat") === "1", // v1.2.34: an empty New chat comes back as one
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
   pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
+  browserApprovals: new Map(), // v2.3 (BRW-04): approvalId -> pending agent browser approval card (new site / password / download / purchase)
 };
 const PROTO_LABEL = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
 
@@ -192,7 +195,8 @@ const scheduled = createScheduledPanel($("#view-scheduled"), {
   openThread: (id) => openImportedThread({ id }),
 });
 let topBarAutoHide = null; // v1.3.0 Wave 6: independent HMD top-bar auto-hide (initialized at boot)
-// v1.2.22 Built-In Interactive Browser stage panel (live CDP screencast; its stream runs only while the panel shows).
+// v1.2.22 Built-In Interactive Browser stage panel. v2.3 (BRW-03): ONE engine — the native signed-in WebView2 Browser of the
+// main window; pop-outs and plain browser tabs show an honest "lives in the main Hivemind window" notice (no hidden Chrome).
 const browserPanel = createBrowserPanel($("#view-browser"), {
   api, apiPatch, apiDelete, withToken, esc, toast: (t, o) => toast(t, o),
   attach: (f) => { attach(f); }, annotate: (t) => annotateInSidePanel(t), openExternal: (u) => openExternal(u),
@@ -225,7 +229,9 @@ const browserPanel = createBrowserPanel($("#view-browser"), {
   onTabAudio: (id, playing, opts) => S.audioFocus?.onTabAudio(id, playing, opts),
   onTabMuted: (id, muted, opts) => S.audioFocus?.onTabMuted(id, muted, opts),
   onTabGone: (id) => S.audioFocus?.onTabGone(id),
-  // v1.2.34: the main desktop window shows a real docked page; pop-outs and plain browser tabs keep the live picture
+  // v2.3: a pop-out's notice button brings the main window's Browser tab forward (BroadcastChannel; no focus-stealing HWND calls)
+  focusMainBrowser: new URLSearchParams(location.search).has("popout") ? () => focusMainBrowserFromPopout() : null,
+  // v1.2.34: the main desktop window shows a real docked page (v2.3: the ONLY browser engine; no live-picture fallback)
   native: IN_SHELL && typeof shellIpc.transformCallback === "function" && !new URLSearchParams(location.search).has("popout") ? {
     invoke: shellInvoke,
     listen: (fn) => shellInvoke("plugin:event|listen", { event: "browser-native-event", target: { kind: "Any" }, handler: shellIpc.transformCallback((e) => fn(e?.payload)) }),
@@ -465,21 +471,62 @@ function stageMenuHtml(tree) {
   return `<div class="lm-sep"></div><div class="lm-head">CENTER STAGE <span class="muted">or drag a top tab out</span></div>`
     + merged.map((p) => `<div class="lm-row"><span>${esc(PANEL_TITLES[p])}</span><button data-split="${p}" data-tip="Split ${esc(PANEL_TITLES[p])} out into its own pane (right of the stage)">Split ⇥</button><button data-pop="${p}" data-tip="Pop ${esc(PANEL_TITLES[p])} out into its own window">↗</button></div>`).join("");
 }
+// v2.3 (MNU-07): a top-bar dropdown that would reach over a live, playing Browser page opens through the mirrored DOM
+// menu engine (createContextMenu + overlay mirror) at the same spot instead of being pushed sideways or freezing video.
+function mirrorTopMenu(m, items) {
+  if (!m || m.hidden || !OVERLAY_MENU_SUPPORTED()) return false;
+  const live = browserPanel.liveStageInfo?.();
+  const s = live?.rect; if (!s) return false;
+  const r = m.getBoundingClientRect();
+  if (!(r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top)) return false;
+  m.hidden = true;
+  return ctxMenu.open(items, Math.round(r.left), Math.round(r.top));
+}
+const shortcutHint = (action) => { const k = shortcutFor(keybindRows, action); return k ? prettyShortcut(k) : undefined; };
+/** The Layout menu as flat menu items (same actions as the rich #layoutMenu, for the mirrored engine). */
+function layoutMenuItems() {
+  const l = layoutNow(); const tree = dock.tree;
+  const closed = PANEL_IDS.filter((p) => !hasPanel(tree, p));
+  const merged = STAGE_PANELS.filter((p) => { const f = findTabs(tree, p); return f && isMergedStage(f.node); });
+  return [
+    { label: `Layout profiles · ${ASPECT_LABELS[currentBucket()]}`, disabled: true },
+    ...profileNames(l).map((n) => ({ label: `${n}${isBuiltinProfile(n) ? "" : " (custom)"}`, checked: n === l.active, action: () => runLayoutMenu({ prof: n }) })),
+    "-",
+    { label: "Save Profile…", icon: "+", action: () => runLayoutMenu({ lm: "save" }) },
+    { label: "Manage profiles & aspect auto-switch…", action: () => runLayoutMenu({ lm: "manage" }) },
+    { label: "Export JSON", action: () => runLayoutMenu({ lm: "export" }) },
+    { label: "Import JSON…", action: () => runLayoutMenu({ lm: "import" }) },
+    { label: "Auto-switch by aspect ratio", checked: Boolean(l.autoSwitchByAspect), action: () => runLayoutMenu({ lm: "auto" }) },
+    { label: l.locked ? "Unlock layout" : "Lock layout", icon: l.locked ? "🔓" : "🔒", action: () => runLayoutMenu({ lm: "lock" }) },
+    { label: "Visual Layout Editor", icon: "✎", hint: shortcutHint("layout.editor"), action: () => runLayoutMenu({ lm: "editor" }) },
+    ...(closed.length ? ["-", { label: "Re-open panel", icon: "+", submenu: closed.map((p) => ({ label: PANEL_TITLES[p], action: () => runLayoutMenu({ reopen: p }) })) }] : []),
+    ...(merged.length ? [{ label: "Center stage", icon: "⇥", submenu: merged.map((p) => ({ label: PANEL_TITLES[p], submenu: [
+      { label: "Split out into its own pane", icon: "⇥", action: () => runLayoutMenu({ split: p }) },
+      { label: "Pop out into its own window", icon: "↗", action: () => runLayoutMenu({ pop: p }) },
+    ] })) }] : []),
+    "-",
+    { label: "Keybinds…", icon: "⌨", action: () => runLayoutMenu({ lm: "keybinds" }) },
+    { label: "Exit Hivemind Desktop", icon: "⏻", danger: true, hint: shortcutHint("hive.quit"), action: () => runLayoutMenu({ lm: "exit" }) },
+  ];
+}
 $("#btnLayout").onclick = (e) => {
   e.stopPropagation();
   const m = $("#layoutMenu");
   if (m.hidden) renderLayoutMenu();
   m.hidden = !m.hidden;
-  if (!m.hidden) dodgeTopMenuFromBrowser(m);
+  if (!m.hidden) mirrorTopMenu(m, layoutMenuItems());
 };
 $("#layoutMenu").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   $("#layoutMenu").hidden = true;
-  if (b.dataset.prof) return switchProfile(b.dataset.prof);
-  if (b.dataset.reopen) return layoutActions.reopen(b.dataset.reopen);
-  if (b.dataset.split) { const id = b.dataset.split; const f = findTabs(dock.tree, id); const other = f?.node.panels.find((x) => x !== id); if (other && dock.move(id, other, "right")) toast(`${PANEL_TITLES[id]} split out into its own pane`, { ms: 1800 }); return; }
-  if (b.dataset.pop) return openPopout(b.dataset.pop);
-  const k = b.dataset.lm;
+  runLayoutMenu(b.dataset);
+});
+function runLayoutMenu(ds) {
+  if (ds.prof) return switchProfile(ds.prof);
+  if (ds.reopen) return layoutActions.reopen(ds.reopen);
+  if (ds.split) { const id = ds.split; const f = findTabs(dock.tree, id); const other = f?.node.panels.find((x) => x !== id); if (other && dock.move(id, other, "right")) toast(`${PANEL_TITLES[id]} split out into its own pane`, { ms: 1800 }); return; }
+  if (ds.pop) return openPopout(ds.pop);
+  const k = ds.lm;
   if (k === "save") promptName("Save layout profile", "", (n) => layoutActions.saveAs(n));
   else if (k === "manage") settings.open("layout");
   else if (k === "export") layoutActions.exportJson();
@@ -489,7 +536,7 @@ $("#layoutMenu").addEventListener("click", (e) => {
   else if (k === "editor") toggleLayoutEditor();
   else if (k === "keybinds") settings.open("keybinds");
   else if (k === "exit") quitApp();
-});
+}
 document.addEventListener("click", (e) => { if (!e.target.closest("#layoutMenu") && !e.target.closest("#btnLayout")) $("#layoutMenu").hidden = true; });
 function promptName(title, value, done) {
   // v1.2.26 audit R2: shared modal() (Escape / backdrop / Tab trap / focus restore)
@@ -530,12 +577,17 @@ function watchPopouts() {
     if (popWins.get(id)?.closed || Date.now() - (popSeen.get(id) || 0) > 8000) redock(id);
   }
 }
+/** v2.3 (BRW-03): a popped-out Browser panel asks the main window to show its native signed-in Browser. */
+function focusMainBrowserFromPopout() { popChannel?.postMessage({ type: "focus_browser", panel: POPOUT || "browser" }); }
 if (popChannel) popChannel.onmessage = (ev) => {
   const d = ev.data || {}; if (!PANEL_IDS.includes(d.panel)) return;
   if (POPOUT) { if (d.type === "redock" && d.panel === POPOUT) closeSelf(); return; }
+  if (d.type === "focus_browser") { if (dock.isPopped("browser")) redockBrowserForMain(); else setTab("browser"); try { window.focus(); } catch { /* the OS decides */ } return; }
   if (d.type === "hello" || d.type === "alive") { popSeen.set(d.panel, Date.now()); if (!dock.isPopped(d.panel)) dock.setPopped(d.panel, true); if (!popWatch) popWatch = setInterval(watchPopouts, 1000); }
   if (d.type === "bye") redock(d.panel);
 };
+/** The Browser panel itself was popped out: bring it home so the native page can show in the main window. */
+function redockBrowserForMain() { popChannel?.postMessage({ type: "redock", panel: "browser" }); redock("browser"); setTab("browser"); }
 function closeSelf() {
   popChannel?.postMessage({ type: "bye", panel: POPOUT });
   const ipc = window.__TAURI_INTERNALS__;
@@ -1383,7 +1435,12 @@ $("#projPill").onclick = (e) => {
   const pill = projectPillState({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
   m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : pill.muted && !pill.projectId && currentThread() ? `<div class="menu-note muted">Standalone chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${p.id === pill.projectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
   m.hidden = !m.hidden;
-  if (!m.hidden) dodgeTopMenuFromBrowser(m);
+  if (!m.hidden) mirrorTopMenu(m, [
+    ...(pill.muted && pill.imported ? [{ label: "Imported chat · not in a project", disabled: true }, "-"] : pill.muted && !pill.projectId && currentThread() ? [{ label: "Standalone chat · not in a project", disabled: true }, "-"] : []),
+    ...(S.st?.projects || []).map((p) => ({ label: p.name, checked: p.id === pill.projectId, action: () => selectProject(p.id) })),
+    "-",
+    { label: "Add project…", icon: "+", action: () => addProjectModal() },
+  ]);
 };
 $("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; if (b.dataset.add !== undefined) addProjectModal(); else selectProject(b.dataset.id); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#projMenu")) $("#projMenu").hidden = true; });
@@ -1838,6 +1895,8 @@ function renderChat(force = false) {
   for (const w of (S.st?.workers || []).filter((x) => x.threadId === S.threadId && x.status === "working" && (x.role === "worker" || x.role === "direct") && !carded.has(x.id))) {
     html.push(`<div class="msg"><div></div>${workerCard(w, (S.live.get(w.id) || "").slice(-1200) || "_working…_", { live: true })}</div>`);
   }
+  // v2.3 (BRW-04): inline approval cards for agent browser actions (new site, password field, download, purchase)
+  for (const card of S.browserApprovals.values()) if (!card.threadId || card.threadId === S.threadId) html.push(browserApprovalCardHtml(card));
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   // v1.2.13: animated indicator; the elapsed timer + live activity line are filled by tickTyping() (own text nodes only)
@@ -2422,6 +2481,16 @@ $("#chatList").addEventListener("click", (e) => {
   const regenBtn = e.target.closest("[data-regenmsg]");
   if (regenBtn) { regenerateReply(Number(regenBtn.dataset.regenmsg)); return; }
   if (e.target.closest("[data-edit-cancel]")) { S.editing = null; renderChat(); return; }
+  const abBtn = e.target.closest("[data-ab-decision]"); // v2.3 (BRW-04) agent browser approval card
+  if (abBtn) {
+    for (const b of abBtn.closest(".ab-card")?.querySelectorAll("button") || []) b.disabled = true;
+    const approvalId = abBtn.dataset.abId; const allow = abBtn.dataset.abDecision === "allow";
+    api(allow ? "/api/agent-browser/approve" : "/api/agent-browser/deny", { approvalId })
+      .then(() => toast(allow ? "Allowed in your Browser" : "Denied", { ms: 1600 }))
+      .catch((err) => toast(err.message, { error: true }))
+      .finally(() => { S.browserApprovals.delete(approvalId); renderChat(); });
+    return;
+  }
   const permBtn = e.target.closest("[data-perm-decision]"); // v1.2.15 inline permission card
   if (permBtn) {
     const card = permBtn.closest(".perm-card");
@@ -3139,28 +3208,6 @@ function selectAllIn(st) {
 const paneIdOf = (el) => { const id = el?.closest?.(".dock-pane")?.dataset.active; return isPanelId(id) ? id : null; };
 
 // ---- context menus on every key surface (most specific selector first)
-function liveBrowserAvoidRect(target = null) {
-  if (target?.closest?.("#view-browser")) return null;
-  const stg = document.getElementById("browserStage");
-  if (!stg || !stg.offsetParent || document.body.dataset.browserVisible !== "1") return null;
-  const r = stg.getBoundingClientRect();
-  return r.width > 10 && r.height > 10 ? r : null;
-}
-function dodgeTopMenuFromBrowser(m) {
-  m.style.left = ""; m.style.right = "";
-  const avoid = liveBrowserAvoidRect();
-  if (!avoid) return;
-  const r = m.getBoundingClientRect();
-  if (!(r.left < avoid.right && r.right > avoid.left && r.top < avoid.bottom && r.bottom > avoid.top)) return;
-  // Nudge only when a nearby non-Browser side fits cleanly without crossing the divider
-  if (r.left < avoid.left && avoid.left - r.width - 6 >= 6) {
-    m.style.left = `${Math.round(avoid.left - r.width - 6)}px`;
-    m.style.right = "auto";
-  } else if (r.right > avoid.right && avoid.right + 6 + r.width <= window.innerWidth - 6) {
-    m.style.left = `${Math.round(avoid.right + 6)}px`;
-    m.style.right = "auto";
-  }
-}
 const ctxMenu = createContextMenu({
   onError: (e) => failToast(e),
   prepare: (target, e) => spellCtl.prepareForMenu(target, e),
@@ -5058,12 +5105,26 @@ let provTimer = 0;
 const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(() => whenIdle("providers", () => refreshProviders()), 300); };
 
 let schedT = 0;
+/** v2.3 (BRW-04): one inline approval card (rendered in the chat list; never a separate surface over the Browser). */
+const AB_KIND = { origin: ["🌐", "Use your Browser on a new site"], password: ["🔑", "Type into a password / credential field"], download: ["⬇", "Download a file"], purchase: ["💳", "Checkout / payment / purchase"] };
+function browserApprovalCardHtml(c) {
+  const [ico, kind] = AB_KIND[c.kind] || AB_KIND.origin; const id = esc(c.approvalId);
+  return `<div class="msg perm-row ab-row"><section class="perm-card ab-card" role="group" aria-label="${esc(kind)} request"><div class="perm-head"><span class="perm-ico" aria-hidden="true">${ico}</span><span class="perm-kind">${esc(kind)}</span><span class="perm-label">${esc(c.origin || "")}</span></div>${c.detail ? `<p class="perm-detail">${esc(c.detail)}</p>` : ""}<div class="perm-actions"><button type="button" class="btn sm primary" data-ab-id="${id}" data-ab-decision="allow">${c.kind === "origin" ? "Allow this site" : "Allow once"}</button><button type="button" class="btn sm ghost" data-ab-id="${id}" data-ab-decision="deny">Deny</button></div></section></div>`;
+}
+/** v2.3 (BRW-03): run an agent request on this window's native Browser and post the answer (or the honest error) back. */
+function answerAgentBrowser(d) {
+  if (!d?.requestId || !browserPanel.hostsNativeBrowser) return;
+  const reply = (body) => api("/api/browser/agent-result", { requestId: d.requestId, ...body }).catch(() => { /* the server timed the request out */ });
+  Promise.resolve().then(() => browserPanel.handleAgentRequest(d))
+    .then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: String(err?.message || err || "Browser error").slice(0, 500) }));
+}
 function connect() {
-  const es = new EventSource(withToken("/api/events"));
+  // v2.3: the main window that hosts the native signed-in Browser marks its stream so agent requests reach only it
+  const es = new EventSource(withToken(browserPanel.hostsNativeBrowser ? "/api/events?host=native-browser" : "/api/events"));
   const on = (t, fn) => es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data).data; } catch { return; } fn(d); });
   // v1.2.26 audit R4: every hello after the first one is a reconnect -> re-sync the state the lost events carried
   let hellos = 0;
-  on("hello", async () => { const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); if (reconnect) workTimersUi.load(); await refreshProviders(); });
+  on("hello", async () => { S.browserApprovals.clear(); const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); if (reconnect) workTimersUi.load(); await refreshProviders(); });
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
@@ -5077,7 +5138,11 @@ function connect() {
   });
   on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d)) whenIdle("live", () => { if (d.threadId === S.threadId) { renderChat(); renderQueue(); } else renderChatPanes(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
   // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
-  on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.title || d?.url || "a page"} in the built-in Browser`, { ms: 2400 }); });
+  on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.url || d?.title || "a page"} in the built-in Browser`, { ms: 2400 }); });
+  // v2.3 (BRW-03/04): agent browsing runs on the ONE signed-in native Browser; approvals are inline chat cards
+  on("agent_browser_request", (d) => answerAgentBrowser(d));
+  on("agent_browser_approval", (c) => { if (!c?.approvalId) return; S.browserApprovals.set(c.approvalId, c); renderChat(); if (!POPOUT) toast(`${(AB_KIND[c.kind] || AB_KIND.origin)[0]} ${c.label || "A bee"} is waiting for your OK in chat`, { ms: 3200 }); });
+  on("agent_browser_approval_resolved", (d) => { if (S.browserApprovals.delete(d?.approvalId)) renderChat(); });
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
@@ -5434,15 +5499,24 @@ if (!POPOUT) {
   window.addEventListener("focus", () => quickLaunch.load()); // a build finished meanwhile: "newest file" names refresh
 }
 lensZoom = createLensZoom($("#appRoot"), {
-  onChange: (scale) => {
-    browserPanel.setObscured("lens", scale > 1.001);
+  // v2.3: only a lens on an element that really holds the live Browser stage (the whole app, from the top bar) still
+  // needs the still picture; a zoomed Chat / Diffs / … pane leaves the playing page untouched.
+  onChange: (scale, el) => {
+    browserPanel.setObscured("lens", scale > 1.001 && browserPanel.holdsStage(el || $("#appRoot")));
     browserPanel.syncBounds();
   },
+  // Over the Browser pane (its bars / home page): the page's own native optical zoom — never a freeze.
+  routeWheel: (deltaY, x, y) => Boolean(document.elementFromPoint(x, y)?.closest?.("#view-browser")) && browserPanel.nativeLensStep(deltaY),
+  // Anywhere else: magnify only the pane under the cursor (its .dock-body), clipped by that pane.
+  resolveTarget: (x, y) => document.elementFromPoint(x, y)?.closest?.("#dock .dock-pane:not(.dock-strip)")?.querySelector(":scope > .dock-body") || null,
   checkLeftAlt: IN_SHELL ? () => shellInvoke("win_left_alt_held") : null,
   onLeftAltChange: IN_SHELL ? (down) => {
     if (browserPanel.isActive()) shellInvoke("win_sync_left_alt", { down }).catch(() => {});
   } : null,
 });
+// v2.3 (MNU-07): rich composer popovers stay inside the Chat pane; small notices move into the top bar over a Browser
+watchPopoverRoom(document, { zoomOf: (el) => cssZoom(el) || 1 });
+if (!POPOUT) createTopNoticeDock({ slot: $("#tbNotices") });
 
 // ---- Alt+L Visual Layout Editor: a card on every pane + a floating toolbar (Snap, Mirror, Default, + Panel, Cancel, Save)
 let layoutEditor = null;

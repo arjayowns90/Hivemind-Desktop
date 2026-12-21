@@ -45,7 +45,8 @@ import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
-import { createBrowserEngine, validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
+import { validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
+import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from "./agent_browser.mjs"; // v2.3 (BRW-03/04) one signed-in native Browser
 import { createBrowserStore } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
@@ -316,7 +317,7 @@ export async function startServer({
   capabilityEnv = process.env, // v1.2.18 Wave 4: where OPENAI_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY are read (tests inject {})
   youtubeFetch = undefined, // v1.2.18 Wave 4: injectable fetch for the read-only YouTube context lookup (tests)
   imageFetch = undefined, // v1.2.18 Wave 4: injectable fetch for API-key image generation (tests)
-  browserOptions = {}, // v1.2.22 built-in browser: { browserPath, findBrowser, loadTimeoutMs, autoBrowse } (tests)
+  browserOptions = {}, // v1.2.22 built-in browser: { autoBrowse, requestTimeoutMs, approvalTimeoutMs } (v2.3: native WebView2 bridge only; tests)
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
@@ -326,9 +327,15 @@ export async function startServer({
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
   delete process.env.HIVEMIND_ACCESS_TOKEN;
   const clients = new Set();
+  const nativeHosts = new Set(); // v2.3: SSE clients that host the native signed-in Browser (the main desktop window)
+  const sseFrame = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
   const broadcast = (type, data) => {
-    const payload = `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
+    const payload = sseFrame(type, data);
     for (const c of clients) { try { c.write(payload); } catch { /* client gone */ } }
+  };
+  const sendToNativeHosts = (type, data) => {
+    const payload = sseFrame(type, data);
+    for (const c of nativeHosts) { try { c.write(payload); } catch { /* client gone */ } }
   };
 
   // v2.0 Pass 1B: a restore staged by POST /api/backup/restore is applied here, before anything opens the data.
@@ -1149,9 +1156,9 @@ export async function startServer({
   }
 
   let boundPort = port;
-  // ---- v1.2.22 Built-In Interactive Browser (lazy: no Chrome process until the first navigate)
-  const { autoBrowse = true, ...browserEngineOpts } = browserOptions || {};
-  const browserEngine = createBrowserEngine({ dataDir, blockedPort: () => boundPort, ...browserEngineOpts });
+  // ---- v2.3 (BRW-03) ONE browser engine: the user's native, signed-in WebView2 Browser in the main window. Agent browsing
+  // and bee actions go to it over the SSE bridge (server/agent_browser.mjs); there is no hidden Chrome and no fallback.
+  const { autoBrowse = true, requestTimeoutMs: abRequestMs, approvalTimeoutMs: abApprovalMs } = browserOptions || {};
   const browserStore = createBrowserStore({ dataDir });
   const passwordVault = createPasswordVault({ dataDir });
   // v1.3.16: one-time unified browser data import selected on the installer's "Import Browser Data" page (non-blocking)
@@ -1170,32 +1177,46 @@ export async function startServer({
     }, 0);
     browserImportTimer.unref?.();
   }
-  const browserStreams = new Set();
   const saveBrowserShot = (shot) => {
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(shot?.dataUrl || ""));
+    const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(shot?.dataUrl || ""));
     if (!m) throw httpErr("screenshot failed", 502);
-    const file = `brw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.png`;
+    const file = `brw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.${m[1] === "jpeg" ? "jpg" : "png"}`;
     fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
-    fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(m[1], "base64"));
+    fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(m[2], "base64"));
     return { file, url: `/api/attachments/${file}`, path: path.join(dataDir, "attachments", file) };
   };
-  /** Agent browsing: open the page for the active model, then hand it a text snapshot + a PNG screenshot. */
+  const agentBrowser = createAgentBrowser({
+    send: sendToNativeHosts, broadcast, hostConnected: () => nativeHosts.size > 0, blockedPort: () => boundPort,
+    saveShot: (dataUrl) => saveBrowserShot({ dataUrl }),
+    ...(abRequestMs ? { requestTimeoutMs: abRequestMs } : {}), ...(abApprovalMs ? { approvalTimeoutMs: abApprovalMs } : {}),
+  });
+  // v2.3 (BRW-04): every CLI bee gets a per-run scoped browser token + the zero-dep CLI path (never the access token)
+  const agentBrowserCli = path.join(HERE, "agent_browser_cli.mjs");
+  runners.configureAgentBrowser?.({
+    mint: ({ scope, label }) => {
+      const t = agentBrowser.mintToken({ scope, threadId: /^thread:/.test(String(scope || "")) ? String(scope).slice(7) : null, label });
+      return { env: { HIVEMIND_BROWSER_TOKEN: t.token, HIVEMIND_BROWSER_URL: `http://127.0.0.1:${boundPort}/api/agent-browser`, HIVEMIND_BROWSER_CLI: agentBrowserCli, HIVEMIND_BROWSER_NODE: process.execPath }, revoke: t.revoke };
+    },
+  });
+  /**
+   * Agent browsing ("open <url>" in chat): the page opens in a background tab of the user's real signed-in native Browser
+   * and the active model gets its text snapshot (+ a screenshot when the page could paint). No host = an honest error.
+   */
   const browseForAgent = async (rawUrl, threadId) => {
     let url = String(rawUrl || "");
     try {
       url = validateBrowserUrl(url, { blockedPort: boundPort });
-      const st = await browserEngine.navigate(url, { waitMs: 10_000 });
-      if (st.error) return { url, block: buildBrowserPromptBlock({ url, error: st.error }), attachment: null };
-      await new Promise((r) => setTimeout(r, 400)); // let late scripts paint / log
-      const snap = await browserEngine.snapshot();
+      const snap = await agentBrowser.openAndSnapshot(url, { threadId });
       let attachment = null;
-      try {
-        const shot = await browserEngine.screenshot();
-        const saved = saveBrowserShot(shot);
-        attachment = { name: shot.name, url: saved.url, path: saved.path };
-      } catch { /* the text snapshot alone still helps */ }
-      broadcast("browser_opened", { url: snap.url || url, title: snap.title, threadId, screenshot: attachment?.url || null });
-      return { url: snap.url || url, title: snap.title, block: buildBrowserPromptBlock({ ...snap, screenshotPath: attachment?.path || null }), attachment };
+      if (typeof snap.screenshot === "string" && snap.screenshot.startsWith("data:image/")) {
+        try {
+          const saved = saveBrowserShot({ dataUrl: snap.screenshot });
+          attachment = { name: path.basename(saved.path), url: saved.url, path: saved.path };
+        } catch { /* the text snapshot alone still helps */ }
+      }
+      const finalUrl = String(snap.url || url);
+      broadcast("browser_opened", { url: finalUrl, title: String(snap.title || ""), threadId, tabId: snap.tabId || null, screenshot: attachment?.url || null });
+      return { url: finalUrl, title: String(snap.title || ""), block: buildBrowserPromptBlock({ ...snap, url: finalUrl, screenshotPath: attachment?.path || null }), attachment };
     } catch (e) {
       return { url, block: buildBrowserPromptBlock({ url, error: String(e?.message || e) }), attachment: null };
     }
@@ -1338,7 +1359,14 @@ export async function startServer({
       // v1.2.7: GET /api/file/viz also takes a per-file token (HMAC of the access token + path) so the sandboxed iframe
       // never sees the real access token in its URL.
       const vizScoped = token && m === "GET" && p === "/api/file/viz" && tokenMatches(String(url.searchParams.get("token") || ""), vizToken(url.searchParams.get("path")));
-      if (token && p.startsWith("/api/") && !vizScoped && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
+      // v2.3 (BRW-04): a bee's scoped HIVEMIND_BROWSER_TOKEN opens ONLY POST /api/agent-browser/action + /snapshot (401
+      // everywhere else), and those two routes accept NOTHING but a live scoped token (never the full access token).
+      const browserTok = req.headers[BROWSER_TOKEN_HEADER];
+      const agentRec = browserTok !== undefined && m === "POST" && isScopedBrowserPath(p) ? agentBrowser.authenticate(String(browserTok)) : null;
+      if ((browserTok !== undefined && !agentRec) || (isScopedBrowserPath(p) && !agentRec)) {
+        return send(res, 401, { error: "unauthorized: browser tokens are only valid on /api/agent-browser/action and /api/agent-browser/snapshot while their bee runs" });
+      }
+      if (token && p.startsWith("/api/") && !vizScoped && !agentRec && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
         res.setHeader("www-authenticate", "X-Hivemind-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
       }
@@ -2430,34 +2458,26 @@ export async function startServer({
           res.writeHead(200, { "content-type": fav.contentType, "content-length": fav.body.length, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'" });
           return res.end(fav.body);
         }
-        if (m === "GET" && r === "status") return send(res, 200, browserEngine.status());
-        if (m === "GET" && r === "stream") {
-          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-content-type-options": "nosniff" });
-          let congested = false;
-          const write = (type, data) => {
-            if (type === "frame" && congested) return; // a slow viewer skips frames instead of buffering them
-            try { if (!res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)) { congested = true; res.once("drain", () => { congested = false; }); } } catch { /* gone */ }
-          };
-          browserStreams.add(res);
-          const unsub = browserEngine.subscribe((ev) => write(ev.type, ev.data));
-          const done = () => { unsub(); browserStreams.delete(res); };
-          req.on("close", done); res.on("close", done);
-          return;
+        // v2.3: the native Browser host answers an "agent_browser_request" here (the hidden Chrome routes are gone)
+        if (m === "POST" && r === "agent-result") {
+          const body = await readBody(req, 4 * 1024 * 1024);
+          return send(res, agentBrowser.deliver(body) ? 200 : 404, { ok: true });
         }
-        if (m !== "POST") return send(res, 404, { error: "not found" });
-        const body = await readBody(req, 16 * 1024);
-        if (r === "navigate") return send(res, 200, await browserEngine.navigate(body.url, { ctrlEnter: Boolean(body.ctrlEnter) }));
-        if (r === "nav") return send(res, 200, await browserEngine.nav(body.action));
-        if (r === "viewport") return send(res, 200, await browserEngine.setViewport(body.width, body.height));
-        if (r === "input") return send(res, 200, await browserEngine.dispatchInput(body));
-        if (r === "snapshot") return send(res, 200, await browserEngine.snapshot());
-        if (r === "screenshot") {
-          const shot = await browserEngine.screenshot();
-          const out = { dataUrl: shot.dataUrl, name: shot.name, url: shot.url, title: shot.title, width: shot.width, height: shot.height };
-          if (body.save === true) { const saved = saveBrowserShot(shot); out.attachmentUrl = saved.url; }
-          return send(res, 200, out);
+        return send(res, 404, { error: "not found" });
+      }
+      // ---- v2.3 (BRW-04) agent browser: scoped bee actions + the user's approval decisions
+      if (p.startsWith("/api/agent-browser/")) {
+        const r = p.slice("/api/agent-browser/".length);
+        if (agentRec && (r === "action" || r === "snapshot")) {
+          const body = await readBody(req, 16 * 1024);
+          return send(res, 200, await agentBrowser.runAction(agentRec, r === "snapshot" ? { ...body, action: "snapshot" } : body));
         }
-        if (r === "close") return send(res, 200, await browserEngine.close());
+        if (m === "GET" && r === "approvals") return send(res, 200, { approvals: agentBrowser.listApprovals() });
+        if (m === "POST" && (r === "approve" || r === "deny")) {
+          const body = await readBody(req, 4 * 1024);
+          const out = r === "approve" ? agentBrowser.approve(body?.approvalId) : agentBrowser.deny(body?.approvalId);
+          return out ? send(res, 200, out) : send(res, 404, { error: "that approval request is no longer waiting" });
+        }
         return send(res, 404, { error: "not found" });
       }
       // ---- v1.3.0 Persistent Browser Data (History, Bookmarks, Downloads, Settings)
@@ -2643,7 +2663,10 @@ export async function startServer({
         const curProg = updateInstaller.progress();
         if (curProg && curProg.stage !== "idle") res.write(`event: update_progress\ndata: ${JSON.stringify({ type: "update_progress", at: Date.now(), data: curProg })}\n\n`);
         clients.add(res);
-        req.on("close", () => clients.delete(res));
+        const isNativeHost = url.searchParams.get("host") === "native-browser"; // v2.3: the main window that hosts the native Browser
+        if (isNativeHost) nativeHosts.add(res);
+        for (const card of agentBrowser.listApprovals()) res.write(sseFrame("agent_browser_approval", card)); // cards survive a reconnect
+        req.on("close", () => { clients.delete(res); nativeHosts.delete(res); });
         return;
       }
       if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
@@ -2673,7 +2696,7 @@ export async function startServer({
     }
   });
 
-  const heartbeat = setInterval(() => { for (const c of [...clients, ...browserStreams]) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
+  const heartbeat = setInterval(() => { for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
   heartbeat.unref();
 
   await new Promise((resolve, reject) => {
@@ -2719,17 +2742,17 @@ export async function startServer({
     try { store.close?.(); } catch { /* best effort: checkpoint & close SQLite WAL cleanly */ }
     metrics.close();
     try { await terminal.stopAll(); } catch { /* best effort */ }
-    try { await browserEngine.close(); } catch { /* best effort: v1.2.22 never leak a headless Chrome */ }
+    try { agentBrowser.close(); runners.configureAgentBrowser?.(null); } catch { /* best effort: v2.3 settle pending bridge calls */ }
     try { await v2.close(); } catch { /* best effort: v2.0 stop every running worktree preview */ }
-    for (const c of [...clients, ...browserStreams]) { try { c.end(); } catch { /* gone */ } }
-    clients.clear(); browserStreams.clear();
+    for (const c of clients) { try { c.end(); } catch { /* gone */ } }
+    clients.clear(); nativeHosts.clear();
     const closeP = new Promise((r) => server.close(() => r()));
     server.closeIdleConnections?.();
     server.closeAllConnections?.();
     await closeP;
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, browserEngine, browserStore, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -2767,6 +2790,5 @@ if (isMain) {
     try { app.store.flush?.(); } catch { /* ignore */ }
     try { app.store.close?.(); } catch { /* ignore */ }
     try { app.metrics.close(); } catch { /* ignore */ }
-    app.browserEngine.killOnExit(); // v1.2.22: no zombie Chrome (v1.2.34: the whole process tree)
   });
 }

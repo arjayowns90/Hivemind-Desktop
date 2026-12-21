@@ -172,6 +172,9 @@ const SHELL_JS = `(() => {
     if (c === "plugin:event|listen") { (listeners[a.event] ||= []).push(a.handler); return a.handler; }
     if (!c.startsWith("browser_native_")) return c === "win_get_start_with_windows" ? false : null;
     const k = c.slice(15); n.calls.push([k, a]);
+    // v2.3 (BRW-03/04): background agent tabs (browser_native_agent_action / browser_native_snapshot) never touch the front page
+    if (k === "agent_action") { if (a.action === "navigate") n.agentUrl = a.url; return { ok: true, action: a.action, url: n.agentUrl || "", title: "Agent page" }; }
+    if (k === "snapshot") return { url: n.agentUrl || "", title: "Agent page", text: "hello agent", links: [], interactive: [{ ref: "1", tag: "button", name: "Go" }], screenshot: null };
     if (k === "open") { if (n.refuse) throw "Command browser_native_open not found"; Object.assign(n, { exists: true, visible: true, url: a.url, bounds: a }); return null; }
     if (k === "close") { n.exists = n.visible = false; return null; }
     if (!n.exists) throw "no page is open";
@@ -191,9 +194,11 @@ describe("native browser: the panel in headless Chrome (mocked desktop shell)", 
   });
   after(async () => { await page?.close(); await demo?.close(); await rmDirRetry(demo?.dataDir); });
 
-  test("a plain browser tab keeps the live picture of the hidden browser", async () => {
+  test("a plain browser tab shows the honest host-only notice (v2.3: no hidden browser, no live picture)", async () => {
     assert.equal(await ev("window.__hmd.browserPanel.isNative()"), false);
-    assert.equal(await ev("document.querySelectorAll('.br-native-only, .br-mode').length"), 0, "no desktop-only controls");
+    assert.equal(await ev("document.querySelectorAll('.br-native-only, .br-mode, canvas.br-canvas').length"), 0, "no desktop-only controls, no screencast canvas");
+    assert.equal(await ev("document.querySelector('.br-hostonly').hidden"), false);
+    assert.equal(await ev("document.querySelector('.br-hostonly-title').textContent"), "The built-in Browser lives in the main Hivemind window");
   });
   test("in the desktop app a typed word opens as a Google search in the native page, 1:1 over the stage", async () => {
     await page.S("Page.addScriptToEvaluateOnNewDocument", { source: SHELL_JS }); await reload(); await tab("browser"); await sleep(300);
@@ -271,15 +276,33 @@ describe("native browser: the panel in headless Chrome (mocked desktop shell)", 
     await ev(`document.querySelector('[data-br="annotate"]').click(); true`); await page.waitFor(`[...document.images].some((i) => i.src.startsWith("data:image/png") && !i.classList.contains("br-still"))`, 6000);
     assert.equal(await ev(`window.__native.calls.filter((c) => c[0] === "capture" && !c[1]?.quick).length`), 2);
   });
-  test("■ closes the page; the live picture can be picked by hand and the choice is kept", async () => {
+  test("■ closes the page; there is no live-picture mode to switch to (v2.3 BRW-03)", async () => {
     await tab("browser"); await ev(`document.querySelector('[data-br="stop"]').click(); true`); await page.waitFor("!window.__native.exists"); assert.equal(await ev(`document.querySelector(".br-idle").hidden`), false);
-    await ev(`document.querySelector('[data-br="mode"]').click(); true`); assert.equal(await ev("window.__hmd.browserPanel.isNative()"), false); await reload(); assert.equal(await ev("window.__hmd.browserPanel.isNative()"), false);
-    await ev(`document.querySelector('[data-br="mode"]').click(); true`); assert.equal(await ev("window.__hmd.browserPanel.isNative()"), true);
+    assert.equal(await ev(`document.querySelector('[data-br="mode"]')`), null);
+    assert.equal(await ev("window.__hmd.browserPanel.isNative()"), true);
   });
-  test("a shell without the native page falls back to the hidden browser by itself", async () => {
+  test("an agent request opens a background agent tab, never the front tab and never a private one (v2.3 BRW-04)", async () => {
+    const before = await ev("window.__hmd.browserPanel.tabs.activeId");
+    const r = await ev(`window.__hmd.browserPanel.handleAgentRequest({ requestId: "r1", action: "open_and_snapshot", url: "https://example.com/", tabId: "agent-chat", background: true })`);
+    assert.equal(r.ok, true); assert.equal(r.tabId, "agent-chat"); assert.equal(r.text, "hello agent"); assert.equal(r.title, "Agent page");
+    assert.equal(await ev("window.__hmd.browserPanel.tabs.activeId"), before, "the user's tab in front is never hijacked");
+    assert.equal(await ev(`window.__hmd.browserPanel.tabs.tabs.find((t) => t.id === "agent-chat")?.private`), false);
+    assert.deepEqual(await ev(`window.__native.calls.filter((c) => c[0] === "agent_action").map((c) => [c[1].tabId, c[1].action, c[1].url])`), [["agent-chat", "navigate", "https://example.com/"]]);
+    assert.equal(await ev(`window.__native.calls.some((c) => c[0] === "open" && c[1].tabId === "agent-chat")`), false, "never through the front-tab open command");
+    const click = await ev(`window.__hmd.browserPanel.handleAgentRequest({ requestId: "r2", action: "click", selector: "1", tabId: "agent-chat" })`);
+    assert.equal(click.ok, true); assert.equal(click.pageUrl, "https://example.com/");
+    for (const bad of [`{ action: "snapshot", tabId: "agent-chat", private: true }`, `{ action: "snapshot", tabId: "t1" }`, `{ action: "click", tabId: "agent-zzz", selector: "a" }`]) {
+      assert.equal(await ev(`window.__hmd.browserPanel.handleAgentRequest(${bad}).then(() => "ran", (e) => "refused")`), "refused", bad);
+    }
+  });
+  test("a shell whose native page fails shows an honest error — never a hidden-browser fallback (v2.3 BRW-03)", async () => {
     await ev(`sessionStorage.setItem("refuse", "1"); true`); await reload(); await tab("browser"); await sleep(200);
-    await ev(`window.__nav = null; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes("/api/browser/navigate")) { window.__nav = JSON.parse(o.body); return Promise.resolve(new Response(JSON.stringify({ running: true, url: "https://example.com/" }), { headers: { "content-type": "application/json" } })); } return f(u, o); }; window.__hmd.browserPanel.open("example.com"); true`);
-    await page.waitFor("window.__nav !== null"); assert.equal(await ev("window.__nav.url"), "example.com"); assert.equal(await ev("window.__hmd.browserPanel.isNative()"), false);
+    await ev(`window.__hidden = []; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/browser\\/(?!favicon)/.test(String(u))) window.__hidden.push(String(u)); return f(u, o); }; window.__hmd.browserPanel.open("example.com"); true`);
+    await page.waitFor(`!document.querySelector("#view-browser .br-err").hidden`, 6000);
+    assert.match(await ev(`document.querySelector("#view-browser .br-err").textContent`), /browser_native_open/);
+    assert.deepEqual(await ev("window.__hidden"), [], "no hidden-browser request");
+    assert.equal(await ev("window.__hmd.browserPanel.isNative()"), true);
+    await ev(`sessionStorage.removeItem("refuse"); true`);
     assert.deepEqual(page.errors, []);
   });
 });

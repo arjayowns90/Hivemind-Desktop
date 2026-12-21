@@ -15,6 +15,9 @@ import { HEAD_PALETTES, HEAD_MATERIALS } from "./honeycomb_head.js";
 export const V2_OPTIONS_ROUTES = Object.freeze({
   adblockStatus: "/api/v2/adblock/status",
   adblockToggle: "/api/v2/adblock/toggle",
+  adblockCosmetic: "/api/v2/adblock/cosmetic",
+  adblockRules: "/api/v2/adblock/rules",
+  adblockCount: "/api/v2/adblock/count",
   remoteStatus: "/api/v2/remote/status",
   remoteStart: "/api/v2/remote/start",
   remoteStop: "/api/v2/remote/stop",
@@ -108,10 +111,21 @@ const CARD_BUILDERS = Object.freeze({
       <h3>Ad &amp; Tracker Blocker</h3>
       <div class="opt-card opt-card-pad">
         <div class="bi-opts">
-          <label class="bi-chk"><input type="checkbox" data-v2o-adblock-toggle disabled> Block ads &amp; trackers in Browser tabs</label>
+          <label class="bi-chk"><input type="checkbox" data-v2o-adblock-toggle> Block ads &amp; trackers in Browser tabs</label>
+          <label class="bi-chk"><input type="checkbox" data-v2o-adblock-cosmetic checked> Hide leftover ad boxes (cosmetic rules)</label>
         </div>
         <div class="desc" style="margin:8px 0 0" data-v2o-adblock-out>Loading…</div>
-        <p class="desc" style="margin:6px 0 0">Local pages on this computer are always exempt, so local previews never break.</p>
+        <div class="desc" style="margin:4px 0 0" data-v2o-adblock-live aria-live="polite"></div>
+        <details class="v2o-adblock-rules" style="margin:8px 0 0">
+          <summary>Custom filter rules</summary>
+          <textarea data-v2o-adblock-rules rows="6" spellcheck="false" aria-label="Custom ad-block filter rules" placeholder="||ads.example.com^&#10;##.sponsored-banner" style="width:100%;box-sizing:border-box;margin:6px 0 0;font-family:var(--mono);font-size:11.5px;resize:vertical"></textarea>
+          <div class="bi-opts" style="margin:6px 0 0">
+            <button type="button" class="btn-sm" data-v2o-adblock-save>Apply rules</button>
+            <label class="btn-sm" style="cursor:pointer">Import list (.txt)…<input type="file" accept=".txt,text/plain" data-v2o-adblock-import hidden></label>
+          </div>
+          <div class="desc" style="margin:4px 0 0" data-v2o-adblock-rules-out>One rule per line: <code>||ads.example.com^</code> blocks that domain, <code>##.sponsored-banner</code> hides matching boxes. EasyList / AdGuard domain and generic cosmetic lines are accepted (up to 5,000 domains); exceptions, scriptlets and site-specific cosmetic rules are skipped.</div>
+        </details>
+        <p class="desc" style="margin:6px 0 0">What it covers: requests to known ad &amp; tracker domains are refused before they load, and cosmetic rules hide the empty ad boxes left behind. It does not rewrite page scripts or remove ads a site serves from its own domain (such as YouTube video ads). Use ••• › Allow ads on this site in the Browser for any site that breaks. Local pages on this computer are always exempt, so local previews never break.</p>
       </div>
     </div>`,
 
@@ -204,6 +218,23 @@ export function adblockStatusHtml(st, esc = defaultEsc) {
 const COMPANION_URL_RE = /^http:\/\/(\d{1,3}(\.\d{1,3}){3}|localhost|\[[0-9a-f:]+\]):\d{1,5}\/$/i;
 const safeCompanionUrl = (u) => (typeof u === "string" && COMPANION_URL_RE.test(u) ? u : "");
 const clock = (ms) => (Number(ms) > 0 ? new Date(Number(ms)).toLocaleTimeString() : "");
+
+/** v2.3: honest per-layer coverage + the live native counter (Rust `browser_native_adblock_stats`). */
+export function adblockCoverageHtml(st, live = null, esc = defaultEsc) {
+  const parts = [];
+  const n = (v) => Number(v) || 0;
+  if (live && typeof live === "object") {
+    parts.push(`${esc(n(live.blocked))} request${n(live.blocked) === 1 ? "" : "s"} blocked this session`);
+    parts.push(`${esc(n(live.scopedPatterns) / 2)} domain${n(live.scopedPatterns) === 2 ? "" : "s"} filtered natively (cap ${esc(n(live.maxScopedPatterns) / 2 || 125)})`);
+    if (n(live.overflowPatterns)) parts.push(`${esc(n(live.overflowPatterns) / 2)} more via the page network blocker`);
+    if (live.cosmeticEnabled !== false) parts.push(`${esc(n(live.cosmeticSelectors))} cosmetic rule${n(live.cosmeticSelectors) === 1 ? "" : "s"}`);
+  } else if (st && typeof st === "object") {
+    if ("scopedDomainCount" in st) parts.push(`${esc(n(st.scopedDomainCount))} domains filtered natively`);
+    if (n(st.overflowDomainCount)) parts.push(`${esc(n(st.overflowDomainCount))} more via the page network blocker`);
+    if (st.cosmeticEnabled !== false && "cosmeticCount" in st) parts.push(`${esc(n(st.cosmeticCount))} cosmetic rules`);
+  }
+  return parts.join(" · ");
+}
 
 export function remoteStatusHtml(st, esc = defaultEsc) {
   const on = st?.enabled === true;
@@ -304,7 +335,16 @@ export function peersHtml(peers, esc = defaultEsc) {
   }));
 }
 
-export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaultToast, esc = defaultEsc, aiHead = null, onAiHeadChange = null, eventTarget = globalThis } = {}) {
+/** v2.3: the main window's native IPC (null in a plain browser tab / tests). */
+const defaultNativeInvoke = () => {
+  const ipc = globalThis.window?.__TAURI_INTERNALS__;
+  return ipc && typeof ipc.invoke === "function" ? (cmd, args = {}) => ipc.invoke(cmd, args) : null;
+};
+/** Fired on the window whenever an ad-block setting changes, so the Browser re-pushes its native config at once. */
+export const ADBLOCK_CHANGED_EVENT = "hmd-adblock-changed";
+export const ADBLOCK_LIVE_MS = 2000;
+
+export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaultToast, esc = defaultEsc, aiHead = null, onAiHeadChange = null, eventTarget = globalThis, nativeInvoke = defaultNativeInvoke() } = {}) {
   if (!container) return null;
   const q = (sel) => container.querySelector(sel);
   const put = (sel, html) => { const el = q(sel); if (el) el.innerHTML = html; };
@@ -406,14 +446,52 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
   if (headWave) headWave.onchange = () => { saveHead("wave"); };
 
   const adToggle = q("[data-v2o-adblock-toggle]");
-  const setAdblock = (st) => {
-    if (adToggle) { adToggle.checked = Boolean(st?.enabled); adToggle.disabled = false; }
-    put("[data-v2o-adblock-out]", adblockStatusHtml(st, esc));
+  const adCosmetic = q("[data-v2o-adblock-cosmetic]");
+  const adRules = q("[data-v2o-adblock-rules]");
+  const adSave = q("[data-v2o-adblock-save]");
+  const adImport = q("[data-v2o-adblock-import]");
+  let adStatus = null; let adLive = null; let adLiveTimer = 0; let adLastBlocked = null;
+  const adChanged = () => {
+    try {
+      if (typeof eventTarget?.dispatchEvent === "function" && typeof CustomEvent === "function") eventTarget.dispatchEvent(new CustomEvent(ADBLOCK_CHANGED_EVENT));
+    } catch { /* no window (tests / headless) */ }
   };
+  const renderLive = () => put("[data-v2o-adblock-live]", adblockCoverageHtml(adStatus, adLive, esc));
+  const setAdblock = (st) => {
+    adStatus = st && typeof st === "object" ? st : null;
+    if (adToggle) { adToggle.checked = Boolean(st?.enabled); adToggle.disabled = false; }
+    if (adCosmetic && typeof st?.cosmeticEnabled === "boolean") adCosmetic.checked = st.cosmeticEnabled;
+    put("[data-v2o-adblock-out]", adblockStatusHtml(st, esc));
+    renderLive();
+  };
+  // Live counter straight from Rust while this card is on screen; the delta is folded into the saved total.
+  async function pollLive() {
+    adLiveTimer = 0;
+    if (!nativeInvoke || container.isConnected === false) return;
+    try {
+      const live = await nativeInvoke("browser_native_adblock_stats");
+      if (live && typeof live === "object") {
+        const blocked = Number(live.blocked) || 0;
+        if (adLastBlocked != null && blocked > adLastBlocked) api(V2_OPTIONS_ROUTES.adblockCount, { blocked: blocked - adLastBlocked }).then((st) => setAdblock(st)).catch(() => {});
+        adLastBlocked = blocked;
+        adLive = live; renderLive();
+      }
+    } catch { adLive = null; }
+    if (container.isConnected !== false) adLiveTimer = setTimeout(pollLive, ADBLOCK_LIVE_MS);
+  }
 
   async function loadAdblock() {
     try { setAdblock(await api(V2_OPTIONS_ROUTES.adblockStatus)); } catch (err) { put("[data-v2o-adblock-out]", errorHtml("ad blocker status", err, esc)); }
+    if (nativeInvoke && !adLiveTimer) pollLive();
   }
+  // The saved custom rules load only when the user opens that section (zero extra requests on every Options open).
+  let rulesLoaded = false;
+  const rulesBox = q(".v2o-adblock-rules");
+  if (rulesBox && adRules && typeof rulesBox.addEventListener === "function") rulesBox.addEventListener("toggle", async () => {
+    if (!rulesBox.open || rulesLoaded) return;
+    rulesLoaded = true;
+    try { const r = await api(V2_OPTIONS_ROUTES.adblockRules); if (typeof r?.text === "string" && !adRules.value) adRules.value = r.text; } catch { rulesLoaded = false; }
+  });
   // ---- Remote Companion (listener lifecycle, PIN, devices)
   let remote = { status: null, devices: [], pin: null };
   const remoteToggle = q("[data-v2o-remote-toggle]");
@@ -463,10 +541,45 @@ export function wireV2OptionsPanel(container, { api = defaultApi, toast = defaul
     try { put("[data-v2o-peers-out]", peersHtml((await api(V2_OPTIONS_ROUTES.peers))?.peers, esc)); } catch (err) { put("[data-v2o-peers-out]", errorHtml("peers", err, esc)); }
   }
 
+  if (adCosmetic) adCosmetic.onchange = () => guarded(async () => {
+    const enabled = Boolean(adCosmetic.checked);
+    try {
+      setAdblock(await api(V2_OPTIONS_ROUTES.adblockCosmetic, { enabled }));
+      adChanged();
+    } catch (err) {
+      adCosmetic.checked = !enabled;
+      toast(`Cosmetic rules not saved: ${errText(err)}`, { error: true });
+    }
+  });
+  async function saveRules(text) {
+    try {
+      const st = await api(V2_OPTIONS_ROUTES.adblockRules, { text });
+      setAdblock(st);
+      const p = st?.parsed || {};
+      put("[data-v2o-adblock-rules-out]", `Applied: ${esc(Number(p.domains) || 0)} domain rule${Number(p.domains) === 1 ? "" : "s"}, ${esc(Number(p.cosmetic) || 0)} cosmetic rule${Number(p.cosmetic) === 1 ? "" : "s"}${Number(p.skipped) ? `, ${esc(Number(p.skipped))} unsupported line${Number(p.skipped) === 1 ? "" : "s"} skipped` : ""}.`);
+      adChanged();
+      toast("Ad-block rules applied", { ms: 1800 });
+    } catch (err) {
+      put("[data-v2o-adblock-rules-out]", errorHtml("custom rules", err, esc));
+      toast(`Rules not saved: ${errText(err)}`, { error: true });
+    }
+  }
+  if (adSave) adSave.onclick = () => guarded(() => saveRules(String(adRules?.value ?? "")));
+  if (adImport) adImport.onchange = () => guarded(async () => {
+    const file = adImport.files?.[0]; adImport.value = "";
+    if (!file) return;
+    if (file.size > 512 * 1024) { toast("That list is larger than 512 KB", { error: true }); return; }
+    const text = await file.text();
+    const merged = [String(adRules?.value ?? "").trim(), text].filter(Boolean).join("\n");
+    if (adRules) adRules.value = merged;
+    await saveRules(merged);
+  });
+
   if (adToggle) adToggle.onchange = () => guarded(async () => {
     const enabled = Boolean(adToggle.checked);
     try {
       setAdblock(await api(V2_OPTIONS_ROUTES.adblockToggle, { enabled }));
+      adChanged();
       toast(enabled ? "Ad & tracker blocker on" : "Ad & tracker blocker off", { ms: 2000 });
     } catch (err) {
       adToggle.checked = !enabled;

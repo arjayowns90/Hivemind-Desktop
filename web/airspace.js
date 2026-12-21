@@ -4,17 +4,25 @@
 // really open (instead of a hook in every dialog, menu and drag), so an overlay added later is covered too:
 //   drag      a divider, pane, card or shortcut is being dragged
 //   modal     a dialog, Quick Search, the tour, an enlarged picture or the Layout Editor is open
-//   menu      a menu or popover reaches over the page
+//   menu      a flat menu that could NOT be mirrored reaches over the page (safety net only)
 //   autohide  an auto-hidden column is slid out (or the Browser sits in one that is tucked away)
-//   notice    a tooltip, card or anything else reaches over the page
+//   notice    anything else really drawn over the page (the 4 x 4 point probe)
 // Short messages (toast, layout undo) would freeze a page you are typing in, so they move to the top bar instead.
+// v2.3 (MNU-07): popovers never freeze a playing video any more. They stay in-flow (Browser find / drawer / omnibox /
+// bookmark rows, the update card and lens pill in the top bar), clamp inside the Chat pane (composer, slash and context
+// popovers) or open through the mirrored DOM menu engine (top-bar menus, ••• / profile / bookmark-folder menus).
 // The watcher only runs while a native page is open in a visible panel: start() / stop().
 
 const DRAG_BODY = ".dock-dragging";
 const DRAG = ".dock-ghost, .mcard-ghost, .ql-drop, .br-dock-drop";
 const MODAL = "#modalBack, .qs-back, .qt-root, .fls-root, #lightbox, dialog[open], .le-bar";
-const MENU = ".ctx-menu:not([data-overlay-mirror='1']), .menu, .slash-pop, .composer-menu, .context-pop, .br-drawer, .br-pop, .br-more-pop, .br-find, .br-omnibox, [role='menu']:not([data-overlay-mirror='1']), [role='listbox']";
-const NOTICE = ".upd-card, .ts-card, .lens-pill";
+const MENU = ".ctx-menu:not([data-overlay-mirror='1']), .menu:not([data-overlay-mirror='1']), [role='menu']:not([data-overlay-mirror='1'])";
+/** v2.3 (MNU-07): popovers that live in-flow beside the stage, so they are never a freeze reason. */
+export const IN_FLOW_POPOVERS = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop"]);
+/** Popovers clamped inside the Chat pane (web/popover_room.js) — they never reach over the Browser stage. */
+export const CLAMPED_POPOVERS = Object.freeze([".composer-menu", ".slash-pop", ".context-pop", ".ts-card"]);
+/** Notices relocated into the top bar while the Browser is visible (web/top_notices.js). */
+export const RELOCATED_NOTICES = Object.freeze([".upd-card", ".lens-pill"]);
 const DODGE = "#toast, .dock-undo, .upd-card";
 export const DODGE_CLASS = "over-page";
 export const REASONS = Object.freeze(["drag", "modal", "menu", "autohide", "notice"]);
@@ -48,7 +56,6 @@ export function scanAirspace(stage, { modalsOnly = false } = {}) {
       el.classList.add(DODGE_CLASS);
     }
   }
-  if (open(NOTICE).some(over)) out.add("notice");
   if (!out.size && box.width > 0 && box.height > 0) { // anything else on top: look at a 4 x 4 grid of points (a divider's wide grab zone is fine)
     for (let i = 0; i < 16; i++) {
       const el = doc.elementFromPoint(box.left + box.width * (0.04 + 0.92 * ((i % 4) / 3)), box.top + box.height * (0.04 + 0.92 * (Math.floor(i / 4) / 3)));

@@ -104,10 +104,10 @@ export function addRecent(list, { url, title = "", isPrivate = false }, at = Dat
 
 /**
  * el: the .br-idle element. deps: { esc, withToken?, storage?, now?, setIntervalImpl?, clearIntervalImpl?, toast? }.
- * The page builds its own markup into el and keeps the panel's hook elements (.br-idle-sub, .br-resume, .br-mode,
- * .br-note, [data-br-go] chips) so web/browser_panel.js drives them exactly as before.
+ * The page builds its own markup into el and keeps the panel's hook elements (.br-idle-sub, .br-resume, .br-note,
+ * [data-br-go] chips) so web/browser_panel.js drives them exactly as before.
  */
-export function homeMarkup({ esc, globe, nativeToggle }) {
+export function homeMarkup({ esc, globe }) {
   return `
     <div class="bh-scroll">
       <div class="bh-wrap">
@@ -138,8 +138,7 @@ export function homeMarkup({ esc, globe, nativeToggle }) {
       </div>
     </div>
     <footer class="bh-foot">
-      <div class="br-note">Runs a hidden Chrome / Edge with its own isolated profile — your personal browser logins, cookies and bookmarks stay untouched.</div>
-      ${nativeToggle ? `<button type="button" class="br-mode" data-br="mode"></button>` : ""}
+      <div class="br-note">One signed-in Browser for you and the hive: your sign-ins here stay in their own profile, apart from your everyday browser.</div>
     </footer>
     <div class="bh-modal" hidden>
       <form class="bh-dialog" role="dialog" aria-modal="true" aria-label="Shortcut" autocomplete="off">

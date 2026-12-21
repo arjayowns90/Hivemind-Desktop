@@ -58,6 +58,7 @@ export function groupHistoryByDay(items, now = Date.now()) {
 export function createBrowserData(root, {
   api, apiPatch, apiDelete, withToken, esc, toast, native = null, pickFolder = null,
   getTabs, getActiveTab, onNavigate, onOpenTab, onSwitchTab, onDownloadAction, onSettingsApplied, onFind, onOverlayChange, onDownloadsChange, onPositionOmnibox,
+  onFolderMenu = null,
 }) {
   let history = [];
   let bookmarks = [];
@@ -69,7 +70,8 @@ export function createBrowserData(root, {
   let sitePermissions = {};
   let loaded = false;
 
-  // DOM mounts (created inside .br-panel as siblings of .br-stage so airspace spots them automatically)
+  // DOM mounts. v2.3 (MNU-07): .br-omnibox / .br-pop / .br-find are in-flow rows of .br-center and .br-drawer is an
+  // in-flow column of .br-mid, so the stage shrinks beside them and the live page never freezes under them.
   const bbar = root.querySelector(".br-bbar");
   const omnibox = root.querySelector(".br-omnibox");
   const pop = root.querySelector(".br-pop");
@@ -173,12 +175,35 @@ export function createBrowserData(root, {
     bbar.innerHTML = chips.join("");
   }
 
+  async function deleteBookmark(id) {
+    try {
+      await reqDelete(`/api/browser-data/bookmarks/${encodeURIComponent(id)}`);
+      bookmarks = bookmarks.filter((b) => b.id !== id);
+      folders = [...new Set(bookmarks.map((b) => b.folder).filter(Boolean))].sort();
+      renderBookmarksBar();
+      closeAllOverlays({ keepFind: true });
+      toast("Bookmark removed", { ms: 1400 });
+      onSettingsApplied?.(settings);
+    } catch (err) { toast(err.message || "Could not remove bookmark", { error: true }); }
+  }
+
+  /** Flat menu items for a bookmark folder (the mirrored DOM menu draws them over a playing page without a freeze). */
+  function folderMenuItems(list) {
+    if (!list.length) return [{ label: "Empty folder", disabled: true }];
+    return [
+      ...list.map((b) => ({ label: b.title || hostOf(b.url) || b.url, icon: "★", title: b.url, action: () => onNavigate?.(b.url) })),
+      "-",
+      { label: "Delete a bookmark", icon: "×", submenu: list.map((b) => ({ label: b.title || hostOf(b.url) || b.url, danger: true, action: () => deleteBookmark(b.id) })) },
+    ];
+  }
+
   function openFolderPopover(folderName, anchorEl) {
     const key = `folder:${folderName}`;
     if (activePop === key && !pop.hidden) { closeAllOverlays({ keepFind: true }); return; }
     closeAllOverlays({ keepFind: true });
-    activePop = key;
     const list = bookmarks.filter((b) => b.folder === folderName || b.folder.startsWith(`${folderName}/`));
+    if (typeof onFolderMenu === "function" && onFolderMenu(folderMenuItems(list), anchorEl)) return;
+    activePop = key;
     pop.className = "br-pop br-pop-folder";
     pop.innerHTML = `
       <div class="br-pop-head"><span>📁 ${esc(folderName)}</span><button type="button" class="br-pop-x" data-brd="close-pop">×</button></div>
@@ -188,12 +213,7 @@ export function createBrowserData(root, {
           <button type="button" class="br-pop-del" data-bm-del="${esc(b.id)}" title="Delete">×</button>
         </div>`).join("") : '<div class="br-empty">Empty folder</div>'}
       </div>`;
-    pop.hidden = false;
-    if (anchorEl) {
-      const pr = root.getBoundingClientRect(); const ar = anchorEl.getBoundingClientRect();
-      pop.style.left = `${Math.max(8, Math.min(pr.width - 270, ar.left - pr.left))}px`;
-      pop.style.right = "auto";
-    }
+    pop.hidden = false; // in-flow row above the stage (no absolute placement)
     notifyOverlay();
   }
 
@@ -205,8 +225,6 @@ export function createBrowserData(root, {
     activePop = "bookmark";
     const existing = findBookmarkByUrl(tab.url);
     pop.className = "br-pop br-pop-bm";
-    pop.style.left = "auto";
-    pop.style.right = "12px";
     pop.innerHTML = `
       <div class="br-pop-head"><span>${existing ? "Edit bookmark" : "Bookmark this page"}</span><button type="button" class="br-pop-x" data-brd="close-pop">×</button></div>
       <form class="br-bm-form">
@@ -520,18 +538,7 @@ export function createBrowserData(root, {
     const openBtn = e.target.closest("[data-bm-open]");
     if (openBtn) { closeAllOverlays({ keepFind: true }); onNavigate?.(openBtn.dataset.bmOpen); return; }
     const delBtn = e.target.closest("[data-bm-del], [data-bm-remove]");
-    if (delBtn) {
-      const id = delBtn.dataset.bmDel || delBtn.dataset.bmRemove;
-      try {
-        await reqDelete(`/api/browser-data/bookmarks/${encodeURIComponent(id)}`);
-        bookmarks = bookmarks.filter((b) => b.id !== id);
-        folders = [...new Set(bookmarks.map((b) => b.folder).filter(Boolean))].sort();
-        renderBookmarksBar();
-        closeAllOverlays({ keepFind: true });
-        toast("Bookmark removed", { ms: 1400 });
-        onSettingsApplied?.(settings);
-      } catch (err) { toast(err.message || "Could not remove bookmark", { error: true }); }
-    }
+    if (delBtn) await deleteBookmark(delBtn.dataset.bmDel || delBtn.dataset.bmRemove);
   });
   pop?.addEventListener("submit", (e) => {
     if (e.target.matches(".br-bm-form")) { e.preventDefault(); saveBookmarkFromForm(e.target); }

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { StateStore } from "../server/state_store.mjs";
 import { Orchestrator } from "../server/orchestrator.mjs";
 import { scrubWorkerText, createStreamScrubber } from "../server/keystore.mjs";
-import { killTreeAsync } from "../server/browser_engine.mjs";
+import * as browserHelpers from "../server/browser_engine.mjs";
 import { renderInline, extractLinks, classifyLink } from "../web/render_utils.js";
 import { createPlanPanel } from "../web/plan_panel.js";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
@@ -169,41 +169,19 @@ describe("R2-1. streamed secret scrubbing: a key split across SSE text deltas ne
 
 // =================================================================================== R2-2 non-blocking kill
 describe("R2-2. non-blocking tree kill: taskkill never freezes the Node event loop", () => {
-  test("browser_engine has no synchronous child-process call left (the old execFileSync taskkill blocked up to 10 s)", () => {
+  test("browser_engine has no child-process call at all (v2.3 BRW-03: the hidden Chrome and its taskkill are gone)", () => {
     const src = read("server", "browser_engine.mjs").replace(/\/\/.*$/gm, "");
-    assert.doesNotMatch(src, /execFileSync|spawnSync|execSync/);
-    assert.match(src, /await killTreeImpl\(p\.pid\)/);
+    assert.doesNotMatch(src, /execFileSync|spawnSync|execSync|child_process|killTree/);
     for (const f of ["runners.mjs", "subprocess.mjs", "terminal.mjs", "orchestrator.mjs"]) {
       assert.doesNotMatch(read("server", f).replace(/\/\/.*$/gm, ""), /execFileSync\(\s*["']taskkill|spawnSync\(\s*["']taskkill/, f);
     }
   });
 
-  test("killTreeAsync keeps the event loop ticking while a slow taskkill runs (injected 400 ms exec)", async () => {
-    let ticks = 0; const iv = setInterval(() => ticks++, 10);
-    const seen = [];
-    const t0 = Date.now();
-    const r = await killTreeAsync(1234, { execImpl: (file, args, opts) => { seen.push({ file, args, opts }); return new Promise((res) => setTimeout(() => res({ ok: true, code: 0 }), 400)); } });
-    clearInterval(iv);
-    assert.equal(r.ok, true);
-    assert.ok(Date.now() - t0 >= 380);
-    assert.ok(ticks >= 5,`event loop kept running during the kill (${ticks} ticks)`);
-    assert.deepEqual(seen[0].args, ["/PID", "1234", "/T", "/F"]); assert.equal(seen[0].file, "taskkill");
-    assert.equal(seen[0].opts.windowsHide, true); assert.ok(seen[0].opts.timeout > 0, "bounded by a timeout");
-    assert.deepEqual(await killTreeAsync(0), { ok: false, error: "no pid" });
+  test("v2.3 (BRW-03): killTreeAsync left with the hidden Chrome (runners.killProcessTree stays the async tree kill)", () => {
+    assert.equal(browserHelpers.killTreeAsync, undefined);
+    assert.equal(browserHelpers.createBrowserEngine, undefined);
   });
 
-  test("real: killTreeAsync kills a hidden child process tree while timers keep firing", { skip: process.platform === "win32" ? false : "taskkill is Windows-only" }, async () => {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
-    await new Promise((r) => child.once("spawn", r));
-    const exited = new Promise((r) => child.once("exit", r));
-    let ticks = 0; const iv = setInterval(() => ticks++, 5);
-    const r = await killTreeAsync(child.pid);
-    await Promise.race([exited, sleep(8000)]);
-    clearInterval(iv);
-    assert.equal(r.ok, true, JSON.stringify(r));
-    assert.ok(child.exitCode != null || child.signalCode != null, "child is gone");
-    assert.ok(ticks > 0, "timers fired while taskkill ran");
-  });
 });
 
 // =================================================================================== R2-3 modal dialogs (real headless Chrome)

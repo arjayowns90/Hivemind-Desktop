@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-native-adblock-stats"
+description = "Enables the browser_native_adblock_stats command without any pre-configured scope."
+commands.allow = ["browser_native_adblock_stats"]
+
+[[permission]]
+identifier = "deny-browser-native-adblock-stats"
+description = "Denies the browser_native_adblock_stats command without any pre-configured scope."
+commands.deny = ["browser_native_adblock_stats"]

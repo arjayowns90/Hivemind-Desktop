@@ -39,11 +39,16 @@
     "allow-browser-native-visible",
     "allow-browser-native-nav",
     "allow-browser-native-capture",
+    "allow-browser-native-snapshot",
+    "allow-browser-native-agent-action",
     "allow-browser-native-close",
     "allow-browser-native-download-action",
     "allow-browser-native-clear-data",
     "allow-browser-native-configure",
     "allow-browser-native-save-page",
-    "allow-browser-native-view-source"
+    "allow-browser-native-view-source",
+    "allow-browser-native-adblock-stats",
+    "allow-browser-native-toggle-theater",
+    "allow-browser-native-lens-zoom"
   ]
 }

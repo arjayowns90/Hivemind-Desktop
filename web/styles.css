@@ -459,7 +459,7 @@ body[data-palette="light"] .m-pill.on { background: var(--accent-soft); color: v
 .attach-row .chip-shrunk { color: var(--accent); }
 .attach-row img { width: 26px; height: 26px; object-fit: cover; border-radius: 4px; }
 .attach-row .chip button { border: 0; background: none; color: var(--muted); padding: 0 2px; }
-.slash-pop { position: absolute; left: 16px; right: 16px; bottom: calc(100% - 4px); max-height: 280px; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 4px; box-shadow: 0 -10px 30px rgba(0,0,0,.4); z-index: 10; }
+.slash-pop { position: absolute; left: 16px; right: 16px; bottom: calc(100% - 4px); max-height: min(280px, var(--pop-room, 280px)); overflow-y: auto; overflow-x: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 4px; box-shadow: 0 -10px 30px rgba(0,0,0,.4); z-index: 10; }
 .slash-item { display: grid; grid-template-columns: 10px 64px 1fr auto; gap: 8px; align-items: center; padding: 6px 9px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
 .slash-item.sel, .slash-item:hover { background: var(--surface-2); }
 .slash-item .cmd { font-family: var(--mono); color: var(--accent); }
@@ -1435,7 +1435,7 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .composer-pill:hover, .composer-pill:focus, .composer-pill:focus-visible, .composer-pill[aria-expanded="true"] { padding: 0 8px; background: var(--surface); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
 .composer-pill:hover .cp-lbl, .composer-pill:focus .cp-lbl, .composer-pill:focus-visible .cp-lbl, .composer-pill[aria-expanded="true"] .cp-lbl { max-width: 180px; opacity: 1; margin-left: 5px; transform: translateX(0); clip-path: inset(0 0 0 0); }
 .composer-pill:hover .cp-caret, .composer-pill:focus .cp-caret, .composer-pill:focus-visible .cp-caret, .composer-pill[aria-expanded="true"] .cp-caret { max-width: 14px; opacity: 1; margin-left: 3px; transform: translateX(0); clip-path: inset(0 0 0 0); }
-.composer-menu { position: absolute; z-index: 20; left: 12px; bottom: calc(100% - 4px); width: min(285px, calc(100% - 24px)); max-height: min(52vh, 430px); overflow-y: auto; overflow-x: hidden; padding: 8px; background: #1b2029; color: #eee; border: 1px solid #414853; border-radius: 12px; box-shadow: 0 10px 32px #0006; }
+.composer-menu { position: absolute; z-index: 20; left: 12px; bottom: calc(100% - 4px); width: min(285px, calc(100% - 24px)); max-height: min(52vh, 430px, var(--pop-room, 100vh)); overflow-y: auto; overflow-x: hidden; padding: 8px; background: #1b2029; color: #eee; border: 1px solid #414853; border-radius: 12px; box-shadow: 0 10px 32px #0006; }
 .composer-menu.right { left: auto; right: 12px; }
 .composer-menu > strong { display: block; padding: 5px 8px 9px; font-size: 12px; }
 .composer-menu button { display: block; width: 100%; text-align: left; background: transparent; color: inherit; border: 0; padding: 7px 8px; overflow-wrap: anywhere; }
@@ -1725,7 +1725,7 @@ body[data-palette="amber"] #threadList .pg-unread, body[data-palette="obsidian"]
 .ctx-pill[data-level="synced"] { border-color: var(--line); padding: 0 7px; }
 .context-pop .ctx-used.synced { color: #8e96a3; }
 .context-pop .ctx-archive { margin: 0 0 10px; color: #a3aab6; font-size: 12px; line-height: 1.45; }
-.context-pop { position: absolute; z-index: 21; right: 12px; bottom: calc(100% - 4px); width: min(300px, calc(100% - 24px)); padding: 12px 12px 10px; background: #16181d; color: #e6e8ec; border: 1px solid #2c313b; border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,.55); font-size: 12px; }
+.context-pop { position: absolute; z-index: 21; right: 12px; bottom: calc(100% - 4px); max-height: var(--pop-room, none); overflow-y: auto; overflow-x: hidden; box-sizing: border-box; width: min(300px, calc(100% - 24px)); padding: 12px 12px 10px; background: #16181d; color: #e6e8ec; border: 1px solid #2c313b; border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,.55); font-size: 12px; }
 .context-pop .ctx-h { font-weight: 600; font-size: 12.5px; margin-bottom: 9px; color: #f1f3f6; }
 .context-pop .ctx-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 7px; }
 .context-pop .ctx-used { font-weight: 600; color: #c9ced8; }
@@ -2252,7 +2252,7 @@ body[data-palette="light"] .qchip-h, body[data-palette="light"] .qchip { box-sha
 .dpanel[data-panel="diffs"] { overflow-x: hidden; }
 
 /* ---- v1.2.6 Direct per-thread CLI + model picker (grouped, scrollable, zero horizontal scrollbars) ---- */
-.composer-menu.model-pop { width: min(310px, calc(100% - 24px)); max-height: min(60vh, 480px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.composer-menu.model-pop { width: min(310px, calc(100% - 24px)); max-height: min(60vh, 480px, var(--pop-room, 100vh)); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .composer-menu .mp-queen { font-weight: 600; }
 .composer-menu .mp-oneshot { color: #ffd54a; font-size: 12px; }
 .composer-menu .mp-grp { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: hidden; position: sticky; top: -8px; z-index: 1; background: #1b2029; }
@@ -2715,6 +2715,7 @@ body[data-style="claude"][data-palette="light"] .choice-panel { background: #fff
 
 /* ---- v1.3.0 App-wide Camera-Lens Zoom (v1.3.31: Left Alt + Mouse wheel) ---- */
 body.lens-zoomed { overflow: hidden; }
+.lens-clip { overflow: hidden !important; } /* v2.3: a pane-scoped lens zoom stays inside its own pane */
 .lens-pill { position: fixed; right: 14px; bottom: 14px; z-index: 120; display: inline-flex; align-items: center; gap: 6px; width: auto; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--accent-border); background: color-mix(in srgb, var(--panel) 92%, #000); color: var(--accent); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
 .lens-pill:hover { background: var(--accent); color: var(--accent-ink); }
 
@@ -2775,9 +2776,12 @@ body.lens-zoomed { overflow: hidden; }
 @keyframes br-load { from { background-position: -40% 0; } to { background-position: 140% 0; } }
 @media (prefers-reduced-motion: reduce) { .br-progress { animation: none; background: var(--accent); opacity: .6; } }
 .br-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg, #0d0f13); }
-.br-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: default; background: var(--bg, #0d0f13); touch-action: none; }
-.br-canvas[hidden] { display: none; }
-.br-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-border); }
+/* v2.3 (BRW-03): a window without the native signed-in Browser (pop-out / plain tab) shows this honest notice */
+.br-hostonly { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; color: var(--text-2); background: var(--bg, #0d0f13); }
+.br-hostonly[hidden] { display: none; }
+.br-hostonly-ico svg { width: 36px; height: 36px; color: var(--accent); opacity: .9; }
+.br-hostonly-title { font-size: 16px; font-weight: 600; color: var(--text); }
+.br-hostonly-sub { font-size: 12.5px; max-width: 460px; }
 /* v1.3.12 Browser New Tab / Home page (web/browser_home.js). GPU rules: static gradients + hairlines only; hover changes
    just border-color / background-color / transform / opacity — never backdrop-filter or will-change. */
 .br-idle { position: absolute; inset: 0; display: flex; flex-direction: column; color: var(--text-2); text-align: center;
@@ -2858,11 +2862,9 @@ body.lens-zoomed { overflow: hidden; }
 .br-err[hidden] { display: none; }
 /* v1.2.34 native page: the still picture that stands in for it under menus, dialogs and drags */
 .br-still { position: absolute; left: 0; top: 0; display: block; max-width: none; pointer-events: none; user-select: none; }
-.br-still[hidden], .br-zoom[hidden], .br-native-only[hidden], .br-mode[hidden] { display: none; }
+.br-still[hidden], .br-zoom[hidden], .br-native-only[hidden] { display: none; }
 .br-zoom { display: inline-flex; gap: 2px; flex: none; }
 .br-zoomv { min-width: 46px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.br-mode { border: 0; background: none; padding: 2px 4px; color: var(--muted); font-size: 11.5px; text-decoration: underline; cursor: pointer; }
-.br-mode:hover { color: var(--text); }
 /* v1.3.0 Wave 3: Chrome parity UI (bookmarks bar, omnibox, drawers, private & sleeping tabs, find bar) */
 .br-star { flex: none; border: 0; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 4px; cursor: pointer; }
 .br-star:hover:not(:disabled) { color: var(--text); }
@@ -2881,7 +2883,16 @@ body.lens-zoomed { overflow: hidden; }
 .br-bchip:hover { background: var(--surface); border-color: var(--line); color: var(--text); }
 .br-bchip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .br-bchip img { width: 13px; height: 13px; border-radius: 2px; flex: none; }
-.br-omnibox { position: absolute; left: 90px; right: 120px; top: 68px; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.48); overflow: hidden; max-height: 300px; overflow-y: auto; }
+/* v2.3 MNU-07: in-flow Browser popovers. The omnibox / find bar / bookmark popover are rows of .br-center and the drawer
+   is a column of .br-mid, so the stage shrinks beside them (ResizeObserver re-syncs WebView2) with transition: none —
+   zero video freeze (GPU-10), and private history never leaves Hivemind's own DOM. */
+.br-center > .br-bbar, .br-center > .br-progress { order: 0; }
+.br-center > .br-omnibox { order: 2; }
+.br-center > .br-find, .br-center > .br-pop { order: 3; }
+.br-center > .br-stage { order: 5; }
+.br-shell[data-addr-edge="bottom"] .br-center > .br-omnibox, .br-shell[data-addr-edge="bottom"] .br-center > .br-find { order: 8; }
+.br-omnibox { position: relative; flex: 0 0 auto; max-height: 300px; overflow-y: auto; overflow-x: hidden; background: var(--panel); border-bottom: 1px solid var(--line); transition: none; }
+.br-shell[data-addr-edge="bottom"] .br-omnibox { border-bottom: 0; border-top: 1px solid var(--line); }
 .br-omnibox[hidden] { display: none; }
 .br-omni-item { display: flex; align-items: center; gap: 8px; padding: 7px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
 .br-omni-item:hover, .br-omni-item.sel { background: var(--accent-soft); }
@@ -2889,7 +2900,8 @@ body.lens-zoomed { overflow: hidden; }
 .br-omni-tag.tab { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); font-weight: 600; }
 .br-omni-title { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
 .br-omni-url { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font: 11px var(--mono); }
-.br-pop { position: absolute; top: var(--br-ov-top, 44px); right: var(--br-ov-right, 12px); z-index: 65; width: 290px; max-width: calc(100% - 24px); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.5); padding: 10px 12px; }
+.br-pop { position: relative; flex: 0 0 auto; box-sizing: border-box; max-height: 320px; overflow-y: auto; overflow-x: hidden; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 12px; transition: none; }
+.br-pop .br-bm-form, .br-pop .br-pop-head, .br-pop .br-pop-list { max-width: 420px; margin-left: auto; }
 .br-pop[hidden] { display: none; }
 .br-pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--text); }
 .br-pop-x, .br-pop-del { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 5px; border-radius: 6px; }
@@ -2904,7 +2916,7 @@ body.lens-zoomed { overflow: hidden; }
 .br-pop-link, .br-dr-link { flex: 1 1 0; min-width: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 1px; padding: 2px 0; overflow: hidden; }
 .br-dr-t { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .br-dr-u { font-size: 10.5px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.br-drawer { position: absolute; top: var(--br-ov-top, 44px); right: var(--br-ov-right, 10px); bottom: var(--br-ov-bottom, 10px); z-index: 62; width: 380px; max-width: calc(100% - 20px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.55); overflow: hidden; }
+.br-drawer { position: relative; flex: 0 0 380px; width: 380px; max-width: 48%; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); overflow: hidden; transition: none; }
 .br-drawer[hidden] { display: none; }
 .br-dr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
 .br-dr-head h3 { margin: 0; font-size: 13.5px; color: var(--text); }
@@ -2934,7 +2946,7 @@ body.lens-zoomed { overflow: hidden; }
 .br-dl-warn { padding: 9px 10px; border: 1px solid rgba(245, 158, 11, .55); border-radius: 9px; background: rgba(245, 158, 11, .12); display: flex; flex-direction: column; gap: 5px; }
 .br-dl-wtitle { font-size: 12px; color: var(--text); }
 .br-dl-wurl { font-size: 11px; color: var(--muted); word-break: break-all; }
-.br-find { position: absolute; top: var(--br-ov-top, 44px); right: var(--br-ov-right, 16px); z-index: 64; display: flex; align-items: center; gap: 4px; padding: 5px 7px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+.br-find { position: relative; flex: 0 0 36px; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); transition: none; }
 .br-find[hidden] { display: none; }
 .br-find input { width: 190px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; outline: none; }
 .br-find input:focus { border-color: var(--accent-border); }
@@ -3016,6 +3028,16 @@ body[data-palette="light"] .step-card .sc-row:is([data-status="pending"], [data-
 /* v1.2.34 one-click update: floating progress card under the top bar */
 .upd-card { position: fixed; z-index: 92; top: calc(var(--topbar-h, 38px) + 10px); right: 12px; width: min(300px, calc(100vw - 24px)); box-sizing: border-box; padding: 10px 12px; border: 1px solid rgba(255,255,255,.14); border-radius: 12px; background: #14181f; color: #e6e9ef; box-shadow: 0 12px 34px rgba(0,0,0,.5); font-size: 12px; animation: upd-in .18s ease-out; }
 .upd-card.over-page { left: 12px; right: auto; }
+/* v2.3 MNU-07: while the Browser is visible the update card and the lens pill sit in-flow in the top bar (#tbNotices) */
+.tb-notices { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
+.tb-notices:empty { display: none; }
+.tb-notices > .upd-card.in-topbar { position: static; display: flex; align-items: center; gap: 8px; width: auto; max-width: 340px; padding: 2px 8px; border-radius: 999px; box-shadow: none; animation: none; font-size: 11.5px; }
+.tb-notices > .upd-card.in-topbar .upd-top { min-height: 0; min-width: 0; }
+.tb-notices > .upd-card.in-topbar .upd-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; }
+.tb-notices > .upd-card.in-topbar .upd-detail { display: none; }
+.tb-notices > .upd-card.in-topbar .upd-bar { flex: 0 0 56px; margin: 0; }
+.tb-notices > .upd-card.in-topbar .upd-acts { margin-top: 0; }
+.tb-notices > .lens-pill.in-topbar { position: static; height: 22px; box-shadow: none; }
 @keyframes upd-in { from { opacity: 0; transform: translateY(-6px); } }
 .upd-top { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .upd-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }

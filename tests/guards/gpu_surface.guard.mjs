@@ -1,6 +1,8 @@
 // Mechanism: Windows & GPU — no competing OS surfaces over a live GPU WebView2 (docs/DESIGN_RULES.md GPU-01..GPU-03,
-// GPU-05..GPU-08). Migrated from tests/v131_gpu_design_rules.test.mjs and widened to every Rust file in src-tauri/.
-import { verdict } from "./_scan.mjs";
+// GPU-05..GPU-08, GPU-12). Migrated from tests/v131_gpu_design_rules.test.mjs and widened to every Rust file in src-tauri/.
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { verdict, blockAfter } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "gpu_surface",
@@ -13,8 +15,13 @@ export const guardMeta = {
     "gpu_surface:clip-styles-enforced",
     "gpu_surface:no-global-resource-filter",
     "gpu_surface:no-synthetic-pinch",
+    "gpu_surface:adblock-filters-scoped",
   ],
 };
+
+/** GPU-12: the hard ceiling for scoped ad-block WebView2 filter patterns. */
+export const ADBLOCK_PATTERN_CEILING = 250;
+const fnBody = (code, name) => { const i = code.search(new RegExp(`\\bfn ${name}\\s*\\(`)); return i < 0 ? null : blockAfter(code, i); };
 
 /** Short-lived transition windows that may be transparent; every other WebView2 window stays opaque. */
 export const TRANSPARENT_OK = Object.freeze(["splash", "reveal"]);
@@ -82,5 +89,57 @@ export async function run(ctx) {
     ...ctx.list({ under: "server", ext: [".mjs", ".js", ".cjs"] }),
   ];
   out.push(verdict("gpu_surface:no-synthetic-pinch", scanBans(code, [{ name: "Input.synthesizePinchGesture", re: /Input\.synthesizePinchGesture/ }]), `${code.length} files clean`));
+
+  // GPU-12: ad-block filters stay strictly scoped, capped and non-blocking
+  const ab = [];
+  const NB = "src-tauri/src/native_browser.rs";
+  const nb = ctx.rust(NB) || "";
+  const cap = Number(/const ADBLOCK_MAX_SCOPED_PATTERNS:\s*usize\s*=\s*([\d_]+)\s*;/.exec(nb)?.[1]?.replace(/_/g, "") ?? NaN);
+  if (!Number.isFinite(cap)) ab.push(`${NB}: const ADBLOCK_MAX_SCOPED_PATTERNS: usize missing`);
+  else if (cap > ADBLOCK_PATTERN_CEILING || cap <= 0) ab.push(`${NB}: ADBLOCK_MAX_SCOPED_PATTERNS = ${cap} (must be 1..=${ADBLOCK_PATTERN_CEILING})`);
+  const scoped = fnBody(nb, "scoped_adblock_patterns");
+  if (!scoped) ab.push(`${NB}: fn scoped_adblock_patterns missing`);
+  else {
+    const fmts = [...scoped.matchAll(/format!\(\s*"([^"]*)"/g)].map((m) => m[1]).sort();
+    if (fmts.join(" | ") !== "https://*.{host}/* | https://{host}/*") ab.push(`${NB}: scoped_adblock_patterns may only emit https://{host}/* and https://*.{host}/* (got ${fmts.join(", ") || "none"})`);
+    if (!/ADBLOCK_MAX_SCOPED_PATTERNS/.test(scoped)) ab.push(`${NB}: scoped_adblock_patterns must stop at ADBLOCK_MAX_SCOPED_PATTERNS`);
+    if (!/clean_adblock_host/.test(scoped)) ab.push(`${NB}: scoped_adblock_patterns must validate every host (clean_adblock_host, never loopback)`);
+  }
+  const decision = fnBody(nb, "adblock_decision");
+  if (!decision) ab.push(`${NB}: fn adblock_decision missing`);
+  else {
+    for (const [re, what] of [[/\.lock\(|\.write\(|\.read\(\)/, "a blocking lock"], [/call_cdp|with_core|\.eval\(/, "a CDP / script round-trip"], [/\bemit\(|\.invoke\(|Emitter/, "IPC"], [/reqwest|ureq|TcpStream|std::net::Tcp/, "HTTP"], [/sleep|recv/, "a wait"]]) {
+      if (re.test(decision)) ab.push(`${NB}: adblock_decision must stay pure and in-memory (found ${what})`);
+    }
+    if (!/is_document/.test(decision) || !/is_loopback_host/.test(decision) || !/adblock_site_allowed/.test(decision)) ab.push(`${NB}: adblock_decision must exempt documents, loopback and allowlisted sites`);
+  }
+  const handlerAt = nb.indexOf("WebResourceRequestedEventHandler::create(");
+  const handler = handlerAt < 0 ? "" : nb.slice(handlerAt, nb.indexOf("add_WebResourceRequested(", handlerAt));
+  if (!handler) ab.push(`${NB}: WebResourceRequested handler not found`);
+  else {
+    if (!/\.try_read\(\)/.test(handler) || !/adblock_decision\(/.test(handler)) ab.push(`${NB}: the WebResourceRequested handler must check ad-block rules with a non-blocking try_read() + adblock_decision()`);
+    if (/\.lock\(\)|\.rules\s*\.read\(\)|\.write\(\)|call_cdp|\bemit\(/.test(handler)) ab.push(`${NB}: the WebResourceRequested handler must not lock, call CDP or emit IPC per request`);
+  }
+  for (const { rel } of rust) {
+    const c = ctx.rust(rel) || "";
+    for (const m of c.matchAll(/AddWebResourceRequestedFilter\s*\(\s*(?:&\s*)?(?:PCWSTR\s*\(\s*)?(?:&\s*)?(?:HSTRING::from\(\s*|w!\(\s*)?"([^"]*)"/g)) {
+      ab.push(`${rel}: literal WebResourceRequested filter "${m[1]}" (only loopback hmd_port patterns + scoped_adblock_patterns() output are allowed)`);
+    }
+  }
+  const adder = fnBody(nb, "add_adblock_filters");
+  if (!adder || !/\.take\(ADBLOCK_MAX_SCOPED_PATTERNS\)/.test(adder)) ab.push(`${NB}: add_adblock_filters must register at most ADBLOCK_MAX_SCOPED_PATTERNS patterns`);
+  const jsText = ctx.text("server/adblock_rules.mjs");
+  const jsCap = Number(/export const ADBLOCK_MAX_SCOPED_PATTERNS\s*=\s*([\d_]+)\s*;/.exec(jsText)?.[1]?.replace(/_/g, "") ?? NaN);
+  if (jsCap !== cap) ab.push(`server/adblock_rules.mjs: export const ADBLOCK_MAX_SCOPED_PATTERNS (${jsCap}) must equal the Rust cap (${cap})`);
+  try {
+    const m = await import(pathToFileURL(path.join(ctx.root, "server", "adblock_rules.mjs")).href);
+    if (m.ADBLOCK_MAX_SCOPED_PATTERNS !== cap) ab.push(`server/adblock_rules.mjs: ADBLOCK_MAX_SCOPED_PATTERNS (${m.ADBLOCK_MAX_SCOPED_PATTERNS}) must equal the Rust cap (${cap})`);
+    const many = [...Array.from({ length: 400 }, (_, i) => `ads${i}.example.com`), "localhost", "127.0.0.1", "*", "[::1]"];
+    const pats = m.toScopedWebView2Patterns(many);
+    if (pats.length > ADBLOCK_PATTERN_CEILING) ab.push(`server/adblock_rules.mjs: toScopedWebView2Patterns emitted ${pats.length} patterns (cap ${ADBLOCK_PATTERN_CEILING})`);
+    const bad = pats.filter((p) => !/^https:\/\/(\*\.)?[a-z0-9.-]+\.[a-z]{2,}\/\*$/.test(p) || /localhost|127\.0\.0\.1|::1/.test(p));
+    if (bad.length) ab.push(`server/adblock_rules.mjs: unscoped / loopback patterns ${bad.slice(0, 3).join(", ")}`);
+  } catch (e) { ab.push(`server/adblock_rules.mjs: could not load (${e?.message || e})`); }
+  out.push(verdict("gpu_surface:adblock-filters-scoped", ab, `cap ${cap}, scoped + non-blocking`));
   return out;
 }

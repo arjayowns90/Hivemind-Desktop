@@ -1,5 +1,5 @@
 // Mechanism: Menus & Overlays — menus, popovers, toasts and in-window chrome stay in the one host DOM
-// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-06, MNU-08, MNU-09).
+// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-09).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { verdict } from "./_scan.mjs";
@@ -15,11 +15,16 @@ export const guardMeta = {
     "menus_overlays:browser-bar-geometry",
     "menus_overlays:no-resting-scrollbars",
     "menus_overlays:no-visible-drag-grips",
+    "menus_overlays:popovers-mirror-or-inflow",
   ],
 };
 
-/** Selectors airspace must watch so the native Browser page yields to every menu / modal. */
-export const AIRSPACE_MENU_SELECTORS = Object.freeze([".ctx-menu", ".menu", "[role='menu']", ".composer-menu", ".context-pop", ".br-pop"]);
+/** Selectors airspace must still watch (safety net for flat menus that could not be mirrored) + every modal. */
+export const AIRSPACE_MENU_SELECTORS = Object.freeze([".ctx-menu", ".menu", "[role='menu']"]);
+/** MNU-07: popovers that are in-flow / clamped / relocated / mirrored — never an airspace freeze reason. */
+export const NEVER_FREEZE_POPOVERS = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop", ".br-more-pop", ".composer-menu", ".slash-pop", ".context-pop", "[role='listbox']", ".upd-card", ".ts-card", ".lens-pill"]);
+/** MNU-07: Browser popovers that must stay in-flow rows / columns. */
+export const IN_FLOW_BROWSER = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop"]);
 export const AIRSPACE_MODAL_SELECTORS = Object.freeze(["#modalBack", "dialog[open]", "#lightbox"]);
 
 const constString = (src, name) => new RegExp(`const ${name} = "([^"]*)"`).exec(src)?.[1] ?? null;
@@ -108,5 +113,40 @@ export async function run(ctx) {
   if (!/function wireStripDockDrag\(/.test(ctx.text("web/browser_panel.js") || "")) grips.push("web/browser_panel.js: Tabs / Address strips must drag from empty space (wireStripDockDrag)");
   if (!/bar\.addEventListener\("pointerdown"/.test(ctx.text("web/quick_launch.js") || "")) grips.push("web/quick_launch.js: the Quick Launch bar must drag from its empty space");
   out.push(verdict("menus_overlays:no-visible-drag-grips", grips));
+
+  // MNU-07: popovers mirror, clamp or stay in-flow — never dodge sideways, never freeze a playing Browser video
+  const pop = [];
+  const app = ctx.text("web/app.js") || "";
+  if (/dodgeTopMenuFromBrowser/.test(app)) pop.push("web/app.js: dodgeTopMenuFromBrowser is back (top menus must mirror, not dodge)");
+  if (/clampAvoidRect/.test(ctx.text("web/context_menu.js") || "")) pop.push("web/context_menu.js: dead clampAvoidRect is back");
+  if (!/function mirrorTopMenu\(/.test(app) || !/ctxMenu\.open\(items/.test(app)) pop.push("web/app.js: top-bar menus over a live page must open through mirrorTopMenu() -> ctxMenu.open()");
+  if ((app.match(/(?<!function )mirrorTopMenu\(m,/g) || []).length < 2) pop.push("web/app.js: both the Project and Layout menus must go through mirrorTopMenu()");
+  const freezeLists = [menu || ""];
+  for (const m of air.matchAll(/const (?:NOTICE|MENU\w*) = "([^"]*)"/g)) freezeLists.push(m[1]);
+  for (const list of freezeLists) for (const s of NEVER_FREEZE_POPOVERS) if (list.includes(s)) pop.push(`web/airspace.js: ${s} must not be a freeze reason (it is in-flow, clamped, relocated or mirrored)`);
+  const plainCss = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const s of IN_FLOW_BROWSER) {
+    const rule = new RegExp(`(?:^|\\n)\\${s} \\{([^}]*)\\}`).exec(plainCss)?.[1];
+    if (rule == null) { pop.push(`web/styles.css: base ${s} { … } rule missing`); continue; }
+    if (/position:\s*(?:absolute|fixed)/.test(rule)) pop.push(`web/styles.css: ${s} must stay in-flow (no position: absolute|fixed)`);
+    if (!/transition:\s*none/.test(rule)) pop.push(`web/styles.css: ${s} must set transition: none (GPU-10)`);
+  }
+  const bp = ctx.text("web/browser_panel.js") || "";
+  const at = (s) => bp.indexOf(s);
+  const center = at('<div class="br-center">'); const stageAt = at('<div class="br-stage"'); const rightSplit = at('data-br-edge-split="right"');
+  for (const s of ["br-omnibox", "br-find", "br-pop"]) {
+    const i = at(`<div class="${s}"`);
+    if (!(center >= 0 && i > center && i < stageAt)) pop.push(`web/browser_panel.js: .${s} must be an in-flow row inside .br-center above the stage`);
+  }
+  const drawerAt = at('<div class="br-drawer"');
+  if (!(drawerAt > stageAt && drawerAt < rightSplit)) pop.push("web/browser_panel.js: .br-drawer must be an in-flow column of .br-mid beside the stage");
+  if (!/export function availableRoomAbove\(/.test(ctx.text("web/popover_room.js") || "") || !/watchPopoverRoom\(/.test(app)) pop.push("web/popover_room.js: composer / slash / context popovers must clamp inside the Chat pane (watchPopoverRoom)");
+  for (const s of [".slash-pop {", ".composer-menu {", ".context-pop {"]) {
+    const i = plainCss.indexOf(`\n${s}`);
+    if (i < 0 || !/var\(--pop-room/.test(plainCss.slice(i, plainCss.indexOf("}", i)))) pop.push(`web/styles.css: ${s.slice(0, -2)} max-height must fold in var(--pop-room)`);
+  }
+  if (!/createTopNoticeDock\(/.test(app) || !/id="tbNotices"/.test(ctx.text("web/index.html") || "")) pop.push("web/top_notices.js: the update card / lens pill must move into #tbNotices while the Browser is visible");
+  if (!/routeWheel:/.test(app) || !/nativeLensStep\(/.test(bp)) pop.push("web/app.js: Left Alt+Wheel over the Browser must drive native browser_native_lens_zoom (no 'lens' freeze)");
+  out.push(verdict("menus_overlays:popovers-mirror-or-inflow", pop));
   return out;
 }
