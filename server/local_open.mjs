@@ -108,6 +108,22 @@ export function statTarget(abs, { statImpl = fs.statSync } = {}) {
   return { isFile: st.isFile(), isDir: st.isDirectory(), size: st.size };
 }
 
+/** v2.3 Side Panel audio / video player: the only media types /api/file/media streams (extension -> MIME). */
+export const MEDIA_TYPES = Object.freeze({
+  ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska",
+  ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".m4a": "audio/mp4", ".flac": "audio/flac", ".aac": "audio/aac", ".opus": "audio/ogg", ".weba": "audio/webm",
+});
+export const mediaTypeFor = (p) => MEDIA_TYPES[effectiveExtension(p)] || null;
+/** Parse a single "bytes=a-b" / "bytes=a-" / "bytes=-n" Range header against `size`: { start, end }, "unsatisfiable", or null (whole file). */
+export function parseByteRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start; let end;
+  if (m[1]) { start = Number(m[1]); end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1; }
+  else { start = Math.max(0, size - Number(m[2])); end = size - 1; }
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end && start < size ? { start, end } : "unsatisfiable";
+}
+
 /** Magic-byte check: the bytes really are the image type the extension claims. */
 export function sniffImage(buf, ext) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);

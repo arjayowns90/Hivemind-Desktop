@@ -174,7 +174,6 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   addrBarEl.className = "br-bar";
   addrBarEl.dataset.noHold = "";
   addrBarEl.innerHTML = `
-    <span class="br-strip-grip" data-br-strip-drag="addr" data-tip="Drag to move or stack row" aria-label="Drag Address strip">⋮⋮</span>
     <span class="br-nav-grp">
       <button type="button" class="br-btn" data-br="back" aria-label="Back" data-tip="Back" disabled>←</button>
       <button type="button" class="br-btn" data-br="forward" aria-label="Forward" data-tip="Forward" disabled>→</button>
@@ -1277,16 +1276,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   }
 
-  // ---- Drag-to-dock: dragging ⋮⋮ grip OR empty space on Tabs/Address inside Browser docks that strip to Top / Left / Right / Bottom (or 2-row);
+  // ---- Drag-to-dock (v2.3: no visible grip): dragging empty space on Tabs/Address inside Browser docks that strip to Top / Left / Right / Bottom (or 2-row);
   //      dragging empty bar space clearly outside Browser onto another pane hands off to flex_dock to move the whole Browser pane!
   function wireStripDockDrag(stripEl, kind) {
     stripEl.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
-      const onGrip = Boolean(e.target.closest(`[data-br-strip-drag="${kind}"]`));
-      if (!onGrip) {
-        if (e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter, .br-shut-tab, .br-edge-expand")) return;
-        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-      }
+      // v2.3 MNU-09: no ⋮⋮ grip; the strip's own empty space is the drag handle
+      if (e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter, .br-shut-tab, .br-edge-expand")) return;
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       e.stopPropagation();
       const x0 = e.clientX; const y0 = e.clientY;
@@ -1312,7 +1309,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
         const sr = shell.getBoundingClientRect();
         // If dragging empty strip space clearly outside the Browser pane onto another pane, hand off to whole-pane dock drag
-        const outsideBrowser = !onGrip && onPaneDrag && (
+        const outsideBrowser = onPaneDrag && (
           ev.clientX < sr.left - 36 || ev.clientX > sr.right + 36 ||
           ev.clientY < sr.top - 36 || ev.clientY > sr.bottom + 36
         );

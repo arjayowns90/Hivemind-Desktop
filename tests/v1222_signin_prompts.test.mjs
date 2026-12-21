@@ -44,12 +44,15 @@ describe("v1.2.22 unit: hasCliSignIn", () => {
       assert.equal(hasCliSignIn("agy", { env: {}, home: HOME, platform, exists: NONE }), true);
     }
   });
-  test("qwen: DASHSCOPE_API_KEY / QWEN_API_KEY / OPENAI_API_KEY (non-empty) or ~/.qwen/{oauth_creds,credentials,settings}.json", () => {
+  test("qwen: DASHSCOPE_API_KEY / QWEN_API_KEY / OPENAI_API_KEY (non-empty), ~/.qwen/{oauth_creds,credentials}.json, or a settings.json that selects an auth type (v2.3)", () => {
     for (const k of ["DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY"]) {
       assert.equal(hasCliSignIn("qwen", { env: { [k]: "x" }, home: HOME, exists: NONE }), true, k);
       assert.equal(hasCliSignIn("qwen", { env: { [k]: "  " }, home: HOME, exists: NONE }), false, `${k} blank`);
     }
-    for (const f of ["oauth_creds.json", "credentials.json", "settings.json"]) assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: only(path.join(HOME, ".qwen", f)) }), true, f);
+    for (const f of ["oauth_creds.json", "credentials.json"]) assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: only(path.join(HOME, ".qwen", f)) }), true, f);
+    const settings = path.join(HOME, ".qwen", "settings.json");
+    assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: only(settings), readSettings: () => "{\"theme\":\"dark\"}" }), false, "v2.3: a bare settings.json is NOT a sign-in");
+    assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: only(settings), readSettings: () => "{\"selectedAuthType\":\"qwen-oauth\"}" }), true, "settings.json with an auth type");
     assert.equal(hasCliSignIn("qwen", { env: { GH_TOKEN: "x" }, home: HOME, exists: only(path.join(HOME, ".codex", "auth.json")) }), false, "other CLIs' signals do not count");
   });
   test("copilot: COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN or its config / gh hosts files", () => {

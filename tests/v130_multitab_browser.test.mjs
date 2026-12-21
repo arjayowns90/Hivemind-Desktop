@@ -346,8 +346,7 @@ describe("v1.3.0 unit: camera-lens zoom, theater mode, fullscreen & fast splash"
   test("Rust shell wires natural fast splash, background test mode, real fullscreen, YouTube full-height theater & lens zoom", () => {
     const lib = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");
     const nb = fs.readFileSync(path.join(ROOT, "src-tauri/src/native_browser.rs"), "utf8");
-    assert.match(lib, /MIN_SPLASH: Duration = Duration::ZERO/);
-    assert.match(lib, /SPLASH_LINGER: Duration = Duration::ZERO/);
+    assert.doesNotMatch(lib, /MIN_SPLASH|SPLASH_LINGER/, "v2.2.2: no zero-duration splash hold / linger leftovers");
     assert.match(lib, /HMD_TEST_BACKGROUND/);
     assert.match(lib, /native_browser::notify_resized/);
     assert.match(nb, /set_page_fullscreen/);

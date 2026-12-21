@@ -184,8 +184,9 @@ describe("POST /api/grammar/fix route: auth, gates, routing, timeout, validation
     assert.equal(fake.starts.length, 0);
   });
 
-  test("routes to cheapest eligible signed-in seat, readOnly=true, and returns validated correction", async () => {
+  test("routes to the first eligible signed-in seat in Model Controls drag order, readOnly=true, and returns validated correction", async () => {
     srv.store.setProtocol("normal");
+    srv.store.setPriority({ order: ["unsigned", "qwen", "claude", "fable"] });
     srv.store.setPriority({ id: "qwen", prio: "normal" });
     srv.store.setPriority({ id: "claude", prio: "burn" });
     fake.starts.length = 0;
@@ -196,7 +197,7 @@ describe("POST /api/grammar/fix route: auth, gates, routing, timeout, validation
     assert.equal(r.data.ok, true);
     assert.equal(r.data.changed, true);
     assert.equal(r.data.text, "The quick brown fox.");
-    assert.equal(r.data.providerId, "qwen", "picks budget seat over flagship worker and skips needsSignIn");
+    assert.equal(r.data.providerId, "qwen", "skips the needsSignIn #1 seat and takes #2 in drag order");
     assert.equal(fake.starts.length, 1);
     assert.equal(fake.starts[0].opts.readOnly, true, "runs strictly readOnly");
   });

@@ -5,14 +5,14 @@
 //!  2. find node.exe + the sibling / bundled `server/index.mjs`, pick port 4789 (or a free fallback port);
 //!  3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, HIVEMIND_ACCESS_TOKEN and HIVEMIND_PARENT_PID;
 //!  4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
-//!  5. keep the splash up for at least MIN_SPLASH, create the hidden `main` window at
+//!  5. create the hidden `main` window (no artificial splash hold) at
 //!     http://127.0.0.1:<port>/#token=<token>, show it once loaded;
 //!  6. v1.2.9 transparent honeycomb jigsaw handoff: `main` is shown DWM-cloaked (DWMWA_CLOAK) so WebView2 paints the
 //!     real live DOM invisibly; web/app.js reports `main_painted` after its first real render; WebView2 CapturePreview
 //!     grabs the window 1:1 as an in-memory PNG; a temporary transparent, borderless, shadowless `reveal` window
 //!     (web/reveal.html) opens at the exact same client bounds behind the topmost splash and assembles that PNG as
 //!     flying hexagonal pieces over the desktop; on `reveal_done` `main` is uncloaked underneath (zero jump) and the
-//!     reveal window is destroyed 40 ms later. The splash lingers SPLASH_LINGER (~1.6 s), fades (~480 ms), closes,
+//!     reveal window is destroyed 40 ms later. The splash fades (SPLASH_FADE) with no extra linger, closes,
 //!     and `main` takes the focus. Any failure (no cloak, reduced motion, capture error / timeout, no reveal_done)
 //!     uncloaks `main` at once - it can never stay invisible. `main` itself is never transparent (native Aero Snap,
 //!     shadow, resizing, Mica).
@@ -51,11 +51,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const PREFERRED_PORT: u16 = 4789;
-/// v1.3.0: no artificial splash hold — closes naturally the instant the backend + main window are ready.
-const MIN_SPLASH: Duration = Duration::ZERO;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(45);
-/// v1.3.0: zero artificial linger once main is painted.
-const SPLASH_LINGER: Duration = Duration::ZERO;
 /// Splash fade-out before the window is closed.
 const SPLASH_FADE: Duration = Duration::from_millis(240);
 /// Marks the boot-created main window: app.js reports `main_painted` after its first real render (pop-outs never do).
@@ -1354,7 +1350,7 @@ fn read_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// state.json -> settings.closeToTray (default true).
+/// state.json -> settings.closeToTray (default true: the × button hides to the system tray; Exit quits).
 fn initial_close_to_tray() -> bool {
     data_dir()
         .and_then(|d| read_json(&d.join("state.json")))
@@ -2711,7 +2707,6 @@ fn close_splash_and_exit(app: &AppHandle, ready: bool) {
 }
 
 fn boot(app: AppHandle) {
-    let t0 = Instant::now();
     let shell = app.state::<Shell>();
     let bg_test = test_background_mode();
     let handoff = handoff_args();
@@ -2757,11 +2752,7 @@ fn boot(app: AppHandle) {
     };
     shell.step(BootStep::StartingApp, path, 0.1, &format!("{}...", boot_progress::label(BootStep::StartingApp)));
 
-    // Never a jarring flash: the splash stays up for at least MIN_SPLASH.
-    if let Some(rest) = MIN_SPLASH.checked_sub(t0.elapsed()) {
-        std::thread::sleep(rest);
-    }
-
+    // v1.3.0: no artificial splash hold: main is created the instant the backend is ready.
     // Create the (hidden) main window straight at the authenticated local URL.
     let url = format!("http://127.0.0.1:{port}/#token={token}");
     let Ok(parsed) = url.parse() else { return fail(&app, "invalid local URL".into()) };
@@ -2838,9 +2829,8 @@ fn boot(app: AppHandle) {
         finish_reveal(&app); // reduced motion / no cloak / no paint signal / capture failed: plain, instant show
     }
     let reveal_t0 = Instant::now();
-    // Linger so the pieces fly in behind the still-animated splash, then fade the splash out and close it.
+    // Fade the splash out (no extra linger) while the pieces fly in behind it, then close it.
     if app.get_webview_window("splash").is_some() {
-        std::thread::sleep(SPLASH_LINGER);
         shell.update(|s| s.fade = true);
         std::thread::sleep(SPLASH_FADE);
         if let Some(splash) = app.get_webview_window("splash") {

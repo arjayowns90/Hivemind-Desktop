@@ -75,6 +75,27 @@ export const HEAD_PALETTES = Object.freeze({
   frostWhite: palette({ label: "Frost White", base: [0.78, 0.82, 0.88], accent: [0.62, 0.84, 1.0], rim: [1.0, 1.0, 1.0], primary: "#c7d1e0", secondary: "#dce4f0", dot: "#e6f4ff", glow: "#9ed6ff", image: "assets/human_head_2d_cyan.png" }),
   modelSync: palette({ label: "Model Sync", base: [0.1, 0.1, 0.12], accent: [0.55, 0.65, 1.0], rim: [0.85, 0.88, 1.0], primary: "#282a34", secondary: "#3a3f54", dot: "#8ca6ff", glow: "#6b7fff", image: "assets/human_head_2d_cyan.png", followsPool: true }),
 });
+/**
+ * v2.2.2 "Model Sync" palette: derives body / accent / rim / dot / glow from the active model's provider color, so the
+ * head follows whichever model is talking. No (or an invalid) color falls back cleanly to the default Amber Gold.
+ */
+export function modelSyncPalette(hex) {
+  const c = hexToRgb(hex);
+  const dflt = HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE];
+  if (!c) return dflt;
+  const peak = Math.max(c[0], c[1], c[2], 1e-3);
+  const accent = c.map((v) => Math.min(1, v / peak)); // full-brightness hue of the provider color
+  const lerp = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const toHex = (rgb) => `#${rgb.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0")).join("")}`;
+  const glow = lerp(c, accent, 0.5);
+  return Object.freeze({
+    label: "Model Sync", modelColor: toHex(c),
+    base: Object.freeze(lerp(TITANIUM, c, 0.1)), accent: Object.freeze(accent), rim: Object.freeze(lerp(accent, [1, 1, 1], 0.55)),
+    primaryRgb: Object.freeze(lerp([0.15, 0.15, 0.17], c, 0.12)), secondaryRgb: Object.freeze(lerp([0.21, 0.21, 0.24], c, 0.22)),
+    dotRgb: Object.freeze(lerp(accent, [1, 1, 1], 0.15)), glowRgb: Object.freeze(glow),
+    image: headImageFor(null, toHex(glow)), followsPool: true,
+  });
+}
 /** The four signature presets that each have their own Cycles render. */
 export const AI_HEAD_SIGNATURE_PRESETS = Object.freeze(["obsidianGold", "electricCyan", "queenRuby", "emeraldPulse"]);
 
@@ -485,7 +506,6 @@ uniform float uTime;
 uniform int uState;
 uniform float uAudio;
 uniform float uDepthMax;
-uniform vec2 uPointer;
 uniform vec2 uWake;           // x = radial wake energy from head turn/speech (0..1), y = signed head yaw
 uniform vec4 uYawTrail;       // lagged head yaw [now, -140ms, -280ms, -450ms] for neighbor-to-neighbor elastic tug
 uniform vec4 uPitchTrail;     // lagged head pitch [now, -140ms, -280ms, -450ms]
@@ -899,8 +919,8 @@ function rotYX(yaw, pitch) { // mat3 = Rx(pitch) * Ry(yaw), column-major
 
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 /** Per-polyhedron-type metallic body tint: [0 big truncated cuboctahedron, 1 medium truncated octahedron, 2 cube]. */
-export function typeTints(paletteName, { primaryColor = null, secondaryColor = null } = {}) {
-  const pal = HEAD_PALETTES[paletteName] || HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE];
+export function typeTints(paletteName, { primaryColor = null, secondaryColor = null, resolved = null } = {}) {
+  const pal = resolved || HEAD_PALETTES[paletteName] || HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE];
   return [
     hexToRgb(primaryColor) || pal.primaryRgb.slice(),
     hexToRgb(secondaryColor) || pal.secondaryRgb.slice(),
@@ -916,7 +936,7 @@ function noopController(reason) {
   const noop = () => {};
   return {
     loadMold: (data) => validateMoldData(data).ok, loadExpressions: () => false, speakFor: noop, setState: noop, setPalette: noop, setConfig: noop, setQuality: noop, setOccluded: noop,
-    setPointer: noop, resize: noop, start: noop, stop: noop, destroy: noop,
+    setModelColor: () => false, resize: noop, start: noop, stop: noop, destroy: noop,
     isRunning: () => false, status: () => ({ ...st }),
   };
 }
@@ -926,7 +946,7 @@ function noopController(reason) {
  * isRunning() stays false until WebGL2 is available AND a baked mold is loaded.
  */
 export function createHoneycombHead(canvas, { quality = "medium", palette = "obsidianGold", material = AI_HEAD_DEFAULT_MATERIAL, maxFps = 60, hardwareAcceleration = true, reducedMotion = false, cellScale = DEFAULT_CELL_SCALE,
-  primaryColor = null, secondaryColor = null, dotColor = null, glowColor = null, glowIntensity = DEFAULT_GLOW_INTENSITY, breathingWave = true } = {}) {
+  primaryColor = null, secondaryColor = null, dotColor = null, glowColor = null, glowIntensity = DEFAULT_GLOW_INTENSITY, breathingWave = true, modelColor = null } = {}) {
   if (hardwareAcceleration === false) return noopController("hardware-acceleration-off");
   if (reducedMotion === true) return noopController("reduced-motion");
   if (!canvas || typeof canvas.getContext !== "function") return noopController("no-canvas");
@@ -949,10 +969,11 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     primaryColor: hexOrNull(primaryColor), secondaryColor: hexOrNull(secondaryColor),
     dotColor: hexOrNull(dotColor), glowColor: hexOrNull(glowColor), glowIntensity: clampGlow(glowIntensity), breathingWave: breathingWave !== false,
     state: "idle", audio: 0, pool: null, poolMix: 0, speakUntil: 0,
+    modelColor: hexOrNull(modelColor), syncPal: modelSyncPalette(modelColor), // v2.2.2 "Model Sync" (used when palette === "modelSync")
     mold: null, interior: [], expr: null, animator: createHeadAnimator(), center: [0, 0, 0], radius: 1, depthMax: 1,
     want: true, occluded: false, hidden: !!(doc && doc.hidden), lost: false, destroyed: false,
     rafId: 0, lastFrame: 0, t0: 0, fps: 0, frames: 0, fpsT: 0,
-    pointer: [0, 0], yaw: 0, pitch: 0, wakeEnergy: 0, trail: [],
+    yaw: 0, pitch: 0, wakeEnergy: 0, trail: [],
     w: canvas.width || 1, h: canvas.height || 1,
     counts: [0, 0, 0], drawCalls: 0, error: null,
   };
@@ -1043,7 +1064,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   function buildResources() {
     const prog = linkProg(VS, FS);
     const uni = {};
-    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uPointer", "uWake", "uYawTrail", "uPitchTrail", "uBreathingWave",
+    for (const n of ["uViewProj", "uModel", "uCenter", "uScale", "uCellScale", "uEdgeLen", "uDrift", "uTime", "uState", "uAudio", "uDepthMax", "uWake", "uYawTrail", "uPitchTrail", "uBreathingWave",
       "uExprTex", "uExprCount", "uExprScale", "uExprA", "uExprB",
       "uTypeTint", "uTypeIndex", "uAccent", "uRim", "uPool", "uPoolMix", "uLightDir", "uDotColor", "uGlowColor", "uGlowIntensity", "uMaterial"]) uni[n] = gl.getUniformLocation(prog, n);
     const exprTex = typeof gl.createTexture === "function" ? gl.createTexture() : null;
@@ -1187,8 +1208,10 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     try { draw(s.lastT); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
   }
 
+  /** The palette actually drawn: "modelSync" derives it from the active model color, every other preset is fixed. */
+  const activePal = () => (s.palette === "modelSync" ? s.syncPal : HEAD_PALETTES[s.palette]);
   function draw(t) {
-    const pal = HEAD_PALETTES[s.palette];
+    const pal = activePal();
     const nowMs = Date.now();
     const anim = s.animator.step(nowMs, { state: s.state, audio: s.audio, speakingBurst: nowMs < s.speakUntil });
     // Keep head straight face-on (never rotates to chase the mouse cursor); only gentle idle look glances when not speaking.
@@ -1240,7 +1263,6 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.uniform1i(u.uState, anim.speaking ? (STATE_INDEX.speaking ?? 5) : (STATE_INDEX[s.state] ?? 0));
     gl.uniform1f(u.uAudio, anim.speaking ? Math.max(s.audio, anim.talkOpen) : s.audio);
     gl.uniform1f(u.uDepthMax, s.depthMax);
-    gl.uniform2f(u.uPointer, 0, 0);
     gl.uniform2f(u.uWake, Math.max(0.18, s.wakeEnergy), s.yaw);
     gl.uniform4f(u.uYawTrail, s.yaw, tr1.yaw, tr2.yaw, tr3.yaw);
     gl.uniform4f(u.uPitchTrail, s.pitch, tr1.pitch, tr2.pitch, tr3.pitch);
@@ -1262,7 +1284,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.uniform1f(u.uGlowIntensity, s.glowIntensity);
     const matP = (HEAD_MATERIALS[s.material] || HEAD_MATERIALS[AI_HEAD_DEFAULT_MATERIAL]).params;
     gl.uniform4f(u.uMaterial, matP[0], matP[1], matP[2], matP[3]);
-    const tints = typeTints(s.palette, { primaryColor: s.primaryColor, secondaryColor: s.secondaryColor });
+    const tints = typeTints(s.palette, { primaryColor: s.primaryColor, secondaryColor: s.secondaryColor, resolved: pal });
     let calls = 0;
     for (let ti = 0; ti < res.types.length; ti++) {
       const ty = res.types[ti];
@@ -1380,7 +1402,14 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       if (audioLevel !== undefined) s.audio = finite(Number(audioLevel)) ? Math.max(0, Math.min(1, Number(audioLevel))) : 0;
     },
     setPalette(name) { if (HEAD_PALETTES[name]) s.palette = name; },
-    /** Live look: { palette, primaryColor, secondaryColor, dotColor, glowColor ("#rrggbb" or ""/null = preset), glowIntensity 0..1.5, breathingWave }. */
+    /** v2.2.2 "Model Sync": feed the active model's provider color ("#rrggbb"; ""/null = default Amber Gold). Returns true when it changed. */
+    setModelColor(hex) {
+      const next = hexOrNull(hex);
+      if (next === s.modelColor) return false;
+      s.modelColor = next; s.syncPal = modelSyncPalette(next);
+      return true;
+    },
+    /** Live look: { palette, primaryColor, secondaryColor, dotColor, glowColor ("#rrggbb" or ""/null = preset), glowIntensity 0..1.5, breathingWave, modelColor }. */
     setConfig(cfg = {}) {
       const c = cfg && typeof cfg === "object" ? cfg : {};
       if (HEAD_PALETTES[c.palette]) s.palette = c.palette;
@@ -1391,10 +1420,10 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       if ("glowColor" in c) s.glowColor = hexOrNull(c.glowColor);
       if ("glowIntensity" in c) s.glowIntensity = clampGlow(c.glowIntensity, s.glowIntensity);
       if ("breathingWave" in c) s.breathingWave = c.breathingWave !== false;
+      if ("modelColor" in c) api.setModelColor(c.modelColor);
     },
     setQuality(q) { if (HEAD_QUALITY[q] && q !== s.quality) { s.quality = q; try { if (res) uploadInstances(); } catch (err) { s.error = String(err && err.message || err); } } },
     setOccluded(b) { s.occluded = !!b; refresh(); },
-    setPointer(nx, ny) { s.pointer = [Math.max(-1, Math.min(1, Number(nx) || 0)), Math.max(-1, Math.min(1, Number(ny) || 0))]; },
     resize(w, h, dpr = 1) {
       const r = Math.max(0.5, Math.min(3, Number(dpr) || 1));
       const nextW = Math.max(1, Math.round((Number(w) || 1) * r));
@@ -1436,6 +1465,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       quality: s.quality, palette: s.palette, material: s.material, state: s.state, fps: s.fps, cellScale: s.cellScale,
       primaryColor: s.primaryColor, secondaryColor: s.secondaryColor,
       dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave,
+      modelColor: s.modelColor, colors: (({ base, accent, rim }) => ({ base: [...base], accent: [...accent], rim: [...rim] }))(activePal()),
       cellCount: (s.mold ? s.mold.cells.length : 0) + s.interior.length, interiorCount: s.interior.length, drawnCells: s.counts.slice(), drawCalls: s.drawCalls, error: s.error,
     }),
   };
@@ -1499,15 +1529,17 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     material: HEAD_MATERIALS[o.material] ? o.material : AI_HEAD_DEFAULT_MATERIAL,
     primaryColor: hexOrNull(o.primaryColor), secondaryColor: hexOrNull(o.secondaryColor),
     dotColor: hexOrNull(o.dotColor), glowColor: hexOrNull(o.glowColor), glowIntensity: clampGlow(o.glowIntensity), breathingWave: o.breathingWave !== false,
-    state: HEAD_STATES.includes(o.state) ? o.state : "idle", audio: 0, pointer: [0, 0], speakUntil: 0,
+    state: HEAD_STATES.includes(o.state) ? o.state : "idle", audio: 0, speakUntil: 0, modelColor: hexOrNull(o.modelColor),
     animator2d: createHeadAnimator(), anim2dTimer: 0, fade2dRaf: 0, expr2dFrame: "neutral", preloaded2d: new Map(), last2dTone: null,
     layer: null, wrap2d: null, img: null, imgBack: null, canvas: null, head: null, ro: null, io: null, gen: 0, disposed: false, fallbackReason: null,
   };
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   const rendererPalette = () => (HEAD_PALETTES[s.palette] ? s.palette : AI_HEAD_DEFAULT_PALETTE);
-  const imageSrc = () => o.imageUrl || headImageFor(s.palette, s.glowColor || s.dotColor);
-  const expr2dSrc = (frame) => (o.imageUrl ? o.imageUrl : headExpressionUrl(s.palette, frame, s.glowColor || s.dotColor));
-  const look = () => ({ palette: rendererPalette(), material: s.material, primaryColor: s.primaryColor, secondaryColor: s.secondaryColor, dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave });
+  // "Model Sync" with a known model color picks the 2D render nearest that color (explicit dot / glow colors still win).
+  const toneOf = () => (s.palette === "modelSync" && s.modelColor && !s.glowColor && !s.dotColor ? [null, modelSyncPalette(s.modelColor).modelColor] : [s.palette, s.glowColor || s.dotColor]);
+  const imageSrc = () => o.imageUrl || headImageFor(...toneOf());
+  const expr2dSrc = (frame) => (o.imageUrl ? o.imageUrl : headExpressionUrl(toneOf()[0], frame, toneOf()[1]));
+  const look = () => ({ palette: rendererPalette(), material: s.material, primaryColor: s.primaryColor, secondaryColor: s.secondaryColor, dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave, modelColor: s.modelColor });
   function preload2dFrames() {
     if (o.imageUrl || reducedMotion()) return;
     const ImgCtor = view?.Image || (typeof Image === "function" ? Image : null);
@@ -1784,9 +1816,13 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
       s.audio = finite(v) ? Math.max(0, Math.min(1, v)) : 0;
       s.head?.setState(s.state, { audioLevel: s.audio });
     },
-    setPointer(nx, ny) {
-      s.pointer = [Math.max(-1, Math.min(1, Number(nx) || 0)), Math.max(-1, Math.min(1, Number(ny) || 0))];
-      s.head?.setPointer(s.pointer[0], s.pointer[1]);
+    /** v2.2.2 "Model Sync": the active model/provider color ("#rrggbb"; ""/null = default Amber Gold). */
+    setModelColor(hex) {
+      const next = hexOrNull(hex);
+      if (s.disposed || next === s.modelColor) return false;
+      s.modelColor = next;
+      applyLook();
+      return true;
     },
     speakFor(durationMs = 2800) {
       if (s.disposed) return;
@@ -1797,7 +1833,7 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     getMode: () => s.mode,
     status: () => ({
       mode: s.mode, requested: s.requested, palette: s.palette, material: s.material, state: s.state, expr2d: s.expr2dFrame, fallbackReason: s.fallbackReason,
-      primaryColor: s.primaryColor, secondaryColor: s.secondaryColor,
+      primaryColor: s.primaryColor, secondaryColor: s.secondaryColor, modelColor: s.modelColor,
       dotColor: s.dotColor, glowColor: s.glowColor, glowIntensity: s.glowIntensity, breathingWave: s.breathingWave, image: s.img ? s.img.getAttribute("src") : null,
       mounted: !!s.layer, renderer: s.head ? s.head.status() : null,
     }),

@@ -24,7 +24,8 @@ import * as CI from "../server/chat_import.mjs";
 import { startServer, runGit } from "../server/index.mjs";
 import * as runners from "../server/runners.mjs";
 import { DEFAULT_PROVIDER_COLORS } from "../server/appearance.mjs";
-import { PROVIDER_COLORS } from "../web/api.js";
+import { PROVIDER_COLORS, setProviderMeta } from "../web/api.js";
+import { providerMetaPayload } from "../server/providers_meta.mjs";
 import { DEFAULT_PROVIDER_COLORS as WEB_COLORS } from "../web/customizer.js";
 import { filterSkills, parseEnvLines, syncPluginStyles } from "../web/extensions_panel.js";
 import { filterChats, sourceCounts } from "../web/chat_import_modal.js";
@@ -689,6 +690,7 @@ describe("Extensions UI + GET /api/extensions", () => {
 // ============================================================ 4. qwen color + version
 describe("4. Qwen cyan + version 1.2.15", () => {
   test("qwen is cyan #06b6d4 everywhere (distinct from codex #10b981)", () => {
+    setProviderMeta(providerMetaPayload()); // v2.2.2 SET-05: one server table feeds the web maps
     for (const map of [DEFAULT_PROVIDER_COLORS, WEB_COLORS, PROVIDER_COLORS]) { assert.equal(map.qwen, "#06b6d4"); assert.equal(map.codex, "#10b981"); }
   });
   test("version synced in package.json, tauri.conf.json, Cargo.toml; this suite is part of npm test", () => {

@@ -215,8 +215,10 @@ describe("v1.2.34 real headless Chrome: Quick Launch bar + Auto-hide", { skip: B
     }
     assert.equal(demo.app.store.getQuickLaunch().dock, "app-right");
   });
-  test("dragging the grip docks the bar where it is dropped", async () => {
-    const g = await rect(".ql-grip"); const p = await rect(CHAT);
+  test("dragging the bar's empty space (no ⋮⋮ grip) docks the bar where it is dropped", async () => {
+    assert.equal(await rect(".ql-grip"), null, "no visible grip");
+    const q = await rect("#quickLaunch .ql-bar"); const p = await rect(CHAT);
+    const g = { l: q.r - 6, t: q.b - 6, w: 4, h: 4 }; // the bar's own empty corner (right end / bottom end)
     await page.hoverAt(g.l + g.w / 2, g.t + g.h / 2); await page.mouse("mousePressed", g.l + g.w / 2, g.t + g.h / 2);
     await page.mouse("mouseMoved", p.l + p.w / 2, p.b - 150); await page.mouse("mouseMoved", p.l + p.w / 2, p.b - 60); assert.ok(await rect(".ql-drop"), "drop preview");
     await page.mouse("mouseReleased", p.l + p.w / 2, p.b - 60, { buttons: 0 }); await sleep(400);

@@ -126,31 +126,6 @@ export function editState(target, win = globalThis.window) {
  * separator), `wrap(items, providerEl, event, selector)` may decorate a provider's items (e.g. a "Panel ›" submenu),
  * and `fallback(target, event)` supplies the menu when no provider matched (panel body / top bar / nothing).
  */
-/** Serialize normalized menu items for the native floating popup window and collect id -> action callbacks. */
-export function serializeMenuItems(items, actions = new Map(), prefix = "") {
-  const out = [];
-  (Array.isArray(items) ? items : []).forEach((it, i) => {
-    if (isSep(it)) { out.push({ separator: true }); return; }
-    const id = prefix ? `${prefix}.${i}` : String(i);
-    const hasSub = Array.isArray(it.submenu) && it.submenu.length > 0;
-    if (!hasSub && !it.disabled && typeof it.action === "function") actions.set(id, it.action);
-    out.push({
-      id: hasSub ? null : id,
-      label: String(it.label || ""),
-      icon: it.icon ? String(it.icon) : null,
-      hint: it.hint ? String(it.hint) : null,
-      color: /^#[0-9a-f]{6}$/i.test(it.color || "") ? it.color : null,
-      separator: false,
-      danger: Boolean(it.danger),
-      disabled: Boolean(it.disabled),
-      checked: Boolean(it.checked),
-      strong: Boolean(it.strong),
-      submenu: hasSub ? serializeMenuItems(it.submenu, actions, id).items : [],
-    });
-  });
-  return { items: out, actions };
-}
-
 /** Flat wire items for one menu level (used by the dual-surface Browser Shadow DOM mirror). */
 export function serializeLevelItems(items) {
   const out = [];
@@ -463,7 +438,7 @@ export function createContextMenu({ doc = document, win = window, onError = (e) 
   return {
     /** Add a provider: build(element, event) -> items (falsy / [] = fall through to the next provider). */
     register(selector, build) { providers.push({ selector, build }); return this; },
-    open, openOverlay: open, close, get isOpen() { return isOpen(); },
+    open, close, get isOpen() { return isOpen(); },
     /** v1.2.5: the items a right-click on `target` would show (tests / keyboard callers). */
     itemsFor: (target, e = {}) => resolve(target, e)[0],
     get selectors() { return providers.map((p) => p.selector); },

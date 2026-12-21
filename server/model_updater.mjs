@@ -25,7 +25,7 @@ export const MODELS_CACHE_FILE = "models_catalog_cache.json";
 export const MODELS_CACHE_MAX_BYTES = 1024 * 1024;
 export const MAX_MODELS_PER_PROVIDER = 40;
 export const BYOK_MAX_MODELS = 12;
-/** "" = no built-in repository (matches the v1.2.5 updater; Settings › Profile, Data & Sync or HIVEMIND_UPDATE_REPO). */
+/** "" = no built-in repository (matches the v1.2.5 updater; Settings › Profile & Updates; tests pass `repo` explicitly). */
 export const DEFAULT_MODELS_REPO = "";
 
 /** The provider seats a catalog may describe (every CLI seat; local servers are discovered live). */

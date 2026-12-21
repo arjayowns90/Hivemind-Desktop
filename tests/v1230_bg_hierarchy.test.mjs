@@ -104,16 +104,21 @@ describe("v1.2.30 (b) Chat -> Project -> Global background precedence", () => {
     assert.equal(projectBgSummary("p2", S), "Custom image"); assert.equal(projectBgSummary("p3", S), "None (solid)"); assert.equal(projectBgSummary("p4", S), "Global");
     assert.equal(WEB_DEFAULT_SLIDESHOW.includeSubfolders, true); assert.equal(DEFAULT_SLIDESHOW.includeSubfolders, true);
   });
-  test("right-click Background ▸ on a chat: This chat / This project (<name>) / Main Chat / Global / settings; clears only when set", () => {
+  test("right-click Background ▸ on a chat: ONE clean picker + Clear (only when set) + settings, like every sidebar", () => {
     let settings = {}; let ctx = { threadId: "t1", projectId: "p1", projectName: "Starfall" };
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => settings, getChatContext: () => ctx, doc: { addEventListener() {}, body: { dataset: {} }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] } });
     const labels = (id = "chat") => panelMenu(id, { panelBackground: (x) => bg.menu(x), paneState: () => ({}) })[0].submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label);
-    const MAIN = ["Main Chat: Select image or folder…"];
-    assert.deepEqual(labels(), ["This chat: Select image or folder…", "This project (Starfall): Select image or folder…", ...MAIN, "Background settings…"]);
-    settings = { threadBackgrounds: { t1: { mode: "none" } }, projectBackgrounds: { p1: { mode: "none" } }, zoneBackgrounds: { main_chat: { mode: "none" } } };
-    assert.ok(labels().includes("Clear this chat background") && labels().includes("Clear project background") && labels().includes("Clear Main Chat background"));
+    assert.deepEqual(labels(), ["Select image or folder…", "Background settings…"]);
+    settings = { threadBackgrounds: { t1: { mode: "none" } }, projectBackgrounds: { p1: { mode: "none" } } };
+    assert.deepEqual(labels(), ["Select image or folder…", "Background settings…"], "per-chat / per-project overrides live in Settings, not the menu");
+    settings = { zoneBackgrounds: { main_chat: { mode: "none" } } };
+    assert.deepEqual(labels(), ["Select image or folder…", "Clear background", "Background settings…"]);
     ctx = { threadId: "t5", projectId: null, projectName: "" }; settings = {};
-    assert.deepEqual(labels("chat:t5"), ["This chat: Select image or folder…", ...MAIN, "Background settings…"], "no project -> no project items");
+    assert.deepEqual(labels("chat:t5"), ["Select image or folder…", "Background settings…"]);
+    // per-chat + per-project controls stay reachable in Settings › Background
+    ctx = { threadId: "t1", threadTitle: "Boss fight", projectId: "p1", projectName: "Starfall" };
+    const html = bg.settingsHtml();
+    assert.match(html, /data-bg-thread/); assert.match(html, /data-thbg-img="t1"/); assert.match(html, /Boss fight/); assert.match(html, /data-bg-projects/);
     assert.equal(bg.menu("bees"), null, "no Background menu when panel has no resolved sidebar zone");
   });
   test("server validation: scoped maps, ids, reset to the next level, bounded, lenient migration, allowed folders", () => {
@@ -380,7 +385,8 @@ describe("v1.2.30 (e) headless Chrome 1440×900 ship proof", { skip: BROWSER ? f
     await page.hoverAt(pos.x, pos.y);
     await page.waitFor(`document.querySelectorAll(".ctx-menu").length >= 2`, 5000);
     const sub = JSON.parse(await page.evaluate(`JSON.stringify([...document.querySelectorAll(".ctx-menu")][1].innerText)`));
-    for (const l of ["This chat: Select image or folder…", "This project (starfall-game): Select image or folder…", "Clear project background", "Background settings…"]) assert.ok(sub.includes(l), l);
+    for (const l of ["Select image or folder…", "Background settings…"]) assert.ok(sub.includes(l), l);
+    assert.ok(!/This chat:|This project/.test(sub), "chat right-click shows ONE clean picker");
     await sleep(300);
     if (PROOF_DIR) { fs.mkdirSync(PROOF_DIR, { recursive: true }); await page.screenshot(path.join(PROOF_DIR, "v1230_final_ship_proof.png")); }
     assert.deepEqual(page.errors, []);

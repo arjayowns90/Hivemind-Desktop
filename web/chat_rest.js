@@ -3,13 +3,13 @@
 // Rest height: on a tall chat view the newest message no longer snaps down right above the composer. When the chat is
 // pinned to its end, the content end rests CHAT_REST_FRAC (40 %) of the chat view's height above the composer, and the
 // bottom cushion (#chatList padding-bottom, set as --chat-cushion) is sized from the real scroller height (no 460 px cap,
-// so tall windows get the same room as short ones). Short views (< CHAT_TALL_MIN_PX) keep the old 16 px gap.
+// so tall windows get the same room as short ones). v2.3: no minimum-height cutoff - the 40 % rest gap applies at ANY
+// pane height (an unmeasured / zero-height scroller keeps the 16 px end gap).
 //
 // Scroll memory: each thread remembers the message at the top of the view plus the offset into it ({ mi, off }), in
 // localStorage. A thread with no entry (or one left at its end) opens at the rest position.
 
 export const CHAT_REST_FRAC = 0.4;
-export const CHAT_TALL_MIN_PX = 560;
 export const CHAT_CUSHION_FRAC = 0.65; // 25 % of the view stays scrollable below the rest pin (v1.2.29 room kept)
 export const CHAT_CUSHION_MIN_PX = 220;
 export const CHAT_END_GAP_PX = 16;
@@ -21,10 +21,9 @@ export const CHAT_END_GAP_PX = 16;
  */
 export function chatRestMetrics(h) {
   const height = Math.max(0, Number(h) || 0);
-  const tall = height >= CHAT_TALL_MIN_PX;
-  const restGap = tall ? Math.round(height * CHAT_REST_FRAC) : CHAT_END_GAP_PX;
+  const restGap = height > 0 ? Math.round(height * CHAT_REST_FRAC) : CHAT_END_GAP_PX;
   const cushion = Math.max(CHAT_CUSHION_MIN_PX, Math.round(height * CHAT_CUSHION_FRAC), restGap + CHAT_END_GAP_PX);
-  return { cushion, restGap, tail: Math.max(0, cushion - restGap), tall };
+  return { cushion, restGap, tail: Math.max(0, cushion - restGap) };
 }
 
 export const CHAT_SCROLL_KEY = "hmd_chat_scroll";

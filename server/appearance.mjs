@@ -24,8 +24,9 @@ export const FONTS = Object.freeze(["system", "inter", "mono"]);
 export const DENSITIES = Object.freeze(["compact", "balanced", "cozy"]);
 export const SEASON_MODES = Object.freeze(["off", "winter", "spring", "summer", "autumn"]);
 /** Providers with a user-pickable bar color (local = every local model server). */
-export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
-export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
+// v2.2.2 SET-05: provider colors have ONE source (server/providers_meta.mjs); re-exported for existing importers.
+export { DEFAULT_PROVIDER_COLORS, PROVIDER_COLOR_KEYS } from "./providers_meta.mjs";
+import { PROVIDER_COLOR_KEYS } from "./providers_meta.mjs";
 /** Defaults of earlier versions: a stored value equal to one of these follows the current default instead. */
 export const LEGACY_DIVIDER_DEFAULTS = Object.freeze(["#262a33"]);
 export const APPEARANCE_RANGES = Object.freeze({ dividerWidth: [1, 4], panelAlpha: [0, 100], panelBlur: [0, 24], bgDim: [0, 90], scale: [85, 120], chatBackdropOpacity: [0, 100], chatBackdropFeather: [12, 80], chatBackdropWidth: [0, 100] });

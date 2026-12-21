@@ -156,7 +156,7 @@ describe("v1.3.19 trimmed context-sensitive Background right-click menus", () =>
     assert.equal(bg.menu("protocol"), null, "non-zone centre panel has no Background submenu");
   });
 
-  test("chat menu unifies image/folder picker and omits Global and None (solid)", () => {
+  test("chat menu is ONE clean picker (same shape as the sidebar menu) and omits Global and None (solid)", () => {
     const root = fakeDock();
     const bg = createBackgrounds({
       api: async () => ({}),
@@ -165,10 +165,7 @@ describe("v1.3.19 trimmed context-sensitive Background right-click menus", () =>
       doc: fakeDoc(root),
     });
     const labels = bg.menu("chat").submenu.filter((x) => x !== "-" && !x.hidden).map((x) => x.label);
-    assert.ok(labels.includes("This chat: Select image or folder…"));
-    assert.ok(labels.includes("This project (Demo): Select image or folder…"));
-    assert.ok(labels.includes("Main Chat: Select image or folder…"));
-    assert.ok(labels.includes("Background settings…"));
+    assert.deepEqual(labels, ["Select image or folder…", "Background settings…"]);
     assert.ok(!labels.some((l) => /Global:|Set slideshow folder|None \(solid\)/i.test(l)), `unexpected legacy chat items: ${labels.join(", ")}`);
   });
 

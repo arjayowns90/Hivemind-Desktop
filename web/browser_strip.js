@@ -48,7 +48,7 @@ export function stripItems(s, { esc, live = null, canMute = false, withToken = n
 
 /** host: the .br-tabs element. on: { activate(id), close(id), add(), mute(id), toggleGroup(id), move(id, index, groupId) }. */
 export function createTabStrip(host, { esc, getState, on, withToken = null }) {
-  host.innerHTML = '<span class="br-strip-grip" data-br-strip-drag="tabs" data-tip="Drag to move or stack row" aria-label="Drag Tabs strip">⋮⋮</span><div class="br-tablist"></div><button type="button" class="br-newtab" data-brt="new" aria-label="New tab" data-tip="New tab">+</button>';
+  host.innerHTML = '<div class="br-tablist"></div><button type="button" class="br-newtab" data-brt="new" aria-label="New tab" data-tip="New tab">+</button>';
   const list = host.querySelector(".br-tablist"); const els = new Map(); let shownActive = null; let drag = null; let dragged = false;
   const isVertical = () => host.dataset.orient === "vertical";
 

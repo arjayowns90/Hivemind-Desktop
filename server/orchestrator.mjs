@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL } from "./router.mjs";
-import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName } from "./state_store.mjs";
+import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT } from "./runners.mjs";
@@ -21,6 +21,27 @@ import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
+
+/** v2.3 whole-plan Start Work (WRK-12): hard caps on one wave before the plan run stops and asks the user. */
+export const PLAN_RUN_MAX_ATTEMPTS = 3;
+export const PLAN_RUN_MAX_ZERO_PASSES = 2;
+/** Turn results that mean "stopped" (user Stop, Send now interrupt, END NOW) rather than a failed turn. */
+const PLAN_RUN_STOP_REASONS = new Set(["stopped", "all_stopped", "end_now"]);
+
+/**
+ * The ONE wave prompt used by every whole-plan entry point (Start button, Start Work timer, auto-advance).
+ * wave: { title, done, total }; index / count: the wave's 0-based position among planned.md's waves.
+ */
+export function planRunPrompt({ wave, attempt = 1, index = 0, count = 1 } = {}) {
+  const title = String(wave?.title || "next wave").trim();
+  const done = Number(wave?.done) || 0; const total = Number(wave?.total) || 0;
+  const open = Math.max(0, total - done);
+  const where = count > 1 ? `wave ${index + 1} of ${count}` : "the open wave";
+  const head = attempt > 1
+    ? `Start Work (whole plan): continue ${where} in planned.md: ${title} (pass ${attempt} of ${PLAN_RUN_MAX_ATTEMPTS}, ${open} item${open === 1 ? "" : "s"} still open).`
+    : `Start Work (whole plan): run ${where} in planned.md: ${title} (${done}/${total} done).`;
+  return `${head} Finish its open checklist items and tick each one in planned.md as it is done. Hivemind starts the next open wave automatically when this turn ends cleanly.`;
+}
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -892,6 +913,8 @@ export class Orchestrator {
   #handoffBoard = createHandoffNoteBoard();
   get claimRegistry() { return this.#claimRegistry; }
   get handoffBoard() { return this.#handoffBoard; }
+  /** v2.3: alias of handoffBoard for the /api/v2/notes route (server/v2_routes.mjs noteBoard). */
+  get noteBoard() { return this.#handoffBoard; }
 
   /** v2.0.0 Int 5A: matching handoff notes for this worker as an untrusted, marker-neutralized block ("" when none). */
   handoffNotesBlock(workerId, { threadId = null, item = null } = {}) {
@@ -934,7 +957,9 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null }) {
+    // v2.3 WRK-12: readPlanned(projectId) -> { exists, waves: [{ title, done, total }] } | null (the server's planned.md reader)
+    this.readPlanned = typeof readPlanned === "function" ? readPlanned : null;
     // v1.2.34: endNow(reason) - the server's full END NOW (latch, stop turns, kill processes); used when the user types it
     this.endNowHook = typeof endNow === "function" ? endNow : null;
     // v1.2.24: max consecutive FULL TILT Queen auto-rework rounds per user turn (0 disables auto-rework).
@@ -1220,6 +1245,7 @@ export class Orchestrator {
     for (const t of turns) t.stopped = true;
     if (this.messageQueues.get(threadId)?.length) { this.heldQueues.add(threadId); this.protocolHeldQueues.delete(threadId); } // v1.2.29: a user Stop hold outlives a Start timer
     this.quotaPaused.delete(threadId); // v1.2.26 audit: a stopped thread must never be auto-resumed at the next quota reset
+    this.clearPlanRunForThread(threadId); // v2.3 WRK-12: an explicit chat Stop ends the whole-plan run completely
     const ids = new Set(this.queenRunsOf(threadId));
     for (const w of this.store.state?.workers || []) {
       if (w?.threadId !== threadId) continue;
@@ -3252,8 +3278,10 @@ export class Orchestrator {
   async decide(threadId, decision, id) {
     const turn = this.beginTurn(threadId);
     this.markBusy(threadId, 1);
-    try { return await this.decideTurn(threadId, decision, id, turn); }
-    finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); }
+    const exit = { turn, result: null, error: null };
+    try { exit.result = await this.decideTurn(threadId, decision, id, turn); return exit.result; }
+    catch (e) { exit.error = e; throw e; }
+    finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); this.planTurnExit(threadId, exit); }
   }
 
   /** v1.2.15: a running turn of a thread ({ stopped } is set by the chat-box Stop). */
@@ -3400,6 +3428,137 @@ export class Orchestrator {
    * Entry point for a user chat message. v1.2.5: the thread is marked busy for the whole Queen turn (plan, workers,
    * review), and the next queued message is dispatched as soon as it finishes.
    */
+  // ------------------------------------------------ v2.3 whole-plan Start Work (WRK-12)
+
+  /** planned.md waves of a project ([{ title, done, total }]), [] when the file is missing, null when unreadable. */
+  planWaves(projectId) {
+    if (!this.readPlanned) return null;
+    try {
+      const p = this.readPlanned(projectId);
+      if (!p) return null;
+      return (Array.isArray(p.waves) ? p.waves : []).map(({ title, done, total }) => ({ title: String(title || ""), done: Number(done) || 0, total: Number(total) || 0 }));
+    } catch { return null; }
+  }
+
+  /** Which card (if any) is waiting for the user on this thread: "plan" | "question" | "permission" | null. */
+  pendingCard(threadId) {
+    if (this.store.getThread(threadId)?.pendingApproval) return "plan";
+    if (this.hasPendingQuestions(threadId)) return "question";
+    if (this.hasPendingPermissions(threadId)) return "permission";
+    return null;
+  }
+
+  planNotice(threadId, text, status) {
+    try { this.store.addMessage(threadId, { role: "system", text, meta: { planRun: status } }); } catch { /* notice only */ }
+  }
+
+  /** Explicit chat Stop / thread gone: drop the thread's plan run completely. */
+  clearPlanRunForThread(threadId) {
+    const run = this.store.planRunForThread?.(threadId);
+    if (!run) return false;
+    try { this.store.setPlanRun(run.projectId, null); } catch { /* best effort */ }
+    return true;
+  }
+
+  /**
+   * The ONE entry point for whole-plan Start Work (Start button and Start Work timer). Re-reads planned.md, finds the
+   * first open wave, picks (or creates) the project's thread and submits the wave prompt; the plan run then
+   * auto-advances wave by wave at turn exit (planTurnExit) behind the WRK-12 safety gates.
+   */
+  startPlanRun({ projectId = null, threadId = null, source = "button" } = {}) {
+    const project = this.store.getProject(projectId || this.store.state?.activeProjectId);
+    if (!project) return { ok: false, reason: "no_project", message: "Open a project with a planned.md first." };
+    const proto = this.store.getProtocol();
+    if (!["normal", "full_tilt"].includes(proto)) return { ok: false, reason: "protocol", message: `Start Work needs Normal or Full Tilt (now ${proto}).` };
+    const waves = this.planWaves(project.id);
+    if (waves == null) return { ok: false, reason: "unreadable", message: "planned.md could not be read." };
+    const index = waves.findIndex((w) => w.done < w.total);
+    const prev = this.store.getPlanRun(project.id);
+    if (index < 0) {
+      if (prev?.active) this.store.setPlanRun(project.id, { ...prev, active: false, status: "completed", reason: "" });
+      return { ok: false, reason: "no_open_wave", message: "Every wave in planned.md is already checked off." };
+    }
+    const open = waves[index];
+    const sameProject = (t) => (t && !t.archived && (t.projectId || null) === project.id ? t : null);
+    let th = sameProject(threadId ? this.store.getThread(threadId) : null) || sameProject(prev ? this.store.getThread(prev.threadId) : null);
+    if (!th) {
+      th = this.store.state.threads.filter((x) => x && x.projectId === project.id && !x.importedFrom && !x.scheduledTaskId && !x.archived)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+    }
+    if (!th) th = this.store.addThread({ projectId: project.id, title: `Start Work: ${open.title}`.slice(0, 60) });
+    const base = { projectId: project.id, threadId: th.id, active: true, currentWaveTitle: open.title, attemptsOnWave: 1, zeroProgressPasses: 0, lastDone: open.done, lastOpenCount: open.total - open.done, startedAt: Date.now(), reason: "" };
+    const out = { ok: true, threadId: th.id, wave: open.title, source };
+    const card = this.pendingCard(th.id);
+    if (card) {
+      const planRun = this.store.setPlanRun(project.id, { ...base, status: "waiting", reason: `waiting for your answer on the ${card} card` });
+      return { ...out, started: false, waiting: card, planRun, message: `Start Work armed — waiting for you to resolve the ${card} card first` };
+    }
+    if (this.isThreadBusy(th.id) || this.hasQueued(th.id) || this.updateHold) {
+      const planRun = this.store.setPlanRun(project.id, { ...base, status: "running" });
+      return { ...out, started: false, armed: true, planRun, message: `Start Work armed — “${open.title}” follows when the current turn finishes` };
+    }
+    const planRun = this.store.setPlanRun(project.id, { ...base, status: "running" });
+    const sub = this.submitMessage(th.id, { text: planRunPrompt({ wave: open, attempt: 1, index, count: waves.length }), meta: { planRun: true } });
+    return { ...out, started: !sub.queued, queued: Boolean(sub.queued), planRun, message: `Start Work: running every open wave in planned.md, starting with “${open.title}”` };
+  }
+
+  /** Turn-exit hook (handleMessage / decide finally). Never throws. */
+  planTurnExit(threadId, exit = {}) {
+    try { return this.advancePlanRun(threadId, exit); } catch (e) {
+      this.emit("error", { threadId, error: `plan run: ${String(e?.message || e)}` });
+      return { action: "error" };
+    }
+  }
+
+  /**
+   * WRK-12 auto-advance. Runs when a turn on a thread with an armed plan run ends. Advances ONLY when the protocol is
+   * Normal / Full Tilt, the turn ended cleanly (not stopped, not an error), no plan / question / permission card waits,
+   * the thread is not quota-paused and no update hold is active. Stops after PLAN_RUN_MAX_ZERO_PASSES passes in a row
+   * without checklist progress or PLAN_RUN_MAX_ATTEMPTS attempts on one wave.
+   */
+  advancePlanRun(threadId, { turn = null, result = null, error = null } = {}) {
+    const run = this.store.planRunForThread?.(threadId);
+    if (!run || !run.active || !PLAN_RUN_ARMED.includes(run.status)) return { action: "none" };
+    const save = (patch) => this.store.setPlanRun(run.projectId, { ...run, ...patch });
+    const stop = (status, why, text) => { save({ active: false, status, reason: why }); this.planNotice(threadId, text, status); return { action: status, reason: why }; };
+    const proto = this.store.getProtocol();
+    if (proto === "end_now") { this.store.setPlanRun(run.projectId, null); return { action: "cleared", gate: "end_now" }; }
+    if (proto === "wind_down") { save({ status: "paused", reason: "Wind Down - click Start to continue" }); return { action: "paused", gate: "wind_down" }; }
+    if (proto !== "normal" && proto !== "full_tilt") return { action: "held", gate: "protocol" };
+    if (this.updateHold || result?.held === "update" || result?.reason === "update_pending") return { action: "held", gate: "update" };
+    if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)) return { action: "held", gate: "stopped" };
+    if (error || result?.ok === false) {
+      const why = oneLine(String(error?.message || error || result?.error || result?.reason || "the turn failed"), 160);
+      return stop("stopped", `error: ${why}`, `Start Work stopped: the last turn ended with an error (${why}). Fix it, then click Start to continue the plan.`);
+    }
+    if (this.isThreadBusy(threadId) || this.hasQueued(threadId) || this.activeWorkerCount(threadId) > 0) return { action: "deferred" };
+    if (!this.store.getThread(threadId)) { this.store.setPlanRun(run.projectId, null); return { action: "cleared", gate: "thread" }; }
+    const card = this.pendingCard(threadId);
+    if (card) {
+      if (run.status !== "waiting") {
+        save({ status: "waiting", reason: `waiting for your answer on the ${card} card` });
+        this.planNotice(threadId, `Start Work is waiting for you: resolve the ${card === "plan" ? "plan approval" : card} card above and the plan continues on its own.`, "waiting");
+      }
+      return { action: "waiting", gate: card };
+    }
+    if (this.quotaPaused.has(threadId)) { if (run.status !== "quota_paused") save({ status: "quota_paused", reason: "quota cap - resumes at the next reset" }); return { action: "waiting", gate: "quota" }; }
+    const waves = this.planWaves(run.projectId);
+    if (waves == null) return stop("stopped", "planned.md unreadable", "Start Work stopped: planned.md could not be read.");
+    const index = waves.findIndex((w) => w.done < w.total);
+    if (index < 0) return stop("completed", "", `Start Work complete: every wave in planned.md is checked off (${waves.length} wave${waves.length === 1 ? "" : "s"}).`);
+    const open = waves[index];
+    let patch;
+    if (open.title === run.currentWaveTitle) {
+      const zero = open.done > run.lastDone ? 0 : run.zeroProgressPasses + 1;
+      if (zero >= PLAN_RUN_MAX_ZERO_PASSES) return stop("stopped", "no checklist progress", `Start Work stopped: ${zero} passes in a row on “${open.title}” ticked no checklist items in planned.md. Check the wave, then click Start to try again.`);
+      if (run.attemptsOnWave >= PLAN_RUN_MAX_ATTEMPTS) return stop("stopped", "attempt cap", `Start Work stopped: “${open.title}” is still open after ${run.attemptsOnWave} attempts (${open.done}/${open.total} done). Check the wave, then click Start to try again.`);
+      patch = { attemptsOnWave: run.attemptsOnWave + 1, zeroProgressPasses: zero };
+    } else patch = { attemptsOnWave: 1, zeroProgressPasses: 0 };
+    save({ ...patch, active: true, status: "running", currentWaveTitle: open.title, lastDone: open.done, lastOpenCount: open.total - open.done, reason: "" });
+    const sub = this.submitMessage(threadId, { text: planRunPrompt({ wave: open, attempt: patch.attemptsOnWave, index, count: waves.length }), meta: { planRun: true } });
+    return { action: "dispatched", wave: open.title, attempt: patch.attemptsOnWave, queued: Boolean(sub?.queued) };
+  }
+
   async handleMessage(threadId, text, options = {}) {
     if (options.draftToNotes === true) return this.handleMessageTurn(threadId, text, options);
     // v2.1.4 pause-for-update: a turn started meanwhile (scheduler, timers) waits and runs after the restart
@@ -3410,8 +3569,10 @@ export class Orchestrator {
     }
     const turn = this.beginTurn(threadId, { text, options });
     this.markBusy(threadId, 1);
-    try { return await this.handleMessageTurn(threadId, text, options, turn); }
-    finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); }
+    const exit = { turn, result: null, error: null };
+    try { exit.result = await this.handleMessageTurn(threadId, text, options, turn); return exit.result; }
+    catch (e) { exit.error = e; throw e; }
+    finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); this.planTurnExit(threadId, exit); }
   }
 
   /** v1.2.15: end a turn the user stopped (chat-box Stop): nothing more is planned, dispatched or reviewed. */

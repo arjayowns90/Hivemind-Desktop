@@ -258,7 +258,7 @@ describe("v1.3.8 (d) zone UI wiring", () => {
     assert.equal(bg.menu("protocol"), null, "centre panels have no per-card background");
     settings = { zoneBackgrounds: { right_sidebar: { mode: "none" } } };
     assert.ok(labels("bees").includes("Clear background"));
-    assert.ok(labels("chat").includes("Main Chat: Select image or folder…"));
+    assert.deepEqual(labels("chat"), ["Select image or folder…", "Background settings…"], "chat menu: same clean shape as the sidebars");
   });
   test("Settings › Zone Backgrounds lists exactly Left Sidebar, Right Sidebar, Main Chat (no per-card rows)", () => {
     const bg = createBackgrounds({ api: async () => ({}), getSettings: () => ({ zoneBackgrounds: { right_sidebar: { mode: "none" } } }), doc: fakeDoc(null) });

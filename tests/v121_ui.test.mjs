@@ -36,13 +36,14 @@ describe("v1.2.1: Commands strip inline above the chat box, still a movable dock
     assert.ok(F.commandsAttached(F.addPanel(closed, "commands")), "re-open from the Layout menu");
     assert.deepEqual(F.validateTree(back), back);
   });
-  test("markup: inline slot above the composer with ⋮⋮ drag grip + ↗ pop-out; dock engine moves the panel there", () => {
+  test("markup: inline slot above the composer, dragged from its empty space (no ⋮⋮ grip) + ↗ pop-out; dock engine moves the panel there", () => {
     const chat = between(html, 'data-panel="chat"', "<!-- DIFFS -->");
-    for (const s of ['id="cmdDock"', 'id="cmdSlot"', 'data-drag-panel="commands"', "⋮⋮", 'data-popout="commands"', 'data-redock="commands"']) assert.ok(chat.includes(s), s);
+    for (const s of ['id="cmdDock"', 'id="cmdSlot"', 'data-drag-space="commands"', 'data-popout="commands"', 'data-redock="commands"']) assert.ok(chat.includes(s), s);
+    assert.ok(!chat.includes("⋮⋮") && !chat.includes("cmd-grip"), "no visible grip");
     assert.ok(chat.indexOf('id="cmdDock"') < chat.indexOf('id="composer"'), "strip sits above the chat box");
     assert.ok(chat.indexOf('id="chatScroll"') < chat.indexOf('id="cmdDock"'), "between the message stream and the composer");
     assert.match(html, /<div class="dpanel" data-panel="commands"/, "still a real dock panel");
-    assert.ok(dock.includes("attachesCommands(node, i)") && dock.includes("placeInline()") && dock.includes('[data-drag-panel]'));
+    assert.ok(dock.includes("attachesCommands(node, i)") && dock.includes("placeInline()") && dock.includes('[data-drag-panel]') && dock.includes('closest("[data-drag-space]")'));
     assert.match(app, /inlineSlot: \{ host: "chat", wrap: \$\("#cmdDock"\), slot: \$\("#cmdSlot"\) \}/);
     assert.match(css, /\.cmd-dock \{[^}]*height: 28px/, "one slim ~28 px strip");
   });

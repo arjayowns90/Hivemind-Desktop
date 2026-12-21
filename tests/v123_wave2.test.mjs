@@ -103,13 +103,28 @@ describe("v1.2.3 Wave 2: keybinds model", () => {
 });
 
 describe("v1.2.3 Wave 2: settings persisted + validated in state.json", () => {
-  test("fresh state: default keybinds, closeToTray ON, trayNotifications ON, startWithWindows OFF", () => {
+  test("fresh state: default keybinds, closeToTray ON (× hides to tray), trayNotifications ON, startWithWindows OFF", () => {
     const dir = tmp();
     const s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
     assert.deepEqual(s.state.settings.keybinds, K.defaultKeybinds());
     // v1.3.1 GPU design rules: hardwareAcceleration defaults ON (default-off is banned)
     assert.deepEqual(DEFAULT_WINDOW_SETTINGS, { closeToTray: true, trayNotifications: true, startWithWindows: false, hardwareAcceleration: true });
     for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) assert.equal(s.state.settings[k], v, k);
+  });
+  test("closeToTray: existing installs keep ON, missing value defaults ON, and the user's OFF toggle survives reloads", () => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ settings: { style: "minimal", closeToTray: true } }));
+    let s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
+    assert.equal(s.state.settings.closeToTray, true, "an existing install on the ON default is never forced off");
+    s.updateSettings({ closeToTray: false });
+    s.flush();
+    s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
+    assert.equal(s.state.settings.closeToTray, false, "an explicit OFF toggle is kept across restarts");
+    const legacy = tmp();
+    fs.writeFileSync(path.join(legacy, "state.json"), JSON.stringify({ settings: { style: "minimal" } }));
+    assert.equal(new StateStore({ dataDir: legacy, swarmStatePath: path.join(dir, "none.json") }).state.settings.closeToTray, true, "a state file without the key defaults ON");
+    const fresh = new StateStore({ dataDir: tmp(), swarmStatePath: path.join(dir, "none.json") });
+    assert.equal(fresh.state.settings.closeToTray, true);
   });
   test("updateSettings validates strictly and survives a reload; old state files get the defaults", () => {
     const dir = tmp();
@@ -244,7 +259,7 @@ describe("v1.2.3 Wave 2: quick search", () => {
   });
   test("wiring: Ctrl+K palette lists every thread (imported too), project, panel, settings tab", () => {
     const app = read("web", "app.js");
-    for (const s of ["createQuickSearch({", 'kind: "thread"', "imported · ${t.importedFrom}", 'kind: "project"', 'kind: "panel"', "SETTINGS_SECTIONS.map(", 'case "nav.quickSearch": return quickSearch.toggle();']) assert.ok(app.includes(s), s);
+    for (const s of ["createQuickSearch({", 'kind: "thread"', "imported · ${t.importedFrom}", 'kind: "project"', 'kind: "panel"', "settingsSearchIndex().map(", "settings.open(x.sec, { leaf: x.id })", 'case "nav.quickSearch": return quickSearch.toggle();']) assert.ok(app.includes(s), s);
     const qs = read("web", "quick_search.js");
     for (const s of ['"ArrowDown"', '"Enter"', '"Escape"']) assert.ok(qs.includes(s), s);
   });

@@ -112,6 +112,11 @@ export function projectBgSummary(projectId, settings = {}) {
   const o = scopedEntry(settings, "projectBackgrounds", projectId);
   return o ? entrySummary(entryBg("project", o, settings, projectId)) : "Global";
 }
+/** v2.3 Short status of one chat's own Main Chat override for Settings › Background ("Global" when it follows the next level). */
+export function threadBgSummary(threadId, settings = {}) {
+  const o = scopedEntry(settings, "threadBackgrounds", threadId);
+  return o ? entrySummary(entryBg("thread", o, settings, threadId)) : "Global";
+}
 /** Short status of a zone override for the Settings list. */
 export const zoneBgSummary = (zoneId, settings = {}) => entrySummary(effectiveZoneBg(zoneId, settings));
 
@@ -444,10 +449,6 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
     onImageFile: (f) => setZoneImage(zone, f),
     onFolder: (dir) => setZoneFolder(zone, dir),
   });
-  const setScopedMedia = (scope, id, name = "") => pickAndApplyMedia(`Background for ${scopeName(scope, name)}`, {
-    onImageFile: (f) => setScopedImage(scope, id, name, f),
-    onFolder: (dir) => setScopedFolder(scope, id, name, dir),
-  });
 
   // ---- v1.3.x whole-zone backgrounds (left_sidebar / right_sidebar / main_chat)
   async function setZoneImage(zoneId, file = null) {
@@ -509,24 +510,13 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       { label: "Clear background", icon: "↺", hidden: !has, action: () => setZoneMode(zone, "global") },
     ];
   }
-  /** Right-click "Background ▸" on a chat pane: This chat > This project > Main Chat zone (context-sensitive, unified picker). */
+  /** v2.3 Right-click "Background ▸" on a chat pane: the same clean shape as every sidebar menu — ONE picker (Main Chat
+   *  zone), "Clear background" only when set, and "Background settings…". Per-chat and per-project backgrounds live in
+   *  Settings › Appearance › Background ("This Chat Background" / "Project Backgrounds"), so nothing is lost. */
   function chatMenu(paneId) {
-    const s = getSettings() || {};
-    const { threadId = null, projectId = null, projectName = "" } = chatCtx(paneId);
-    const hasChat = Boolean(scopedEntry(s, "threadBackgrounds", threadId));
-    const hasProj = Boolean(scopedEntry(s, "projectBackgrounds", projectId));
-    const hasMain = effectiveZoneBg("main_chat", s).source === "zone";
-    const pn = String(projectName || "Project").slice(0, 40);
+    const { projectId = null } = chatCtx(paneId);
     return { label: "Background", icon: "🖼", submenu: [
-      { label: "This chat: Select image or folder…", icon: "▣", hidden: !threadId, action: () => setScopedMedia("thread", threadId) },
-      { label: "Clear this chat background", icon: "↺", hidden: !hasChat, action: () => setScopedMode("thread", threadId, "global") },
-      ...(projectId ? ["-",
-        { label: `This project (${pn}): Select image or folder…`, icon: "▣", action: () => setScopedMedia("project", projectId, pn) },
-        { label: "Clear project background", icon: "↺", hidden: !hasProj, action: () => setScopedMode("project", projectId, "global", pn) }] : []),
-      "-",
-      { label: "Main Chat: Select image or folder…", icon: "▣", action: () => setZoneMedia("main_chat") },
-      { label: "Clear Main Chat background", icon: "↺", hidden: !hasMain, action: () => setZoneMode("main_chat", "global") },
-      "-",
+      ...zoneItems("main_chat"),
       { label: "Background settings…", icon: "⚙", action: () => openSettings({ focus: projectId ? `project:${projectId}` : "main_chat" }) },
     ] };
   }
@@ -632,6 +622,15 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         <span class="pbg-acts"><button type="button" class="btn sm" data-prbg-img="${esc(p.id)}">Image…</button><button type="button" class="btn sm" data-prbg-folder="${esc(p.id)}">Folder…</button><button type="button" class="btn sm ghost" data-prbg-none="${esc(p.id)}"${on && o.mode === "none" ? " disabled" : ""}>Solid</button><button type="button" class="btn sm ghost" data-prbg-reset="${esc(p.id)}"${on ? "" : " disabled"} title="Back to the Main Chat zone / global background">Reset</button></span></div>`;
     }).join("");
   }
+  /** v2.3 "This Chat Background": the open chat's own override (moved here from the chat right-click menu). */
+  function threadRowHtml(s) {
+    const { threadId = null, threadTitle = "" } = chatCtx("chat");
+    if (!threadId) return `<div class="muted" style="padding:12px 0">Open a chat to give it its own background.</div>`;
+    const o = scopedEntry(s, "threadBackgrounds", threadId); const on = Boolean(o);
+    const name = String(threadTitle || "This chat").slice(0, 60);
+    return `<div class="pbg-row${on ? " on" : ""}" data-thbg-row="${esc(threadId)}"><span class="pbg-name">${esc(name)}</span><span class="pbg-state" title="${esc(on && o.folder ? o.folder : "")}">${esc(threadBgSummary(threadId, s))}</span>
+        <span class="pbg-acts"><button type="button" class="btn sm" data-thbg-img="${esc(threadId)}">Image…</button><button type="button" class="btn sm" data-thbg-folder="${esc(threadId)}">Folder…</button><button type="button" class="btn sm ghost" data-thbg-none="${esc(threadId)}"${on && o.mode === "none" ? " disabled" : ""}>Solid</button><button type="button" class="btn sm ghost" data-thbg-reset="${esc(threadId)}"${on ? "" : " disabled"} title="Back to the project / Main Chat zone / global background">Reset</button></span></div>`;
+  }
   function settingsHtml() {
     const s = getSettings() || {}; const g = slideshowOf(s); const mode = currentMode(s);
     const preset = HANG_PRESETS.some(([v]) => v === g.intervalSec);
@@ -676,6 +675,8 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       </div>
       <div class="set-sec pbg-sec" data-bg-zones>
         <div class="pbg-list" data-zbg-list>${zoneRowsHtml(s)}</div></div>
+      <div class="set-sec pbg-sec" data-bg-thread><h3>This Chat Background</h3><p class="desc">Give only the open chat its own Main Chat image or folder slideshow (it wins over its project and the Main Chat zone).</p>
+        <div class="opt-card"><div class="pbg-list" data-thbg-list>${threadRowHtml(s)}</div></div></div>
       <div class="set-sec pbg-sec" data-bg-projects><h3>Project Backgrounds</h3><p class="desc">Give every chat inside a project the same Main Chat image or folder slideshow (e.g. your game's <b>ConceptArt</b> folder; subfolders included).</p>
         <div class="opt-card"><div class="pbg-list" data-prbg-list>${projectRowsHtml(s)}</div></div></div>`;
   }
@@ -690,6 +691,7 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
         if (hid.size) l.querySelectorAll("[data-zbg-row]").forEach((r) => { r.hidden = hid.has(r.dataset.zbgRow); });
       }
       const pl = q("[data-prbg-list]"); if (pl) pl.innerHTML = projectRowsHtml(getSettings() || {});
+      const tl = q("[data-thbg-list]"); if (tl) tl.innerHTML = threadRowHtml(getSettings() || {});
       c.dispatchEvent(new CustomEvent("hmd:bgredraw"));
     };
     const syncStatus = () => {
@@ -820,11 +822,21 @@ export function createBackgrounds({ api, withToken = (u) => u, getSettings = () 
       else if (b.dataset.prbgReset) await setScopedMode("project", b.dataset.prbgReset, "global", projName(b.dataset.prbgReset));
       redrawPanels();
     });
+    q("[data-thbg-list]")?.addEventListener("click", async (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.thbgImg) await setScopedImage("thread", b.dataset.thbgImg);
+      else if (b.dataset.thbgFolder) {
+        const typed = pickFolder ? null : await askInline(b.closest(".pbg-row"));
+        await setScopedFolder("thread", b.dataset.thbgFolder, "", typed);
+      } else if (b.dataset.thbgNone) await setScopedMode("thread", b.dataset.thbgNone, "none");
+      else if (b.dataset.thbgReset) await setScopedMode("thread", b.dataset.thbgReset, "global");
+      redrawPanels();
+    });
     markGlobal();
     if (focus) {
       const pf = String(focus).startsWith("project:") ? String(focus).slice(8) : null;
       const zf = bgZoneId(focus);
-      const el = focus === "global" ? q("[data-bg-global]") : pf ? [...c.querySelectorAll("[data-prbg-row]")].find((r) => r.dataset.prbgRow === pf) || q("[data-bg-projects]") : zf ? q(`[data-zbg-row="${zf}"]`) : q("[data-bg-zones]");
+      const el = focus === "global" ? q("[data-bg-global]") : focus === "thread" ? q("[data-bg-thread]") : pf ? [...c.querySelectorAll("[data-prbg-row]")].find((r) => r.dataset.prbgRow === pf) || q("[data-bg-projects]") : zf ? q(`[data-zbg-row="${zf}"]`) : q("[data-bg-zones]");
       if (el) { el.classList.add("bg-focus"); setTimeout(() => el.classList.remove("bg-focus"), 2400); }
     }
     return { redraw: () => { redrawPanels(); markGlobal(); } };

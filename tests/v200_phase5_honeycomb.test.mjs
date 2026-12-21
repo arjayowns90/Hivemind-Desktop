@@ -15,13 +15,14 @@ import {
   AI_HEAD_MODES, DEFAULT_CELL_SCALE, AI_HEAD_MOLD_URL, AI_HEAD_EXPRS_URL, AI_HEAD_IMAGE_URL, AI_HEAD_2D_EXPRESSIONS,
   createAiHeadBackdrop, loadHeadMold, loadHeadExprs, clearHeadMoldCache, typeTints,
   MAX_MOLD_CELLS, HEAD_SHADER_SOURCES, AI_HEAD_SIGNATURE_PRESETS, headImageFor, headExpressionUrl,
-  parseExpressionDeltas, createHeadAnimator, glowPercentToIntensity, hexToRgb,
+  parseExpressionDeltas, createHeadAnimator, glowPercentToIntensity, hexToRgb, modelSyncPalette,
   BREATHING_SCALE_TIGHT, BREATHING_SCALE_OPEN, BREATHING_FLOAT, DEFAULT_GLOW_INTENSITY,
 } from "../web/honeycomb_head.js";
 import {
   AI_HEAD_MODES as STORE_MODES, AI_HEAD_PALETTES as STORE_PALETTES, AI_HEAD_PALETTE_CHOICES as STORE_CHOICES, normalizeUiSettings, normalizeAiHeadMode, normalizeAiHeadPalette,
   normalizeAiHeadColor, normalizeAiHeadGlowIntensity, normalizeAiHeadBreathingWave,
 } from "../server/state_store.mjs";
+import { PROVIDER_COLORS as CANON_PROVIDER_COLORS } from "../server/providers_meta.mjs";
 import { findBrowser } from "../scripts/boot_probe.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -257,7 +258,7 @@ test("createHoneycombHead never throws and stays idle without hardware accelerat
     assert.equal(h.status().running, false);
     assert.equal(h.loadMold(goodMold()), true);
     assert.equal(h.isRunning(), false);
-    for (const fn of ["setState", "setPalette", "setConfig", "setQuality", "setOccluded", "setPointer", "resize", "start", "stop", "destroy"]) assert.doesNotThrow(() => h[fn]("idle"));
+    for (const fn of ["setState", "setPalette", "setConfig", "setQuality", "setOccluded", "setModelColor", "resize", "start", "stop", "destroy"]) assert.doesNotThrow(() => h[fn]("idle"));
   }
   assert.equal(createHoneycombHead(fakeCanvas, { hardwareAcceleration: false }).status().reason, "hardware-acceleration-off");
   assert.equal(createHoneycombHead(fakeCanvas, { reducedMotion: true }).status().reason, "reduced-motion");
@@ -302,7 +303,7 @@ test("WebGL2 path: no mold = no-op, mold = exactly 3 instanced draw calls, occlu
     assert.equal(calls.drawArraysInstanced.length, 3, "one draw call per polyhedron type");
     assert.deepEqual(calls.drawArraysInstanced.map((c) => c[3]), [1, 1, 1]);
     assert.equal(h.status().drawCalls, 3);
-    h.setState("speaking", { poolColor: "#33aaff", audioLevel: 0.7 }); h.setPalette("frostWhite"); h.setPointer(0.5, -0.5);
+    h.setState("speaking", { poolColor: "#33aaff", audioLevel: 0.7 }); h.setPalette("frostWhite");
     const beforeResizeDraws = calls.drawArraysInstanced.length;
     h.resize(200, 100, 2);
     assert.equal(canvas.width, 400); assert.equal(canvas.height, 200);
@@ -511,7 +512,7 @@ test("createAiHeadBackdrop: safe no-op without a container", () => {
     const b = createAiHeadBackdrop(bad, { mode: "3d" });
     for (const m of ["off", "2d", "3d", "bogus"]) assert.doesNotThrow(() => b.setMode(m));
     assert.equal(b.getMode(), "off");
-    for (const fn of ["setPalette", "setState", "setAudio", "setPointer", "dispose"]) assert.doesNotThrow(() => b[fn]("idle"));
+    for (const fn of ["setPalette", "setState", "setAudio", "setModelColor", "dispose"]) assert.doesNotThrow(() => b[fn]("idle"));
   }
   assert.deepEqual([...AI_HEAD_MODES], ["off", "2d", "3d"]);
 });
@@ -596,7 +597,6 @@ test("createAiHeadBackdrop 3d with WebGL2: fetches mold once, fills solid interi
     // Regression guard: 3D head NEVER attaches pointermove/pointerleave listeners or turns to face cursor
     assert.equal(container.listeners.pointermove?.size || 0, 0, "no mouse-cursor rotation listener");
     assert.equal(container.listeners.pointerleave?.size || 0, 0, "no pointerleave listener");
-    b.setPointer(1, -1);
     queue.shift()(1000);
     assert.equal(calls.drawArraysInstanced.length, 3);
     assert.equal(calls.drawArraysInstanced.reduce((n, c) => n + c[3], 0), r.cellCount, "every outer + solid interior piece drawn at high quality");
@@ -957,4 +957,58 @@ test("createHeadAnimator: drives lip-sync visemes on speech and blink/wink/smile
     assert.ok(seenIdle.has(expected), `idle loop produces ${expected}; saw ${[...seenIdle]}`);
   }
   assert.ok(seenIdle.has("look_left") || seenIdle.has("look_right"), `idle loop looks around; saw ${[...seenIdle]}`);
+});
+
+// ---------------------------------------------------------------- v2.2.2: "Model Sync" really follows the active model
+test("v2.2.2 Model Sync: setModelColor derives distinct primary/accent/rim RGB per provider, default Amber Gold without one", () => {
+  const { claude, codex, gemini, fable } = CANON_PROVIDER_COLORS;
+  const pals = [claude, codex, gemini, fable].map((hex) => modelSyncPalette(hex));
+  const key = (p) => JSON.stringify([p.accent, p.rim, p.primaryRgb, p.base].map((v) => v.map((x) => x.toFixed(3))));
+  assert.equal(new Set(pals.map(key)).size, 4, "every provider gets its own colors");
+  for (const p of pals) for (const v of [...p.accent, ...p.rim, ...p.base, ...p.primaryRgb, ...p.glowRgb]) assert.ok(v >= 0 && v <= 1, "linear RGB 0..1");
+  assert.ok(pals[1].accent[1] > pals[1].accent[0] && pals[1].accent[1] > pals[1].accent[2], "Astra green stays green");
+  assert.ok(pals[0].accent[0] > pals[0].accent[2], "Opus amber stays warm");
+  for (const none of [null, "", "nope", "#12"]) assert.equal(modelSyncPalette(none), HEAD_PALETTES.obsidianGold, `fallback for ${none}`);
+
+  // live renderer: the drawn colors switch with setModelColor while palette === "modelSync"
+  const { gl } = fakeGl();
+  const canvas = { width: 50, height: 50, getContext: (k) => (k === "webgl2" ? gl : null), addEventListener() {}, removeEventListener() {} };
+  const h = createHoneycombHead(canvas, { palette: "modelSync" });
+  assert.deepEqual(h.status().colors.accent, [...HEAD_PALETTES.obsidianGold.accent], "no model yet -> default Amber Gold");
+  assert.equal(h.setModelColor(claude), true);
+  const a = h.status().colors;
+  assert.equal(h.setModelColor(claude), false, "same color is a no-op");
+  assert.equal(h.setModelColor(codex), true);
+  const b = h.status().colors;
+  assert.notDeepEqual(a.accent, b.accent); assert.notDeepEqual(a.rim, b.rim); assert.notDeepEqual(a.base, b.base);
+  assert.deepEqual(b.accent, [...modelSyncPalette(codex).accent]);
+  assert.equal(h.status().modelColor, codex);
+  h.setPalette("queenRuby");
+  assert.deepEqual(h.status().colors.accent, [...HEAD_PALETTES.queenRuby.accent], "other presets ignore the model color");
+  h.setConfig({ palette: "modelSync", modelColor: "" });
+  assert.deepEqual(h.status().colors.accent, [...HEAD_PALETTES.obsidianGold.accent], "cleared model color -> Amber Gold");
+  h.destroy();
+});
+
+test("v2.2.2 Model Sync: the 2D backdrop picks the render nearest the active model color", () => {
+  const { container } = fakeDom({ webgl: null });
+  const b = createAiHeadBackdrop(container, {});
+  b.setConfig({ mode: "2d", palette: "modelSync" });
+  const img = () => find(find(container, "hc-head-layer"), "hc-head-2d");
+  assert.equal(b.setModelColor(CANON_PROVIDER_COLORS.codex), true);
+  assert.equal(img().attrs.src, "assets/human_head_2d_emerald.png");
+  b.setModelColor(CANON_PROVIDER_COLORS.fable);
+  assert.equal(img().attrs.src, "assets/human_head_2d_crimson.png");
+  assert.equal(b.status().modelColor, CANON_PROVIDER_COLORS.fable);
+  b.dispose();
+});
+
+test("v2.2.2 Model Sync is wired in app.js from the single provider table (bee > pinned model > Queen Bee)", () => {
+  const app = readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  assert.match(app, /function aiHeadModelProvider\(\)/);
+  assert.match(app, /head\.setModelColor\?\.\(/);
+  assert.match(app, /const hex = providerColor\(aiHeadModelProvider\(\)\)/);
+  assert.ok((app.match(/syncAiHeadModelColor\(head\)/g) || []).length >= 2, "synced on state refresh and on the activity tick");
+  const head = readFileSync(path.join(ROOT, "web", "honeycomb_head.js"), "utf8");
+  assert.doesNotMatch(head, /uPointer|setPointer/, "dead cursor-tracking uniforms are gone");
 });

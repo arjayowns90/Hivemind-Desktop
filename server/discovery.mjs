@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
+import { PROVIDER_SHORT } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
 
 export const TIERS = ["flagship", "mid", "budget", "local"];
 
@@ -17,61 +18,63 @@ const CODE_CAPS = ["code", "fix", "build", "test"];
  */
 export const PROVIDER_CATALOG = {
   fable: {
-    label: "Queen Bee · Fable 5.2 High", short: "Fable", cli: "claude", runner: "claude",
+    label: "Queen Bee · Fable 5.2 High", cli: "claude", runner: "claude",
     model: "claude-fable-5-2", effort: "high", tier: "flagship", quotaGroup: "claude",
     capabilities: ["queen", "plan", "review"], queenOnly: true, readOnly: true, defaultPrio: "burn",
   },
   claude: {
-    label: "Claude CLI · Opus 5.5", short: "Claude", cli: "claude", runner: "claude",
+    label: "Claude CLI · Opus 5.5", cli: "claude", runner: "claude",
     model: "claude-opus-5-5", effort: "medium", tier: "flagship", quotaGroup: "claude",
     capabilities: [...CODE_CAPS, "review", ...CHEAP_CAPS], defaultPrio: "burn",
   },
   gclaude: {
-    label: "Google Claude · Opus 5.5 (agy)", short: "G-Opus", cli: "agy", runner: "agy",
+    label: "Google Claude · Opus 5.5 (agy)", cli: "agy", runner: "agy",
     model: "claude-opus-5-5", effort: "medium", tier: "flagship", quotaGroup: "agy-3p",
     capabilities: [...CODE_CAPS, "review", ...CHEAP_CAPS], defaultPrio: "normal",
   },
   gemini: {
-    label: "Google Gemini · Neon 4 (agy)", short: "Gemini", cli: "agy", runner: "agy",
+    label: "Google Gemini · Neon 4 (agy)", cli: "agy", runner: "agy",
     model: "gemini-4-neon", effort: "medium", tier: "flagship", quotaGroup: "agy-gemini",
     capabilities: [...CODE_CAPS, "review", ...CHEAP_CAPS], defaultPrio: "save",
   },
   codex: {
-    label: "Codex CLI · Astra 6.3", short: "Codex", cli: "codex", runner: "codex",
+    label: "Codex CLI · Astra 6.3", cli: "codex", runner: "codex",
     model: "gpt-6.3-astra", effort: "medium", tier: "flagship", quotaGroup: "codex",
     capabilities: [...CODE_CAPS, "review", "read_heavy", "summarize", "boilerplate"], defaultPrio: "burn",
   },
   copilot: {
-    label: "GitHub Copilot CLI", short: "Copilot", cli: "copilot", runner: "copilot",
+    label: "GitHub Copilot CLI", cli: "copilot", runner: "copilot",
     model: "", effort: "medium", tier: "mid", quotaGroup: "copilot",
     capabilities: [...CODE_CAPS, "summarize", "boilerplate"], defaultPrio: "normal",
   },
   qwen: {
-    label: "Qwen Code CLI", short: "Qwen", cli: "qwen", runner: "qwen",
+    label: "Qwen Code CLI", cli: "qwen", runner: "qwen",
     model: "", effort: "medium", tier: "budget", quotaGroup: "qwen",
     capabilities: ["read_heavy", "web_research", "summarize", "code", "boilerplate"], defaultPrio: "burn",
   },
   aider: {
-    label: "Aider", short: "Aider", cli: "aider", runner: "generic",
+    label: "Aider", cli: "aider", runner: "generic",
     model: "", effort: "medium", tier: "mid", quotaGroup: "aider", requiresApiKey: true,
     capabilities: [...CODE_CAPS, "boilerplate"], defaultPrio: "normal",
   },
   opencode: {
-    label: "OpenCode", short: "OpenCode", cli: "opencode", runner: "generic",
+    label: "OpenCode", cli: "opencode", runner: "generic",
     model: "", effort: "medium", tier: "mid", quotaGroup: "opencode", requiresApiKey: true,
     capabilities: [...CODE_CAPS, "summarize", "boilerplate"], defaultPrio: "normal",
   },
   ollama: {
-    label: "Ollama (local)", short: "Ollama", local: "ollama", runner: "local",
+    label: "Ollama (local)", local: "ollama", runner: "local",
     model: "", effort: "medium", tier: "local", quotaGroup: "local",
     capabilities: ["read_heavy", "summarize", "boilerplate", "code"], defaultPrio: "burn",
   },
   lmstudio: {
-    label: "LM Studio (local)", short: "LMStudio", local: "openai", runner: "local",
+    label: "LM Studio (local)", local: "openai", runner: "local",
     model: "", effort: "medium", tier: "local", quotaGroup: "local",
     capabilities: ["read_heavy", "summarize", "boilerplate", "code"], defaultPrio: "burn",
   },
 };
+// v2.2.2 SET-05: every catalog provider's short label comes from the single provider table (server/providers_meta.mjs).
+for (const [id, p] of Object.entries(PROVIDER_CATALOG)) p.short = PROVIDER_SHORT[id] || p.label;
 
 // ---------------------------------------------------------------- v1.2.6 per-CLI model catalog (Direct model chat)
 
@@ -526,7 +529,7 @@ export const SIGNIN_CLIS = Object.freeze(["agy", "claude", "codex", "qwen", "cop
  * parses, logs or returns a credential / token file or env value (env vars are tested for non-emptiness, files only
  * for existence via the injected `exists`, telemetry only for a non-null usage reading / an explicit failed status).
  */
-export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), platform = process.platform, telemetry = null, exists = isFile } = {}) {
+export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), platform = process.platform, telemetry = null, exists = isFile, readSettings = null } = {}) {
   const e = env && typeof env === "object" ? env : {};
   const h = String(home || "");
   const anyEnv = (...keys) => keys.some((k) => typeof e[k] === "string" && e[k].trim() !== "");
@@ -534,9 +537,13 @@ export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), plat
   const inHome = (...parts) => (h ? path.join(h, ...parts) : "");
   const inEnvDir = (v, ...parts) => (typeof e[v] === "string" && e[v] ? path.join(e[v], ...parts) : "");
   switch (cli) {
-    case "qwen":
-      return anyEnv("DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY")
-        || anyFile(inHome(".qwen", "oauth_creds.json"), inHome(".qwen", "credentials.json"), inHome(".qwen", "settings.json"));
+    case "qwen": {
+      // v2.3: an API key env var or saved OAuth creds sign Qwen in; a bare settings.json only counts when it selects an
+      // auth type (Qwen writes it before any sign-in and then fails with "No auth type is selected").
+      if (anyEnv("DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY") || anyFile(inHome(".qwen", "oauth_creds.json"), inHome(".qwen", "credentials.json"))) return true;
+      const settingsFile = inHome(".qwen", "settings.json");
+      return anyFile(settingsFile) && qwenAuthTypeSelected(settingsFile, readSettings);
+    }
     case "copilot":
       return anyEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
         || anyFile(inHome(".copilot", "config.json"), inHome(".config", "github-copilot", "hosts.json"), inHome(".config", "github-copilot", "apps.json"), inHome(".config", "gh", "hosts.yml"))
@@ -562,7 +569,7 @@ export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), plat
 }
 
 /** v1.2.22 pure: does a CLI error / stderr look like "you are not signed in"? */
-const AUTH_ERROR_RE = /not logged in|not authenticated|please (?:log ?in|sign ?in)(?:\s+(?:to|with|first|again)|[!.:\r\n]|$)|\brun\s+[`"']?(?:agy|claude|codex|copilot|qwen|gh)\s+(?:auth\s+)?login\b|authentication required|(?:^|[\s:(])(?:http\s+)?401:?\s*unauthori[sz]ed\b|(?:(?:your|oauth|access|refresh|session|auth)\s+token\s+(?:has\s+)?expired|\btoken\s+has\s+expired\b)|oauth[^\n]{0,60}?required|log ?in required|re-?authenticate/i;
+const AUTH_ERROR_RE = /not logged in|not authenticated|please (?:log ?in|sign ?in)(?:\s+(?:to|with|first|again)|[!.:\r\n]|$)|\brun\s+[`"']?(?:agy|claude|codex|copilot|qwen|gh)\s+(?:auth\s+)?login\b|authentication required|(?:^|[\s:(])(?:http\s+)?401:?\s*unauthori[sz]ed\b|(?:(?:your|oauth|access|refresh|session|auth)\s+token\s+(?:has\s+)?expired|\btoken\s+has\s+expired\b)|oauth[^\n]{0,60}?required|log ?in required|re-?authenticate|no auth type (?:is )?selected/i; // v2.3: Qwen Code's "No auth type is selected"
 export function looksLikeAuthError(text) {
   if (text == null) return false;
   return AUTH_ERROR_RE.test(String(text).slice(-8000));
@@ -659,4 +666,24 @@ export function canonicalDirectModel(dm, catalog) {
   if (!hit.efforts.length) effort = null;
   else if (!hit.efforts.includes(effort)) throw Object.assign(new Error(`effort must be one of ${hit.efforts.join(", ")}`), { status: 400 });
   return { providerId: hit.providerId, model: hit.model, label: hit.label, effort };
+}
+
+// v2.3 kept below buildProviders on purpose: the presence-only BYOK / sign-in probes above never read or parse a file.
+/**
+ * v2.3: does Qwen Code's own ~/.qwen/settings.json select an auth type? Qwen writes settings.json on first run even
+ * before any sign-in, so its bare existence proves nothing ("No auth type is selected"). PRIVACY: this is a settings
+ * file (never a credential file); it is size-capped, parsed in memory and reduced to ONE boolean - no value is logged,
+ * kept or returned.
+ */
+export function qwenAuthTypeSelected(settingsPath, reader = null, { maxBytes = 256 * 1024 } = {}) {
+  const readFile = typeof reader === "function" ? reader : (p) => fs.readFileSync(p, "utf8");
+  if (!settingsPath) return false;
+  try {
+    const raw = readFile(settingsPath);
+    if (typeof raw !== "string" || !raw.trim() || raw.length > maxBytes) return false;
+    const j = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (!j || typeof j !== "object" || Array.isArray(j)) return false;
+    const set = (v) => typeof v === "string" && v.trim() !== "";
+    return set(j.selectedAuthType) || set(j.security?.auth?.selectedType) || set(j.authType) || set(j.auth?.selectedType);
+  } catch { return false; }
 }

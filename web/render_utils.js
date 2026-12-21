@@ -155,7 +155,7 @@ export function looksLikeLinkTarget(s) {
   return /^https?:\/\/\S+$/i.test(t) || /^file:\/\/\/\S+$/i.test(t) || WIN_PATH_FULL.test(t) || REL_PATH_FULL.test(t);
 }
 
-const LINK_TIP = { web: "Open in browser", image: "Preview image", file: "Show in Explorer" };
+const LINK_TIP = { web: "Open in browser", image: "Preview image", file: "Open file" }; // v2.3: the click action follows Settings › Chat Links
 /** One clickable link. `labelHtml` must already be safe HTML; the target is escaped here. */
 export function linkHtml(link, labelHtml) {
   const k = link.kind;
@@ -470,7 +470,7 @@ export function attachmentsHtml(list, { imageSrc = null } = {}) {
     const isImg = a?.kind === "image" || link?.kind === "image";
     if (!link) return `<span class="att-chip off"><span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>${esc(name)}</span>`;
     const thumb = isImg && imageSrc ? `<img class="att-thumb" src="${esc(imageSrc(link.target))}" alt="" loading="lazy">` : `<span class="att-ico" aria-hidden="true">${isImg ? "🖼" : "📎"}</span>`;
-    return `<a class="att-chip lnk-${link.kind}" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(`${link.kind === "image" ? "View full size" : "Show in Explorer"} · ${link.target}`)}">${thumb}<span class="att-name">${esc(name)}</span></a>`;
+    return `<a class="att-chip lnk-${link.kind}" role="link" tabindex="0" data-link-kind="${link.kind}" data-href="${esc(link.target)}" data-tip="${esc(`${link.kind === "image" ? "View full size" : "Open file"} · ${link.target}`)}">${thumb}<span class="att-name">${esc(name)}</span></a>`;
   });
   return `<div class="thumbs att-row">${chips.join("")}</div>`;
 }

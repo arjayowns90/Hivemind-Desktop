@@ -3,7 +3,7 @@
 // Runs on a tiny in-test fake DOM (parser + simple selectors + bubbling events), so it needs no browser.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import os from "node:os";
 
 // ---------------------------------------------------------------- tiny fake DOM
@@ -126,12 +126,10 @@ test("all bridge helpers are safe no-ops on null / plain objects / minimal DOM",
   for (const bad of [null, undefined, {}, "x", 5]) {
     assert.doesNotThrow(() => B.attachRichChat(bad));
     assert.equal(B.enhanceLongBlocks(bad), 0);
-    assert.doesNotThrow(() => B.attachTabGroupChips(bad, {}).render());
     assert.doesNotThrow(() => B.attachBoardKanbanToggle(bad, {}).render());
     assert.doesNotThrow(() => B.attachDiffComments(bad, {}).refresh());
     assert.doesNotThrow(() => B.attachUsageLedgerSummary(bad, {}).render());
     assert.doesNotThrow(() => B.refreshDiffComments(bad));
-    assert.doesNotThrow(() => B.renderTabGroupChips(bad));
   }
   const empty = new El("section");
   B.attachBoardKanbanToggle(empty, {});
@@ -175,68 +173,11 @@ test("enhanceLongBlocks escapes the summary title and skips worker cards / edit 
   assert.equal(list.querySelector(".wcard").querySelector("details"), null);
 });
 
-// ---------------------------------------------------------------- tab group chips
-test("tab group chips stay hidden and empty until a group exists, then render escaped pills", () => {
-  const strip = frag(`<span class="br-strip-grip"></span><div class="br-tablist"></div><button type="button" class="br-newtab">+</button>`);
-  const before = strip.children.map((c) => c.className);
-  let groups = [];
-  const h = B.attachTabGroupChips(strip, { getGroups: () => groups });
-  assert.deepEqual(strip.children.slice(0, 3).map((c) => c.className), before, "existing strip children untouched");
-  assert.equal(h.host.hidden, true);
-  assert.equal(h.host.innerHTML, "");
-  assert.equal(h.host.getAttribute("style"), null, "no layout style while empty");
-  groups = [{ id: "g1", name: "<b>Docs</b>", color: "teal", collapsed: false, tabIds: ["a"] }];
-  B.renderTabGroupChips(strip);
-  assert.equal(h.host.hidden, false);
-  assert.match(h.host.innerHTML, /class="btg-pill"/);
-  assert.ok(!h.host.innerHTML.includes("<b>"), "group name escaped");
-  assert.ok(!/overflow-x:\s*(auto|scroll)/.test(h.host.getAttribute("style")));
-  assert.equal(B.attachTabGroupChips(strip, {}), h, "idempotent");
-  assert.equal(strip.querySelectorAll("[data-v2-tab-groups]").length, 1);
-});
-
-test("tab group chips toggle collapse through the v2 store and stop the click reaching the strip", () => {
-  const strip = frag(`<div class="br-tablist"></div>`);
-  let stripClicks = 0;
-  strip.addEventListener("click", () => stripClicks++);
-  const h = B.attachTabGroupChips(strip, { storage: null });
-  assert.equal(h.host.hidden, true);
-  const g = h.store.createGroup({ name: "Work", color: "gold", tabIds: ["t1", "t2"] });
-  h.render();
-  fire(h.host.querySelector("[data-btg-id]"), "click");
-  assert.equal(h.store.listGroups()[0].collapsed, true);
-  assert.equal(stripClicks, 0);
-  assert.match(h.host.innerHTML, /btg-count">2</);
-  h.store.deleteGroup(g.id); h.render();
-  assert.equal(h.host.hidden, true);
-});
-
-test("tab group chips delegate to the live browser_tabs.js state (single source of truth)", () => {
-  let st = { tabs: [{ id: "t1", groupId: "g1" }, { id: "t2", groupId: "g1" }, { id: "t3", groupId: null }], groups: [{ id: "g1", title: "<i>Live</i>", color: "red", collapsed: false }], activeId: "t3" };
-  const strip = frag(`<div class="br-tablist"></div>`);
-  let stripClicks = 0;
-  strip.addEventListener("click", () => stripClicks++);
-  const h = B.attachTabGroupChips(strip, { getTabsState: () => st, setTabsState: (n) => { st = n; } });
-  assert.equal(h.store, null, "no second hidden store when bound to live state");
-  assert.equal(h.host.hidden, false);
-  assert.match(h.host.innerHTML, /data-btg-id="g1"/);
-  assert.match(h.host.innerHTML, /--btg-color:#f28b82/i, "live palette hex, not a v2 preset");
-  assert.ok(!h.host.innerHTML.includes("<i>"), "live title escaped");
-  fire(h.host.querySelector("[data-btg-id]"), "click");
-  assert.equal(st.groups[0].collapsed, true, "collapse written back through browser_tabs.updateGroup");
-  assert.equal(stripClicks, 0);
-  assert.match(h.host.innerHTML, /btg-count">2</);
-  h.dispose();
-});
-
-test("tab group chips never duplicate the strip's own live group pills", () => {
-  const st = { tabs: [{ id: "t1", groupId: "g1" }], groups: [{ id: "g1", title: "Docs", color: "blue", collapsed: false }], activeId: "t1" };
-  const strip = frag(`<div class="br-tablist"><span data-br-group="g1">Docs</span><span data-br-tab="t1"></span></div>`);
-  const h = B.attachTabGroupChips(strip, { getTabsState: () => st });
-  assert.equal(h.host.hidden, true);
-  assert.equal(h.host.innerHTML, "");
-  assert.equal(strip.querySelectorAll("[data-btg-id]").length, 0);
-  assert.equal(strip.querySelectorAll("[data-br-group]").length, 1, "exactly one pill per group");
+// ---------------------------------------------------------------- tab groups: one live system (web/browser_panel.js)
+test("v2.2.2: the dead duplicate tab-group bridge is gone; the live browser_panel.js groups stay", () => {
+  for (const gone of ["attachTabGroupChips", "renderTabGroupChips"]) assert.equal(typeof B[gone], "undefined", gone);
+  assert.ok(!existsSync(new URL("../web/browser_tab_groups.js", import.meta.url)), "web/browser_tab_groups.js deleted");
+  assert.equal(typeof B.projectScopedKey, "function", "projectScopedKey kept");
 });
 
 // ---------------------------------------------------------------- Graph | Kanban
@@ -473,12 +414,13 @@ test("app.js and browser_panel.js hooks are small, guarded and keep the strip ma
   assert.match(APP, /from "\.\/v2_ui_bridge\.js"/);
   for (const fn of ["attachRichChat(", "enhanceLongBlocks(", "attachBoardKanbanToggle(", "attachDiffComments(", "refreshDiffComments(", "attachUsageLedgerSummary("]) assert.ok(APP.includes(fn), fn);
   assert.equal((APP.match(/v2_ui_bridge|Int 4A/g) || []).length <= 12, true, "hook footprint stays tiny");
-  // Beta.2-2: ONE tab-group source of truth — the strip draws browser_tabs.js groups itself; no second v2 pill bar.
-  assert.ok(!/attachTabGroupChips|renderTabGroupChips|createTabGroupStore/.test(BROWSER), "browser_panel.js never attaches a duplicate pill bar");
+  // Beta.2-2 / v2.2.2: ONE tab-group source of truth — the strip draws browser_tabs.js groups itself; no second v2 pill bar.
+  assert.ok(!/attachTabGroupChips|renderTabGroupChips|createTabGroupStore|browser_tab_groups/.test(BROWSER + APP), "no duplicate pill bar anywhere");
   assert.match(BROWSER, /toggleGroup: \(id\) => setTabs\(T\.updateGroup\(/);
   for (const fn of ["T.updateGroup(tabs, id, { title: v })", "T.updateGroup(tabs, id, { color: c })", "T.ungroup(tabs, id)"]) assert.ok(BROWSER.includes(fn), fn);
   assert.match(BROWSER, /tabsStripEl\.className = "br-tabs";/);
-  assert.match(BROWSER, /<span class="br-strip-grip"|createTabStrip\(tabsStripEl/);
+  assert.match(BROWSER, /createTabStrip\(tabsStripEl/);
+  assert.doesNotMatch(BROWSER, /br-strip-grip/, "v2.3: no visible ⋮⋮ strip grip (empty space drags)");
 });
 
 test("bridge source obeys the GPU / markup rules", () => {

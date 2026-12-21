@@ -1,7 +1,7 @@
 // v1.2.29 Start Work / Stop Work timers inside the Protocol & Wave card.
 // Closed: just a compact ⏱ icon button on the protocol row (#wtPill) with a tiny glowing dot while a timer is armed
 // (amber = the next due timer is a start, red = a stop) — zero extra height. Clicking ⏱ opens the panel below the row:
-// a summary header ("⏱ Start 06:00 · Stop 09:58" + live countdown badge), two compact rows (time · Once/Daily ·
+// a summary header ("⏱ Start 06:00 · Stop 17:00" + live countdown badge), two compact rows (time · Once/Daily ·
 // protocol/mode · Set/Clear) and quick "+30m / +1h / +2h" stop presets. ⏱ again, Escape, × or a click outside closes it.
 // The 1 s countdown interval only runs while at least one timer is armed (no idle CPU).
 
@@ -17,7 +17,7 @@ export function fmtCountdown(ms) {
   return `${r}s`;
 }
 
-/** Collapsed pill text: "Timers" when nothing is armed, else "Start 06:00 · Stop 09:58" (daily marked ↻). */
+/** Collapsed pill text: "Timers" when nothing is armed, else "Start 06:00 · Stop 17:00" (daily marked ↻). */
 export function timersSummary(view) {
   const parts = [];
   for (const [k, lbl] of [["start", "Start"], ["stop", "Stop"]]) {

@@ -426,12 +426,12 @@ describe("4. clickable link detection + escaping (render_utils.js)", () => {
     const h = renderInline("[Docs](https://e.com/x)");
     assert.match(h, /^<a class="lnk lnk-web" role="link" tabindex="0" data-link-kind="web" data-href="https:\/\/e\.com\/x" data-tip="Open in browser · https:\/\/e\.com\/x">Docs<\/a>$/);
     assert.match(renderInline("shots/a.png"), /data-link-kind="image"[^>]*data-tip="Preview image · shots\/a\.png"/);
-    assert.match(renderInline("src/a.txt"), /data-link-kind="file"[^>]*data-tip="Show in Explorer · src\/a\.txt"/);
+    assert.match(renderInline("src/a.txt"), /data-link-kind="file"[^>]*data-tip="Open file · src\/a\.txt"/);
     assert.ok(looksLikeLinkTarget("src/a.rs") && !looksLikeLinkTarget("npm test") && !looksLikeLinkTarget("x.y"));
     assert.equal(baseName(winPath("C", "a", "b.png")), "b.png"); assert.equal(baseName("a/b/"), "b");
   });
 
-  test("app.js renders every chat line through renderInline; image links open the full-window viewer (v1.2.18)", () => {
+  test("app.js renders every chat line through renderInline; image links follow Settings › Chat Links (v2.3; the full-window viewer is one choice)", () => {
     const app = read("web", "app.js"); const ru = read("web", "render_utils.js");
     // v1.2.3: md() delegates to render_utils.renderMarkdown; every paragraph line / list item still goes through renderInline
     assert.match(app, /const html = renderMarkdown\(text\);/);
@@ -441,7 +441,9 @@ describe("4. clickable link detection + escaping (render_utils.js)", () => {
     assert.match(app, /<img class="att-img" src="\$\{esc\(withToken\(u\)\)\}" data-src="\$\{esc\(u\)\}"/);
     assert.match(ru, /<img class="att-img" src="\$\{esc\(imageSrc \? imageSrc\(a\.url\) : a\.url\)\}" data-src="\$\{esc\(a\.url\)\}"/);
     assert.match(app, /const link = e\.target\.closest\("\[data-link-kind\]"\);\s+if \(link\) \{ e\.preventDefault\(\); openLink\(link\.dataset\.linkKind, link\.dataset\.href, link\); return; \}/);
-    assert.match(app, /if \(kind === "web"\) openExternal\(target\);\s+else if \(kind === "image"\) openLightbox\(target, from\);\s+else if \(kind === "file"\) openExplorer\(target\);/);
+    assert.match(app, /const type = classifyLinkTarget\(kind, target\);\s+const action = linkClickAction\(S\.st\?\.settings, type\);/);
+    assert.match(app, /if \(action === "lightbox"\) \{ openLightbox\(target, from\); return; \}/);
+    assert.match(app, /if \(action === "explorer"\) \{ openExplorer\(target\); return; \}/);
   });
 
   test("Side Preview Panel markup + module (zoom / fit, filename + dimensions, Explorer / Default app / Close)", () => {

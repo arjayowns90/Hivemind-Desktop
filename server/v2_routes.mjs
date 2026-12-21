@@ -53,7 +53,12 @@ function lazy(factory) {
   return () => (p ||= Promise.resolve().then(factory).catch((e) => { p = null; throw e; }));
 }
 
-export function createV2Router({ dataDir, store = null, send, readBody } = {}) {
+/**
+ * claimRegistry / noteBoard: the orchestrator's LIVE claim registry and handoff note board (or getters returning them),
+ * so GET /api/v2/claims and /api/v2/notes show what the bees really hold. Isolated unit tests may omit them; the router
+ * then falls back to its own empty instances.
+ */
+export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
 
@@ -62,7 +67,14 @@ export function createV2Router({ dataDir, store = null, send, readBody } = {}) {
 
   const workflows = lazy(async () => { const m = await import("./workflows.mjs"); return { m, store: new m.WorkflowStore({ dataDir }) }; });
   const previews = lazy(async () => { const m = await import("./worktree_preview.mjs"); previewsLoaded = m.createPreviewManager(); return previewsLoaded; });
-  const handoff = lazy(async () => { const m = await import("./handoff_notes.mjs"); return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() }; });
+  const live = (x) => { try { return (typeof x === "function" ? x() : x) || null; } catch { return null; } };
+  const handoff = async () => { // v2.3: the orchestrator's live registry / board first; empty fallbacks only when none was passed in
+    const claims = live(claimRegistry); const notes = live(noteBoard);
+    if (claims && notes) return { claims, notes };
+    const fb = await handoffFallback();
+    return { claims: claims || fb.claims, notes: notes || fb.notes };
+  };
+  const handoffFallback = lazy(async () => { const m = await import("./handoff_notes.mjs"); return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() }; });
   const batch = lazy(() => import("./batch_planner.mjs"));
   const cliWatcher = lazy(async () => (await import("./cli_watcher.mjs")).createCliWatcher({ dataDir }));
   const accounts = lazy(async () => (await import("./account_pool.mjs")).createAccountStore({ dataDir }));

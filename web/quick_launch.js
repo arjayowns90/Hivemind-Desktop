@@ -1,5 +1,5 @@
 // v1.2.34 Quick Launch bar: a taskbar-style strip of the user's own shortcuts (files, folders, programs, web pages).
-// Default place: under the whole chat window pane, exactly as wide as it. Drag the ⋮⋮ grip (or right-click > Dock
+// Default place: under the whole chat window pane, exactly as wide as it. Drag its empty space (or right-click > Dock
 // position) to any side of the chat pane or of the app. The bar only ever opens something from a real mouse / keyboard
 // click in it; Queen Bee can add a shortcut (small "added by Queen" tag) but never open one.
 import { createReveal, makeStrip } from "./auto_hide.js";
@@ -46,7 +46,7 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
   let strip = null; let reveal = null; let holder = null; let placedAs = "";
 
   function render() {
-    bar.innerHTML = `<span class="ql-grip" data-tip="Drag to move the Quick Launch bar" aria-hidden="true">⋮⋮</span><div class="ql-items">${st.items.map((it) => itemHtml(it, esc)).join("")}</div>`
+    bar.innerHTML = `<div class="ql-items">${st.items.map((it) => itemHtml(it, esc)).join("")}</div>`
       + `<button type="button" class="ql-add" data-tip="Add a shortcut" aria-label="Add a shortcut">+${st.items.length ? "" : '<span class="ql-hint">Quick Launch</span>'}</button>`;
   }
 
@@ -153,7 +153,7 @@ export function createQuickLaunch({ dockWrap, chatPane, api, apiPatch, apiDelete
   });
   bar.addEventListener("wheel", (e) => { const l = bar.querySelector(".ql-items"); if (l.scrollWidth > l.clientWidth && !e.ctrlKey && e.deltaY) { l.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
 
-  // ---- drag the bar (grip or its empty part) to another side
+  // ---- drag the bar (its empty part — v2.3 no visible grip) to another side
   bar.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
     e.preventDefault();

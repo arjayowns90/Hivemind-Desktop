@@ -70,19 +70,37 @@ export async function apiDelete(path) {
   return data;
 }
 
-// Fixed categorical order (color follows the provider, never its rank).
-export const PROVIDER_COLORS = {
-  // v1.2: the exact HiveMind plugin defaults (G-Opus purple, Astra green, Opus gold, Fable coral, Neon blue).
-  gclaude: "#a855f7", codex: "#10b981", claude: "#f59e0b", fable: "#f43f5e", gemini: "#3b82f6", qwen: "#06b6d4",
-  local: "#94a3b8", copilot: "#e879f9", aider: "#fb923c", opencode: "#f472b6", ollama: "#94a3b8", lmstudio: "#7dd3fc",
-};
+// v2.2.2 single source (docs/DESIGN_RULES.md SET-05): provider labels and colors live ONLY in server/providers_meta.mjs.
+// GET /api/state carries them as `providerMeta`; refreshState() hands that to setProviderMeta(), which refills these
+// live maps in place (importers keep their references). Never hardcode a provider color or name here.
+export const PROVIDER_COLORS = {};
+export const SHORT = {};
+export const NAMES = {};
+/** Providers whose bar color is user-customizable (Settings › Appearance), and their default colors. */
+export const PROVIDER_COLOR_KEYS = [];
+export const DEFAULT_PROVIDER_COLORS = {};
+let fallbackColor = "currentColor";
+const refill = (target, entries) => { for (const k of Object.keys(target)) delete target[k]; Object.assign(target, Object.fromEntries(entries)); };
+/** Load the canonical provider table ({ providers: { id: { short?, name?, color } }, colorKeys, fallbackColor }). */
+export function setProviderMeta(meta) {
+  const provs = meta && typeof meta.providers === "object" && meta.providers ? meta.providers : null;
+  if (!provs) return false;
+  const rows = Object.entries(provs).filter(([, m]) => m && typeof m === "object");
+  const hex = (v) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
+  refill(PROVIDER_COLORS, rows.filter(([, m]) => hex(m.color)).map(([id, m]) => [id, hex(m.color)]));
+  refill(SHORT, rows.filter(([, m]) => typeof m.short === "string" && m.short).map(([id, m]) => [id, m.short]));
+  refill(NAMES, rows.filter(([, m]) => typeof m.name === "string" && m.name).map(([id, m]) => [id, m.name]));
+  const keys = Array.isArray(meta.colorKeys) ? meta.colorKeys.filter((k) => PROVIDER_COLORS[k]) : [];
+  PROVIDER_COLOR_KEYS.splice(0, PROVIDER_COLOR_KEYS.length, ...keys);
+  refill(DEFAULT_PROVIDER_COLORS, keys.map((k) => [k, PROVIDER_COLORS[k]]));
+  if (hex(meta.fallbackColor)) fallbackColor = hex(meta.fallbackColor);
+  return true;
+}
 // v1.1 per-provider custom bar colors (Settings › Appearance & Customizer); "local" covers every local model server.
 let colorOverrides = {};
 export function setProviderColors(map) { colorOverrides = map && typeof map === "object" ? { ...map } : {}; }
 const isLocal = (id) => String(id).startsWith("local:") || id === "ollama" || id === "lmstudio";
-export const providerColor = (id) => colorOverrides[id] || (isLocal(id) && colorOverrides.local) || PROVIDER_COLORS[id] || (String(id).startsWith("local:") ? "#94a3b8" : "#9ca3af");
-export const SHORT = { gclaude: "G-Opus", claude: "Opus", fable: "Fable", codex: "Astra", gemini: "Neon", qwen: "Qwen", copilot: "Copilot", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
-export const NAMES = { gclaude: "Google Claude", claude: "Claude Opus", fable: "Queen Fable", codex: "Codex Astra", gemini: "Google Gemini", qwen: "Qwen Code", copilot: "Copilot", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio" };
+export const providerColor = (id) => colorOverrides[id] || (isLocal(id) && colorOverrides.local) || PROVIDER_COLORS[id] || (String(id).startsWith("local:") && PROVIDER_COLORS.local) || fallbackColor;
 export const shortName = (id) => SHORT[id] || String(id).replace(/^local:/, "");
 export const longName = (id) => NAMES[id] || String(id).replace(/^local:/, "");
 

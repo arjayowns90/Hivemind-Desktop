@@ -468,9 +468,11 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
   });
 
   test("3. 4-Edge Docking (drag Tabs to Left, dock Address to Right, shared Bottom) + vertical rendering + reload persistence", async () => {
-    const grip = await rect('[data-br-strip-drag="tabs"]');
+    const tabsRow = await rect(".br-tabs");
+    const grip = { l: tabsRow.l + 8, t: tabsRow.t + 4, w: 4, h: tabsRow.h - 8 }; // v2.3: empty leading Tabs space (no ⋮⋮ grip), clear of the pane divider hit zone
+    assert.equal(await ev(`document.querySelectorAll(".br-strip-grip").length`), 0, "no visible strip grip");
     const sh = await rect(".br-shell");
-    // Drag Tabs strip grip toward Left edge of Browser pane
+    // Drag the Tabs strip's empty space toward Left edge of Browser pane
     await page.hoverAt(grip.l + grip.w / 2, grip.t + grip.h / 2);
     await page.mouse("mousePressed", grip.l + grip.w / 2, grip.t + grip.h / 2);
     await page.mouse("mouseMoved", sh.l + 18, sh.t + sh.h / 2);
@@ -928,7 +930,8 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.ok(brAfter.l < chAfter.l, `Browser moved to the LEFT of Chat by dragging its top bar (browser.l=${brAfter.l}, chat.l=${chAfter.l})`);
 
     // 4. Drag Address strip grip straight down below the top row -> arranges classic 2-row layout (Tabs full row 1, Address full row 2 below)!
-    const addrGrip = await rect('[data-br-strip-drag="addr"]');
+    const addrRow = await rect(".br-bar");
+    const addrGrip = { l: addrRow.l + 7, t: addrRow.t + 4, w: 4, h: addrRow.h - 8 }; // v2.3: empty leading Address space
     const sh = await rect(".br-shell");
     await page.hoverAt(addrGrip.l + addrGrip.w / 2, addrGrip.t + addrGrip.h / 2);
     await page.mouse("mousePressed", addrGrip.l + addrGrip.w / 2, addrGrip.t + addrGrip.h / 2);
@@ -946,7 +949,8 @@ describe("Wave 6 real headless Chrome: Unified 50/50 Bar, ••• Menu, 4-Edge
     assert.ok(Math.abs(tr2.w - ar2.w) <= 4 && tr2.w >= sh.w - 6, `both rows span full width (${tr2.w} vs ${ar2.w} in ${sh.w})`);
 
     // Drag Address strip grip back into middle band to return to 1-row 50/50
-    const addrGrip2 = await rect('[data-br-strip-drag="addr"]');
+    const addrRow2 = await rect(".br-bar");
+    const addrGrip2 = { l: addrRow2.l + 7, t: addrRow2.t + 4, w: 4, h: addrRow2.h - 8 };
     await page.hoverAt(addrGrip2.l + addrGrip2.w / 2, addrGrip2.t + addrGrip2.h / 2);
     await page.mouse("mousePressed", addrGrip2.l + addrGrip2.w / 2, addrGrip2.t + addrGrip2.h / 2);
     await page.mouse("mouseMoved", sh.l + sh.w * 0.65, sh.t + 36);

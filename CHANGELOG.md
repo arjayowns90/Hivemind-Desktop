@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.2.2
+
+**Whole-Plan Start Work, Strict Model Controls Routing Order, New Chat Isolation, Real Model Sync Head & Cleanup**
+- **Whole-plan Start Work (`WRK-12`):** Unified the Start button and Start Work timer onto one server-side persisted plan-run controller that advances wave → next wave across `planned.md` automatically, while stopping cleanly on errors, pending approval/question/permission cards, Wind Down/End Now, 2 consecutive zero-progress passes, or 3 passes on one wave (and loading safely as `paused_on_restart` on app reboot).
+- **Strict Model Controls routing order (`WRK-13`):** Removed weekly pace-line demotion and cheap-task price-tier overrides in `server/router.mjs` so eligible non-`SAVE` seats are picked strictly in your Model Controls list order (keeping concurrency-full spill when Claude's parallel slots are full).
+- **Full New Chat isolation (`CTX-02`):** Fresh New Chats no longer inherit the previous project's `notes.md` handoff bar, Terminal working directory (server `/api/terminal/start` now opens your home folder instead of falling back to `activeProjectId`), permissions, direct model, or file links.
+- **Chat links, per-file-type click settings & UI polish (`MNU-08`, `MNU-09`):** Added **Settings › Window › Chat Links** with per-file-type click defaults (plus Side Panel media playback via `/api/file/media`), unified the Chat Background right-click menu, removed remaining Bees/overflow scrollbars, and removed visible `⋮⋮` drag grips while keeping empty-space drag working across every strip.
+- **Real "Model Sync" AI Head color & unified provider metadata (`SET-05`):** Wired the `"Model Sync"` AI Head preset to dynamically tint to the active model/bee's live color from one canonical server provider table.
+- **Privacy hygiene, Qwen sign-in & live v2 wiring (`DAT-04`, `SET-04`):** Replaced the leftover `09:58` Stop Work default with neutral `17:00` (with migration and automated guard `DAT-04`), kept `X` closing to system tray by default (`SET-04`), detected Qwen `"No auth type is selected"` sign-in failures, wired `/api/v2/claims` & `/api/v2/notes` to live orchestrator data, fixed the updater toast page name (`Profile & Updates`), removed the `560 px` chat-rest cutoff, indexed nested Options pages in Quick Search, and removed dead duplicate tab-group/internal leftovers without removing any user-facing features.
+
 ## v2.2.1
 
 **Reliability, Data Safety, Browser Privacy & True 1-to-1 OpenAI Read Aloud**

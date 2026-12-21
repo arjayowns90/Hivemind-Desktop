@@ -154,13 +154,14 @@ export function pickSetupAsset(assets, repo, { arch = process.arch } = {}) {
 }
 
 /**
- * createUpdateChecker({ currentVersion, getSettings() -> { check, repo }, env, fetchImpl, now, timeoutMs, cacheMs, allowCustomRepo })
+ * createUpdateChecker({ currentVersion, getSettings() -> { check, repo }, repo, env, fetchImpl, now, timeoutMs, cacheMs, allowCustomRepo })
+ * repo (v2.2.2): an explicit "owner/name" passed by the caller (tests) — there is no hidden environment override.
  *  -> { check({ force, manual }) -> Promise<status>, status() }
  * status: { enabled, configured, repo, current, latest, updateAvailable, url, checkedAt, cached, error, reason,
  *           assetUrl, assetName, assetSize, assetSha256, assetSigUrl, assetSha256Url, releaseNotes }
  * manual (v1.2.34): the user clicked "Check for updates", so this repository may be asked even with the automatic check off.
  */
-export function createUpdateChecker({ currentVersion, getSettings = () => DEFAULT_UPDATE_SETTINGS, env = process.env, fetchImpl = null, now = Date.now, timeoutMs = UPDATE_TIMEOUT_MS, cacheMs = UPDATE_CACHE_MS, allowCustomRepo = true } = {}) {
+export function createUpdateChecker({ currentVersion, getSettings = () => DEFAULT_UPDATE_SETTINGS, repo: repoOption = null, env = process.env, fetchImpl = null, now = Date.now, timeoutMs = UPDATE_TIMEOUT_MS, cacheMs = UPDATE_CACHE_MS, allowCustomRepo = true } = {}) {
   const underTest = Boolean(env.NODE_TEST_CONTEXT) && !fetchImpl;
   const doFetch = fetchImpl || globalThis.fetch;
   // v1.2.26 audit R3: inflight = { repo, promise, seq }: reused only for the SAME repo and a non-forced check; only the
@@ -170,13 +171,11 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
   const base = () => {
     let s = DEFAULT_UPDATE_SETTINGS;
     try { s = { ...DEFAULT_UPDATE_SETTINGS, ...(getSettings() || {}) }; } catch { /* defaults */ }
-    const repo = allowCustomRepo
-      ? (parseRepo(env.HIVEMIND_UPDATE_REPO) || parseRepo(s.repo) || DEFAULT_REPO)
-      : (parseRepo(env.HIVEMIND_UPDATE_REPO) || DEFAULT_REPO);
+    const repo = parseRepo(repoOption) || (allowCustomRepo ? parseRepo(s.repo) : null) || DEFAULT_REPO;
     const off = env.HIVEMIND_NO_UPDATE_CHECK === "1";
     const on = Boolean(s.check) || (manualRepo !== null && manualRepo === repo);
     const enabled = on && !off && !underTest && typeof doFetch === "function";
-    const reason = underTest ? "disabled under tests" : off ? "disabled by HIVEMIND_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile, Data & Sync)" : !repo ? "update source unavailable" : null;
+    const reason = underTest ? "disabled under tests" : off ? "disabled by HIVEMIND_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile & Updates)" : !repo ? "update source unavailable" : null;
     return { enabled: enabled && Boolean(repo), configured: Boolean(repo), repo: repo || null, current: String(currentVersion || ""), reason };
   };
   const status = () => {

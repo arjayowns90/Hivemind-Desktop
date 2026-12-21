@@ -17,7 +17,7 @@ import { StateStore } from "../server/state_store.mjs";
 import * as realRunners from "../server/runners.mjs";
 import { protocolAllowsStart } from "../server/router.mjs";
 import {
-  computeNextTargetAt, normalizeWorkTimers, applyWorkTimersPatch, clearWorkTimers, advanceAfterFire, createWorkTimerEngine,
+  computeNextTargetAt, normalizeWorkTimers, migrateWorkTimers, applyWorkTimersPatch, clearWorkTimers, advanceAfterFire, createWorkTimerEngine,
   workTimersView, hhmmOf, DEFAULT_WORK_TIMERS,
 } from "../server/work_timers.mjs";
 import { fmtCountdown, timersSummary, nextDue } from "../web/work_timers_ui.js";
@@ -30,7 +30,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const local = (y, mo, d, h = 0, mi = 0, s = 0, ms = 0) => new Date(y, mo - 1, d, h, mi, s, ms).getTime();
 const HOUR = 3600_000;
 const TOKEN = "work-timer-test-token";
-const START_RE = /^Start the next open wave in planned\.md: /;
+// v2.3 WRK-12: the whole-plan Start Work prompt (pass 1 of a wave; later passes say "continue")
+const START_RE = /^Start Work \(whole plan\): run /;
 
 async function waitUntil(fn, ms = 5000, step = 20) {
   const t0 = Date.now();
@@ -51,7 +52,7 @@ function killQuiet(pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone 
 describe("work timers: wall-clock math, normalization, validation", () => {
   test("computeNextTargetAt: later today, else tomorrow; strict; DST-safe calendar advance", () => {
     const now = local(2026, 12, 14, 8, 0);
-    assert.equal(computeNextTargetAt("09:58", now), local(2026, 12, 14, 9, 58));
+    assert.equal(computeNextTargetAt("10:45", now), local(2026, 12, 14, 10, 45));
     assert.equal(computeNextTargetAt("06:00", now), local(2026, 12, 15, 6, 0));
     assert.equal(computeNextTargetAt("08:00", now), local(2026, 12, 15, 8, 0), "same instant -> tomorrow (never 0 ms)");
     assert.equal(computeNextTargetAt("00:00", local(2026, 12, 31, 23, 59)), local(2027, 1, 1, 0, 0), "year rollover");
@@ -63,14 +64,14 @@ describe("work timers: wall-clock math, normalization, validation", () => {
       if (d.getHours() !== 2) { assert.equal(d.getHours(), 3, "a skipped 02:30 (spring forward) fires right after the jump"); continue; }
       assert.equal(d.getMinutes(), 30);
     }
-    for (const bad of ["25:99", "24:00", "9:58", "09:60", "", null, undefined, 958, "09:58:00"]) assert.throws(() => computeNextTargetAt(bad, now), /HH:MM/, String(bad));
+    for (const bad of ["25:99", "24:00", "9:45", "09:60", "", null, undefined, 958, "10:45:00"]) assert.throws(() => computeNextTargetAt(bad, now), /HH:MM/, String(bad));
   });
 
   test("normalizeWorkTimers: corruption-safe defaults", () => {
     assert.deepEqual(normalizeWorkTimers(null), { start: { ...DEFAULT_WORK_TIMERS.start }, stop: { ...DEFAULT_WORK_TIMERS.stop } });
     for (const junk of ["abc", [1, 2], 42, { start: "x", stop: [1] }]) {
       const n = normalizeWorkTimers(junk);
-      assert.equal(n.start.enabled, false); assert.equal(n.stop.mode, "end_now"); assert.equal(n.stop.time, "09:58");
+      assert.equal(n.start.enabled, false); assert.equal(n.stop.mode, "end_now"); assert.equal(n.stop.time, "17:00");
     }
     const n = normalizeWorkTimers({ start: { enabled: "yes", time: "99:99", repeat: "hourly", protocol: "wind_down", targetAt: "soon", projectId: "../x" },
       stop: { enabled: true, time: "17:30", repeat: "daily", mode: "kill", targetAt: 123456789, lastFiredAt: -5 } });
@@ -79,18 +80,35 @@ describe("work timers: wall-clock math, normalization, validation", () => {
     assert.equal(n.stop.mode, "end_now"); assert.equal(n.stop.targetAt, 123456789); assert.equal(n.stop.lastFiredAt, null);
   });
 
+  test("v2.2.2: neutral 17:00 Stop default + one-time migration off the old personal default", () => {
+    assert.equal(DEFAULT_WORK_TIMERS.start.time, "09:00");
+    assert.equal(DEFAULT_WORK_TIMERS.stop.time, "17:00");
+    const legacy = ["09", "58"].join(":"); // the pre-v2.2.2 shipped default, built here so no source file carries it
+    assert.equal(migrateWorkTimers({ stop: { enabled: false, time: legacy } }).stop.time, "17:00", "untouched legacy default migrates");
+    assert.equal(migrateWorkTimers({ stop: { enabled: true, time: legacy, targetAt: 123456789 } }).stop.time, legacy, "an armed timer is kept");
+    assert.equal(migrateWorkTimers({ stop: { enabled: false, time: legacy, lastFiredAt: 5000 } }).stop.time, legacy, "a fired timer is kept");
+    assert.equal(migrateWorkTimers({ stop: { enabled: false, time: "18:30" } }).stop.time, "18:30", "a user-chosen time is kept");
+    assert.deepEqual(migrateWorkTimers(null), normalizeWorkTimers(null));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-wt-mig-"));
+    try {
+      fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ settings: { workTimers: { stop: { enabled: false, time: legacy, repeat: "once", mode: "end_now" } } } }));
+      const st = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "none.json") });
+      assert.equal(st.getWorkTimers().stop.time, "17:00", "StateStore load applies the migration");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("applyWorkTimersPatch: arm by time or exact targetAt, strict rejects, prototype keys", () => {
     const now = local(2026, 12, 14, 8, 0);
-    let t = applyWorkTimersPatch(null, { stop: { time: "09:58" } }, now);
+    let t = applyWorkTimersPatch(null, { stop: { time: "10:45" } }, now);
     assert.equal(t.stop.enabled, true, "setting a time arms the timer");
-    assert.equal(t.stop.targetAt, local(2026, 12, 14, 9, 58));
+    assert.equal(t.stop.targetAt, local(2026, 12, 14, 10, 45));
     assert.equal(t.start.enabled, false);
     t = applyWorkTimersPatch(t, { start: { targetAt: now + 30 * 60000, protocol: "normal" } }, now);
     assert.equal(t.start.targetAt, now + 30 * 60000); assert.equal(t.start.time, "08:30"); assert.equal(t.start.protocol, "normal");
     t = applyWorkTimersPatch(t, { start: { targetAt: new Date(now + HOUR).toISOString() } }, now);
     assert.equal(t.start.targetAt, now + HOUR, "ISO targetAt");
     t = applyWorkTimersPatch(t, { stop: { mode: "wind_down" } }, now);
-    assert.equal(t.stop.targetAt, local(2026, 12, 14, 9, 58), "changing only the mode keeps the target");
+    assert.equal(t.stop.targetAt, local(2026, 12, 14, 10, 45), "changing only the mode keeps the target");
     t = applyWorkTimersPatch(t, { stop: { enabled: false } }, now);
     assert.equal(t.stop.targetAt, null);
     const rejects = [
@@ -98,24 +116,24 @@ describe("work timers: wall-clock math, normalization, validation", () => {
       [{ start: { repeat: "hourly" } }, /repeat/], [{ stop: { enabled: "true" } }, /enabled/], [{ stop: { targetAt: now - 60000 } }, /past/],
       [{ stop: { targetAt: "not a date" } }, /targetAt/], [{ stop: { targetAt: now + 500 * 24 * HOUR } }, /too far/],
       [{ middle: {} }, /unknown key/], [{}, /start and\/or stop/], [[], /object/], [null, /object/], [{ stop: { shell: "rm" } }, /unknown stop key/],
-      [{ start: { projectId: "../../etc" } }, /projectId/], [{ stop: "09:58" }, /object/],
+      [{ start: { projectId: "../../etc" } }, /projectId/], [{ stop: "10:45" }, /object/],
       [JSON.parse('{"__proto__": {"polluted": 1}}'), /forbidden key '__proto__'/], [JSON.parse('{"stop": {"__proto__": {"polluted": 1}}}'), /forbidden/],
       [{ stop: { constructor: { prototype: { polluted: 1 } } } }, /forbidden key 'constructor'/],
     ];
     for (const [body, re] of rejects) assert.throws(() => applyWorkTimersPatch(t, body, now), re, JSON.stringify(body));
     assert.throws(() => applyWorkTimersPatch(t, { start: { projectId: "prj_nope" } }, now, { isKnownProject: () => false }), /unknown start.projectId/);
     assert.equal({}.polluted, undefined, "Object.prototype untouched");
-    assert.deepEqual(clearWorkTimers(applyWorkTimersPatch(null, { stop: { time: "09:58" }, start: { time: "06:00" } }, now), "all").stop.enabled, false);
+    assert.deepEqual(clearWorkTimers(applyWorkTimersPatch(null, { stop: { time: "10:45" }, start: { time: "06:00" } }, now), "all").stop.enabled, false);
     assert.throws(() => clearWorkTimers(t, "both"), /kind/);
   });
 
   test("advanceAfterFire: once disarms; daily advances to tomorrow's HH:MM (no double fire in the same minute)", () => {
-    const fired = local(2026, 12, 14, 9, 58, 0, 3);
-    const once = advanceAfterFire({ ...DEFAULT_WORK_TIMERS.stop, enabled: true, targetAt: local(2026, 12, 14, 9, 58) }, fired, "ok");
+    const fired = local(2026, 12, 14, 10, 45, 0, 3);
+    const once = advanceAfterFire({ ...DEFAULT_WORK_TIMERS.stop, time: "10:45", enabled: true, targetAt: local(2026, 12, 14, 10, 45) }, fired, "ok");
     assert.deepEqual([once.enabled, once.targetAt, once.lastFiredAt, once.lastResult], [false, null, fired, "ok"]);
-    const daily = advanceAfterFire({ ...DEFAULT_WORK_TIMERS.stop, repeat: "daily", enabled: true, targetAt: local(2026, 12, 14, 9, 58) }, fired, "ok");
+    const daily = advanceAfterFire({ ...DEFAULT_WORK_TIMERS.stop, time: "10:45", repeat: "daily", enabled: true, targetAt: local(2026, 12, 14, 10, 45) }, fired, "ok");
     assert.equal(daily.enabled, true);
-    assert.equal(daily.targetAt, local(2026, 12, 15, 9, 58));
+    assert.equal(daily.targetAt, local(2026, 12, 15, 10, 45));
   });
 
   test("engine (injected clock): stop wins a tie, daily fires once per day, a backwards clock jump is repaired", async () => {
@@ -126,13 +144,13 @@ describe("work timers: wall-clock math, normalization, validation", () => {
     const eng = createWorkTimerEngine({ store, clock: () => now, emit: (type, d) => log.push([type, d]),
       fireStart: async (t) => { log.push(["START", t.protocol]); return { ok: true, message: "started" }; },
       fireStop: async (t) => { log.push(["STOP", t.mode]); return { ok: true, message: "stopped" }; } });
-    timers = applyWorkTimersPatch(timers, { start: { time: "06:00", repeat: "daily" }, stop: { time: "09:58", repeat: "daily" } }, now);
+    timers = applyWorkTimersPatch(timers, { start: { time: "06:00", repeat: "daily" }, stop: { time: "10:45", repeat: "daily" } }, now);
     // the PC slept from 05:00 to 11:00: both are past due in the same tick -> stop wins, start is skipped
     now = local(2026, 12, 14, 11, 0);
     await eng.tick();
     assert.deepEqual(log.filter((x) => x[0] === "START" || x[0] === "STOP"), [["STOP", "end_now"]]);
     assert.match(timers.start.lastResult, /stop wins/);
-    assert.equal(timers.start.targetAt, local(2026, 12, 15, 6, 0)); assert.equal(timers.stop.targetAt, local(2026, 12, 15, 9, 58));
+    assert.equal(timers.start.targetAt, local(2026, 12, 15, 6, 0)); assert.equal(timers.stop.targetAt, local(2026, 12, 15, 10, 45));
     const fired = log.find((x) => x[0] === "workTimers")[1].fired;
     assert.deepEqual(fired.map((f) => [f.kind, Boolean(f.skipped)]), [["stop", false], ["start", true]]);
     // next day: start fires once at 06:00, re-ticks inside the same minute never fire again
@@ -141,7 +159,7 @@ describe("work timers: wall-clock math, normalization, validation", () => {
     assert.deepEqual(log.filter((x) => x[0] === "START"), [["START", "full_tilt"]]);
     assert.equal(timers.start.targetAt, local(2026, 12, 16, 6, 0));
     // concurrent ticks share one run (never a parallel double fire)
-    now = local(2026, 12, 15, 9, 58);
+    now = local(2026, 12, 15, 10, 45);
     log.length = 0;
     await Promise.all([eng.tick(), eng.tick(), eng.tick()]);
     assert.equal(log.filter((x) => x[0] === "STOP").length, 1);
@@ -149,7 +167,7 @@ describe("work timers: wall-clock math, normalization, validation", () => {
     now = local(2026, 12, 12, 7, 0);
     await eng.tick();
     assert.equal(timers.start.targetAt, local(2026, 12, 13, 6, 0));
-    assert.equal(timers.stop.targetAt, local(2026, 12, 12, 9, 58));
+    assert.equal(timers.stop.targetAt, local(2026, 12, 12, 10, 45));
     // a failing action still disarms a once timer (it never re-fires every second)
     timers = applyWorkTimersPatch(clearWorkTimers(timers, "all"), { stop: { time: "07:01", repeat: "once" } }, now);
     const bad = createWorkTimerEngine({ store, clock: () => now, fireStart: async () => ({}), fireStop: async () => { throw new Error("disk locked"); } });
@@ -162,8 +180,8 @@ describe("work timers: wall-clock math, normalization, validation", () => {
   test("UI helpers: countdown text, summary pill, nearest timer", () => {
     assert.equal(fmtCountdown(0), "0s"); assert.equal(fmtCountdown(41_200), "42s"); assert.equal(fmtCountdown(54 * 60000 + 3000), "54m 03s");
     assert.equal(fmtCountdown((1 * 3600 + 54 * 60 + 3) * 1000), "1h 54m 03s"); assert.equal(fmtCountdown(-5000), "0s");
-    const v = { start: { enabled: true, time: "06:00", repeat: "daily", targetAt: 5000 }, stop: { enabled: true, time: "09:58", repeat: "once", targetAt: 3000 } };
-    assert.equal(timersSummary(v), "Start 06:00 ↻ · Stop 09:58");
+    const v = { start: { enabled: true, time: "06:00", repeat: "daily", targetAt: 5000 }, stop: { enabled: true, time: "10:45", repeat: "once", targetAt: 3000 } };
+    assert.equal(timersSummary(v), "Start 06:00 ↻ · Stop 10:45");
     assert.equal(timersSummary({ start: { enabled: false }, stop: { enabled: false } }), "Timers");
     assert.deepEqual(nextDue(v, 1000), { kind: "stop", remainingMs: 2000 });
     assert.equal(nextDue({ start: { enabled: false }, stop: { enabled: false } }, 0), null);
@@ -274,10 +292,11 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal(s.store.getProtocol(), "full_tilt");
       const st = (await s.call("GET", "/api/work-timers")).data;
       assert.deepEqual([st.start.enabled, st.start.targetAt, st.startRemainingMs], [false, null, null], "once -> disarmed");
-      assert.match(st.start.lastResult, /Start timer fired \(\d\d:\d\d\) — switched to Full Tilt · started “Wave 2 — Ship”/);
+      assert.match(st.start.lastResult, /Start timer fired \(\d\d:\d\d\) — switched to Full Tilt · running every open planned\.md wave, starting with “Wave 2 — Ship”/);
       // the real orchestrator path ran: the Start button's message, Queen Bee's turn, and a bee dispatched under Full Tilt
       const userMsgs = s.store.getMessages(th.id).filter((m) => m.role === "user" && START_RE.test(m.text));
-      assert.deepEqual(userMsgs.map((m) => m.text), ["Start the next open wave in planned.md: Wave 2 — Ship"]);
+      assert.equal(userMsgs.length, 1);
+      assert.match(userMsgs[0].text, /^Start Work \(whole plan\): run wave 2 of 2 in planned\.md: Wave 2 — Ship \(0\/2 done\)\./, "the shared whole-plan prompt (same as the Start button)");
       await waitUntil(() => s.runs.some((x) => x.provider === "codex"), 5000);
       await waitUntil(() => s.store.getMessages(th.id).some((m) => m.role === "queen"), 5000);
       assert.ok(s.runs.find((x) => x.isQueen).at >= target, "Queen Bee started only after the target");
@@ -288,7 +307,7 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       // a Start timer saved with only a thread follows that thread's project, even when another project is active now
       const other = addPlannedProject(s.store, root, "other-app");
       assert.equal(s.store.state.activeProjectId, other.proj.id);
-      await waitUntil(() => !s.app.orchestrator.isThreadBusy(th.id), 5000);
+      await waitUntil(() => !s.store.getPlanRun(proj.id)?.active && !s.app.orchestrator.isThreadBusy(th.id), 15000); // the first whole-plan run settles (auto passes)
       assert.equal((await s.call("POST", "/api/work-timers", { start: { targetAt: Date.now() + 300, protocol: "normal", threadId: th.id } })).status, 200);
       await waitUntil(() => s.store.getMessages(th.id).filter((m) => m.role === "user" && START_RE.test(m.text)).length === 2, 4000);
       assert.equal(s.store.getMessages(other.th.id).length, 0, "the other (active) project was not started");
@@ -403,7 +422,7 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal(s2.store.getProtocol(), "end_now");
       console.log(`# (d) restart: server #2 fired the saved stop timer ${fired - target} ms after target`);
 
-      // PC woke up long after BOTH timers (start 06:00-style and stop 09:58-style): stop fires on boot, start is skipped
+      // PC woke up long after BOTH timers (start 06:00-style and stop 10:45-style): stop fires on boot, start is skipped
       const { th } = addPlannedProject(s2.store, root);
       s2.store.setProtocol("normal");
       await s2.close(); s2 = null;
@@ -456,7 +475,7 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
         { stop: { time: "25:99" } }, { stop: { mode: "kill" } }, { start: { protocol: "turbo" } }, { stop: { repeat: "weekly" } },
         { stop: { targetAt: Date.now() - 60_000 } }, { start: { projectId: "prj_missing" } }, { start: { threadId: "thr_missing" } },
         { stop: { exec: "calc.exe" } }, { other: true },
-        '{"__proto__": {"polluted": true}}', '{"stop": {"__proto__": {"polluted": true}, "time": "09:58"}}', '{"start": {"constructor": {"prototype": {"polluted": true}}}}',
+        '{"__proto__": {"polluted": true}}', '{"stop": {"__proto__": {"polluted": true}, "time": "10:45"}}', '{"start": {"constructor": {"prototype": {"polluted": true}}}}',
       ];
       for (const body of bad) {
         const res = await s.call("POST", "/api/work-timers", body);
@@ -465,8 +484,8 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal({}.polluted, undefined, "Object.prototype untouched");
       assert.equal((await s.call("POST", "/api/work-timers", "{not json")).status, 400);
       assert.equal((await s.call("GET", "/api/work-timers", undefined, {})).status, 401, "missing token");
-      assert.equal((await s.call("POST", "/api/work-timers", { stop: { time: "09:58" } }, { "content-type": "application/json", "x-hivemind-token": "wrong" })).status, 401, "wrong token");
-      assert.equal((await s.call("POST", "/api/work-timers", JSON.stringify({ stop: { time: "09:58" } }), { "content-type": "text/plain", "x-hivemind-token": TOKEN })).status, 415, "JSON content-type required");
+      assert.equal((await s.call("POST", "/api/work-timers", { stop: { time: "10:45" } }, { "content-type": "application/json", "x-hivemind-token": "wrong" })).status, 401, "wrong token");
+      assert.equal((await s.call("POST", "/api/work-timers", JSON.stringify({ stop: { time: "10:45" } }), { "content-type": "text/plain", "x-hivemind-token": TOKEN })).status, 415, "JSON content-type required");
       assert.equal((await s.call("DELETE", "/api/work-timers", undefined, { "x-hivemind-token": TOKEN })).status, 404);
       assert.equal((await s.call("DELETE", "/api/work-timers/everything", undefined, { "x-hivemind-token": TOKEN })).status, 404);
       assert.equal(readTimers(), before, "rejected requests never touched persisted state");

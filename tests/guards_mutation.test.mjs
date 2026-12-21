@@ -3,7 +3,9 @@
 import { describe, test, before } from "node:test";
 import assert from "node:assert/strict";
 import { runAllGuards } from "../scripts/run_guards.mjs";
+import os from "node:os";
 import { indexRepo, REPO_ROOT } from "./guards/_scan.mjs";
+import { SAFE_USER_NAMES } from "./guards/data_safety.guard.mjs";
 
 let base;
 before(() => { base = indexRepo(REPO_ROOT); });
@@ -47,6 +49,13 @@ describe("permanent guard suite", () => {
     ["menus_overlays:no-native-popup-menu", (f) => append(f, "src-tauri/src/lib.rs", "fn m() { unsafe { TrackPopupMenu(menu, 0, 0, 0, 0, hwnd, None) }; }")],
     ["menus_overlays:airspace-covers-overlays", (f) => edit(f, "web/airspace.js", ".composer-menu, ", "")],
     ["menus_overlays:toast-over-page-compact", (f) => edit(f, "web/api.js", "el.style.bottom = \"\"", "el.style.bottom = \"8px\"")],
+    ["menus_overlays:no-resting-scrollbars", (f) => append(f, "web/styles.css", ".zz-probe { overflow: auto; }")],
+    ["menus_overlays:no-resting-scrollbars", (f) => append(f, "web/styles.css", ".zz-probe { overflow-y: hidden; overflow-x: scroll; }")],
+    ["menus_overlays:no-resting-scrollbars", (f) => edit(f, "web/styles.css", ".bz-sec[data-sec=\"finished\"] { scrollbar-width: none; }", ".bz-sec[data-sec=\"finished\"]:not(:hover) { scrollbar-width: none; }")],
+    ["menus_overlays:no-resting-scrollbars", (f) => edit(f, "web/side_preview.js", "function panBy(", "function panByGone(")],
+    ["menus_overlays:no-visible-drag-grips", (f) => edit(f, "web/quick_launch.js", "`<div class=\"ql-items\">", "`<span class=\"ql-grip\">⋮⋮</span><div class=\"ql-items\">")],
+    ["menus_overlays:no-visible-drag-grips", (f) => edit(f, "web/index.html", "id=\"cmdDock\" data-drag-space=\"commands\"", "id=\"cmdDock\"")],
+    ["menus_overlays:no-visible-drag-grips", (f) => edit(f, "web/flex_dock.js", "if (box) head.dataset.dragSpace = node.active;", "")],
     ["menus_overlays:solo-stage-no-header", (f) => edit(f, "web/styles.css", ".dock-pane[data-stage=\"solo\"] > .dock-head { display: none; }", "")],
     ["background_commands:node-spawn-hidden", (f) => f.set("server/zz_probe.mjs", "import { spawn } from \"node:child_process\";\nexport const go = () => spawn(\"git\", [\"status\"], { stdio: \"ignore\" });\n")],
     ["background_commands:powershell-hidden-args", (f) => f.set("server/zz_probe.mjs", "import { execHidden } from \"./subprocess.mjs\";\nexport const go = () => execHidden(\"powershell.exe\", [\"-Command\", \"Get-Date\"], {}, () => {});\n")],
@@ -57,12 +66,38 @@ describe("permanent guard suite", () => {
     ["startup_updates:reveal-gate-bounded", (f) => edit(f, "web/reveal_gate.js", "Promise.allSettled(", "Promise.all(")],
     ["settings:hw-accel-default-on", (f) => edit(f, "server/state_store.mjs", "hardwareAcceleration: true", "hardwareAcceleration: false")],
     ["settings:gpu-off-only-by-setting", (f) => append(f, "src-tauri/src/lib.rs", "const FORCE: &str = \"--disable-gpu-compositing\";")],
+    ["settings:close-to-tray-default-on", (f) => edit(f, "server/state_store.mjs", "Object.freeze({ closeToTray: true,", "Object.freeze({ closeToTray: false,")],
+    ["settings:close-to-tray-default-on", (f) => edit(f, "src-tauri/src/lib.rs", ".and_then(|v| v.get(\"settings\")?.get(\"closeToTray\")?.as_bool())\n        .unwrap_or(true)", ".and_then(|v| v.get(\"settings\")?.get(\"closeToTray\")?.as_bool())\n        .unwrap_or(false)")],
+    ["settings:close-to-tray-default-on", (f) => append(f, "web/app.js", "const optInTray = (st) => st.closeToTray === true;")],
+    ["settings:close-to-tray-default-on", (f) => append(f, "server/state_store.mjs", "export const forceTrayOff = (s) => { s.settings.closeToTray = false; };")],
+    ["settings:provider-table-single-source", (f) => append(f, "web/api.js", "export const DRIFT = { codex: \"#10b981\" };")],
+    ["settings:provider-table-single-source", (f) => append(f, "server/discovery.mjs", "export const DRIFT_NAMES = { claude: \"Claude Opus\" };")],
+    ["settings:provider-table-single-source", (f) => edit(f, "server/index.mjs", "providerMeta: providerMetaPayload(), ", "")],
+    // DAT-04: the retired personal default is assembled here so this test file never carries it either
+    ["data_safety:no-personal-literals", (f) => f.set("server/zz_probe.mjs", `export const STOP = "${["09", "58"].join(":")}";\n`)],
+    // probe user folders are assembled at runtime so this file never holds a literal user-profile path either
+    ["data_safety:no-personal-literals", (f) => f.set("scripts/zz_probe.mjs", `export const P = ${JSON.stringify(["C:", "Users", "carolyn", "proj"].join("\\"))};\n`)],
+    ["data_safety:no-personal-literals", (f) => f.set("src-tauri/src/zz_probe.rs", `const P: &str = "${["D:", "Users", "zephyrine", "data"].join("/")}";\n`)],
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "web/app.js", "async function loadNotes() {\n  const pid = currentProjectId();", "async function loadNotes() {\n  const pid = S.st?.activeProjectId;")],
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "web/app.js", "pid ? { kind } : { kind, noProject: true, projectId: \"\" }", "{ kind }")],
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "server/index.mjs", "cwd: noProject ? homeDir : projectCwd(url) || undefined", "cwd: projectCwd(url) || undefined")],
+    ["workers:router-order-only", (f) => edit(f, "server/router.mjs", "  return (p.prio || \"normal\") === \"save\" ? 2 : 0;", "  if ((p.prio || \"normal\") === \"normal\" && p.weeklyDelta > 0) return 1;\n  return (p.prio || \"normal\") === \"save\" ? 2 : 0;")],
+    ["workers:router-order-only", (f) => edit(f, "server/router.mjs", "    const capable = workers.filter((p) => (p.capabilities || []).includes(taskType));\n", "    const capable = workers.filter((p) => (p.capabilities || []).includes(taskType));\n    const local = pickFrom(state, capable.filter((p) => p.tier === \"local\"), \"worker\", `${taskType} -> local first`, o);\n    if (local) return local;\n")],
+    ["workers:router-order-only", (f) => edit(f, "server/router.mjs", "if (group < 2 && claudeFull && isConsumerClaude(p, state) && role === \"worker\") group = 1.5;", "")],
+    ["workers:plan-run-gated", (f) => edit(f, "server/orchestrator.mjs", "    const card = this.pendingCard(threadId);\n    if (card) {\n      if (run.status", "    const card = null;\n    if (card) {\n      if (run.status")],
+    ["workers:plan-run-gated", (f) => edit(f, "server/orchestrator.mjs", "if (this.quotaPaused.has(threadId)) { if (run.status", "if (false) { if (run.status")],
+    ["workers:plan-run-gated", (f) => edit(f, "server/orchestrator.mjs", "this.drainQueue(threadId); this.planTurnExit(threadId, exit); }\n  }\n\n  /** v1.2.15: a running turn", "this.drainQueue(threadId); }\n  }\n\n  /** v1.2.15: a running turn")],
+    ["workers:plan-run-gated", (f) => edit(f, "server/state_store.mjs", "threads: this.state.threads, boot: true });", "threads: this.state.threads });")],
+    ["workers:plan-run-gated", (f) => edit(f, "server/index.mjs", "const run = proj ? startPlanRun({", "orchestrator.submitMessage(savedThread?.id, { text: \"Start the next open wave\" });\n    const run = proj ? startPlanRun({")],
     ["workers:design-rules-injected", (f) => edit(f, "server/orchestrator.mjs", "import { resolveDesignRulesForTask, checkFixGuardGate } from \"./design_rules.mjs\";", "import { checkFixGuardGate } from \"./design_rules.mjs\";")],
     ["doc_sync:rules-have-guards", (f) => append(f, "docs/DESIGN_RULES.md", "### GPU-99: Probe\n- Applies-To: src-tauri/**\n- Guard: gpu_surface:not-registered\n- Rule: probe")],
     ["doc_sync:checks-documented", (f) => edit(f, "docs/DESIGN_RULES.md", "- Guard: gpu_surface:no-synthetic-pinch", "- Guard: MANUAL")],
     ["doc_sync:manual-cap", (f) => append(f, "docs/DESIGN_RULES.md", [1, 2, 3].map((n) => `### WRK-9${n}: Probe ${n}\n- Applies-To: web/**\n- Guard: MANUAL\n- Rule: probe`).join("\n"))],
     ["doc_sync:contract-format", (f) => append(f, "docs/DESIGN_RULES.md", "### WRK-90: No rule line\n- Applies-To: web/**\n- Guard: MANUAL")],
   ];
+  // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
+  const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();
+  if (me.length >= 4 && !SAFE_USER_NAMES.includes(me)) cases.push(["data_safety:no-personal-literals", (f) => f.set("web/zz_probe.js", `export const P = "${["E:", "Users", me].join("/")}";\n`)]);
   for (const [rule, mutate] of cases) {
     test(`catches a ${rule} violation`, async () => {
       const failing = await failingAfter(mutate);

@@ -31,8 +31,9 @@ export const BG_SCOPE_LABELS = Object.freeze({ app: "Whole app", chat: "Chat onl
 export const WINDOW_EFFECT_LABELS = Object.freeze({ none: "None (solid)", mica: "Mica (Windows 11)", acrylic: "Acrylic (Windows 11)" });
 export const FONT_LABELS = Object.freeze({ system: "System UI", inter: "Inter / Segoe UI", mono: "JetBrains Mono / Consolas" });
 export const DENSITY_LABELS = Object.freeze({ compact: "Compact", balanced: "Balanced", cozy: "Cozy" });
-export const PROVIDER_COLOR_KEYS = Object.freeze(["gclaude", "claude", "fable", "codex", "gemini", "qwen", "local"]);
-export const DEFAULT_PROVIDER_COLORS = Object.freeze({ gclaude: "#a855f7", claude: "#f59e0b", fable: "#f43f5e", codex: "#10b981", gemini: "#3b82f6", qwen: "#06b6d4", local: "#94a3b8" });
+// v2.2.2 SET-05: the customizable provider keys + their default colors come from server/providers_meta.mjs via /api/state
+// (setProviderMeta() in web/api.js fills these live maps); re-exported here for the Settings › Appearance pickers.
+export { PROVIDER_COLOR_KEYS, DEFAULT_PROVIDER_COLORS } from "./api.js";
 
 const LEGACY_DIVIDER_DEFAULTS = ["#262a33"]; // v1.1 default divider: follows the current theme default
 export const withDefaults = (a) => {

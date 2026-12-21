@@ -222,7 +222,7 @@ describe("v1.2.3 dock engine, menus and wiring", () => {
     for (const s of ["planDividerDrag(", "catchLine(", "snapLine(", "ev.altKey", "dock-edge-tab", "dock-strip", "data-expand", "Ctrl+Z", "startHeldDrag", "runAction(binds[\"divider.dblclick\"]", "elementsFromPoint", "dock-tab-marker", "Swap with", "Stack with"]) assert.ok(dock.includes(s), s);
     for (const s of ["createHoldMove(", "chatPaneId(p.id)", "latestThreadOf(", "reorderStageTabs", "renderChatPanes()", "dock.undo()", "aspectBucketSticky("]) assert.ok(app.includes(s), s);
     assert.match(html, /id="tabs" role="tablist" data-reorder-bar/);
-    for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", ".dock-box-grip", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
+    for (const s of [".dock-edge-tab", ".dock-strip-btn", ".dock-undo", ".hold-ring", ".dock-tab-marker", "[data-drag-space]", ".dock-drop.edge", "inset: 0 -6px", "0 0 14px 3px", ".dock-root::after"]) assert.ok(css.includes(s), s);
     assert.doesNotMatch(css, /\boverflow-x\s*:\s*(?:auto|scroll)\b/);
     assert.match(JSON.parse(read("package.json")).version, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(Object.keys(JSON.parse(read("package.json")).dependencies || {}), []);

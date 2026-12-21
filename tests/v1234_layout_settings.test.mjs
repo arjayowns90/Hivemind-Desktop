@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  CHAT_REST_FRAC, CHAT_TALL_MIN_PX, CHAT_END_GAP_PX, CHAT_CUSHION_FRAC, CHAT_SCROLL_KEY, CHAT_SCROLL_MAX,
+  CHAT_REST_FRAC, CHAT_END_GAP_PX, CHAT_CUSHION_FRAC, CHAT_SCROLL_KEY, CHAT_SCROLL_MAX,
   chatRestMetrics, loadChatScrollMap, readThreadScroll, saveThreadScroll, captureChatAnchor, anchorScrollTop,
 } from "../web/chat_rest.js";
 import { DEFAULT_APPEARANCE, APPEARANCE_RANGES, normalizeAppearance, migrateAppearance } from "../server/appearance.mjs";
@@ -34,11 +34,10 @@ class MemStorage {
 }
 
 // ------------------------------------------------------------------ 40 % rest height
-describe("v1.2.34 chat rest height (40 % of the view on tall windows)", () => {
-  test("tall view: the pinned content end rests 40 % of the view above the composer", () => {
-    for (const h of [600, 900, 1200, 1600, 2100]) {
-      const { cushion, restGap, tail, tall } = chatRestMetrics(h);
-      assert.equal(tall, true);
+describe("v1.2.34 chat rest height (40 % of the view at any pane height - v2.3 no 560 px cutoff)", () => {
+  test("any view height: the pinned content end rests 40 % of the view above the composer", () => {
+    for (const h of [120, 300, 480, 559, 560, 600, 900, 1200, 1600, 2100]) {
+      const { cushion, restGap, tail } = chatRestMetrics(h);
       assert.equal(restGap, Math.round(h * CHAT_REST_FRAC));
       assert.equal(tail, cushion - restGap);
       // simulate the pin: list = content + cushion, scrollTop = scrollHeight - h - tail (pinToBottom with tail)
@@ -55,13 +54,15 @@ describe("v1.2.34 chat rest height (40 % of the view on tall windows)", () => {
     assert.ok(chatRestMetrics(900).tail >= 0.2 * 900, "v1.2.29 breathing room kept: >= 20 % of the view still scrolls below the rest pin");
     assert.ok(chatRestMetrics(2100).cushion > 460);
   });
-  test("short views keep the old 16 px end gap and the 220 px minimum cushion", () => {
-    const m = chatRestMetrics(CHAT_TALL_MIN_PX - 1);
-    assert.equal(m.restGap, CHAT_END_GAP_PX);
-    assert.equal(m.cushion, Math.round((CHAT_TALL_MIN_PX - 1) * CHAT_CUSHION_FRAC), "65 % of the view");
-    assert.equal(m.tail, m.cushion - CHAT_END_GAP_PX);
+  test("short views get the same 40 % rest gap (no 560 px cutoff) and the 220 px minimum cushion", () => {
+    const m = chatRestMetrics(559);
+    assert.equal(m.restGap, Math.round(559 * CHAT_REST_FRAC), "40 % even below the old 560 px cutoff");
+    assert.equal(m.cushion, Math.round(559 * CHAT_CUSHION_FRAC), "65 % of the view");
+    assert.equal(m.tail, m.cushion - m.restGap);
     assert.equal(chatRestMetrics(300).cushion, 220, "220 px minimum");
-    assert.deepEqual(chatRestMetrics(-5), { cushion: 220, restGap: 16, tail: 204, tall: false });
+    assert.equal(chatRestMetrics(300).restGap, 120);
+    assert.deepEqual(chatRestMetrics(-5), { cushion: 220, restGap: 16, tail: 204 }, "an unmeasured scroller keeps the 16 px end gap");
+    assert.equal(read("web/chat_rest.js").includes("560"), false, "no 560 px minimum anywhere");
     assert.deepEqual(chatRestMetrics("nope"), chatRestMetrics(0));
   });
   test("CSS reads the measured cushion (fallback = the old clamp) and app.js sizes it from the scroller", () => {

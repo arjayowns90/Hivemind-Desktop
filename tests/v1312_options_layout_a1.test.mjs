@@ -4,7 +4,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { OPTIONS_TREE, SETTINGS_SECTIONS, resolveOptionsLeaf, findOptionsLeaf } from "../web/settings_modal.js";
+import { OPTIONS_TREE, SETTINGS_SECTIONS, resolveOptionsLeaf, findOptionsLeaf, settingsSearchIndex } from "../web/settings_modal.js";
 
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
 
@@ -57,5 +57,20 @@ describe("v1.3.17 Options Layout A1 nested tree & focused leaves", () => {
     assert.match(block, /\.opt-search \{/);
     assert.match(block, /\.opt-card \{/);
     assert.doesNotMatch(block, /backdrop-filter|will-change/i, "GPU safe");
+  });
+});
+
+describe("v2.2.2 Quick Search indexes the real nested Options pages", () => {
+  test("settingsSearchIndex() lists every OPTIONS_TREE leaf with its breadcrumb path and section", () => {
+    const idx = settingsSearchIndex();
+    const leaves = [];
+    const walk = (nodes) => { for (const n of nodes) { if (n.children?.length) walk(n.children); else leaves.push(n.id); } };
+    walk(OPTIONS_TREE);
+    assert.deepEqual(idx.map((x) => x.id), leaves);
+    const colors = idx.find((x) => x.id === "appearance::colors");
+    assert.deepEqual([colors.sec, colors.label, colors.path], ["appearance", "Provider Colors & Icons", "Appearance › Theme & Colors"]);
+    assert.match(colors.keywords, /provider bar colors/);
+    for (const x of idx) assert.ok(SETTINGS_SECTIONS.some(([id]) => id === x.sec), `${x.id} opens a real section`);
+    assert.ok(idx.length > SETTINGS_SECTIONS.length, "deeper than the old flat section list");
   });
 });

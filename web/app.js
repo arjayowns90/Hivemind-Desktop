@@ -5,12 +5,12 @@ import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_
 import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_painted waits for every initial panel
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
-import { api, esc, $, $$, bus, toast, providerColor, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
+import { api, esc, $, $$, bus, toast, providerColor, setProviderMeta, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
 import { capabilityPickerHtml, routedPillHtml } from "./capability_picker.js";
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
-import { createSettings, SETTINGS_SECTIONS } from "./settings_modal.js";
+import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
 import { createUsage, elapsedPace } from "./usage_chart.js";
@@ -68,6 +68,7 @@ import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling eng
 import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
 import { createSpellUnderlines } from "./spell_underline.js"; // v1.3.26 red wavy underlines from Hivemind's own checker
 import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
+import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
 // markup most of the time; an unchanged panel keeps its DOM (no rebuild, no layout / paint, hover + focus survive).
@@ -614,8 +615,8 @@ const backgrounds = createBackgrounds({
   getChatContext: (paneId) => {
     const tid = paneId === "chat" ? (S.newChatReady ? null : S.threadId) : threadOfPane(paneId);
     const th = tid ? (S.st?.threads || []).find((x) => x.id === tid) || null : null;
-    const projectId = th ? th.projectId || null : paneId === "chat" ? S.st?.activeProjectId || null : null;
-    return { threadId: th?.id || null, projectId, projectName: (S.st?.projects || []).find((x) => x.id === projectId)?.name || "" };
+    const projectId = th ? th.projectId || null : paneId === "chat" ? currentProjectId() : null; // v2.3 CTX-02
+    return { threadId: th?.id || null, threadTitle: th?.title || "", projectId, projectName: (S.st?.projects || []).find((x) => x.id === projectId)?.name || "" };
   },
   getProjects: () => (S.st?.projects || []).map((x) => ({ id: x.id, name: x.name })),
 });
@@ -1042,7 +1043,7 @@ async function newChatInProject(pid) {
     const t = await api("/api/threads", { projectId: pid, title: "New chat" });
     S.threadId = t.id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", t.id);
     await refreshState();
-    loadGit(); loadPlanned();
+    loadGit(); loadPlanned(); loadNotes();
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
     setTab("chat"); $("#composer").focus();
   } catch (e) { toast(e.message, { error: true }); }
@@ -1332,7 +1333,7 @@ function openThread(id) {
   switchDraft(id);
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
-  loadGit(); loadPlanned();
+  loadGit(); loadPlanned(); loadNotes(); // v2.3 CTX-02: the previous project's notes.md banner clears at once
   if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   if (typeof dock !== "undefined" && (dock.isVisible("diffs") || dock.isPopped("diffs"))) loadDiffs();
   syncOpenedThread(id);
@@ -1371,7 +1372,7 @@ async function selectProject(id) {
     const t = latestThreadOf(id);
     S.editing = null;
     if (S.capPick && S.capPick.threadId !== t?.id) closeCapPicker();
-    if (t) { openThread(t.id); } else { switchDraft(null); S.threadId = null; S.newChatReady = true; localStorage.removeItem("hmd_thread"); localStorage.setItem("hmd_new_chat", "1"); renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); }
+    if (t) { openThread(t.id); } else { switchDraft(null); S.threadId = null; S.newChatReady = true; localStorage.removeItem("hmd_thread"); localStorage.setItem("hmd_new_chat", "1"); renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); loadNotes(); }
     loadGit(); loadPlanned();
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   } catch (e) { toast(e.message, { error: true }); }
@@ -1412,7 +1413,7 @@ $("#addThread").onclick = async () => {
     const t = await api("/api/threads", { projectId: null, title: "New chat" });
     S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
     await refreshState();
-    loadGit(); loadPlanned();
+    loadGit(); loadPlanned(); loadNotes(); // v2.3 CTX-02: a standalone New Chat clears the last project's notes.md banner at once
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
     if (typeof dock !== "undefined" && (dock.isVisible("diffs") || dock.isPopped("diffs"))) loadDiffs();
     $("#composer").focus();
@@ -2525,22 +2526,51 @@ $("#lightboxAnnotate").addEventListener("click", (e) => { e.stopPropagation(); c
 $("#lightboxAnnotate").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); $("#lightboxAnnotate").click(); } });
 
 // ------------------------------------------------------------------ v1.2.2 smart links, side preview & context menus
-// Links: web -> default OS browser · image -> full-window image viewer (v1.2.18; Side Panel stays in the right-click
-// menu) · local file / folder -> Windows File Explorer.
+// v2.3 Links: a left-click is classified into one of eight file types (web/link_click.js) and runs the action picked in
+// Settings › Chat Links (defaults: web + PDF -> built-in Browser, image / code / Markdown / media -> Side Panel,
+// folder / other -> File Explorer). Right-click menus keep offering every action.
 // Every action goes through a token-protected endpoint (server/local_open.mjs rules: http(s) only, argv-only launches,
 // executables / scripts never opened, UNC paths refused).
-const linkProjectId = () => S.st?.activeProjectId || undefined;
+const linkProjectId = () => currentProjectId() || undefined; // v2.3 CTX-02: a fresh New Chat never inherits another project
 const linkQuery = (p) => new URLSearchParams({ path: p, ...(linkProjectId() ? { projectId: linkProjectId() } : {}) });
 const previewUrl = (t) => withToken(String(t).startsWith("/api/attachments/") ? t : `/api/file/preview?${linkQuery(t)}`);
 const failToast = (e) => toast(e.message, { error: true });
 async function openExternal(url) { try { await api("/api/open/external", { url }); toast("Opened in your browser", { ms: 1200 }); } catch (e) { failToast(e); } }
 async function openExplorer(p, projectId = linkProjectId()) { try { await api("/api/open/explorer", { path: p, projectId }); } catch (e) { failToast(e); } }
 async function openDefault(p) { try { await api("/api/open/default", { path: p, projectId: linkProjectId() }); } catch (e) { failToast(e); } }
+/** v2.3 Side Panel for a text-ish local file: code viewer, rendered Markdown, or a clean info card (binary / too big / outside). */
+async function openFileInSidePanel(t, type) {
+  setTab("chat");
+  try {
+    const r = await api(`/api/file/content?${linkQuery(t)}`);
+    if (type === "markdown") sidePreview.showMarkdown({ path: r.path, relPath: t, name: r.name, html: renderMarkdown(r.text), size: r.size });
+    else sidePreview.showCode({ path: r.path, relPath: t, name: r.name, text: r.text, size: r.size });
+  } catch (e) {
+    sidePreview.showInfo({ target: t, name: baseName(t), message: e.status === 415 || /binary/i.test(e.message || "") ? "Binary file - no text preview." : String(e.message || "No preview for this file.") });
+  }
+}
+/** v2.3 the left-click on a chat link: classify, then run the user's Settings › Chat Links action for that type. */
 function openLink(kind, target, from = null) {
   if (!target) return;
-  if (kind === "web") openExternal(target);
-  else if (kind === "image") openLightbox(target, from);
-  else if (kind === "file") openExplorer(target);
+  const type = classifyLinkTarget(kind, target);
+  const action = linkClickAction(S.st?.settings, type);
+  const isWeb = /^https?:\/\//i.test(String(target));
+  if (isWeb) { // web pages and web PDFs: never a local-file action
+    if (action === "browser") openInBuiltinBrowser(target); else openExternal(target);
+    return;
+  }
+  if (action === "explorer") { openExplorer(target); return; }
+  if (action === "default") { openDefault(target); return; }
+  if (action === "lightbox") { openLightbox(target, from); return; }
+  if (action === "browser") { // a LOCAL PDF can never load from Hivemind's own server inside the Browser (native_browser.rs)
+    toast("Local PDFs open in your default app (the built-in Browser only loads web pages)", { ms: 2400 });
+    openDefault(target);
+    return;
+  }
+  // action === "side_panel"
+  if (type === "image") { setTab("chat"); sidePreview.showImage(target); return; }
+  if (type === "media") { setTab("chat"); sidePreview.showMedia({ target, name: baseName(target), kind: mediaKind(target) || "video", url: withToken(`/api/file/media?${linkQuery(target)}`) }); return; }
+  openFileInSidePanel(target, type);
 }
 async function copyText(text, what = "text") {
   const s = String(text ?? "");
@@ -3463,7 +3493,7 @@ const composerMenu = createComposerMenu({ $, api, S, settings, project: activePr
   },
   async setPermission(mode) {
     if (!S.threadId) {
-      const t = await api("/api/threads", { projectId: activeProject()?.id, title: "New chat" });
+      const t = await api("/api/threads", { projectId: currentProjectId() || undefined, title: "New chat" }); // v2.3 CTX-02
       S.threadId = t.id; localStorage.setItem("hmd_thread", t.id);
     }
     await api(`/api/threads/${S.threadId}/permission`, { mode }); await refreshState();
@@ -3471,7 +3501,7 @@ const composerMenu = createComposerMenu({ $, api, S, settings, project: activePr
   // v1.2.6: pin a Direct model on this thread (null = 👑 Queen Bee / Hive mode); a new chat gets its thread first.
   async setDirectModel(directModel) {
     if (!S.threadId) {
-      const t = await api("/api/threads", { projectId: activeProject()?.id, title: "New chat" });
+      const t = await api("/api/threads", { projectId: currentProjectId() || undefined, title: "New chat" }); // v2.3 CTX-02
       S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
     }
     await apiPatch(`/api/threads/${encodeURIComponent(S.threadId)}`, { directModel }); await refreshState();
@@ -3978,10 +4008,16 @@ window.addEventListener("keydown", (e) => {
 // ---- v1.2.2 Draft-to-notes.md relay: "Hand off notes.md to Queen" pill above the composer
 const HANDOFF_TEXT = "Review notes.md and propose the next wave for planned.md";
 S.notes = null;
+/** v2.3 CTX-02: notes.md of the OPEN chat's project (currentProjectId()) - a standalone / imported chat or a New Chat with
+ *  no project clears the banner at once, and a late reply for a project we already left is dropped. */
 async function loadNotes() {
-  const pid = S.st?.activeProjectId;
+  const pid = currentProjectId();
+  S.notesProject = pid || null;
   if (!pid) { S.notes = null; renderHandoff(); return; }
-  try { S.notes = await api(`/api/notes?projectId=${encodeURIComponent(pid)}`); } catch { S.notes = null; }
+  let notes = null;
+  try { notes = await api(`/api/notes?projectId=${encodeURIComponent(pid)}`); } catch { notes = null; }
+  if (currentProjectId() !== pid) return; // switched chats / projects while waiting
+  S.notes = notes;
   renderHandoff();
 }
 function renderHandoff() {
@@ -3996,7 +4032,7 @@ $("#handoffBar").addEventListener("click", async (e) => {
   composerMenu.setDraft(false); composerMenu.clearSteer();
   const lead = splitLead(composer.value); composer.value = joinLead({ ...lead, prov: null }).trim(); composer.dispatchEvent(new Event("input"));
   try {
-    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: "notes.md hand-off" }); S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
+    if (!S.threadId) { const t = await api("/api/threads", { projectId: currentProjectId() || undefined, title: "notes.md hand-off" }); /* v2.3 CTX-02 */ S.threadId = t.id; localStorage.setItem("hmd_thread", t.id); }
     const sent = await api(`/api/threads/${S.threadId}/message`, { text: HANDOFF_TEXT, handoffNotes: true });
     toast("notes.md handed off to Queen Bee", { ms: 2000 });
     await refreshState(); openForkedThread(sent); await loadNotes(); scrollChat(true);
@@ -4111,6 +4147,28 @@ function aiHeadActivity() {
   if (tid && (S.st?.workers || []).some((w) => w.threadId === tid && w.status === "working" && w.role !== "queen")) return "working";
   return "idle";
 }
+/**
+ * v2.2.2 "Model Sync": the provider whose color the head wears for the open thread — the newest buzzing bee, else the
+ * thread's pinned model, else the Queen Bee seat (newest Queen run in this thread, then anywhere, then Fable).
+ */
+function aiHeadModelProvider() {
+  const tid = S.threadId;
+  const workers = Array.isArray(S.st?.workers) ? S.st.workers.filter((w) => w && typeof w.providerId === "string" && w.providerId) : [];
+  const newest = (list) => list.reduce((a, w) => (!a || (Number(w.startedAt) || 0) >= (Number(a.startedAt) || 0) ? w : a), null);
+  const mine = tid ? workers.filter((w) => w.threadId === tid) : [];
+  const bee = newest(mine.filter((w) => w.status === "working" && w.role !== "queen"));
+  if (bee) return bee.providerId;
+  const pinned = tid ? (S.st?.threads || []).find((t) => t?.id === tid)?.directModel?.providerId : null;
+  if (typeof pinned === "string" && pinned) return pinned;
+  const queen = newest(mine.filter((w) => w.role === "queen")) || newest(workers.filter((w) => w.role === "queen"));
+  return queen?.providerId || "fable";
+}
+/** Push the active provider's color (single provider table + the user's Appearance overrides) into the head. */
+function syncAiHeadModelColor(head) {
+  if (aiHeadSettings().aiHeadPalette !== "modelSync") return;
+  const hex = providerColor(aiHeadModelProvider());
+  head.setModelColor?.(/^#[0-9a-f]{6}$/i.test(String(hex)) ? hex : "");
+}
 /** The eight persisted AI head settings (v2.0.0 Phase 5C), with safe defaults. */
 function aiHeadSettings() {
   const set = S.st?.settings || {};
@@ -4139,9 +4197,11 @@ function syncAiHead() {
       glowIntensity: glowPercentToIntensity(set.aiHeadGlowIntensity), breathingWave: set.aiHeadBreathingWave,
     });
     if (mode === "off") { if (S.aiHeadTick) { clearInterval(S.aiHeadTick); S.aiHeadTick = 0; } return; }
+    syncAiHeadModelColor(head); // state refresh / thread switch / pinned-model change
     checkAiHeadIncomingReply(head);
     const tick = () => {
       if (document.hidden) return;
+      syncAiHeadModelColor(head); // a bee starting or finishing re-colors within 300 ms (no-op when unchanged)
       const st = aiHeadActivity();
       head.setState(st);
       head.setAudio(st === "speaking" ? 0.78 : 0);
@@ -4450,7 +4510,10 @@ async function loadTerminal() {
 }
 async function startTerminal(kind) {
   termOut.textContent = "";
-  try { const s = await api(`/api/terminal/start?projectId=${encodeURIComponent(S.st?.activeProjectId || "")}`, { kind }); S.term.session = s; termAppend(`[started ${s.label} · pid ${s.pid}]\n`, "sys"); renderTermBar(); $("#termInput").focus(); return s; }
+  // v2.3 CTX-02: the open chat's project; no project (New Chat / standalone chat) -> explicit noProject so the server
+  // starts in the home folder instead of falling back to the workspace's active project
+  const pid = currentProjectId();
+  try { const s = await api(`/api/terminal/start?projectId=${encodeURIComponent(pid || "")}`, pid ? { kind } : { kind, noProject: true, projectId: "" }); S.term.session = s; termAppend(`[started ${s.label} · pid ${s.pid}]\n`, "sys"); renderTermBar(); $("#termInput").focus(); return s; }
   catch (err) { termAppend(`[${err.message}]\n`, "err"); return null; }
 }
 $("#termPills").addEventListener("click", (e) => {
@@ -4707,7 +4770,8 @@ function renderProtocol() {
   const sp = $("#btnStartPause");
   sp.querySelector("use").setAttribute("href", start ? "#i-play" : "#i-pause"); sp.querySelector(".lbl").textContent = start ? "Start" : "Pause";
   sp.className = `btn ${start ? "go" : "pause"}`;
-  sp.dataset.tip = paused ? "Resume work (protocol Normal)" : start ? (wave ? `Start the next open wave: ${wave.title}` : "Nothing is running — message Queen Bee to start work") : "Pause: finish active work, start nothing new (Wind Down)";
+  const runAll = wave ? `Start Work: run through every open wave in planned.md, one after another (starting with “${wave.title}”). Stops on its own when the plan is done, a card needs you, a turn fails, or a wave makes no progress` : "";
+  sp.dataset.tip = paused ? (wave ? `Resume (protocol Normal) · ${runAll}` : "Resume work (protocol Normal)") : start ? (wave ? runAll : "Nothing is running and planned.md has no open wave — message Queen Bee to start work") : "Pause: finish active work, start nothing new (Wind Down)";
 }
 /** The active project's current planned.md wave when it still has open items, else null. */
 function openPlannedWave() {
@@ -4715,21 +4779,20 @@ function openPlannedWave() {
   return c && (c.total || 0) > (c.done || 0) ? c : null;
 }
 /**
- * Start while idle with an open planned wave: post a start message to the open thread through the composer's route
- * (thread creation, needsChoice picker, queued toast, S.sending guard). The composer draft, attachments, flags and
- * Direct Bee Steering are left alone.
+ * v2.3 WRK-12 whole-plan Start Work: ONE server entry point (POST /api/planned/start-run, shared with the Start Work
+ * timer) runs every open planned.md wave in order and auto-advances behind its safety gates. The composer draft,
+ * attachments, flags and Direct Bee Steering are left alone. resumeProtocol: Start out of Wind Down / End Now.
  */
-async function startNextWave(wave) {
+async function startPlanRun({ resumeProtocol = false } = {}) {
   if (S.sending) return;
   S.sending = true;
   try {
-    const text = `Start the next open wave in planned.md: ${wave.title}`;
-    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.slice(0, 60) }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
+    const pid = S.planned?.projectId || currentProjectId();
+    const r = await api("/api/planned/start-run", { projectId: pid || undefined, threadId: S.threadId || undefined, resumeProtocol });
+    if (r?.threadId && r.threadId !== S.threadId) { await refreshState(); openThread(r.threadId); }
     setTab("chat");
-    const payload = { text, attachments: [] };
-    const sent = await api(`/api/threads/${S.threadId}/message`, payload);
-    if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: "", attachments: [], keepComposer: true }); return; }
-    await afterSent(sent, [], { keepComposer: true });
+    toast(r?.message || "Start Work: running every open wave in planned.md", { ms: 3600 });
+    await refreshState();
   } catch (e) { toast(e.message, { error: true }); }
   finally { S.sending = false; }
 }
@@ -4751,12 +4814,13 @@ $("#protoSeg").addEventListener("click", (e) => {
 });
 $("#btnStartPause").onclick = () => {
   const { paused, running } = startPauseState();
-  if (paused) return setProtocol("normal"); // Start while paused: resume
-  if (running) return setProtocol("wind_down"); // Pause: only while work runs
-  // Start while idle never sets Wind Down. An open planned wave -> ask Queen Bee to start it; no plan -> point at the Queen.
   const wave = openPlannedWave();
-  if (wave) return startNextWave(wave);
-  toast("Nothing is running. Message Queen Bee to start work, e.g. “Start the next wave in planned.md”.", { ms: 3400 });
+  // Start while paused: resume (protocol Normal); with an open planned.md wave it also resumes the whole-plan run
+  if (paused) return wave && !running ? startPlanRun({ resumeProtocol: true }) : setProtocol("normal");
+  if (running) return setProtocol("wind_down"); // Pause: only while work runs
+  // Start while idle never sets Wind Down. Open planned.md waves -> run the whole plan; no plan -> point at the Queen.
+  if (wave) return startPlanRun();
+  toast("Nothing is running and planned.md has no open wave. Add waves to planned.md (or message Queen Bee), then click Start to run through every open wave.", { ms: 3800 });
   setTab("chat"); composer.focus();
 };
 async function loadPlanned() {
@@ -4931,6 +4995,7 @@ async function refreshState() {
   let st; try { st = await api("/api/state"); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
   if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
   S.st = st;
+  setProviderMeta(st.providerMeta); // v2.2.2 SET-05: provider labels / colors from the single server table
   spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
   spellMarks.refresh(); // v1.3.26: Settings "Underline misspelled words" switch on/off takes effect at once
   spellEngine.setLearnedCorrections(S.st.settings?.spellLearned); // Options removals stop auto-correcting at once
@@ -4962,7 +5027,7 @@ async function refreshState() {
   }
   board.setWorkers(S.st.workers); board.setCouncil(S.st.settings?.council);
   contextWidget.refreshSoon();
-  if (S.notesProject !== S.st.activeProjectId) { S.notesProject = S.st.activeProjectId; loadNotes(); }
+  if (S.notesProject !== (currentProjectId() || null)) loadNotes(); // v2.3 CTX-02: follows the open chat's project
   return true; // v1.2.26 audit R4: applied (false / undefined = offline or deferred until a divider drag ends)
 }
 /** v1.2.26 audit R4: after an SSE reconnect the `queen_busy` / `orchestrator done` / `queue` events sent during the gap
@@ -5061,6 +5126,7 @@ function connect() {
   on("update_resumed", (d) => { if (!POPOUT && d?.resumed?.length) toast(`Updated — resumed work in ${d.resumed.length} chat${d.resumed.length === 1 ? "" : "s"}`, { ms: 3200 }); });
   on("update_status", (d) => { if (!POPOUT) renderUpdatePill(d); }); // v1.3.5 live SSE push when a new release lands
   on("planned", () => loadPlanned());
+  on("plan_run", (d) => { if (d?.projectId && d.projectId === S.planned?.projectId) loadPlanned(); }); // v2.3 WRK-12 Start tooltip / state
   // v1.2.29 Start / Stop Work timers: live strip updates + a toast and desktop notification when one fires
   on("workTimers", (d) => workTimersUi.setView(d));
   on("work_timer_fired", (d) => {
@@ -5481,7 +5547,8 @@ const quickSearch = createQuickSearch({
     }));
     const projects = (S.st?.projects || []).map((p) => ({ kind: "project", label: p.name, sub: p.id === S.st?.activeProjectId ? "active project" : "", keywords: p.path, run: () => selectProject(p.id) }));
     const panels = PANEL_IDS.map((id) => ({ kind: "panel", label: PANEL_TITLES[id], sub: dock.isVisible(id) ? "shown" : "show", run: () => showPanel(id) }));
-    const sets = SETTINGS_SECTIONS.map(([id, t]) => ({ kind: "settings", label: t, sub: "Settings", run: () => settings.open(id) }));
+    // v2.2.2: index every real Options page (nested OPTIONS_TREE leaves) and open that exact page
+    const sets = settingsSearchIndex().map((x) => ({ kind: "settings", label: x.label, sub: x.path ? `Settings › ${x.path}` : "Settings", keywords: x.keywords, run: () => settings.open(x.sec, { leaf: x.id }) }));
     const acts = [
       { kind: "action", label: "Visual Layout Editor", sub: prettyShortcut(shortcutFor(keybindRows, "layout.editor")), run: () => openLayoutEditor() },
       { kind: "action", label: "New thread", run: () => $("#addThread").click() },

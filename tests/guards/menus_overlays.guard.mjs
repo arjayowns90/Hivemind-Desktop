@@ -1,5 +1,5 @@
 // Mechanism: Menus & Overlays — menus, popovers, toasts and in-window chrome stay in the one host DOM
-// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-06).
+// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-06, MNU-08, MNU-09).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { verdict } from "./_scan.mjs";
@@ -13,6 +13,8 @@ export const guardMeta = {
     "menus_overlays:toast-over-page-compact",
     "menus_overlays:solo-stage-no-header",
     "menus_overlays:browser-bar-geometry",
+    "menus_overlays:no-resting-scrollbars",
+    "menus_overlays:no-visible-drag-grips",
   ],
 };
 
@@ -72,5 +74,39 @@ export async function run(ctx) {
   }
   if (!/Strict LIFO/i.test(ctx.text("web/flex_dock.js") || "")) bar.push("web/flex_dock.js: docked panels must restore in strict LIFO order");
   out.push(verdict("menus_overlays:browser-bar-geometry", bar));
+
+  // MNU-08: no bare two-axis / horizontal overflow scrolling, and no resting or hover scrollbars in the dock
+  const sb = [];
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")); // comments never count
+  const lineOf = (i) => plain.slice(0, i).split("\n").length;
+  for (const m of plain.matchAll(/(?<![-\w])overflow\s*:\s*(?:auto|scroll)\b/g)) sb.push(`web/styles.css:${lineOf(m.index)}: bare "overflow: auto|scroll" (use overflow-y: auto; overflow-x: hidden)`);
+  for (const m of plain.matchAll(/(?<![-\w])overflow-x\s*:\s*(?:auto|scroll)\b/g)) sb.push(`web/styles.css:${lineOf(m.index)}: horizontal "overflow-x: auto|scroll" paints a horizontal scrollbar`);
+  if (/:not\(:hover\)[^{]*\{[^}]*scrollbar-width:\s*none/.test(plain)) sb.push("web/styles.css: scrollbar-width: none must not depend on :not(:hover) (scrollbars may never appear on hover)");
+  const hidden = new Set();
+  for (const m of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/scrollbar-width:\s*none/.test(m[2])) for (const s of m[1].split(",")) hidden.add(s.trim().replace(/\s+/g, " "));
+  }
+  for (const sel of [".dock-body.scroll", ".dpanel[data-panel=\"bees\"] .bz-sec", ".sp-body"]) {
+    if (!hidden.has(sel)) sb.push(`web/styles.css: ${sel} must set scrollbar-width: none`);
+  }
+  const sp = ctx.text("web/side_preview.js") || "";
+  if (!/function panHost\(/.test(sp) || !/function panBy\(/.test(sp) || !/addEventListener\("pointermove"/.test(sp)) sb.push("web/side_preview.js: zoomed images must pan via panHost() / panBy() drag + wheel (no scrollbar)");
+  out.push(verdict("menus_overlays:no-resting-scrollbars", sb));
+
+  // MNU-09: no visible ⋮⋮ grips on the five drag strips; their empty space drags them instead
+  const grips = [];
+  const GRIP_FILES = ["web/browser_panel.js", "web/browser_strip.js", "web/flex_dock.js", "web/quick_launch.js", "web/index.html", "web/hold_move.js", "web/styles.css"];
+  for (const rel of GRIP_FILES) {
+    const t = ctx.text(rel) || "";
+    const m = /\b(?:br-strip-grip|dock-box-grip|ql-grip|cmd-grip)\b/.exec(t);
+    if (m) grips.push(`${rel}: removed drag grip class "${m[0]}" is back`);
+    if (/>\s*⋮⋮\s*<|textContent\s*=\s*["'`]⋮⋮/.test(t)) grips.push(`${rel}: renders a visible ⋮⋮ grip`);
+  }
+  const fd = ctx.text("web/flex_dock.js") || "";
+  if (!/closest\("\[data-drag-space\]"\)/.test(fd) || !/head\.dataset\.dragSpace\s*=/.test(fd)) grips.push("web/flex_dock.js: [data-drag-space] strips (Commands row, fixed-height box heads) must start a panel drag from empty space");
+  if (!/id="cmdDock"[^>]*data-drag-space="commands"/.test(ctx.text("web/index.html") || "")) grips.push("web/index.html: #cmdDock must carry data-drag-space=\"commands\"");
+  if (!/function wireStripDockDrag\(/.test(ctx.text("web/browser_panel.js") || "")) grips.push("web/browser_panel.js: Tabs / Address strips must drag from empty space (wireStripDockDrag)");
+  if (!/bar\.addEventListener\("pointerdown"/.test(ctx.text("web/quick_launch.js") || "")) grips.push("web/quick_launch.js: the Quick Launch bar must drag from its empty space");
+  out.push(verdict("menus_overlays:no-visible-drag-grips", grips));
   return out;
 }

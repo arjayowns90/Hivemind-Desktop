@@ -39,15 +39,15 @@ describe("v2.0.0 integration: GPU-safe module CSS", () => {
     assert.doesNotMatch(b, /transition\s*:\s*all\b/);
   });
 
-  for (const sel of [".dc-row", ".rc-fold", ".btg-pill", ".ul-row", ".kb-board", ".plg-frame", ".hc-head-layer"]) {
+  for (const sel of [".dc-row", ".rc-fold", ".ul-row", ".kb-board", ".plg-frame", ".hc-head-layer"]) {
     test(`defines ${sel}`, () => {
       const re = new RegExp(`(^|[\\s,}])${sel.replace(".", "\\.")}\\s*[{,]`);
       assert.match(block, re);
     });
   }
 
-  test(".btg-* reads --btg-color; .hc-head-layer never intercepts input; .plg-frame is borderless full width", () => {
-    assert.match(block, /var\(--btg-color/);
+  test("dead .btg-* rules are gone (v2.2.2); .hc-head-layer never intercepts input; .plg-frame is borderless full width", () => {
+    assert.doesNotMatch(css, /\.btg-[a-z]/);
     assert.match(block, /\.hc-head-layer\s*\{[^}]*position:\s*absolute[^}]*pointer-events:\s*none/);
     assert.match(block, /\.plg-frame\s*\{[^}]*width:\s*100%[^}]*border:\s*0/);
     assert.match(block, /\.kb-board\s*\{[^}]*repeat\(5,/);

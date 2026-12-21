@@ -99,9 +99,9 @@ describe("1. project click: select + switch chat, never dock / close / hide a pa
       { id: "t-old", projectId: "p1", updatedAt: 5 }, { id: "t-new", projectId: "p1", updatedAt: 9 }, { id: "t-arch", projectId: "p1", updatedAt: 99, archived: true },
       { id: "imported-1", projectId: null, importedFrom: "claude", updatedAt: 50 }, { id: "t-p2", projectId: "p2", updatedAt: 70 }] } };
     const noop = () => {};
-    const make = new Function("S", "api", "openThread", "renderSidebar", "renderChat", "renderQueue", "contextWidget", "loadGit", "loadPlanned", "toast", "dock", "switchDraft", "localStorage",
+    const make = new Function("S", "api", "openThread", "renderSidebar", "renderChat", "renderQueue", "contextWidget", "loadGit", "loadPlanned", "toast", "dock", "switchDraft", "localStorage", "loadNotes",
       `${src}\nreturn { selectProject, latestThreadOf };`);
-    const fns = make(S, async (...a) => { calls.api.push(a); return {}; }, (id) => { calls.open.push(id); S.threadId = id; }, noop, noop, noop, { refreshSoon: noop }, noop, noop, (m) => { throw new Error(m); }, dock, noop, { setItem: noop, removeItem: noop, getItem: () => null }); // v1.2.34: the new-chat state is remembered
+    const fns = make(S, async (...a) => { calls.api.push(a); return {}; }, (id) => { calls.open.push(id); S.threadId = id; }, noop, noop, noop, { refreshSoon: noop }, noop, noop, (m) => { throw new Error(m); }, dock, noop, { setItem: noop, removeItem: noop, getItem: () => null }, noop); // v1.2.34: the new-chat state is remembered
     assert.equal(fns.latestThreadOf("p1").id, "t-new", "newest non-archived thread of the project");
     await fns.selectProject("p1"); // already active
     assert.deepEqual(calls.api, [], "no project switch request for the active project");

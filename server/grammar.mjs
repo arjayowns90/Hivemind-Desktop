@@ -128,7 +128,7 @@ export async function fixGrammar({
     return { ok: false, status: 409, error: "Fix grammar is paused under Wind Down." };
   }
 
-  // Pick cheapest eligible signed-in seat (local -> budget -> worker pool); never SAVE, never exhausted, never queenOnly.
+  // Pick the first eligible signed-in summarize-capable seat in Model Controls drag order; never SAVE, never exhausted, never queenOnly.
   let pick = pickForTask("summarize", { ...routerState, activeCount: 0 });
   if (!pick.ok || !pick.provider) {
     const isProto = pick.blocked === "protocol";

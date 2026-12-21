@@ -129,6 +129,18 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Rule: Horizontal Browser bar rows stay `36px` tall; inner Browser dividers stay muted until hovered while main dividers keep the accent; dragging empty Tabs/Address space docks that strip Top/Left/Right/Bottom (or 2-row stacked); double-clicking a divider docks its panel/bar into an edge chevron tab, and items docked on one edge share ONE stacked chevron that restores in strict LIFO order.
 - Safe-Wrapper: `pushEdgeDock()` / `removeEdgeDock()` in `web/browser_bar_layout.js`
 
+### MNU-08: No horizontal or resting scrollbars
+- Applies-To: web/styles.css, web/side_preview.js, web/bees.js
+- Guard: menus_overlays:no-resting-scrollbars
+- Rule: `web/styles.css` never uses bare two-axis `overflow: auto|scroll` or `overflow-x: auto|scroll` (use `overflow-y: auto; overflow-x: hidden`); sidebar / dock scroll areas (`.dock-body.scroll`, the Bees sections, `.sp-body`) set `scrollbar-width: none` so no scrollbar paints at rest or on hover, while wheel / touch / keyboard scrolling keep working; a zoomed Side Preview image pans on both axes through `panHost()` / `panBy()` (drag, wheel, Shift+wheel, arrow keys) inside an `overflow: hidden` box.
+- Safe-Wrapper: `panHost()` / `panBy()` in `web/side_preview.js`
+
+### MNU-09: Strips drag from empty space, never a visible grip
+- Applies-To: web/browser_panel.js, web/browser_strip.js, web/flex_dock.js, web/quick_launch.js, web/index.html, web/hold_move.js, web/styles.css
+- Guard: menus_overlays:no-visible-drag-grips
+- Rule: The Browser Tabs / Address strips, fixed-height dock boxes, the Quick Launch bar and the inline Commands strip render no `⋮⋮` grip (`br-strip-grip`, `dock-box-grip`, `ql-grip`, `cmd-grip`); each is dragged from its own empty space (`wireStripDockDrag()`, the Quick Launch bar `pointerdown`, and `[data-drag-space]` strips picked up by `web/flex_dock.js`), so nothing loses dragability. In-page `page_dock_init.js` docking grips are separate and stay.
+- Safe-Wrapper: `data-drag-space="<panel>"` + `DRAG_SPACE_SKIP` in `web/flex_dock.js`
+
 ---
 
 ## Mechanism: Background Commands
@@ -237,6 +249,17 @@ Core Audio events on one MTA worker thread.
 - Rule: Other aspect ratios (`32:9`, `21:9`, `9:16`, `Narrow`) start identical to the user's own `16:9` layout (no hardcoded presets); the first edit in another aspect ratio forks and saves that ratio's own profile, leaving the others untouched.
 - Safe-Wrapper: `forkAspectProfileOnEdit()` in `web/flex_tree.js`
 
+### SET-04: Close button hides to system tray by default
+- Applies-To: server/state_store.mjs, src-tauri/src/lib.rs, web/app.js, web/settings_modal.js
+- Guard: settings:close-to-tray-default-on
+- Rule: `settings.closeToTray` defaults to `true` in the store, the shell (`unwrap_or(true)`) and the web UI (read as `!== false`, never `=== true`), so the window's × button (close) hides Hivemind to the system tray while the tray / menu **Exit** fully quits; there is no one-time migration that forces existing installs off — only the user's own Settings toggle turns it off, and that choice is always kept.
+
+### SET-05: Provider labels and colors have a single source
+- Applies-To: server/providers_meta.mjs, server/appearance.mjs, server/discovery.mjs, server/index.mjs, web/api.js, web/customizer.js, web/app.js
+- Guard: settings:provider-table-single-source
+- Rule: Provider display labels and colors live only in `server/providers_meta.mjs`; `server/appearance.mjs` and `server/discovery.mjs` import it, `GET /api/state` ships it as `providerMeta`, and `web/api.js` / `web/customizer.js` fill their live maps through `setProviderMeta()` — never a second hardcoded color or name map that can drift.
+- Safe-Wrapper: `providerMetaPayload()` in `server/providers_meta.mjs` + `setProviderMeta()` in `web/api.js`
+
 ---
 
 ## Mechanism: Workers
@@ -299,6 +322,17 @@ Core Audio events on one MTA worker thread.
 - Guard: workers:no-unsafe-main-fallback
 - Rule: When an isolated worktree is required (or a retry resets its worktree) and `worktrees.create()` fails, refuse falling back to `worktree = null` writing straight into the main project folder; writable Direct runs also acquire `activeProjectWrites` to serialize against concurrent main-folder writers.
 
+### WRK-12: Whole-plan Start Work auto-advances only behind explicit safety gates
+- Applies-To: server/orchestrator.mjs, server/index.mjs, server/state_store.mjs, web/app.js
+- Guard: workers:plan-run-gated
+- Rule: The Start button and the Start Work timer both go through ONE entry point (`POST /api/planned/start-run` → `startPlanRun()` → `orchestrator.startPlanRun()`) with ONE shared wave prompt (`planRunPrompt()`); one persisted per-project `planRun` record lives in the state store. Auto-advance happens only in the orchestrator's turn-exit hook (`planTurnExit()` → `advancePlanRun()` from the `handleMessage` / `decide` `finally`) and only when the protocol is Normal / Full Tilt, the turn ended cleanly (not stopped, not an error), no plan approval / question / permission card waits (never auto-approved), the thread is not quota-paused and no update hold is active. It stops after `PLAN_RUN_MAX_ZERO_PASSES` (2) passes in a row without checklist progress or `PLAN_RUN_MAX_ATTEMPTS` (3) attempts on one wave; Wind Down parks it (Start resumes), End Now and an explicit chat Stop clear it, an error turn stops it with a notice, and an app restart loads every armed run as `paused_on_restart` (`active: false`) so no bee is ever spawned on boot.
+- Safe-Wrapper: `orchestrator.startPlanRun()` + `planRunPrompt()` in `server/orchestrator.mjs`
+
+### WRK-13: Routing follows Model Controls order
+- Applies-To: server/router.mjs, server/orchestrator.mjs, server/grammar.mjs
+- Guard: workers:router-order-only
+- Rule: Automatic routing in `server/router.mjs` picks the FIRST capable, eligible, non-SAVE seat with headroom in the user's Model Controls drag order: `groupOf()` never demotes a BURN / NORMAL seat on the weekly pace line (`weeklyDelta`), and `pickForTask()` never re-orders `CHEAP_TASKS` (read / research / summarize / boilerplate) through a local → budget → pool tier cascade. Only these may move a pick: the SAVE lock, exhausted caps (98 % hard cap, 85 % Claude 5h worker reserve), capability matching (`SPECIALIZED_TASKS`), the consumer `claude.exe` concurrency-full spill to the next seat, the opt-in `preferSafePoolsForLoops` loop bias, and manual `/g /o /a /f /n /q` overrides.
+
 ---
 
 ## Mechanism: Data & Isolation
@@ -322,15 +356,20 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: data_safety:backup-stores-manifest
 - Rule: `server/backup_sync.mjs` exports `BACKUP_STORES` (`browser_data.json`, `scheduled_tasks.json`, `workflows.json`, `workflow_runs.json`) and bundles/restores them alongside the database, vault, and managed attachments while staying compatible with v1 legacy backups.
 
+### DAT-04: No personal literals in shipped defaults
+- Applies-To: server/**, web/**, src-tauri/src/**, scripts/**
+- Guard: data_safety:no-personal-literals
+- Rule: Shipped code and defaults use neutral values (Stop Work defaults to `17:00`; a stored untouched legacy personal default migrates once on load); `server/`, `web/`, `src-tauri/src/` and `scripts/` never contain the retired personal time default, a hardcoded `C:\Users\<name>`-style user-profile folder outside the generic placeholder allowlist (`user`, `yourname`, `alice`, `bob`, `test`, `example`, `dev`, `admin`, `name`, `me`, `default`, `public`), or the current OS account's user folder; use `os.homedir()` / `%USERPROFILE%` instead.
+
 ### CTX-01: Sends and dictation pin their owning thread before awaiting
 - Applies-To: web/app.js, web/voice.js
 - Guard: data_safety:thread-pinned-before-await
 - Rule: `sendInner()` captures `origThreadId` before `await voice.stopDictate()` and re-verifies `S.threadId === origThreadId` after both dictation stop and `waitPendingAttachments()`, aborting instead of posting into a newly switched thread.
 
-### CTX-02: Per-project drafts and diff comments stay project-scoped
-- Applies-To: web/plan_panel.js, web/v2_ui_bridge.js, web/app.js
+### CTX-02: Per-project drafts, diff comments and New Chat stay project-scoped
+- Applies-To: web/plan_panel.js, web/v2_ui_bridge.js, web/app.js, server/index.mjs
 - Guard: data_safety:project-scoped-drafts
-- Rule: `web/plan_panel.js` parks unsaved `planned.md` drafts per `projectId` (`parkedDrafts`), and `web/v2_ui_bridge.js` namespaces diff comments through `projectScopedKey()` using the active project scope.
+- Rule: `web/plan_panel.js` parks unsaved `planned.md` drafts per `projectId` (`parkedDrafts`), and `web/v2_ui_bridge.js` namespaces diff comments through `projectScopedKey()` using the active project scope. A New Chat / standalone chat never inherits the workspace's active project: in `web/app.js` links, permission, Direct model, `loadNotes()`, the notes hand-off thread and `startTerminal()` resolve the project with `currentProjectId()` (never `S.st.activeProjectId` / `activeProject()`), `startTerminal()` sends `noProject: true` when there is none, `loadNotes()` re-runs on every thread switch / New Chat, and `POST /api/terminal/start` in `server/index.mjs` starts an explicit empty / `noProject` request in the home folder instead of `store.state.activeProjectId`.
 - Safe-Wrapper: `projectScopedKey()` in `web/v2_ui_bridge.js`
 
 ### BRW-01: Browser Data API uses flat POST payloads and re-verifies autofill origin

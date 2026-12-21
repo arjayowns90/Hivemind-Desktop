@@ -14,6 +14,7 @@ import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { mountBackupSyncPanel } from "./backup_sync_panel.js"; // v2.0.0 Phase 1 Backup & Sync
 import { mountV2OptionsPanel } from "./v2_options_panel.js"; // v2.0.0 Int 4B v2.0 Tools cards
 import { capabilityDefaultsRows } from "./capability_picker.js";
+import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_TYPE_LABELS, LINK_CLICK_TYPE_HINTS, LINK_CLICK_ACTION_LABELS, linkClickAction } from "./link_click.js"; // v2.3 Chat Links
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes, activeVoice } from "./voice_engines.js"; // v1.2.34
 
@@ -22,7 +23,7 @@ const PALETTES = [
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
 const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
-/** v1.2.3 Wave 2: the Settings tabs (Quick Search lists them). */
+/** v1.2.3 Wave 2: the Settings sections (ids every OPTIONS_TREE leaf maps to; Quick Search uses settingsSearchIndex()). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
 /**
@@ -36,6 +37,7 @@ export const OPTIONS_TREE = Object.freeze([
         id: "sub_window", label: "Window & Startup", children: Object.freeze([
           Object.freeze({ id: "window::tray", sec: "window", label: "Window & Tray", keywords: "window tray startup minimize close start login hardware acceleration gpu tour exit first-time setup wizard onboarding quick setup" }),
           Object.freeze({ id: "window::spelling", sec: "window", label: "Typing & Spelling", keywords: "typing spelling autocorrect dictionary spellcheck underline red squiggle" }),
+          Object.freeze({ id: "window::links", sec: "window", label: "Chat Links", keywords: "chat links click open side panel browser explorer default app image code markdown pdf video audio media folder file type" }),
           Object.freeze({ id: "window::sync", sec: "window", label: "Chat Import Folders", keywords: "live folder chat import folders claude codex antigravity" }),
         ]),
       }),
@@ -147,6 +149,18 @@ export function resolveOptionsLeaf(sec = "appearance", bgFocus = "") {
     if (node.id === sec || node.sec === sec) return node.id;
   }
   return "window::tray";
+}
+
+/**
+ * v2.2.2 Quick Search index: one entry per real OPTIONS_TREE page (leaf), never the stale flat section list.
+ * Each: { id, sec, label, path: "Appearance › Theme & Colors", keywords }. Open with settings.open(sec, { leaf: id }).
+ */
+export function settingsSearchIndex() {
+  return walkLeaves().map(({ node, path }) => ({
+    id: node.id, sec: node.sec, label: node.label,
+    path: path.map((n) => n.label).join(" › "),
+    keywords: [node.keywords || "", ...path.map((n) => n.label)].join(" ").trim(),
+  }));
 }
 
 export function findOptionsLeaf(leafId) {
@@ -313,7 +327,9 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
     initialDraftJson = JSON.stringify(draft);
-    let activeLeaf = resolveOptionsLeaf(sec, openOpts.bgFocus);
+    // v2.2.2: Quick Search opens the exact OPTIONS_TREE page ({ leaf }) when it belongs to this section
+    const wantLeaf = typeof openOpts.leaf === "string" ? walkLeaves().find(({ node }) => node.id === openOpts.leaf && node.sec === sec)?.node.id : null;
+    let activeLeaf = wantLeaf || resolveOptionsLeaf(sec, openOpts.bgFocus);
     const expandedCats = new Set();
     const initMeta = findOptionsLeaf(activeLeaf);
     for (const anc of initMeta.path || []) expandedCats.add(anc.id);
@@ -385,6 +401,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       }
       if (secId === "window") {
         if (el.hasAttribute("data-spelling-sec")) return "window::spelling";
+        if (el.hasAttribute("data-links-sec")) return "window::links";
         if (el.hasAttribute("data-livesync") || el.hasAttribute("data-chatdirs")) return "window::sync";
         return "window::tray";
       }
@@ -728,6 +745,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
             <div class="opt-row" data-spell-dict-row${(st.spellDictionary || []).length ? "" : " hidden"}><div class="opt-row-info"><span class="opt-row-title">Personal dictionary</span><span class="opt-row-hint" data-spell-dict-count>${(st.spellDictionary || []).length} custom word${(st.spellDictionary || []).length === 1 ? "" : "s"} in personal dictionary</span></div><div class="opt-row-ctl"><button type="button" class="btn sm ghost" data-spell-dict-clear ${(st.spellDictionary || []).length ? "" : "disabled"}>Clear dictionary</button></div></div>
             ${learnedCorrectionsHtml(st.spellLearned)}
           </div></div>
+        <div class="set-sec" data-links-sec><h3>Chat Links</h3><p class="desc">What a left-click on a link in a chat opens, per file type. Right-click a link for every other action.</p>
+          <div class="opt-card">${LINK_CLICK_TYPES.map((t) => `<div class="opt-row"><div class="opt-row-info"><span class="opt-row-title">${esc(LINK_CLICK_TYPE_LABELS[t])}</span><span class="opt-row-hint">${esc(LINK_CLICK_TYPE_HINTS[t])}</span></div><div class="opt-row-ctl"><select data-link-click="${t}" aria-label="${esc(LINK_CLICK_TYPE_LABELS[t])} click action">${LINK_CLICK_OPTIONS[t].map((a) => `<option value="${a}"${a === linkClickAction(st, t) ? " selected" : ""}>${esc(LINK_CLICK_ACTION_LABELS[a])}</option>`).join("")}</select></div></div>`).join("")}</div></div>
         <div class="set-sec" data-livesync><h3>Live Folder Sync</h3><p class="desc">Imported Claude Code, Codex and Antigravity chats stay up to date automatically without overwriting your edits here.</p><div class="opt-card opt-card-pad"><div data-ls-host></div></div></div>
         <div class="set-sec" data-chatdirs><h3>Chat Import Folders</h3><p class="desc">Optional extra folders scanned by Import Chats (read-only). Leave empty to use defaults.</p>
           <div class="grid2">${CHAT_IMPORT_SOURCES.map(([k, label, hint]) => `<label class="field">${esc(label)}<input type="text" data-chatdir="${k}" spellcheck="false" autocomplete="off" maxlength="1024" placeholder="${esc(hint)}" value="${esc(chatDirs[k] || "")}"><small>Default: ${esc(hint)}</small></label>`).join("")}</div>
@@ -750,6 +769,14 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         } catch (e) { m.textContent = e.message; m.className = "muted err"; }
       };
       c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => { const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked); if (ok === false) i.checked = !i.checked; }));
+      c.querySelectorAll("[data-link-click]").forEach((sel) => (sel.onchange = async () => { // v2.3 Chat Links (validated server-side)
+        const prev = linkClickAction(getState().settings || {}, sel.dataset.linkClick);
+        try {
+          const saved = await api("/api/settings", { linkClick: { [sel.dataset.linkClick]: sel.value } });
+          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          onSaved?.();
+        } catch (err) { sel.value = prev; toast(err.message, { error: true }); }
+      }));
       c.querySelector("[data-spell-check]").onchange = async (e) => {
         try {
           const saved = await api("/api/settings", { spellCheck: e.target.checked });

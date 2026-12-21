@@ -233,22 +233,6 @@ export function normalizePanelBackground(v, cur = null, { checkFolder = canonica
 }
 
 /**
- * Merge a panelBackgrounds patch ({ [panelId]: entry | null }) onto `cur`. null / { mode: "global" } removes the
- * override (reset to the global background). Unknown panels throw.
- */
-export function normalizePanelBackgrounds(patch, cur = {}, opts = {}) {
-  if (!isObj(patch)) fail("panelBackgrounds must map panel ids to background settings");
-  const out = { ...(isObj(cur) ? cur : {}) };
-  for (const [rawId, v] of Object.entries(patch)) {
-    const id = bgPanelId(rawId);
-    if (!id) fail(`panelBackgrounds: unknown panel '${String(rawId).slice(0, 40)}'`);
-    const next = normalizePanelBackground(v, out[id], opts);
-    if (next) out[id] = next; else delete out[id];
-  }
-  return out;
-}
-
-/**
  * v1.3.x Merge a zoneBackgrounds patch ({ [zoneId]: entry | null }) onto `cur`. null / { mode: "global" } removes the
  * zone override (that zone follows the global background again). Unknown zones throw.
  */

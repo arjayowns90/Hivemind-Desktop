@@ -100,6 +100,14 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     zoom = next ?? cur; applyZoom();
   }
 
+  /** v2.3 MNU-08: the box a zoomed (un-fit) image pans in - .sp-body normally, the stage while annotating - or null at Fit.
+   *  Both are overflow: hidden (no scrollbar ever renders); scrollLeft / scrollTop still move them programmatically. */
+  function panHost() {
+    const st = body.querySelector(".sp-stage"); if (!st || st.classList.contains("fit")) return null;
+    return body.classList.contains("anno") ? st : body;
+  }
+  function panBy(host, dx, dy) { host.scrollLeft += dx; host.scrollTop += dy; }
+
   /** Show an image link target (local path, file:/// path or /api/attachments/...). */
   function showImage(t, { annotate = false, initialState = null } = {}) {
     endAnnotation();
@@ -192,6 +200,56 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
     show();
   }
 
+  /** v2.3 Explorer / Default-app buttons for a local file shown in the panel (never for data: / blob: / attachments). */
+  const localActs = (t) => (t && !/^(?:data|blob):/i.test(String(t)) && !String(t).startsWith("/api/attachments/")
+    ? `<span class="sp-sep"></span><button type="button" data-sp="explorer" data-tip="Open in File Explorer">📂<span class="lbl"> Explorer</span></button>`
+      + `<button type="button" data-sp="default" data-tip="Open in the default app">↗<span class="lbl"> Default app</span></button>` : "");
+
+  /** v2.3 Chat Links: play an audio / video file inside the panel (`url` is the token-protected /api/file/media URL). */
+  function showMedia({ target: t, url, name, kind = "video" } = {}) {
+    endAnnotation(); unpin?.(); unpin = null;
+    mode = "media"; target = t || ""; threadId = null; codeState = null;
+    const nm = name || nameOf(t); title.textContent = nm; title.dataset.tip = t || nm; meta.textContent = kind === "audio" ? "audio" : "video";
+    tools.innerHTML = localActs(t);
+    body.innerHTML = kind === "audio"
+      ? `<div class="sp-media sp-media-audio"><div class="sp-media-ico" aria-hidden="true">♪</div><div class="sp-media-name">${esc(nm)}</div><audio class="sp-audio" controls preload="metadata"></audio></div>`
+      : `<div class="sp-media"><video class="sp-video" controls preload="metadata" playsinline></video></div>`;
+    const el = body.querySelector(kind === "audio" ? "audio" : "video");
+    el.addEventListener("loadedmetadata", () => {
+      const d = Number.isFinite(el.duration) ? `${Math.floor(el.duration / 60)}:${String(Math.floor(el.duration % 60)).padStart(2, "0")}` : "";
+      meta.textContent = [kind === "video" && el.videoWidth ? `${el.videoWidth} × ${el.videoHeight}` : kind, d].filter(Boolean).join(" · ");
+    });
+    el.addEventListener("error", () => showInfo({ target: t, name: nm, message: "This file can't be played here (unsupported format or outside your project folders)." }));
+    el.src = url;
+    setAnnoMode(false);
+    show();
+  }
+  /** v2.3 Chat Links: rendered Markdown (`html` must already be safe, e.g. renderMarkdown() output). */
+  function showMarkdown({ path: absPath, relPath, name, html = "", size = 0 } = {}) {
+    endAnnotation(); unpin?.(); unpin = null;
+    mode = "markdown"; target = absPath || relPath || ""; threadId = null;
+    codeState = { path: absPath || relPath || name || "", relPath: relPath || name || "", text: "" };
+    title.textContent = name || nameOf(target); title.dataset.tip = target;
+    meta.textContent = `Markdown · ${size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`}`;
+    tools.innerHTML = `<button type="button" data-sp="copy-path" data-tip="Copy file path">⧉<span class="lbl"> Copy Path</span></button>` + localActs(target);
+    body.innerHTML = `<div class="sp-md msg-body" role="region" aria-label="Markdown preview">${html}</div>`;
+    setAnnoMode(false);
+    show();
+  }
+  /** v2.3 Chat Links: a binary / unsupported / unreadable file - a clean info card with Explorer / Default app. */
+  function showInfo({ target: t, name, message = "No preview for this file type." } = {}) {
+    endAnnotation(); unpin?.(); unpin = null;
+    mode = "info"; target = t || ""; threadId = null; codeState = null;
+    const nm = name || nameOf(t); title.textContent = nm; title.dataset.tip = t || nm; meta.textContent = "";
+    tools.innerHTML = localActs(t);
+    const local = Boolean(localActs(t));
+    body.innerHTML = `<div class="sp-info"><div class="sp-info-ico" aria-hidden="true">📄</div><div class="sp-info-name">${esc(nm)}</div><div class="sp-info-msg">${esc(message)}</div>`
+      + (local ? `<div class="sp-info-acts"><button type="button" class="btn sm" data-sp="explorer">📂 Show in Explorer</button><button type="button" class="btn sm" data-sp="default">↗ Open in default app</button></div>` : "")
+      + `<div class="sp-info-path muted">${esc(t || "")}</div></div>`;
+    setAnnoMode(false);
+    show();
+  }
+
   root.addEventListener("click", (e) => {
     const b = e.target.closest("[data-sp]"); if (!b) return;
     const k = b.dataset.sp;
@@ -229,7 +287,38 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   if (typeof globalThis.ResizeObserver === "function") new globalThis.ResizeObserver(() => { if (annotator && zoom === "fit") applyZoom(); }).observe(body);
   body.addEventListener("scroll", () => annotator?.syncSize(), true); // keep an open comment box next to its pin
   body.addEventListener("dblclick", (e) => { if (mode === "image" && e.target.closest(".sp-img")) { zoom = zoom === "fit" ? 1 : "fit"; applyZoom(); } });
-  body.addEventListener("wheel", (e) => { if (mode === "image" && e.ctrlKey) { e.preventDefault(); stepZoom(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+  body.addEventListener("wheel", (e) => {
+    if (mode !== "image") return;
+    if (e.ctrlKey) { e.preventDefault(); stepZoom(e.deltaY < 0 ? 1 : -1); return; }
+    const host = panHost(); if (!host) return; // fit: nothing to pan
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? host.clientHeight : 1;
+    panBy(host, (e.shiftKey ? e.deltaY : e.deltaX) * k, (e.shiftKey ? 0 : e.deltaY) * k);
+  }, { passive: false });
+  // v2.3 MNU-08: drag a zoomed image to pan it on both axes (touch too); annotation mode keeps the pointer for drawing
+  let drag = null;
+  body.addEventListener("pointerdown", (e) => {
+    if (mode !== "image" || annotator || e.button !== 0 || !e.target.closest?.(".sp-img")) return;
+    const host = panHost(); if (!host) return;
+    e.preventDefault();
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, host };
+    try { body.setPointerCapture?.(e.pointerId); } catch { /* pointer already gone */ }
+    body.classList.add("sp-panning");
+  });
+  body.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    panBy(drag.host, drag.x - e.clientX, drag.y - e.clientY);
+    drag.x = e.clientX; drag.y = e.clientY;
+  });
+  const endDrag = (e) => { if (!drag || (e && e.pointerId !== drag.id)) return; drag = null; body.classList.remove("sp-panning"); };
+  body.addEventListener("pointerup", endDrag);
+  body.addEventListener("pointercancel", endDrag);
+  root.addEventListener("keydown", (e) => {
+    if (mode !== "image" || e.ctrlKey || e.altKey || e.metaKey || e.target.closest?.("textarea, input, [contenteditable]")) return;
+    const step = { ArrowLeft: [-48, 0], ArrowRight: [48, 0], ArrowUp: [0, -48], ArrowDown: [0, 48] }[e.key];
+    const host = step && panHost(); if (!host) return;
+    e.preventDefault(); panBy(host, step[0], step[1]);
+  });
   body.addEventListener("contextmenu", (e) => { if (mode === "image" && e.target.closest(".sp-img") && onImageMenu) { e.preventDefault(); e.stopPropagation(); onImageMenu(target, e); } });
 
   // drag the left edge to resize (width remembered)
@@ -260,7 +349,7 @@ export function createSidePreview(root, { host, esc, imageUrl, nameOf, onExplore
   grip.addEventListener("dblclick", () => { setWidth(420); try { onUserResize?.(420); } catch { /* ignore */ } try { storage?.removeItem?.("hmd_sp_w"); } catch { /* storage blocked */ } });
 
   return {
-    showImage, showThread, showCode, close, annotateImage, resetAnnotation,
+    showImage, showThread, showCode, showMedia, showMarkdown, showInfo, close, annotateImage, resetAnnotation,
     /** v1.2.18: the raw --sp-w value ("420px") so a temporary width can be put back exactly. */
     get width() { return host.style.getPropertyValue("--sp-w").trim(); },
     /** v1.2.18: a temporary width (not remembered in storage), clamped to SP_MIN .. SP_MAX_FRAC of the chat pane. */

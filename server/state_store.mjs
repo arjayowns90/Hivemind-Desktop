@@ -17,17 +17,18 @@ import { normalizeKeybinds, migrateKeybinds, defaultKeybinds, addLaterDefaults, 
 import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
-import { normalizeWorkTimers } from "./work_timers.mjs";
+import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
 import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck } from "./db_store.mjs"; // v2.0 Phase 1
 import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
+import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
-/** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray, trayNotifications & hardwareAcceleration default ON). */
+/** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray, trayNotifications & hardwareAcceleration default ON — × hides to the tray). */
 export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false, hardwareAcceleration: true });
 
 /** v1.2.3 Wave 3: custom chat-import folders per CLI ("" = use only the CLI's default folder). */
@@ -824,6 +825,55 @@ export function normalizeUpdateResume(raw, threads = null) {
   };
 }
 
+/**
+ * v2.3 whole-plan Start Work (WRK-12): one persisted plan-run controller per project
+ * ({ [projectId]: { projectId, threadId, active, status, currentWaveTitle, attemptsOnWave, zeroProgressPasses,
+ * lastOpenCount, lastDone, startedAt, updatedAt, reason } }). "Armed" statuses keep auto-advancing at turn exit;
+ * "paused" (Wind Down) waits for Start; "paused_on_restart" / "completed" / "stopped" are inactive records.
+ */
+export const PLAN_RUN_STATUSES = Object.freeze(["running", "waiting", "quota_paused", "paused", "paused_on_restart", "completed", "stopped"]);
+export const PLAN_RUN_ARMED = Object.freeze(["running", "waiting", "quota_paused"]);
+const planInt = (v, min, max, dflt) => (Number.isInteger(v) && v >= min && v <= max ? v : dflt);
+export function normalizePlanRun(raw, projectId = null) {
+  if (!isPlainObject(raw)) return null;
+  const pid = typeof projectId === "string" && projectId ? projectId : clipStr(raw.projectId, 120);
+  const threadId = clipStr(raw.threadId, 120);
+  if (!pid || !threadId) return null;
+  const status = PLAN_RUN_STATUSES.includes(raw.status) ? raw.status : "stopped";
+  const at = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : Date.now());
+  return {
+    projectId: pid, threadId,
+    active: raw.active === true && (PLAN_RUN_ARMED.includes(status) || status === "paused"),
+    status,
+    currentWaveTitle: clipStr(raw.currentWaveTitle, 300),
+    attemptsOnWave: planInt(raw.attemptsOnWave, 0, 99, 1),
+    zeroProgressPasses: planInt(raw.zeroProgressPasses, 0, 99, 0),
+    lastOpenCount: planInt(raw.lastOpenCount, 0, 100_000, 0),
+    lastDone: planInt(raw.lastDone, 0, 100_000, 0),
+    startedAt: at(raw.startedAt), updatedAt: at(raw.updatedAt),
+    reason: clipStr(raw.reason, 300),
+  };
+}
+/**
+ * Normalize the persisted planRuns map. boot: an app restart NEVER resumes auto-advancing on its own - every run that
+ * was armed (or paused by Wind Down) loads as { active: false, status: "paused_on_restart" } until Start / a Start timer.
+ */
+export function normalizePlanRuns(raw, { projects = null, threads = null, boot = false } = {}) {
+  if (!isPlainObject(raw)) return {};
+  const validProjects = Array.isArray(projects) ? new Set(projects.map((p) => p?.id).filter(Boolean)) : null;
+  const validThreads = Array.isArray(threads) ? new Set(threads.map((t) => t?.id).filter(Boolean)) : null;
+  const out = {};
+  for (const [pid, entry] of Object.entries(raw)) {
+    if (typeof pid !== "string" || !pid || pid === "__proto__") continue;
+    if (validProjects && !validProjects.has(pid)) continue;
+    const run = normalizePlanRun(entry, pid);
+    if (!run || (validThreads && !validThreads.has(run.threadId))) continue;
+    if (boot && (run.active || PLAN_RUN_ARMED.includes(run.status))) Object.assign(run, { active: false, status: "paused_on_restart", reason: "app restarted - click Start to continue" });
+    out[pid] = run;
+  }
+  return out;
+}
+
 /** Normalize persisted quotaPaused map ({ [threadId]: { text, options, at, reason, taskTypes } }). */
 export function normalizeQuotaPaused(raw, threads = null) {
   if (!isPlainObject(raw)) return {};
@@ -1100,7 +1150,7 @@ export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread
   return out;
 }
 
-// telemetryEnabled is hardcoded false: this app never sends external telemetry and never reads the Claude account file.
+// This app never sends external telemetry and never reads the Claude account file (no telemetry switch exists).
 // Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
 export const PERMISSION_MODES = ["turbo", "review", "readonly"];
@@ -1116,7 +1166,7 @@ export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETT
 }
 export const DEFAULT_SAFETY = Object.freeze({
   defaultPermissionMode: "turbo",
-  claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, telemetryEnabled: false,
+  claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false,
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
   workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
@@ -1176,8 +1226,6 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
       out[k] = patch[k];
     }
   }
-  if ("telemetryEnabled" in patch && patch.telemetryEnabled !== false) throw new Error("telemetryEnabled is always false (no external telemetry)");
-  out.telemetryEnabled = false;
   for (const k of Object.keys(out)) if (!(k in DEFAULT_SAFETY)) delete out[k]; // drop unknown keys
   return out;
 }
@@ -1378,6 +1426,8 @@ function freshState() {
       spellCheck: true, // v1.3.26: Hivemind's own red underlines in the chat boxes (native WebView2 spellcheck stays off there)
       spellDictionary: [],
       spellLearned: {}, // learned auto-corrections { typo: correction } from right-click spelling picks
+      // v2.3 Settings › Chat Links: what a left-click on each type of chat link does (validated allowlist, web/link_click.js)
+      linkClick: { ...LINK_CLICK_DEFAULTS },
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1388,6 +1438,7 @@ function freshState() {
     messages: {},
     workers: [],
     quotaPaused: {},
+    planRuns: {}, // v2.3 whole-plan Start Work controllers, keyed by projectId (normalizePlanRuns)
     activeProjectId: null,
   };
 }
@@ -1706,6 +1757,10 @@ export class StateStore {
     for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!isPlainObject(this.state[k])) this.state[k] = base[k];
     this.state.quotaPaused = normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
+    // v2.3 WRK-12: a plan run that was auto-advancing before the restart loads paused (never spawns bees on boot)
+    const planRunsBefore = JSON.stringify(this.state.planRuns ?? {});
+    this.state.planRuns = normalizePlanRuns(this.state.planRuns, { projects: this.state.projects, threads: this.state.threads, boot: true });
+    const planRunsChanged = Boolean(saved) && JSON.stringify(this.state.planRuns) !== planRunsBefore;
     if (this.state.updateResume != null) this.state.updateResume = normalizeUpdateResume(this.state.updateResume, this.state.threads);
     if (this.state.updateResume == null) delete this.state.updateResume;
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
@@ -1753,7 +1808,7 @@ export class StateStore {
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
-    this.state.settings.workTimers = normalizeWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe)
+    this.state.settings.workTimers = migrateWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe) + v2.2.2 neutral Stop default
     this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
     if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
@@ -1762,6 +1817,7 @@ export class StateStore {
     if (typeof this.state.settings.spellCheck !== "boolean") this.state.settings.spellCheck = true; // v1.3.26
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
     this.state.settings.spellLearned = normalizeSpellLearned(this.state.settings.spellLearned); // corruption-safe
+    this.state.settings.linkClick = normalizeLinkClick(null, this.state.settings.linkClick); // v2.3 (corruption-safe, every type present)
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -1864,7 +1920,7 @@ export class StateStore {
         }
       }
     }
-    if (stale || timesFixed || migrated || repaired || bgZonesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || repaired || bgZonesMoved || planRunsChanged || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -2073,6 +2129,45 @@ export class StateStore {
     return this.state.protocol;
   }
 
+  // ------------------------------------------------ v2.3 whole-plan Start Work (WRK-12)
+
+  /** The plan-run record of a project (or null). */
+  getPlanRun(projectId) { return (projectId && this.state.planRuns?.[projectId]) || null; }
+
+  /** The plan-run record driving a thread (or null). */
+  planRunForThread(threadId) {
+    if (!threadId) return null;
+    return Object.values(this.state.planRuns || {}).find((r) => r?.threadId === threadId) || null;
+  }
+
+  /** Every plan-run record (GET /api/state). */
+  listPlanRuns() { return Object.values(this.state.planRuns || {}); }
+
+  /** Create / replace (or, with null, clear) a project's plan run. Persisted; rolled back when the save fails. */
+  setPlanRun(projectId, next) {
+    if (!projectId) return null;
+    const prev = this.state.planRuns || {};
+    const map = { ...prev };
+    const run = next == null ? null : normalizePlanRun({ ...next, updatedAt: Date.now() }, projectId);
+    if (run) map[projectId] = run; else delete map[projectId];
+    this.state.planRuns = map;
+    try { this.save(); } catch (e) { this.state.planRuns = prev; throw e; }
+    this.emit("plan_run", { projectId, planRun: run });
+    return run;
+  }
+
+  /** In memory only: Wind Down parks armed plan runs (resumable by Start); End Now clears them completely. */
+  applyProtocolToPlanRuns(protocol) {
+    const runs = this.state.planRuns || {};
+    let changed = false;
+    for (const [pid, r] of Object.entries(runs)) {
+      if (!r) continue;
+      if (protocol === "end_now" && (r.active || PLAN_RUN_ARMED.includes(r.status) || r.status === "paused")) { delete runs[pid]; changed = true; this.emit("plan_run", { projectId: pid, planRun: null }); }
+      else if (protocol === "wind_down" && r.active && PLAN_RUN_ARMED.includes(r.status)) { runs[pid] = { ...r, status: "paused", reason: "Wind Down - click Start to continue", updatedAt: Date.now() }; changed = true; this.emit("plan_run", { projectId: pid, planRun: runs[pid] }); }
+    }
+    return changed;
+  }
+
   /**
    * Switch the protocol in memory only (no disk I/O, cannot fail on a locked file). getProtocol() returns it until a
    * later setProtocol() persists successfully. Used by END NOW so workers are stopped before anything is saved.
@@ -2083,6 +2178,7 @@ export class StateStore {
     this.protocolOverride = protocol;
     this.state.protocol = protocol;
     this.state.protocolUpdatedAt = Date.now();
+    this.applyProtocolToPlanRuns(protocol);
     this.emit("protocol", { protocol });
     return protocol;
   }
@@ -2110,6 +2206,7 @@ export class StateStore {
     this.protocolOverride = protocol; // in effect immediately, even if a save below throws
     this.state.protocol = protocol;
     this.state.protocolUpdatedAt = now;
+    this.applyProtocolToPlanRuns(protocol); // v2.3 WRK-12: persisted by the save below
     this.save();
     if (this.syncOn) this.writeSwarmState({ protocol, protocolUpdatedAt: now, protocolReason: reason || "set from Hivemind Desktop" });
     this.protocolOverride = null; // persisted: the normal (local / shared file) source is authoritative again
@@ -2212,6 +2309,8 @@ export class StateStore {
       delete cur[typo];
       ui.spellLearned = cur;
     }
+    // v2.3 Chat Links: per-file-type left-click action (merged per type; null resets one type; unknown types / actions rejected)
+    if ("linkClick" in patch) ui.linkClick = normalizeLinkClick(patch.linkClick, this.state.settings.linkClick, { strict: true });
     // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist); v1.3.x whole-zone overrides (null = follow global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
     if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);

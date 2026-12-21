@@ -10,7 +10,8 @@ import { paneShape, NARROW_PX, TIGHT_PX } from "../web/flex_dock.js";
 import { splitLead, toggleProvider, toggleEffort, insertContext, commandsHtml, PROVIDER_PILLS } from "../web/commands_strip.js";
 import { fmtCountdown, fmtDelta, usageTipText, clampTipLeft, elapsedPace, DEFAULT_USAGE_MODE } from "../web/usage_chart.js";
 import { DEFAULT_PROVIDER_COLORS as WEB_COLORS, DEFAULT_APPEARANCE as WEB_APPEARANCE, withDefaults } from "../web/customizer.js";
-import { PROVIDER_COLORS, providerColor, setProviderColors } from "../web/api.js";
+import { PROVIDER_COLORS, providerColor, setProviderColors, setProviderMeta } from "../web/api.js";
+import { providerMetaPayload } from "../server/providers_meta.mjs";
 import { DEFAULT_PROVIDER_COLORS, DEFAULT_APPEARANCE, migrateAppearance, normalizeAppearance } from "../server/appearance.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,6 +20,7 @@ const EXACT = { gclaude: "#a855f7", codex: "#10b981", claude: "#f59e0b", fable: 
 
 describe("v1.2: restored HiveMind plugin provider colors", () => {
   test("server, customizer and client defaults all use the exact plugin hexes", () => {
+    setProviderMeta(providerMetaPayload()); // v2.2.2 SET-05: the web maps are filled from /api/state.providerMeta
     for (const [id, hex] of Object.entries(EXACT)) {
       assert.equal(DEFAULT_PROVIDER_COLORS[id], hex, `server ${id}`);
       assert.equal(WEB_COLORS[id], hex, `customizer ${id}`);

@@ -83,12 +83,13 @@ describe("v1.2.30 Scout task-routing slot + autoDelegateReads setting", () => {
     assert.deepEqual([def.ok, def.providerId, def.model, def.effort, def.scout], [true, "claude", "claude-sonnet-5-5", "medium", true]);
     const custom = pickScout(routerState(), { providerId: "gclaude", model: "claude-sonnet-5-5", effort: "low" });
     assert.deepEqual([custom.providerId, custom.model, custom.effort], ["gclaude", "claude-sonnet-5-5", "low"]);
-    // the Scout seat on SAVE -> cheapest eligible non-SAVE fast worker (local first), never the SAVE seat, never Fable
+    // the Scout seat on SAVE -> next eligible non-SAVE read_heavy seat in Model Controls drag order, never the SAVE seat, never Fable
     const saved = pickScout(routerState({ priorities: { claude: "save" } }), undefined);
-    assert.equal(saved.ok, true); assert.equal(saved.providerId, "ollama"); assert.equal(saved.fallback, true); assert.equal(saved.model, null);
+    assert.equal(saved.ok, true); assert.equal(saved.providerId, "gclaude"); assert.equal(saved.fallback, true); assert.equal(saved.model, null);
     assert.match(saved.reason, /on SAVE/);
-    const saved2 = pickScout(routerState({ priorities: { claude: "save", ollama: "save" } }), undefined);
-    assert.equal(saved2.providerId, "qwen", "budget next");
+    assert.match(saved.reason, /drag order/);
+    const saved2 = pickScout(routerState({ priorities: { claude: "save", gclaude: "save" } }), undefined);
+    assert.equal(saved2.providerId, "qwen", "next read_heavy seat in drag order");
     const none = pickScout(routerState({ priorities: { claude: "save", ollama: "save", qwen: "save", gclaude: "save" } }), undefined);
     assert.equal(none.ok, false, "every reader on SAVE -> blocked, not bypassed");
     assert.equal(pickScout(routerState({ protocol: "end_now" })).ok, false);
@@ -141,7 +142,7 @@ describe("v1.2.30 Scout task-routing slot + autoDelegateReads setting", () => {
 
       store.setPriority({ id: "gclaude", prio: "save" });
       await run({ taskType: "scout" });
-      assert.equal(calls.at(-1).id, "ollama", "SAVE-locked Scout seat -> cheapest fast worker");
+      assert.equal(calls.at(-1).id, "claude", "SAVE-locked Scout seat -> next read_heavy seat in drag order");
       assert.equal(calls.at(-1).readOnly, true);
       assert.ok(!calls.some((c) => c.id === "fable"), "never Fable");
 

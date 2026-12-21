@@ -74,7 +74,7 @@ describe("v1.3.13 Options Style 2 + Context-Sensitive Visibility", () => {
     assert.deepEqual(app.children.map((x) => x.label), ["Theme & Colors", "Chrome & Reading", "Backgrounds", "AI Head"]);
     assert.ok(app.children.filter((x) => Array.isArray(x.children)).every((x) => x.children.length >= 3), "every Appearance subcategory expands into focused Pages");
     const gen = OPTIONS_TREE.find((x) => x.id === "cat_general");
-    assert.ok(gen.children.find((x) => x.id === "sub_window")?.children?.length === 3, "Window & Startup splits into 3 focused Pages");
+    assert.ok(gen.children.find((x) => x.id === "sub_window")?.children?.length === 4, "Window & Startup splits into 4 focused Pages (v2.3: + Chat Links)");
     const lay = OPTIONS_TREE.find((x) => x.id === "cat_layout");
     assert.ok(lay.children.find((x) => x.id === "sub_docking")?.children?.length === 3, "Profiles & Docking splits into 3 focused Pages");
     assert.equal(OPTIONS_TREE.some((x) => x.id === "cat_backgrounds"), false, "Backgrounds is not a top-level header");

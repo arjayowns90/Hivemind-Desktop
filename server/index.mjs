@@ -7,11 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, resolveStorageMode, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
 import { aboutInfo } from "./about.mjs"; // v1.2.34 Settings › About
+import { providerMetaPayload } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label/color source
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { onboardingPayload, recommendSetupFromProviders, buildSetupPlan, applySetupPlan } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout, USAGE_CACHE_FILE } from "./telemetry.mjs";
@@ -675,7 +676,7 @@ export async function startServer({
       const keys = {};
       try { if (keystore.status().hasAnthropicKey) keys.anthropicApiKey = await keystore.getKey("anthropicApiKey"); } catch { /* unreadable: skipped */ }
       try { if (keystore.status().hasOpenAiKey) keys.openaiApiKey = await keystore.getKey("openaiApiKey"); } catch { /* unreadable: skipped */ }
-      const repo = modelUpdaterOptions.repo ?? (parseRepo(process.env.HIVEMIND_UPDATE_REPO) || store.getUpdateSettings().repo || DEFAULT_MODELS_REPO);
+      const repo = modelUpdaterOptions.repo ?? (parseRepo(store.getUpdateSettings().repo) || DEFAULT_MODELS_REPO);
       const r = await refreshModels({
         dataDir, state: store.state, keys, repo,
         fetchImpl: modelUpdaterOptions.fetchImpl || null,
@@ -1228,13 +1229,25 @@ export async function startServer({
     const waves = parsePlannedDetailed(text);
     const cur = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
     const current = cur ? { title: cur.title, done: cur.done, total: cur.total } : null;
-    return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text };
+    return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text, planRun: store.getPlanRun(target.proj.id) };
+  };
+  // v2.3 WRK-12: the whole-plan Start Work controller re-reads planned.md through the same validated target
+  orchestrator.readPlanned = (pid) => { const t = plannedTarget(pid); return t ? plannedPayload(t) : null; };
+  /**
+   * v2.3 WRK-12: the ONE server entry point for whole-plan Start Work (Start button + Start Work timer). resumeProtocol:
+   * Start out of Wind Down / End Now returns to Normal first (the old Start-while-paused behaviour).
+   */
+  const startPlanRun = ({ projectId = null, threadId = null, resumeProtocol = false, source = "button" } = {}) => {
+    const proto = store.getProtocol();
+    if (resumeProtocol && (proto === "wind_down" || proto === "end_now")) store.setProtocol("normal", "Start Work");
+    const r = orchestrator.startPlanRun({ projectId, threadId, source });
+    return r;
   };
 
   // ---- v1.2.29 Start Work / Stop Work timers ----
   // Both actions reuse the exact same paths as the UI: Stop/END NOW = endNow() (turns stopped, queues held, every
-  // worker process tree killed), Stop/Wind Down = setProtocol("wind_down"), Start = setProtocol + the Start button's
-  // "Start the next open wave in planned.md" message through orchestrator.submitMessage (and END NOW-held queues drained).
+  // worker process tree killed), Stop/Wind Down = setProtocol("wind_down"), Start = setProtocol + startPlanRun() (the
+  // Start button's whole-plan Start Work entry point; END NOW-held queues drained first).
   const ACTIVE_BEE = ["working", "queued", "starting"];
   const timerLabel = (t) => hhmmOf(Number.isFinite(t?.scheduledFor) ? t.scheduledFor : Date.now());
   const PROTO_NAME = { full_tilt: "Full Tilt", normal: "Normal", wind_down: "Wind Down", end_now: "End Now" };
@@ -1268,35 +1281,21 @@ export async function startServer({
     try { resumed = orchestrator.releaseProtocolHolds ? orchestrator.releaseProtocolHolds() : []; } catch { resumed = []; }
     if (resumed.length) parts.push(`${resumed.length} queued message${resumed.length === 1 ? "" : "s"} resumed`);
     try { await orchestrator.resumeQuotaPaused?.(); } catch { /* best effort */ }
-    // the next open planned.md wave of the chosen (else active) project -> Queen Bee, exactly like the Start button
+    // v2.3 WRK-12: whole-plan Start Work for the chosen (else active) project, through the SAME entry point as the Start button
     let wave = null; let threadId = null;
     const savedThread = t.threadId ? store.getThread(t.threadId) : null;
     const proj = (t.projectId && store.getProject(t.projectId)) || (savedThread?.projectId && store.getProject(savedThread.projectId))
       || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null);
-    if (proj) {
-      const cur = plannedPayload(plannedTarget(proj.id)).current;
-      if (cur && cur.total > cur.done) wave = cur;
-    }
-    if (wave) {
-      const text = `Start the next open wave in planned.md: ${wave.title}`;
-      let th = savedThread;
-      if (th && (th.projectId || null) !== proj.id) th = null;
-      if (!th) {
-        th = store.state.threads.filter((x) => x && x.projectId === proj.id && !x.importedFrom && !x.scheduledTaskId && !x.archived)
-          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
-      }
-      if (th?.pendingApproval) parts.push("wave not started: the open thread has a plan waiting for approval");
-      else if (th && orchestrator.listQueue?.(th.id)?.some((q) => q.text === text)) parts.push("wave already queued");
-      else {
-        if (!th) th = store.addThread({ projectId: proj.id, title: text.slice(0, 60) });
-        const sub = orchestrator.submitMessage(th.id, { text });
-        threadId = th.id;
-        parts.push(sub.queued ? `“${wave.title}” queued for Queen Bee` : `started “${wave.title}”`);
-      }
-    } else if (!resumed.length) parts.push("no open planned.md wave");
+    const run = proj ? startPlanRun({ projectId: proj.id, threadId: savedThread?.id || null, source: "timer" }) : { ok: false, reason: "no_project" };
+    if (run.ok) {
+      wave = run.wave; threadId = run.threadId;
+      parts.push(run.waiting ? `whole plan armed — waiting on the ${run.waiting} card in the open thread`
+        : run.armed ? `whole plan armed — “${run.wave}” follows the current turn`
+          : `running every open planned.md wave, starting with “${run.wave}”${run.queued ? " (queued)" : ""}`);
+    } else if (!resumed.length) parts.push(run.reason === "no_open_wave" ? "no open planned.md wave" : run.message || "no open planned.md wave");
     const message = `Start timer fired (${label}) — ${parts.join(" · ")}`;
-    broadcast("work_timer_fired", { kind: "start", protocol: t.protocol, label, wave: wave?.title || null, threadId, resumed: resumed.length, message });
-    return { ok: true, message, wave: wave?.title || null, threadId };
+    broadcast("work_timer_fired", { kind: "start", protocol: t.protocol, label, wave: wave || null, threadId, resumed: resumed.length, message });
+    return { ok: true, message, wave: wave || null, threadId };
   };
   const workTimerStore = {
     getWorkTimers: () => store.getWorkTimers(),
@@ -1307,7 +1306,8 @@ export async function startServer({
   });
   const workTimerClock = () => (workTimerOptions && typeof workTimerOptions.clock === "function" ? workTimerOptions.clock() : Date.now());
 
-  const v2 = createV2Router({ dataDir, store, send, readBody }); // lazy: no module loads until the first /api/v2/* call
+  // lazy: no module loads until the first /api/v2/* call. v2.3: claims / notes are the orchestrator's LIVE registry + board.
+  const v2 = createV2Router({ dataDir, store, send, readBody, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard });
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -1349,7 +1349,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
         try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
-        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
       if (m === "GET" && p === "/api/onboarding") {
@@ -1417,7 +1417,10 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/terminal/start") {
         const body = await readBody(req);
-        return send(res, 200, await terminal.start({ kind: body.kind, cwd: projectCwd(url) || undefined }));
+        // v2.3 CTX-02: an EXPLICIT empty projectId (or noProject: true) is a New Chat / standalone chat -> the home folder;
+        // only an omitted projectId falls back to the workspace's active project (projectCwd() is unchanged for Git routes).
+        const noProject = body?.noProject === true || (url.searchParams.has("projectId") && !url.searchParams.get("projectId"));
+        return send(res, 200, await terminal.start({ kind: body.kind, cwd: noProject ? homeDir : projectCwd(url) || undefined }));
       }
       if (m === "POST" && p === "/api/terminal/input") {
         const body = await readBody(req);
@@ -1430,6 +1433,11 @@ export async function startServer({
       if (m === "GET" && p === "/api/planned") {
         const target = plannedTarget(url.searchParams.get("projectId"));
         return send(res, 200, plannedPayload(target));
+      }
+      if (m === "POST" && p === "/api/planned/start-run") {
+        const body = await readBody(req);
+        const r = startPlanRun({ projectId: typeof body.projectId === "string" ? body.projectId : null, threadId: typeof body.threadId === "string" ? body.threadId : null, resumeProtocol: body.resumeProtocol === true, source: "button" });
+        return send(res, r.ok ? 200 : r.reason === "no_project" ? 404 : 409, r);
       }
       if (m === "POST" && p === "/api/planned/toggle") {
         const body = await readBody(req);
@@ -1847,6 +1855,25 @@ export async function startServer({
         // v1.2.18: an SVG never runs script or loads anything, even when its preview URL is opened directly
         const svgCsp = type === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
         res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp });
+        return fs.createReadStream(real).pipe(res);
+      }
+      // ---- v2.3 Side Panel audio / video player (Settings › Chat Links: media -> Side Panel). Same containment as
+      // /api/file/preview, an extension-allowlisted MIME (nosniff) and byte-range streaming so <video> / <audio> can seek.
+      if (m === "GET" && p === "/api/file/media") {
+        const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
+        const real = containReadable(abs);
+        const type = mediaTypeFor(real);
+        if (!type) return send(res, 415, { error: "only audio and video files can be played in the Side Panel" });
+        const st = statTarget(real);
+        if (!st.isFile) return send(res, 404, { error: "media file not found" });
+        const head = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", "content-security-policy": "default-src 'none'; sandbox" };
+        const range = parseByteRange(req.headers.range, st.size);
+        if (range === "unsatisfiable") { res.writeHead(416, { "content-range": `bytes */${st.size}` }); return res.end(); }
+        if (range) {
+          res.writeHead(206, { ...head, "content-range": `bytes ${range.start}-${range.end}/${st.size}`, "content-length": range.end - range.start + 1 });
+          return fs.createReadStream(real, { start: range.start, end: range.end }).pipe(res);
+        }
+        res.writeHead(200, { ...head, "content-length": st.size });
         return fs.createReadStream(real).pipe(res);
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI

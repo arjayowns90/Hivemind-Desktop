@@ -22,7 +22,7 @@ const FORBIDDEN_KEYS = ["__proto__", "constructor", "prototype"];
 
 export const DEFAULT_WORK_TIMERS = Object.freeze({
   start: Object.freeze({ enabled: false, time: "09:00", repeat: "once", protocol: "full_tilt", targetAt: null, projectId: null, threadId: null, lastFiredAt: null, lastResult: null }),
-  stop: Object.freeze({ enabled: false, time: "09:58", repeat: "once", mode: "end_now", targetAt: null, lastFiredAt: null, lastResult: null }),
+  stop: Object.freeze({ enabled: false, time: "17:00", repeat: "once", mode: "end_now", targetAt: null, lastFiredAt: null, lastResult: null }),
 });
 
 const ALLOWED_KEYS = {
@@ -87,6 +87,21 @@ function cleanTimer(kind, v) {
   t.targetAt = t.enabled ? finitePos(o.targetAt) : null;
   t.lastFiredAt = finitePos(o.lastFiredAt);
   t.lastResult = typeof o.lastResult === "string" && o.lastResult ? o.lastResult.slice(0, 240) : null;
+  return t;
+}
+
+/** Minutes-since-midnight of the pre-v2.2.2 shipped Stop Work default (a personal value, never a neutral default). */
+const LEGACY_STOP_DEFAULT_MINUTES = 9 * 60 + 58;
+const minutesOf = (hhmm) => (isValidHHMM(hhmm) ? Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)) : -1);
+
+/**
+ * v2.2.2 one-time load migration: a stored Stop Work timer that still sits untouched on the old personal default
+ * (disabled, never fired) moves to the neutral 17:00 default. Armed, fired or user-chosen times are kept as-is.
+ */
+export function migrateWorkTimers(v) {
+  const t = normalizeWorkTimers(v);
+  const s = t.stop;
+  if (s.enabled === false && !s.lastFiredAt && minutesOf(s.time) === LEGACY_STOP_DEFAULT_MINUTES) t.stop = { ...s, time: DEFAULT_WORK_TIMERS.stop.time };
   return t;
 }
 

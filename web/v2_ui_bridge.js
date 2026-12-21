@@ -3,8 +3,6 @@
 // through the modules' own escaping builders (plus `esc` for anything built here), never uses inline handlers, and never
 // adds a new OS surface or compositor layer (no layer-promoting CSS; panels are plain in-flow DOM).
 import { wireRichChat, wrapCollapsible, escHtml } from "./rich_chat.js";
-import { createTabGroupStore, groupPillHtml, fromBrowserTabState } from "./browser_tab_groups.js";
-import { groupColorHex, groupById, updateGroup } from "./browser_tabs.js";
 import { kanbanBoardHtml, wireKanbanBoard, validateKanbanMove, KANBAN_COLUMNS } from "./kanban_board.js";
 import { createDiffCommentStore, diffCommentRowHtml, diffCommentComposerHtml, diffCommentBarHtml, wireDiffComments } from "./diff_comments.js";
 import { aggregateUsageEvents, usageLedgerHtml, wireUsageLedger, rangeSinceMs } from "./usage_ledger.js";
@@ -69,81 +67,6 @@ export function enhanceLongBlocks(rootEl, { threshold = LONG_BLOCK_LINES } = {})
     } catch { /* one odd node must never break the chat render */ }
   }
   return wrapped;
-}
-
-// ------------------------------------------------------------------ browser tab group chips
-const tabChips = new WeakMap();
-
-/**
- * Compact color-coded group pills appended to the end of a browser tab strip. Renders nothing (host `hidden`, zero
- * width) until at least one group exists.
- * stateApi: { getTabsState?, setTabsState?, store?, storage?, getGroups?, getTabIds?, onToggle?(id, group) }.
- * Single source of truth: pass getTabsState (the live web/browser_tabs.js state) and the pills read those exact groups
- * through fromBrowserTabState(); a click collapses through setTabsState(updateGroup(...)). The legacy standalone store
- * is only created for callers that pass neither getTabsState nor getGroups. Never a duplicate: whenever the strip
- * already renders the live group pills ([data-br-group], web/browser_strip.js), this host stays hidden and empty.
- */
-export function attachTabGroupChips(stripEl, stateApi = {}) {
-  if (!isEl(stripEl)) return NOOP;
-  const existing = tabChips.get(stripEl);
-  if (existing) { existing.render(); return existing; }
-  const api = stateApi && typeof stateApi === "object" ? stateApi : {};
-  const live = typeof api.getTabsState === "function";
-  let store = api.store || null;
-  if (!store && !live && typeof api.getGroups !== "function") {
-    try { store = createTabGroupStore({ storage: api.storage || null }); } catch { store = null; }
-  }
-  const groupsNow = () => {
-    try {
-      if (live) return fromBrowserTabState(api.getTabsState(), { hexOf: groupColorHex });
-      if (typeof api.getTabIds === "function" && typeof store?.pruneTabs === "function") store.pruneTabs(api.getTabIds());
-      const g = typeof api.getGroups === "function" ? api.getGroups() : store?.listGroups?.();
-      return Array.isArray(g) ? g.filter((x) => x && x.id != null) : [];
-    } catch { return []; }
-  };
-  const host = document.createElement("div");
-  host.className = "btg-chips";
-  host.setAttribute("role", "group");
-  host.setAttribute("aria-label", "Tab groups");
-  host.setAttribute("data-v2-tab-groups", "");
-  host.hidden = true;
-  stripEl.appendChild(host);
-  let lastHtml = null;
-  const stripShowsLivePills = () => { try { return Boolean(stripEl.querySelector?.("[data-br-group]")); } catch { return false; } };
-  const render = () => {
-    const groups = stripShowsLivePills() ? [] : groupsNow();
-    const html = groups.map((g) => groupPillHtml(g, { esc })).join("");
-    if (html === lastHtml) return;
-    lastHtml = html;
-    host.innerHTML = html;
-    host.hidden = !groups.length;
-    if (groups.length) host.setAttribute("style", "display:flex;align-items:center;gap:4px;flex:none;min-width:0");
-    else host.removeAttribute("style");
-  };
-  const onClick = (e) => {
-    const pill = e?.target?.closest?.("[data-btg-id]");
-    if (!pill || !host.contains(pill)) return;
-    e.stopPropagation?.(); // the strip's own click delegation must not see a group pill as a tab
-    const id = pill.getAttribute("data-btg-id");
-    const group = groupsNow().find((g) => String(g.id) === id) || null;
-    try {
-      if (typeof api.onToggle === "function") api.onToggle(id, group);
-      else if (live && typeof api.setTabsState === "function") {
-        const st = api.getTabsState(); const g = groupById(st, id);
-        if (g) api.setTabsState(updateGroup(st, id, { collapsed: !g.collapsed }));
-      } else store?.toggleCollapsed?.(id);
-    } catch { /* ignore */ }
-    render();
-  };
-  host.addEventListener("click", onClick);
-  const handle = {
-    host, store,
-    render,
-    dispose: () => { host.removeEventListener("click", onClick); host.remove(); tabChips.delete(stripEl); },
-  };
-  tabChips.set(stripEl, handle);
-  render();
-  return handle;
 }
 
 // ------------------------------------------------------------------ board: Graph | Kanban
@@ -495,10 +418,4 @@ export function attachUsageLedgerSummary(containerEl, opts = {}) {
   ledgers.set(containerEl, handle);
   sync();
   return handle;
-}
-
-/** Re-render the tab group pills on a strip (safe no-op when none attached). */
-export function renderTabGroupChips(stripEl) {
-  const h = stripEl ? tabChips.get(stripEl) : null;
-  try { h?.render(); } catch { /* ignore */ }
 }

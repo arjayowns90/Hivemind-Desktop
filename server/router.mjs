@@ -1,8 +1,8 @@
 // Deterministic cost-aware router + protocol guard.
+// Routing follows the user's Model Controls drag order (WRK-13): the first capable, eligible, non-SAVE seat with
+// headroom wins — the weekly pace line and cost tiers never reorder it.
 // Priority modes:
-//   BURN   - ignores the weekly pace line (usable up to the 98 % cap).
-//   NORMAL - preferred while at/under its pace line; over-pace NORMAL is used only when no BURN or
-//            under-pace NORMAL seat is left.
+//   BURN / NORMAL - both usable up to their caps, strictly in drag order (an over-pace NORMAL seat is never demoted).
 //   SAVE   - never picked for autonomous work; a manual slash shortcut overrides it for one task.
 // Claude 5h Queen reserve: standard Claude CLI workers stop at 5h >= 85 % so the Queen keeps headroom.
 
@@ -26,7 +26,7 @@ export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
 export const SCOUT_TASKS = new Set(["scout", "read", "audit"]);
 /**
  * v1.3.12: capability-first specialized task types. Each routes ONLY to seats capable of that specialty, ranked by
- * BURN / NORMAL pace / drag order (SAVE never bypassed, and never silently downgraded to an unqualified coding seat).
+ * drag order (SAVE never bypassed, and never silently downgraded to an unqualified coding seat).
  */
 export const SPECIALIZED_TASKS = Object.freeze({
   image_gen: Object.freeze(["gemini"]),
@@ -101,8 +101,8 @@ export function isScoutItem(item) {
 
 /**
  * v1.2.30: pick the provider + model for a scout item. The configured slot (settings.taskModels.scout, default
- * Sonnet 5.5 Medium) wins when its seat is installed, enabled, not on SAVE and not exhausted; otherwise the cheapest
- * eligible non-SAVE fast worker is used (local -> budget -> worker pool, via the read_heavy route). SAVE is never
+ * Sonnet 5.5 Medium) wins when its seat is installed, enabled, not on SAVE and not exhausted; otherwise the first
+ * eligible non-SAVE read_heavy-capable seat in the Model Controls drag order is used (via the read_heavy route). SAVE is never
  * bypassed and the protocol gate always applies. Returns a pickForTask-shaped result plus { model, effort, scout }.
  */
 export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exclude = [] } = {}) {
@@ -121,7 +121,7 @@ export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exc
   const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : !eligible(p) ? "unavailable" : "at its cap";
   const fb = pickForTask("read_heavy", state, { loop, exclude: [...skip, cfg.providerId, "fable"] });
   if (!fb.ok) return { ...fb, reason: `scout: ${cfg.providerId} ${why}; ${fb.reason}` };
-  return { ...fb, model: null, effort, scout: true, fallback: true, reason: `scout: ${cfg.providerId} ${why} -> cheapest fast worker (${fb.reason})` };
+  return { ...fb, model: null, effort, scout: true, fallback: true, reason: `scout: ${cfg.providerId} ${why} -> next read_heavy seat in drag order (${fb.reason})` };
 }
 
 /** Manual slash shortcuts -> provider ids. Normal chat (no slash) goes straight to Queen Bee. */
@@ -259,13 +259,13 @@ export function isExhausted(p, role, state = {}) {
   return false;
 }
 
-/** 0 = BURN / under-pace NORMAL, 1 = over-pace NORMAL, 2 = SAVE, 3 = exhausted. */
+/**
+ * 0 = BURN or NORMAL with headroom, 2 = SAVE, 3 = exhausted. The weekly pace line (weeklyDelta) never demotes a seat:
+ * every usable BURN / NORMAL seat shares group 0 so the user's Model Controls drag order alone decides (WRK-13).
+ */
 export function groupOf(p, role, state) {
   if (isExhausted(p, role, state)) return 3;
-  const prio = p.prio || "normal";
-  if (prio === "burn") return 0;
-  if (prio === "normal") return p.weeklyDelta == null || p.weeklyDelta <= 0 ? 0 : 1;
-  return 2;
+  return (p.prio || "normal") === "save" ? 2 : 0;
 }
 
 function rankIn(order, id) {
@@ -287,7 +287,8 @@ export function isSafePool(p) {
 
 /**
  * Ordered candidate list for a role: group first, then (optionally) safety bias, then the user's drag order.
- *  - Consumer claude.exe at its concurrency cap sorts after every free non-SAVE seat (it would only queue).
+ *  - Consumer claude.exe at its concurrency cap sorts after every free non-SAVE seat (it would only queue), so
+ *    parallel workers spill to the next seat in drag order instead of stalling.
  *  - opts.loop + safety.preferSafePoolsForLoops (and no API-key mode): within the same group, ONLY consumer
  *    claude.exe is demoted behind the other eligible seats. Every other seat keeps the user's exact drag order
  *    (no seat - e.g. a small local / qwen model - is ever promoted ahead of codex / gclaude / copilot).
@@ -318,7 +319,7 @@ function pickFrom(state, list, role, why, opts = {}) {
   const ranked = rankCandidates(state, list.filter(eligible), role, opts);
   for (const r of ranked) {
     if (r.group >= 2) continue; // SAVE or exhausted
-    return { ok: true, providerId: r.p.id, provider: r.p, reason: `${why}: #${r.rank + 1} ${r.p.id} (${(r.p.prio || "normal").toUpperCase()}${r.group === 1 ? ", over pace" : ""}${r.group === 1.5 ? ", claude.exe at concurrency cap - will queue" : ""}${opts.loop && r.bias === 1 ? ", loop: consumer claude.exe ranked last" : ""})` };
+    return { ok: true, providerId: r.p.id, provider: r.p, reason: `${why}: #${r.rank + 1} ${r.p.id} (${(r.p.prio || "normal").toUpperCase()}${r.group === 1.5 ? ", claude.exe at concurrency cap - will queue" : ""}${opts.loop && r.bias === 1 ? ", loop: consumer claude.exe ranked last" : ""})` };
   }
   return null;
 }
@@ -327,7 +328,9 @@ function pickFrom(state, list, role, why, opts = {}) {
  * Pick a provider for a task.
  * state: { protocol, order: [ids], activeCount, providers: { id: { id, tier, capabilities, prio, available, enabled,
  *          weeklyPct, fiveHPct, weeklyDelta, quotaGroup, queenOnly } } }
- * opts.manual: provider id from a slash shortcut (overrides SAVE + pace for this one task).
+ * opts.manual: provider id from a slash shortcut (overrides SAVE for this one task).
+ * Every automatic pick (code, cheap read / research / summarize / boilerplate, specialized) takes the FIRST capable
+ * eligible seat in the user's Model Controls drag order — no local / budget tier cascade, no pace-line demotion.
  * opts.loop / opts.isLoop: a genuine automated multi-step / rework loop; with safety.preferSafePoolsForLoops (and no
  *   API-key mode) consumer claude.exe is ranked after the other eligible seats of its pace group. Nothing else moves.
  */
@@ -377,13 +380,9 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
     return r || { ok: false, providerId: null, reason: `no eligible ${taskType} provider (capable seats are SAVE, capped or missing — refusing to fall back to a plain coding seat)`, blocked: "capability" };
   }
   if (CHEAP_TASKS.has(taskType)) {
-    const has = (p) => (p.capabilities || []).includes(taskType);
-    const local = pickFrom(state, workers.filter((p) => p.tier === "local" && has(p)), "worker", `${taskType} -> local first`, o);
-    if (local) return { ...local, tier: "local" };
-    const budget = pickFrom(state, workers.filter((p) => p.tier === "budget" && has(p)), "worker", `${taskType} -> budget`, o);
-    if (budget) return { ...budget, tier: "budget" };
-    const pool = pickFrom(state, workers.filter((p) => p.tier !== "local" && p.tier !== "budget" && has(p)), "worker", `${taskType} -> worker pool fallback`, o);
-    return pool || { ok: false, providerId: null, reason: `no eligible provider for ${taskType}`, blocked: "exhausted" };
+    const capable = workers.filter((p) => (p.capabilities || []).includes(taskType));
+    const r = pickFrom(state, capable, "worker", `${taskType} -> drag order`, o);
+    return r ? { ...r, tier: r.provider?.tier } : { ok: false, providerId: null, reason: `no eligible provider for ${taskType}`, blocked: "exhausted" };
   }
 
   const kind = CODE_TASKS.has(taskType) ? taskType : "code";

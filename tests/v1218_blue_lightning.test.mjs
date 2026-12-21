@@ -784,11 +784,14 @@ describe("v1.2.18 full-window image viewer: every chat image opens full-window (
     assert.ok(hover[0] > 20 && hover[3] > 0.55, "brighter on hover");
   });
 
-  test("routing: image links -> openLightbox (with the link as the focus return); Side Panel only from the right-click menu", () => {
-    assert.match(APP, /function openLink\(kind, target, from = null\) \{\n  if \(!target\) return;\n  if \(kind === "web"\) openExternal\(target\);\n  else if \(kind === "image"\) openLightbox\(target, from\);\n  else if \(kind === "file"\) openExplorer\(target\);/);
+  test("routing: image links follow Settings › Chat Links (v2.3 default Side Panel; 'Full-window viewer' -> openLightbox with the link as the focus return)", () => {
+    const ol = APP.slice(APP.indexOf("function openLink(kind, target, from = null) {"), APP.indexOf("async function copyText("));
+    assert.match(ol, /const type = classifyLinkTarget\(kind, target\);\n  const action = linkClickAction\(S\.st\?\.settings, type\);/);
+    assert.match(ol, /if \(action === "lightbox"\) \{ openLightbox\(target, from\); return; \}/);
+    assert.match(ol, /if \(type === "image"\) \{ setTab\("chat"\); sidePreview\.showImage\(target\); return; \}/);
     assert.equal((APP.match(/openLink\(link\.dataset\.linkKind, link\.dataset\.href, link\)/g) || []).length, 4, "main chat, split panes, side-pane transcript, keyboard");
     assert.doesNotMatch(APP, /openLink\(link\.dataset\.linkKind, link\.dataset\.href\)/);
-    assert.equal((APP.match(/sidePreview\.showImage\(/g) || []).length, 2, "only the Open in Side Panel menu action + v1.3.0 Project File Explorer image preview");
+    assert.equal((APP.match(/sidePreview\.showImage\(/g) || []).length, 3, "the Open in Side Panel menu action + v1.3.0 Project File Explorer image preview + v2.3 Chat Links side_panel click");
     assert.match(APP, /if \(isImageFilePath\(relPath\)\) \{\n\s+setTab\("chat"\);\n\s+sidePreview\.showImage\(relPath\);/);
     assert.match(APP, /openSidePanel: \(t\) => sidePreview\.showImage\(t\)/);
     const menu = read("web", "menu_items.js");
@@ -833,7 +836,7 @@ function makeBmp(w, h, [r, g, b]) {
   return buf;
 }
 
-describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-window viewer", { skip: findBrowser() ? false : "no Chrome / Edge found" }, () => {
+describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-window viewer (v2.3: Chat Links › Images = Full-window viewer)", { skip: findBrowser() ? false : "no Chrome / Edge found" }, () => {
   let demo; let page; const W = 1300, H = 800;
   before(async () => {
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
@@ -847,6 +850,7 @@ describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-w
     ] }).thread.id;
     st.addMessage(tid, { role: "user", text: "uploaded", meta: { attachments: [{ name: "up.png", url: "/api/attachments/up_0123456789.png" }] } });
     st.addMessage(tid, { role: "user", text: "imported", meta: { attachments: [{ name: "imported.png", path: path.join(shots, "wide.png"), kind: "image" }] } });
+    st.updateSettings({ linkClick: { image: "lightbox" } }); // v2.3: the full-window viewer is now a Settings › Chat Links choice (default: Side Panel)
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: W, height: H });
     await page.openThread(tid);
   });
@@ -910,6 +914,15 @@ describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-w
     for (const l of ["Open in File Explorer", "Open in Default app", "Copy path", "Open in Side Panel"]) assert.ok(labels.includes(l), l);
     assert.equal((await state()).open, false, "a right-click never opens the viewer");
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+  });
+
+  test("v2.3 default (Chat Links › Images = Side Panel): a click opens the image in the Side Panel, not the viewer", async () => {
+    demo.app.store.updateSettings({ linkClick: { image: "side_panel" } });
+    demo.app.store.emit("state", { settings: true }); // SSE "state" -> the client re-reads /api/state (settings included)
+    await new Promise((r) => setTimeout(r, 900));
+    await clickSel('#chatList a.lnk-image[data-href="shots/wide.png"]');
+    await page.waitFor(`!document.getElementById("sidePreview").hidden && !!document.querySelector("#sidePreview .sp-img")`, 6000);
+    assert.equal((await state()).open, false, "the full-window viewer stays closed");
   });
 
   test("no page errors", () => { assert.deepEqual(page.errors, []); });

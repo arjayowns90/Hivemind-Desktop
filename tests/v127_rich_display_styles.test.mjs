@@ -877,11 +877,11 @@ describe("v1.2.7 splash linger -> v1.2.9 transparent honeycomb jigsaw window ass
   const boot = read("web", "boot_theme.js"); const css = read("web", "styles.css");
   const bootFn = lib.slice(lib.indexOf("fn boot(app: AppHandle)"), lib.indexOf("const SINGLE_INSTANCE_MUTEX"));
   test("lib.rs: cloaked show -> main_painted -> capture + jigsaw behind the topmost splash -> ~1.6 s linger, ~480 ms fade, close, uncloak failsafe, focus main", () => {
-    assert.match(lib, /const SPLASH_LINGER: Duration = Duration::(?:ZERO|from_millis\(\d+\));/);
+    assert.doesNotMatch(lib, /SPLASH_LINGER/, "v2.2.2: the zero-duration linger constant + sleep are gone");
     assert.match(lib, /const SPLASH_FADE: Duration = Duration::from_millis\(\d+\);/);
     assert.match(lib, /\.initialization_script\(REVEAL_INIT_JS\)/); assert.match(lib, /const REVEAL_INIT_JS: &str = "window\.__HMD_REVEAL__ = 1;";/);
     assert.doesNotMatch(lib, /REVEAL_GO_JS|hivemindReveal/, "the v1.2.7 in-page reveal trigger is gone");
-    const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "std::thread::sleep(SPLASH_LINGER)", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    // v1.2.16", "ensure_taskbar_presence(&main);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));
+    const order = ["set_cloak(&main, true)", "main.show()", "painted_rx.recv_timeout(PAINT_TIMEOUT)", "splash.set_always_on_top(true)", "start_jigsaw(&app, &main)", "finish_reveal(&app); // reduced motion", "s.fade = true", "std::thread::sleep(SPLASH_FADE)", "splash.close()", "REVEAL_FAILSAFE", "finish_reveal(&app);\n    // v1.2.16", "ensure_taskbar_presence(&main);\n    let _ = main.set_focus();"].map((x) => bootFn.indexOf(x));
     assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `handoff order ${order}`);
     assert.doesNotMatch(bootFn.slice(bootFn.indexOf("main.show()")), /Command::new/, "no console-spawning process in the handoff (zero ConsoleWindowClass flash)");
     assert.equal(JSON.parse(read("src-tauri", "tauri.conf.json")).app.windows.find((w) => w.label === "splash").alwaysOnTop, true);

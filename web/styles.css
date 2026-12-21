@@ -435,19 +435,21 @@ body[data-palette="light"] .m-pill.on { background: var(--accent-soft); color: v
 .voice-bar[data-state="muted"] .vb-state, .voice-bar[data-state="needsKey"] .vb-state { color: #fca5a5; }
 /* v1.2.1 Commands strip attached inline right above the chat box: ONE slim ~28 px row (wraps cleanly if narrow, zero horizontal scroll) */
 .cmd-dock { position: relative; display: flex; align-items: center; gap: 3px; min-height: 28px; margin: 0 0 2px; min-width: 0; }
-.cmd-grip { flex: none; width: 12px; height: 22px; display: grid; place-items: center; color: var(--muted); font-size: 11px; letter-spacing: -3px; cursor: grab; opacity: 0; touch-action: none; user-select: none; transition: opacity .15s; }
 .cmd-pop { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 11px; line-height: 1; opacity: 0; transition: opacity .15s; }
-.cmd-dock:hover .cmd-grip, .cmd-dock:hover .cmd-pop { opacity: .85; }
-.cmd-grip:hover { color: var(--text); } .cmd-pop:hover { background: var(--surface-2); color: var(--accent); }
+.cmd-dock:hover .cmd-pop { opacity: .85; }
+.cmd-pop:hover { background: var(--surface-2); color: var(--accent); }
 .cmd-slot { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .cmd-slot > .dpanel { display: block; }
 .cmd-slot .cmds, .cmd-slot .cmd-group { flex-wrap: wrap; }
 .cmd-slot .cmd-group { flex: 0 1 auto; }
 .cmd-slot .cmds { overflow-x: hidden; overflow-y: visible; }
 .cmd-redock { display: none; }
-.cmd-dock.popped .cmd-slot, .cmd-dock.popped .cmd-pop, .cmd-dock.popped .cmd-grip { display: none; }
+.cmd-dock.popped .cmd-slot, .cmd-dock.popped .cmd-pop { display: none; }
 .cmd-dock.popped .cmd-redock { display: block; flex: 1 1 auto; height: 24px; border: 1px dashed var(--line); border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; }
-.dock-root.locked .cmd-grip { visibility: hidden; }
+/* v2.3 MNU-09: no ⋮⋮ grip - the strip's empty space is the drag handle (flex_dock [data-drag-space]) */
+.cmd-dock:not(.popped) { cursor: grab; touch-action: none; }
+.cmd-dock button, .cmd-dock .cmd-slot button { cursor: pointer; }
+.dock-root.locked .cmd-dock { cursor: default; }
 .attach-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .attach-row .chip { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 11px; color: var(--text-2); }
 .attach-row .chip.chip-busy { opacity: .82; border-style: dashed; }
@@ -1594,12 +1596,27 @@ body[data-palette="light"] .lnk-file, body[data-palette="light"] .lnk-image, bod
 .sp-tools .lbl { display: none; }
 @container (min-width: 470px) { .sp-tools .lbl { display: inline; } }
 .sp-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-.sp-body:has(.sp-stage:not(.fit)) { overflow: auto; }
+/* v2.3 MNU-08: a zoomed (un-fit) image pans on both axes with drag / wheel / Shift+wheel / arrow keys (web/side_preview.js
+   attachPan) inside an overflow: hidden box, so no scrollbar ever renders */
+.sp-body:has(.sp-stage:not(.fit)) { overflow: hidden; }
 .sp-stage { min-height: 100%; display: flex; align-items: flex-start; justify-content: flex-start; padding: 12px; background: repeating-conic-gradient(rgba(255,255,255,.035) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px; }
 .sp-stage.fit { align-items: center; justify-content: center; height: 100%; }
 .sp-stage.fit .sp-img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .sp-img { display: block; border-radius: 4px; box-shadow: 0 4px 18px rgba(0,0,0,.35); cursor: zoom-in; user-select: none; }
-.sp-stage:not(.fit) .sp-img { cursor: zoom-out; max-width: none; }
+.sp-stage:not(.fit) .sp-img { cursor: grab; max-width: none; }
+.sp-body.sp-panning, .sp-body.sp-panning .sp-img { cursor: grabbing; }
+/* v2.3 Chat Links: Side Panel audio / video player, Markdown preview and info card */
+.sp-media { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; box-sizing: border-box; }
+.sp-video { display: block; width: 100%; max-height: 100%; border-radius: 6px; background: #000; }
+.sp-media-audio .sp-media-ico { font-size: 40px; color: var(--accent); }
+.sp-media-name, .sp-info-name { font-weight: 600; color: var(--text); text-align: center; overflow-wrap: anywhere; }
+.sp-audio { width: min(100%, 420px); }
+.sp-md { padding: 12px 16px 20px; font-size: 13px; overflow-wrap: anywhere; }
+.sp-info { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 16px; text-align: center; }
+.sp-info-ico { font-size: 34px; opacity: .7; }
+.sp-info-msg { color: var(--text-2); font-size: 12.5px; }
+.sp-info-acts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
+.sp-info-path { font-size: 11px; overflow-wrap: anywhere; }
 .sp-err { padding: 24px 16px; text-align: center; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
 .sp-thread { padding: 10px 12px 18px; display: flex; flex-direction: column; gap: 10px; }
 .sp-msg { border-left: 2px solid var(--line); padding: 2px 0 2px 10px; }
@@ -1612,7 +1629,7 @@ body[data-palette="light"] .lnk-file, body[data-palette="light"] .lnk-image, bod
 .sp-tools .sp-annotate-btn svg { width: 13px; height: 13px; vertical-align: -2px; }
 .sp-tools .sp-annotate-btn.on { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
 .sp-body.anno { display: flex; flex-direction: column; overflow: hidden; }
-.sp-body.anno .sp-stage { flex: 1 1 auto; min-height: 0; height: auto; overflow: auto; }
+.sp-body.anno .sp-stage { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; }
 .sp-body.anno .sp-stage.fit { align-items: safe center; justify-content: safe center; }
 .sp-img-wrap { position: relative; display: inline-block; flex: none; line-height: 0; }
 .sp-stage .sp-img-wrap .sp-img { max-width: none; max-height: none; cursor: default; }
@@ -1809,10 +1826,9 @@ body[data-palette="light"] .dock-edge-tab:hover, body[data-palette="light"] .doc
 .dock-pane[data-rail] .li-t, .dock-pane[data-rail] .lbl, .dock-pane[data-rail] .muted { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: clip; }
 .dock-pane[data-rail="slim40"] .dock-body { opacity: .85; }
 
-/* fixed-height Commands box with its own drag grip (moves with the lines beside it) */
-.dock-box-grip { flex: none; align-self: center; padding: 0 3px; color: var(--muted); font-size: 10px; letter-spacing: -1px; cursor: grab; opacity: .6; touch-action: none; user-select: none; }
-.dock-box-grip:hover { opacity: 1; color: var(--accent); }
-.dock-root.locked .dock-box-grip { visibility: hidden; }
+/* fixed-height Commands box: no ⋮⋮ grip (v2.3 MNU-09) - its label tab and empty head / body space drag it */
+.dock-pane.dock-box > .dock-head[data-drag-space] { cursor: grab; touch-action: none; }
+.dock-root.locked .dock-pane.dock-box > .dock-head[data-drag-space] { cursor: default; }
 .dock-pane.dock-box .dock-body.scroll { padding-top: 6px; padding-bottom: 6px; }
 
 /* drag & drop: outer-edge dashed strip, swap look, descriptive ghost, 3 px tab insertion marker, source outline */
@@ -2767,7 +2783,7 @@ body.lens-zoomed { overflow: hidden; }
 .br-idle { position: absolute; inset: 0; display: flex; flex-direction: column; color: var(--text-2); text-align: center;
   background: radial-gradient(ellipse 70% 260px at 50% -40px, var(--accent-soft), transparent 75%), var(--bg, #0d0f13); }
 .br-idle[hidden] { display: none; }
-.bh-scroll { flex: 1; min-height: 0; overflow: auto; padding: clamp(18px, 6vh, 64px) 20px 20px; }
+.bh-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: clamp(18px, 6vh, 64px) 20px 20px; }
 .bh-wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; align-items: stretch; gap: 22px; }
 .bh-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .br-idle-icon svg { width: 40px; height: 40px; color: var(--accent); opacity: .9; }
@@ -3198,9 +3214,9 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
 .dock-pane .dpanel[data-panel="bees"][data-density] .bees { flex: 1 1 0; min-height: 0; gap: 10px; }
 .dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec { flex: none; }
 .dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"] { flex: 1 1 0; min-height: 20px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
-/* the archive's own scroll stays, but its scrollbar only shows while the pointer is over it or it has focus (no resting
-   scrollbar anywhere in the right dock); wheel / touch / keyboard scrolling are unchanged */
-.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"]:not(:hover):not(:focus-within) { scrollbar-width: none; }
+/* the archive's own scroll stays, but its scrollbar never shows (not resting, not on hover - MNU-08); wheel / touch /
+   keyboard scrolling are unchanged */
+.dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"] { scrollbar-width: none; }
 .dock-pane .dpanel[data-panel="bees"][data-density] .bz-sec[data-sec="finished"] > .bz-sec-toggle { position: sticky; top: 0; z-index: 1; flex: none; min-height: 16px; background: var(--bg); }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bees { gap: 7px; }
 .dock-pane .dpanel[data-panel="bees"][data-density="compact"] .bz-sec { gap: 4px; }
@@ -3564,8 +3580,9 @@ body[data-bg-slides="on"]:not([data-bg-scope="chat"]) .dock-cell.ah-cell > .ah-p
 .ql-host.ah-cell[data-side="left"] > .ah-panel { left: 0; top: 0; width: 46px; transform: translateX(-102%); } .ql-host.ah-cell[data-side="right"] > .ah-panel { right: 0; top: 0; width: 46px; transform: translateX(102%); }
 .ql-host.ah-cell.ah-open > .ah-panel { position: relative; inset: auto; width: 100%; height: 100%; transform: none !important; visibility: visible; pointer-events: auto; }
 .ql-host.ah-cell.ah-open > .ah-strip { display: none; }
-.ql-grip { flex: none; width: 12px; color: var(--muted); font-size: 11px; letter-spacing: -2px; cursor: grab; opacity: .6; user-select: none; touch-action: none; }
-.ql-grip:hover { opacity: 1; color: var(--accent); }
+/* v2.3 MNU-09: no ⋮⋮ grip - the bar's empty space drags it */
+.ql-bar { cursor: grab; touch-action: none; }
+.ql-bar button { cursor: pointer; }
 .ql-items { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
 .ql-items::-webkit-scrollbar { display: none; }
 .ql-item { position: relative; flex: 0 1 auto; min-width: 34px; max-width: 190px; display: flex; }
@@ -3745,9 +3762,9 @@ body[data-palette="light"] .br-shut-tab:hover, body[data-palette="light"] .br-sh
 
 /* Shared-edge 50/50 split & single-strip fill */
 .br-edge-top > .br-edge-inner > .br-tabs,
-.br-edge-bottom > .br-edge-inner > .br-tabs { flex: 1 1 0; height: 100%; padding: 2px 24px 0 4px; border-bottom: 0; overflow: hidden; }
+.br-edge-bottom > .br-edge-inner > .br-tabs { flex: 1 1 0; height: 100%; padding: 2px 24px 0 14px; /* v2.3: 14px empty leading drag space (no grip) */ border-bottom: 0; overflow: hidden; }
 .br-edge-top > .br-edge-inner > .br-bar,
-.br-edge-bottom > .br-edge-inner > .br-bar { flex: 1 1 0; height: 100%; padding: 2px 6px; border-bottom: 0; overflow: hidden; }
+.br-edge-bottom > .br-edge-inner > .br-bar { flex: 1 1 0; height: 100%; padding: 2px 6px 2px 12px; /* v2.3: 12px empty leading drag space (no grip) */ border-bottom: 0; overflow: hidden; }
 .br-edge-top.is-shared > .br-edge-inner > .br-tabs,
 .br-edge-bottom.is-shared > .br-edge-inner > .br-tabs { flex: 0 0 calc(var(--br-split, 50%) - 1px); max-width: calc(var(--br-split, 50%) - 1px); }
 .br-edge-top.is-shared > .br-edge-inner > .br-bar,
@@ -3802,16 +3819,17 @@ body[data-palette="light"] .br-shut-tab:hover, body[data-palette="light"] .br-sh
 .br-shell[data-dock-snap-edge="top"] { box-shadow: inset 0 3px 0 var(--accent); }
 .br-shell[data-dock-snap-edge="bottom"] { box-shadow: inset 0 -3px 0 var(--accent); }
 
-/* Strip drag handles & gold drop-zone preview */
-.br-strip-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 24px; align-self: center; color: var(--muted); font-size: 11px; letter-spacing: -2px; cursor: grab; opacity: .68; user-select: none; touch-action: none; border-radius: 4px; }
-.br-strip-grip:hover { opacity: 1; color: var(--accent); background: var(--surface-2); }
+/* Strip drag (v2.3 MNU-09: no ⋮⋮ grip - empty Tabs / Address space is the handle) & gold drop-zone preview */
+.br-tabs, .br-bar { cursor: grab; }
+.br-tabs :is(button, input, form, .br-tab, .br-group), .br-bar :is(button, input, form) { cursor: auto; }
+.br-tabs button, .br-bar button, .br-tabs .br-tab { cursor: pointer; }
+.br-tabs:not([data-orient="vertical"]) { padding-left: 14px; } /* empty leading drag space where the grip used to be */
 .br-dock-drop { position: fixed; z-index: 75; pointer-events: none; display: grid; place-items: center; border: 2px solid var(--accent); border-radius: 8px; background: var(--accent-soft); color: var(--text); font-size: 12px; font-weight: 600; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
 body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--accent) 22%, #fff); color: #1c2330; }
 
 /* Compact single-row Address strip groups (responsive via container query so all controls fit cleanly at 50/50 width) */
-.br-bar[data-orient="horizontal"] { container: brbar / inline-size; gap: 3px; padding: 2px 5px; }
+.br-bar[data-orient="horizontal"] { container: brbar / inline-size; gap: 3px; padding: 2px 5px 2px 12px; } /* v2.3: 12px empty leading drag space (no grip) */
 .br-nav-grp, .br-act-grp { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.br-bar[data-orient="horizontal"] .br-strip-grip { width: 9px; }
 .br-bar[data-orient="horizontal"] .br-btn { height: 24px; min-width: 22px; padding: 0 5px; font-size: 12px; }
 .br-bar[data-orient="horizontal"] .br-form { height: 24px; min-width: 56px; flex: 1 1 56px; padding: 0 5px 0 7px; gap: 3px; }
 .br-bar[data-orient="horizontal"] .br-zoom { gap: 2px; }
@@ -3873,7 +3891,7 @@ body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--
 
 /* Vertical Tabs strip (docked on Left or Right) */
 .br-tabs[data-orient="vertical"] { flex-direction: column; align-items: stretch; height: 100%; padding: 6px; gap: 4px; background: var(--bg); }
-.br-tabs[data-orient="vertical"] > .br-strip-grip { width: 100%; height: 18px; justify-content: flex-start; padding: 0 4px; letter-spacing: -1px; }
+.br-tabs[data-orient="vertical"] { padding-top: 14px; } /* empty drag space where the grip used to be */
 .br-tabs[data-orient="vertical"] > .br-tablist { flex-direction: column; align-items: stretch; flex: 1 1 0; min-height: 0; height: auto; width: 100%; overflow-y: auto; overflow-x: hidden; gap: 2px; }
 .br-tabs[data-orient="vertical"] .br-tab { width: 100%; min-width: 0; flex: none; height: 28px; border-radius: 7px; padding: 0 7px; }
 .br-tabs[data-orient="vertical"] .br-tab.pinned { width: 100%; justify-content: flex-start; padding: 0 7px; }
@@ -3885,7 +3903,7 @@ body[data-palette="light"] .br-dock-drop { background: color-mix(in srgb, var(--
 
 /* Vertical Address strip (docked on Left or Right) — compact column, zero horizontal scroll */
 .br-bar[data-orient="vertical"] { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 6px; padding: 6px; overflow-y: auto; overflow-x: hidden; background: var(--panel); }
-.br-bar[data-orient="vertical"] > .br-strip-grip { width: 100%; height: 18px; justify-content: flex-start; padding: 0 4px; }
+.br-bar[data-orient="vertical"] { padding-top: 14px; } /* empty drag space where the grip used to be */
 .br-bar[data-orient="vertical"] > .br-form { flex: none; width: 100%; min-width: 0; height: 28px; order: 1; }
 .br-bar[data-orient="vertical"] > .br-nav-grp { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; order: 2; }
 .br-bar[data-orient="vertical"] > .br-act-grp { width: 100%; display: flex; flex-wrap: wrap; gap: 4px; order: 3; }
@@ -4106,22 +4124,6 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
 .rc-card-sub, .rc-card-meta { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
 .rc-card-badge, .rc-kind { flex: none; align-self: flex-start; padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; color: var(--muted); border: 1px solid var(--border, var(--line)); }
 
-/* Browser tab groups (web/browser_tab_groups.js) — color comes from inline --btg-color */
-.btg-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 180px; height: 24px; padding: 0 9px; border: 1px solid var(--btg-color, var(--accent)); border-radius: 999px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; flex: none; transition: background-color .12s ease; }
-.btg-pill:hover { background: var(--surface, var(--panel)); }
-.btg-pill.collapsed { background: var(--btg-color, var(--accent)); color: var(--accent-ink, #1b1407); }
-.btg-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--btg-color, var(--accent)); }
-.btg-pill.collapsed .btg-dot { background: currentColor; }
-.btg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.btg-count { flex: none; padding: 0 5px; border-radius: 999px; font-size: 10.5px; line-height: 15px; background: var(--bg); color: var(--muted); }
-.btg-menu { display: flex; flex-direction: column; gap: 8px; min-width: 200px; padding: 10px; border: 1px solid var(--border, var(--line)); border-radius: 10px; background: var(--panel); color: var(--text); }
-.btg-rename { width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--border, var(--line)); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; box-sizing: border-box; }
-.btg-rename:focus { outline: none; border-color: var(--accent); }
-.btg-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
-.btg-swatch { width: 18px; height: 18px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--btg-color, var(--accent)); cursor: pointer; }
-.btg-swatch.active { border-color: var(--text); }
-.btg-ungroup { align-self: flex-start; min-height: 26px; padding: 0 10px; border: 1px solid var(--border, var(--line)); border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.btg-ungroup:hover { color: var(--text); }
 
 /* Usage ledger (web/usage_ledger.js) */
 .ul-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -4189,3 +4191,9 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.018); }
 }
+
+/* v2.3 MNU-08: No horizontal or resting scrollbars. Sidebar / dock scroll areas keep wheel, touch, keyboard and drag
+   scrolling, but never paint a scrollbar - neither at rest nor on hover. Bare two-axis overflow and horizontal overflow
+   scrolling are banned in this file (tests/guards/menus_overlays.guard.mjs no-resting-scrollbars). */
+.dock-body.scroll, #threadList, .dpanel[data-panel="bees"] .bz-sec, .sp-body, .sp-body .sp-stage, .sp-anno-list, .bh-scroll, .ql-items { scrollbar-width: none; }
+.dock-body.scroll::-webkit-scrollbar, #threadList::-webkit-scrollbar, .dpanel[data-panel="bees"] .bz-sec::-webkit-scrollbar, .sp-body::-webkit-scrollbar, .sp-body .sp-stage::-webkit-scrollbar, .sp-anno-list::-webkit-scrollbar, .bh-scroll::-webkit-scrollbar { display: none; }

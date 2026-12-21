@@ -184,7 +184,7 @@ describe("v1.2.30 (b) folder slideshow validation + per-panel backgrounds", () =
     for (const id of ["threads", "charts", "models", "protocol", "bees", "plan", "board", "diffs", "terminal"]) {
       assert.equal(bg.menu(id), null, `${id}: no Background menu without a resolved sidebar zone`);
     }
-    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Main Chat: Select image or folder…"), id);
+    for (const id of ["chat", "chat:t1"]) assert.ok(panelMenu(id, ctx)[0].submenu.some((x) => x.label === "Select image or folder…"), id);
     assert.equal(panelMenu("bees", { paneState: () => ({}) })[0].label, "Pop out window ↗", "no Background item without the controller (older callers unchanged)");
     const app = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
     assert.ok(app.includes("panelBackground: (id) => backgrounds.menu(id)"));
@@ -383,7 +383,7 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     await page.hoverAt(pos.x, pos.y);
     await page.waitFor(`document.querySelectorAll(".ctx-menu").length >= 2`, 5000);
     const sub = JSON.parse(await page.evaluate(`JSON.stringify([...document.querySelectorAll(".ctx-menu")][1].innerText)`));
-    for (const l of ["This chat: Select image or folder…", "Main Chat: Select image or folder…", "Background settings…"]) assert.ok(sub.includes(l), l);
+    for (const l of ["Select image or folder…", "Background settings…"]) assert.ok(sub.includes(l), l);
     await sleep(250);
     fs.mkdirSync(proofDir, { recursive: true });
     await page.screenshot(path.join(proofDir, "v1230_header_imported_bg_proof.png"));

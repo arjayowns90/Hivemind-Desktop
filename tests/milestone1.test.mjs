@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { findNewestExe, discoverCli, discoverAll, probeLocalServers, whichOnPath, KNOWN_CLIS, isLocalUrl, pickLocalModel, modelParamsB } from "../server/discovery.mjs";
 import { parseAgyUsage, runAgyUsage, readClaudeRateLimits, readCodexRateLimits, buildTelemetry, weeklyPacePct, PACE_PER_HOUR, createAgyUsageCache } from "../server/telemetry.mjs";
-import { pickForTask, parseSlash, protocolAllowsStart, nextResetDelayMs, isExhausted, buildRouterState, maxParallel, SLASH_COMMANDS, SLASH_PROVIDERS, slashCommandTable, rankCandidates, workerCap } from "../server/router.mjs";
+import { pickForTask, parseSlash, protocolAllowsStart, nextResetDelayMs, isExhausted, buildRouterState, maxParallel, SLASH_COMMANDS, SLASH_PROVIDERS, slashCommandTable, rankCandidates, workerCap, groupOf } from "../server/router.mjs";
 import { createTelemetry } from "../server/telemetry.mjs";
 import { applyPlannedOps, StateStore, normalizeSafety, DEFAULT_SAFETY, renameWithRetry, writeFileAtomic, normalizeLocalModel } from "../server/state_store.mjs";
 import { parseQueenOutput, buildQueenContext, Orchestrator } from "../server/orchestrator.mjs";
@@ -222,25 +222,43 @@ function routerFixture(over = {}) {
 }
 
 describe("router", () => {
-  test("read_heavy -> local first, then budget qwen, then worker pool", () => {
-    assert.equal(pickForTask("read_heavy", routerFixture()).providerId, "ollama");
-    assert.equal(pickForTask("read_heavy", routerFixture({ ollama: { available: false } })).providerId, "qwen");
-    assert.equal(pickForTask("read_heavy", routerFixture({ ollama: { available: false }, qwen: { available: false } })).providerId, "gclaude");
-    assert.equal(pickForTask("summarize", routerFixture({ ollama: { prio: "save" } })).providerId, "qwen", "SAVE local is skipped");
+  test("read_heavy / summarize / boilerplate / web_research follow Model Controls drag order (no local -> budget cascade)", () => {
+    assert.equal(pickForTask("read_heavy", routerFixture()).providerId, "gclaude", "#1 capable seat in drag order wins");
+    assert.equal(pickForTask("read_heavy", routerFixture({ gclaude: { available: false } })).providerId, "claude");
+    assert.equal(pickForTask("read_heavy", routerFixture({ gclaude: { prio: "save" }, claude: { prio: "save" } })).providerId, "qwen", "SAVE seats skipped, next capable in order");
+    assert.equal(pickForTask("summarize", routerFixture({ order: ["ollama", "qwen", "gclaude"] })).providerId, "ollama", "a local seat dragged to #1 is still #1");
+    assert.equal(pickForTask("summarize", routerFixture({ order: ["ollama", "qwen", "gclaude"], ollama: { prio: "save" } })).providerId, "qwen", "SAVE local is skipped");
+    assert.equal(pickForTask("boilerplate", routerFixture()).providerId, "qwen", "first boilerplate-capable seat in drag order");
+    const r = pickForTask("read_heavy", routerFixture());
+    assert.match(r.reason, /read_heavy -> drag order: #1 gclaude/);
+    assert.doesNotMatch(r.reason, /local first|budget|pool fallback/);
   });
 
-  test("web_research -> qwen (budget) first when local models lack the capability", () => {
-    assert.equal(pickForTask("web_research", routerFixture()).providerId, "qwen");
+  test("web_research -> first capable seat in drag order", () => {
+    assert.equal(pickForTask("web_research", routerFixture()).providerId, "qwen", "qwen is the only web_research-capable seat");
   });
 
-  test("code -> #1 BURN / under-pace NORMAL in drag order", () => {
+  test("CHEAP_TASKS job picks #1 in drag order when it has headroom, even with local / budget seats free", () => {
+    const st = routerFixture({ order: ["claude", "qwen", "ollama", "gclaude"], claude: { fiveHPct: 40, weeklyPct: 30 } });
+    for (const t of ["read_heavy", "summarize"]) assert.equal(pickForTask(t, st).providerId, "claude", t);
+    const capped = routerFixture({ order: ["claude", "qwen", "ollama", "gclaude"], claude: { fiveHPct: 85 } });
+    assert.equal(pickForTask("read_heavy", capped).providerId, "qwen", "85 % Claude 5h reserve still spills to #2");
+  });
+
+  test("code -> #1 BURN / NORMAL in drag order; the weekly pace line never demotes a seat", () => {
     assert.equal(pickForTask("code", routerFixture()).providerId, "gclaude");
     const st = routerFixture({ order: ["codex", "claude", "gclaude"], codex: { weeklyDelta: -5 } });
-    assert.equal(pickForTask("code", st).providerId, "codex", "under-pace NORMAL is tier 0");
+    assert.equal(pickForTask("code", st).providerId, "codex", "under-pace NORMAL is group 0");
     const over = routerFixture({ order: ["codex", "claude", "gclaude"], codex: { weeklyDelta: 7 } });
-    assert.equal(pickForTask("code", over).providerId, "claude", "over-pace NORMAL is skipped while BURN is free");
+    const o = pickForTask("code", over);
+    assert.equal(o.providerId, "codex", "over-pace NORMAL #1 keeps its drag-order slot while it has headroom");
+    assert.doesNotMatch(o.reason, /over pace/);
+    assert.equal(groupOf(over.providers.codex, "worker", over), 0, "groupOf never demotes on weeklyDelta");
+    assert.equal(groupOf({ ...over.providers.codex, weeklyDelta: 40 }, "worker", over), 0);
+    assert.equal(groupOf({ ...over.providers.codex, prio: "save" }, "worker", over), 2);
+    assert.equal(groupOf({ ...over.providers.codex, weeklyPct: 98 }, "worker", over), 3);
     const onlyOver = routerFixture({ order: ["codex"], codex: { weeklyDelta: 7 }, gclaude: { prio: "save" }, claude: { prio: "save" }, copilot: { prio: "save" }, qwen: { prio: "save" }, ollama: { prio: "save" } });
-    assert.equal(pickForTask("code", onlyOver).providerId, "codex", "over-pace NORMAL still used when nothing else is left");
+    assert.equal(pickForTask("code", onlyOver).providerId, "codex", "over-pace NORMAL used when nothing else is left");
     const burnIgnoresPace = routerFixture({ gclaude: { weeklyDelta: 30, weeklyPct: 90 } });
     assert.equal(pickForTask("code", burnIgnoresPace).providerId, "gclaude");
     assert.equal(pickForTask("code", routerFixture({ gclaude: { weeklyPct: 98 } })).providerId, "claude", "98 % hard cap");
@@ -265,7 +283,9 @@ describe("router", () => {
     const q = pickForTask("review", capped);
     assert.equal(q.providerId, "codex", "Queen falls back to next eligible head reviewer in drag order at 98 %");
     const capped2 = routerFixture({ claude: { fiveHPct: 98 }, fable: { fiveHPct: 98 }, codex: { weeklyDelta: 5 }, order: ["codex", "claude", "gclaude"] });
-    assert.equal(pickForTask("review", capped2).providerId, "gclaude", "over-pace NORMAL loses to BURN; capped claude skipped");
+    assert.equal(pickForTask("review", capped2).providerId, "codex", "over-pace NORMAL keeps its #1 drag-order slot");
+    const capped3 = routerFixture({ claude: { fiveHPct: 98 }, fable: { fiveHPct: 98 }, codex: { weeklyPct: 98 }, order: ["codex", "claude", "gclaude"] });
+    assert.equal(pickForTask("review", capped3).providerId, "gclaude", "capped codex + capped claude skipped");
     assert.ok(isExhausted(capped.providers.fable, "head", capped));
   });
 
@@ -498,14 +518,14 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, telemetryEnabled: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
-    assert.throws(() => normalizeSafety({ telemetryEnabled: true }), /always false/);
-    assert.equal(normalizeSafety({ telemetryEnabled: false }).telemetryEnabled, false);
+    // v2.2.2: the dead telemetryEnabled key is gone (there is no telemetry); a stale stored value is simply dropped
+    assert.equal("telemetryEnabled" in normalizeSafety({ telemetryEnabled: true }), false);
     assert.throws(() => normalizeSafety({ preferSafePoolsForLoops: 1 }), /true or false/);
     assert.throws(() => normalizeSafety(null), /object/);
     assert.equal("bogus" in normalizeSafety({ bogus: 1 }), false, "unknown keys dropped");
-    assert.equal(runners.configureSafety({ telemetryEnabled: true }).safety.telemetryEnabled, false, "runner forces telemetry off");
+    assert.equal("telemetryEnabled" in runners.configureSafety({ telemetryEnabled: true }).safety, false, "runner keeps known safety keys only");
     assert.throws(() => normalizeSafety({ claudeMaxConcurrent: 0 }), /integer >= 1/);
     assert.throws(() => normalizeSafety({ claudeMaxConcurrent: 1.5 }), /integer >= 1/);
     assert.throws(() => normalizeSafety({ claudeMaxConcurrent: 11 }), /<= 10/);
@@ -728,7 +748,7 @@ describe("account safety guards", () => {
     const saveAgy = { ...st, providers: { claude: st.providers.claude, codex: st.providers.codex, gclaude: { ...st.providers.gclaude, prio: "save" } } };
     assert.equal(pickForTask("code", saveAgy, { loop: true }).providerId, "codex", "SAVE safe pool is not used; non-claude seat preferred");
     const overPace = { ...st, providers: { claude: st.providers.claude, gclaude: { ...st.providers.gclaude, prio: "normal", weeklyDelta: 9 }, codex: { ...st.providers.codex, available: false } } };
-    assert.equal(pickForTask("code", overPace, { loop: true }).providerId, "claude", "bias only between equivalent seats");
+    assert.equal(pickForTask("code", overPace, { loop: true }).providerId, "gclaude", "over-pace is never a demotion (WRK-13), so the opt-in loop bias still ranks consumer claude.exe last");
   });
 
   test("router: isLoop alias demotes only consumer claude.exe; qwen/local never jump ahead of codex; API-key mode removes the bias", () => {
@@ -779,7 +799,9 @@ describe("account safety guards", () => {
     const accountFile = new RegExp("\\.claude" + "\\.json");
     // The ONLY external endpoint: the user-initiated, bring-your-own-key OpenAI Realtime voice session (Milestone 3).
     // v1.2.5: plus the opt-in (default OFF) GitHub Releases update check: one GET to the public API, release page opened in the browser.
-    const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime"], "updater.mjs": ["https://api.github.com", "https://github.com"],
+    const ALLOWED_EXTERNAL = { "voice.mjs": ["https://api.openai.com/v1/realtime/sessions", "https://api.openai.com/v1/realtime/client_secrets", "https://api.openai.com/v1/realtime/calls", "https://api.openai.com/v1/realtime",
+      // v2.2.1 Read Aloud: OpenAI TTS with the user's own key (explicit click only).
+      "https://api.openai.com/v1/audio/speech"], "updater.mjs": ["https://api.github.com", "https://github.com"],
       // v1.2.5 Wave 3: Open PR without gh opens the GitHub compare page in the browser (explicit click only, nothing is sent).
       "git_ops.mjs": ["https://github.com"],
       // v1.2.18 Wave 4 Smart Capability Routing: the read-only YouTube title / caption lookup for a routed YouTube message
@@ -1296,7 +1318,7 @@ describe("HTTP server on 127.0.0.1:0", () => {
     assert.equal((await post("/api/workers/unknown_run/stop", {})).status, 404);
   });
 
-  test("projects + threads + message: Queen plans, read_heavy routes local, Queen reviews and ticks planned.md", async () => {
+  test("projects + threads + message: Queen plans, read_heavy follows drag order, Queen reviews and ticks planned.md", async () => {
     const pr = await post("/api/projects", { name: "atlas-web", path: projDir });
     assert.equal(pr.status, 201);
     const proj = await pr.json();
@@ -1306,7 +1328,7 @@ describe("HTTP server on 127.0.0.1:0", () => {
     const m = await post(`/api/threads/${th.id}/message`, { text: "Please check the error logs" });
     assert.equal(m.status, 202);
     await waitFor(() => events.find((e) => e.type === "orchestrator" && e.data.threadId === th.id && e.data.phase === "done"));
-    assert.deepEqual(calls.map((c) => c.id), ["fable", "ollama", "fable"]);
+    assert.deepEqual(calls.map((c) => c.id), ["fable", "claude", "fable"], "read_heavy -> first capable seat in Model Controls drag order");
     assert.equal(calls[0].readOnly, true, "Queen runs read-only");
     const msgs = await (await fetch(`${base}/api/threads/${th.id}/messages`)).json();
     assert.deepEqual(msgs.map((x) => x.role), ["user", "queen", "worker", "queen"]);
@@ -1342,11 +1364,11 @@ describe("HTTP server on 127.0.0.1:0", () => {
     }
   });
 
-  test("POST /api/safety rejects telemetryEnabled: true and reports claude gate wait info", async () => {
-    assert.equal((await post("/api/safety", { telemetryEnabled: true })).status, 400);
+  test("POST /api/safety drops the removed telemetryEnabled key and reports claude gate wait info", async () => {
+    assert.equal((await post("/api/safety", { telemetryEnabled: true })).status, 200);
     assert.equal((await post("/api/settings", { safety: { claudeApiKeyMode: "on" } })).status, 400);
     const g = await (await fetch(base + "/api/safety")).json();
-    assert.equal(g.safety.telemetryEnabled, false);
+    assert.equal("telemetryEnabled" in g.safety, false);
     assert.equal(typeof g.claude.cooldownRemainingMs, "number");
     assert.equal(typeof g.claude.canStartNow, "boolean");
   });

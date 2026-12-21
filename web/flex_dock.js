@@ -24,6 +24,8 @@ const ROOT_EDGE_PX = EDGE_DROP_PX; // v1.2.3: 22 px outer-edge drop zone (was 16
 const PANE_EDGE_FRAC = 0.28;
 const MIN_PANE_PX = { row: 150, col: 60 }; // fallback minimums (per-panel minimums come from flex_tree DEFAULT_MIN_SIZES / profile options)
 const CLICK_SLOP_PX = 3;
+/** v2.3 MNU-09: presses on these inside a [data-drag-space] strip stay ordinary clicks / edits (never a panel drag). */
+const DRAG_SPACE_SKIP = "button, input, textarea, select, a[href], label, [contenteditable], [role='button'], [data-no-drag], .dock-acts";
 const TAB_STRIP_SLOP = { above: 10, below: 14 };
 /** Gestures a future Keybinds page can re-map: gesture -> action name (see DOCK_ACTIONS). */
 export const DEFAULT_BINDINGS = Object.freeze({ "divider.dblclick": "stepDown", "pane.ctrlMiddle": "dockClosed", "layout.undo": "undo" });
@@ -232,7 +234,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       b.innerHTML = `<span class="grip" aria-hidden="true"></span><span class="t">${esc(titleFor(p))}</span>${fixedTree || p === "chat" ? "" : `<span class="x" data-close="${esc(p)}" title="${isSidebarPanel(p) ? `Dock ${esc(titleFor(p))} shut (sidebars never close)` : `Close ${esc(titleFor(p))} (re-open from the Layout menu)`}">×</span>`}`; // v1.3.24: Chat has no ×; a sidebar × docks it
       strip.appendChild(b);
     }
-    if (box) { const g = document.createElement("span"); g.className = "dock-box-grip"; g.dataset.dragPanel = node.active; g.title = `Drag to move the ${titleFor(node.active)} box`; g.setAttribute("aria-label", g.title); g.textContent = "⋮⋮"; head.appendChild(g); }
+    // v2.3 MNU-09: fixed-height boxes have no ⋮⋮ grip; their label tab, empty head space and empty body space drag them
+    if (box) head.dataset.dragSpace = node.active;
     head.appendChild(strip);
     if (!fixedTree) {
       const acts = div("dock-acts");
@@ -686,7 +689,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return true;
   }
 
-  /** Start a (potential) panel drag from `handle` — a dock tab, the inline Commands grip or a top-bar stage tab. */
+  /** Start a (potential) panel drag from `handle` — a dock tab, empty Commands / box strip space or a top-bar stage tab. */
   function beginDrag(id, e, handle, { body = false } = {}) {
     if (!draggable(id) || e.button !== 0) return false;
     drag = { id, x0: e.clientX, y0: e.clientY, started: false, tab: handle, hit: null, body, pointerId: e.pointerId };
@@ -735,6 +738,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (sp && root.contains(sp)) { e.stopPropagation(); if (!locked() && !sp.dataset.fixed) startResize(e, sp); return; } // v1.2.10: never a pane drag
     const tab = e.target.closest(".dock-tab, [data-drag-panel]");
     if (tab) { if (!e.target.closest("[data-close]")) beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab); return; }
+    // v2.3 MNU-09: empty space of a grip-less strip (inline Commands row, fixed-height box head) picks up its panel; a plain
+    // click on a real control inside it stays a click (body drag only captures the pointer once it really moves)
+    const space = e.target.closest("[data-drag-space]");
+    if (space && root.contains(space)) {
+      if (!fixedTree && !locked() && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.target.closest(DRAG_SPACE_SKIP)) beginDrag(space.dataset.dragSpace, e, space, { body: true });
+      return;
+    }
     const pane = bodyDragPane(e); // v1.2.7 immediate click-and-drag on the slim label line / empty panel space
     if (pane) beginDrag(pane.dataset.active, e, pane, { body: true });
   });
