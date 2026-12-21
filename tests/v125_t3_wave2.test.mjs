@@ -13,7 +13,7 @@ import { StateStore, searchMessages, normalizeUsage, normalizeReview, SESSION_ID
 import { buildClaudeArgs, buildCodexArgs, createStreamParser, usageFromEvent, usageContextTokens, configureMcp, mcpLaunchOptions, emptyMcpConfigPath, EMPTY_MCP_CONFIG } from "../server/runners.mjs";
 import { parseQueenOutput, buildQueenContext, looksLikeResumeFailure, MESSAGE_QUEUE_MAX, REVIEW_SCORES_FORMAT } from "../server/orchestrator.mjs";
 import { claudeMcpPlan, writeClaudeMcpConfig, CLAUDE_BEES_MCP_FILE } from "../server/extensions.mjs";
-import { computeThreadContext, realUsage } from "../server/context_meter.mjs";
+import { computeThreadContext, realUsage, queenHistoryLine, estimateTokens, MESSAGE_OVERHEAD_TOKENS } from "../server/context_meter.mjs";
 import { createUpdateChecker, compareVersions, parseRepo, normalizeUpdateSettings, safeReleaseUrl, UPDATE_CACHE_MS } from "../server/updater.mjs";
 import { usagePillHtml, fmtTokensShort, fmtCostUsd, queueChipsHtml, snippetHtml, filesFromTransfer } from "../web/render_utils.js";
 import { messageResultItems, KIND_LABEL, MESSAGE_SEARCH_MIN } from "../web/quick_search.js";
@@ -421,11 +421,16 @@ describe("4. chat power-user pack", () => {
     assert.deepEqual([fmtCostUsd(0.0004), fmtCostUsd(1.5), fmtCostUsd(null)], ["<$0.001", "$1.50", null]);
     assert.equal(normalizeUsage({ inputTokens: -5, outputTokens: "x" }), null);
 
-    const list = [{ text: "q" }, { text: "a", usage: { inputTokens: 100_000, cacheReadTokens: 50_000, outputTokens: 2000, costUsd: 0.5 } }, { text: "x".repeat(400) }];
+    const list = [{ role: "user", text: "q" }, { role: "assistant", text: "a", usage: { inputTokens: 100_000, cacheReadTokens: 50_000, outputTokens: 2000, costUsd: 0.5 } }, { role: "user", text: "x".repeat(400) }];
     const ru = realUsage(list);
-    assert.deepEqual([ru.turns, ru.lastTurnTokens, ru.windowTokens, ru.costUsd], [1, 152_000, 152_000 + 104, 0.5]);
+    // the window = the last real turn + every later message as the Queen really sends it (queenHistoryLine() adds the
+    // "[user] " role prefix since v2.1.7): ceil((7 + 400) / 4) + overhead = 102 + 4 = 106
+    const tail = estimateTokens(queenHistoryLine(list[2])) + MESSAGE_OVERHEAD_TOKENS;
+    assert.equal(queenHistoryLine(list[2]), `[user] ${"x".repeat(400)}`);
+    assert.equal(tail, 106);
+    assert.deepEqual([ru.turns, ru.lastTurnTokens, ru.windowTokens, ru.costUsd], [1, 152_000, 152_000 + tail, 0.5]);
     const ctx = computeThreadContext({ messages: list });
-    assert.equal(ctx.source, "real"); assert.equal(ctx.usedTokens, 152_104, "the meter is fed the real window");
+    assert.equal(ctx.source, "real"); assert.equal(ctx.usedTokens, 152_000 + tail, "the meter is fed the real window");
     assert.ok(ctx.estimatedTokens < ctx.usedTokens);
     assert.equal(computeThreadContext({ messages: [{ text: "q" }] }).source, undefined, "no usage -> estimate only (unchanged shape)");
     assert.match(realUsageHtml(ctx), /Real usage · last turn 152K/); assert.match(contextPopoverHtml(ctx), /ctx-real/);
@@ -443,7 +448,9 @@ describe("4. chat power-user pack", () => {
     assert.equal(c.source, "real");
     const app = read("web", "app.js");
     assert.ok(app.includes("${badge}${usagePillHtml(m.usage)}${footTimeHtml(m.at)}"));
-    assert.ok(app.includes("workerCard(w, m.text, { usage: m.usage })"));
+    assert.ok(app.includes("workerCard(w, m.text, { usage: m.usage, meta: m.meta })")); // later releases also pass meta
+    assert.match(app, /function workerCard\(w, text, \{ live = false, usage = null, meta = null \} = \{\}\)/); assert.match(app, /usagePillHtml\(usage\)/);
+    assert.match(app, /function workerCard\(w, text, \{ live = false, usage = null, meta = null \} = \{\}\)/); assert.match(app, /usagePillHtml\(usage\)/);
   });
 });
 

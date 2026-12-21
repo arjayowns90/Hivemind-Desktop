@@ -184,9 +184,14 @@ describe("2. pasted images -> <dataDir>/attachments/imp_<sha256_16>.<ext>", () =
     assert.equal(CI.saveImportedImage(dir, "!!!not base64!!!"), null);
     const huge = Buffer.alloc(CI.IMPORT_IMAGE_MAX + 1); PNG.copy(huge);
     assert.equal(CI.saveImportedImage(dir, huge.toString("base64")), null, "> 10 MB refused");
-    const file = path.join(dir, `imp_${sha16(PNG)}.png`); const before = fs.statSync(file).mtimeMs;
+    const file = path.join(dir, `imp_${sha16(PNG)}.png`); const before = fs.statSync(file, { bigint: true });
     CI.saveImportedImage(dir, PNG_B64);
-    assert.equal(fs.statSync(file).mtimeMs, before, "re-import never rewrites the same file");
+    // v2.4.3 DAT-10: a reused picture is only touched (utimes) so attachment GC sees it as fresh - never rewritten
+    const afterSt = fs.statSync(file, { bigint: true });
+    assert.equal(afterSt.ino, before.ino, "re-import never rewrites the same file (no temp + rename)");
+    assert.equal(afterSt.birthtimeNs, before.birthtimeNs, "re-import never recreates the same file");
+    assert.deepEqual(fs.readFileSync(file), PNG, "content untouched");
+    assert.ok(afterSt.mtimeNs >= before.mtimeNs, "touched, never back-dated");
     assert.equal(fs.readdirSync(dir).length, 4, "no temp leftovers, one file per picture");
     assert.equal(CI.saveImportedImage(null, PNG_B64), null, "no folder -> nothing written");
   });

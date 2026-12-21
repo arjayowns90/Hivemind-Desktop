@@ -538,17 +538,68 @@ export async function createEncryptedBackup(opts = {}) {
   });
 }
 
-/** Read ONLY the magic + header (never decrypts). Throws on a bad / UNC path; { valid: false } on bad content. */
-export function inspectEncryptedBackup(filePath) {
+/**
+ * v2.4.5: immutable-snapshot digest cache for listings. Keyed by the resolved path; an entry is reused only while the
+ * file's nanosecond BigInt fingerprint (dev, ino, size, mtimeNs, ctimeNs) is unchanged AND it is younger than
+ * DIGEST_CACHE_TTL_MS (bounded revalidation), so listSyncSnapshots() never re-reads / re-hashes an unchanged archive on
+ * every status poll. Only VERIFIED valid results are cached (an invalid / unreadable file is re-checked every time).
+ * Explicit inspect (no `useCache`), decrypt and restore ALWAYS read + hash the full file independently. In-memory only,
+ * bounded and scan-resistant: hits refresh their LRU position, and a full cache only admits a new entry by evicting an
+ * EXPIRED one, so listing more than DIGEST_CACHE_MAX files never evicts every next entry (no thrashing).
+ */
+export const DIGEST_CACHE_MAX = 512;
+export const DIGEST_CACHE_TTL_MS = 30_000;
+const digestCache = new Map();
+const statFingerprint = (st) => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+const statBig = (fp) => { try { return fs.statSync(fp, { bigint: true }); } catch { return null; } };
+const digestFresh = (entry, now) => now >= entry.at && now - entry.at < DIGEST_CACHE_TTL_MS;
+/** Drop every cached backup digest (tests; a restore never relies on it). */
+export function clearBackupDigestCache() { digestCache.clear(); }
+/** { size, max, ttlMs } of the listing digest cache (tests / diagnostics). */
+export function backupDigestCacheStats() { return { size: digestCache.size, max: DIGEST_CACHE_MAX, ttlMs: DIGEST_CACHE_TTL_MS }; }
+/** Store one verified entry; a full cache evicts its least-recently-used EXPIRED entry, else keeps what it has. */
+function admitDigest(key, entry, now) {
+  digestCache.delete(key);
+  if (digestCache.size >= DIGEST_CACHE_MAX) {
+    let victim;
+    for (const [k, v] of digestCache) if (!digestFresh(v, now)) { victim = k; break; }
+    if (victim === undefined) return false; // scan resistance: never evict a live entry for a new miss
+    digestCache.delete(victim);
+  }
+  digestCache.set(key, entry);
+  return true;
+}
+
+/**
+ * Read the magic + header (never decrypts) and the file's SHA-256. Throws on a bad / UNC path; { valid: false } on bad
+ * content. `{ useCache: true }` (listings only) reuses the digest of an unchanged file instead of re-reading it;
+ * `now` (ms) is injectable for the revalidation TTL.
+ */
+export function inspectEncryptedBackup(filePath, { useCache = false, now = Date.now() } = {}) {
   const fp = assertLocalPath(filePath, "filePath");
+  const key = path.resolve(fp);
+  const before = useCache ? statBig(fp) : null;
+  const fpr = before ? statFingerprint(before) : null;
+  if (fpr) {
+    const hit = digestCache.get(key);
+    if (hit && hit.fpr === fpr && digestFresh(hit, now)) { digestCache.delete(key); digestCache.set(key, hit); return structuredClone(hit.result); }
+  }
   let buf;
-  try { buf = fs.readFileSync(fp); } catch { return { valid: false, error: "Backup file not found or unreadable" }; }
+  try { buf = fs.readFileSync(fp); } catch { if (useCache) digestCache.delete(key); return { valid: false, error: "Backup file not found or unreadable" }; }
+  let result;
   try {
     const { header } = parseContainer(buf);
-    return { valid: true, header: publicHeader(header), bytes: buf.length, sha256: sha256(buf) };
+    result = { valid: true, header: publicHeader(header), bytes: buf.length, sha256: sha256(buf) };
   } catch (e) {
-    return { valid: false, error: String(e?.message || e) };
+    result = { valid: false, error: String(e?.message || e) };
   }
+  if (!useCache) return result;
+  // cache only a VALID result whose file did not change while it was read (same BigInt fingerprint before and after)
+  const after = statBig(fp);
+  const stable = Boolean(fpr) && result.valid && after != null && statFingerprint(after) === fpr && before.size === BigInt(result.bytes);
+  if (stable) admitDigest(key, { fpr, at: now, result: structuredClone(result) }, now);
+  else digestCache.delete(key);
+  return result;
 }
 
 /** Decrypt + verify + gunzip + parse. Throws WRONG_PASSWORD_ERROR on a bad password or any tampered byte. */
@@ -794,18 +845,31 @@ export async function publishSyncSnapshot({ dataDir, syncDir, password, includeV
   return { ok: true, filename, filePath, deviceId: header.deviceId, revision: header.revision, bytes, sha256: digest, pruned, ...report };
 }
 
+/** v2.4.5: true when a candidate snapshot is a symlink / reparse point, not a regular file, or resolves outside `root`. */
+function snapshotEscapes(filePath, root) {
+  const lst = fs.lstatSync(filePath);
+  if (lst.isSymbolicLink() || !lst.isFile()) return true;
+  const real = canonicalDir(fs.realpathSync.native(filePath));
+  return real === root || !isInside(real, root);
+}
+
 /** Every valid `hmd-sync-*.hmdbackup` in the folder (header only, never decrypted), newest first. */
 export function listSyncSnapshots(syncDir) {
   const s = assertLocalPath(syncDir, "syncDir");
   let names = [];
   try { names = fs.readdirSync(s); } catch { return []; }
   const out = [];
+  let root = null;
   for (const filename of names) {
     const m = SYNC_FILE_RE.exec(filename);
     if (!m) continue;
     const filePath = path.join(s, filename);
     let r;
-    try { if (!fs.statSync(filePath).isFile()) continue; r = inspectEncryptedBackup(filePath); } catch { continue; }
+    try {
+      // v2.4.5: never follow a symlink / reparse point, and the canonical file must stay inside the canonical sync folder
+      if (snapshotEscapes(filePath, root ??= canonicalDir(fs.realpathSync.native(s)))) continue;
+      r = inspectEncryptedBackup(filePath, { useCache: true });
+    } catch { continue; }
     if (!r.valid || safeDeviceId(r.header.deviceId) !== m[1]) continue; // a renamed / spoofed file is ignored
     out.push({ filename, filePath, deviceId: r.header.deviceId, revision: r.header.revision, createdAt: r.header.createdAt, bytes: r.bytes, sha256: r.sha256, includesVault: r.header.includesVault });
   }

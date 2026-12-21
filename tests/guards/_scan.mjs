@@ -10,7 +10,12 @@ export const SKIP_DIRS = Object.freeze(["node_modules", "target", "dist", ".git"
 export const SCAN_EXTS = Object.freeze([".js", ".mjs", ".cjs", ".rs", ".css", ".html", ".json", ".md", ".nsh", ".nsi", ".ps1", ".py", ".toml", ".yml", ".yaml"]);
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
-/** Walk `root` once and return Map<repo-relative posix path, utf8 text>. */
+/** v2.4.5: one source file as utf8 text with CRLF normalized to LF, so guard regexes and mutation anchors (written
+ *  against LF sources) never fail on a Windows `core.autocrlf=true` checkout. */
+export const normalizeEol = (text) => String(text).replace(/\r\n/g, "\n");
+export function readSourceText(abs) { return normalizeEol(fs.readFileSync(abs, "utf8")); }
+
+/** Walk `root` once and return Map<repo-relative posix path, utf8 text (LF-normalized)>. */
 export function indexRepo(root = REPO_ROOT, { skipDirs = SKIP_DIRS, exts = SCAN_EXTS } = {}) {
   const files = new Map();
   const skip = new Set(skipDirs);
@@ -25,7 +30,7 @@ export function indexRepo(root = REPO_ROOT, { skipDirs = SKIP_DIRS, exts = SCAN_
       if (!e.isFile() || !extSet.has(path.extname(e.name).toLowerCase())) continue;
       try {
         const st = fs.statSync(childAbs);
-        if (st.size <= MAX_FILE_BYTES) files.set(childRel, fs.readFileSync(childAbs, "utf8"));
+        if (st.size <= MAX_FILE_BYTES) files.set(childRel, readSourceText(childAbs));
       } catch { /* unreadable: skipped */ }
     }
   };

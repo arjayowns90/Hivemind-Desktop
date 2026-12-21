@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.5
+
+**Wave A Cleanliness, Performance & Green Test-Suite Baseline**
+- **Chat draft & thread-switch isolation (`CTX-01`):** Fixed a race where switching chats (including New Chat, project `+`, import, delayed capability picker, split-pane forks, or sending from an empty New chat) while a send was in flight could leak or overwrite another thread's draft or post into the wrong chat (`S.draftOwner`, `enterThreadDraft()`, `settleDraftSwitch()`, `restoreCapPickDraft()`, `clearCapPickParked()`).
+- **Live Sync metadata comparison (`server/state_store.mjs`):** Replaced fragile length-only comparison in `mergeSyncedMessages()` with full text plus a key-order-stable, `__proto__`-safe, cycle-safe `stableStringify()` so same-length status/cost edits always sync cleanly without key-order churn.
+- **Fast, safe Backup snapshot listing (`server/backup_sync.mjs`, `DAT-03`):** Added a bounded nanosecond-stat (`dev`, `ino`, `size`, `mtimeNs`, `ctimeNs`) LRU digest cache with 30 s revalidation TTL and symlink/reparse-point canonical containment checks (`snapshotEscapes()`) — cutting repeat snapshot listings from ~400 ms / 500 MiB read down to ~2 ms / 0 MiB read while restores continue full archive verification.
+- **Linear chat rendering & parallel syntax checks:** Replaced quadratic preceding-user lookup in `renderChat()` with a single forward pass (`web/chat_turns.js`), and parallelized `scripts/check.mjs` across a bounded worker pool (~25 s → ~5 s).
+- **Green 3-tier test baseline & CI (`WRK-09`):** Added `scripts/test_tiers.mjs` (`test:fast`, `test:integration`, serial `test:browser`, and shell-free `test:all`), wired Windows CI to run the full fast tier, normalized CRLF reads across guards/tests, and updated outdated legacy test assertions (all 12 Astra 6.3 High read-only diff-sweep catches patched and verified).
+
 ## v2.4.4
 
 **Agent Browser Approval Scopes (`Allow once` / `Allow this site` / `Allow always`) & Unified Chat-Bar Permissions Menu**
@@ -18,7 +27,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   - **Fail-closed, self-healing attachment GC:** Gated on clean boot provenance and raw strict parsing of `compacted_archives.payload` + live threads/workers/JSON history, with a 7-day age floor, >50% orphan-ratio tripwire, 30-day recoverable quarantine (`hygiene-trash/attachments/`), automatic restore + auto-GC latch-off if a quarantined file is ever requested, backup reconciliation before export, and a confirmed **Empty quarantine now** button (automatic attachment GC defaults off in `v2.4.3`).
   - **Manual-only legacy `browser-profile/` retirement:** Exact-name match only (never touches `browser-profile-native/`), shown as an explicit confirmed row in Settings › Storage, plus safe cleanup of stale app-owned temp/update leftovers.
 - **Machine-Local Custom Offline Voice Models Folder (`SET-06`):**
-  - Added a per-machine voice models folder picker (`machine_local.json`, excluded from portable backups/restores) in Settings › Storage & Voice so large offline voice/dictation models can live on another drive instead of `C:\Users\...\AppData`.
+  - Added a per-machine voice models folder picker (`machine_local.json`, excluded from portable backups/restores) in Settings › Storage & Voice so large offline voice/dictation models can live on another drive instead of the system drive's `%APPDATA%` folder.
   - Validates paths strictly (rejecting UNC, drive roots, `%WINDIR%`, `dataDir`, install dir, and junctions), returns `409` while downloads/inference are active, stops Sherpa cleanly before switching, verifies runtime files independently of markers, offers **Move existing models (verified)** or **Switch only**, and blocks downloads with an actionable notice if the external drive is missing (never silently downloading gigabytes to C:).
 - **Voice & Read Aloud Clipping and Responsiveness Fixes (`AUD-09`, `AUD-10`, `AUD-06`):**
   - Fixed Edge Online silently accepting truncated half-sentence audio when the socket closes before `Path:turn.end`; added ordered `Blob`/binary frame handling, 6 s idle / 12 s attempt timeouts, a single server-owned retry on a fresh socket (22 s total cap), and client-disconnect cancellation via `res.on("close")` gated by `!res.writableFinished`.

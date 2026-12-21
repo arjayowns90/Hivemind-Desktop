@@ -94,6 +94,22 @@ export async function run(ctx) {
   const ceb = (() => { const i = bsync.indexOf("export async function createEncryptedBackup("); const b = i < 0 ? -1 : bsync.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(bsync, b + 2); })();
   if (!/hygieneLock\.run\("backup-export"/.test(ceb) || !/await reconcileQuarantineForBackup\([\s\S]*writeEncryptedBackup\(/.test(ceb)) bak.push("server/backup_sync.mjs: createEncryptedBackup() must hold the shared hygieneLock and reconcile referenced quarantined attachments BEFORE writing the export");
   if (!/export function exportResultHtml\(/.test(panel) || !/data-bs-export-skipped/.test(panel) || !/show\(exportMsg, exportResultHtml\(/.test(panel)) bak.push("web/backup_sync_panel.js: the export result must render skipped attachments as a visible warning (exportResultHtml)");
+  // v2.4.5 (DAT-03 extension): snapshot digests are cached for LISTINGS only; explicit inspect, decrypt and restore
+  // always read + SHA-256 the whole file
+  const bsyncFn = (sig) => { const i = bsync.indexOf(sig); const b = i < 0 ? -1 : bsync.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(bsync, b + 2); };
+  const dec = bsyncFn("export async function decryptBackupFile(");
+  if (!/export function inspectEncryptedBackup\(filePath, \{ useCache = false(?:, now = Date\.now\(\))? \} = \{\}\)/.test(bsync)) bak.push("server/backup_sync.mjs: inspectEncryptedBackup() must default useCache to false (explicit inspect always re-hashes)");
+  // v2.4.5 (Astra P2): nanosecond BigInt fingerprint, valid-only entries, bounded TTL revalidation, scan-resistant
+  // admission, and symlink / reparse-point / realpath-escape rejection before any snapshot is read or cached
+  const insp = bsyncFn("export function inspectEncryptedBackup(");
+  if (!/fs\.statSync\(fp, \{ bigint: true \}\)/.test(bsync) || !/st\.dev\}:\$\{st\.ino\}:\$\{st\.size\}:\$\{st\.mtimeNs\}:\$\{st\.ctimeNs\}/.test(bsync)) bak.push("server/backup_sync.mjs: the snapshot digest fingerprint must use fs.statSync(p, { bigint: true }) (dev, ino, size, mtimeNs, ctimeNs)");
+  if (!/result\.valid && after != null/.test(insp) || !/digestFresh\(hit, now\)/.test(insp) || !/export const DIGEST_CACHE_TTL_MS = \d/.test(bsync)) bak.push("server/backup_sync.mjs: only verified VALID snapshot digests may be cached, and every hit must be younger than DIGEST_CACHE_TTL_MS");
+  if (!/if \(victim === undefined\) return false;/.test(bsyncFn("function admitDigest("))) bak.push("server/backup_sync.mjs: a full digest cache must only admit a new entry by evicting an expired one (scan resistance)");
+  const lss = bsyncFn("export function listSyncSnapshots(");
+  const escAt = lss.indexOf("snapshotEscapes(filePath"); const rdAt = lss.indexOf("inspectEncryptedBackup(filePath");
+  if (escAt < 0 || rdAt < 0 || escAt > rdAt || !/lst\.isSymbolicLink\(\) \|\| !lst\.isFile\(\)/.test(bsyncFn("function snapshotEscapes(")) || !/!isInside\(real, root\)/.test(bsyncFn("function snapshotEscapes("))) bak.push("server/backup_sync.mjs: listSyncSnapshots() must reject symlinks / reparse points and realpath escapes (snapshotEscapes) BEFORE reading or caching a snapshot");
+  if (/digestCache|useCache/.test(dec) || !/sha256: sha256\(buf\)/.test(dec)) bak.push("server/backup_sync.mjs: decryptBackupFile() (restore) must hash the full file itself and never use the listing digest cache");
+  if ((bsync.match(/inspectEncryptedBackup\([^()]*\{ useCache: true \}\)/g) || []).length !== 1 || !/r = inspectEncryptedBackup\(filePath, \{ useCache: true \}\)/.test(bsyncFn("export function listSyncSnapshots("))) bak.push("server/backup_sync.mjs: only listSyncSnapshots() may read cached snapshot digests");
   out.push(verdict("data_safety:backup-stores-manifest", bak));
 
   // DAT-05: rules cap 32K / workers 12K, project rules first, explicit truncation markers, Settings badge
@@ -133,6 +149,31 @@ export async function run(ctx) {
   const rcp = app.indexOf("async function resolveCapPicker(");
   const rcpBody = rcp >= 0 ? blockAfter(app, app.indexOf("{", rcp)) : "";
   if (!/capPickTarget\(p, \{ currentThreadId: S\.threadId/.test(rcpBody) || !/await api\(`\/api\/threads\/\$\{origThreadId\}\/message`/.test(rcpBody) || /\/api\/threads\/\$\{S\.threadId\}/.test(rcpBody)) pin.push("web/app.js: resolveCapPicker() must send only to the pinned origThreadId (capPickTarget), never the focused S.threadId");
+  // v2.4.5: a thread switch skipped mid-send is deferred (S.draftOwner) and finished when the send ends, so the sent
+  // text never stays in (or is parked over) another thread's draft
+  const swBody = (/function switchDraft\(toTid\) \{[\s\S]*?\n\}/.exec(app) || [""])[0];
+  if (!/const from = S\.draftOwner \?\? \(S\.threadId \|\| ""\);/.test(swBody) || !/if \(S\.sending\) \{ if \(from !== to && S\.draftOwner == null\) S\.draftOwner = from; return; \}/.test(swBody)) pin.push("web/app.js: switchDraft() must record the box owner (S.draftOwner) when a send is in flight instead of dropping the switch");
+  if (!/try \{ await sendInner\(opts\); \} finally \{ S\.sending = false; settleDraftSwitch\(\);/.test(app) || !/finally \{ S\.sending = false; settleDraftSwitch\(\); \}/.test(app)) pin.push("web/app.js: send() and startPlanRun() must finish a deferred draft switch (settleDraftSwitch()) when the send ends");
+  if (!/keepComposer: composerOwner\(\) !== sendThreadId/.test(app) || /keepComposer: S\.threadId !== sendThreadId/.test(app)) pin.push("web/app.js: sendInner() must decide keepComposer by the box owner (composerOwner()), not the focused S.threadId");
+  // v2.4.5 (Astra P1): a null origin (send from an empty New chat / project) is re-checked too, including after the
+  // new thread is created; New Chat / project "+" / import move the box through switchDraft() (enterThreadDraft());
+  // the capability picker restores / clears only its own thread; only the owning main send hands the box to a fork
+  if (/origThreadId\s*&&\s*S\.threadId !== origThreadId/.test(sendBody)) pin.push("web/app.js: sendInner() must not skip the thread-switch check when origThreadId is null (empty New chat)");
+  const createBody = (() => { const i = app.indexOf("if (!S.threadId) {\n      const t = await api(\"/api/threads\"", sIdx); return i < 0 ? "" : app.slice(i, app.indexOf("S.threadId = t.id;", i)); })();
+  if (!/if \(S\.threadId !== origThreadId\)/.test(createBody)) pin.push("web/app.js: sendInner() must re-verify S.threadId === origThreadId after creating the new thread, before adopting it");
+  for (const sig of ["async function newChatInProject(", "async function openImportedThread(", "$(\"#addThread\").onclick = async () => {"]) {
+    const i = app.indexOf(sig); const body = i < 0 ? "" : blockAfter(app, app.indexOf("{", i + sig.length - 1));
+    const sw = body.search(/enterThreadDraft\((?:t|th)\.id\);/); const set = body.search(/S\.threadId = (?:t|th)\.id;/);
+    if (i < 0 || sw < 0 || set < 0 || sw > set) pin.push(`web/app.js: ${sig.replace(/[({].*$/, "").trim()} must move the chat box through enterThreadDraft() / switchDraft() before setting S.threadId`);
+  }
+  if (!/function enterThreadDraft\(id\) \{[\s\S]{0,200}?switchDraft\(id\);/.test(app)) pin.push("web/app.js: enterThreadDraft() must call switchDraft()");
+  const ccp = app.indexOf("function closeCapPicker(");
+  const ccpBody = ccp >= 0 ? blockAfter(app, app.indexOf("{", app.indexOf(") {", ccp))) : "";
+  if (!/if \(composerOwner\(\) !== p\.threadId\) \{ restoreCapPickDraft\(p\); return; \}/.test(ccpBody)) pin.push("web/app.js: closeCapPicker({ restore }) must restore only into the picker's own thread (restoreCapPickDraft when another thread owns the box)");
+  if (!/const ownsBox = composerOwner\(\) === origThreadId;[\s\S]{0,120}?if \(!ownsBox\) clearCapPickParked\(p\);/.test(rcpBody)) pin.push("web/app.js: resolveCapPicker() must clear the sent text from the picker thread's parked draft when another thread owns the box");
+  const oft = app.indexOf("function openForkedThread(");
+  const oftBody = oft >= 0 ? blockAfter(app, app.indexOf("{", app.indexOf(") {", oft))) : "";
+  if (!/function openForkedThread\(sent, \{ ownerThreadId = null \} = \{\}\)/.test(app) || !/const boxMoves = ownerThreadId != null && S\.sending && composerOwner\(\) === ownerThreadId;/.test(oftBody) || /if \(S\.sending && S\.draftOwner != null\) S\.draftOwner = sent\.threadId/.test(oftBody) || !/openForkedThread\(sent, \{ ownerThreadId: threadId \}\)/.test(app)) pin.push("web/app.js: openForkedThread() may move the chat box to a fork only for the owning main-composer send (ownerThreadId)");
   out.push(verdict("data_safety:thread-pinned-before-await", pin));
 
   // CTX-02: Plan panel parks drafts per project and diff comments use projectScopedKey

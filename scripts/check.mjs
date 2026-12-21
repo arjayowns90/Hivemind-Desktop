@@ -1,8 +1,9 @@
 // Syntax-check every server / test / script module (.mjs) and every web UI module (web/**/*.js) with `node --check`.
 // package.json has "type": "module", so web/*.js files are checked as ES modules.
 // Gate first: the design-rule guard suite (scripts/run_guards.mjs) must pass or the check stops with its exit code.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runGuardsGate } from "./run_guards.mjs";
@@ -22,10 +23,28 @@ const walk = (dir, exts) => {
 for (const dir of ["server", "tests", "scripts"]) walk(dir, [".mjs", ".js"]);
 walk("web", [".js", ".mjs"]);
 
+// v2.4.5: `node --check` runs in a bounded concurrency pool; results are printed in sorted path order (same
+// `ok   <file>` / `FAIL <file>` lines and summary as before) and every failure is reported, not just the first.
+const CHECK_CONCURRENCY = Math.max(2, Math.min(os.availableParallelism?.() || 4, 8));
+const checkOne = (rel) => new Promise((resolve) => {
+  execFile(process.execPath, ["--check", path.join(root, rel)], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, _out, stderr) => {
+    resolve({ rel, ok: !err, stderr: err ? String(stderr || err.message || err) : "" });
+  });
+});
+async function runPool(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lane = async () => { while (next < items.length) { const i = next++; results[i] = await worker(items[i]); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return results;
+}
+const posix = (rel) => rel.replace(/\\/g, "/");
+files.sort((a, b) => (posix(a) < posix(b) ? -1 : posix(a) > posix(b) ? 1 : 0));
+const results = await runPool(files, CHECK_CONCURRENCY, checkOne);
 let bad = 0;
-for (const rel of files) {
-  try { execFileSync(process.execPath, ["--check", path.join(root, rel)], { stdio: "pipe", windowsHide: true }); console.log(`ok   ${rel.replace(/\\/g, "/")}`); }
-  catch (e) { bad++; console.log(`FAIL ${rel.replace(/\\/g, "/")}\n${e.stderr}`); }
+for (const r of results) {
+  if (r.ok) console.log(`ok   ${posix(r.rel)}`);
+  else { bad++; console.log(`FAIL ${posix(r.rel)}\n${r.stderr}`); }
 }
 console.log(`\n${files.length - bad}/${files.length} files OK${bad ? `, ${bad} FAILED` : ""}`);
 

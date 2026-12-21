@@ -366,6 +366,35 @@ describe("permanent guard suite", () => {
     ["v2_modules:chat-import-deterministic-bounded", (f) => edit(f, "server/chat_import.mjs", "  const feeder = createFlexibleFeeder(T, meta);\n  const raw = String(text ?? \"\")", "  const feeder = { feed: (r) => feedFlexibleRecord(T, r, meta), head: () => null };\n  const raw = String(text ?? \"\")")],
     // RMT-03 / V2M-01: the push cap is the shared transfer ceiling
     ["remote_companion:peer-sync-hardened", (f) => edit(f, "server/peer_collab.mjs", "export const PEER_PUSH_MAX_BYTES = PEER_TRANSFER_MAX_BYTES;", "export const PEER_PUSH_MAX_BYTES = 64 * 1024;")],
+    // DAT-03 (v2.4.5): the snapshot digest cache serves listings only; restore always hashes the whole file
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "export function inspectEncryptedBackup(filePath, { useCache = false, now = Date.now() } = {}) {", "export function inspectEncryptedBackup(filePath, { useCache = true, now = Date.now() } = {}) {")],
+    // DAT-03 (v2.4.5 Astra): BigInt ns fingerprint, valid-only + TTL entries, scan-resistant admission, no symlink escape
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "try { return fs.statSync(fp, { bigint: true }); }", "try { return fs.statSync(fp); }")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "Boolean(fpr) && result.valid && after != null", "Boolean(fpr) && after != null")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "hit.fpr === fpr && digestFresh(hit, now)", "hit.fpr === fpr")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "    if (victim === undefined) return false; // scan resistance: never evict a live entry for a new miss\n", "    if (victim === undefined) victim = digestCache.keys().next().value;\n")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "  if (lst.isSymbolicLink() || !lst.isFile()) return true;", "  if (!lst.isFile()) return true;")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "      if (snapshotEscapes(filePath, root ??= canonicalDir(fs.realpathSync.native(s)))) continue;\n", "")],
+    ["data_safety:backup-stores-manifest", (f) => edit(f, "server/backup_sync.mjs", "  return { header, bundle, bytes: buf.length, sha256: sha256(buf) };", "  return { header, bundle, bytes: buf.length, sha256: inspectEncryptedBackup(fp, { useCache: true }).sha256 };")],
+    // CTX-01 (v2.4.5): a switch skipped mid-send is deferred and finished, never dropped
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "keepComposer: composerOwner() !== sendThreadId", "keepComposer: S.threadId !== sendThreadId")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "try { await sendInner(opts); } finally { S.sending = false; settleDraftSwitch();", "try { await sendInner(opts); } finally { S.sending = false;")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "  if (S.sending) { if (from !== to && S.draftOwner == null) S.draftOwner = from; return; }", "  if (S.sending) return;")],
+    // CTX-01 (v2.4.5 Astra): null-origin sends, New Chat / import draft ownership, picker scoping, fork ownership
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "  if (S.threadId !== origThreadId) { // v2.4.5: a null origin", "  if (origThreadId && S.threadId !== origThreadId) { // v2.4.5: a null origin")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "      if (S.threadId !== origThreadId) { // v2.4.5 (CTX-01): switched chats while the new chat was being created", "      if (false) { // v2.4.5 (CTX-01): switched chats while the new chat was being created")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "    enterThreadDraft(t.id); // v2.4.5 (CTX-01)\n", "")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "  enterThreadDraft(th.id); // v2.4.5 (CTX-01): never let", "  void (th.id); // v2.4.5 (CTX-01): never let")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "    if (composerOwner() !== p.threadId) { restoreCapPickDraft(p); return; }\n", "")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "    if (!ownsBox) clearCapPickParked(p);\n", "")],
+    ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "const boxMoves = ownerThreadId != null && S.sending && composerOwner() === ownerThreadId;", "const boxMoves = S.sending;")],
+    // WRK-09 (v2.4.5): the test tier runner gates on the guards, rejects unregistered suites and serializes Chrome suites
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "  const gate = runGuardsGate({ label: `test:${tier}` });\n  if (gate !== 0) process.exit(gate);\n", "")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "  const { unregistered, missing } = registrationProblems();", "  const { unregistered, missing } = { unregistered: [], missing: [] };")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "tier === \"browser\" ? 1 :", "tier === \"browser\" ? 4 :")],
+    ["gates:run-guards-wired", (f) => edit(f, "package.json", "\"test:all\": \"node scripts/test_tiers.mjs all\"", "\"test:all\": \"npm run test:fast && npm run test:integration\"")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "/\\bcreate[A-Za-z]*Server\\s*\\(|", "/")],
+    ["gates:run-guards-wired", (f) => edit(f, "package.json", "\"test:fast\": \"node scripts/test_tiers.mjs fast\"", "\"test:fast\": \"node --test tests/version_sync.test.mjs\"")],
     ["doc_sync:rules-have-guards", (f) => append(f, "docs/DESIGN_RULES.md", "### GPU-99: Probe\n- Applies-To: src-tauri/**\n- Guard: gpu_surface:not-registered\n- Rule: probe")],
     ["doc_sync:checks-documented", (f) => edit(f, "docs/DESIGN_RULES.md", "- Guard: gpu_surface:no-synthetic-pinch", "- Guard: MANUAL")],
     ["doc_sync:manual-cap", (f) => append(f, "docs/DESIGN_RULES.md", [1, 2, 3].map((n) => `### WRK-9${n}: Probe ${n}\n- Applies-To: web/**\n- Guard: MANUAL\n- Rule: probe`).join("\n"))],

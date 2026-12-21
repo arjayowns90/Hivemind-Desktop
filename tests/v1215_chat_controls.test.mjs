@@ -599,7 +599,8 @@ describe("v1.2.15 static: composer, lightbox, Start / Pause, split panes", () =>
   });
   test("Start / Pause: Start when paused or idle; Start while idle never sets Wind Down", () => {
     assert.match(app, /return \{ paused, running, start: paused \|\| !running \};/);
-    assert.match(app, /if \(paused\) return setProtocol\("normal"\);/);
+    // v2.3 (WRK-12): Start while paused resumes Normal; with an open planned.md wave (and nothing running) it resumes the whole-plan run
+    assert.match(app, /if \(paused\) return wave && !running \? startPlanRun\(\{ resumeProtocol: true \}\) : setProtocol\("normal"\);/);
     assert.match(app, /if \(running\) return setProtocol\("wind_down"\);/);
     assert.doesNotMatch(app, /setProtocol\(\["wind_down", "end_now"\]\.includes\(S\.st\?\.protocol\) \? "normal" : "wind_down"\)/);
   });
@@ -644,6 +645,14 @@ describe("v1.2.15 real headless Chrome: Start / Pause, Stop button, lightbox, sp
     await page.waitFor(`document.querySelector("#btnStartPause .lbl").textContent === "Start"`, 3000);
     await page.evaluate(`document.getElementById("btnStartPause").click(); true`);
     await waitFor(() => demo.app.store.getProtocol() === "normal", { what: "Start while paused resumes" });
+    // v2.4.5: the demo planned.md has an open wave, so Start while paused ALSO resumes the whole-plan run (WRK-12) and
+    // the thread is genuinely busy; an explicit chat Stop clears that run, so the next test starts from an idle thread.
+    const activeRun = () => Object.values(demo.app.store.state.planRuns || {}).some((r) => r?.threadId === ids.many && r.active);
+    await waitFor(activeRun, { what: "Start while paused resumes the open planned.md wave" });
+    await page.waitFor(`!document.getElementById("btnStop").hidden`, 3000);
+    await page.evaluate(`document.getElementById("btnStop").click(); true`);
+    await waitFor(() => !activeRun(), { what: "chat Stop clears the plan run" });
+    await page.waitFor(`document.getElementById("btnStop").hidden`, 5000);
   });
 
   test("the chat-box Stop button shows while the open thread is busy and stops it", async () => {

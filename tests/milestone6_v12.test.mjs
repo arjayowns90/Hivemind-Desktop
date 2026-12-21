@@ -31,7 +31,7 @@ import { filterSkills, parseEnvLines, syncPluginStyles } from "../web/extensions
 import { filterChats, sourceCounts } from "../web/chat_import_modal.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
+const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8").replace(/\r\n/g, "\n"); // v2.4.5: CRLF-checkout safe
 const isWin = process.platform === "win32";
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v12w2-"));
 after(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
@@ -180,7 +180,9 @@ describe("1. Windows 10 zero-flash subprocess helpers", () => {
     const app = read("web", "app.js");
     assert.match(app, /setInterval\(\(\) => \{ if \(!document\.hidden && S\.st\?\.activeProjectId\) loadGit\(\); \}, 20_000\)/);
     assert.match(app, /S\.st\?\.activeProjectId \? loadGit\(\) : Promise\.resolve\(\)/);
-    assert.match(app, /async function loadGit\(\) \{\n  if \(!S\.st\?\.activeProjectId\) \{ S\.git = null; renderGit\(\); return; \}/);
+    // v2.3 (CTX-02): loadGit() resolves the project through currentProjectId() (a standalone chat has none) and still
+    // returns before any /api/git request when no project is selected
+    assert.match(app, /async function loadGit\(\) \{\n  const pid = currentProjectId\(\);\n  if \(!pid\) \{ S\.git = null; renderGit\(\); return; \}\n  try \{\n    const res = await api\(`\/api\/git\/status\?projectId=\$\{encodeURIComponent\(pid\)\}`\);/);
   });
 
   test("agy: 3-minute background TTL, manual force is instant, a missing agy.exe is never spawned", async () => {
@@ -674,7 +676,8 @@ describe("Extensions UI + GET /api/extensions", () => {
     assert.match(html, /<button class="ico" id="btnExtensions" data-tip="Plugins, Skills, MCP &amp; Cross-CLI Bridges">/);
     assert.match(html, /<symbol id="i-puzzle"/);
     const sm = read("web", "settings_modal.js");
-    assert.match(sm, /\["extensions", "Extensions"\]/); assert.match(sm, /renderExtensions\(c, \{ api, apiDelete, toast/);
+    assert.match(sm, /\["extensions", "Extensions & Plugins"\]/); // v2.1.0 relabel
+    assert.match(sm, /renderExtensions\(c\.querySelector\("\[data-ext-main\]"\), \{ api, apiDelete, toast/);
     const app = read("web", "app.js");
     assert.match(app, /\$\("#btnExtensions"\)\.onclick = \(\) => settings\.open\("extensions"\)/);
     assert.match(app, /kind: "skill"/); assert.match(app, /S\.ext\?\.skills/);

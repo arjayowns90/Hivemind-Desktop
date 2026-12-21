@@ -156,7 +156,8 @@ describe("R4-1 / R4-2. app.js wiring (static guards for the live tests below)", 
   test("sends keep text typed meanwhile; thread switches park the draft", () => {
     assert.match(app, /const sentDraft = composer\.value;/);
     assert.match(app, /function composerAfterSend\(sentDraft\)/);
-    assert.match(app, /await afterSent\(sent, sentAtt, \{ sentDraft \}\);/);
+    // v2.4.2 (CTX-01): the send also pins its own thread; the typed-meanwhile text (sentDraft) is still handed over
+    assert.match(app, /await afterSent\(sent, sentAtt, \{ sentDraft, threadId: sendThreadId, keepComposer: composerOwner\(\) !== sendThreadId \}\);/);
     assert.match(app, /function switchDraft\(toTid\)[\s\S]*?S\.drafts\.set\(from/);
     assert.match(app, /function openThread\(id\) \{[\s\S]{0,200}switchDraft\(id\);/);
   });
@@ -465,9 +466,12 @@ describe("v1.2.26 polish. live: parked drafts survive a mid-send switch; deletin
     await focusComposer(page);
     await pressEnter(page); // 900 ms in flight
     await sleep(60);
-    await clickThread(tA); // S.sending: switchDraft is skipped, A's draft stays parked
-    await page.waitFor(`(document.querySelector("#composer").value || "") === ""`, 15000); // the send finished and left the box
-    await clickThread(tB); // leaving A with an empty box used to delete A's parked draft
+    await clickThread(tA); // S.sending: switchDraft is deferred, A's draft stays parked
+    // v2.4.5: when the send finishes, the sent text leaves the box and the deferred switch hands A its OWN draft back
+    // (v2.4.2's keepComposer used to leave B's sent text in A's box, and leaving A then parked it over A's draft)
+    await page.waitFor(`document.querySelector("#composer").value === "parked in A PARK-A"`, 15000);
+    await clickThread(tB);
+    assert.equal(await composerValue(page), "", "the sent text never comes back as B's draft");
     await clickThread(tA);
     assert.equal(await composerValue(page), "parked in A PARK-A");
     assert.ok(demo.app.store.getMessages(tB).some((m) => m.role === "user" && m.text === "sent from B SEND-B"), "the send went to B");

@@ -98,6 +98,31 @@ export async function run(ctx) {
     }
   }
 
+  // 7. v2.4.5 test tiers: every npm test:* script goes through scripts/test_tiers.mjs (or a gated command), which fails
+  //    on unregistered suites and gates on the guards before running any tier; the browser tier runs one file at a time
+  const TIERS = "scripts/test_tiers.mjs";
+  const tierScripts = Object.entries(scripts).filter(([name]) => /^test:/.test(name));
+  const tierGated = (name) => RUN_GUARDS_CMD.test(scripts[`pre${name}`] || "") || RUN_GUARDS_CMD.test(String(scripts[name] || "").split("&&")[0]);
+  for (const [name, cmd] of tierScripts) {
+    if (!/\bnode\s+(?:\.\/)?scripts\/test_tiers\.mjs\b/.test(String(cmd)) && !tierGated(name)) bad.push(`package.json: '${name}' must run node ${TIERS} (which gates on the guards) or start with node scripts/run_guards.mjs`);
+  }
+  const tiersSrc = ctx.text(TIERS);
+  if (tierScripts.length && tiersSrc == null) bad.push(`${TIERS}: missing (package.json test:* scripts need it)`);
+  else if (tiersSrc != null) {
+    const src = stripJsComments(tiersSrc);
+    const at = gateCallIndex(src);
+    const run = src.search(/spawnSync\(\s*process\.execPath\s*,\s*\[\s*["']--test["']/);
+    if (!importsGate(src) || at < 0) bad.push(`${TIERS}: must call runGuardsGate() from ./run_guards.mjs and process.exit() with its non-zero status`);
+    else if (run < 0 || run < at) bad.push(`${TIERS}: runGuardsGate() must run before node --test starts a tier`);
+    const reg = src.search(/\bregistrationProblems\s*\(\s*\)/);
+    if (reg < 0 || (run >= 0 && reg > run)) bad.push(`${TIERS}: must fail on unregistered / missing test files (registrationProblems()) before running a tier`);
+    if (!/tier\s*===\s*["']browser["']\s*\?\s*1\b/.test(src)) bad.push(`${TIERS}: the browser tier must run with --test-concurrency=1`);
+    // v2.4.5 (Astra P2): one shell-free full-suite runner, and real network listeners classified as integration
+    if (!/"all"/.test(src) || !/\bnode\s+(?:\.\/)?scripts\/test_tiers\.mjs\s+all\b/.test(String(scripts["test:all"] || ""))) bad.push(`package.json: 'test:all' must run node ${TIERS} all (spawnSync argument arrays, no cmd.exe 8,191-char limit)`);
+    if (/shell\s*:\s*true/.test(src)) bad.push(`${TIERS}: tiers must spawn node with an argument array, never through a shell`);
+    if (!/create\[A-Za-z\]\*Server/.test(src)) bad.push(`${TIERS}: INTEGRATION_TEST_RE must classify suites that start real listeners (create*Server()) as integration`);
+  }
+
   return [verdict("gates:run-guards-wired", bad)];
 }
 

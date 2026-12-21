@@ -480,7 +480,7 @@ export function validateModelsDirPath(raw, { dataDir, installDir = null, winDir 
   const s = raw.trim();
   if (s.includes("\0") || /[<>"|?*]/.test(s.replace(/^[A-Za-z]:/, ""))) throw bad("That folder path has invalid characters");
   if (isUncLike(s)) throw bad("Network (UNC) folders are not allowed for voice models - pick a local or external drive folder");
-  if (!path.isAbsolute(s) || (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(s))) throw bad("Use a full folder path such as E:\\HivemindModels");
+  if (!path.isAbsolute(s) || (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(s))) throw bad("Use a full folder path such as <drive>:\\HivemindModels");
   if (s.split(/[\\/]+/).some((seg) => seg === "..")) throw bad("'..' is not allowed in the models folder path");
   const abs = path.resolve(s);
   if (path.parse(abs).root.replace(/[\\/]+$/, "").toLowerCase() === abs.replace(/[\\/]+$/, "").toLowerCase()) throw bad("Pick a folder on the drive, not the drive root itself");

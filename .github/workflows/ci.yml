@@ -29,8 +29,16 @@ jobs:
       - run: node scripts/run_guards.mjs
       - run: node scripts/check.mjs
       - run: node scripts/tdz_audit.mjs
-      # Phase 1 leaves headless Chrome coverage to the full Windows release suite.
-      - run: >-
+      # v2.4.5: every registered suite belongs to exactly one tier (scripts/test_tiers.mjs); fail on unregistered tests.
+      - run: node scripts/test_tiers.mjs --check
+      # Windows (the shipping target): the whole fast tier (guards, mutation tests, static + pure unit suites).
+      - name: Fast test tier
+        if: runner.os == 'Windows'
+        run: npm run test:fast
+      # macOS / Linux: the proven cross-platform core stays required; the full fast tier runs as a preview there.
+      - name: Cross-platform core suites
+        if: runner.os != 'Windows'
+        run: >-
           node --test tests/version_sync.test.mjs tests/v221_reliability_safety_read_aloud.test.mjs
           tests/v220_read_aloud_audio_focus_worked.test.mjs
           tests/design_rule_resolver.test.mjs tests/guards_mutation.test.mjs
@@ -38,6 +46,15 @@ jobs:
           tests/v217_worker_activity.test.mjs tests/v131_gpu_design_rules.test.mjs
           tests/v1319_drag_drop_acl_and_bg_menu.test.mjs tests/publish_release.test.mjs
           tests/v200_phase1_platform.test.mjs
+      - name: Fast test tier preview
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        run: npm run test:fast
+      # v221 needs a StateStore on disk (integration tier); it stays required on every OS as before.
+      - name: Read-aloud reliability suite
+        if: runner.os == 'Windows'
+        run: node --test tests/v221_reliability_safety_read_aloud.test.mjs
+      # Headless Chrome coverage stays with the full Windows release suite (npm run test:browser, --test-concurrency=1).
 
   rust-checks:
     strategy:

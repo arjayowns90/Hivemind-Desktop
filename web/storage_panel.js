@@ -115,7 +115,7 @@ export function storagePanelHtml() {
       <h3>Offline Voice Models Folder</h3>
       <div class="opt-card opt-card-pad">
         <p class="desc" style="margin:0 0 8px" data-st-md-line>Checking…</p>
-        <label class="field">Custom folder<input type="text" data-st-md-path placeholder="e.g. E:\\HivemindModels" spellcheck="false"></label>
+        <label class="field">Custom folder<input type="text" data-st-md-path placeholder="e.g. <drive>:\\HivemindModels" spellcheck="false"></label>
         <div class="bi-opts" style="margin-top:8px">
           <button type="button" class="btn-sm" data-st-md-browse hidden>Browse…</button>
           <label class="bi-chk"><input type="radio" name="st-md-mode" value="move" data-st-md-move checked> Move existing models</label>

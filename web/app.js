@@ -43,6 +43,7 @@ import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work 
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
 import { createQuickSearch, messageResultItems } from "./quick_search.js";
 import { stateRefreshSeq, compactStateUrl, threadMessagesComplete, completeThreadIds, mergeLoadedMessages } from "./state_refresh.js"; // v2.4.2 DAT-08
+import { precedingUserIndexes } from "./chat_turns.js"; // v2.4.5 linear preceding-user lookup in renderChat()
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { createFirstLaunchSetup, shouldAutoOpenSetup } from "./first_launch_setup.js"; // v1.3.18 First-Time Launch / Quick Setup
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
@@ -156,6 +157,7 @@ const S = {
   // v1.2.5: threads whose Queen turn is running, their queued messages, the inline Edit & Resend box, empty-project chat
   busy: new Set(), queue: new Map(), editing: null, reopenChoice: null, choiceDrafts: new Map(), newChatReady: !localStorage.getItem("hmd_thread") && localStorage.getItem("hmd_new_chat") === "1", // v1.2.34: an empty New chat comes back as one
   held: new Set(), // v1.2.15: threads whose message queue is held after a chat-box Stop
+  draftOwner: null, // v2.4.5: thread whose text the chat box still holds after a switch skipped mid-send (see switchDraft)
   pausedBy: new Map(), // v1.2.26 audit R2: threadId -> why its queue waits ("plan" | "choice" | "permission" | "stopped" | "busy")
   browserApprovals: new Map(), // v2.3 (BRW-04): approvalId -> pending agent browser approval card (new site / password / download / purchase)
   watchAgent: createWatchAgent(), // v2.4.1: live background agent-… Browser tabs (agent_browser_active) for the Watch Agent pill
@@ -1098,6 +1100,7 @@ async function newChatInProject(pid) {
     await setActiveProjectQuiet(pid);
     lsSet("hmd_fold_hivemind", "0"); toggleProjFold(pid, true);
     const t = await api("/api/threads", { projectId: pid, title: "New chat" });
+    enterThreadDraft(t.id); // v2.4.5 (CTX-01): the box follows its owner thread (a send in flight keeps its own text)
     S.threadId = t.id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", t.id);
     await refreshState();
     loadGit(); loadPlanned(); loadNotes();
@@ -1357,7 +1360,7 @@ S.drafts = new Map(composerMemory.all());
 /** Write the open thread's unsent message to storage (an empty box keeps a draft that is still parked for it). */
 function saveDraftNow() {
   clearTimeout(S.draftSaveT); S.draftSaveT = 0;
-  const tid = S.threadId || "";
+  const tid = composerOwner(); // v2.4.5: mid-send the box may still hold the sending thread's text
   const live = composer.value.trim() || S.attachments.length ? { text: composer.value, attachments: S.attachments } : null;
   composerMemory.save(tid, live || S.drafts.get(tid) || null);
 }
@@ -1369,9 +1372,13 @@ function loadComposerHeight(tid) {
 }
 addEventListener("pagehide", saveDraftNow);
 function switchDraft(toTid) {
-  const from = S.threadId || "";
+  // v2.4.5: a switch skipped mid-send left the box holding its OWNER thread's text (S.draftOwner); the deferred switch
+  // (settleDraftSwitch() when the send ends) moves it from that owner, never from the thread that is open by then.
+  const from = S.draftOwner ?? (S.threadId || "");
   const to = toTid || "";
-  if (from === to || S.sending) return;
+  if (S.sending) { if (from !== to && S.draftOwner == null) S.draftOwner = from; return; }
+  S.draftOwner = null;
+  if (from === to) return;
   const text = composer.value;
   // v1.2.26: no `else delete(from)` — if a switch was skipped mid-send, `from` may still hold its own parked draft.
   if (text.trim() || S.attachments.length) S.drafts.set(from, { text, attachments: S.attachments });
@@ -1382,6 +1389,16 @@ function switchDraft(toTid) {
   composer.value = next?.text || ""; S.attachments = next?.attachments || [];
   composer.dispatchEvent(new Event("hmd:composer-reset")); // v1.2.31: spelling forgets the old thread's undo state (decoupled, TDZ-safe)
   renderAttachments(); composer.dispatchEvent(new Event("input")); autosizeComposer();
+}
+/** v2.4.5: the thread whose text is in the chat box right now (differs from S.threadId only during a send). */
+function composerOwner() { return S.draftOwner ?? (S.threadId || ""); }
+/** v2.4.5: finish a thread switch that was skipped while a send was in flight (the open thread gets its own draft back). */
+function settleDraftSwitch() { if (S.draftOwner != null && !S.sending) switchDraft(S.threadId); }
+/** v2.4.5 (CTX-01): every navigation that sets S.threadId (New Chat, project "+", import) moves the chat box through
+ *  switchDraft() first, so a send in flight keeps owning its text (S.draftOwner) instead of the new thread taking it. */
+function enterThreadDraft(id) {
+  if (S.capPick && S.capPick.threadId !== id) closeCapPicker(); // a picker card belongs to the thread it was asked in
+  switchDraft(id);
 }
 function openThread(id) {
   if (S.capPick && S.capPick.threadId !== id) closeCapPicker(); // a picker card belongs to the thread it was asked in
@@ -1454,7 +1471,8 @@ async function openImportedThread(t) {
   const th = S.st?.threads?.find((x) => x.id === t.id);
   if (!th) return;
   if (th.projectId && th.projectId !== S.st.activeProjectId) await selectProject(th.projectId);
-  S.threadId = th.id; localStorage.setItem("hmd_thread", th.id);
+  enterThreadDraft(th.id); // v2.4.5 (CTX-01): never let the imported chat inherit (or take over) another thread's draft
+  S.threadId = th.id; S.newChatReady = false; localStorage.setItem("hmd_thread", th.id);
   renderSidebar(); renderChat(true); setTab("chat");
   loadGit(); loadPlanned();
   if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
@@ -1471,6 +1489,7 @@ $("#addThread").onclick = async () => {
   try {
     lsSet("hmd_fold_hivemind", "0");
     const t = await api("/api/threads", { projectId: null, title: "New chat" });
+    enterThreadDraft(t.id); // v2.4.5 (CTX-01)
     S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
     await refreshState();
     loadGit(); loadPlanned(); loadNotes(); // v2.3 CTX-02: a standalone New Chat clears the last project's notes.md banner at once
@@ -1836,6 +1855,9 @@ function renderChat(force = false) {
   const me = S.st?.settings?.displayName || "You";
   const html = [];
   const hiddenMis = hiddenChoiceAnswerIndexes(msgs); // v1.3.9: a choice-card answer shows only as the card's ✓ pill
+  // v2.4.5: one forward pass carries the preceding user index (hidden turns still count, exactly like
+  // the pure findPrecedingUserIndex helper), so assistant-heavy threads no longer scan backwards per message (O(N^2)).
+  const prevUser = precedingUserIndexes(msgs);
   msgs.forEach((m, mi) => {
     if (hiddenMis.has(mi)) return;
     if (m.role === "user") {
@@ -1859,7 +1881,7 @@ function renderChat(force = false) {
       // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
       const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${queenTierBadge(m.meta, prov)}${m.meta?.review ? (m.meta?.failureReview ? " · failure review" : " · review") : ""}</span>`;
-      const canRegen = findPrecedingUserIndex(msgs, mi) >= 0;
+      const canRegen = prevUser[mi] >= 0;
       html.push(`<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${stepChecklistHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>`);
       const pills = cpPillsHtml(m); // v1.2.5 Wave 3: this turn changed files -> View turn diff / ↩ Undo changes row
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
@@ -1871,7 +1893,7 @@ function renderChat(force = false) {
       const badge = `<span class="mf-who"><div class="avatar cli" data-cli="${esc(cliIconKey(src))}">${cliBadgeHtml(cliIconKey(src), appearance.cliIcons, { size: 14, title: label })}</div>${esc(label)} · imported</span>`;
       // v1.2.7: inline sandboxed visualizations + the "Created / Edited N files" card under the reply
       const rp = importedReplyParts(m);
-      const canRegen = findPrecedingUserIndex(msgs, mi) >= 0;
+      const canRegen = prevUser[mi] >= 0;
       html.push(`<div class="msg queen imported" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${vizFramesHtml(rp.visualizations.filter((v) => v.lead), { heightOf: (p) => vizHeights.get(p) })}${md(rp.text)}${vizFramesHtml(rp.visualizations.filter((v) => !v.lead), { heightOf: (p) => vizHeights.get(p) })}${attHtml(m)}${fileChangesHtml(m.meta?.fileChanges)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>`);
     } else if (m.role === "system" && m.meta?.permission) {
       html.push(permissionCardHtml(m, mi)); // v1.2.15 inline approval card (Allow once / Always / Deny)
@@ -1885,7 +1907,7 @@ function renderChat(force = false) {
       const key = cliIconKey(m.meta.providerId || "");
       const eff = { low: "Low", medium: "Med", high: "High", xhigh: "Extra" }[m.meta.effort] || "";
       const badge = `<span class="mf-who direct" style="--wc:${esc(providerColor(m.meta.providerId || ""))}"><span class="cli-badge" data-cli="${esc(key)}">${cliBadgeHtml(key, appearance.cliIcons, { size: 14 })}</span>${esc([m.meta.modelLabel || m.meta.model || longName(m.meta.providerId || ""), eff].filter(Boolean).join(" · "))}<span class="direct-tag">Direct</span>${m.meta.stopped ? " · stopped" : ""}</span>`;
-      const canRegen = findPrecedingUserIndex(msgs, mi) >= 0;
+      const canRegen = prevUser[mi] >= 0;
       html.push(`<div class="msg queen direct" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>`);
       const pills = cpPillsHtml(m);
       if (pills) html.push(`<div class="msg queen cp-row" data-mi="${mi}">${pills}</div>`);
@@ -3980,7 +4002,7 @@ async function send(opts = {}) {
   const fromNew = !S.threadId;
   S.sending = true; S.statusSet = false;
   if (composer.value.trim() || S.attachments.length) chatPills.status("Sending message…", { busy: true });
-  try { await sendInner(opts); } finally { S.sending = false; if (!S.statusSet) chatPills.status(""); if (fromNew && S.threadId) composerMemory.forget(""); saveDraftNow(); }
+  try { await sendInner(opts); } finally { S.sending = false; settleDraftSwitch(); if (!S.statusSet) chatPills.status(""); if (fromNew && S.threadId && !S.drafts.has("")) composerMemory.forget(""); saveDraftNow(); }
 }
 async function sendInner({ now = false, batchApproved = null } = {}) {
   // v2.1.7: sending while dictating ends the dictation first (its last words land in the chat box and are sent), so no
@@ -3993,7 +4015,7 @@ async function sendInner({ now = false, batchApproved = null } = {}) {
   }
   spellCtl.flushBeforeSend();
   if (!await waitPendingAttachments(S.attachments)) return;
-  if (origThreadId && S.threadId !== origThreadId) {
+  if (S.threadId !== origThreadId) { // v2.4.5: a null origin (empty New chat / project) is checked too
     toast("Send cancelled — chat changed while uploading attachments", { ms: 2600 });
     return; // v2.2.1 (CTX-01): thread changed while attachments were uploading
   }
@@ -4026,7 +4048,15 @@ async function sendInner({ now = false, batchApproved = null } = {}) {
   if (isBatchCommand(text) && !batchOk && !composerMenu.relay.draft) { await openBatchPreview(text); return; }
   closeBatchPreview();
   try {
-    if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
+    if (!S.threadId) {
+      const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" });
+      if (S.threadId !== origThreadId) { // v2.4.5 (CTX-01): switched chats while the new chat was being created
+        apiDelete(`/api/threads/${encodeURIComponent(t.id)}`).catch(() => {}); // the empty thread this send just made
+        toast("Send cancelled — chat changed while the new chat was being created", { ms: 2600 });
+        return;
+      }
+      S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
+    }
     const sentAtt = [...S.attachments]; // snapshot: files added while the request / picker is open stay queued
     const localFiles = outgoingLocalFiles(sentAtt);
     const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(batchOk ? { batchApproved: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt), ...(localFiles.length ? { localFiles } : {}) };
@@ -4035,15 +4065,18 @@ async function sendInner({ now = false, batchApproved = null } = {}) {
     const sent = await api(`/api/threads/${sendThreadId}/message`, payload);
     // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
     if (sent?.needsChoice) { openCapPicker({ threadId: sendThreadId, payload, choice: sent.choice, composerText: sendComposerText, attachments: sentAtt }); return; }
-    await afterSent(sent, sentAtt, { sentDraft, threadId: sendThreadId, keepComposer: S.threadId !== sendThreadId });
+    // v2.4.5: the box still belongs to the sending thread when the user switched mid-send (that switch is deferred), so
+    // the sent text leaves it; keepComposer only when the box really holds another thread's text now
+    await afterSent(sent, sentAtt, { sentDraft, threadId: sendThreadId, keepComposer: composerOwner() !== sendThreadId });
   } catch (e) { toast(e.message, { error: true }); }
 }
 /** v1.2.26 audit R4: the composer text after a send resolved. Unchanged -> cleared. The user kept typing after Enter
  *  (or pressed Enter again while the first send was still in flight, which the S.sending guard ignores) -> only the
  *  sent prefix goes, the new text stays. Anything else (edited / replaced meanwhile) is left exactly as it is. Before,
  *  the composer was always wiped, silently losing whatever was typed during the request. */
-function composerAfterSend(sentDraft) {
-  const now = composer.value;
+function composerAfterSend(sentDraft) { return draftAfterSend(composer.value, sentDraft); }
+/** v2.4.5: pure core of composerAfterSend() (also used for a parked draft). */
+function draftAfterSend(now, sentDraft) {
   if (sentDraft == null || now === sentDraft) return "";
   if (sentDraft && now.startsWith(sentDraft)) return now.slice(sentDraft.length).replace(/^\s+/, "");
   return now;
@@ -4058,16 +4091,20 @@ async function afterSent(sent, sentAtt, { keepComposer = false, sentDraft = null
   if (!keepComposer) { composer.value = composerAfterSend(sentDraft); composerMenu.reset(); composer.dispatchEvent(new Event("input")); }
   S.attachments = S.attachments.filter((a) => !sentAtt.includes(a)); renderAttachments(); clearSentAnnotations(sentAtt); $("#slashPop").hidden = true; autosizeComposer();
   await refreshState();
-  openForkedThread(sent);
+  openForkedThread(sent, { ownerThreadId: threadId }); // v2.4.5: only THIS main-composer send may hand the box to its fork
   scrollChat(true);
 }
 /** v1.2.30 auto-fork on reply: the server copied the imported chat into a new native Hivemind thread and sent the
  *  message there ({ forkedFromImported, threadId }) -> switch the main view to that thread (the imported chat stays a
  *  read-only live mirror). Call after refreshState so the new thread is known. Returns true when it switched. */
-function openForkedThread(sent) {
+function openForkedThread(sent, { ownerThreadId = null } = {}) {
   if (!sent?.forkedFromImported || !sent.threadId || sent.threadId === S.threadId) return false;
   if (!S.st?.threads?.some((x) => x.id === sent.threadId)) return false;
+  // v2.4.5: the box moves to the fork ONLY when the main-composer send that forked owns it (ownerThreadId); a split-pane
+  // / edit / hand-off fork never takes over text typed for another chat
+  const boxMoves = ownerThreadId != null && S.sending && composerOwner() === ownerThreadId;
   openThread(sent.threadId); setTab("chat");
+  if (boxMoves && S.draftOwner === ownerThreadId) S.draftOwner = sent.threadId; // the fork continues this chat, so the box (text typed meanwhile) moves with it
   toast("Forked into a new Hivemind chat — the imported chat stays untouched", { ms: 2200 });
   return true;
 }
@@ -4088,9 +4125,28 @@ function closeCapPicker({ restore = false } = {}) {
   const p = S.capPick; S.capPick = null;
   const row = $("#capPick"); row.hidden = true; row.innerHTML = "";
   if (restore && p) {
+    // v2.4.5 (CTX-01): restore only into the picker's own thread - the box when it owns it, else its parked draft
+    if (composerOwner() !== p.threadId) { restoreCapPickDraft(p); return; }
     if (!composer.value.trim()) { composer.value = p.composerText || ""; composer.dispatchEvent(new Event("input")); autosizeComposer(); }
     composer.focus();
   }
+}
+/** v2.4.5: the picker's message goes back into ITS thread's parked draft (never the open thread's box). */
+function restoreCapPickDraft(p) {
+  const d = S.drafts.get(p.threadId);
+  if (d && (String(d.text || "").trim() || d.attachments?.length)) return; // still parked there
+  const text = String(p.composerText || ""); const attachments = [...(p.attachments || [])];
+  if (!text.trim() && !attachments.length) return;
+  S.drafts.set(p.threadId, { text, attachments }); composerMemory.save(p.threadId, S.drafts.get(p.threadId));
+}
+/** v2.4.5: once the picker's message was sent, its text + attachments leave that thread's PARKED draft (text typed
+ *  after it stays), so it can never be re-sent by accident; another thread's box is never touched. */
+function clearCapPickParked(p) {
+  const d = S.drafts.get(p.threadId); if (!d) return;
+  const text = draftAfterSend(String(d.text ?? ""), p.composerText ?? null);
+  const attachments = (d.attachments || []).filter((a) => !(p.attachments || []).includes(a));
+  if (text.trim() || attachments.length) S.drafts.set(p.threadId, { text, attachments }); else S.drafts.delete(p.threadId);
+  composerMemory.save(p.threadId, S.drafts.get(p.threadId) || null);
 }
 async function resolveCapPicker(capabilityChoice) {
   const p = S.capPick; if (!p || p.busy) return;
@@ -4103,7 +4159,9 @@ async function resolveCapPicker(capabilityChoice) {
   try {
     const sent = await api(`/api/threads/${origThreadId}/message`, { ...p.payload, capabilityChoice });
     closeCapPicker();
-    const sameText = S.threadId === origThreadId && composer.value.trim() === String(p.composerText || "").trim();
+    const ownsBox = composerOwner() === origThreadId; // v2.4.5: the box may hold another thread's text by now
+    if (!ownsBox) clearCapPickParked(p);
+    const sameText = ownsBox && composer.value.trim() === String(p.composerText || "").trim();
     await afterSent(sent, p.attachments, { threadId: origThreadId, keepComposer: p.keepComposer || !sameText });
   } catch (e) {
     p.busy = false; $("#capPick").querySelectorAll("button").forEach((b) => { b.disabled = false; });
@@ -5001,7 +5059,7 @@ async function startPlanRun({ resumeProtocol = false } = {}) {
     toast(r?.message || "Start Work: running every open wave in planned.md", { ms: 3600 });
     await refreshState();
   } catch (e) { toast(e.message, { error: true }); }
-  finally { S.sending = false; }
+  finally { S.sending = false; settleDraftSwitch(); }
 }
 async function setProtocol(protocol) {
   try {

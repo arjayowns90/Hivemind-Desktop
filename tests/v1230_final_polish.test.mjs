@@ -498,7 +498,7 @@ describe("v1.2.30 (f) replying to an imported CLI chat forks it into a new nativ
     const html = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
     assert.ok(html.includes(`placeholder="${COMPOSER_PLACEHOLDER}"`), "the restored placeholder matches index.html");
     const app = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
-    assert.ok(app.includes("composerPlaceholder(th)") && app.includes("function openForkedThread(sent)") && /await refreshState\(\);\s*openForkedThread\(sent\);/.test(app));
+    assert.ok(app.includes("composerPlaceholder(th)") && app.includes("function openForkedThread(sent, { ownerThreadId = null } = {})") && /await refreshState\(\);\s*openForkedThread\(sent\);/.test(app));
   });
 
   describe("live server: POST /message on an imported chat", { timeout: 120_000 }, () => {

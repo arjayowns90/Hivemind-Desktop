@@ -484,8 +484,37 @@ export function mergeSyncedMessages(current, fresh, { twoWay = false } = {}) {
   while (i < ext.length || j < local.length) {
     if (j >= local.length || (i < ext.length && atOf(ext[i]) <= atOf(local[j]))) list.push(ext[i++]); else list.push(local[j++]);
   }
-  const sig = (l) => l.map((m) => `${m.id}|${m.role}|${m.text.length}|${m.at}|${JSON.stringify(m.meta || {}).length}`).join("\n");
-  return { list, changed: sig(list) !== sig(cur) };
+  // v2.4.5: compare full text + key-order-stable normalized meta (a serialized LENGTH missed same-length edits such as
+  // durationMs 1200 -> 1500, while plain JSON.stringify would churn on key order). In-memory only, never persisted.
+  const same = (a, b) => a.id === b.id && a.role === b.role && a.at === b.at && a.text === b.text && stableStringify(a.meta || {}) === stableStringify(b.meta || {});
+  return { list, changed: list.length !== cur.length || list.some((m, k) => !same(m, cur[k])) };
+}
+
+/**
+ * v2.4.5: deterministic JSON with object keys sorted recursively (arrays keep their order; undefined / function /
+ * symbol keys dropped like JSON.stringify; toJSON() honoured). Sorted objects are built on Object.create(null), so a
+ * legitimate own "__proto__" key is kept as data and never mutates a prototype; a cycle (an object that is its own
+ * ancestor) is written as "[Circular]" instead of overflowing the stack. Shared, non-cyclic references are fine.
+ */
+export function stableStringify(v) {
+  const active = new Set(); // ancestors on the current path only
+  const norm = (x, key) => {
+    if (x && typeof x === "object" && typeof x.toJSON === "function") x = x.toJSON(key);
+    if (!x || typeof x !== "object") return x;
+    if (active.has(x)) return "[Circular]";
+    active.add(x);
+    try {
+      if (Array.isArray(x)) return x.map((item, i) => norm(item, String(i)));
+      const o = Object.create(null);
+      for (const k of Object.keys(x).sort()) {
+        const val = norm(x[k], k);
+        if (val === undefined || typeof val === "function" || typeof val === "symbol") continue;
+        o[k] = val;
+      }
+      return o;
+    } finally { active.delete(x); }
+  };
+  return JSON.stringify(norm(v, ""));
 }
 
 export function defaultDataDir(env = process.env, platform = process.platform) {

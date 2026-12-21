@@ -87,10 +87,15 @@ describe("v1.3.35 publish_release.mjs git preflight", () => {
     const v = readAppVersions(ROOT);
     assert.deepEqual(Object.keys(v).sort(), ["package.json", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json"]);
     assert.equal(v["package.json"], JSON.parse(read("package.json")).version);
-    const src = read("scripts", "publish_release.mjs");
+    // v2.4.5: line-ending tolerant (a CRLF checkout hid the "\n  const plan" anchor, so indexOf returned -1)
+    const src = read("scripts", "publish_release.mjs").replace(/\r\n/g, "\n");
     assert.match(src, /target_commitish: targetCommitish/);
     assert.match(src, /"--skip-git-check"/);
-    assert.ok(src.indexOf("gitPreflight({ tag: cfg.tag })") < src.indexOf("listAllReleases(cfg.repo);\n  const plan"), "preflight runs before any GitHub call");
+    const preflightAt = src.indexOf("gitPreflight({ tag: cfg.tag })");
+    const githubAt = src.indexOf("listAllReleases(cfg.repo);\n  const plan");
+    assert.ok(preflightAt >= 0, "gitPreflight({ tag: cfg.tag }) call found");
+    assert.ok(githubAt >= 0, "first GitHub call (listAllReleases + plan) found");
+    assert.ok(preflightAt < githubAt, "preflight runs before any GitHub call");
   });
 
   test("the CLI exits 1 on a failed preflight BEFORE any GitHub call (mismatched tag)", () => {

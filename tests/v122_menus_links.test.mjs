@@ -536,9 +536,12 @@ describe("5. context menus: engine + every surface wired", () => {
     assert.deepEqual(labels(w), ["Open in Browser", "Open in Built-in Browser", "Copy link"]); // v1.2.22
     find(w, "Open in Browser").action(); assert.deepEqual(calls.pop(), ["openExternal", "https://e.com/"]);
 
-    assert.deepEqual(labels(messageMenu({ text: "hi", index: 2 }, ctx)), ["Copy message", "Quote into composer", "-", "Fork thread from here"]);
+    // v2.2 Read aloud joined the message menu (shown whenever ctx.readAloud exists and the message has text)
+    assert.deepEqual(labels(messageMenu({ text: "hi", index: 2 }, ctx)), ["Copy message", "Read aloud", "Quote into composer", "-", "Fork thread from here"]);
     const mm = messageMenu({ text: "hi", index: 2, code: "npm test" }, ctx);
-    assert.deepEqual(labels(mm), ["Copy code block", "Copy message", "Quote into composer", "-", "Fork thread from here"]);
+    assert.deepEqual(labels(mm), ["Copy code block", "Copy message", "Read aloud", "Quote into composer", "-", "Fork thread from here"]);
+    find(mm, "Read aloud").action(); assert.deepEqual(calls.pop(), ["readAloud", "idx_2", "hi"]);
+    assert.ok(!labels(messageMenu({ text: "   ", index: 2 }, ctx)).includes("Read aloud"), "nothing to read on an empty message");
     find(mm, "Copy code block").action(); assert.deepEqual(calls.pop(), ["copy", "npm test", "code block"]);
     find(mm, "Quote into composer").action(); assert.deepEqual(calls.pop(), ["quote", "hi"]);
     find(mm, "Fork thread from here").action(); assert.deepEqual(calls.pop(), ["forkFrom", 2]);
@@ -566,7 +569,7 @@ describe("5. context menus: engine + every surface wired", () => {
     const idx = order.map((s) => app.indexOf(s));
     assert.ok(idx.every((i) => i > 0), JSON.stringify(idx));
     assert.deepEqual([...idx].sort((a, b) => a - b), idx, "links / images before messages before lists");
-    for (const fn of ["threadMenu(t, menuCtx)", "projectMenu(p, menuCtx)", "beeMenu(w, menuCtx)", "panelMenu(id, menuCtx)", "messageMenu({ text: m.text", "webLinkMenu(t, menuCtx)", "imageMenu(t, menuCtx)", "fileLinkMenu(t, menuCtx)"]) assert.ok(app.includes(fn), fn);
+    for (const fn of ["threadMenu(t, menuCtx)", "projectMenu(p, menuCtx)", "beeMenu(w, menuCtx)", "panelMenu(id, menuCtx)", "messageMenu({ id: readMsgKey(S.threadId, idx, m), text: m.text", "webLinkMenu(t, menuCtx)", "imageMenu(t, menuCtx)", "fileLinkMenu(t, menuCtx)"]) assert.ok(app.includes(fn), fn);
     for (const ep of ["`/api/threads/${encodeURIComponent(t.id)}/update`", "`/api/threads/${encodeURIComponent(t.id)}/fork`", "apiDelete(`/api/threads/${encodeURIComponent(t.id)}`)",
       "`/api/projects/${encodeURIComponent(p.id)}/update`", "apiDelete(`/api/projects/${encodeURIComponent(p.id)}`)", '"/api/open/external"', '"/api/open/explorer"', '"/api/open/default"', "`/api/file/content?${linkQuery(p)}`", "`/api/file/preview?${linkQuery(t)}`"]) assert.ok(app.includes(ep), ep);
     assert.match(app, /closePanel: \(id\) => dock\.close\(id\)/);
