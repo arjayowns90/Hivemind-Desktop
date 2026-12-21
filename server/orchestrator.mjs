@@ -3,6 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
@@ -449,7 +450,7 @@ const fmtPct = (v) => (v == null ? "—" : `${Number(v).toFixed(1)}%`);
 /** v1.2.5: how many threads the Queen's read-only workspace index lists (newest first). */
 export const QUEEN_THREAD_INDEX_LIMIT = 25;
 
-const SOURCE_LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+const SOURCE_LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "GitHub Copilot CLI", aider: "Aider", opencode: "OpenCode" };
 const oneLine = (v, max) => String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
 
 /**
@@ -957,7 +958,11 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null }) {
+    // v2.4 Wave C2: the multi-account pool (server/account_pool.mjs store or a getter). With 2+ accounts for a CLI the
+    // run gets that account's config-dir env (selectRunAccount); 0-1 accounts change nothing.
+    this.accountPool = accountPool;
+    this.runAccounts = new Map(); // `${threadId}:${accountProvider}` -> accountId (a resumed CLI session keeps its account)
     // v2.3 WRK-12: readPlanned(projectId) -> { exists, waves: [{ title, done, total }] } | null (the server's planned.md reader)
     this.readPlanned = typeof readPlanned === "function" ? readPlanned : null;
     // v1.2.34: endNow(reason) - the server's full END NOW (latch, stop turns, kill processes); used when the user types it
@@ -981,6 +986,8 @@ export class Orchestrator {
     this.getRules = getRules;
     // v1.2.15 inline permissions: read-only folders granted for this app session (threadId -> Set of folders)
     this.sessionFolders = new Map();
+    // v2.4 Wave C1: listeners told when an inline permission card is offered / resolved (Remote Companion approval tickets)
+    this.permissionListeners = new Set();
     // v1.2: getExtensions({ project }) -> { summary: string[] }; resolveSkill(name, { project }) -> { slug, source, body } | null
     this.getExtensions = getExtensions; this.resolveSkill = resolveSkill;
     this.checkGuards = checkGuards; this.getHardware = getHardware; this.guardRetryMs = guardRetryMs; this.guardMaxWaitMs = guardMaxWaitMs;
@@ -1767,6 +1774,7 @@ export class Orchestrator {
         this.emit("worker_event", { workerId, threadId, providerId: provider.id, model: actualModel, role, event: ev, ...(activity ? { activity } : {}) });
       };
       let streamEnded = false;
+      let runAccount = null;
       const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
       try {
         // v1.3.8: agy.exe (Gemini 4 Neon / Google Claude) strictly gates ReadFile to cwd + --add-dir in headless
@@ -1783,8 +1791,10 @@ export class Orchestrator {
             effectiveAddDirs.push(attDir);
           }
         }
+        runAccount = this.pickRunAccount(provider.id, threadId, Boolean(resume));
         handle = this.runners.startRun({
           provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
           ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
@@ -1823,6 +1833,7 @@ export class Orchestrator {
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.noteAuthFailure(provider, res);
+      this.noteRunAccount(runAccount, res);
       const runDurationMs = Math.max(1, Date.now() - runStartedAt);
       res = { ...res, durationMs: runDurationMs };
       this.safeUpsertWorker({
@@ -1840,6 +1851,28 @@ export class Orchestrator {
       this.heavyWorkers.delete(workerId);
       if (role !== "queen") this.wakeGuardWaiters(); // a finished worker / direct chat may free RAM / GPU / the heavy slot
     }
+  }
+
+  /** v2.4 Wave C2: the pooled account for this run (null = the CLI's default login; always null with 0-1 accounts). */
+  pickRunAccount(providerId, threadId, resuming = false) {
+    let pool = null;
+    try { pool = typeof this.accountPool === "function" ? this.accountPool() : this.accountPool; } catch { pool = null; }
+    if (!pool) return null;
+    const probe = selectRunAccount(providerId, pool, {});
+    if (!probe) return null;
+    const key = threadId ? `${threadId}:${probe.provider}` : null;
+    const sticky = resuming && key ? this.runAccounts.get(key) : null;
+    const pick = sticky ? (selectRunAccount(providerId, pool, { stickyAccountId: sticky }) || probe) : probe;
+    if (key) { this.runAccounts.set(key, pick.account.id); if (this.runAccounts.size > 2000) this.runAccounts.delete(this.runAccounts.keys().next().value); }
+    return { ...pick, pool };
+  }
+
+  /** v2.4 Wave C2: feed the account's in-memory headroom (a provider rate-limit reply starts its cooldown). */
+  noteRunAccount(runAccount, res) {
+    if (!runAccount?.account?.id || typeof runAccount.pool?.noteUsage !== "function") return;
+    const text = `${res?.error || ""}\n${String(res?.stderr || "").slice(-4000)}`;
+    const limited = !res?.ok && /rate.?limit|usage limit|quota (?:exceeded|exhausted)|too many requests|\b429\b/i.test(text);
+    try { runAccount.pool.noteUsage(runAccount.account.id, { limited }); } catch { /* removed meanwhile */ }
   }
 
   /**
@@ -2892,10 +2925,22 @@ export class Orchestrator {
         const msg = this.store.addMessage(threadId, { role: "system", text: `Permission needed: ${r.label}`, meta: { permission } });
         out.push(msg);
         this.emit("permission", { threadId, messageId: msg.id, permission: { ...permission, retry: undefined } });
+        this.notifyPermission({ type: "offered", threadId, messageId: msg.id, permission: { ...permission, retry: undefined } });
       } catch (e) { this.emit("error", { threadId, error: `permission card not saved: ${String(e?.message || e)}` }); }
     }
     if (out.length) this.emitQueue(threadId);
     return out;
+  }
+
+  /** v2.4 Wave C1: subscribe to permission-card changes ({ type: "offered" | "resolved", threadId, messageId, ... }). */
+  onPermissionChange(fn) {
+    if (typeof fn !== "function") return () => {};
+    this.permissionListeners.add(fn);
+    return () => this.permissionListeners.delete(fn);
+  }
+
+  notifyPermission(event) {
+    for (const fn of this.permissionListeners) { try { fn(event); } catch { /* a listener bug never breaks a card */ } }
   }
 
   /** v1.2.24: true while any inline permission card in this thread is still waiting for the user's decision. */
@@ -2922,6 +2967,7 @@ export class Orchestrator {
     if (perm.status !== "pending") throw Object.assign(new Error(`this request was already ${perm.status}`), { status: 409 });
     if (decision === "deny") {
       this.store.updateMessageMeta(threadId, messageId, { permission: { ...perm, status: "denied", resolvedAt: Date.now() } });
+      this.notifyPermission({ type: "resolved", threadId, messageId, status: "denied" });
       this.emitQueue(threadId);
       if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
       return { ok: true, status: "denied", retried: false };
@@ -2964,6 +3010,7 @@ export class Orchestrator {
       if (this.mode(threadId) === "readonly") this.store.setPermission(threadId, "review"); // every plan still needs approval
     }
     this.store.updateMessageMeta(threadId, messageId, { permission: { ...perm, status: "allowed", scope: decision, resolvedAt: Date.now() } });
+    this.notifyPermission({ type: "resolved", threadId, messageId, status: "allowed" });
     let retried = false;
     if (perm.retry?.text && !this.isThreadBusy(threadId) && !t.pendingApproval) {
       retried = true;
@@ -3613,7 +3660,8 @@ export class Orchestrator {
     const originalText = text;
     const slash = parseSlash(text);
     // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
-    const batchPlan = (!slash.provider && options.deepResearch !== true && this.mode(threadId) === "turbo") ? planBatchFromMessage(originalText) : null;
+    // v2.4 Wave C1: or in any writable chat once the user clicked Run Batch on the inline Batch Preview card (batchApproved)
+    const batchPlan = (!slash.provider && options.deepResearch !== true && (this.mode(threadId) === "turbo" || (options.batchApproved === true && this.mode(threadId) !== "readonly"))) ? planBatchFromMessage(originalText) : null;
     const batchOk = batchPlan?.ok === true ? batchPlan : null;
     // v1.2: `/<skill-name> <rest>` loads that enabled skill's SKILL.md into the Queen / worker prompt.
     let skill = null;

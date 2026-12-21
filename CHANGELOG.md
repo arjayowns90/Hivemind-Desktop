@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.0
+
+**Full Real v2 Wiring, Real Audio AI Head Lip-Sync, Minimal Usage Zoom, 7-CLI Chat Import & Updated Welcome Tour**
+- **Saved Workflows & Schedules (`WRK-14`):** Full Create / Edit / Run Now / Schedule / Delete UI in Options wired to `POST /api/v2/workflows/:id/run` (`workflow_runs.json`) and directly into the existing `scheduler.mjs` engine (zero duplicate daemon; scheduled workflows appear with a Workflow badge in the Scheduled panel).
+- **Worktree Preview UI & `/batch` Preview Card (`WRK-15`, `WRK-16`):** Added live Preview / Stop / Open buttons per worktree in the Diffs panel (allowlisted dev/start/preview/serve scripts) and `/batch` slash autocomplete with an interactive Batch Preview confirmation card before dispatch.
+- **Remote Companion full wiring + opt-in Web Push (`RMT-01`, `RMT-02`):** Replaced stubbed diffs with real git-stat diff summaries, wired desktop permission cards to SHA-256-bound single-use approval tickets synced across desktop and paired phones (`onApprove`, `onDeny`, `onAnswer`, `onStop`), fixed card copy to match the security spec, and added opt-in Web Push configuration with local P-256 VAPID keys while keeping plain LAN mode 100% offline polling.
+- **CLI Auto-Update (`BG-05`):** Persisted opt-in toggle (default off), gated `updateCli()` executor via `execHiddenAsync` (`npm install -g <pkg>@latest` only when not pinned and no bee is active on that CLI), 6-hour unref'd check timer, capability diff re-probe, and Check Now / Update Now / Pin / Unpin UI.
+- **Multi-Account / Multi-Machine Pooling, Opt-In Peer Collaboration & Local Plugins v2 (`RMT-03`):** Wired `accountPool.envForAccount()` into runners, `combineMachineQuotas()` into state/UI with snapshot export/import + Add/Remove Account UI; wired real opt-in Peer Sync listener (off by default, 127.0.0.1 or explicit LAN, single-use rate-limited 5-min invite codes, SHA-256 token auth, 3 allowlisted routes capped at 64 KB) + Invite/Join/Share/Revoke UI; moved Local Plugins v2 cleanly to `<dataDir>/plugins-v2` (zero collision with Extensions) with active sandboxed iframe host (`web/plugin_sandbox.js`) and Install/Enable/Disable/Uninstall UI; and wired real discovery/stdin runner adapters for **Cursor CLI** and **Grok Build** (`SET-05`, `WRK-01`).
+- **AI Head real audio lip-sync & states (`AUD-06`), Minimal Usage zoom, 7-CLI Chat Import & Polish:** Replaced the hardcoded `0.78` lip-sync loop with real live audio output tapping (`web/voice_level.js` `AnalyserNode` for GPT Voice, OpenAI, Edge, Kokoro, Piper + word-boundary timing pulses for Windows built-in voice), wired reachable `waiting` and `reading` / tool-call glow states, added wheel zoom + drag-pan + reset to Minimal Usage tracks, surfaced real desktop video-picker errors cleanly, split Voice, Safety, and Profile Settings into nested sub-pages, added read-only Chat Import for **Qwen Code**, **GitHub Copilot CLI**, **Aider**, and **OpenCode** (covering all 7 CLIs), and updated the Welcome Tour to 12 accurate steps.
+
 ## v2.3.0
 
 **One Unified Signed-In Browser, Interactive Agent Browsing, Video-Safe Popovers, Real Ad Blocker & Universal Fill-Pane Theater**

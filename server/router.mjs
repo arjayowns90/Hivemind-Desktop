@@ -6,6 +6,8 @@
 //   SAVE   - never picked for autonomous work; a manual slash shortcut overrides it for one task.
 // Claude 5h Queen reserve: standard Claude CLI workers stop at 5h >= 85 % so the Queen keeps headroom.
 
+import { pickAccount, accountProviderFor } from "./account_pool.mjs"; // v2.4 Wave C2 multi-account selection
+
 export const PRIOS = ["burn", "normal", "save"];
 export const PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
 export const HARD_CAP = 98;
@@ -445,4 +447,40 @@ export function buildRouterState({ providers = {}, telemetry = {}, priorities = 
   }
   const fullOrder = [...order.filter((id) => out[id]), ...Object.keys(out).filter((id) => !order.includes(id))];
   return { protocol, activeCount, order: fullOrder, providers: out, safety: safety || null, claudeActive };
+}
+
+/**
+ * v2.4 Wave C2: which pooled account (if any) a run on `providerId` uses. Seat routing above is untouched — this only
+ * picks the sign-in folder for the already-chosen seat.
+ *  - 0 or 1 pooled accounts for that CLI -> null (the CLI's own default login, exactly as before).
+ *  - 2+ accounts: the provider's explicit opt-in policy (autoRotate + tosAcknowledged) -> pickAccount() (most headroom,
+ *    rate-limited accounts in cooldown skipped); otherwise the user's primary (active) account only.
+ *  - stickyAccountId (a resumed CLI session) keeps the account the session was created under while it still exists.
+ * Returns { account, env, reason } where env is ONLY the provider's config-dir variable (merged by runners.startRun()
+ * under stripAccessToken(), BG-02).
+ */
+export function selectRunAccount(providerId, pool, { stickyAccountId = null, now = Date.now() } = {}) {
+  const key = accountProviderFor(providerId);
+  if (!key || !pool || typeof pool.list !== "function") return null;
+  let accounts;
+  try { accounts = pool.list({ provider: key }); } catch { return null; }
+  if (!Array.isArray(accounts) || accounts.length < 2) return null;
+  let account = null; let reason = "";
+  const sticky = stickyAccountId ? accounts.find((a) => a.id === stickyAccountId) : null;
+  if (sticky) { account = sticky; reason = "resumed session keeps its account"; }
+  else {
+    let policy = { autoRotate: false };
+    try { policy = pool.getPolicy?.(key) || policy; } catch { /* unknown -> manual */ }
+    if (policy.autoRotate === true && policy.tosAcknowledged === true) {
+      account = pickAccount(accounts, { usage: typeof pool.usage === "function" ? pool.usage() : {}, now });
+      reason = "most headroom (opt-in)";
+    } else {
+      account = accounts.find((a) => a.active) || null;
+      reason = "primary account";
+    }
+  }
+  if (!account) return null;
+  let env;
+  try { env = pool.envForAccount(key, account); } catch { return null; }
+  return { account, env, reason, provider: key };
 }

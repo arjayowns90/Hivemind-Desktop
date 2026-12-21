@@ -1,4 +1,4 @@
-// v1.2.3 Wave 3: Welcome card + interactive Quick Tour. Step 0 is a centred welcome card; steps 1-6 dim the window
+// v1.2.3 Wave 3: Welcome card + interactive Quick Tour. Step 0 is a centred welcome card; steps 1-12 dim the window
 // and cut a glowing spotlight around the real UI (dock panes / title-bar buttons) with a floating tooltip card that is
 // always clamped inside the viewport (never off-screen, never a horizontal scrollbar: everything is position: fixed
 // inside a clipped root, and the spotlight hole is an even-odd clip-path cut out of the dim layer).
@@ -10,7 +10,7 @@ export const WELCOME = Object.freeze({
   bullets: Object.freeze([
     "Per-task smart routing: Queen Bee plans & reviews, light jobs use Local or Budget models first, heavy coding follows your priority order, and special tasks (video, PDFs, images, charts, reviews) auto-route or offer a model picker.",
     "Live 7-day and 5-hour quotas with BURN / NORMAL / SAVE pace rules steer every request so you never blow through a limit by surprise.",
-    "One unified Projects & Threads sidebar, a built-in interactive Browser every model can see, click-to-annotate images, Tab-to-accept next prompt suggestions, and full drag-and-drop docking.",
+    "One unified Projects & Threads sidebar, a signed-in built-in Browser your models can browse with your approval, a whole-plan Start Work button, voice with a live AI Head, and full drag-and-drop docking.",
   ]),
 });
 
@@ -19,7 +19,7 @@ export const TOUR_STEPS = Object.freeze([
   {
     id: "threads", title: "Projects & Threads",
     targets: ['[data-panel="threads"]'],
-    body: "Projects and threads share one list on the left: open a project folder to see its chats, and click the folder icon on any chat to move it (or copy an imported chat) into a project. Use <b>↓ Import</b> for live-synced Claude Code, Codex and Antigravity chats, drag a thread out into its own pane, or shrink the sidebar down to a slim icon rail.",
+    body: "Projects and threads share one list on the left: open a project folder to see its chats, and click the folder icon on any chat to move it (or copy an imported chat) into a project. Use <b>↓ Import</b> for your local Claude Code, Codex, Antigravity, Qwen Code, Copilot CLI, Aider and OpenCode chats (Claude Code, Codex and Antigravity stay live-synced), drag a thread out into its own pane, or shrink the sidebar down to a slim icon rail.",
   },
   {
     id: "chat", title: "Chat & Commands Strip",
@@ -45,6 +45,37 @@ export const TOUR_STEPS = Object.freeze([
     id: "search", title: "Quick Search, Keybinds & System Tray",
     targets: ["#btnSettings", "#winctl"],
     body: "<b>Ctrl+K</b> jumps anywhere. Tune themes, Global Rules, Smart Routing defaults, Tab suggestions, and every shortcut in <b>Settings › Keybinds</b>. Clicking <b>×</b> tucks Hivemind into the Windows system tray so your bees keep working.",
+  },
+  // v2.4 Wave C3: what ships now (every step names a real, shipped control)
+  {
+    id: "plan", title: "Plan Tab & Start Work",
+    targets: ['[data-panel="plan"]', "#wtPill"],
+    body: "The <b>Plan</b> tab keeps your project's planned.md checklist. <b>Start Work</b> runs the whole plan wave by wave and pauses whenever a plan approval, question or permission card needs you (nothing is ever auto-approved). The <b>⏱ Work Timers</b> pill starts and stops work at the times you pick.",
+  },
+  {
+    id: "autohide", title: "Auto-Hide Sidebars & Backgrounds",
+    targets: ['[data-panel="threads"]', '[data-panel="bees"]'],
+    body: "Right-click any sidebar panel and choose <b>Auto-hide</b> to tuck that side away; move the mouse to the edge to slide it back out. Set a wallpaper, color or a whole folder <b>slideshow</b> per zone (global, left, right, main chat) in <b>Settings › Appearance › Backgrounds</b>.",
+  },
+  {
+    id: "voice", title: "Voice, Dictation, Read Aloud & AI Head",
+    targets: ["#btnVoice", "#btnDictate"],
+    body: "Hold to talk with GPT Voice (your own OpenAI key) or free local voices, dictate into the chat box with offline or Windows engines, and press the speaker on any reply to <b>Read Aloud</b>. Turn on the honeycomb <b>AI Head</b> in Settings and it lip-syncs to the real voice output and shows when the hive is thinking, reading files or waiting on you.",
+  },
+  {
+    id: "updates", title: "One-Click Updates & Usage Zoom",
+    targets: ['[data-panel="charts"]', "#tbNotices"],
+    body: "When a verified release is out, one click downloads, installs and restarts Hivemind. In <b>Live Usage</b>, scroll the wheel over the Weekly or 5-hour chart to zoom (Minimal and Expanded views), drag to pan, and double-click or press <b>1×</b> to reset.",
+  },
+  {
+    id: "lens", title: "Left Alt + Wheel Lens Zoom",
+    targets: ['[data-panel="chat"]'],
+    body: "Hold <b>Left Alt</b> and scroll over any pane to zoom just that pane like an optical lens (over the Browser it zooms the page itself, so playing video never freezes). <b>Ctrl+Shift+0</b> resets it.",
+  },
+  {
+    id: "browser", title: "Signed-In Browser & Agent Browsing",
+    targets: ['[data-panel="browser"]'],
+    body: "One built-in Browser that keeps your Google and site sign-ins. Models can open and click through pages for you, asking before each new site and always before passwords, downloads or purchases. Turn on the real <b>Ad &amp; Tracker Blocker</b> in Settings, and pick <b>Fill-Pane Video</b> from the Browser menu to let a site's main video fill the pane (Esc restores).",
   },
 ].map((s) => Object.freeze({ ...s, targets: Object.freeze([...s.targets]) })));
 

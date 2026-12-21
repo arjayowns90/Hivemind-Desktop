@@ -184,6 +184,12 @@ must never inherit the server's per-launch `HIVEMIND_ACCESS_TOKEN`.
 - Rule: Non-test Rust code that starts a console program (`cmd`, `powershell`, `taskkill`, `reg`, `git`, `node`, …) sets `.creation_flags(CREATE_NO_WINDOW)` on that `Command`.
 - Safe-Wrapper: `hivemind-desktop.exe --exec-hidden` relay (`src-tauri/src/main.rs`)
 
+### BG-05: CLI auto-update is opt-in, hidden and gated
+- Applies-To: server/cli_watcher.mjs, server/v2_routes.mjs, web/v2_options_panel.js
+- Guard: background_commands:cli-update-gated
+- Rule: `createCliWatcher()` defaults `autoUpdateEnabled` to `false`; only the user's own toggle (`POST /api/v2/cli-watcher/config`) persists it in `cli_watcher_state.json`. `updateCli()` runs exactly `npm install -g <npmPackage>@latest` for an allowlisted `WATCHED_CLIS` entry with a valid `npmPackage`, through `execHiddenAsync` (BG-01..BG-03), only AFTER `canAutoUpdate()` allowed it (never while pinned or while a bee uses that CLI; a manual Update Now passes `forceManual: true` but is still blocked by pins / busy bees), records `previousVersion` and re-probes the CLI. The 6-hour background check (`startAutoUpdateTimer()`) is `.unref()`'d, does nothing at all (no probe, no network) unless auto-update is on, and `v2.close()` stops it.
+- Safe-Wrapper: `updateCli()` + `autoUpdateTick()` in `server/cli_watcher.mjs`
+
 ---
 
 ## Mechanism: Audio
@@ -216,6 +222,12 @@ Core Audio events on one MTA worker thread.
 - Guard: audio:single-source-separate
 - Rule: One-audio-source playback arbitration (`web/audio_focus.js`) stays strictly separate from Volume Mixer COM branding (`audio_branding.rs`), registers the incoming owner BEFORE invoking `stopSpeech()` (no synchronous reentrancy), and `MEDIA_PAUSE_JS` only pauses unmuted playing media (`!el.muted`) so muted videos never conflict with audible tabs.
 - Safe-Wrapper: `createAudioFocus()` in `web/audio_focus.js`
+
+### AUD-06: Voice output level only taps audio that already plays
+- Applies-To: web/voice_level.js, web/voice.js, web/app.js, web/honeycomb_head.js
+- Guard: audio:output-level-tap-only
+- Rule: The AI Head lip-sync level (`voice.getOutputLevel()`) comes from `createOutputLevelMeter()` in `web/voice_level.js`, which never creates a sound of its own (no `createOscillator`, `createBufferSource`, `new Audio(` or `speechSynthesis.speak`): GPT Voice's remote stream is measured analyser-only (`tapStream()`, never connected to `destination`), each OpenAI / Edge / Kokoro / Piper sentence `<audio>` is routed element -> `AnalyserNode` -> `destination` only when the context is running (`tapElement()`, else it plays untapped), and the Windows voice drives a decaying word-boundary envelope (`pulseWord()` from `onboundary`). `web/app.js` feeds `head.setAudio()` from that level per frame - never a hardcoded constant.
+- Safe-Wrapper: `createOutputLevelMeter()` in `web/voice_level.js`
 
 ---
 
@@ -345,6 +357,24 @@ Core Audio events on one MTA worker thread.
 - Guard: workers:router-order-only
 - Rule: Automatic routing in `server/router.mjs` picks the FIRST capable, eligible, non-SAVE seat with headroom in the user's Model Controls drag order: `groupOf()` never demotes a BURN / NORMAL seat on the weekly pace line (`weeklyDelta`), and `pickForTask()` never re-orders `CHEAP_TASKS` (read / research / summarize / boilerplate) through a local → budget → pool tier cascade. Only these may move a pick: the SAVE lock, exhausted caps (98 % hard cap, 85 % Claude 5h worker reserve), capability matching (`SPECIALIZED_TASKS`), the consumer `claude.exe` concurrency-full spill to the next seat, the opt-in `preferSafePoolsForLoops` loop bias, and manual `/g /o /a /f /n /q` overrides.
 
+### WRK-14: Saved workflows run and schedule through the existing engines only
+- Applies-To: server/workflows.mjs, server/scheduler.mjs, server/v2_routes.mjs, server/index.mjs, web/v2_options_panel.js
+- Guard: workers:workflows-one-engine
+- Rule: `POST /api/v2/workflows/:id/run` goes through `executeWorkflowRun()`, which records the run in `workflow_runs.json` (idempotent `beginRun()`), then submits every expanded step IN ORDER through the orchestrator's normal `submitMessage()` path (protocol, SAVE, permission cards and guards apply as for typed chat); a run settles `done` only when its thread is idle with an empty queue (`failed` on timeout / app restart). Workflow schedules are ordinary `server/scheduler.mjs` tasks carrying `workflowId` (run via the injected `runWorkflow` hook, listed in the Scheduled panel) — `server/workflows.mjs` owns no timer and nothing calls `dueWorkflows()`, so there is exactly one scheduler daemon.
+- Safe-Wrapper: `executeWorkflowRun()` in `server/workflows.mjs` + `runWorkflow` in `createScheduler()`
+
+### WRK-15: /batch dispatches only after an explicit preview approval
+- Applies-To: web/app.js, web/composer_menu.js, server/orchestrator.mjs, server/index.mjs, server/v2_routes.mjs
+- Guard: workers:batch-preview-gated
+- Rule: Sending `/batch …` from the chat box first calls `POST /api/v2/batch/preview` (plans only, `executed: false`) and shows the in-flow Batch Preview card (sub-tasks, predicted providers, Run Batch / Cancel); only Run Batch re-sends the unchanged text with `batchApproved: true`. `server/index.mjs` forwards `batchApproved` only for text that starts with `/batch`, and the orchestrator fans a batch out only in Turbo or when `options.batchApproved === true` in a non-read-only chat.
+- Safe-Wrapper: `openBatchPreview()` in `web/app.js` + `batchPreviewCardHtml()` in `web/composer_menu.js`
+
+### WRK-16: One-click worktree previews run only validated allowlisted commands
+- Applies-To: server/worktree_preview.mjs, server/v2_routes.mjs, web/app.js
+- Guard: workers:preview-allowlisted
+- Rule: The Diffs panel Preview button sends no command: `detectPreviewCommand()` picks the worktree's own `npm run dev|start|preview|serve` script (`PREVIEW_SCRIPT_NAMES`) and only returns it when `validatePreviewCommand()` passes; `POST /api/v2/previews/start` re-validates the final `cmd` / `args` before `spawnHidden()`, rejects UNC / non-existent folders, and every preview is stopped by Stop, `previews.stopAll()` on `v2.close()`, or its own exit.
+- Safe-Wrapper: `detectPreviewCommand()` + `validatePreviewCommand()` in `server/worktree_preview.mjs`
+
 ---
 
 ## Mechanism: Data & Isolation
@@ -405,3 +435,21 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: browser_privacy:agent-browser-gated
 - Rule: Bees never receive `HIVEMIND_ACCESS_TOKEN` (BG-02); each CLI run gets its own 32-byte `HIVEMIND_BROWSER_TOKEN` from `mintRunBrowserEnv()` (only `HIVEMIND_BROWSER_*` env keys), revoked when the run ends, and accepted ONLY on `POST /api/agent-browser/action` and `/api/agent-browser/snapshot` (401 on every other route; those two routes accept nothing else). `runAction()` asks a one-time per-origin approval per chat scope before any non-`wait` action on a new origin, and password / credential typing, downloads and checkout / payment / purchase actions ALWAYS need an explicit approval (`sensitiveFromRequest()` + the native `needsApproval` preflight). The native commands `browser_native_snapshot` / `browser_native_agent_action` sit behind `only_host()`, a strict action and key allowlist, `validate_agent_tab_id()` (background `agent-*` tabs only) and `validate_native_browser_url()`, and type with `Input.insertText` / click with real `Input.dispatchMouseEvent`.
 - Safe-Wrapper: `createAgentBrowser().runAction()` in `server/agent_browser.mjs` + `mintRunBrowserEnv()` in `server/runners.mjs`
+
+### RMT-01: Remote approvals resolve the exact desktop card, once
+- Applies-To: server/remote_gateway.mjs, server/v2_routes.mjs, server/orchestrator.mjs, web/remote_companion.js, web/v2_options_panel.js
+- Guard: remote_companion:approvals-bound-to-cards
+- Rule: The companion listener keeps exactly the 9 allowlisted `/remote/*` routes (docs/V2_REMOTE_SECURITY_SPEC.md). Every pending permission card (`offerPermissions()` → `notifyPermission({ type: "offered" })`) gets a SHA-256-bound single-use ticket whose `cwd` is a label, never a local path; `respondPermission()` notifies `resolved` so the desktop's own decision retires the ticket. A phone or desktop ticket decision is applied by `applyTicketDecision()`, which `consume()`s an approval with the exact bound spec BEFORE calling `respondPermission()` on that one card. `onAnswer` / `onStop` only resolve a pending choice card / stop a currently working non-Queen bee, and `diffs()` reports repo-relative paths with line counts only (`liveDiffSummary()`), never file contents.
+- Safe-Wrapper: `applyTicketDecision()` + `liveDiffSummary()` in `server/v2_routes.mjs`
+
+### RMT-02: Web Push stays opt-in, honest and secret-free
+- Applies-To: server/v2_routes.mjs, web/v2_options_panel.js, web/remote_companion.js, web/remote_companion.html
+- Guard: remote_companion:web-push-opt-in
+- Rule: Opt-in Web Push is off by default (`enabled: false`, checkbox unchecked) and plain LAN mode stays 100% offline polling. Turning it on generates a P-256 VAPID key pair (`generateKeyPairSync("ec", { namedCurve: "prime256v1" })`) saved with file mode `0o600`; the public view never returns the private key or subscription endpoints / keys and reports `delivering: false` with the HTTPS + VAPID + browser-vendor push-service requirements, and the companion page never registers a service worker or calls an absolute URL.
+- Safe-Wrapper: `createWebPushConfig()` + `generateVapidKeys()` in `server/v2_routes.mjs`
+
+### RMT-03: Peer sync stays off by default with strict allowlist and token auth
+- Applies-To: server/peer_collab.mjs, server/v2_routes.mjs, web/v2_options_panel.js
+- Guard: remote_companion:peer-sync-hardened
+- Rule: The LAN peer sync listener (`createPeerSyncServer()`) is created ONLY by the user's own `POST /api/v2/peers/sync/start` (never at startup) and binds `127.0.0.1` unless the user ticked the LAN box (`0.0.0.0`); Stop and `v2.close()` call `stop()`, which `closeAllConnections()`. It serves exactly `PEER_SYNC_ROUTES` (`POST /peer/join`, `GET /peer/shared`, `POST /peer/push`); every other method / path (or any query string) is a 404 and a missing / bad / revoked Bearer token is a 401. `/peer/join` is rate-limited (`PEER_JOIN_MAX_ATTEMPTS` per address per minute) before a one-time invite (`crypto.randomBytes`, `PEER_SYNC_INVITE_TTL_MS` = 5 minutes, kept in memory only, compared with `timingSafeEqual`, burned on use) is exchanged for a 32-byte per-peer token whose SHA-256 hash alone is stored atomically (mode `0o600`). Peers only read the plans / notes / thread summaries the user explicitly shared and may push a bounded (`PEER_PUSH_MAX_BYTES` = 64 KB) snapshot of the same kinds; `server/peer_collab.mjs` never imports a shell, the vault, settings, the keystore or the raw database.
+- Safe-Wrapper: `createPeerSyncServer()` + `createPeerSyncState()` in `server/peer_collab.mjs`

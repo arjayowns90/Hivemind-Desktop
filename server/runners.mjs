@@ -9,6 +9,8 @@ import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withZeroFlashEnv } from "./subprocess.mjs";
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
+import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
+import { ACCOUNT_ENV_VARS } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
@@ -687,6 +689,13 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
     case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd }); parserKind = "codex"; break;
     case "qwen": args = buildQwenArgs({ model, readOnly }); break;
     case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;
+    case "extra": { // v2.4 Wave C2: Cursor CLI / Grok Build — prompt over stdin only (WRK-01), never a shell
+      const spec = getExtraCliSpec(provider.cli);
+      if (!spec || provider.cli === "opencode") throw new Error(`unknown extra CLI '${provider?.cli}'`);
+      const inv = spec.buildRunArgs(text, { readOnly, model, cwd, binPath: provider.binPath });
+      args = [...inv.args]; stdinText = inv.stdin; parserKind = spec.parser;
+      break;
+    }
     case "generic": {
       if (provider.cli === "aider" || provider.cli === "opencode") { args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model, promptFile: fileIfLong() }); stdinText = null; }
       else args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model });
@@ -962,6 +971,18 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
 
 // ---------------------------------------------------------------- unified entry point
 
+/** v2.4 Wave C2: only a provider's own config-dir variable (ACCOUNT_ENV_VARS) with a local absolute folder survives. */
+const ACCOUNT_ENV_NAMES = new Set(Object.values(ACCOUNT_ENV_VARS));
+export function sanitizeAccountEnv(accountEnv) {
+  const out = {};
+  if (!accountEnv || typeof accountEnv !== "object") return out;
+  for (const [k, v] of Object.entries(accountEnv)) {
+    if (!ACCOUNT_ENV_NAMES.has(k) || typeof v !== "string" || !v || v.includes("\0") || /^[\\/]{2}/.test(v) || !path.isAbsolute(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 /**
  * Effective read-only mode for a run: an explicit boolean from the caller always wins (the orchestrator passes
  * readOnly: false for a `/f` Fable edit worker and readOnly: true for every Queen run); without one, the provider's
@@ -976,7 +997,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, accountEnv = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1020,7 +1041,9 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   // v2.3 (BRW-04): a scoped browser token for this run only (revoked in finish() / on a failed spawn)
   const browser = mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id });
-  const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...browser.env };
+  // v2.4 Wave C2: a pooled account only adds its provider's config-dir variable; spawnTracked() still strips the access
+  // token from the merged env (BG-02 stripAccessToken) before the child starts.
+  const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...sanitizeAccountEnv(accountEnv), ...browser.env };
   const spawnNow = (runId) => {
     let handle = null;
     handle = spawnTracked(provider.binPath, args, {

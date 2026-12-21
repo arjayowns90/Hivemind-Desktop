@@ -15,6 +15,9 @@ export const PROVIDER_META = Object.freeze({
   copilot: Object.freeze({ short: "Copilot", name: "Copilot", color: "#e879f9" }),
   aider: Object.freeze({ short: "Aider", name: "Aider", color: "#fb923c" }),
   opencode: Object.freeze({ short: "OpenCode", name: "OpenCode", color: "#f472b6" }),
+  // v2.4 Wave C2: extra CLI seats (discovered only when the binary is installed — server/discovery.mjs EXTRA_CLI_CATALOG)
+  cursor: Object.freeze({ short: "Cursor", name: "Cursor CLI", color: "#a3e635" }),
+  grok: Object.freeze({ short: "Grok", name: "Grok Build", color: "#e2e8f0" }),
   ollama: Object.freeze({ short: "Ollama", name: "Ollama", color: "#94a3b8" }),
   lmstudio: Object.freeze({ short: "LM Studio", name: "LM Studio", color: "#7dd3fc" }),
   // "local" covers every local model server (local:<name>); it has a color but no display name of its own.

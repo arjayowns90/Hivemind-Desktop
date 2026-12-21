@@ -5,7 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
-import { PROVIDER_SHORT } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
+import { execHiddenAsync } from "./subprocess.mjs";
+import { PROVIDER_SHORT, PROVIDER_NAMES } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
+import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters
 
 export const TIERS = ["flagship", "mid", "budget", "local"];
 
@@ -321,6 +323,120 @@ export function discoverCli(cli, { overrides = {}, env = process.env, platform =
 
 // v1.2.4: the standalone Gemini CLI seat (gemini_cli) was removed; Google Gemini / Neon stays on agy.
 export const KNOWN_CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider", "opencode"];
+
+// ---------------------------------------------------------------- v2.4 Wave C2: extra CLI seats (Cursor CLI, Grok Build)
+// Kept out of PROVIDER_CATALOG / KNOWN_CLIS (the installer preset + first-run ranking stay unchanged). discoverAll()
+// probes them for real (PATH + standard install folders, then a hidden `--version` via execHiddenAsync — BG-01..BG-03)
+// and buildProviders() adds them as routable seats ONLY when installed; they default to SAVE, so nothing routes to them
+// until the user lifts them in Model Controls or picks them as a Direct model. Not installed = honest "Not installed".
+export const EXTRA_CLI_IDS = Object.freeze(["cursor", "grok"]);
+export const EXTRA_CLI_CATALOG = Object.freeze({
+  cursor: Object.freeze({
+    cli: "cursor", runner: "extra", model: "", effort: "medium", tier: "mid", quotaGroup: "cursor", extraCli: true,
+    capabilities: Object.freeze([...CODE_CAPS, "review", "summarize", "boilerplate"]), defaultPrio: "save",
+  }),
+  grok: Object.freeze({
+    cli: "grok", runner: "extra", model: "", effort: "medium", tier: "mid", quotaGroup: "grok", extraCli: true,
+    capabilities: Object.freeze([...CODE_CAPS, "summarize", "boilerplate"]), defaultPrio: "save",
+  }),
+});
+
+/** Candidate install paths (besides PATH) for an extra CLI's binaries, most specific first. */
+export function extraCliCandidates(id, { env = process.env, platform = process.platform, home = os.homedir() } = {}) {
+  const spec = getExtraCliSpec(id);
+  if (!spec || !EXTRA_CLI_IDS.includes(id)) return [];
+  const la = env.LOCALAPPDATA || ""; const ad = env.APPDATA || "";
+  const out = [];
+  for (const bin of spec.binaries) {
+    if (isWin(platform)) {
+      if (ad) out.push(path.join(ad, "npm", `${bin}.cmd`), path.join(ad, "npm", `${bin}.exe`));
+      if (la) out.push(path.join(la, bin, `${bin}.cmd`), path.join(la, bin, `${bin}.exe`));
+      if (bin === "cursor" && la) out.push(path.join(la, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"));
+      out.push(path.join(home, ".local", "bin", `${bin}.exe`), path.join(home, ".local", "bin", `${bin}.cmd`));
+    } else {
+      out.push(path.join(home, ".local", "bin", bin), path.join(home, ".npm-global", "bin", bin), `/usr/local/bin/${bin}`, `/opt/homebrew/bin/${bin}`);
+    }
+  }
+  return out;
+}
+
+/** Locate one extra CLI: user override -> standard install folders -> PATH (each binary name in spec order). */
+export function discoverExtraCli(id, { overrides = {}, env = process.env, platform = process.platform, home = os.homedir(), skipPath = false } = {}) {
+  const spec = getExtraCliSpec(id);
+  if (!spec || !EXTRA_CLI_IDS.includes(id)) return { cli: id, found: false, path: null, source: "unknown" };
+  const ov = overrides?.[id];
+  if (ov) return isFile(ov) ? { cli: id, found: true, path: ov, source: "override" } : { cli: id, found: false, path: null, source: "override_missing", error: "configured path does not exist" };
+  for (const c of extraCliCandidates(id, { env, platform, home })) if (isFile(c)) return { cli: id, found: true, path: c, source: "known_location" };
+  if (!skipPath) for (const bin of spec.binaries) { const p = whichOnPath(bin, { env, platform }); if (p) return { cli: id, found: true, path: p, source: "path" }; }
+  return { cli: id, found: false, path: null, source: "not_found" };
+}
+
+/** Hidden `--version` probe (`cursor agent --version` for the IDE launcher). Not installed -> no process at all. */
+export async function probeExtraCli(entry, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
+  const spec = getExtraCliSpec(entry?.cli);
+  if (!entry?.found || !spec) return { ...entry, available: false, status: "not_installed", version: null };
+  const r = await execImpl(entry.path, [...spec.subcommandFor(entry.path), "--version"], { timeout: timeoutMs, windowsHide: true });
+  const text = `${r?.stdout || ""}\n${r?.stderr || ""}`.trim();
+  const version = (text.match(/\d+\.\d+(?:\.\d+)?[^\s]*/) || [null])[0];
+  if (!r?.ok && !version) return { ...entry, available: false, status: "version_check_failed", version: null, note: String(r?.error || "").slice(0, 160) };
+  return { ...entry, available: true, status: "ok", version };
+}
+
+/** Sign-in / API-key readiness — presence checks only (never reads a credential value or file content). */
+export function extraCliSignedIn(id, { env = process.env, home = os.homedir(), platform = process.platform, exists = isFile } = {}) {
+  const e = env && typeof env === "object" ? env : {};
+  const anyEnv = (...keys) => keys.some((k) => typeof e[k] === "string" && e[k].trim() !== "");
+  const h = String(home || "");
+  const anyFile = (...files) => files.some((f) => { try { return Boolean(f) && exists(f) === true; } catch { return false; } });
+  if (id === "cursor") {
+    return anyEnv("CURSOR_API_KEY") || anyFile(h && path.join(h, ".cursor", "cli-config.json"), h && path.join(h, ".config", "cursor", "auth.json"),
+      isWin(platform) && e.APPDATA ? path.join(e.APPDATA, "Cursor", "auth.json") : "");
+  }
+  if (id === "grok") return anyEnv("GROK_API_KEY", "XAI_API_KEY") || anyFile(h && path.join(h, ".grok", "user-settings.json"));
+  return false;
+}
+
+/** Discover + (when installed) version-probe every extra CLI. */
+export async function discoverExtraClis(opts = {}) {
+  const out = {};
+  await Promise.all(EXTRA_CLI_IDS.map(async (id) => {
+    const found = discoverExtraCli(id, opts);
+    out[id] = opts.probe === false ? found : await probeExtraCli(found, opts.execImpl ? { execImpl: opts.execImpl } : {});
+  }));
+  return out;
+}
+
+/** Provider seats for the extra CLIs: present only when installed (routable once signed in and lifted off SAVE). */
+export function buildExtraProviders(extraClis = {}, { env = process.env, home = os.homedir(), platform = process.platform, exists = isFile } = {}) {
+  const out = {};
+  for (const id of EXTRA_CLI_IDS) {
+    const c = extraClis?.[id];
+    if (!c?.found) continue;
+    const signedIn = extraCliSignedIn(id, { env, home, platform, exists });
+    const working = c.available !== false;
+    out[id] = {
+      id, ...EXTRA_CLI_CATALOG[id], capabilities: [...EXTRA_CLI_CATALOG[id].capabilities], label: PROVIDER_NAMES[id] || id, short: PROVIDER_SHORT[id] || id,
+      installed: true, available: working && signedIn, configured: true, needsApiKey: false, signedIn, needsSignIn: !signedIn,
+      binPath: c.path, version: c.version || null, installHint: getExtraCliSpec(id)?.installHint || "",
+      discovery: !working ? (c.status || "version_check_failed") : signedIn ? "ok" : "needs_sign_in",
+    };
+  }
+  return out;
+}
+
+/** Options view of the extra CLIs, installed or not (never fakes availability). */
+export function extraCliStatus(extraClis = {}, opts = {}) {
+  const prov = buildExtraProviders(extraClis, opts);
+  return EXTRA_CLI_IDS.map((id) => {
+    const c = extraClis?.[id] || {};
+    const p = prov[id];
+    return {
+      id, label: PROVIDER_NAMES[id] || id, installed: Boolean(c.found), available: Boolean(p?.available), version: c.version || null,
+      binary: c.found ? path.basename(String(c.path || "")) : null, signedIn: p ? p.signedIn : null,
+      status: !c.found ? "not_installed" : p.discovery, installHint: getExtraCliSpec(id)?.installHint || "",
+    };
+  });
+}
 
 export function discoverClis(opts = {}) {
   const out = {};
@@ -639,7 +755,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * hasStoredKey: boolean only (Hivemind's key store has an OpenAI / Anthropic key) - never the key itself.
  * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT, extraExec = null } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
@@ -647,7 +763,10 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
   }
   const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl, hmdPort });
   const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists, telemetry, authFailedClis });
-  return { at: Date.now(), clis, local, providers };
+  // v2.4 Wave C2: Cursor CLI / Grok Build — real PATH + install-folder probe, hidden --version only when installed
+  const extraClis = await discoverExtraClis({ overrides, env, platform, home, skipPath, ...(extraExec ? { execImpl: extraExec } : {}) });
+  Object.assign(providers, buildExtraProviders(extraClis, { env, home, platform, exists }));
+  return { at: Date.now(), clis, local, providers, extraClis };
 }
 
 /**

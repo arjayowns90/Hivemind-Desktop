@@ -37,6 +37,8 @@
   .badge.ok { color: var(--ok); border-color: var(--ok); }
   .badge.bad { color: var(--bad); border-color: var(--bad); }
   .error { color: var(--bad); font-size: 13px; min-height: 1em; }
+  input.answer { flex: 1 1 160px; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 15px; letter-spacing: normal; text-align: left; }
+  .row code.title { flex: 1 1 auto; min-width: 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -66,16 +68,25 @@
       <h2 id="approvalsTitle">Pending approvals</h2>
       <ul class="list" id="approvalsList"></ul>
     </section>
+    <section id="questionsSection" aria-labelledby="questionsTitle" hidden>
+      <h2 id="questionsTitle">Queen Bee is asking</h2>
+      <ul class="list" id="questionsList"></ul>
+    </section>
     <section aria-labelledby="beesTitle">
       <h2 id="beesTitle">Bees</h2>
       <ul class="list" id="beesList"></ul>
+    </section>
+    <section aria-labelledby="diffsTitle">
+      <h2 id="diffsTitle">Changed files</h2>
+      <ul class="list" id="diffsList"></ul>
     </section>
     <p class="error" id="appError" role="alert"></p>
   </div>
 
   <section class="notice" aria-labelledby="pushTitle">
     <h2 id="pushTitle">About notifications</h2>
-    <p class="muted">This page polls your desktop directly over your local network and makes no other network calls. Push notifications are not enabled here: they would require HTTPS with a trusted certificate and would pass through your browser vendor's push service (Apple, Google, or Mozilla). Plain LAN mode stays fully offline.</p>
+    <p class="muted">This page polls your desktop directly over your local network and makes no other network calls. Push notifications are opt-in only (Settings &rsaquo; Remote Companion &rsaquo; Opt-in Web Push, off by default): they require HTTPS with a trusted certificate, VAPID keys, and would pass through your browser vendor's push service (Apple, Google, or Mozilla). Plain LAN mode stays fully offline.</p>
+    <p class="muted" id="pushStatus" role="status">Push is off (the default). This page polls your desktop every 5 seconds over your local network.</p>
   </section>
 </main>
 <script type="module" src="remote_companion.js"></script>

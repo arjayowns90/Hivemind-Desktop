@@ -40,7 +40,7 @@ import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE } from "./extensions.mjs";
-import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES } from "./chat_import.mjs";
+import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
@@ -55,7 +55,8 @@ import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimer
 import { fixGrammar } from "./grammar.mjs";
 import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
 import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
-import { createV2Router } from "./v2_routes.mjs"; // v2.0 Integration Pass 1: all /api/v2/* routes (lazy)
+import { createV2Router, PLUGIN_FRAME_CSP } from "./v2_routes.mjs";
+import { createAccountStore } from "./account_pool.mjs"; // v2.4 Wave C2: one shared multi-account pool (runs + Options) // v2.0 Integration Pass 1: all /api/v2/* routes (lazy)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -346,6 +347,8 @@ export async function startServer({
   const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => { broadcast(type, data); if (type === "worker") updateGate?.check(); } });
   // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
   const importAttDir = path.join(dataDir, "attachments");
+  // v2.4 Wave C3: Aider keeps .aider.chat.history.md inside each project folder - scan the user's registered projects (read-only)
+  const importProjectDirs = () => (store.state.projects || []).map((p) => p?.path).filter((x) => typeof x === "string" && x);
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
   let installerPreset;
   try { installerPreset = applyInstallerPreset(store); } catch (e) { installerPreset = { status: "error", error: String(e?.message || e) }; }
@@ -392,7 +395,7 @@ export async function startServer({
           const k = t.importedKey.indexOf(":");
           const source = t.importedKey.slice(0, k); const id = t.importedKey.slice(k + 1);
           try {
-            const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir });
+            const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir });
             if (store.refreshImportedThread(t.id, chat, { save: false, keepTitle: true })) r.refreshed++;
           } catch { r.failed++; }
           if (++i % 4 === 0) await new Promise((ok) => setImmediate(ok));
@@ -726,8 +729,28 @@ export async function startServer({
     return { ok: true, name: file, url: `/api/attachments/${file}`, text: r.text || "" };
   };
 
+  // v2.4 Wave C2: ONE account pool instance shared by the orchestrator (per-run account env) and /api/v2/accounts.
+  let accountStore = null;
+  try { accountStore = createAccountStore({ dataDir }); } catch { accountStore = null; }
+  // v2.4 Wave C2: this machine's NON-SECRET quota snapshot (usage % + active bees per provider) for multi-machine pooling.
+  const localQuotaSnapshot = () => {
+    const providers = {};
+    let t = null;
+    try { t = telemetry.peek(); } catch { t = null; }
+    for (const [id, u] of Object.entries(t?.providers || {})) {
+      if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id) || !u || typeof u !== "object") continue;
+      providers[id] = { weeklyPct: u.weeklyPct ?? null, fiveHourPct: u.fiveHPct ?? null, activeBees: 0 };
+    }
+    for (const w of Array.isArray(store.state.workers) ? store.state.workers : []) {
+      if (w?.status !== "working") continue;
+      const id = String(w.providerId || w.provider || "").split(":")[0];
+      if (/^[a-z][a-z0-9_-]{0,31}$/.test(id)) (providers[id] ||= { weeklyPct: null, fiveHourPct: null, activeBees: 0 }).activeBees += 1;
+    }
+    return { updatedAt: Date.now(), providers };
+  };
+
   const orchestrator = new Orchestrator({
-    worktrees, checkpoints, generateImage,
+    worktrees, checkpoints, generateImage, accountPool: () => accountStore,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     endNow: (reason) => endNow(reason), // v1.2.34: "end now" typed in chat = the END NOW button
     undoCheckpoint: ({ threadId, checkpointId }) => revertCheckpoint(threadId, checkpointId, { allowBusy: true }), // v1.3.12: instant Checkpoint Undo from chat
@@ -767,6 +790,8 @@ export async function startServer({
     ...(schedulerStaggerMs !== undefined ? { staggerMs: schedulerStaggerMs } : {}),
     // v1.2.2: live SAVE / BURN / NORMAL priority of a targeted provider (scheduled runs respect SAVE by default).
     getProviderPrio: async (id) => { try { return (await getRouterState()).providers?.[id]?.prio || null; } catch { return store.state.priorities?.[id] || null; } },
+    // v2.4 Wave C1: a task linked to a saved workflow runs it through the v2 router (same engine, no second daemon)
+    runWorkflow: (workflowId, opts) => v2.runWorkflow(workflowId, opts),
   });
   if (startScheduler) scheduler.start();
 
@@ -955,6 +980,8 @@ export async function startServer({
     sensitiveCheck: (x) => Boolean(sensitiveFolderReason(x, { dataDir, home: homeDir })),
   });
   const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
+  // v2.4 Wave C2: per-plugin sandbox frame token (HMAC of the access token + plugin id; the iframe never sees the real token)
+  const pluginFrameToken = (id) => (token ? crypto.createHmac("sha256", token).update(`plugin-frame:${String(id ?? "")}`).digest("hex").slice(0, 40) : "");
   const vizToken = (vp) => (token ? crypto.createHmac("sha256", token).update(`viz:${String(vp ?? "")}`).digest("hex").slice(0, 40) : "");
   const runOpen = async (res, cmd, extra) => {
     const r = await launchOpen(cmd);
@@ -1239,6 +1266,14 @@ export async function startServer({
     if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
     return filePath ? { proj, filePath } : null;
   };
+  /** v2.4 Wave C2 Share Active Plan: the project's planned.md text (bounded) + its name — never the folder path. */
+  const readPlannedText = (pid) => {
+    const target = plannedTarget(pid);
+    if (!target) return null;
+    let text = "";
+    try { text = fs.readFileSync(target.filePath, "utf8"); } catch { return null; }
+    return { projectId: target.proj.id, projectName: String(target.proj.name || "Project"), text: text.slice(0, 32 * 1024) };
+  };
   const plannedPayload = (target, overrideText = null) => {
     if (!target) return { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
     let text = overrideText;
@@ -1328,7 +1363,14 @@ export async function startServer({
   const workTimerClock = () => (workTimerOptions && typeof workTimerOptions.clock === "function" ? workTimerOptions.clock() : Date.now());
 
   // lazy: no module loads until the first /api/v2/* call. v2.3: claims / notes are the orchestrator's LIVE registry + board.
-  const v2 = createV2Router({ dataDir, store, send, readBody, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard });
+  // v2.4 Wave C1: the orchestrator + scheduler back real workflow runs / schedules and the Remote Companion handlers.
+  const v2 = createV2Router({
+    dataDir, store, send, readBody, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
+    pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
+    getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options
+  });
+  if (startScheduler) v2.startBackground(); // opt-in CLI auto-update timer (unref'd, stopped in v2.close())
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -1359,6 +1401,8 @@ export async function startServer({
       // v1.2.7: GET /api/file/viz also takes a per-file token (HMAC of the access token + path) so the sandboxed iframe
       // never sees the real access token in its URL.
       const vizScoped = token && m === "GET" && p === "/api/file/viz" && tokenMatches(String(url.searchParams.get("token") || ""), vizToken(url.searchParams.get("path")));
+      // v2.4 Wave C2: GET /api/plugins/frame takes ONLY its per-plugin token (the sandboxed plugin never sees the access token)
+      const pluginScoped = token && m === "GET" && p === "/api/plugins/frame" && tokenMatches(String(url.searchParams.get("token") || ""), pluginFrameToken(url.searchParams.get("id")));
       // v2.3 (BRW-04): a bee's scoped HIVEMIND_BROWSER_TOKEN opens ONLY POST /api/agent-browser/action + /snapshot (401
       // everywhere else), and those two routes accept NOTHING but a live scoped token (never the full access token).
       const browserTok = req.headers[BROWSER_TOKEN_HEADER];
@@ -1366,9 +1410,15 @@ export async function startServer({
       if ((browserTok !== undefined && !agentRec) || (isScopedBrowserPath(p) && !agentRec)) {
         return send(res, 401, { error: "unauthorized: browser tokens are only valid on /api/agent-browser/action and /api/agent-browser/snapshot while their bee runs" });
       }
-      if (token && p.startsWith("/api/") && !vizScoped && !agentRec && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
+      if (token && p.startsWith("/api/") && !vizScoped && !pluginScoped && !agentRec && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
         res.setHeader("www-authenticate", "X-Hivemind-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
+      }
+      if (m === "GET" && p === "/api/plugins/frame") { // v2.4 Wave C2: an ENABLED v2 plugin's entry, CSP-sandboxed (no token, no network, no parent DOM)
+        const frame = await v2.pluginFrame(url.searchParams.get("id"));
+        if (!frame) return send(res, 404, { error: "plugin not found or not enabled" });
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": PLUGIN_FRAME_CSP, "x-content-type-options": "nosniff", "cache-control": "no-store", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
+        return res.end(frame);
       }
       if (p.startsWith("/api/v2/") && await v2.handle(req, res, url)) return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
@@ -1377,7 +1427,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
         try { slashProviders = (await routerStateNow()).providers; } catch { /* discovery not ready: availability unknown (null) */ }
-        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...store.snapshot(), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
       if (m === "GET" && p === "/api/onboarding") {
@@ -2143,7 +2193,7 @@ export async function startServer({
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
-        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
+        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(body.batchApproved === true && /^\s*\/batch\b/i.test(String(body.text || "")) ? { batchApproved: true } : {}), ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
         const sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload);
         if (sub?.error || (!sub?.queued && !sub?.messageId)) {
           return send(res, sub?.status || 500, { error: String(sub?.error || "message dispatch failed") });
@@ -2407,7 +2457,7 @@ export async function startServer({
       // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
       if (m === "GET" && p === "/api/import/chats") {
         // v1.2.3: real top-level chats only (classified from each log's head); ?all=1 adds worker / sub-agent runs.
-        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), limit: Number(url.searchParams.get("limit")) || 200, includeHidden: url.searchParams.get("all") === "1" });
+        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), limit: Number(url.searchParams.get("limit")) || 200, includeHidden: url.searchParams.get("all") === "1" });
         return send(res, 200, { chats: markImported(scan.chats), hidden: scan.hidden, zstdSupported: scan.zstdSupported });
       }
       if (m === "POST" && p === "/api/import/rescan") {
@@ -2418,8 +2468,8 @@ export async function startServer({
         for (const t of store.state.threads.filter((x) => x.importedKey && store.isUntouchedImport(x))) {
           const i = t.importedKey.indexOf(":");
           const source = t.importedKey.slice(0, i); const id = t.importedKey.slice(i + 1);
-          if (!IMPORT_SOURCES.includes(source)) continue;
-          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
+          if (!ALL_IMPORT_SOURCES.includes(source)) continue; // v2.4 Wave C3: Qwen / Copilot / Aider / OpenCode imports refresh too
+          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
           catch (e) { failed.push({ threadId: t.id, reason: String(e?.message || e) }); }
         }
         if (refreshed.length) store.save();
@@ -2427,7 +2477,7 @@ export async function startServer({
         if (body?.importAll === true) {
           auto = await autoImportChats(store, {}, { roots: importRootLists(homeDir, store.getChatImportDirs()) });
         }
-        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), includeHidden: body?.all === true });
+        const scan = await scanImportableChats({ homeDir, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), includeHidden: body?.all === true });
         if (refreshed.length || auto?.imported) broadcast("state", { rescanned: refreshed.length });
         return send(res, 200, { refreshed: refreshed.length, failed, imported: auto?.imported || 0, chats: markImported(scan.chats), hidden: scan.hidden, zstdSupported: scan.zstdSupported });
       }
@@ -2441,7 +2491,7 @@ export async function startServer({
           const existing = key ? store.findThreadByImportedKey(key) : null;
           if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
           let chat;
-          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), attachmentsDir: importAttDir }); } catch (e) {
+          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir }); } catch (e) {
             if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
             skipped.push({ source, id, reason: String(e?.message || e) }); continue;
           }

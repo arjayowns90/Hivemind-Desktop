@@ -56,6 +56,7 @@ const EMPTY = {
   [V2_OPTIONS_ROUTES.accounts]: { accounts: [] },
   [V2_OPTIONS_ROUTES.cliWatcher]: { autoUpdateEnabled: false, clis: {} },
   [V2_OPTIONS_ROUTES.peers]: { peers: [] },
+  [V2_OPTIONS_ROUTES.extraClis]: { clis: [] }, // v2.4 Wave C2: Cursor CLI / Grok Build status (Accounts card)
 };
 const out = (c, name) => c.els.get(`[data-v2o-${name}-out]`).innerHTML;
 const quiet = { toast: () => {}, esc };
@@ -84,7 +85,9 @@ describe("v2.0.0 Int 4B v2.0 Tools Options cards", () => {
     assert.match(h, /only this computer can connect/i);
     assert.match(h, /Local pages on this computer are always exempt/i);
     assert.match(h, /Remote access is off by default/i);
-    assert.match(h, /requires your approval here/i);
+    // v2.4 Wave C1: honest copy per docs/V2_REMOTE_SECURITY_SPEC.md (a paired phone CAN approve / deny / stop)
+    assert.match(h, /Approve pending bee requests, check live status\/diffs, and stop bees from a paired phone on your LAN/);
+    assert.doesNotMatch(h, /requires your approval here/i);
     assert.match(h, /never get access to your saved passwords or raw app data/i);
     assert.match(h, /sign-in tokens are never read or shown here/i);
     assert.match(h, /never your chats, settings, or saved passwords/i);

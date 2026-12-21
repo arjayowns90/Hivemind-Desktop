@@ -53,6 +53,10 @@ Local management routes (main backend, `127.0.0.1`, access-token wall):
 | `POST /api/v2/remote/pin` | `{ ok, pin, expiresAt }` — only while listening; the PIN appears **only** in this response (never on disk, in `/status`, or in logs) |
 | `GET /api/v2/remote/devices` | `[{ id, label, createdAt, permissions, revoked }]` — never the token or its hash |
 | `POST /api/v2/remote/revoke` | `{ deviceId }` → revoked immediately (next request is `401`) |
+| `GET /api/v2/remote/approvals` | live tickets (refreshed from pending permission cards first) — same shape as `/remote/approvals` |
+| `POST /api/v2/remote/approvals/:id/decide` | `{ decision: "approve" \| "deny" }` → desktop Approve / Deny of a live ticket; resolves the same permission card |
+| `GET /api/v2/remote/web-push/config` | Web Push view: `{ enabled, hasKeys, vapidPublicKey, subscriptionCount, delivering, mode, requirements, status }` — never the private key or subscription endpoints / keys |
+| `POST /api/v2/remote/web-push/config` | `{ enabled?, regenerateKeys?, clearSubscriptions? }` → opt-in toggle and local VAPID key (re)generation (section 6) |
 
 ## 2. Deny-by-default route allowlist
 
@@ -62,14 +66,14 @@ path exactly match one of these **9** entries (`REMOTE_ROUTE_ALLOWLIST`):
 | Method | Path | Auth | Extra rules |
 | --- | --- | --- | --- |
 | POST | `/remote/pair` | **None** (pre-pairing) — the 6-digit PIN is the credential | PIN rules + rate limit (section 3); `Sec-Fetch-Site` absent or `same-origin` else `403`; Host/Origin checks (section 4). `200 { ok: true, token, deviceId }` on a valid PIN; `401 { ok: false, reason }` (`bad_pin` / `expired` / `no_active_pin`); `429 { ok: false, reason: "locked_out", retryAfterMs }`. |
-| GET  | `/remote/status` | Device Bearer token | metadata-only status (busy flag, summary) |
+| GET  | `/remote/status` | Device Bearer token | metadata-only status (busy flag, summary, pending question cards `{ id, question ≤ 200 chars, options ≤ 8 }`, Web Push `{ enabled, delivering, mode }`, and since v2.4 Wave C2 a non-secret `quotas` snapshot `{ machineId, label, updatedAt, providers: { id: { weeklyPct, fiveHourPct, activeBees } } }` for multi-machine usage pooling — percentages and counts only) |
 | GET  | `/remote/bees` | Device Bearer token | active bees: name / state / short task only |
-| GET  | `/remote/diffs` | Device Bearer token | — |
+| GET  | `/remote/diffs` | Device Bearer token | git stats only for the active project: `[{ path, added, removed, binary, untracked }]` (≤ 200 entries) — never file contents, patches, or absolute paths |
 | GET  | `/remote/approvals` | Device Bearer token with `approve` scope | `401` without a valid token, `403` without the scope. Returns `{ ok: true, approvals: [{ id, command, args, cwd, binding, expiresAt }] }` for pending, unexpired tickets only — no tokens, PINs, token hashes, device records, or other secrets. |
 | POST | `/remote/approve/:id` | Device Bearer token with `approve` scope | body `{ binding }` (64 hex) **required**; exact binding rules (section 5); `409 binding_mismatch` / `409 already_decided` / `410 expired` |
 | POST | `/remote/deny/:id` | Device Bearer token with `approve` scope | denial never runs anything; a supplied `binding` must still match |
-| POST | `/remote/answer/:id` | Device Bearer token with `approve` scope | body `{ answer }` (≤ 4000 chars); `501` until the desktop wires a handler |
-| POST | `/remote/stop/:id` | Device Bearer token with `approve` scope | stops a bee; `501` until the desktop wires a handler |
+| POST | `/remote/answer/:id` | Device Bearer token with `approve` scope | body `{ answer }` (≤ 4000 chars); answers the pending question card `:id` (an exact option label selects it, anything else is sent as free text) |
+| POST | `/remote/stop/:id` | Device Bearer token with `approve` scope | stops a working, non-queen bee `:id` (same path as the desktop Stop button) |
 
 Every authenticated route also enforces the `Host` / `Origin` / `Sec-Fetch-Site`
 rules (section 4) and the 16 KB body cap, and writes a non-secret audit entry
@@ -153,12 +157,32 @@ where `binding = SHA-256(canonical JSON of { command, args, cwd })`
   it is about to run; the ticket moves to `consumed` and cannot be replayed.
 - Default ticket TTL: 5 min. Requires the `approve` scope.
 
+### Permission cards mirror as tickets (v2.4)
+
+Every pending desktop permission card is registered as a ticket with
+`command: "hivemind-permission"`, `args: [kind, label, "thread:<id>", "card:<messageId>"]`
+and `cwd` = the project **name** (or `chat`) — never a local path. Approving or
+denying it from a paired phone (or with the desktop Approve / Deny buttons on
+the Remote card) first `consume`s the ticket with its exact bound spec and only
+then resolves **that same card** (`once` / `deny`). Resolving the card on the
+desktop retires its ticket, so a decision can never be applied twice.
+
 ## 6. Web Push (opt-in, honest)
 
 Web Push is **not** offline. It requires HTTPS (a trusted certificate), a
 service worker, VAPID keys, and **outbound calls to browser-vendor push
 services** (Apple, Google, Mozilla). It is opt-in only, off by default, and the
 UI must say so. Plain LAN mode stays **100% offline** and uses polling.
+
+v2.4 implementation: the Options → Remote card has an **Opt-in Web Push**
+section, unchecked by default. Turning it on generates a P-256 VAPID key pair
+locally (`crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" })`),
+stored in `remote_web_push.json` with file mode `0o600`; the private key and any
+subscription endpoints are never returned by any route. Because the companion
+is served over plain-HTTP LAN, browsers refuse push subscriptions there, so the
+status honestly reports `delivering: false` and the phone keeps polling every
+5 seconds; the companion never registers a service worker or calls an outside
+URL.
 
 ## 7. Audit log
 

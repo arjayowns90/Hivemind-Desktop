@@ -675,7 +675,7 @@ test("settings: aiHeadMode / aiHeadPalette are whitelisted and default to off / 
 
 test("app.js mounts the head behind #view-chat and keeps it in sync; CSS keeps it input-transparent", () => {
   const app = readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
-  assert.match(app, /import \{ createAiHeadBackdrop(, glowPercentToIntensity)? \} from "\.\/honeycomb_head\.js";/);
+  assert.match(app, /import \{ createAiHeadBackdrop(, glowPercentToIntensity)?(, resolveHeadState)? \} from "\.\/honeycomb_head\.js";/); // v2.4 Wave C3: + resolveHeadState
   assert.match(app, /try \{\s*S\.aiHead = createAiHeadBackdrop\(\$\("#view-chat"\)/);
   assert.match(app, /addEventListener\("hmd-ai-head-change"/);
   assert.match(app, /if \(S\.aiHead\) syncAiHead\(\);/);
@@ -904,7 +904,7 @@ test("createAiHeadBackdrop: setMode('3d') again cleanly retries after a fallback
 
 test("app.js syncs all nine AI head settings to setConfig and window.hmdAiHeadSettings", () => {
   const app = readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
-  assert.match(app, /import \{ createAiHeadBackdrop, glowPercentToIntensity \} from "\.\/honeycomb_head\.js";/);
+  assert.match(app, /import \{ createAiHeadBackdrop, glowPercentToIntensity(, resolveHeadState)? \} from "\.\/honeycomb_head\.js";/); // v2.4 Wave C3
   for (const k of ["aiHeadMode", "aiHeadPalette", "aiHeadMaterial", "aiHeadPrimaryColor", "aiHeadSecondaryColor", "aiHeadDotColor", "aiHeadGlowColor", "aiHeadGlowIntensity", "aiHeadBreathingWave"]) assert.ok(app.includes(k), k);
   assert.match(app, /head\.setConfig\(\{\s*mode: set\.aiHeadMode, palette: set\.aiHeadPalette, material: set\.aiHeadMaterial,\s*primaryColor: set\.aiHeadPrimaryColor, secondaryColor: set\.aiHeadSecondaryColor,\s*dotColor: set\.aiHeadDotColor, glowColor: set\.aiHeadGlowColor,\s*glowIntensity: glowPercentToIntensity\(set\.aiHeadGlowIntensity\), breathingWave: set\.aiHeadBreathingWave,/);
   assert.match(app, /Object\.defineProperty\(window, "hmdAiHeadSettings", \{ configurable: true, get: \(\) => aiHeadSettings\(\) \}\)/);

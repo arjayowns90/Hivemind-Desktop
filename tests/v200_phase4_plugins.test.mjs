@@ -98,7 +98,7 @@ test("registry: install disabled, approval, update re-approval, broker, uninstal
   const rec = reg.installFromDir(src);
   assert.equal(rec.enabled, false);
   assert.deepEqual(rec.approvedPermissions, []);
-  assert.ok(fs.existsSync(path.join(dataDir, "plugins", "demo-plugin", "ui", "index.html")));
+  assert.ok(fs.existsSync(path.join(dataDir, "plugins-v2", "demo-plugin", "ui", "index.html")));
   const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, "plugins.json"), "utf8"));
   assert.equal(persisted.localOnly, true);
   assert.equal(persisted.plugins["demo-plugin"].enabled, false);
@@ -148,8 +148,9 @@ test("registry: install disabled, approval, update re-approval, broker, uninstal
   // Uninstall removes only inside plugins dir; sibling data survives.
   fs.writeFileSync(path.join(dataDir, "keep.txt"), "keep");
   assert.equal(reg.uninstall("demo-plugin"), true);
-  assert.ok(!fs.existsSync(path.join(dataDir, "plugins", "demo-plugin")));
-  assert.ok(fs.existsSync(path.join(dataDir, "plugins")));
+  assert.ok(!fs.existsSync(path.join(dataDir, "plugins-v2", "demo-plugin")));
+  assert.ok(fs.existsSync(path.join(dataDir, "plugins-v2")));
+  assert.ok(!fs.existsSync(path.join(dataDir, "plugins")), "v2.4: never creates server/extensions.mjs's plugins folder");
   assert.ok(fs.existsSync(path.join(dataDir, "keep.txt")));
   assert.equal(reg.get("demo-plugin"), null);
   assert.equal(reg.uninstall("demo-plugin"), false);
@@ -178,7 +179,7 @@ test("registry rejects UNC sources, invalid manifests, and symlink escapes", (t)
   }
   assert.throws(() => reg.installFromDir(esc), /escapes/);
   assert.equal(reg.get("escaper"), null);
-  assert.ok(!fs.existsSync(path.join(root, "data", "plugins", "escaper")));
+  assert.ok(!fs.existsSync(path.join(root, "data", "plugins-v2", "escaper")));
 });
 
 test("copy skips symlinks inside an otherwise valid plugin", (t) => {
@@ -190,7 +191,7 @@ test("copy skips symlinks inside an otherwise valid plugin", (t) => {
   try { fs.symlinkSync(outside, path.join(src, "linked"), "junction"); } catch { t.diagnostic("no junctions; skipping"); return; }
   const reg = createPluginRegistry({ dataDir: path.join(root, "data"), now: clock() });
   reg.installFromDir(src);
-  assert.ok(!fs.existsSync(path.join(root, "data", "plugins", "demo-plugin", "linked")));
+  assert.ok(!fs.existsSync(path.join(root, "data", "plugins-v2", "demo-plugin", "linked")));
 });
 
 test("sandboxIframeHtml is locked down and escaped", () => {

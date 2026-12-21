@@ -359,3 +359,34 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     reset() { flags.webSearch = flags.deepResearch = false; showFlags(); close(); sync(); },
   };
 }
+
+// ---- v2.4 Wave C1: `/batch` slash command + inline Batch Preview card (nothing dispatches until Run Batch)
+/** Slash autocomplete row for `/batch` (a client-side command row next to the provider / effort shortcuts). */
+export const BATCH_SLASH_ROW = Object.freeze({
+  cmd: "/batch", kind: "command", available: true, aliases: Object.freeze([]),
+  label: "Fan one task out to many targets — /batch <task using {{target}}> :: a, b, c (shows a preview first)",
+});
+/** True when the chat box text is a `/batch …` command. */
+export const isBatchCommand = (text) => /^\s*\/batch(?:\s|$)/i.test(String(text ?? ""));
+
+/**
+ * The Batch Preview card: planned sub-tasks (target + filled-in task) with the provider each would get right now,
+ * the integration step, and Run Batch / Cancel. `preview` is the POST /api/v2/batch/preview response.
+ */
+export function batchPreviewCardHtml(preview, esc, { error = "" } = {}) {
+  const e = typeof esc === "function" ? esc : (v) => String(v ?? "");
+  if (error) {
+    return `<div class="batch-card" role="group" aria-label="Batch preview"><div class="bc-head"><b>/batch preview</b></div><div class="bc-err" role="alert">${e(error)}</div><div class="bc-acts"><button type="button" class="btn sm" data-batch-cancel>Close</button></div></div>`;
+  }
+  const items = Array.isArray(preview?.items) ? preview.items : [];
+  const provs = Array.isArray(preview?.providers?.items) ? preview.providers.items : [];
+  const prov = (p) => (p?.providerId ? `<span class="bc-prov" title="Predicted from your Model Controls order; the final pick happens at dispatch">→ ${e(p.label || p.providerId)}</span>` : p?.blocked ? `<span class="bc-prov" title="${e(p.blocked)}">no model free now</span>` : `<span class="bc-prov">auto-routed</span>`);
+  const rows = items.map((it, i) => `<li class="bc-item"><span class="bc-target">${e(it?.target)}</span><span class="bc-task">${e(String(it?.task || "").slice(0, 300))}</span>${prov(provs[i])}</li>`).join("");
+  const integ = preview?.integrationStep;
+  return `<div class="batch-card" role="group" aria-label="Batch preview">
+    <div class="bc-head"><b>/batch preview</b><span>${e(items.length)} sub-task${items.length === 1 ? "" : "s"}, each in its own isolated worktree</span></div>
+    <div class="bc-sub">Merged on <code>${e(preview?.integrationBranch || "")}</code> and verified together before anything touches ${e(integ?.baseBranch || "your base branch")}${preview?.providers?.integration ? ` (integration ${prov(preview.providers.integration)})` : ""}.</div>
+    <ul class="bc-list">${rows}</ul>
+    <div class="bc-acts"><button type="button" class="btn sm" data-batch-cancel>Cancel</button><button type="button" class="btn sm go" data-batch-run>Run Batch</button></div>
+  </div>`;
+}

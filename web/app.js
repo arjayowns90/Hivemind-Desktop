@@ -1,5 +1,5 @@
 import { uiMemory } from "./ui_memory.js"; // v1.2.34 FIRST: brings the saved hmd_* state back before anything below reads it
-import { createComposerMenu, steerRequest } from "./composer_menu.js";
+import { createComposerMenu, steerRequest, BATCH_SLASH_ROW, isBatchCommand, batchPreviewCardHtml } from "./composer_menu.js";
 import { buildSidebarModel, byPinThenRecent, projFoldKey, folderButtonTip, FOLDER_SVG } from "./sidebar_tree.js"; // v1.2.18 merged sidebar
 import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_tracker.js"; // v1.3.29 unread chat badges
 import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_painted waits for every initial panel
@@ -32,7 +32,7 @@ import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
 import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_panel.js";
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
-import { idleLabel, isStalled, WORKER_STALL_SEC } from "./worker_activity.js"; // v2.1.7 bee idle / stall row
+import { idleLabel, isStalled, WORKER_STALL_SEC, headCueForEvent, HEAD_READING_HOLD_MS } from "./worker_activity.js"; // v2.1.7 bee idle / stall row
 import { createScheduledPanel } from "./scheduled_panel.js";
 import { createBrowserPanel } from "./browser_panel.js"; // v1.2.22 Built-In Interactive Browser
 import { attachRichChat, enhanceLongBlocks, attachBoardKanbanToggle, workersToKanbanCards, attachDiffComments, refreshDiffComments, attachUsageLedgerSummary } from "./v2_ui_bridge.js"; // v2.0.0 Int 4A: Phase 2/3 UI glue
@@ -53,7 +53,7 @@ import { createChatFollow, followToEnd, isAtBottom } from "./chat_autoscroll.js"
 import { stepChecklistHtml, patchStepCards } from "./step_checklist.js"; // v1.2.34 live step checklist
 import { createUpdateUi } from "./update_ui.js"; // v1.2.34 one-click update
 import { createChatBackdrop } from "./chat_backdrop.js"; // v1.2.34 feathered reading column behind the chat text
-import { createAiHeadBackdrop, glowPercentToIntensity } from "./honeycomb_head.js"; // v2.0.0 Phase 5B honeycomb AI head behind the chat (default off)
+import { createAiHeadBackdrop, glowPercentToIntensity, resolveHeadState } from "./honeycomb_head.js"; // v2.0.0 Phase 5B honeycomb AI head behind the chat (default off)
 import { chatRestMetrics, readThreadScroll, saveThreadScroll, captureChatAnchor, anchorScrollTop } from "./chat_rest.js"; // v1.2.34 40 % rest height + per-thread scroll memory
 import { createAutoHide, createTopBarAutoHide } from "./auto_hide.js"; // v1.2.34 / v1.3.0 tuck sidebars & top bar off the edge, hover to slide out
 import { createQuickLaunch } from "./quick_launch.js"; // v1.2.34 shortcut bar under the chat window
@@ -1217,11 +1217,8 @@ function createChatPane(id) {
   el._dropTarget = { list: paneAttachments, onRender: renderPaneAtt, focus: () => ta.focus() };
   form.querySelector(".cp-pick").onclick = async () => {
     if (IN_SHELL) {
-      try {
-        const paths = await shellInvoke("win_pick_files", { title: "Attach files or photos" });
-        if (Array.isArray(paths) && paths.length) { await attachLocalPathsTo(paneAttachments, paths, renderPaneAtt); ta.focus(); }
-        return;
-      } catch { /* fallback to HTML input */ }
+      await pickLocalFilesInto(paneAttachments, renderPaneAtt, () => ta.focus()); // v2.4 Wave C3: real errors, no silent fallback
+      return;
     }
     fileInp.click();
   };
@@ -3298,7 +3295,9 @@ function slashMatches() {
   const skillSeen = new Set();
   const skills = (S.ext?.skills || []).filter((sk) => sk.enabled && `/${sk.slug}`.startsWith(q) && !taken.has(`/${sk.slug}`) && !skillSeen.has(sk.slug) && skillSeen.add(sk.slug))
     .slice(0, 30).map((sk) => ({ cmd: `/${sk.slug}`, kind: "skill", label: sk.description || sk.name, available: true, aliases: [SOURCE_BADGE[sk.source] || sk.source] }));
-  return [...builtins, ...skills];
+  // v2.4 Wave C1: `/batch` (fan-out with an inline Preview card before anything dispatches)
+  const commands = BATCH_SLASH_ROW.cmd.startsWith(q) && !taken.has(BATCH_SLASH_ROW.cmd) ? [BATCH_SLASH_ROW] : [];
+  return [...builtins, ...commands, ...skills];
 }
 function renderSlash() {
   const pop = $("#slashPop");
@@ -3520,18 +3519,30 @@ async function stopThread(tid = S.threadId) {
   finally { b.disabled = false; b.classList.remove("stopping"); await refreshState(); loadQueue(tid); }
 }
 $("#btnStop").onclick = () => stopThread();
+/**
+ * v2.4 Wave C3: Add files inside the desktop shell uses the native path-returning picker (videos / audio are linked
+ * straight from disk). A real picker failure is shown as an error toast - never a silent fall back into #fileInput, which
+ * cannot link videos and used to print a confusing "drop it into the window" message. Cancel (no paths) does nothing.
+ */
+async function pickLocalFilesInto(list, onRender, focus) {
+  let paths;
+  try { paths = await shellInvoke("win_pick_files", { title: "Attach files or photos" }); }
+  catch (err) {
+    const msg = String(err?.message || err || "").trim();
+    toast(`Could not open the file picker${msg ? `: ${msg}` : ""}`, { error: true, ms: 5200 });
+    return false;
+  }
+  if (!Array.isArray(paths) || !paths.length) return false; // user cancelled
+  try { await attachLocalPathsTo(list, paths, onRender); focus?.(); return true; }
+  catch (err) { toast(err?.message || "Could not attach those files", { error: true }); return false; }
+}
 function attach(file) {
   if (S.attachments.length >= 6) { toast("Attach up to six files or folders per message", { error: true }); return; }
   S.attachments.push(file); renderAttachments();
 }
 const composerMenu = createComposerMenu({ $, api, S, settings, project: activeProject, thread: currentThread,
   applyExtensions, attach,
-  pickFiles: IN_SHELL ? async () => {
-    try {
-      const paths = await shellInvoke("win_pick_files", { title: "Attach files or photos" });
-      if (Array.isArray(paths) && paths.length) { await attachLocalPathsTo(S.attachments, paths, renderAttachments); composer.focus(); }
-    } catch { $("#fileInput").click(); }
-  } : null,
+  pickFiles: IN_SHELL ? () => pickLocalFilesInto(S.attachments, renderAttachments, () => composer.focus()) : null,
   toast, shortName, onRelayChange: () => renderHandoff(),
   openSketch: () => setTab("sketch"),
   openSlash() {
@@ -3607,7 +3618,10 @@ async function attachFilesTo(targetList, files, onRender, { pasted = false, imag
       continue;
     }
     if (/^(?:video|audio)\//.test(f.type || "")) {
-      toast(`${name}: drop it into the Hivemind Desktop window or use Add files to link it directly from disk`, { error: true });
+      // v2.4 Wave C3: a plain browser tab cannot read a local path - say so honestly
+      toast(IN_SHELL
+        ? `${name}: use Add files (or drop it into the Hivemind Desktop window) so it is linked directly from disk`
+        : `${name}: Video and audio files need the Hivemind Desktop app so they can be linked directly from disk.`, { error: true, ms: 5200 });
       continue;
     }
     if (f.size > 256 * 1024) { toast("Text attachments must be under 256 KB", { error: true }); continue; }
@@ -3910,6 +3924,37 @@ const outgoingAttachments = (list) => list.filter((a) => a.dataUrl).map((a) => (
 const outgoingLocalFiles = (list) => list.filter((a) => a.localRef).map((a) => a.localRef);
 /** v1.2.18 Wave 3: after a successful send, queued annotation drafts are done; an open Side Panel on them starts fresh. */
 function clearSentAnnotations(sent) { for (const a of sent) if (a.annotationTarget != null) dropAnnotationDraft(a.annotationTarget); }
+// ---- v2.4 Wave C1: /batch Preview card (in-flow above the chat box). Nothing is dispatched until Run Batch.
+let batchPreviewText = null;
+function closeBatchPreview() { const box = $("#batchCard"); if (box && !box.hidden) { box.hidden = true; box.innerHTML = ""; } batchPreviewText = null; }
+async function openBatchPreview(text) {
+  const box = $("#batchCard"); if (!box) return;
+  batchPreviewText = text;
+  box.hidden = false;
+  box.innerHTML = `<div class="batch-card"><div class="bc-head"><b>/batch preview</b><span>Planning…</span></div></div>`;
+  try {
+    const r = await api("/api/v2/batch/preview", { text });
+    if (batchPreviewText !== text) return; // the user moved on while it planned
+    box.innerHTML = batchPreviewCardHtml(r, esc);
+    box.querySelector("[data-batch-run]")?.focus();
+  } catch (e) {
+    if (batchPreviewText !== text) return;
+    box.innerHTML = batchPreviewCardHtml(null, esc, { error: `${e.message}. Use /batch <task using {{target}}> :: target1, target2` });
+  }
+}
+$("#batchCard")?.addEventListener("click", (e) => {
+  if (e.target.closest("[data-batch-cancel]")) { closeBatchPreview(); composer.focus(); return; }
+  if (e.target.closest("[data-batch-run]")) {
+    const text = batchPreviewText;
+    if (!text) return;
+    const typed = [composer.value.trim(), ...S.attachments.map(a => a.text || a.annotationNotes)].filter(Boolean).join("\n\n");
+    if (typed !== text) { toast("The chat box changed since the preview — previewing again", { ms: 2200 }); send(); return; }
+    send({ batchApproved: text });
+  }
+});
+$("#batchCard")?.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeBatchPreview(); composer.focus(); } });
+composer.addEventListener("input", () => { if (batchPreviewText !== null && !isBatchCommand(composer.value)) closeBatchPreview(); });
+
 // v1.2.18: in-flight guard - a second Enter while the server checks capabilities / fetches YouTube context is ignored.
 S.sending = false;
 async function send(opts = {}) {
@@ -3919,7 +3964,7 @@ async function send(opts = {}) {
   if (composer.value.trim() || S.attachments.length) chatPills.status("Sending message…", { busy: true });
   try { await sendInner(opts); } finally { S.sending = false; if (!S.statusSet) chatPills.status(""); if (fromNew && S.threadId) composerMemory.forget(""); saveDraftNow(); }
 }
-async function sendInner({ now = false } = {}) {
+async function sendInner({ now = false, batchApproved = null } = {}) {
   // v2.1.7: sending while dictating ends the dictation first (its last words land in the chat box and are sent), so no
   // late recognizer result can write the sent text back into the emptied chat box. If the user switched threads while
   // dictation was finishing, abort rather than posting into the wrong chat.
@@ -3958,11 +4003,15 @@ async function sendInner({ now = false } = {}) {
     } catch (e) { toast(e.message, { error: true }); }
     return;
   }
+  // v2.4 Wave C1: `/batch …` first shows the inline Batch Preview card; only its Run Batch button sends (batchApproved)
+  const batchOk = typeof batchApproved === "string" && batchApproved === text;
+  if (isBatchCommand(text) && !batchOk && !composerMenu.relay.draft) { await openBatchPreview(text); return; }
+  closeBatchPreview();
   try {
     if (!S.threadId) { const t = await api("/api/threads", { projectId: S.st?.activeProjectId || undefined, title: text.replace(/^(\/[a-z]+\s+)+/i, "").slice(0, 60) || "New chat" }); S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id); }
     const sentAtt = [...S.attachments]; // snapshot: files added while the request / picker is open stay queued
     const localFiles = outgoingLocalFiles(sentAtt);
-    const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt), ...(localFiles.length ? { localFiles } : {}) };
+    const payload = { text, ...composerMenu.flags, ...(composerMenu.relay.draft ? { draftToNotes: true } : {}), ...(batchOk ? { batchApproved: true } : {}), ...(now ? { now: true } : {}), attachments: outgoingAttachments(sentAtt), ...(localFiles.length ? { localFiles } : {}) };
     const sent = await api(`/api/threads/${S.threadId}/message`, payload);
     // v1.2.18 Wave 4: several models fit this message -> nothing was sent yet; ask with the inline choice card
     if (sent?.needsChoice) { openCapPicker({ threadId: S.threadId, payload, choice: sent.choice, composerText: composer.value, attachments: sentAtt }); return; }
@@ -4155,6 +4204,8 @@ try {
   });
 } catch (e) { S.aiHead = null; console.warn("[ai-head]", e); }
 S.aiHeadTick = 0;
+S.aiHeadAudioRaf = 0;
+S.aiHeadToolAt = 0; S.aiHeadToolThread = null; // v2.4 Wave C3: last live tool call in a thread -> "reading" + tool pulse
 S.aiHeadLastTid = null;
 S.aiHeadLastMsgId = "";
 S.aiHeadLastMsgLen = 0;
@@ -4184,15 +4235,43 @@ function checkAiHeadIncomingReply(head) {
     head.speakFor?.(Math.min(4500, Math.max(1400, 1000 + added * 24)));
   }
 }
-/** Queen / bee / voice activity of the open thread -> head state (speaking > listening > thinking > working > idle). */
+/** v2.4 Wave C3: the open thread waits on the user - plan approval, question card, permission card or a quota pause. */
+function aiHeadWaiting(tid) {
+  if (!tid) return false;
+  const th = (S.st?.threads || []).find((t) => t?.id === tid);
+  if (th?.pendingApproval) return true;
+  if (S.st?.quotaPaused && Object.prototype.hasOwnProperty.call(S.st.quotaPaused, tid)) return true;
+  const msgs = Array.isArray(S.st?.messages?.[tid]) ? S.st.messages[tid] : [];
+  if (pendingChoiceCard(msgs)) return true;
+  for (let i = msgs.length - 1, n = 0; i >= 0 && n < 60; i--, n++) if (msgs[i]?.meta?.permission?.status === "pending") return true;
+  return false;
+}
+/** Queen / bee / voice activity of the open thread -> head state (speaking > listening > waiting > reading > thinking > working > idle). */
 function aiHeadActivity() {
-  const vs = voice.state;
-  if (vs === "speaking" || voice.readingPhase === "speaking") return "speaking";
-  if (vs === "listening") return "listening";
   const tid = S.threadId;
-  if (tid && S.busy.has(tid)) return "thinking";
-  if (tid && (S.st?.workers || []).some((w) => w.threadId === tid && w.status === "working" && w.role !== "queen")) return "working";
-  return "idle";
+  return resolveHeadState({
+    voiceState: voice.state, readAloudPhase: voice.readingPhase,
+    waiting: aiHeadWaiting(tid),
+    busy: Boolean(tid && S.busy.has(tid)),
+    beeWorking: Boolean(tid && (S.st?.workers || []).some((w) => w.threadId === tid && w.status === "working" && w.role !== "queen")),
+    lastToolAt: tid && S.aiHeadToolThread === tid ? S.aiHeadToolAt : 0,
+    now: Date.now(), readingHoldMs: HEAD_READING_HOLD_MS,
+  });
+}
+/**
+ * v2.4 Wave C3: per-frame lip-sync feed while speaking - the head follows voice.getOutputLevel() (the real AnalyserNode
+ * level, or the Windows voice's word-boundary envelope) and the loop ends once speech stopped and the level decayed to 0.
+ */
+function runAiHeadAudioLoop(head) {
+  if (S.aiHeadAudioRaf) return;
+  const frame = () => {
+    S.aiHeadAudioRaf = 0;
+    if (S.aiHead !== head || document.hidden) { head.setAudio(0); return; }
+    const level = voice.getOutputLevel();
+    head.setAudio(level);
+    if (aiHeadActivity() === "speaking" || level > 0) S.aiHeadAudioRaf = requestAnimationFrame(frame);
+  };
+  S.aiHeadAudioRaf = requestAnimationFrame(frame);
 }
 /**
  * v2.2.2 "Model Sync": the provider whose color the head wears for the open thread — the newest buzzing bee, else the
@@ -4251,7 +4330,8 @@ function syncAiHead() {
       syncAiHeadModelColor(head); // a bee starting or finishing re-colors within 300 ms (no-op when unchanged)
       const st = aiHeadActivity();
       head.setState(st);
-      head.setAudio(st === "speaking" ? 0.78 : 0);
+      if (st === "speaking") runAiHeadAudioLoop(head); // real live output level, never a hardcoded constant
+      else if (!S.aiHeadAudioRaf) head.setAudio(voice.getOutputLevel()); // decays smoothly to 0 when silent
     };
     tick();
     if (!S.aiHeadTick) S.aiHeadTick = setInterval(tick, 300); // cheap Set / array check, only while the head is on
@@ -4259,6 +4339,14 @@ function syncAiHead() {
 }
 // Options › v2.0 Tools reads the live values from here and announces saves, so the chat updates without closing Options.
 Object.defineProperty(window, "hmdAiHeadSettings", { configurable: true, get: () => aiHeadSettings() });
+// v2.4 Wave C1: Options › Saved Workflows "Open chat" -> the run's thread (refresh first: the run may have created it)
+window.addEventListener("hmd-open-thread", async (e) => {
+  const id = e?.detail?.threadId;
+  if (typeof id !== "string" || !id) return;
+  if (!S.st?.threads?.some((t) => t.id === id)) { try { await refreshState(); } catch { /* shown below */ } }
+  if (!S.st?.threads?.some((t) => t.id === id)) { toast("That chat no longer exists", { error: true }); return; }
+  openThread(id); setTab("chat");
+});
 window.addEventListener("hmd-ai-head-change", (e) => {
   const d = e?.detail || {};
   if (S.st?.settings) {
@@ -4405,17 +4493,64 @@ $("#diffMode").addEventListener("click", (e) => {
 $("#diffBranch").addEventListener("click", (e) => { if (e.target.closest("[data-diff-back]")) { diffSource = null; diffFile = null; loadDiffs(); } });
 
 // ---- v1.2.5 Wave 3: bee worktrees list (Diffs panel) + shared View Diff / Merge / Discard actions
-async function loadWorktrees() {
-  const box = $("#diffWorktrees"); const pid = currentProjectId();
-  if (!pid || !S.git || S.git.noGit) { box.hidden = true; return; }
-  let r; try { r = await api(`/api/projects/${enc(pid)}/worktrees`); } catch { box.hidden = true; return; }
-  const list = r?.worktrees || [];
+// v2.4 Wave C1: + per-worktree dev-server Preview / Open / Stop (the worktree's own allowlisted npm dev|start|preview|serve
+// script on a free loopback port, opened in the built-in Browser) with a live port / status badge.
+let wtRows = [];
+const wtPreviews = new Map(); // preview id -> { status, url, port, reason }
+const previewIdOf = (workerId) => `wt-${workerId}`.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64);
+function wtPreviewControls(w) {
+  const p = wtPreviews.get(previewIdOf(w.workerId));
+  const wid = esc(w.workerId);
+  if (p?.status === "ready" && p.url) return `<span class="dw-prev ok" data-tip="Dev server running on this port">● :${esc(p.port)}</span><button type="button" class="bz-wt-btn" data-wt-open="${wid}">Open</button><button type="button" class="bz-wt-btn bad" data-wt-stop="${wid}">Stop</button>`;
+  if (p?.status === "starting") return `<span class="dw-prev">starting…</span><button type="button" class="bz-wt-btn bad" data-wt-stop="${wid}">Stop</button>`;
+  return `<button type="button" class="bz-wt-btn" data-wt-preview="${wid}" data-tip="Start this worktree's dev server (npm run dev / start / preview / serve) and open it in the Browser">Preview</button>`;
+}
+function renderWorktreeRows() {
+  const box = $("#diffWorktrees"); const list = wtRows;
   box.hidden = !list.length;
   box.innerHTML = list.length ? `<div class="dw-h">⎇ Bee worktrees (${list.length})</div>${list.map((w) => `<div class="dw-row${diffSource?.workerId === w.workerId ? " on" : ""}" title="${esc(w.worker?.task || w.path)}">
     <span class="dw-name">${esc(w.branch)}</span><span class="dw-st">${esc(w.worker?.status || "")}</span>
-    <span class="dw-acts"><button type="button" class="bz-wt-btn" data-wt-diff="${esc(w.workerId)}">Diff</button>${w.worker?.status === "working" ? `<span class="dw-busy" data-tip="Merge / Discard unlock when this bee finishes">working…</span>` : `<button type="button" class="bz-wt-btn go" data-wt-merge="${esc(w.workerId)}">Merge</button><button type="button" class="bz-wt-btn bad" data-wt-discard="${esc(w.workerId)}">Discard</button>`}</span></div>`).join("")}` : "";
+    <span class="dw-acts">${wtPreviewControls(w)}<button type="button" class="bz-wt-btn" data-wt-diff="${esc(w.workerId)}">Diff</button>${w.worker?.status === "working" ? `<span class="dw-busy" data-tip="Merge / Discard unlock when this bee finishes">working…</span>` : `<button type="button" class="bz-wt-btn go" data-wt-merge="${esc(w.workerId)}">Merge</button><button type="button" class="bz-wt-btn bad" data-wt-discard="${esc(w.workerId)}">Discard</button>`}</span></div>`).join("")}` : "";
 }
-$("#diffWorktrees").addEventListener("click", (e) => { const b = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (b) worktreeAction(b); });
+async function loadWorktrees() {
+  const box = $("#diffWorktrees"); const pid = currentProjectId();
+  if (!pid || !S.git || S.git.noGit) { box.hidden = true; wtRows = []; return; }
+  let r; try { r = await api(`/api/projects/${enc(pid)}/worktrees`); } catch { box.hidden = true; return; }
+  wtRows = r?.worktrees || [];
+  if (wtRows.length) {
+    try {
+      const pr = await api("/api/v2/previews");
+      for (const [id, p] of [...wtPreviews]) if (p.status !== "starting") wtPreviews.delete(id);
+      for (const p of pr?.previews || []) if (p?.id) wtPreviews.set(p.id, p);
+    } catch { /* previews are optional */ }
+  }
+  renderWorktreeRows();
+}
+async function worktreePreviewAction(btn) {
+  const workerId = btn.dataset.wtPreview || btn.dataset.wtStop || btn.dataset.wtOpen;
+  const id = previewIdOf(workerId);
+  if (btn.dataset.wtOpen) { const p = wtPreviews.get(id); if (p?.url) openInBuiltinBrowser(p.url); return; }
+  if (btn.dataset.wtStop) {
+    try { await api("/api/v2/previews/stop", { id }); toast("Preview stopped", { ms: 1800 }); } catch (e) { toast(`Stop failed: ${e.message}`, { error: true }); }
+    wtPreviews.delete(id); renderWorktreeRows(); return;
+  }
+  const w = wtRows.find((x) => x.workerId === workerId);
+  if (!w?.path) { toast("This worktree is no longer listed", { error: true }); return; }
+  wtPreviews.set(id, { id, status: "starting" }); renderWorktreeRows();
+  try {
+    const r = await api("/api/v2/previews/start", { id, worktreePath: w.path });
+    wtPreviews.set(id, r);
+    if (r?.status === "ready" && r.url) { toast(`Preview ready on port ${r.port}${r.script ? ` (npm run ${r.script})` : ""}`, { ms: 2400 }); openInBuiltinBrowser(r.url); }
+  } catch (e) {
+    wtPreviews.delete(id);
+    toast(`Preview failed: ${e.data?.reason || e.message}`, { error: true });
+  }
+  renderWorktreeRows();
+}
+$("#diffWorktrees").addEventListener("click", (e) => {
+  const p = e.target.closest("[data-wt-preview],[data-wt-stop],[data-wt-open]"); if (p) { worktreePreviewAction(p); return; }
+  const b = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (b) worktreeAction(b);
+});
 function worktreeAction(btn) {
   const kind = btn.dataset.wtDiff ? "diff" : btn.dataset.wtMerge ? "merge" : "discard";
   const workerId = btn.dataset.wtDiff || btn.dataset.wtMerge || btn.dataset.wtDiscard;
@@ -5173,6 +5308,10 @@ function connect() {
   on("worker_event", (d) => {
     const ev = d?.event; if (!ev || !d.workerId) return;
     if (d.role !== "queen") beeLive().push(d); // v1.3.10 live line on the running bee card (one write per frame)
+    if (d.threadId && headCueForEvent(ev) === "reading") { // v2.4 Wave C3: AI Head "reading" + subtle tool-call pulse
+      S.aiHeadToolAt = Date.now(); S.aiHeadToolThread = d.threadId;
+      if (d.threadId === S.threadId) S.aiHead?.pulseTool?.();
+    }
     if (d.role !== "queen" && d.activity && Number(d.activity.lastActivityAt) > 0) { // v2.1.7 live idle / stall row
       beeActivity.set(d.workerId, d.activity);
       const at = String(d.activity.lastActivityAt);
@@ -5626,7 +5765,7 @@ const quickSearch = createQuickSearch({
     const acts = [
       { kind: "action", label: "Visual Layout Editor", sub: prettyShortcut(shortcutFor(keybindRows, "layout.editor")), run: () => openLayoutEditor() },
       { kind: "action", label: "New thread", run: () => $("#addThread").click() },
-      { kind: "action", label: "Import chats (Claude Code, Codex, Antigravity)", run: () => $("#importThreads").click() },
+      { kind: "action", label: "Import chats (Claude Code, Codex, Antigravity, Qwen, Copilot, Aider, OpenCode)", run: () => $("#importThreads").click() },
       { kind: "action", label: "Replay Quick Tour", keywords: "welcome tour help intro guide onboarding", run: () => replayTour() },
       { kind: "action", label: "Exit Hivemind Desktop", keywords: "quit close", run: () => quitApp() },
     ];

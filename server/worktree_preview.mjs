@@ -6,6 +6,7 @@
 //  - Failure, timeout, early exit, stop() and stopAll() always kill the whole process tree: no orphan servers.
 //  - Beta-1 Fix 1: the executable must be a known local dev-server launcher (ALLOWED_PREVIEW_COMMANDS); shells, system
 //    tools, inline-code flags (node -e, python -c, ...) and shell metacharacters are rejected before anything spawns.
+import fs from "node:fs";
 import net from "node:net";
 import http from "node:http";
 import path from "node:path";
@@ -73,6 +74,32 @@ export function validatePreviewCommand(cmd, args = []) {
     if (nested && !arg.startsWith("-")) { spec = nested; continue; }
     const hit = spec && inlineEvalHit(spec, arg);
     if (hit) return `inline code execution flag not allowed for previews: ${hit}`;
+  }
+  return null;
+}
+
+/** v2.4: package.json scripts a one-click Preview may run, in preference order (as `npm run <name>`). */
+export const PREVIEW_SCRIPT_NAMES = Object.freeze(["dev", "start", "preview", "serve"]);
+
+/**
+ * v2.4 Wave C1: pick the preview command for a worktree from its own package.json — `npm run <dev|start|preview|serve>`
+ * — and validate it through validatePreviewCommand(). Script BODIES are never read into argv here (npm runs the
+ * project's own script). Returns { cmd, args, script } or null when the folder has no usable script.
+ */
+export function detectPreviewCommand(worktreePath, { readFile = (f) => fs.readFileSync(f, "utf8") } = {}) {
+  if (typeof worktreePath !== "string" || !path.isAbsolute(worktreePath) || isUncPath(worktreePath)) return null;
+  let pkg;
+  try {
+    const text = readFile(path.join(worktreePath, "package.json"));
+    if (typeof text !== "string" || text.length > 1024 * 1024) return null;
+    pkg = JSON.parse(text);
+  } catch { return null; }
+  const scripts = pkg && typeof pkg === "object" && pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : null;
+  if (!scripts) return null;
+  for (const name of PREVIEW_SCRIPT_NAMES) {
+    if (typeof scripts[name] !== "string" || !scripts[name].trim()) continue;
+    const args = ["run", name];
+    if (validatePreviewCommand("npm", args) === null) return { cmd: "npm", args, script: name };
   }
   return null;
 }

@@ -14,7 +14,7 @@ export const INTERACTIVE_SELECTOR = [
 /** Chat-pane zones with their own click / focus behaviour (history dots, find bar, side preview, popovers, images...). */
 export const SKIP_ZONE_SELECTOR = [
   ".turn-scrubber", "[data-edge-guard]", "#chatFind", ".chat-find", ".side-preview", "#composerMenu", ".composer-menu",
-  "#contextPop", ".context-pop", "#slashPop", ".slash-pop", ".choice-dock", ".cap-pick-row", ".queue-row", ".msg-edit-form",
+  "#contextPop", ".context-pop", "#slashPop", ".slash-pop", ".choice-dock", ".cap-pick-row", ".batch-card-row", ".queue-row", ".msg-edit-form",
   ".cmd-dock", "[data-drag-panel]", ".composer-resize", "[role=\"menu\"]", "[role=\"dialog\"]", "[role=\"listbox\"]",
   "[role=\"tooltip\"]", "img", "svg", "canvas", "[data-href]", ".wcard-h",
 ].join(", ");

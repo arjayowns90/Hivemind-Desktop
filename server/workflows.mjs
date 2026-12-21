@@ -441,7 +441,7 @@ export class WorkflowStore {
    * { duplicate: true, run } and launches nothing. On success returns { duplicate: false, run, steps } where `steps`
    * are the expanded prompts for the caller to queue via planWave / the orchestrator.
    */
-  beginRun(workflowId, { runId, trigger = "manual", values = {}, now } = {}) {
+  beginRun(workflowId, { runId, trigger = "manual", values = {}, now, threadId = null } = {}) {
     if (runId !== undefined && runId !== null && (typeof runId !== "string" || !ID_RE.test(runId))) throw fail("runId is not a valid id");
     const existing = runId ? this.runs.find((r) => r.id === runId) : null;
     if (existing) return { duplicate: true, run: clone(existing) };
@@ -462,6 +462,7 @@ export class WorkflowStore {
       summary: "",
       startedAt: t,
       finishedAt: null,
+      threadId: typeof threadId === "string" && ID_RE.test(threadId) ? threadId : null,
     };
     this.runs.push(run);
     if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
@@ -492,6 +493,19 @@ export class WorkflowStore {
 
   getRun(runId) { return clone(this.runs.find((r) => r.id === runId) || null); }
 
+  /** v2.4: remember which chat thread a run's steps were submitted to (shown in run history, used for completion). */
+  setRunThread(runId, threadId) {
+    const run = this.runs.find((r) => r.id === runId);
+    if (!run) throw fail(`run "${runId}" not found`, "WORKFLOW_RUN_NOT_FOUND");
+    if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw fail("threadId is not a valid id");
+    run.threadId = threadId;
+    this.#saveRuns();
+    return clone(run);
+  }
+
+  /** v2.4: runs still marked running (oldest first) — the completion tracker settles them. */
+  runningRuns() { return clone(this.runs.filter((r) => r.status === "running")); }
+
   /** Newest first. */
   listRuns({ workflowId = null, limit = 50 } = {}) {
     const n = Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_RUNS) : 50;
@@ -521,4 +535,81 @@ export class WorkflowStore {
     }
     return due.sort((a, b) => a.dueAt - b.dueAt);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// v2.4 Wave C1: real execution + scheduling through the EXISTING engines (orchestrator submitMessage + scheduler.mjs)
+// ---------------------------------------------------------------------------------------------------------------------
+
+const SCHED_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Translate a workflow-shape ({ kind, time, days, intervalMin }) or scheduler-shape ({ kind, timeHHMM, dayOfWeek,
+ * everyMinutes, cron }) schedule into the shape server/scheduler.mjs stores. Returns null for "manual" / off.
+ * Workflow schedules are ALWAYS run by the one scheduled-tasks engine (scheduler.mjs) — there is no second daemon.
+ */
+export function toSchedulerSchedule(raw) {
+  if (raw === undefined || raw === null || raw === false) return null;
+  if (!isObj(raw)) throw fail("schedule must be an object");
+  const kind = raw.kind ?? "manual";
+  if (kind === "manual" || kind === "off") return null;
+  if (kind === "cron") {
+    const cron = typeof raw.cron === "string" ? raw.cron.trim().replace(/\s+/g, " ") : "";
+    if (!cron || cron.length > 120 || cron.split(" ").length !== 5) throw fail("cron needs five fields: minute hour day month weekday");
+    return { kind: "cron", cron };
+  }
+  if (kind === "interval") {
+    const n = Number(raw.everyMinutes ?? raw.intervalMin);
+    if (!Number.isInteger(n) || n < MIN_INTERVAL_MIN || n > MAX_INTERVAL_MIN) throw fail(`interval must be ${MIN_INTERVAL_MIN}-${MAX_INTERVAL_MIN} whole minutes`);
+    return { kind: "interval", everyMinutes: n };
+  }
+  if (kind === "daily" || kind === "weekly") {
+    const timeHHMM = String(raw.timeHHMM ?? raw.time ?? "09:00");
+    if (!SCHED_HHMM_RE.test(timeHHMM)) throw fail("schedule time must be HH:MM (24h)");
+    if (kind === "daily") return { kind, timeHHMM };
+    const day = Number(raw.dayOfWeek ?? (Array.isArray(raw.days) ? raw.days[0] : 1));
+    if (!Number.isInteger(day) || day < 0 || day > 6) throw fail("weekly schedule needs a weekday 0-6");
+    return { kind, timeHHMM, dayOfWeek: day };
+  }
+  throw fail("schedule.kind must be manual, cron, interval, daily or weekly");
+}
+
+/** The chat message a workflow step is submitted as (title header + rendered prompt). */
+export function workflowStepMessage(workflow, step, index, total) {
+  const name = String(workflow?.name || "Workflow").slice(0, LIMITS.name);
+  const title = String(step?.title || `Step ${index + 1}`).slice(0, LIMITS.title);
+  return `Workflow "${name}" — step ${index + 1}/${total}: ${title}\n\n${String(step?.prompt || "")}`;
+}
+
+/**
+ * Run a saved workflow for real: record the run (idempotent by runId), make sure a target thread exists, then submit
+ * every expanded step IN ORDER through the orchestrator's normal submitMessage path (the first starts at once, the rest
+ * wait in that thread's FIFO queue — protocol, SAVE locks, permission cards and guards all apply as for typed chat).
+ * Returns { ok, run, threadId } or { ok: false, error, run }.
+ */
+export async function executeWorkflowRun({ store, workflowId, threadId = null, values = {}, trigger = "manual", runId, createThread, submitMessage, now } = {}) {
+  if (!(store instanceof WorkflowStore)) throw fail("executeWorkflowRun needs a WorkflowStore");
+  if (typeof submitMessage !== "function" || typeof createThread !== "function") throw fail("workflow runs need the desktop orchestrator", "WORKFLOW_NO_ORCHESTRATOR");
+  const begun = store.beginRun(workflowId, { runId, trigger, values, now });
+  if (begun.duplicate) return { ok: true, duplicate: true, run: begun.run, threadId: begun.run.threadId ?? null };
+  const wf = store.get(workflowId);
+  const finishFailed = (error) => {
+    const msg = String(error?.message || error || "run failed").split("\n")[0].slice(0, 300);
+    const r = store.finishRun(begun.run.id, { status: "failed", summary: msg });
+    return { ok: false, error: msg, run: r.run, threadId: r.run.threadId ?? null };
+  };
+  let tid = typeof threadId === "string" && ID_RE.test(threadId) ? threadId : null;
+  try {
+    if (!tid) tid = String((await createThread({ projectId: wf?.projectId || null, title: `Workflow: ${wf?.name || "run"}`.slice(0, 120) }))?.id || "");
+    if (!ID_RE.test(tid)) throw new Error("could not create a thread for this run");
+    store.setRunThread(begun.run.id, tid);
+  } catch (e) { return finishFailed(e); }
+  const steps = begun.steps;
+  for (let i = 0; i < steps.length; i++) {
+    const text = workflowStepMessage(wf, steps[i], i, steps.length);
+    try {
+      await submitMessage(tid, { text, prompt: text, meta: { workflowRun: begun.run.id, workflowStep: i + 1 } });
+    } catch (e) { return finishFailed(new Error(`step ${i + 1}/${steps.length} not submitted: ${String(e?.message || e)}`)); }
+  }
+  return { ok: true, run: store.getRun(begun.run.id), threadId: tid };
 }

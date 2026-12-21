@@ -176,7 +176,68 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
     return { ...policy[provider] };
   }
 
-  return { file, add, remove, list, getActive, setActive, getPolicy, setPolicy, envForAccount };
+  // v2.4 Wave C2: in-memory per-account usage (never persisted, never a token): run counts, the last reported
+  // usage percentages and a cooldown after a provider rate-limit reply. Feeds pickAccount() headroom only.
+  const usage = new Map();
+  function noteUsage(id, { limited = false, weeklyPct, fiveHourPct, at = now() } = {}) {
+    if (!accounts.some((a) => a.id === id)) return null;
+    const u = usage.get(id) || { runs: 0, weeklyPct: null, fiveHourPct: null, limitedUntil: 0, lastRunAt: 0 };
+    u.runs += 1; u.lastRunAt = at;
+    if (limited === true) u.limitedUntil = at + ACCOUNT_LIMIT_COOLDOWN_MS;
+    const w = finitePct(weeklyPct); const f = finitePct(fiveHourPct);
+    if (w != null) u.weeklyPct = w;
+    if (f != null) u.fiveHourPct = f;
+    usage.set(id, u);
+    return { ...u };
+  }
+  const usageMap = () => Object.fromEntries([...usage].map(([id, u]) => [id, { ...u }]));
+
+  /** Store-bound variant: envForAccount(providerId, account[, baseEnv]) or the legacy envForAccount(account, baseEnv). */
+  function envForAccountBound(a, b, c) {
+    if (typeof a === "string") {
+      if (!b || b.provider !== a) throw badRequest("account does not belong to this provider");
+      return envForAccount(b, c || {});
+    }
+    return envForAccount(a, b || {});
+  }
+
+  return { file, add, remove, list, getActive, setActive, getPolicy, setPolicy, envForAccount: envForAccountBound, noteUsage, usage: usageMap };
+}
+
+/** v2.4 Wave C2: provider seat id (claude / fable / gclaude / local:x …) -> the account-pool provider it signs in with. */
+export const SEAT_ACCOUNT_PROVIDER = Object.freeze({
+  claude: "claude", fable: "claude", codex: "codex", gclaude: "agy", gemini: "agy", agy: "agy",
+  opencode: "opencode", cursor: "cursor", grok: "grok",
+});
+export function accountProviderFor(providerId) {
+  const base = String(providerId ?? "").split(":")[0].toLowerCase();
+  return Object.prototype.hasOwnProperty.call(SEAT_ACCOUNT_PROVIDER, base) ? SEAT_ACCOUNT_PROVIDER[base] : null;
+}
+/** A rate-limited account sits out this long before pickAccount() considers it again. */
+export const ACCOUNT_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
+
+/** Headroom 0..100 = 100 minus the highest known usage percentage (unknown usage counts as full headroom). */
+export function accountHeadroom(u) {
+  const pcts = [u?.weeklyPct, u?.fiveHourPct].map(finitePct).filter((v) => v != null);
+  return 100 - (pcts.length ? Math.max(...pcts) : 0);
+}
+
+/**
+ * v2.4 Wave C2: the eligible account with the most headroom (rate-limited accounts in cooldown are skipped).
+ * Ties: the primary (active) account first, then the fewest runs, then the oldest. null when none is eligible.
+ */
+export function pickAccount(accounts, { usage = {}, now = Date.now() } = {}) {
+  const list = (Array.isArray(accounts) ? accounts : []).filter((a) => a && typeof a.id === "string" && isValidProvider(a.provider));
+  const t = typeof now === "function" ? now() : now;
+  const eligible = list.filter((a) => !(Number(usage?.[a.id]?.limitedUntil) > t));
+  if (!eligible.length) return null;
+  const score = (a) => [accountHeadroom(usage?.[a.id]), a.active ? 1 : 0, -(Number(usage?.[a.id]?.runs) || 0), -(Number(a.createdAt) || 0)];
+  eligible.sort((x, y) => {
+    const a = score(x); const b = score(y);
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return b[i] - a[i];
+    return 0;
+  });
+  return { ...eligible[0] };
 }
 
 /** Shallow clone of baseEnv with the provider's isolated config-dir var set. Never mutates inputs or process.env. */
@@ -229,4 +290,76 @@ export function combineMachineQuotas(snapshots, { now = Date.now, staleMs = 5 * 
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- v2.4 Wave C2: multi-machine quota snapshots
+// Another Hivemind instance exports a NON-SECRET snapshot (machine id + label + per-provider usage percentages and active
+// bee counts). Nothing else is accepted: no tokens, paths, account folders, chats or settings.
+export const MACHINE_QUOTAS_FILE = "machine_quotas.json";
+export const MACHINE_SNAPSHOT_MAX_PROVIDERS = 32;
+export const MACHINE_SNAPSHOT_MAX_MACHINES = 16;
+export const MACHINE_STALE_MS = 30 * 60 * 1000;
+const MACHINE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const SNAP_PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** Validate + clean one snapshot; throws a 400 Error on anything that is not the exact non-secret shape. */
+export function validateMachineSnapshot(raw, { now = Date.now } = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw badRequest("snapshot must be an object");
+  if (typeof raw.machineId !== "string" || !MACHINE_ID_RE.test(raw.machineId)) throw badRequest("snapshot.machineId is invalid");
+  if (!raw.providers || typeof raw.providers !== "object" || Array.isArray(raw.providers)) throw badRequest("snapshot.providers must be an object");
+  const entries = Object.entries(raw.providers);
+  if (entries.length > MACHINE_SNAPSHOT_MAX_PROVIDERS) throw badRequest("snapshot has too many providers");
+  const providers = {};
+  for (const [id, q] of entries) {
+    if (!SNAP_PROVIDER_RE.test(id) || !q || typeof q !== "object" || Array.isArray(q)) throw badRequest(`snapshot provider ${String(id).slice(0, 32)} is invalid`);
+    const bees = Number(q.activeBees);
+    providers[id] = {
+      weeklyPct: finitePct(q.weeklyPct), fiveHourPct: finitePct(q.fiveHourPct),
+      activeBees: Number.isFinite(bees) ? Math.max(0, Math.min(1000, Math.floor(bees))) : 0,
+    };
+  }
+  const t = now();
+  const at = Number(raw.updatedAt);
+  return {
+    machineId: raw.machineId,
+    label: cleanLabel(raw.label, "Machine"),
+    updatedAt: Number.isFinite(at) && at > 0 ? Math.min(at, t) : t,
+    providers,
+  };
+}
+
+/** Remote snapshots (imported or pulled) + this machine's own stable random id. */
+export function createMachineQuotaStore({ dataDir, now = Date.now } = {}) {
+  if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");
+  const file = path.join(dataDir, MACHINE_QUOTAS_FILE);
+  let localId = null; let machines = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (typeof parsed?.localMachineId === "string" && MACHINE_ID_RE.test(parsed.localMachineId)) localId = parsed.localMachineId;
+    for (const m of Array.isArray(parsed?.machines) ? parsed.machines : []) {
+      try { machines.push({ ...validateMachineSnapshot(m, { now }), source: m.source === "peer" ? "peer" : "import", ...(typeof m.peerUrl === "string" ? { peerUrl: m.peerUrl.slice(0, 300) } : {}) }); } catch { /* drop a corrupt entry */ }
+    }
+  } catch { /* first run */ }
+  const persist = () => atomicWriteJson(file, { version: 1, localMachineId: localId, machines });
+  if (!localId) { localId = `m_${crypto.randomBytes(9).toString("base64url")}`; try { persist(); } catch { /* read-only data dir: id stays in memory */ } }
+
+  function upsert(raw, { source = "import", peerUrl = null } = {}) {
+    const snap = validateMachineSnapshot(raw, { now });
+    if (snap.machineId === localId) throw badRequest("that snapshot came from this machine");
+    const rec = { ...snap, source: source === "peer" ? "peer" : "import", ...(peerUrl ? { peerUrl: String(peerUrl).slice(0, 300) } : {}) };
+    const rest = machines.filter((m) => m.machineId !== snap.machineId);
+    if (rest.length >= MACHINE_SNAPSHOT_MAX_MACHINES) throw badRequest(`at most ${MACHINE_SNAPSHOT_MAX_MACHINES} other machines can be pooled`);
+    machines = [...rest, rec];
+    persist();
+    return { ...rec };
+  }
+  function remove(machineId) {
+    const before = machines.length;
+    machines = machines.filter((m) => m.machineId !== machineId);
+    if (machines.length === before) return false;
+    persist();
+    return true;
+  }
+  const list = () => machines.map((m) => ({ ...m, providers: { ...m.providers } }));
+  return { file, localMachineId: () => localId, upsert, remove, list };
 }

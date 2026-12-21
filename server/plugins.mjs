@@ -1,4 +1,6 @@
 // v2.0.0 Phase 4 — Pillar #15: installable plugin system (local-only, capability-checked, disabled by default).
+// v2.4 Wave C2: installs live in <dataDir>/plugins-v2 (PLUGINS_V2_DIR). <dataDir>/plugins belongs to server/extensions.mjs
+// (HMD UI plugins & themes) alone, so the two systems can never overwrite or uninstall each other's folders.
 // Zero third-party deps. Plugins never get the password vault, raw state, or filesystem access outside broker handlers.
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +31,12 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const GH_PART_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
 const MAX_COPY_FILES = 2000;
+export const PLUGINS_V2_DIR = "plugins-v2";
+/** JSON installs (Install Plugin in Options): at most this many files / bytes. */
+export const PLUGIN_JSON_MAX_FILES = 64;
+export const PLUGIN_JSON_MAX_BYTES = 1024 * 1024;
+/** The sandboxed frame serves an entry of at most this size. */
+export const PLUGIN_ENTRY_MAX_BYTES = 512 * 1024;
 const MAX_COPY_BYTES = 50 * 1024 * 1024;
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -145,7 +153,7 @@ function safeCopyDir(src, dest, budget = { files: 0, bytes: 0 }) {
 export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");
   const registryFile = path.join(dataDir, "plugins.json");
-  const pluginsRoot = path.join(dataDir, "plugins");
+  const pluginsRoot = path.join(dataDir, PLUGINS_V2_DIR);
 
   function load() {
     try {
@@ -156,6 +164,13 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
   }
   let state = load();
   state.localOnly = true;
+  // v2.4 Wave C2: a record from an older build that installed into the shared <dataDir>/plugins folder is never served
+  // from there again: it stays listed, disabled, flagged for a reinstall into plugins-v2.
+  for (const rec of Object.values(state.plugins)) {
+    if (rec && typeof rec === "object" && (typeof rec.installDir !== "string" || !isPathContained(pluginsRoot, rec.installDir).ok)) {
+      rec.enabled = false; rec.needsReinstall = true;
+    }
+  }
   const save = () => atomicWriteJson(registryFile, { version: 1, localOnly: true, plugins: state.plugins });
   const clone = (r) => (r ? JSON.parse(JSON.stringify(r)) : null);
 
@@ -177,11 +192,16 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
     if (!contained.ok) throw new Error(`entry escapes the plugin directory (${contained.reason})`);
     if (!fs.statSync(entryAbs).isFile()) throw new Error("entry must be a file");
 
+    return commitInstall(manifest, (staging) => safeCopyDir(srcDir, staging), source);
+  }
+
+  /** Copy into a staging folder, swap it into <pluginsRoot>/<id>, then record it (permission re-approval on change). */
+  function commitInstall(manifest, fill, source) {
     fs.mkdirSync(pluginsRoot, { recursive: true });
     const installDir = path.join(pluginsRoot, manifest.id);
     const staging = path.join(pluginsRoot, `.staging-${manifest.id}-${now()}`);
     try {
-      safeCopyDir(srcDir, staging);
+      fill(staging);
       if (!fs.existsSync(path.join(staging, manifest.entry))) throw new Error("entry was not copied (symlinked entries are refused)");
       if (fs.existsSync(installDir)) {
         if (!isPathContained(pluginsRoot, installDir).ok) throw new Error("existing install dir escapes the plugins root");
@@ -192,6 +212,10 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
       if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
     }
 
+    return recordInstall(manifest, installDir, source);
+  }
+
+  function recordInstall(manifest, installDir, source) {
     const ts = now();
     const prev = state.plugins[manifest.id];
     let record;
@@ -205,6 +229,7 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
         requiresReapproval: diff.requiresReapproval || Boolean(prev.requiresReapproval && !prev.enabled),
         pendingPermissions: diff.added,
       };
+      delete record.needsReinstall;
     } else {
       record = {
         id: manifest.id, manifest, installDir, source: String(source),
@@ -217,9 +242,84 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
     return clone(record);
   }
 
+  /**
+   * v2.4 Wave C2: install from a manifest JSON + its text files ({ "ui/index.html": "<!doctype html>…" }) — the Options
+   * "Install Plugin" path. Same manifest validation; every file path is checked for traversal / UNC / drive / streams.
+   */
+  function installFromManifest(rawManifest, files = {}, { source = "json" } = {}) {
+    const v = validateManifest(rawManifest);
+    if (!v.ok) { const err = new Error(`invalid manifest: ${v.errors.join("; ")}`); err.errors = v.errors; throw err; }
+    const manifest = v.manifest;
+    if (!isPlainObject(files)) throw new Error("files must be an object of relative path -> text");
+    const entries = Object.entries(files);
+    if (entries.length > PLUGIN_JSON_MAX_FILES) throw new Error(`a plugin may contain at most ${PLUGIN_JSON_MAX_FILES} files`);
+    let bytes = 0;
+    const clean = [];
+    for (const [rel, text] of entries) {
+      const reason = unsafeRelativePathReason(rel);
+      if (reason) throw new Error(`unsafe file path ${String(rel).slice(0, 80)} (${reason})`);
+      const norm = rel.replace(/\\/g, "/");
+      if (norm.toLowerCase() === "plugin.json") continue; // the manifest is written from the validated object only
+      if (typeof text !== "string") throw new Error(`file ${norm.slice(0, 80)} must be text`);
+      bytes += Buffer.byteLength(text, "utf8");
+      if (bytes > PLUGIN_JSON_MAX_BYTES) throw new Error("plugin is too large");
+      clean.push([norm, text]);
+    }
+    if (!clean.some(([rel]) => rel === manifest.entry)) throw new Error(`files must include the entry ${manifest.entry}`);
+    return commitInstall(manifest, (staging) => {
+      fs.mkdirSync(staging, { recursive: true });
+      for (const [rel, text] of clean) {
+        const dest = path.join(staging, ...rel.split("/"));
+        const relOut = path.relative(staging, dest);
+        if (!relOut || relOut.startsWith("..") || path.isAbsolute(relOut)) throw new Error("file escapes the plugin folder"); // rel was already validated
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, text, "utf8");
+      }
+      fs.writeFileSync(path.join(staging, "plugin.json"), JSON.stringify({ ...manifest, permissions: [...manifest.permissions] }, null, 2), "utf8");
+    }, source);
+  }
+
+  /** v2.4 Wave C2 Reload: re-read <pluginsRoot>/<id>/plugin.json; new permissions disable it until re-approved. */
+  function reload(id) {
+    const rec = state.plugins[id];
+    if (!rec) throw new Error("unknown plugin");
+    if (!ID_RE.test(id)) throw new Error("invalid plugin id");
+    const dir = path.join(pluginsRoot, id);
+    if (!fs.existsSync(dir) || !isPathContained(pluginsRoot, dir).ok) throw new Error("plugin folder is missing; install it again");
+    let raw;
+    try { raw = JSON.parse(fs.readFileSync(path.join(dir, "plugin.json"), "utf8")); } catch { throw new Error("plugin.json is not valid JSON"); }
+    const v = validateManifest(raw);
+    if (!v.ok) throw new Error(`invalid manifest: ${v.errors.join("; ")}`);
+    if (v.manifest.id !== id) throw new Error("plugin.json id changed; install it as a new plugin");
+    const entryAbs = path.join(dir, v.manifest.entry);
+    if (!isPathContained(dir, entryAbs).ok || !fs.existsSync(entryAbs)) throw new Error("entry is missing");
+    return recordInstall(v.manifest, dir, rec.source || "local");
+  }
+
+  /**
+   * v2.4 Wave C2: the HTML document an ENABLED plugin runs in (served by GET /api/plugins/frame under a sandbox CSP).
+   * .html entries are served as-is; .js entries are wrapped in a minimal page. null when disabled / missing / too big.
+   */
+  function frameDocument(id) {
+    const rec = typeof id === "string" && ID_RE.test(id) ? state.plugins[id] : null;
+    if (!rec || !rec.enabled || rec.needsReinstall) return null;
+    const dir = path.join(pluginsRoot, id);
+    const entryAbs = path.join(dir, rec.manifest.entry);
+    const c = isPathContained(dir, entryAbs);
+    if (!c.ok) return null;
+    let st;
+    try { st = fs.lstatSync(entryAbs); } catch { return null; }
+    if (!st.isFile() || st.isSymbolicLink() || st.size > PLUGIN_ENTRY_MAX_BYTES) return null;
+    const text = fs.readFileSync(entryAbs, "utf8");
+    if (/\.html?$/i.test(rec.manifest.entry)) return text;
+    if (/\.m?js$/i.test(rec.manifest.entry)) return `<!doctype html><meta charset="utf-8"><body><script>${text.replace(/<\/script/gi, "<\\/script")}</script></body>`;
+    return null;
+  }
+
   function approveAndEnable(id, approvedPermissions = []) {
     const rec = state.plugins[id];
     if (!rec) throw new Error("unknown plugin");
+    if (rec.needsReinstall) throw new Error("this plugin was installed by an older version; install it again first");
     if (!Array.isArray(approvedPermissions)) throw new Error("approvedPermissions must be an array");
     const approved = new Set(approvedPermissions.filter((p) => PLUGIN_PERMISSIONS.includes(p)));
     const missing = rec.manifest.permissions.filter((p) => !approved.has(p));
@@ -285,6 +385,6 @@ export function createPluginRegistry({ dataDir, now = Date.now } = {}) {
 
   return Object.freeze({
     localOnly: true, registryFile, pluginsRoot,
-    installFromDir, approveAndEnable, disable, uninstall, list, get, createBroker,
+    installFromDir, installFromManifest, reload, frameDocument, approveAndEnable, disable, uninstall, list, get, createBroker,
   });
 }

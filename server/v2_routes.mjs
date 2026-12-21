@@ -2,6 +2,7 @@
 // server/index.mjs delegates here STRICTLY AFTER its Host / Origin / Sec-Fetch-Site / access-token checks, so nothing in
 // this file re-implements auth. Every feature module is imported and instantiated lazily on first use (zero startup cost).
 // Errors become a clean JSON `{ error }` (400 by default) — never a 500 with a stack trace.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,25 +27,219 @@ const COMPANION_FILES = Object.freeze({
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const isUnc = (p) => typeof p === "string" && /^[\\/]{2}/.test(p.trim());
 
+const REMOTE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// eslint-disable-next-line no-control-regex
+const shortText = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n) : "");
+const DIFF_FILES_MAX = 200;
+
+/**
+ * v2.4 Wave C1: live git change summary for a project folder — repo-relative paths plus `+added / -removed` line
+ * counts only (binary files have null counts, untracked files are flagged). Never file contents, never the absolute
+ * folder path, never anything from inside `.env` or any other file. git runs through checkpoints.git() (execHiddenAsync).
+ */
+export async function liveDiffSummary(projectPath, { max = DIFF_FILES_MAX } = {}) {
+  if (typeof projectPath !== "string" || !path.isAbsolute(projectPath) || isUnc(projectPath) || !fs.existsSync(projectPath)) return [];
+  const ck = await import("./checkpoints.mjs");
+  const root = await ck.repoRoot(projectPath);
+  if (!root) return [];
+  const cap = Math.max(1, Math.min(Number(max) || DIFF_FILES_MAX, DIFF_FILES_MAX));
+  const out = [];
+  const head = await ck.headCommit(root);
+  const tracked = await ck.git(["diff", "--numstat", "--no-renames", "--no-color", ...(head ? ["HEAD"] : ["--cached"]), "--"], { cwd: root, timeout: 15_000 });
+  if (tracked.ok) {
+    for (const line of tracked.stdout.split(/\r?\n/)) {
+      const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
+      if (!m) continue;
+      const bin = m[1] === "-" || m[2] === "-";
+      out.push({ path: shortText(m[3], 300), added: bin ? null : Number(m[1]), removed: bin ? null : Number(m[2]), binary: bin, untracked: false });
+      if (out.length >= cap) return out;
+    }
+  }
+  const untracked = await ck.git(["ls-files", "--others", "--exclude-standard", "-z"], { cwd: root, timeout: 15_000 });
+  if (untracked.ok) {
+    for (const f of untracked.stdout.split("\0")) {
+      if (!f) continue;
+      out.push({ path: shortText(f, 300), added: null, removed: null, binary: false, untracked: true });
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
+}
+
+/** v2.4: pending Queen Bee choice cards (most recently updated threads first) — [{ threadId, messageId, card }]. */
+function pendingQuestionCards(store, { maxThreads = 40 } = {}) {
+  const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => t && typeof t.id === "string")
+    .slice().sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)).slice(0, maxThreads);
+  const out = [];
+  for (const t of threads) {
+    let msgs = [];
+    try { msgs = store.getMessages?.(t.id) || []; } catch { msgs = []; }
+    for (const m of msgs.slice(-40)) {
+      const q = m?.meta?.questions;
+      if (q?.status === "pending" && typeof q.id === "string" && REMOTE_ID_RE.test(q.id) && Array.isArray(q.items) && q.items.length) out.push({ threadId: t.id, messageId: m.id, card: q });
+    }
+  }
+  return out;
+}
+
 /**
  * Read-only, metadata-only view of app state for paired Remote Companion devices. Never exposes chats, settings,
- * vault, paths or providers' credentials — just a busy flag and the active bees' name / status / short task.
+ * vault, paths or providers' credentials — a busy flag, the active bees' name / status / short task, the active
+ * project's changed-file stats (repo-relative paths + line counts only), short pending choice-card questions (so a
+ * paired phone can answer them) and the honest Web Push state.
  */
-export function remoteStateProvider(store) {
+export function remoteStateProvider(store, { diffSummary = liveDiffSummary, webPush = null, quotaSnapshot = null } = {}) {
   const workers = () => (Array.isArray(store?.state?.workers) ? store.state.workers : []).filter((w) => w && typeof w === "object");
-  const short = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
   return {
     status() {
       const active = workers().filter((w) => w.status === "working");
-      return { running: active.length > 0, activeBees: active.length, summary: active.length ? `${active.length} bee${active.length === 1 ? "" : "s"} working` : "Idle" };
+      const questions = pendingQuestionCards(store).slice(0, 10).map(({ card }) => ({
+        id: card.id,
+        question: shortText(card.items[0]?.question, 200),
+        options: (Array.isArray(card.items[0]?.options) ? card.items[0].options : []).slice(0, 8).map((o) => shortText(String(o ?? ""), 80)).filter(Boolean),
+        more: card.items.length > 1 ? card.items.length - 1 : 0,
+      }));
+      let push = null;
+      try { push = typeof webPush === "function" ? webPush() : null; } catch { push = null; }
+      return {
+        running: active.length > 0, activeBees: active.length, summary: active.length ? `${active.length} bee${active.length === 1 ? "" : "s"} working` : "Idle",
+        questions,
+        webPush: { enabled: push?.enabled === true, delivering: push?.delivering === true, mode: push?.mode === "opt-in-push" ? "opt-in-push" : "lan-polling" },
+        ...remoteQuotas(quotaSnapshot),
+      };
     },
     bees() {
       return workers().filter((w) => w.status === "working" && w.role !== "queen").slice(-50).map((w) => ({
-        id: short(String(w.id ?? ""), 128), name: short(w.name, 60) || "bee", state: short(w.status, 30), task: short(w.task, 200),
+        id: shortText(String(w.id ?? ""), 128), name: shortText(w.name, 60) || "bee", state: shortText(w.status, 30), task: shortText(w.task, 200),
       }));
     },
-    diffs() { return []; },
+    async diffs() {
+      const pid = store?.state?.activeProjectId;
+      const proj = pid ? store?.getProject?.(pid) : null;
+      if (!proj?.path) return [];
+      try { return await diffSummary(proj.path); } catch { return []; }
+    },
   };
+}
+
+/** v2.4 Wave C2: the non-secret quota snapshot a paired machine may pull for multi-machine pooling (percentages only). */
+function remoteQuotas(quotaSnapshot) {
+  if (typeof quotaSnapshot !== "function") return {};
+  try {
+    const q = quotaSnapshot();
+    if (!q || typeof q.machineId !== "string" || !q.providers || typeof q.providers !== "object") return {};
+    const providers = {};
+    for (const [id, v] of Object.entries(q.providers).slice(0, 32)) {
+      if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id) || !v || typeof v !== "object") continue;
+      const pct = (x) => (Number.isFinite(Number(x)) && x !== null ? Math.max(0, Math.min(100, Number(x))) : null);
+      providers[id] = { weeklyPct: pct(v.weeklyPct), fiveHourPct: pct(v.fiveHourPct), activeBees: Math.max(0, Math.floor(Number(v.activeBees) || 0)) };
+    }
+    return { quotas: { machineId: q.machineId, label: shortText(q.label, 40) || "Machine", updatedAt: Number(q.updatedAt) || Date.now(), providers } };
+  } catch { return {}; }
+}
+
+/** v2.4 Wave C2: the CSP an enabled v2 plugin's frame document is served with (no network, opaque sandboxed origin). */
+export const PLUGIN_FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts";
+/** Body cap for POST /api/v2/plugins/install (manifest JSON + its text files). */
+export const PLUGIN_INSTALL_MAX_BODY = 1536 * 1024;
+
+// ---- v2.4 Opt-in Web Push (docs/V2_REMOTE_SECURITY_SPEC.md §6): OFF by default; keys + subscriptions stored locally.
+export const WEB_PUSH_FILE = "remote_web_push.json";
+export const WEB_PUSH_MAX_SUBSCRIPTIONS = 10;
+export const WEB_PUSH_REQUIREMENTS = Object.freeze([
+  "HTTPS with a certificate your phone trusts (the LAN companion listener is plain HTTP)",
+  "VAPID keys (generated here; the private key never leaves this computer)",
+  "outbound calls to your browser vendor's push service (Apple, Google or Mozilla)",
+]);
+const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+/** A fresh P-256 VAPID key pair: public key as base64url uncompressed point (what PushManager wants), private as PKCS#8 PEM. */
+export function generateVapidKeys() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const raw = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
+  return { publicKey: raw.toString("base64url"), privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }) };
+}
+
+/** Validate a PushSubscription JSON ({ endpoint: https URL, keys: { p256dh, auth } }); returns a clean copy or null. */
+export function cleanPushSubscription(sub) {
+  if (!sub || typeof sub !== "object") return null;
+  const endpoint = typeof sub.endpoint === "string" ? sub.endpoint.trim() : "";
+  let u;
+  try { u = new URL(endpoint); } catch { return null; }
+  if (u.protocol !== "https:" || u.username || u.password || endpoint.length > 2048) return null;
+  const p256dh = sub.keys?.p256dh; const auth = sub.keys?.auth;
+  if (typeof p256dh !== "string" || !B64URL_RE.test(p256dh) || p256dh.length > 200) return null;
+  if (typeof auth !== "string" || !B64URL_RE.test(auth) || auth.length > 100) return null;
+  return { endpoint: u.href, keys: { p256dh, auth } };
+}
+
+function createWebPushConfig(dataDir) {
+  const file = path.join(dataDir, WEB_PUSH_FILE);
+  const cfg = { enabled: false, vapidPublicKey: null, vapidPrivateKeyPem: null, subscriptions: [], updatedAt: null };
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (raw && typeof raw === "object") {
+      cfg.enabled = raw.enabled === true;
+      if (typeof raw.vapidPublicKey === "string" && B64URL_RE.test(raw.vapidPublicKey) && typeof raw.vapidPrivateKeyPem === "string") {
+        cfg.vapidPublicKey = raw.vapidPublicKey; cfg.vapidPrivateKeyPem = raw.vapidPrivateKeyPem;
+      }
+      cfg.subscriptions = (Array.isArray(raw.subscriptions) ? raw.subscriptions : []).map(cleanPushSubscription).filter(Boolean).slice(0, WEB_PUSH_MAX_SUBSCRIPTIONS);
+      cfg.updatedAt = Number.isFinite(raw.updatedAt) ? raw.updatedAt : null;
+    }
+  } catch { /* missing / corrupt: off by default */ }
+  const save = () => {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...cfg }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  };
+  /** Public view: never the private key, never subscription endpoints / keys. */
+  const view = () => {
+    const hasKeys = Boolean(cfg.vapidPublicKey && cfg.vapidPrivateKeyPem);
+    return {
+      enabled: cfg.enabled, hasKeys, vapidPublicKey: hasKeys ? cfg.vapidPublicKey : null, subscriptionCount: cfg.subscriptions.length,
+      delivering: false, mode: cfg.enabled ? "opt-in-push" : "lan-polling", requirements: [...WEB_PUSH_REQUIREMENTS],
+      status: cfg.enabled
+        ? `Opt-in Web Push is on${hasKeys ? " and its VAPID keys are ready" : ""}, but nothing is pushed from plain LAN mode: browsers only allow push subscriptions on an HTTPS page with a trusted certificate. Your phone keeps polling every 5 seconds.`
+        : "Off (default). Plain LAN mode stays 100% offline and your phone polls every 5 seconds.",
+      updatedAt: cfg.updatedAt,
+    };
+  };
+  return {
+    view,
+    update(b = {}) {
+      if (b.enabled !== undefined && typeof b.enabled !== "boolean") throw httpError(400, "enabled must be true or false");
+      if (typeof b.enabled === "boolean") cfg.enabled = b.enabled;
+      if ((cfg.enabled && !cfg.vapidPublicKey) || b.regenerateKeys === true) {
+        const k = generateVapidKeys();
+        cfg.vapidPublicKey = k.publicKey; cfg.vapidPrivateKeyPem = k.privateKeyPem;
+        cfg.subscriptions = []; // subscriptions are bound to the old public key
+      }
+      if (b.subscription !== undefined) {
+        if (!cfg.enabled) throw httpError(409, "turn on Opt-in Web Push first");
+        const sub = cleanPushSubscription(b.subscription);
+        if (!sub) throw httpError(400, "subscription must be { endpoint: https URL, keys: { p256dh, auth } }");
+        cfg.subscriptions = [...cfg.subscriptions.filter((x) => x.endpoint !== sub.endpoint), sub].slice(-WEB_PUSH_MAX_SUBSCRIPTIONS);
+      }
+      if (b.clearSubscriptions === true) cfg.subscriptions = [];
+      cfg.updatedAt = Date.now();
+      save();
+      return view();
+    },
+  };
+}
+
+/** v2.4: provider id of a worker record -> the watched CLI it runs on (CLI auto-update never touches a busy CLI). */
+const PROVIDER_TO_CLI = Object.freeze({ claude: "claude", gclaude: "claude", fable: "claude", codex: "codex", gemini: "agy", agy: "agy", opencode: "opencode", cursor: "cursor", grok: "grok" });
+export function activeCliIdsFromWorkers(workers) {
+  const out = new Set();
+  for (const w of Array.isArray(workers) ? workers : []) {
+    if (!w || !["working", "queued", "launching", "starting"].includes(w.status)) continue;
+    const cli = PROVIDER_TO_CLI[String(w.providerId || w.provider || "").split(":")[0].toLowerCase()];
+    if (cli) out.add(cli);
+  }
+  return out;
 }
 
 /** Memoize an async factory so the module import + instantiation happens exactly once, on first call. */
@@ -58,7 +253,14 @@ function lazy(factory) {
  * so GET /api/v2/claims and /api/v2/notes show what the bees really hold. Isolated unit tests may omit them; the router
  * then falls back to its own empty instances.
  */
-export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null } = {}) {
+export const WORKFLOW_RUN_TRACK_MS = 5000;
+export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
+
+/**
+ * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
+ * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
+ */
+export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
 
@@ -66,6 +268,7 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   let previewsLoaded = null; // set once the preview manager exists, so close() never imports anything
 
   const workflows = lazy(async () => { const m = await import("./workflows.mjs"); return { m, store: new m.WorkflowStore({ dataDir }) }; });
+  const bootAt = Date.now();
   const previews = lazy(async () => { const m = await import("./worktree_preview.mjs"); previewsLoaded = m.createPreviewManager(); return previewsLoaded; });
   const live = (x) => { try { return (typeof x === "function" ? x() : x) || null; } catch { return null; } };
   const handoff = async () => { // v2.3: the orchestrator's live registry / board first; empty fallbacks only when none was passed in
@@ -76,8 +279,44 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   };
   const handoffFallback = lazy(async () => { const m = await import("./handoff_notes.mjs"); return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() }; });
   const batch = lazy(() => import("./batch_planner.mjs"));
-  const cliWatcher = lazy(async () => (await import("./cli_watcher.mjs")).createCliWatcher({ dataDir }));
-  const accounts = lazy(async () => (await import("./account_pool.mjs")).createAccountStore({ dataDir }));
+  let cliLoaded = null; // the watcher once created (close() stops its timer without importing anything)
+  const cliWatcher = lazy(async () => { cliLoaded = (await import("./cli_watcher.mjs")).createCliWatcher({ dataDir }); return cliLoaded; });
+  const activeClis = () => {
+    try { if (typeof activeWorkerClis === "function") return activeWorkerClis() || new Set(); } catch { /* fall through */ }
+    return activeCliIdsFromWorkers(store?.state?.workers);
+  };
+  // v2.4 Wave C2: the SAME pool instance the orchestrator picks run accounts from (server/index.mjs passes it in)
+  const accounts = lazy(async () => accountStore || (await import("./account_pool.mjs")).createAccountStore({ dataDir }));
+  const accountMod = lazy(() => import("./account_pool.mjs"));
+  // Multi-machine quota snapshots: loaded synchronously on first use (GET /api/state reads them too).
+  let machinesStore = null; let machinesMod = null;
+  const machines = () => {
+    if (!machinesStore && machinesMod) machinesStore = machinesMod.createMachineQuotaStore({ dataDir });
+    return machinesStore;
+  };
+  const machineLabel = () => shortText(String(store?.state?.settings?.machineLabel || ""), 40) || "This machine";
+  /** This machine's exportable snapshot: { machineId, label, updatedAt, providers: { id: { weeklyPct, fiveHourPct, activeBees } } }. */
+  const localSnapshot = () => {
+    const ms = machines();
+    let q = null;
+    try { q = typeof localQuotaSnapshot === "function" ? localQuotaSnapshot() : null; } catch { q = null; }
+    return { machineId: ms ? ms.localMachineId() : "local", label: machineLabel(), updatedAt: Number(q?.updatedAt) || Date.now(), providers: q?.providers && typeof q.providers === "object" ? q.providers : {} };
+  };
+  /** combineMachineQuotas() over this machine + every synced machine (stale ones flagged, excluded from the max). */
+  function machineQuotas() {
+    if (!machinesMod) return { machines: [], providers: {} };
+    try {
+      const remote = machines().list();
+      const local = localSnapshot();
+      return {
+        localMachineId: local.machineId,
+        machines: remote.map((m) => ({ machineId: m.machineId, label: m.label, updatedAt: m.updatedAt, source: m.source, stale: Date.now() - m.updatedAt > machinesMod.MACHINE_STALE_MS })),
+        providers: machinesMod.combineMachineQuotas([local, ...remote], { staleMs: machinesMod.MACHINE_STALE_MS }),
+      };
+    } catch { return { machines: [], providers: {} }; }
+  }
+  const machinesReady = accountMod().then((m) => { machinesMod = m; }).catch(() => {});
+  const fetchFn = () => (typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch);
   const plugins = lazy(async () => (await import("./plugins.mjs")).createPluginRegistry({ dataDir }));
   const adblockFile = path.join(dataDir, "adblock.json");
   const adblock = lazy(async () => {
@@ -95,13 +334,26 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   let remoteGateway = null; // createRemoteGatewayServer instance once started (close() stops it without importing)
   const remote = lazy(async () => {
     const m = await import("./remote_gateway.mjs");
-    return {
+    const r = {
       m,
       pairing: m.createPairingManager(),
       devices: m.createDeviceTokenStore({ dataDir }),
       approvals: m.createCommandApprovalStore(),
       audit: m.createAuditLogger(path.join(dataDir, "remote_audit.jsonl")),
+      webPush: createWebPushConfig(dataDir),
     };
+    // v2.4: every desktop permission card also becomes a SHA-256-bound single-use approval ticket (retired the moment
+    // the desktop resolves the card), so a paired phone with the approve scope resolves the SAME card.
+    const o = orch();
+    if (o && typeof o.onPermissionChange === "function" && !unsubPermissions) {
+      unsubPermissions = o.onPermissionChange((evt) => {
+        try {
+          if (evt?.type === "offered" && evt.permission?.status === "pending") issueTicket(r, evt.threadId, evt.messageId, evt.permission);
+          else if (evt?.type === "resolved") retireCard(r, evt.messageId, evt.status);
+        } catch { /* a ticket problem never breaks the desktop card */ }
+      });
+    }
+    return r;
   });
   const remoteStatus = (r) => {
     const gw = remoteGateway?.isListening() ? remoteGateway.status() : null;
@@ -114,7 +366,182 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     };
   };
   const publicDevice = (d) => ({ id: d.deviceId, label: d.label, createdAt: d.createdAt, permissions: [...(d.scopes || [])], revoked: !!d.revokedAt });
-  const peers = lazy(async () => { const m = await import("./peer_collab.mjs"); return { m, registry: m.createPeerProjectRegistry({ dataDir }) }; });
+  const orch = () => live(orchestrator);
+  const sched = () => live(scheduler);
+
+  // ---- v2.4 permission card <-> remote approval ticket bridge (docs/V2_REMOTE_SECURITY_SPEC.md §5)
+  let unsubPermissions = null;
+  const permTickets = new Map(); // ticketId -> { threadId, messageId, spec }
+  const ticketByCard = new Map(); // permission card messageId -> ticketId
+  function permissionSpec(threadId, messageId, perm) {
+    const th = store?.getThread?.(threadId);
+    const proj = th?.projectId ? store?.getProject?.(th.projectId) : null;
+    return {
+      command: "hivemind-permission",
+      args: [shortText(String(perm?.kind ?? ""), 40) || "permission", shortText(perm?.label, 160) || "Permission request", `thread:${threadId}`, `card:${messageId}`],
+      cwd: shortText(proj?.name, 80) || "chat", // a label, never a local path
+    };
+  }
+  function cardPending(threadId, messageId) {
+    try { return (store?.getMessages?.(threadId) || []).some((m) => m?.id === messageId && m?.meta?.permission?.status === "pending"); } catch { return false; }
+  }
+  function issueTicket(r, threadId, messageId, perm) {
+    if (typeof threadId !== "string" || typeof messageId !== "string" || ticketByCard.has(messageId)) return null;
+    const spec = permissionSpec(threadId, messageId, perm);
+    const t = r.approvals.create({ ...spec, reason: shortText(perm?.detail || perm?.label, 400) });
+    permTickets.set(t.id, { threadId, messageId, spec });
+    ticketByCard.set(messageId, t.id);
+    return t;
+  }
+  function retireCard(r, messageId, status) {
+    const id = ticketByCard.get(messageId);
+    if (!id) return;
+    ticketByCard.delete(messageId);
+    permTickets.delete(id);
+    const t = r.approvals.get(id);
+    if (t?.status === "pending") r.approvals.decide(id, { decision: status === "allowed" ? "approve" : "deny", deviceId: "desktop", binding: t.binding });
+  }
+  /** Retire tickets whose card was resolved / deleted; re-issue a fresh ticket when a still-pending card's ticket expired. */
+  function refreshTickets(r) {
+    const pendingIds = new Set(r.approvals.listPending().map((t) => t.id));
+    for (const [messageId, id] of [...ticketByCard]) {
+      const link = permTickets.get(id);
+      if (!link || !cardPending(link.threadId, messageId)) { retireCard(r, messageId, "denied"); continue; }
+      if (!pendingIds.has(id)) {
+        ticketByCard.delete(messageId); permTickets.delete(id);
+        const perm = (store?.getMessages?.(link.threadId) || []).find((m) => m?.id === messageId)?.meta?.permission;
+        if (perm) issueTicket(r, link.threadId, messageId, perm);
+      }
+    }
+  }
+  /** Cards offered before the remote module loaded (bounded scan of the most recently updated threads). */
+  function scanPendingPermissions(r) {
+    const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => t && typeof t.id === "string")
+      .slice().sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)).slice(0, 100);
+    for (const t of threads) {
+      let msgs = [];
+      try { msgs = store.getMessages?.(t.id) || []; } catch { msgs = []; }
+      for (const m of msgs.slice(-40)) if (m?.meta?.permission?.status === "pending" && !ticketByCard.has(m.id)) issueTicket(r, t.id, m.id, m.meta.permission);
+    }
+    refreshTickets(r);
+  }
+  /** Apply an approve / deny decision on the exact desktop card the ticket was issued for (consumed exactly once). */
+  async function applyTicketDecision(r, ticket, decision, deviceId) {
+    const link = permTickets.get(ticket?.id);
+    if (!link) return { ok: false, reason: "not_linked" };
+    permTickets.delete(ticket.id);
+    ticketByCard.delete(link.messageId);
+    const o = orch();
+    if (!o?.respondPermission) return { ok: false, reason: "not_available" };
+    if (decision === "approve") {
+      const c = r.approvals.consume(ticket.id, link.spec); // spec §5: the executor consumes with the exact bound command
+      r.audit.log("command_consumed", { ticketId: ticket.id, deviceId, ok: c.ok, reason: c.ok ? undefined : c.reason });
+      if (!c.ok) return { ok: false, reason: c.reason };
+    }
+    try {
+      await o.respondPermission(link.threadId, link.messageId, decision === "approve" ? "once" : "deny");
+      return { ok: true };
+    } catch (e) { return { ok: false, reason: shortText(String(e?.message || e), 80) || "failed" }; }
+  }
+  async function answerQuestion({ id, answer }) {
+    const o = orch();
+    if (!o?.respondQuestions) return { ok: false, reason: "not_available" };
+    const hit = pendingQuestionCards(store, { maxThreads: 200 }).find((x) => x.card.id === id);
+    if (!hit) return { ok: false, reason: "not_found" };
+    const text = String(answer ?? "").replace(/\s+/g, " ").trim().slice(0, 4000);
+    if (!text) return { ok: false, reason: "invalid_answer" };
+    const answers = hit.card.items.map((q, i) => {
+      if (i !== 0) return {};
+      return Array.isArray(q.options) && q.options.includes(text) ? { selected: [text] } : { other: text };
+    });
+    try { await o.respondQuestions(hit.threadId, hit.messageId, { answers }); return { ok: true }; } catch (e) { return { ok: false, reason: shortText(String(e?.message || e), 80) || "failed" }; }
+  }
+  async function stopBee({ id }) {
+    const o = orch();
+    if (!o?.stopWorker) return { ok: false, reason: "not_available" };
+    const bee = (Array.isArray(store?.state?.workers) ? store.state.workers : []).find((w) => w?.id === id && w.status === "working" && w.role !== "queen");
+    if (!bee) return { ok: false, reason: "not_found" };
+    try {
+      const res = await o.stopWorker(id, { reason: "remote" });
+      return res?.ok === false ? { ok: false, reason: "stop_failed" } : { ok: true };
+    } catch { return { ok: false, reason: "stop_failed" }; }
+  }
+
+  // ---- v2.4 saved workflow runs (orchestrator submitMessage) + schedules (the ONE scheduler.mjs engine)
+  let runTracker = null;
+  function ensureRunTracker() {
+    if (runTracker || closed) return;
+    runTracker = setInterval(() => { settleRuns().catch(() => {}); }, WORKFLOW_RUN_TRACK_MS);
+    runTracker.unref?.();
+  }
+  /** Settle running runs: done once the run's thread is idle with an empty queue; failed on timeout / app restart. */
+  async function settleRuns(now = Date.now()) {
+    const wf = await workflows();
+    const running = wf.store.runningRuns();
+    if (!running.length) { if (runTracker) { clearInterval(runTracker); runTracker = null; } return 0; }
+    const o = orch();
+    let settled = 0;
+    for (const r of running) {
+      let status = null; let summary = "";
+      if (r.startedAt < bootAt) { status = "failed"; summary = "interrupted: Hivemind restarted before this run finished"; }
+      else if (now - r.startedAt > WORKFLOW_RUN_MAX_MS) { status = "failed"; summary = "timed out"; }
+      else if (r.threadId && o && now - r.startedAt >= 1500) {
+        const busy = Boolean(o.isThreadBusy?.(r.threadId)) || Number(o.activeWorkerCount?.(r.threadId) || 0) > 0;
+        const queued = (o.listQueue?.(r.threadId) || []).length;
+        if (!busy && !queued) { status = "done"; summary = `${r.stepCount} step${r.stepCount === 1 ? "" : "s"} finished in the run's chat`; }
+      }
+      if (status) { try { wf.store.finishRun(r.id, { status, summary }); settled++; } catch { /* already finished */ } }
+    }
+    return settled;
+  }
+  async function runWorkflow(workflowId, { trigger = "manual", threadId = null, values = {} } = {}) {
+    const wf = await workflows();
+    if (!wf.store.get(workflowId)) return { ok: false, status: 404, error: "workflow not found" };
+    const o = orch();
+    if (!o?.submitMessage || !store?.addThread) return { ok: false, status: 409, error: "workflow runs need the desktop orchestrator" };
+    if (threadId !== null && threadId !== undefined && threadId !== "" && !store.getThread?.(threadId)) return { ok: false, status: 404, error: "thread not found" };
+    const r = await wf.m.executeWorkflowRun({
+      store: wf.store, workflowId, threadId: threadId || null, values, trigger,
+      createThread: (t) => store.addThread(t),
+      submitMessage: (tid, payload) => {
+        const sub = o.submitMessage(tid, payload);
+        if (sub?.error) throw new Error(String(sub.error));
+        return sub;
+      },
+    });
+    if (r.ok) ensureRunTracker();
+    return r;
+  }
+  const linkedTask = (workflowId) => { const s = sched(); return s ? s.list().find((t) => t.workflowId === workflowId) || null : null; };
+  function decorateWorkflow(wf, w) {
+    const t = linkedTask(w.id);
+    const last = wf.store.listRuns({ workflowId: w.id, limit: 1 })[0] || null;
+    return {
+      ...w,
+      scheduledTask: t ? { id: t.id, enabled: t.enabled === true, nextRunAt: t.nextRunAt ?? null, schedule: t.schedule, running: t.running === true, lastStatus: t.lastStatus ?? null } : null,
+      lastRun: last ? { id: last.id, status: last.status, trigger: last.trigger, threadId: last.threadId ?? null, startedAt: last.startedAt, finishedAt: last.finishedAt, summary: last.summary || "" } : null,
+    };
+  }
+  /** Create / update / remove the scheduled task that runs this workflow (visible + manageable in the Scheduled panel). */
+  function linkSchedule(wf, w, raw, { enabled } = {}) {
+    const s = sched();
+    if (!s) throw httpError(409, "the scheduler is not available");
+    const existing = linkedTask(w.id);
+    const remove = raw === null || raw?.remove === true || raw?.kind === "manual" || raw?.kind === "off";
+    if (remove) { if (existing) s.remove(existing.id); return null; }
+    const schedule = raw === undefined ? null : wf.m.toSchedulerSchedule(raw);
+    const on = typeof enabled === "boolean" ? enabled : typeof raw?.enabled === "boolean" ? raw.enabled : (existing ? existing.enabled !== false : true);
+    const projectId = w.projectId && store?.getProject?.(w.projectId) ? w.projectId : null;
+    const base = { title: `Workflow: ${w.name}`.slice(0, 120), prompt: `Runs the saved workflow "${w.name}" (${w.steps.length} step${w.steps.length === 1 ? "" : "s"}).`, workflowId: w.id, projectId };
+    if (existing) return s.update(existing.id, { ...base, ...(schedule ? { schedule } : {}), enabled: on });
+    if (!schedule) throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
+    return s.create({ ...base, schedule, enabled: on });
+  }
+  const peers = lazy(async () => { const m = await import("./peer_collab.mjs"); return { m, registry: m.createPeerProjectRegistry({ dataDir }), sync: m.createPeerSyncState({ dataDir }) }; });
+  // v2.4 Wave C2 (RMT-03): the opt-in peer listener exists ONLY after the user starts it (POST /api/v2/peers/sync/start).
+  let peerServer = null;
+  const peerLabel = () => shortText(String(store?.state?.settings?.machineLabel || ""), 40) || "Hivemind peer";
+  const peerSyncView = (pc) => ({ listener: peerServer ? peerServer.status() : { listening: false, host: null, port: null, lan: false, url: null, lanUrls: [] }, ...pc.sync.view() });
   const dbStore = lazy(() => import("./db_store.mjs"));
 
   const body = (req, limit = 64 * 1024) => readBody(req, limit);
@@ -137,12 +564,59 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     // ---- workflows
     if (p === "/api/v2/workflows") {
       const wf = await workflows();
-      if (m === "GET") return ok(res, { workflows: wf.store.list({ projectId: url.searchParams.get("projectId") || null }) });
-      if (m === "POST") return ok(res, { workflow: wf.store.create(await body(req)) }, 201);
+      if (m === "GET") return ok(res, { workflows: wf.store.list({ projectId: url.searchParams.get("projectId") || null }).map((w) => decorateWorkflow(wf, w)) });
+      if (m === "POST") {
+        const b = await body(req);
+        const { schedule, ...def } = b && typeof b === "object" ? b : {};
+        const wants = schedule !== undefined && schedule !== null && schedule?.kind !== "manual" && schedule?.kind !== "off" && schedule?.enabled !== false;
+        if (wants) wf.m.toSchedulerSchedule(schedule); // validate before anything is saved
+        const created = wf.store.create(def);
+        if (wants) {
+          try { linkSchedule(wf, created, schedule); } catch (e) { wf.store.delete(created.id); throw e; }
+        }
+        return ok(res, { workflow: decorateWorkflow(wf, created) }, 201);
+      }
     }
     if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}$`).exec(p)) && m === "DELETE") {
-      if (!(await workflows()).store.delete(mt[1])) throw httpError(404, "workflow not found");
+      const wf = await workflows();
+      if (!wf.store.get(mt[1])) throw httpError(404, "workflow not found");
+      const t = linkedTask(mt[1]);
+      if (t) sched().remove(t.id); // its schedule goes with it (a running task refuses with 409 and nothing is deleted)
+      wf.store.delete(mt[1]);
       return ok(res, { ok: true });
+    }
+    if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}$`).exec(p)) && m === "POST") { // v2.4: edit
+      const wf = await workflows();
+      if (!wf.store.get(mt[1])) throw httpError(404, "workflow not found");
+      const b = await body(req);
+      const { schedule, ...patch } = b && typeof b === "object" ? b : {};
+      const removing = schedule === null || schedule?.kind === "manual" || schedule?.kind === "off" || schedule?.remove === true;
+      if (schedule !== undefined && !removing) wf.m.toSchedulerSchedule(schedule);
+      const updated = Object.keys(patch).length ? wf.store.update(mt[1], patch) : wf.store.get(mt[1]);
+      if (schedule !== undefined) { if (removing || linkedTask(updated.id) || schedule?.enabled !== false) linkSchedule(wf, updated, schedule); }
+      else if (linkedTask(updated.id) && (patch.name !== undefined || patch.steps !== undefined)) linkSchedule(wf, updated, undefined); // refresh its title
+      return ok(res, { workflow: decorateWorkflow(wf, updated) });
+    }
+    if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}/run$`).exec(p)) && m === "POST") {
+      const b = await body(req);
+      const r = await runWorkflow(mt[1], { trigger: "manual", threadId: typeof b?.threadId === "string" ? b.threadId : null, values: b?.values && typeof b.values === "object" ? b.values : {} });
+      if (r.status === 404 || r.status === 409) throw httpError(r.status, r.error);
+      return ok(res, r.ok ? { ok: true, run: r.run, threadId: r.threadId, ...(r.duplicate ? { duplicate: true } : {}) } : { ok: false, error: r.error, run: r.run ?? null, threadId: r.threadId ?? null }, r.ok ? 200 : 400);
+    }
+    if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}/runs$`).exec(p)) && m === "GET") {
+      const wf = await workflows();
+      if (!wf.store.get(mt[1])) throw httpError(404, "workflow not found");
+      return ok(res, { runs: wf.store.listRuns({ workflowId: mt[1], limit: Math.min(Number(url.searchParams.get("limit")) || 20, 200) }) });
+    }
+    if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}/schedule$`).exec(p)) && m === "POST") {
+      const wf = await workflows();
+      const w = wf.store.get(mt[1]);
+      if (!w) throw httpError(404, "workflow not found");
+      const b = await body(req);
+      const raw = b?.remove === true ? null : b?.schedule;
+      if (raw === undefined && !linkedTask(w.id)) throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
+      const task = linkSchedule(wf, w, raw, { enabled: typeof b?.enabled === "boolean" ? b.enabled : undefined });
+      return ok(res, { ok: true, task, workflow: decorateWorkflow(wf, w) });
     }
     if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}/expand$`).exec(p)) && m === "POST") {
       const wf = await workflows();
@@ -158,13 +632,26 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       const b = await body(req);
       const wt = b?.worktreePath;
       if (isUnc(wt)) throw httpError(400, "UNC worktree paths are not allowed");
-      const cmdError = (await import("./worktree_preview.mjs")).validatePreviewCommand(b?.cmd, b?.args ?? []);
-      if (cmdError) throw httpError(400, cmdError);
+      const wp = await import("./worktree_preview.mjs");
+      const noCmd = b?.cmd === undefined || b?.cmd === null || b?.cmd === "";
+      if (!noCmd) { const cmdError = wp.validatePreviewCommand(b?.cmd, b?.args ?? []); if (cmdError) throw httpError(400, cmdError); }
       if (typeof wt !== "string" || !path.isAbsolute(wt) || !fs.existsSync(wt) || !fs.statSync(wt).isDirectory()) {
         throw httpError(400, "worktreePath must be an existing absolute local folder");
       }
-      const out = await (await previews()).start({ id: b.id, worktreePath: wt, cmd: b.cmd, args: b.args ?? [], portEnvVar: b.portEnvVar ?? "PORT", readyTimeoutMs: b.readyTimeoutMs });
-      return ok(res, out, out?.status === "failed" ? 400 : 200);
+      // v2.4: no cmd -> the worktree's own allowlisted `npm run dev|start|preview|serve` script (validated again)
+      const auto = noCmd ? wp.detectPreviewCommand(wt) : null;
+      if (noCmd && !auto) throw httpError(400, "no dev / start / preview / serve script found in this worktree's package.json");
+      const cmd = auto ? auto.cmd : b.cmd;
+      const args = auto ? auto.args : (b.args ?? []);
+      const cmdError = wp.validatePreviewCommand(cmd, args);
+      if (cmdError) throw httpError(400, cmdError);
+      const out = await (await previews()).start({ id: b.id, worktreePath: wt, cmd, args, portEnvVar: b.portEnvVar ?? "PORT", readyTimeoutMs: b.readyTimeoutMs ?? (auto ? 45_000 : undefined) });
+      return ok(res, { ...out, ...(auto ? { script: auto.script } : {}) }, out?.status === "failed" ? 400 : 200);
+    }
+    if (m === "POST" && p === "/api/v2/previews/stop") { // v2.4: body form of /api/v2/previews/:id/stop
+      const b = await body(req, 1024);
+      if (typeof b?.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(b.id)) throw httpError(400, "id is required");
+      return ok(res, await (await previews()).stop(b.id));
     }
     if ((mt = new RegExp(`^/api/v2/previews/${ID_SEG}/stop$`).exec(p)) && m === "POST") {
       await body(req, 1024);
@@ -197,13 +684,47 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       const parsed = bp.parseBatchCommand(String(b?.text ?? ""));
       if (!parsed) throw httpError(400, "text must start with /batch");
       const wave = bp.buildBatchWave({ template: parsed.template, targets: parsed.targets, baseBranch: b?.baseBranch || "main", role: b?.role || "code", type: b?.type || "code", model: b?.model ?? null });
-      return ok(res, { preview: true, executed: false, ...wave });
+      // v2.4 Wave C1: the provider each sub-task would get right now (Model Controls order, SAVE / caps respected) —
+      // a prediction for the Preview card only; the real pick still happens at dispatch.
+      let providers = null;
+      const o = orch();
+      if (o?.routerState) {
+        try {
+          const { pickForTask } = await import("./router.mjs");
+          const st = await o.routerState();
+          const label = (pid) => shortText(String(st?.providers?.[pid]?.label || st?.providers?.[pid]?.name || pid || ""), 60);
+          const pickOf = (type) => { const r = pickForTask(type, st, {}); return r?.ok ? { providerId: r.providerId, label: label(r.providerId) } : { providerId: null, label: "", blocked: shortText(String(r?.reason || "no eligible model"), 120) }; };
+          providers = { items: wave.items.map((it) => pickOf(it.type)), integration: pickOf(wave.integrationStep.type) };
+        } catch { providers = null; }
+      }
+      return ok(res, { preview: true, executed: false, ...wave, ...(providers ? { providers } : {}) });
     }
 
     // ---- CLI watcher
     if (m === "GET" && p === "/api/v2/cli-watcher/status") {
       const w = await cliWatcher();
-      return ok(res, { autoUpdateEnabled: w.autoUpdateEnabled, clis: w.status() });
+      return ok(res, { autoUpdateEnabled: w.autoUpdateEnabled, lastAutoCheckAt: w.lastAutoCheckAt, autoCheckScheduled: w.autoTimerRunning, clis: w.status() });
+    }
+    if (m === "POST" && p === "/api/v2/cli-watcher/config") { // v2.4: the persisted opt-in toggle (default off)
+      const b = await body(req, 1024);
+      if (typeof b?.autoUpdateEnabled !== "boolean") throw httpError(400, "autoUpdateEnabled must be true or false");
+      const w = await cliWatcher();
+      w.setAutoUpdate(b.autoUpdateEnabled);
+      return ok(res, { ok: true, autoUpdateEnabled: w.autoUpdateEnabled, clis: w.status() });
+    }
+    if ((mt = new RegExp(`^/api/v2/cli-watcher/${ID_SEG}/check$`).exec(p)) && m === "POST") { // v2.4: Check Now
+      await body(req, 1024);
+      const w = await cliWatcher();
+      const probe = await w.probeCli(mt[1]);
+      const latest = probe.version ? await w.checkLatest(mt[1]) : null;
+      return ok(res, { ok: true, cliId: mt[1], installed: Boolean(probe.version), version: probe.version, latestVersion: latest, cli: w.status()[mt[1]] });
+    }
+    if ((mt = new RegExp(`^/api/v2/cli-watcher/${ID_SEG}/update$`).exec(p)) && m === "POST") { // v2.4: Update Now (manual)
+      await body(req, 1024);
+      const w = await cliWatcher();
+      const r = await w.updateCli(mt[1], { forceManual: true, activeWorkerClis: activeClis() });
+      if (!r.ok) throw httpError(409, r.reason || "update refused");
+      return ok(res, { ...r, cli: w.status()[mt[1]] });
     }
     if ((mt = new RegExp(`^/api/v2/cli-watcher/${ID_SEG}/pin$`).exec(p)) && m === "POST") {
       const b = await body(req, 4 * 1024);
@@ -215,12 +736,69 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     // ---- account pool (metadata only — never tokens)
     if (p === "/api/v2/accounts") {
       const a = await accounts();
-      if (m === "GET") return ok(res, { accounts: a.list({ provider: url.searchParams.get("provider") || undefined }) });
+      if (m === "GET") {
+        const am = await accountMod(); await machinesReady;
+        const usage = typeof a.usage === "function" ? a.usage() : {};
+        const list = a.list({ provider: url.searchParams.get("provider") || undefined }).map((x) => {
+          const u = usage[x.id];
+          return { ...x, headroom: am.accountHeadroom(u), runs: Number(u?.runs) || 0, limitedUntil: Number(u?.limitedUntil) > Date.now() ? u.limitedUntil : null };
+        });
+        const policy = Object.fromEntries(am.ACCOUNT_PROVIDERS.map((pr) => [pr, a.getPolicy(pr)]));
+        return ok(res, { accounts: list, providers: [...am.ACCOUNT_PROVIDERS], policy, machineQuotas: machineQuotas() });
+      }
       if (m === "POST") {
         const b = await body(req, 8 * 1024);
-        if (isUnc(b?.configDir)) throw httpError(400, "configDir must be a local folder (UNC/network paths are not allowed)");
-        return ok(res, { account: a.add({ provider: b?.provider, label: b?.label, configDir: b?.configDir }) }, 201);
+        const rawDir = b?.configDir ?? b?.folder; // `folder` = the Options "Custom config folder" box
+        if (isUnc(rawDir)) throw httpError(400, "configDir must be a local folder (UNC/network paths are not allowed)");
+        let configDir = typeof rawDir === "string" && rawDir.trim() ? rawDir.trim() : null;
+        if (!configDir) { // v2.4 Wave C2: no custom folder -> a fresh isolated one under <dataDir>/accounts (sign in there once)
+          const am = await accountMod();
+          if (!am.isValidProvider(b?.provider)) throw httpError(400, `unknown provider: ${shortText(String(b?.provider ?? ""), 40)}`);
+          configDir = path.join(dataDir, "accounts", `${b.provider}-${crypto.randomBytes(5).toString("hex")}`);
+        }
+        const account = a.add({ provider: b?.provider, label: b?.label, configDir });
+        try { fs.mkdirSync(account.configDir, { recursive: true }); } catch { /* the CLI creates it on first sign-in */ }
+        return ok(res, { account }, 201);
       }
+    }
+    if (m === "POST" && p === "/api/v2/accounts/policy") { // explicit per-provider opt-in (autoRotate needs tosAcknowledged)
+      const b = await body(req, 1024);
+      const a = await accounts();
+      return ok(res, { ok: true, provider: b?.provider, policy: a.setPolicy(b?.provider, { autoRotate: b?.autoRotate === true, tosAcknowledged: b?.tosAcknowledged === true }) });
+    }
+    // ---- v2.4 Wave C2 extra CLIs (Cursor CLI / Grok Build): honest install / version / sign-in status from discovery
+    if (m === "GET" && p === "/api/v2/extra-clis") {
+      const disc = await import("./discovery.mjs");
+      let d = null;
+      try { d = typeof getDiscovery === "function" ? await getDiscovery({ force: url.searchParams.get("refresh") === "1" }) : null; } catch { d = null; }
+      const extra = d?.extraClis || await disc.discoverExtraClis({});
+      return ok(res, { clis: disc.extraCliStatus(extra) });
+    }
+    // ---- v2.4 Wave C2 multi-machine quota pooling (non-secret snapshots only)
+    if (m === "GET" && p === "/api/v2/accounts/machines/export") { await machinesReady; return ok(res, { snapshot: localSnapshot() }); }
+    if (m === "POST" && p === "/api/v2/accounts/machines/sync") {
+      const b = await body(req, 32 * 1024);
+      await machinesReady;
+      const ms = machines();
+      if (b?.snapshot !== undefined) return ok(res, { ok: true, machine: ms.upsert(b.snapshot, { source: "import" }), machineQuotas: machineQuotas() });
+      // Pull: a paired machine's read-only GET /remote/status (Remote Companion listener) with a device token it issued.
+      const pm = await import("./peer_collab.mjs");
+      const origin = pm.cleanPeerUrl(b?.peerUrl);
+      if (!origin) throw httpError(400, "send { snapshot } or { peerUrl: http(s)://host:port, deviceToken }");
+      if (typeof b?.deviceToken !== "string" || !/^[A-Za-z0-9._~+/=-]{16,300}$/.test(b.deviceToken)) throw httpError(400, "deviceToken is required to read a paired machine's status");
+      let r;
+      try { r = await fetchFn()(`${origin}/remote/status`, { headers: { authorization: `Bearer ${b.deviceToken}`, accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(6000) }); } catch { throw httpError(409, "could not reach that machine"); }
+      const text = (await r.text()).slice(0, 64 * 1024);
+      if (!r.ok) throw httpError(409, `that machine answered HTTP ${r.status}`);
+      let j = null;
+      try { j = JSON.parse(text); } catch { j = null; }
+      if (!j?.quotas) throw httpError(409, "that machine did not share a quota snapshot (update Hivemind there)");
+      return ok(res, { ok: true, machine: ms.upsert(j.quotas, { source: "peer", peerUrl: origin }), machineQuotas: machineQuotas() });
+    }
+    if ((mt = new RegExp(`^/api/v2/accounts/machines/${ID_SEG}$`).exec(p)) && m === "DELETE") {
+      await machinesReady;
+      if (!machines().remove(mt[1])) throw httpError(404, "machine not found");
+      return ok(res, { ok: true, machineQuotas: machineQuotas() });
     }
     if ((mt = new RegExp(`^/api/v2/accounts/${ID_SEG}$`).exec(p)) && m === "DELETE") {
       if (!(await accounts()).remove(mt[1])) throw httpError(404, "account not found");
@@ -237,9 +815,24 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     // ---- plugins (local-only registry)
     if (m === "GET" && p === "/api/v2/plugins") return ok(res, { localOnly: true, plugins: (await plugins()).list() });
     if (m === "POST" && p === "/api/v2/plugins/install") {
-      const b = await body(req, 8 * 1024);
+      // v2.4 Wave C2: { manifest, files } (Install Plugin in Options) or { srcDir } (a local folder) -> <dataDir>/plugins-v2
+      const b = await body(req, PLUGIN_INSTALL_MAX_BODY);
+      if (b?.manifest !== undefined) return ok(res, { plugin: (await plugins()).installFromManifest(b.manifest, b?.files ?? {}, { source: "json" }) }, 201);
       if (isUnc(b?.srcDir)) throw httpError(400, "network/UNC plugin sources are not allowed");
-      return ok(res, { plugin: (await plugins()).installFromDir(b?.srcDir, { source: "local" }) }, 201);
+      if (typeof b?.srcDir !== "string" || !path.isAbsolute(b.srcDir)) throw httpError(400, "send { manifest, files } or an absolute local { srcDir }");
+      return ok(res, { plugin: (await plugins()).installFromDir(b.srcDir, { source: "local" }) }, 201);
+    }
+    if ((mt = new RegExp(`^/api/v2/plugins/${ID_SEG}/reload$`).exec(p)) && m === "POST") {
+      await body(req, 1024);
+      return ok(res, { plugin: (await plugins()).reload(mt[1]) });
+    }
+    if ((mt = new RegExp(`^/api/v2/plugins/${ID_SEG}/frame-url$`).exec(p)) && m === "POST") {
+      await body(req, 1024);
+      const rec = (await plugins()).get(mt[1]);
+      if (!rec) throw httpError(404, "plugin not found");
+      if (!rec.enabled) throw httpError(409, "enable the plugin first");
+      const tok = typeof pluginFrameToken === "function" ? pluginFrameToken(rec.id) : "";
+      return ok(res, { url: `/api/plugins/frame?${new URLSearchParams({ id: rec.id, ...(tok ? { token: tok } : {}) })}` });
     }
     if ((mt = new RegExp(`^/api/v2/plugins/${ID_SEG}/approve$`).exec(p)) && m === "POST") {
       const b = await body(req, 8 * 1024);
@@ -318,8 +911,16 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       const lan = b?.lan === true;
       const port = b?.port === undefined || b?.port === null || b?.port === "" ? 0 : Number(b.port);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw httpError(400, "port must be an integer 0-65535");
+      scanPendingPermissions(r);
       remoteGateway ||= r.m.createRemoteGatewayServer({
-        pinManager: r.pairing, deviceStore: r.devices, approvalStore: r.approvals, auditLog: r.audit, stateProvider: remoteStateProvider(store),
+        pinManager: r.pairing, deviceStore: r.devices, auditLog: r.audit,
+        // the phone's approval list refreshes ticket <-> card links first (resolved cards retired, expired tickets re-issued)
+        approvalStore: { ...r.approvals, listPending: () => { refreshTickets(r); return r.approvals.listPending(); } },
+        stateProvider: remoteStateProvider(store, { webPush: () => r.webPush.view(), quotaSnapshot: () => (machinesMod ? localSnapshot() : null) }),
+        onApprove: (ticket, { deviceId }) => applyTicketDecision(r, ticket, "approve", deviceId),
+        onDeny: (ticket, { deviceId }) => applyTicketDecision(r, ticket, "deny", deviceId),
+        onAnswer: (a) => answerQuestion(a),
+        onStop: (a) => stopBee(a),
       });
       const gw = remoteGateway;
       const alreadyRunning = gw.isListening();
@@ -360,10 +961,86 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       r.audit.log("device_token_revoked", { deviceId: mt[1] });
       return ok(res, { ok: true });
     }
-    if (m === "GET" && p === "/api/v2/remote/approvals") return ok(res, { approvals: (await remote()).approvals.listPending() });
+    if (m === "GET" && p === "/api/v2/remote/approvals") {
+      const r = await remote();
+      scanPendingPermissions(r);
+      return ok(res, { approvals: r.approvals.listPending() });
+    }
+    // v2.4: desktop Approve / Deny on a ticket resolves the same permission card a paired phone would (and vice versa)
+    if ((mt = new RegExp(`^/api/v2/remote/approvals/${ID_SEG}/decide$`).exec(p)) && m === "POST") {
+      const b = await body(req, 1024);
+      const decision = b?.decision === "approve" ? "approve" : b?.decision === "deny" ? "deny" : null;
+      if (!decision) throw httpError(400, "decision must be approve or deny");
+      const r = await remote();
+      refreshTickets(r);
+      const t = r.approvals.get(mt[1]);
+      if (!t) throw httpError(404, "approval not found");
+      const d = r.approvals.decide(mt[1], { decision, deviceId: "desktop", binding: t.binding });
+      r.audit.log("command_decision", { deviceId: "desktop", ticketId: mt[1], decision, ok: d.ok, reason: d.ok ? undefined : d.reason });
+      if (!d.ok) throw httpError(409, d.reason);
+      const applied = await applyTicketDecision(r, d.ticket, decision, "desktop");
+      return ok(res, { ok: true, status: d.ticket.status, applied: applied.ok, ...(applied.ok ? {} : { reason: applied.reason }), approvals: r.approvals.listPending() });
+    }
+    // v2.4 Opt-in Web Push (§6): off by default; never returns the VAPID private key or subscription secrets
+    if (p === "/api/v2/remote/web-push/config") {
+      const r = await remote();
+      if (m === "GET") return ok(res, r.webPush.view());
+      if (m === "POST") return ok(res, r.webPush.update(await body(req, 8 * 1024)));
+    }
 
     // ---- peer collaboration
-    if (m === "GET" && p === "/api/v2/peers") return ok(res, { peers: (await peers()).registry.listPeers({ projectId: url.searchParams.get("projectId") ?? undefined }) });
+    if (m === "GET" && p === "/api/v2/peers") {
+      const pc = await peers();
+      return ok(res, { peers: pc.registry.listPeers({ projectId: url.searchParams.get("projectId") ?? undefined }), sync: peerSyncView(pc) });
+    }
+    // v2.4 Wave C2 (RMT-03) opt-in LAN peer sync — every one of these is an explicit user action
+    if (m === "POST" && p.startsWith("/api/v2/peers/sync/")) {
+      const b = await body(req, 48 * 1024);
+      const pc = await peers();
+      const act = p.slice("/api/v2/peers/sync/".length);
+      if (act === "start") {
+        const port = b?.port === undefined || b?.port === null || b?.port === "" ? 0 : Number(b.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw httpError(400, "port must be an integer 0-65535");
+        peerServer ||= pc.m.createPeerSyncServer({ state: pc.sync, label: peerLabel() });
+        const srv = peerServer;
+        try { await srv.start({ lan: b?.lan === true, port }); } catch (e) {
+          if (peerServer === srv) peerServer = null;
+          throw httpError(409, e?.code === "EADDRINUSE" ? "that port is already in use" : "could not start the peer listener");
+        }
+        return ok(res, { ok: true, ...peerSyncView(pc) });
+      }
+      if (act === "stop") { const srv = peerServer; peerServer = null; if (srv) await srv.stop(); return ok(res, { ok: true, ...peerSyncView(pc) }); }
+      if (act === "invite") {
+        if (!peerServer?.isListening()) throw httpError(409, "start the peer listener before creating an invite");
+        const inv = pc.sync.createInvite();
+        return ok(res, { ok: true, code: inv.code, expiresAt: inv.expiresAt, ...peerSyncView(pc) }); // the code is returned once, here only
+      }
+      if (act === "join") {
+        const r = await pc.m.joinPeer(pc.sync, { url: b?.url, code: b?.code, label: peerLabel() }, { fetchImpl: fetchFn() });
+        return ok(res, { ok: true, remoteId: r.remoteId, ...peerSyncView(pc) });
+      }
+      if (act === "share") {
+        let item;
+        if (b?.kind === "plan") {
+          const pid = typeof b?.projectId === "string" && b.projectId ? b.projectId : store?.state?.activeProjectId;
+          const plan = typeof readPlanned === "function" && pid ? readPlanned(pid) : null;
+          if (!plan || !String(plan.text || "").trim()) throw httpError(404, "the active project has no plan (planned.md) to share");
+          item = pc.sync.share({ id: `plan_${String(plan.projectId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "active"}`, kind: "plan", title: `Plan: ${shortText(plan.projectName, 100)}`, body: plan.text });
+        } else item = pc.sync.share({ kind: b?.kind, title: b?.title, body: b?.body });
+        return ok(res, { ok: true, item, ...peerSyncView(pc) });
+      }
+      if (act === "unshare") { if (!pc.sync.unshare(String(b?.id ?? ""))) throw httpError(404, "shared item not found"); return ok(res, { ok: true, ...peerSyncView(pc) }); }
+      if (act === "now") {
+        const r = await pc.m.syncWithPeer(pc.sync, String(b?.remoteId ?? ""), { fetchImpl: fetchFn(), label: peerLabel() });
+        return ok(res, { ok: true, receivedCount: r.received, pushedCount: r.pushed, ...peerSyncView(pc) });
+      }
+      if (act === "revoke") {
+        const done = b?.remoteId ? pc.sync.removeRemote(String(b.remoteId)) : pc.sync.revokePeer(String(b?.peerId ?? ""));
+        if (!done) throw httpError(404, "peer not found");
+        return ok(res, { ok: true, ...peerSyncView(pc) });
+      }
+      throw httpError(404, "unknown peer sync action");
+    }
     if (m === "POST" && p === "/api/v2/peers/invite") {
       const b = await body(req, 4 * 1024);
       return ok(res, (await peers()).registry.createInvite({ projectId: b?.projectId, label: b?.label, ttlMs: b?.ttlMs }), 201);
@@ -387,19 +1064,43 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
     try {
       return await route(req, res, url);
     } catch (e) {
-      const status = [400, 404, 409, 413, 415].includes(e?.status) ? e.status : 400;
+      const status = [400, 401, 404, 409, 413, 415].includes(e?.status) ? e.status : 400;
       if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500) });
       return true;
     }
   }
 
+  /** v2.4: background work that must exist without any /api/v2 call: the opt-in CLI auto-update timer (unref'd). */
+  let cliBoot = null;
+  function startBackground({ cliCheckDelayMs = 60_000, cliIntervalMs } = {}) {
+    if (closed || cliBoot) return;
+    cliBoot = setTimeout(() => {
+      cliWatcher().then((w) => { if (!closed) w.startAutoUpdateTimer({ ...(cliIntervalMs ? { intervalMs: cliIntervalMs } : {}), activeWorkerClis: activeClis }); }).catch(() => {});
+    }, Math.max(0, Number(cliCheckDelayMs) || 0));
+    cliBoot.unref?.();
+    workflows().then((wf) => { if (!closed && wf.store.runningRuns().length) ensureRunTracker(); }).catch(() => {});
+  }
+
   async function close() {
     closed = true;
+    if (cliBoot) { clearTimeout(cliBoot); cliBoot = null; }
+    if (cliLoaded) { try { cliLoaded.stopAutoUpdateTimer(); } catch { /* best effort */ } }
+    if (runTracker) { clearInterval(runTracker); runTracker = null; }
+    if (unsubPermissions) { try { unsubPermissions(); } catch { /* best effort */ } unsubPermissions = null; }
     const gw = remoteGateway;
     remoteGateway = null;
     if (gw) { try { await gw.stop(); } catch { /* best effort: never hang shutdown */ } }
     if (previewsLoaded) { try { await previewsLoaded.stopAll(); } catch { /* best effort */ } }
+    const ps = peerServer; // v2.4 Wave C2 (RMT-03): the opt-in peer listener closes every connection on shutdown
+    peerServer = null;
+    if (ps) { try { await ps.stop(); } catch { /* best effort: never hang shutdown */ } }
   }
 
-  return { handle, close };
+  /** v2.4 Wave C2: an enabled plugin's sandboxed frame document (GET /api/plugins/frame in server/index.mjs) or null. */
+  async function pluginFrame(id) {
+    if (closed || typeof id !== "string") return null;
+    try { return (await plugins()).frameDocument(id); } catch { return null; }
+  }
+
+  return { handle, close, startBackground, runWorkflow, settleRuns, machineQuotas, pluginFrame, localSnapshot: () => localSnapshot() };
 }

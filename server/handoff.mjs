@@ -23,7 +23,7 @@ export const HANDOFF_DELAY_MS = 150;
 export const SAFE_HANDOFF_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 /** Windows reserved device names (CON.md, NUL.md, COM1.md ... are not usable file names on Windows). */
 export const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-const SOURCE_LABEL = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+const SOURCE_LABEL = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "GitHub Copilot CLI", aider: "Aider", opencode: "OpenCode" };
 const STEP_MAX = 12;
 const FILES_MAX = 50;
 

@@ -143,7 +143,12 @@ export function computeNextRun(schedule, fromMs) {
  * getProviderPrio(id) -> "burn" | "normal" | "save" | null: a targeted task (e.g. /n) is skipped while its provider is on
  * SAVE unless the task sets overrideSave: true. sleep(ms) is injectable for tests.
  */
-export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now, staggerMs = DEFAULT_STAGGER_MS, getProviderPrio = null, sleep = null, runTimeoutMs = DEFAULT_RUN_TIMEOUT_MS }) {
+/**
+ * v2.4 Wave C1: runWorkflow(workflowId, { trigger, taskId, projectId }) -> { ok, threadId, run, error } runs a saved
+ * workflow linked to a task (task.workflowId). Workflow schedules live HERE as ordinary scheduled tasks, so they show up
+ * and are managed in the Scheduled panel and there is exactly one scheduler daemon.
+ */
+export function createScheduler({ store, dataDir, orchestrator, emit = () => {}, clock = Date.now, staggerMs = DEFAULT_STAGGER_MS, getProviderPrio = null, sleep = null, runTimeoutMs = DEFAULT_RUN_TIMEOUT_MS, runWorkflow = null }) {
   const runLimit = Number.isFinite(runTimeoutMs) && runTimeoutMs > 0 ? runTimeoutMs : DEFAULT_RUN_TIMEOUT_MS;
   const gap = Number.isFinite(staggerMs) && staggerMs >= 0 ? staggerMs : DEFAULT_STAGGER_MS;
   const wait = sleep || ((ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }));
@@ -179,7 +184,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     const t = { target: "", permissionMode: "inherit", projectId: null, enabled: true, overrideSave: false,
       id: randomUUID(), createdAt: now, lastRunAt: null, lastStatus: null, lastThreadId: null,
       lastError: null, runCount: 0, history: [], ...existing, updatedAt: now };
-    for (const k of ["title","prompt","schedule","target","projectId","permissionMode","enabled","overrideSave"]) {
+    for (const k of ["title","prompt","schedule","target","projectId","permissionMode","enabled","overrideSave","workflowId"]) {
       if (Object.hasOwn(patch, k)) t[k] = patch[k];
     }
     requireValue(t.schedule && typeof t.schedule === "object", "Choose a schedule");
@@ -196,6 +201,8 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     requireValue(t.projectId === null || !!store.getProject(t.projectId), "Unknown project");
     requireValue(typeof t.enabled === "boolean", "Enabled must be boolean");
     requireValue(typeof t.overrideSave === "boolean", "overrideSave must be true or false");
+    if (t.workflowId === undefined || t.workflowId === null || t.workflowId === "") delete t.workflowId; // plain tasks keep their v1.2 shape
+    else requireValue(typeof t.workflowId === "string" && /^[\w-]{1,128}$/.test(t.workflowId), "Invalid workflow id");
     if (!existing || Object.hasOwn(patch,"schedule") || existing.enabled !== t.enabled) {
       const next = computeNextRun(t.schedule, now);
       requireValue(!t.enabled || next !== null, "Schedule has no upcoming occurrence");
@@ -219,6 +226,13 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
         } else if (targetId && t.overrideSave !== true && (await prioOf(targetId)) === "save") {
           // v1.2.2: a targeted scheduled run respects the provider's SAVE lock unless "Allow SAVE override" is ticked.
           Object.assign(entry, { status: "skipped", reason: "provider on SAVE" });
+        } else if (t.workflowId) {
+          // v2.4 Wave C1: a linked saved workflow — its steps go through the orchestrator's normal submitMessage path.
+          if (typeof runWorkflow !== "function") throw new Error("saved workflows are not available");
+          const r = await runWorkflow(t.workflowId, { trigger: "schedule", taskId: id, projectId: t.projectId });
+          if (r?.threadId) entry.threadId = r.threadId;
+          if (r?.run?.id) entry.workflowRunId = r.run.id;
+          if (!r || r.ok === false) throw new Error(r?.error || "Workflow run failed");
         } else if (thread?.pendingApproval) {
           // v1.2.2: the previous run's plan still waits for review: never stack a duplicate user message on it.
           Object.assign(entry, { status: "skipped", reason: "pending approval unresolved", threadId: thread.id });

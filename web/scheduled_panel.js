@@ -97,7 +97,7 @@ export function createScheduledPanel(root, deps) {
     const rows = P.tasks.filter((t) => !q || `${t.title} ${t.prompt}`.toLowerCase().includes(q));
     list.innerHTML = rows.length ? rows.map((t) => `<li class="sched-item${t.id === P.sel ? " on" : ""}" data-id="${esc(t.id)}" role="option" aria-selected="${t.id === P.sel}">
         <span class="sched-dot ${t.running ? "run" : t.enabled ? "on" : "off"}" title="${t.running ? "Running" : t.enabled ? "Enabled" : "Paused"}"></span>
-        <span class="sched-item-text"><span class="sched-item-title">${esc(t.title)}</span>
+        <span class="sched-item-text"><span class="sched-item-title">${esc(t.title)}${t.workflowId ? ` <span class="sched-badge ok" data-tip="Runs a saved workflow (Options › Saved Workflows)">Workflow</span>` : ""}</span>
           <span class="sched-item-sub">${esc(cadenceLabel(t.schedule))}${t.enabled && t.nextRunAt ? ` · next ${esc(fmtWhen(t.nextRunAt))}` : t.enabled ? "" : " · paused"}</span></span>
         <button class="sched-switch${t.enabled ? " on" : ""}" data-toggle="${esc(t.id)}" role="switch" aria-checked="${t.enabled}" data-tip="${t.enabled ? "Pause" : "Enable"} this task"><i></i></button>
       </li>`).join("")

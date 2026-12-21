@@ -1,11 +1,11 @@
 // Mechanism: Audio — Volume Mixer branding is event-driven, non-blocking and touches only our own sessions
-// (docs/DESIGN_RULES.md AUD-01..AUD-04).
+// (docs/DESIGN_RULES.md AUD-01..AUD-06).
 import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -75,5 +75,26 @@ export async function run(ctx) {
   if (!/!el\.muted/.test(nb)) ss.push("src-tauri/src/native_browser.rs: MEDIA_PAUSE_JS must skip muted videos (!el.muted)");
   if (/MEDIA_PAUSE_JS|audio_focus/.test(code)) ss.push(`${FILE}: playback arbitration must stay separate from Volume Mixer COM branding`);
   out.push(verdict("audio:single-source-separate", ss));
+
+  // AUD-06: the AI Head output level only measures audio that already plays (never a second source / constant)
+  const lv = [];
+  const lvl = stripJsComments(ctx.text("web/voice_level.js") || "");
+  const voice = stripJsComments(ctx.text("web/voice.js") || "");
+  const app = stripJsComments(ctx.text("web/app.js") || "");
+  if (!lvl) lv.push("web/voice_level.js: missing");
+  else {
+    for (const [re, what] of [[/createOscillator\(/, "createOscillator"], [/createBufferSource\(/, "createBufferSource"], [/new Audio\(/, "new Audio("], [/speechSynthesis\.speak\(/, "speechSynthesis.speak"]]) {
+      if (re.test(lvl)) lv.push(`web/voice_level.js: ${what} creates a second audio source (only tap existing playback)`);
+    }
+    const ts = lvl.indexOf("tapStream(stream)");
+    const tsBody = ts >= 0 ? blockAfter(lvl, lvl.indexOf("{", ts)) : "";
+    if (ts < 0 || /destination/.test(tsBody)) lv.push("web/voice_level.js: tapStream() must measure the remote stream analyser-only (never to destination)");
+    const te = lvl.indexOf("tapElement(el)");
+    const teBody = te >= 0 ? blockAfter(lvl, lvl.indexOf("{", te)) : "";
+    if (te < 0 || !/state !== "running"\) return null/.test(teBody)) lv.push("web/voice_level.js: tapElement() must refuse to route an element while the context is not running");
+  }
+  if (!/outLevel\.tapStream\(/.test(voice) || !/outLevel\.tapElement\(/.test(voice) || !/onboundary[\s\S]{0,160}outLevel\.pulseWord\(/.test(voice)) lv.push("web/voice.js: every voice engine must feed the output meter (tapStream / tapElement / onboundary pulseWord)");
+  if (/setAudio\(\s*[^)]*\b0\.\d+\s*:/.test(app) || !/head\.setAudio\(level\)/.test(app)) lv.push("web/app.js: head.setAudio() must use voice.getOutputLevel(), never a hardcoded constant");
+  out.push(verdict("audio:output-level-tap-only", lv));
   return out;
 }

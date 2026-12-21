@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-13).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-16).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted"],
 };
 
 const ORCH = "server/orchestrator.mjs";
@@ -131,5 +131,44 @@ export async function run(ctx) {
   } catch (e) { pr.push(`server/state_store.mjs: plan-run boot self-test failed: ${e?.message || e}`); }
   if (!/normalizePlanRuns\(this\.state\.planRuns, \{[^}]*boot: true/.test(ctx.text("server/state_store.mjs") || "")) pr.push("server/state_store.mjs: the loader must normalize planRuns with { boot: true }");
   out.push(verdict("workers:plan-run-gated", pr));
+  // WRK-14 (v2.4): saved workflows run through submitMessage and schedule through the ONE scheduler.mjs engine
+  const fnBody = (src, re) => { const m = re.exec(src); if (!m) return ""; const close = matchParen(src, src.indexOf("(", m.index)); return close < 0 ? "" : blockAfter(src, close); };
+  const wfo = [];
+  const WF = "server/workflows.mjs";
+  const wfSrc = stripJsComments(ctx.text(WF) || "");
+  const v2 = stripJsComments(ctx.text("server/v2_routes.mjs") || "");
+  const sch = stripJsComments(ctx.text("server/scheduler.mjs") || "");
+  const exec = fnBody(wfSrc, /export async function executeWorkflowRun\(/);
+  if (!/store\.beginRun\(/.test(exec) || !/await submitMessage\(tid,/.test(exec)) wfo.push(`${WF}: executeWorkflowRun() must record the run (beginRun) and submit each step through submitMessage()`);
+  if (/\bset(?:Interval|Timeout)\(/.test(wfSrc)) wfo.push(`${WF}: must own no timer (workflow schedules run from server/scheduler.mjs only)`);
+  if (/\bdueWorkflows\(/.test(v2) || /\bdueWorkflows\(/.test(idx)) wfo.push("server/v2_routes.mjs / server/index.mjs: nothing may poll dueWorkflows() (that would be a second scheduler daemon)");
+  if (!/runWorkflow = null/.test(sch) || !/await runWorkflow\(t\.workflowId,/.test(sch)) wfo.push("server/scheduler.mjs: tasks with workflowId must run through the injected runWorkflow hook");
+  if (!/runWorkflow: \(workflowId, opts\) => v2\.runWorkflow\(workflowId, opts\)/.test(idx) || !/scheduler: \(\) => scheduler/.test(idx)) wfo.push("server/index.mjs: wire createScheduler({ runWorkflow }) and createV2Router({ scheduler, orchestrator })");
+  if (!/\/run\$`\)\.exec\(p\)\) && m === "POST"/.test(v2) || !/wf\.m\.executeWorkflowRun\(/.test(v2)) wfo.push("server/v2_routes.mjs: POST /api/v2/workflows/:id/run must call executeWorkflowRun()");
+  if (!/return s\.create\(\{ \.\.\.base, schedule, enabled: on \}\)/.test(fnBody(v2, /\bfunction linkSchedule\(/))) wfo.push("server/v2_routes.mjs: workflow schedules must be created as scheduler.mjs tasks (linkSchedule)");
+  out.push(verdict("workers:workflows-one-engine", wfo));
+
+  // WRK-15 (v2.4): /batch fans out only after the Batch Preview card's Run Batch (or in Turbo)
+  const bat = [];
+  if (!/this\.mode\(threadId\) === "turbo" \|\| \(options\.batchApproved === true && this\.mode\(threadId\) !== "readonly"\)/.test(orch)) bat.push(`${ORCH}: a /batch fans out only in Turbo or with options.batchApproved in a writable chat`);
+  if (!/body\.batchApproved === true && \/\^\\s\*\\\/batch\\b\/i\.test\(/.test(idx)) bat.push("server/index.mjs: forward batchApproved only for text that starts with /batch");
+  const appSrc = stripJsComments(ctx.text("web/app.js") || "");
+  const si = appSrc.indexOf("async function sendInner(");
+  const sendBody = si >= 0 ? appSrc.slice(si, appSrc.indexOf("\nasync function ", si + 10) > 0 ? appSrc.indexOf("\nasync function ", si + 10) : appSrc.length) : "";
+  if (!/if \(isBatchCommand\(text\) && !batchOk[^)]*\) \{ await openBatchPreview\(text\); return; \}/.test(sendBody)) bat.push("web/app.js: sendInner() must show the Batch Preview card before any /batch is sent");
+  if (!/\.\.\.\(batchOk \? \{ batchApproved: true \} : \{\}\)/.test(sendBody)) bat.push("web/app.js: only the approved (Run Batch) send may carry batchApproved");
+  if (!/return ok\(res, \{ preview: true, executed: false,/.test(v2)) bat.push("server/v2_routes.mjs: POST /api/v2/batch/preview must only plan (executed: false)");
+  out.push(verdict("workers:batch-preview-gated", bat));
+
+  // WRK-16 (v2.4): one-click previews run only the worktree's validated allowlisted npm script
+  const pv = [];
+  const wp = stripJsComments(ctx.text("server/worktree_preview.mjs") || "");
+  const det = fnBody(wp, /export function detectPreviewCommand\(/);
+  if (!/PREVIEW_SCRIPT_NAMES/.test(det) || !/validatePreviewCommand\("npm", args\) === null/.test(det)) pv.push("server/worktree_preview.mjs: detectPreviewCommand() must only return allowlisted npm scripts that pass validatePreviewCommand()");
+  if (!/export const PREVIEW_SCRIPT_NAMES = Object\.freeze\(\["dev", "start", "preview", "serve"\]\)/.test(wp)) pv.push("server/worktree_preview.mjs: PREVIEW_SCRIPT_NAMES must stay dev / start / preview / serve");
+  const startRoute = v2.slice(v2.indexOf('p === "/api/v2/previews/start"'), v2.indexOf('p === "/api/v2/previews/stop"'));
+  if (!/isUnc\(wt\)/.test(startRoute) || !/const cmdError = wp\.validatePreviewCommand\(cmd, args\);\s*if \(cmdError\) throw/.test(startRoute)) pv.push("server/v2_routes.mjs: /api/v2/previews/start must reject UNC paths and re-validate the final cmd / args");
+  if (!/spawnImpl = spawnHidden\b/.test(wp)) pv.push("server/worktree_preview.mjs: previews must start through spawnHidden() by default");
+  out.push(verdict("workers:preview-allowlisted", pv));
   return out;
 }

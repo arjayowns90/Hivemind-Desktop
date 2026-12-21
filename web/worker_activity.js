@@ -138,3 +138,17 @@ export function formatWorkerActivityLine(b, now = Date.now(), stallSec = WORKER_
   const text = sanitizeActivityText(b?.lastActivityText || "", 100);
   return `- ${name} [${String(b?.id || "?").slice(0, 48)}] running ${fmtSecs(elapsedSec)} · ${quiet}${text ? ` · now: ${text}` : ""}`;
 }
+
+/**
+ * v2.4 Wave C3: AI Head cue for one live worker_event. Every tool call (reading / searching / inspecting files, running a
+ * command, browsing) maps to "reading" and fires the head's tool pulse; plain text / thinking deltas return null (the
+ * thread's busy state already shows "thinking"). Pure, so the mapping is unit-tested.
+ */
+export const HEAD_READING_HOLD_MS = 2500;
+export function headCueForEvent(ev) {
+  if (!ev || typeof ev !== "object") return null;
+  const type = String(ev.type || "").toLowerCase();
+  if (type !== "tool") return null;
+  const name = String(ev.name ?? "").trim();
+  return name ? "reading" : null;
+}

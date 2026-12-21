@@ -23,8 +23,13 @@ import { cleanUserTurn, cleanUserText, attachmentFromPath, extractVisualizations
 
 export { cleanUserText, cleanUserTurn, extractVisualizations };
 
+/** Live-Folder-Sync-capable sources (Claude Code, Codex, Antigravity). */
 export const IMPORT_SOURCES = Object.freeze(["claude", "codex", "antigravity"]);
-export const SOURCE_LABEL = Object.freeze({ claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" });
+/** v2.4 Wave C3: the other installer CLIs, imported read-only through the 1-click Import list. */
+export const EXTRA_IMPORT_SOURCES = Object.freeze(["qwen", "copilot", "aider", "opencode"]);
+/** Every importable source (all 7 installer CLIs). */
+export const ALL_IMPORT_SOURCES = Object.freeze([...IMPORT_SOURCES, ...EXTRA_IMPORT_SOURCES]);
+export const SOURCE_LABEL = Object.freeze({ claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "GitHub Copilot CLI", aider: "Aider", opencode: "OpenCode" });
 export const CHAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** zstd streaming decompression is in node:zlib from Node 22.15 / 23.8 on. */
 export const ZSTD_SUPPORTED = typeof zlib.createZstdDecompress === "function";
@@ -46,6 +51,29 @@ export function importRoots(homeDir = os.homedir()) {
     claude: path.join(homeDir, ".claude", "projects"),
     codex: path.join(homeDir, ".codex", "sessions"),
     antigravity: path.join(homeDir, ".gemini", "antigravity", "brain"),
+    // v2.4 Wave C3 (first default folder of each; extraImportRoots() lists every one)
+    qwen: path.join(homeDir, ".qwen"),
+    copilot: path.join(homeDir, ".copilot"),
+    aider: homeDir,
+    opencode: path.join(homeDir, ".local", "share", "opencode"),
+  };
+}
+
+/**
+ * v2.4 Wave C3: default read-only folders of the 4 extra CLIs. Aider keeps `.aider.chat.history.md` in each project
+ * folder (plus the home folder), so `projectDirs` (the user's registered / active project folders) are scanned too.
+ */
+export function extraImportRoots(homeDir = os.homedir(), { projectDirs = [] } = {}) {
+  const projects = [];
+  for (const d of Array.isArray(projectDirs) ? projectDirs : []) {
+    const c = cleanImportDir(d);
+    if (c && !projects.some((x) => x.toLowerCase() === c.toLowerCase()) && c.toLowerCase() !== path.resolve(homeDir).toLowerCase()) projects.push(c);
+  }
+  return {
+    qwen: [path.join(homeDir, ".qwen")],
+    copilot: [path.join(homeDir, ".copilot"), path.join(homeDir, ".config", "github-copilot")],
+    aider: [homeDir, ...projects.slice(0, 200)],
+    opencode: [path.join(homeDir, ".local", "share", "opencode"), path.join(homeDir, ".opencode")],
   };
 }
 
@@ -65,7 +93,7 @@ export function cleanImportDir(v) {
 }
 
 /** Per-source list of folders to scan: the CLI's default folder plus any custom folder (deduped, case-insensitive). */
-export function importRootLists(homeDir = os.homedir(), extraDirs = {}) {
+export function importRootLists(homeDir = os.homedir(), extraDirs = {}, { projectDirs = [] } = {}) {
   const base = importRoots(homeDir);
   const out = {};
   for (const s of IMPORT_SOURCES) {
@@ -74,6 +102,7 @@ export function importRootLists(homeDir = os.homedir(), extraDirs = {}) {
     if (extra && !list.some((d) => path.resolve(d).toLowerCase() === path.resolve(extra).toLowerCase())) list.push(extra);
     out[s] = list;
   }
+  Object.assign(out, extraImportRoots(homeDir, { projectDirs })); // v2.4 Wave C3
   return out;
 }
 
@@ -820,6 +849,155 @@ function antigravityHandler(folderId, max) {
 }
 
 const HANDLERS = { claude: claudeHandler, codex: codexHandler, antigravity: antigravityHandler };
+
+// ---------------------------------------------------------------- v2.4 Wave C3: flexible document parsers
+const USER_ROLES = new Set(["user", "human", "user_message", "user.message", "user_input", "prompt"]);
+const ASSISTANT_ROLES = new Set(["assistant", "model", "gemini", "qwen", "ai", "bot", "copilot", "agent", "assistant_message", "assistant.message", "response"]);
+const ARRAY_KEYS = ["messages", "chatMessages", "history", "conversation", "turns", "items", "entries", "chat"];
+/** Plain text of Gemini-style `parts` ([{ text }, { functionCall }, { thought: true, text }]) or OpenCode text parts. */
+function partsText(parts) {
+  if (!Array.isArray(parts)) return "";
+  return parts.filter((x) => x && typeof x === "object" && !x.thought && !x.synthetic && (x.type == null || x.type === "text") && typeof x.text === "string").map((x) => x.text).join("\n");
+}
+/** Tool calls / thinking found on one record -> activity steps. */
+function recordSteps(m) {
+  const steps = [];
+  for (const tc of [...(Array.isArray(m.tool_calls) ? m.tool_calls : []), ...(Array.isArray(m.toolCalls) ? m.toolCalls : []), ...(Array.isArray(m.toolRequests) ? m.toolRequests : [])]) {
+    const name = tc?.function?.name || tc?.name || tc?.toolName || "tool";
+    let args = tc?.function?.arguments ?? tc?.arguments ?? tc?.args ?? tc?.input;
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { /* keep text */ } }
+    steps.push(mkStep(name, typeof args === "string" ? args : argSummary(args)));
+  }
+  for (const part of Array.isArray(m.parts) ? m.parts : []) {
+    if (!part || typeof part !== "object") continue;
+    if (part.functionCall) steps.push(mkStep(part.functionCall.name || "tool", argSummary(part.functionCall.args)));
+    else if (part.type === "tool" || part.type === "tool-invocation") steps.push(mkStep(part.tool || part.toolInvocation?.toolName || "tool", argSummary(part.state?.input ?? part.toolInvocation?.args)));
+    else if ((part.thought === true || part.type === "reasoning") && typeof part.text === "string" && part.text.trim()) steps.push({ kind: "thinking", name: "Thinking", summary: clip(part.text) });
+  }
+  return steps;
+}
+/** Feed one loosely-shaped transcript record ({ role|type, content|text|parts|message }) into Turns. */
+function feedFlexibleRecord(T, rec, meta) {
+  if (!rec || typeof rec !== "object") return;
+  const data = rec.data && typeof rec.data === "object" && !Array.isArray(rec.data) ? rec.data : null;
+  const m = rec.message && typeof rec.message === "object" && !Array.isArray(rec.message) ? rec.message : (data || rec);
+  if (!meta.cwd) { const c = rec.cwd ?? m.cwd ?? data?.cwd; if (typeof c === "string" && c) meta.cwd = c; }
+  const type = String(rec.type || "").toLowerCase();
+  if (/^tool[._]execution[._]start$/.test(type) && data) { T.addStep(mkStep(data.toolName || data.name || "tool", argSummary(data.arguments ?? data.args))); return; }
+  const role = String(m.role ?? rec.role ?? rec.type ?? rec.speaker ?? rec.author ?? rec.from ?? "").toLowerCase();
+  const at = tsOf(rec.timestamp ?? rec.time?.created ?? rec.time ?? rec.createdAt ?? rec.created_at ?? m.timestamp ?? m.time?.created ?? m.createdAt);
+  const text = contentText(m.content) || partsText(m.parts) || (typeof m.text === "string" ? m.text : "")
+    || (typeof rec.message === "string" ? rec.message : "") || (typeof rec.content === "string" ? rec.content : "") || (typeof rec.text === "string" ? rec.text : "");
+  if (USER_ROLES.has(role)) { T.user(text, at); return; }
+  if (ASSISTANT_ROLES.has(role)) {
+    for (const st of recordSteps(m)) T.addStep(st);
+    T.assistant(text, at);
+  }
+}
+/** The turn list inside a parsed JSON document (array, or the first array under a known key). */
+function recordsOf(doc) {
+  if (Array.isArray(doc)) return doc;
+  if (!doc || typeof doc !== "object") return [];
+  for (const k of ARRAY_KEYS) if (Array.isArray(doc[k])) return doc[k];
+  return [];
+}
+const strOf = (...vals) => { for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim(); return null; };
+
+/**
+ * Qwen Code / GitHub Copilot CLI / OpenCode export: parse a whole transcript document (`{ messages | chatMessages |
+ * history }` JSON, a bare array of turns / Gemini `{ role, parts }` contents, or JSONL `{ role, content }` /
+ * `{ type: "user.message", data }` records). Unknown shapes simply yield no turns (never throws).
+ */
+export function parseFlexibleTranscript(text, id, { max = MAX_MESSAGES } = {}) {
+  const T = new Turns(max);
+  const meta = { cwd: null };
+  const raw = String(text ?? "").replace(/^\uFEFF/, "");
+  let doc = null;
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) { try { doc = JSON.parse(raw); } catch { doc = null; } }
+  let records;
+  if (doc != null) records = recordsOf(doc);
+  else records = raw.split(/\r?\n/).map((l) => parseJsonLine(l)).filter(Boolean);
+  for (const rec of records) feedFlexibleRecord(T, rec, meta);
+  const head = doc && !Array.isArray(doc) && typeof doc === "object" ? doc : null;
+  const r = T.finish();
+  return {
+    id, projectPath: strOf(head?.cwd, head?.projectPath, head?.directory, head?.workspace, meta.cwd),
+    customTitle: strOf(head?.title, head?.name, head?.summary), ...r, resumeSessionId: null,
+  };
+}
+
+/**
+ * Aider `.aider.chat.history.md`: `# aider chat started at <date>` session headers, `#### ` user prompts (consecutive
+ * lines join), `> ` blockquote tool output (kept as activity steps) and plain markdown assistant replies.
+ */
+export function parseAiderHistory(text, id, { max = MAX_MESSAGES, projectPath = null } = {}) {
+  const T = new Turns(max);
+  let at = null; let user = null; let reply = []; let quote = [];
+  const flushQuote = () => { const q = quote.join(" ").trim(); quote = []; if (q) T.addStep(mkStep("Aider", q)); };
+  const flushReply = () => { const r = reply.join("\n").replace(/^\n+|\n+$/g, ""); reply = []; if (r.trim()) T.assistant(r, at); };
+  const flushUser = () => { if (user != null) { T.user(user.join("\n"), at); user = null; } };
+  for (const line of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const started = /^# aider chat started at (.+)$/.exec(line);
+    if (started) { flushUser(); flushQuote(); flushReply(); at = tsOf(started[1].trim().replace(" ", "T")) || at; continue; }
+    const prompt = /^#### ?(.*)$/.exec(line);
+    if (prompt) { if (user == null) { flushQuote(); flushReply(); user = []; } user.push(prompt[1]); continue; }
+    if (user != null) flushUser();
+    if (/^>( |$)/.test(line)) { flushReply(); quote.push(line.replace(/^> ?/, "")); continue; }
+    if (quote.length && !line.trim()) { flushQuote(); continue; }
+    if (quote.length) flushQuote();
+    reply.push(line);
+  }
+  flushUser(); flushQuote(); flushReply();
+  return { id, projectPath, customTitle: null, ...T.finish(), resumeSessionId: null };
+}
+
+/**
+ * OpenCode: `session` = the session JSON ({ id, title, directory, time }), `messages` = [{ info, parts }] read from
+ * storage/message/<sessionID>/*.json and storage/part/<sessionID>/<messageID>/*.json (or inline `parts`).
+ */
+export function parseOpenCodeMessages(session, messages, id, { max = MAX_MESSAGES } = {}) {
+  const T = new Turns(max);
+  const list = (Array.isArray(messages) ? messages : []).map((x) => (x && x.info ? x : { info: x, parts: x?.parts }))
+    .filter((x) => x.info && typeof x.info === "object")
+    .sort((a, b) => (Number(a.info.time?.created) || 0) - (Number(b.info.time?.created) || 0));
+  for (const { info, parts } of list) {
+    const ps = Array.isArray(parts) ? parts : [];
+    const at = tsOf(info.time?.created);
+    const text = partsText(ps) || contentText(info.content);
+    if (info.role === "user") T.user(text, at);
+    else if (info.role === "assistant") { for (const st of recordSteps({ parts: ps })) T.addStep(st); T.assistant(text, at); }
+  }
+  return { id, projectPath: strOf(session?.directory, session?.cwd), customTitle: strOf(session?.title), ...T.finish(), resumeSessionId: null };
+}
+const DOC_READ_MAX = 64 * 1024 * 1024;
+const readJsonFile = (f, max = 8 * 1024 * 1024) => { const t = readText(f, max); return t == null ? null : parseJsonLine(t.replace(/^\uFEFF/, "")); };
+const jsonFilesIn = (dir, cap = 5000) => listDir(dir).filter((e) => e.isFile() && /\.json$/i.test(e.name)).slice(0, cap).map((e) => path.join(dir, e.name)).sort();
+/** OpenCode session file -> parsed chat (reads its sibling storage/message + storage/part folders, read-only). */
+function loadOpenCodeSession(c, max) {
+  const session = readJsonFile(c.file);
+  if (!session) return parseFlexibleTranscript("", c.stem, { max });
+  if (recordsOf(session).length) { const r = parseFlexibleTranscript(JSON.stringify(session), c.stem, { max }); return r; }
+  let storage = path.dirname(c.file);
+  for (let i = 0; i < 6 && path.basename(storage).toLowerCase() !== "storage"; i++) storage = path.dirname(storage);
+  const sid = typeof session.id === "string" && CHAT_ID_RE.test(session.id) ? session.id : path.basename(c.file, ".json");
+  const msgs = [];
+  for (const f of jsonFilesIn(path.join(storage, "message", sid))) {
+    const info = readJsonFile(f, 4 * 1024 * 1024); if (!info) continue;
+    let parts = Array.isArray(info.parts) ? info.parts : null;
+    if (!parts && typeof info.id === "string" && CHAT_ID_RE.test(info.id)) parts = jsonFilesIn(path.join(storage, "part", sid, info.id), 2000).map((p) => readJsonFile(p, 4 * 1024 * 1024)).filter(Boolean);
+    msgs.push({ info, parts: parts || [] });
+  }
+  return parseOpenCodeMessages(session, msgs, c.stem, { max });
+}
+const DOC_SOURCES = new Set(EXTRA_IMPORT_SOURCES);
+/** Parse one extra-source candidate (whole document, size-capped, read-only). */
+function parseDocChat(c, max) {
+  if (c.source === "opencode") return loadOpenCodeSession(c, max);
+  const text = readText(c.file, DOC_READ_MAX) || "";
+  if (c.source === "aider") return parseAiderHistory(text, c.stem, { max, projectPath: path.resolve(c.root) === path.resolve(os.homedir()) ? null : c.root });
+  return parseFlexibleTranscript(text, c.stem, { max });
+}
 const runSync = (h, lines) => { for (const j of lines) if (j && typeof j === "object") h.feed(j); return h.result(); };
 
 /** Sync parsers over already-parsed line objects (tests / small inputs). */
@@ -829,6 +1007,7 @@ export function parseAntigravityTranscript(lines, folderId, { max = MAX_MESSAGES
 
 /** Stream-parse one candidate file (any size; .zst decompressed on the fly). */
 export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORTED, attachmentsDir = null } = {}) {
+  if (DOC_SOURCES.has(c.source)) { const parsed = parseDocChat(c, max); rememberSummary(c, parsed); return parsed; } // v2.4 Wave C3
   const h = HANDLERS[c.source](c.stem, max, { attachmentsDir });
   let n = 0;
   for await (const line of streamLines(c.file, { zstd })) {
@@ -884,7 +1063,60 @@ function antigravityFiles(root, ls = listDir) {
   }
   return out;
 }
-const FINDERS = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles };
+// ---------------------------------------------------------------- v2.4 Wave C3: Qwen Code / Copilot CLI / Aider / OpenCode
+// Read-only discovery of the other installer CLIs' local histories. Credential / settings files are never opened:
+// candidate names must look like a transcript AND pass SECRET_NAME_RE, and only .json / .jsonl / .md are considered.
+
+/** Names that may hold credentials, tokens or settings - never listed, never read. */
+export const SECRET_NAME_RE = /(?:cred|token|auth|oauth|secret|passw|api[-_]?key|apikey|setting|config|account|install|mcp|hosts|apps\.json|google_accounts|keys?\.json|^\.env|\.pem$|\.key$)/i;
+const EXTRA_WALK_MAX_FILES = 4000;
+const hash8 = (s, n = 8) => crypto.createHash("sha1").update(String(s)).digest("hex").slice(0, n);
+/** Stable chat id for a transcript file: its own name when that is a unique-looking id, else name + folder hash. */
+function extraStem(root, file) {
+  const base = path.basename(file).replace(/\.(?:jsonl|json)$/i, "");
+  if (CHAT_ID_RE.test(base) && base.length >= 16 && /\d/.test(base)) return base;
+  const clean = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 80) || "chat";
+  return `${clean}-${hash8(path.relative(root, path.dirname(file)).toLowerCase())}`;
+}
+function walkTranscripts(source, root, ls, accept, maxDepth = 6) {
+  const out = [];
+  const walk = (d, depth, rel) => {
+    if (depth > maxDepth || out.length >= EXTRA_WALK_MAX_FILES) return;
+    for (const e of ls(d)) {
+      if (out.length >= EXTRA_WALK_MAX_FILES) break;
+      if (e.name.startsWith(".") && depth > 0) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (!/^(?:node_modules|extensions|bin|cache|tmp-cache|logs?)$/i.test(e.name)) walk(p, depth + 1, [...rel, e.name.toLowerCase()]); continue; }
+      if (!e.isFile() || !/\.(?:jsonl|json)$/i.test(e.name) || SECRET_NAME_RE.test(e.name)) continue;
+      if (accept(e.name.toLowerCase(), rel)) out.push({ source, root, file: p, stem: extraStem(root, p) });
+    }
+  };
+  walk(root, 0, []);
+  return out;
+}
+const CHATTY_DIR = /^(?:chats?|sessions?|session-state|history-session-state|history|checkpoints?|conversations?)$/;
+const CHATTY_NAME = /^(?:session|chat|checkpoint|conversation|history)[-_.]/;
+/** Qwen Code: ~/.qwen/(tmp|projects)/<hash>/chats/*.json(l), checkpoint-*.json (never settings / oauth_creds / logs.json). */
+function qwenFiles(root, ls = listDir) {
+  return walkTranscripts("qwen", root, ls, (name, rel) => name !== "logs.json" && (rel.some((x) => CHATTY_DIR.test(x)) || CHATTY_NAME.test(name)));
+}
+/** GitHub Copilot CLI: ~/.copilot/session-state/*.jsonl, history-session-state/session_*.json (never auth / hosts / config). */
+function copilotFiles(root, ls = listDir) {
+  return walkTranscripts("copilot", root, ls, (name, rel) => rel.some((x) => CHATTY_DIR.test(x)) || CHATTY_NAME.test(name));
+}
+/** OpenCode: <data>/storage/session/(info/)<project>/<ses_id>.json session files (messages / parts live beside them). */
+function opencodeFiles(root, ls = listDir) {
+  return walkTranscripts("opencode", root, ls, (name, rel) => rel.includes("session") && !rel.includes("message") && !rel.includes("part") && !rel.includes("diff") && !rel.includes("share"), 7);
+}
+export const AIDER_HISTORY_FILE = ".aider.chat.history.md";
+/** Aider: `.aider.chat.history.md` in the root folder itself (home folder or a project folder; never recursive). */
+function aiderFiles(root) {
+  const f = path.join(root, AIDER_HISTORY_FILE);
+  const st = safeStat(f);
+  return st?.isFile() ? [{ source: "aider", root, file: f, stem: `aider-${hash8(path.resolve(f).toLowerCase(), 16)}` }] : [];
+}
+
+const FINDERS = { claude: claudeFiles, codex: codexFiles, antigravity: antigravityFiles, qwen: qwenFiles, copilot: copilotFiles, aider: aiderFiles, opencode: opencodeFiles };
 /** v1.2.8: candidate chat logs of ONE source under ONE root folder (readdir only, read-only). */
 export function findChatFiles(source, root) { try { return FINDERS[source] ? FINDERS[source](root) : []; } catch { return []; } }
 /**
@@ -961,6 +1193,12 @@ export function isHivemindInternalHead(source, head) {
  * "subagent" | "scheduled" | "released" | "empty" | "unreadable".
  */
 export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = false } = {}) {
+  if (DOC_SOURCES.has(c.source)) { // v2.4 Wave C3: Hivemind's own runs drop out when parsed (their turns are skipped)
+    const head = await readHead(c.file, 8 * 1024, { throwTransient });
+    if (!head.trim()) return { kind: "empty", cwd: null };
+    if (c.source === "opencode" && /"parentID"\s*:\s*"/.test(head)) return { kind: "subagent", cwd: null };
+    return { kind: "chat", cwd: null };
+  }
   if (c.source === "antigravity") {
     const head = await readHead(c.file, 8 * 1024, { throwTransient });
     const first = head.split("\n")[0] || "";
@@ -1072,6 +1310,7 @@ export async function resolveTitle(c, parsed = null) {
   let t = null;
   if (c.source === "antigravity") t = readPbtxtTitle(path.join(path.dirname(c.root), "annotations", `${c.stem}.pbtxt`));
   else if (c.source === "codex") t = codexThreadNames(codexIndexFor(c)).get(idOf(c)) || null;
+  else if (DOC_SOURCES.has(c.source)) t = parsed?.customTitle || null; // v2.4 Wave C3
   else {
     t = parsed?.customTitle || lastCustomTitle(await readTail(c.file)) || claudeSidecarTitle(c) || lastCustomTitle(await readHead(c.file, 128 * 1024));
   }
@@ -1084,6 +1323,7 @@ export async function resolveTitle(c, parsed = null) {
 }
 
 async function firstUserFromHead(c) {
+  if (!HANDLERS[c.source]) return null; // v2.4 Wave C3 document sources carry firstUser from their full parse
   const head = await readHead(c.file, 512 * 1024);
   if (!head) return null;
   const h = HANDLERS[c.source](c.stem, 50);
@@ -1125,7 +1365,7 @@ function summaryOf(c, { title, parsed = null, cached = null, cwd = null, kind = 
   const out = {
     id, source: c.source, sourceLabel: SOURCE_LABEL[c.source], key: importedKey(c.source, id),
     projectPath: parsed?.projectPath || cached?.cwd || cwd || null, title, updatedAt: parsed?.lastAt || cached?.lastAt || c.mtime || Date.now(),
-    messageCount: total, sizeBytes: c.size ?? null, resumeSessionId: c.source === "antigravity" ? null : resumeId, kind, hidden: kind !== "chat",
+    messageCount: total, sizeBytes: c.size ?? null, resumeSessionId: c.source === "claude" || c.source === "codex" ? resumeId : null, kind, hidden: kind !== "chat",
   };
   if (note) out.note = note;
   return out;
@@ -1136,8 +1376,8 @@ function summaryOf(c, { title, parsed = null, cached = null, cwd = null, kind = 
  * one source's sub-agents can never starve another. Returns { chats, hidden: { headless, subagent, scheduled,
  * released }, zstdSupported }. includeHidden adds the hidden runs (flagged hidden: true).
  */
-export async function scanImportableChats({ homeDir = os.homedir(), limit = 200, sources = IMPORT_SOURCES, extraDirs = {}, roots = null, withMessages = false, includeHidden = false, zstd = ZSTD_SUPPORTED, chunk = 16, attachmentsDir = null } = {}) {
-  const rootLists = roots || importRootLists(homeDir, extraDirs);
+export async function scanImportableChats({ homeDir = os.homedir(), limit = 200, sources = ALL_IMPORT_SOURCES, extraDirs = {}, projectDirs = [], roots = null, withMessages = false, includeHidden = false, zstd = ZSTD_SUPPORTED, chunk = 16, attachmentsDir = null } = {}) {
+  const rootLists = roots || importRootLists(homeDir, extraDirs, { projectDirs });
   const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
   const cands = discover(rootLists, sources);
   const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, hivemind: 0 };
@@ -1199,10 +1439,10 @@ export async function loadChatFile(c, { zstd = ZSTD_SUPPORTED, max = MAX_MESSAGE
 export async function listImportableChats(opts = {}) { return (await scanImportableChats(opts)).chats; }
 
 /** Load the full (newest MAX_MESSAGES) turns of one chat. Throws {status: 400} on a bad id / source, {status: 404} when not found. */
-export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {}, roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
-  if (!IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${IMPORT_SOURCES.join(", ")}`), { status: 400 });
+export async function loadChat({ homeDir = os.homedir(), source, id, extraDirs = {}, projectDirs = [], roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
+  if (!ALL_IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${ALL_IMPORT_SOURCES.join(", ")}`), { status: 400 });
   if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes("..")) throw Object.assign(new Error("invalid chat id"), { status: 400 });
-  const roots = rootsOverride?.[source] || importRootLists(homeDir, extraDirs)[source];
+  const roots = rootsOverride?.[source] || importRootLists(homeDir, extraDirs, { projectDirs })[source];
   let cands = [];
   if (source === "antigravity") {
     for (const r of roots) { const f = antigravityFile(r, id); if (f) cands.push({ source, root: r, file: f, stem: id }); }

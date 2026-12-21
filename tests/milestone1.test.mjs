@@ -826,8 +826,9 @@ describe("account safety guards", () => {
       "voice_models.mjs": ["https://registry.npmjs.org", "https://github.com/k2-fsa/sherpa-onnx/releases/download"],
       // v1.3.0 app shell CSP connect-src allowlist for optional user-initiated OpenAI Realtime voice (never fetched here).
       "local_open.mjs": ["https://api.openai.com;"],
-      // v2.0.0 built-in ad-block WebView2 filter pattern template (never fetched by Node).
-      "adblock_rules.mjs": ["https://*.${domain}/*"],
+      // v2.0.0 built-in ad-block WebView2 filter pattern template (never fetched by Node). v2.3 GPU-12: the module doc
+      // comment names the two scoped pattern shapes with a literal `<host>` placeholder (exact strings, unfetchable).
+      "adblock_rules.mjs": ["https://*.${domain}/*", "https://<host>/*", "https://*.<host>/*"],
       // v2.0.0 CLI watcher (read-only npm version check; auto-update is OFF by default).
       "cli_watcher.mjs": ["https://registry.npmjs.org/${encoded}/latest"],
       // v2.0.0 local plugin URL parser doc/error strings (never fetched by Node).

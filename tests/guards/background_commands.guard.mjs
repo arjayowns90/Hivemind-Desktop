@@ -1,5 +1,5 @@
 // Mechanism: Background Commands — no console window ever flashes and children never see the access token
-// (docs/DESIGN_RULES.md BG-01..BG-04). Node checks cover server/ and scripts/; the Rust check covers every
+// (docs/DESIGN_RULES.md BG-01..BG-05). Node checks cover server/ and scripts/; the Rust check covers every
 // `Command::new` (and raw CreateProcess / ShellExecute / WinExec) that can run on Windows anywhere under src-tauri/.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,6 +13,7 @@ export const guardMeta = {
     "background_commands:wrappers-hide-and-strip",
     "background_commands:powershell-hidden-args",
     "background_commands:rust-no-console",
+    "background_commands:cli-update-gated",
   ],
 };
 
@@ -232,5 +233,30 @@ export async function run(ctx) {
   for (const { rel } of ctx.list({ under: "src-tauri", ext: ".rs" })) rustBad.push(...rustSpawnProblems(rel, ctx.rust(rel), RUST_VISIBLE_ALLOWLIST, used));
   for (const a of RUST_VISIBLE_ALLOWLIST) if (!used.has(a)) rustBad.push(`${a.file}: stale RUST_VISIBLE_ALLOWLIST entry (fn ${a.fn}, Command::new(${a.program})) matches no call; remove it`);
   out.push(verdict("background_commands:rust-no-console", rustBad));
+  // BG-05 (v2.4): CLI auto-update is opt-in, runs only the allowlisted npm update through the hidden executor, after the gate
+  const cu = [];
+  const CW = "server/cli_watcher.mjs";
+  const cw = stripJsComments(ctx.text(CW) || "");
+  const fnBody = (src, re) => { const m = re.exec(src); if (!m) return ""; const close = matchParen(src, src.indexOf("(", m.index)); return close < 0 ? "" : blockAfter(src, close); };
+  if (!/export function createCliWatcher\(\{[^)]*\bautoUpdateEnabled = false\b/.test(cw)) cu.push(`${CW}: createCliWatcher() must default autoUpdateEnabled to false (opt-in)`);
+  if (!/const defaultExec = \(file, args, opts\) => execHiddenAsync\(file, args, opts\);/.test(cw)) cu.push(`${CW}: the default executor must be execHiddenAsync (BG-01..BG-03)`);
+  const upd = fnBody(cw, /\basync function updateCli\(/);
+  const gateAt = upd.indexOf("canAutoUpdate(cliId");
+  const execAt = upd.search(/runImpl\("npm", \["install", "-g", `\$\{pkg\}@latest`\], \{ timeout: UPDATE_TIMEOUT_MS \}\)/);
+  if (!upd) cu.push(`${CW}: updateCli() is missing`);
+  else {
+    if (execAt < 0) cu.push(`${CW}: updateCli() must run exactly npm install -g <npmPackage>@latest (argv, no shell)`);
+    if (gateAt < 0 || (execAt >= 0 && gateAt > execAt)) cu.push(`${CW}: updateCli() must check canAutoUpdate() BEFORE running npm`);
+    if (!/NPM_PACKAGE_RE\.test\(pkg\)/.test(upd)) cu.push(`${CW}: updateCli() must validate the allowlisted npmPackage`);
+    if (!/previousVersion/.test(upd) || !/probeCli\(/.test(upd)) cu.push(`${CW}: updateCli() must record previousVersion and re-probe the CLI`);
+  }
+  const can = fnBody(cw, /\bfunction canAutoUpdate\(/);
+  if (!/pinnedVersion/.test(can) || !/a bee is actively using this CLI/.test(can) || !/if \(!autoUpdate && forceManual !== true\)/.test(can)) cu.push(`${CW}: canAutoUpdate() must block pinned CLIs, CLIs a bee is using, and (unless Update Now) auto-update while off`);
+  const tick = fnBody(cw, /\basync function autoUpdateTick\(/);
+  if (!/^\{\s*if \(!autoUpdate \|\| autoRunning\) return/.test(tick)) cu.push(`${CW}: autoUpdateTick() must do nothing (no probe, no network) unless auto-update is on`);
+  if (!/\.unref\?\.\(\)/.test(fnBody(cw, /\bfunction startAutoUpdateTimer\(/))) cu.push(`${CW}: the periodic auto-update timer must be unref()'d`);
+  const v2c = fnBody(stripJsComments(ctx.text("server/v2_routes.mjs") || ""), /\basync function close\(/);
+  if (!/stopAutoUpdateTimer\(\)/.test(v2c)) cu.push("server/v2_routes.mjs: v2.close() must stop the CLI auto-update timer");
+  out.push(verdict("background_commands:cli-update-gated", cu));
   return out;
 }

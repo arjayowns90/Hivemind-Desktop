@@ -13,6 +13,11 @@ export const HELP_MAX_BYTES = 128 * 1024;
 export const VERSION_MAX_BYTES = 8 * 1024;
 export const PROBE_TIMEOUT_MS = 10_000;
 export const STATE_MAX_BYTES = 1024 * 1024;
+/** v2.4: `npm install -g <pkg>@latest` may take a while on a slow link; it is still bounded. */
+export const UPDATE_TIMEOUT_MS = 5 * 60_000;
+/** v2.4: background check cadence (only acts while the user opted in to auto-update). */
+export const AUTO_UPDATE_INTERVAL_MS = 6 * 3600_000;
+const NPM_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,60}\/)?[a-z0-9][a-z0-9._-]{0,80}$/;
 const MAX_FLAGS = 400;
 const PROMPT_LIST_MAX = 40;
 
@@ -179,11 +184,16 @@ const defaultExec = (file, args, opts) => execHiddenAsync(file, args, opts);
 
 /**
  * Creates a CLI watcher bound to `dataDir`. `execImpl(file, args, { timeout })` must resolve { ok, stdout, stderr }.
- * Auto-update defaults to OFF.
+ * Auto-update defaults to OFF (opt-in); the user's choice is persisted in cli_watcher_state.json (`autoUpdateEnabled`).
  */
 export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = globalThis.fetch, now = Date.now, autoUpdateEnabled = false } = {}) {
   const stateFile = dataDir ? path.join(dataDir, CLI_WATCHER_STATE_FILE) : null;
-  const autoUpdate = autoUpdateEnabled === true;
+  let autoUpdate = autoUpdateEnabled === true;
+  let userChoice = null; // the user's explicit toggle (persisted); null = never chosen -> the default above (off)
+  let autoTimer = null;
+  let lastAutoCheckAt = null;
+  let autoRunning = false;
+  const updating = new Set();
   const entries = Object.create(null);
   for (const id of WATCHED_CLI_IDS) entries[id] = emptyEntry();
 
@@ -192,6 +202,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
       const st = fs.statSync(stateFile);
       if (st.size <= STATE_MAX_BYTES) {
         const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        if (parsed && typeof parsed === "object" && typeof parsed.autoUpdateEnabled === "boolean") { userChoice = parsed.autoUpdateEnabled; autoUpdate = userChoice; } // the user's saved choice wins
         const clis = parsed && typeof parsed === "object" ? parsed.clis : null;
         if (clis && typeof clis === "object") for (const id of WATCHED_CLI_IDS) if (Object.hasOwn(clis, id)) entries[id] = sanitizeEntry(clis[id]);
       }
@@ -202,7 +213,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     if (!stateFile) return;
     const clis = {};
     for (const id of WATCHED_CLI_IDS) clis[id] = entries[id];
-    writeAtomic(stateFile, { version: 1, clis });
+    writeAtomic(stateFile, { version: 1, ...(userChoice === null ? {} : { autoUpdateEnabled: userChoice }), clis });
   }
 
   async function run(exePath, args) {
@@ -252,14 +263,101 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     } catch { return null; }
   }
 
-  function canAutoUpdate(cliId, { activeWorkerClis = new Set() } = {}) {
+  const toSet = (v) => (v instanceof Set ? v : new Set(Array.isArray(v) ? v : []));
+
+  function canAutoUpdate(cliId, { activeWorkerClis = new Set(), forceManual = false } = {}) {
     assertCliId(cliId);
-    if (!autoUpdate) return { allowed: false, reason: "auto-update is off" };
+    if (!autoUpdate && forceManual !== true) return { allowed: false, reason: "auto-update is off" };
     const e = entries[cliId];
     if (e.pinnedVersion) return { allowed: false, reason: `pinned to ${e.pinnedVersion}` };
-    const active = activeWorkerClis instanceof Set ? activeWorkerClis : new Set(Array.isArray(activeWorkerClis) ? activeWorkerClis : []);
-    if (active.has(cliId)) return { allowed: false, reason: "a bee is actively using this CLI" };
+    if (toSet(activeWorkerClis).has(cliId)) return { allowed: false, reason: "a bee is actively using this CLI" };
+    if (updating.has(cliId)) return { allowed: false, reason: "an update is already running" };
     return { allowed: true, reason: "ok" };
+  }
+
+  /** v2.4: opt in / out of automatic CLI updates (persisted; default off). */
+  function setAutoUpdate(enabled) {
+    if (typeof enabled !== "boolean") throw new Error("autoUpdateEnabled must be true or false");
+    autoUpdate = enabled;
+    userChoice = enabled;
+    persist();
+    return autoUpdate;
+  }
+
+  /**
+   * v2.4: update one allowlisted CLI with `npm install -g <npmPackage>@latest` through the hidden executor
+   * (execHiddenAsync: windowsHide, HIVEMIND_ACCESS_TOKEN stripped, argv only — never a shell string).
+   * Blocked while pinned, while a bee is using the CLI, while auto-update is off (unless the user clicked Update Now:
+   * `forceManual: true`), and for CLIs without a known npm package. Records `previousVersion` for rollback and re-probes
+   * the CLI afterwards so the capability diff is current.
+   */
+  async function updateCli(cliId, { activeWorkerClis = new Set(), execImpl: runImpl = execImpl, forceManual = false, exePath = cliId } = {}) {
+    assertCliId(cliId);
+    const pkg = WATCHED_CLIS[cliId].npmPackage;
+    if (!pkg || !NPM_PACKAGE_RE.test(pkg)) return { ok: false, cliId, reason: "this CLI has no npm package Hivemind can update — update it with its own installer" };
+    const gate = canAutoUpdate(cliId, { activeWorkerClis, forceManual });
+    if (!gate.allowed) return { ok: false, cliId, reason: gate.reason };
+    const e = entries[cliId];
+    const before = e.version;
+    updating.add(cliId);
+    let r;
+    try {
+      r = await runImpl("npm", ["install", "-g", `${pkg}@latest`], { timeout: UPDATE_TIMEOUT_MS });
+    } catch (err) {
+      r = { ok: false, stderr: String(err?.message || err) };
+    } finally { updating.delete(cliId); }
+    if (!r?.ok) {
+      const why = capText(String(r?.stderr || r?.error || "npm install failed"), 600).replace(CONTROL_RE, " ").trim().split("\n")[0];
+      return { ok: false, cliId, reason: why || "npm install failed" };
+    }
+    let probe = null;
+    try { probe = await probeCli(cliId, exePath); } catch { probe = null; }
+    if (before && cleanVersion(before) && probe?.version && probe.version !== before) { e.previousVersion = cleanVersion(before); persist(); }
+    return {
+      ok: true, cliId, package: pkg, previousVersion: cleanVersion(before), version: probe?.version ?? e.version,
+      changed: Boolean(probe?.version && probe.version !== before), diff: probe?.diff ?? null,
+    };
+  }
+
+  /**
+   * v2.4: one background pass. Does NOTHING (no probe, no network) unless the user opted in. Then, for every npm-backed
+   * CLI that is installed: refresh its version, look up the latest release, and update it when newer, unpinned and idle.
+   */
+  async function autoUpdateTick({ activeWorkerClis = () => new Set() } = {}) {
+    if (!autoUpdate || autoRunning) return { ran: false, updated: [] };
+    autoRunning = true;
+    const updated = [];
+    try {
+      lastAutoCheckAt = now();
+      for (const id of WATCHED_CLI_IDS) {
+        if (!autoUpdate) break;
+        if (!WATCHED_CLIS[id].npmPackage) continue;
+        let probe = null;
+        try { probe = await probeCli(id); } catch { probe = null; }
+        if (!probe?.version) continue; // not installed: never install something the user does not have
+        const latest = await checkLatest(id);
+        if (!latest || compareSemver(latest, probe.version) <= 0) continue;
+        const active = typeof activeWorkerClis === "function" ? activeWorkerClis() : activeWorkerClis;
+        if (!canAutoUpdate(id, { activeWorkerClis: active }).allowed) continue;
+        const r = await updateCli(id, { activeWorkerClis: active });
+        if (r.ok) updated.push(id);
+      }
+    } finally { autoRunning = false; }
+    return { ran: true, updated };
+  }
+
+  /** v2.4: start the periodic background check (unref'd: never keeps the process alive). Idempotent. */
+  function startAutoUpdateTimer({ intervalMs = AUTO_UPDATE_INTERVAL_MS, activeWorkerClis = () => new Set() } = {}) {
+    if (autoTimer) return false;
+    const ms = Number.isFinite(intervalMs) && intervalMs >= 1000 ? intervalMs : AUTO_UPDATE_INTERVAL_MS;
+    autoTimer = setInterval(() => { autoUpdateTick({ activeWorkerClis }).catch(() => {}); }, ms);
+    autoTimer.unref?.();
+    return true;
+  }
+
+  function stopAutoUpdateTimer() {
+    if (autoTimer) clearInterval(autoTimer);
+    autoTimer = null;
   }
 
   function pinVersion(cliId, version) {
@@ -320,6 +418,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
         capabilities: e.capabilities ? { ...e.capabilities, flags: [...e.capabilities.flags] } : null,
         pendingDiff: e.pendingDiff ? JSON.parse(JSON.stringify(e.pendingDiff)) : null,
         updateAvailable: Boolean(e.version && e.latestVersion && compareSemver(e.latestVersion, e.version) > 0),
+        updatable: Boolean(WATCHED_CLIS[id].npmPackage), updating: updating.has(id),
       };
     }
     return out;
@@ -327,6 +426,9 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
 
   return Object.freeze({
     get autoUpdateEnabled() { return autoUpdate; },
-    stateFile, probeCli, checkLatest, canAutoUpdate, pinVersion, unpinVersion, recordRollbackVersion, buildInspectPrompt, status,
+    get lastAutoCheckAt() { return lastAutoCheckAt; },
+    get autoTimerRunning() { return autoTimer !== null; },
+    stateFile, probeCli, checkLatest, canAutoUpdate, setAutoUpdate, updateCli, autoUpdateTick, startAutoUpdateTimer, stopAutoUpdateTimer,
+    pinVersion, unpinVersion, recordRollbackVersion, buildInspectPrompt, status,
   });
 }

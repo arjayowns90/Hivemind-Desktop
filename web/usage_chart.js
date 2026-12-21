@@ -143,6 +143,39 @@ export function paceOf(p, win, now = Date.now()) {
  * createUsage(root, { getProviders, color, shortName, longName, storage })
  * Returns { render(), setMode(mode), get mode }.
  */
+/**
+ * v2.4 Wave C3: Minimal view track markup projected through the same zoomed window (`view` = views[win]) as the Expanded
+ * bars: grid lines, pace needles and provider markers sit at viewPos(view, value) and anything outside the visible
+ * start..end range is left out; a compact 1x reset chip appears while zoomed. `color(id)` gives each provider's color.
+ */
+export function minimalTrackHtml(win, rows, view = FULL_VIEW, { color = () => "", paceOf: paceFn = paceOf } = {}) {
+  const w = WINDOWS[win]; const v = view && Number.isFinite(view.start) && Number.isFinite(view.end) ? view : FULL_VIEW;
+  const list = Array.isArray(rows) ? rows : [];
+  const zoomed = isZoomed(v);
+  const n = (x) => `${Math.round(x * 1000) / 1000}%`;
+  const inView = (x) => x >= -0.001 && x <= 100.001;
+  const grid = Array.from({ length: w.segments - 1 }, (_, i) => viewPos(v, ((i + 1) / w.segments) * 100))
+    .filter((x) => x > 0 && x < 100).map((x) => `<i class="u-grid" style="left:${n(x)}"></i>`).join("");
+  const paces = list.map((p) => {
+    const pace = paceFn(p, win); if (pace == null) return "";
+    const at = viewPos(v, pace); if (!inView(at)) return "";
+    return `<span class="u-pace" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${n(at)};--pc:${esc(color(p.id))}"></span>`;
+  }).join("");
+  const marks = list.filter((p) => usageOf(p)[w.pct] != null).map((p) => {
+    const at = viewPos(v, pct(usageOf(p)[w.pct])); if (!inView(at)) return "";
+    return `<span class="u-marker" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${n(at)};--pc:${esc(color(p.id))}"></span>`;
+  }).join("");
+  const reset = zoomed ? `<button type="button" class="u-zoom-1x u-track-1x" data-zoom-reset="${win}" aria-label="Reset zoom" data-tip="Back to the whole ${win === "7d" ? "week" : "5 hours"} (or double-click the track)">1×</button>` : "";
+  return `<span class="u-zone"></span>${grid}<span class="u-trail"></span>${paces}${marks}${list.length ? "" : `<span class="u-none">no live readings</span>`}${reset}`;
+}
+/** v2.4 Wave C3: `{ left, width }` (% of the track) of a 0..value span seen through `view` (clipped to the track). */
+export function trackSpan(view, value) {
+  const v = view || FULL_VIEW;
+  if (value == null || !Number.isFinite(Number(value))) return { left: 0, width: 0 };
+  const a = clamp(viewPos(v, 0), 0, 100); const b = clamp(viewPos(v, pct(value)), 0, 100);
+  return { left: a, width: Math.max(0, b - a) };
+}
+
 export function createUsage(root, { getProviders, color, shortName, longName, storage = globalThis.localStorage } = {}) {
   const q = (sel) => root.querySelector(sel);
   const tip = q("#uTip"); const toggle = q("#uToggle");
@@ -159,7 +192,9 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   const tipFor = (p, win) => { const w = WINDOWS[win]; const u = usageOf(p); return usageTipText(longName(p.id), win, u[w.pct], paceOf(p, win), u[w.reset]) + (win === "7d" && weeklyResetPassed(p) ? " · weekly limit just reset" : ""); };
 
   function applyMode() {
+    const was = root.dataset.mode;
     root.dataset.mode = mode;
+    if (was && was !== mode) { for (const win of Object.keys(TRACK)) drawTrack(win); setFocus(focus); } // re-project on switch
     const min = mode === "minimal";
     toggle.querySelector(".u-tg-ico").textContent = min ? "▾" : "▴";
     toggle.querySelector(".lbl").textContent = min ? "Expand" : "Minimal";
@@ -206,13 +241,15 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     q(CHART[win]).innerHTML = barsHtml(win);
     q(LEGEND[win]).innerHTML = legendHtml(win);
     if (win === "7d") syncWeeklyAxis();
+    if (mode === "minimal") { drawTrack(win); setFocus(hovering || focus); } // v2.4 Wave C3: Minimal tracks zoom too
   }
-  function trackHtml(win) {
-    const w = WINDOWS[win]; const rows = rowsFor(win);
-    const grid = Array.from({ length: w.segments - 1 }, (_, i) => `<i class="u-grid" style="left:${((i + 1) / w.segments) * 100}%"></i>`).join("");
-    const paces = rows.map((p) => { const pace = paceOf(p, win); return pace == null ? "" : `<span class="u-pace" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pace}%;--pc:${esc(color(p.id))}"></span>`; }).join("");
-    const marks = rows.filter((p) => usageOf(p)[w.pct] != null).map((p) => `<span class="u-marker" data-u data-pid="${esc(p.id)}" data-win="${win}" style="left:${pct(usageOf(p)[w.pct])}%;--pc:${esc(color(p.id))}"></span>`).join("");
-    return `<span class="u-zone"></span>${grid}<span class="u-trail"></span>${paces}${marks}${rows.length ? "" : `<span class="u-none">no live readings</span>`}`;
+  const TRACK = { "7d": "#uTrackWk", "5h": "#uTrackFh" };
+  /** v2.4 Wave C3: Minimal tracks follow the same zoomed window as the Expanded bars (views[win]). */
+  const trackHtml = (win) => minimalTrackHtml(win, rowsFor(win), views[win], { color });
+  function drawTrack(win) {
+    const el = q(TRACK[win]); if (!el) return;
+    el.innerHTML = trackHtml(win);
+    el.classList.toggle("zoomed", isZoomed(views[win]));
   }
 
   // ---------------------------------------------------------------- focus (hover) + status line
@@ -225,8 +262,9 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
       const track = q(win === "7d" ? "#uTrackWk" : "#uTrackFh"); if (!track) continue;
       const w = WINDOWS[win]; const v = p ? usageOf(p)[w.pct] : null; const pace = p ? paceOf(p, win) : null;
       const trail = track.querySelector(".u-trail"); const zone = track.querySelector(".u-zone");
-      if (trail) { trail.style.width = v == null ? "0" : `${pct(v)}%`; trail.style.setProperty("--pc", p ? color(p.id) : "transparent"); trail.classList.toggle("on", v != null); }
-      if (zone) zone.style.width = pace == null ? "0" : `${pace}%`;
+      const tv = trackSpan(views[win], v); const zv = trackSpan(views[win], pace); // projected through the zoomed window
+      if (trail) { trail.style.left = `${tv.left}%`; trail.style.width = v == null ? "0" : `${tv.width}%`; trail.style.setProperty("--pc", p ? color(p.id) : "transparent"); trail.classList.toggle("on", v != null && tv.width > 0); }
+      if (zone) { zone.style.left = `${zv.left}%`; zone.style.width = pace == null ? "0" : `${zv.width}%`; }
     }
     const st = q("#uStatus"); if (!st) return;
     if (!p) { st.innerHTML = `<span class="muted">No live readings yet — press Refresh.</span>`; return; }
@@ -363,6 +401,35 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     box.addEventListener("pointerup", end); box.addEventListener("pointercancel", end); box.addEventListener("lostpointercapture", end);
     box.addEventListener("dblclick", (e) => { if (isZoomed(views[win]) || targets[win]) { e.preventDefault(); e.stopPropagation(); resetZoom(win); } });
   }
+  // v2.4 Wave C3: the Minimal tracks get the same wheel zoom / drag pan / double-click reset (same helpers, same views)
+  for (const win of Object.keys(TRACK)) {
+    const track = q(TRACK[win]); if (!track?.addEventListener) continue;
+    track.setAttribute("data-no-hold", ""); track.setAttribute("data-no-drag", "");
+    track.addEventListener("wheel", (e) => {
+      if (e.ctrlKey) return; // Ctrl+wheel stays the panel zoom
+      e.preventDefault();
+      const r = track.getBoundingClientRect(); if (!r?.width || !e.deltaY) return;
+      const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 300 : e.deltaY;
+      tip.hidden = true;
+      zoomTo(win, zoomView(targets[win] || views[win], Math.exp(-clamp(px, -300, 300) * 0.0025), (e.clientX - r.left) / r.width, USAGE_ZOOM_MAX[win]));
+    }, { passive: false });
+    let drag = null;
+    track.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !isZoomed(views[win]) || e.target.closest?.("[data-zoom-reset]")) return;
+      e.preventDefault(); e.stopPropagation(); tip.hidden = true;
+      targets[win] = null; drag = { id: e.pointerId, x: e.clientX, view: views[win], w: track.getBoundingClientRect()?.width || 1 };
+      try { track.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      track.classList.add("panning");
+    });
+    track.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      e.stopPropagation();
+      setView(win, panView(drag.view, (e.clientX - drag.x) / drag.w));
+    });
+    const end = (e) => { if (!drag || e.pointerId !== drag.id) return; drag = null; track.classList.remove("panning"); };
+    track.addEventListener("pointerup", end); track.addEventListener("pointercancel", end); track.addEventListener("lostpointercapture", end);
+    track.addEventListener("dblclick", (e) => { if (isZoomed(views[win]) || targets[win]) { e.preventDefault(); e.stopPropagation(); resetZoom(win); } });
+  }
   root.addEventListener("click", (e) => { const b = e.target.closest?.("[data-zoom-reset]"); if (b) resetZoom(b.dataset.zoomReset); });
 
   // ---------------------------------------------------------------- render
@@ -371,8 +438,7 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
     q("#wkChart").innerHTML = barsHtml("7d");
     q("#fhChart").innerHTML = barsHtml("5h");
     for (const win of Object.keys(LEGEND)) q(LEGEND[win]).innerHTML = legendHtml(win);
-    q("#uTrackWk").innerHTML = trackHtml("7d");
-    q("#uTrackFh").innerHTML = trackHtml("5h");
+    drawTrack("7d"); drawTrack("5h");
     syncWeeklyAxis();
     tip.hidden = true; hovering = null;
     setFocus(focus);

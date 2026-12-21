@@ -447,8 +447,9 @@ describe("v1.2.3 Welcome card + Quick Tour", () => {
     assert.match(tourJs, /class="btn ghost" data-qt="skip">Skip<\/button><button type="button" class="btn primary" data-qt="start">Start Quick Tour<\/button>/);
   });
 
-  test("6 spotlight steps in the spec order, every target exists in the real UI", () => {
-    assert.deepEqual(TOUR_STEPS.map((s) => s.title), ["Projects & Threads", "Chat & Commands Strip", "Live Usage & Model Controls", "Protocol & Wave + Bees", "Docking & Layout Editor", "Quick Search, Keybinds & System Tray"]);
+  test("12 spotlight steps in the spec order (v2.4 Wave C3: + 6 steps for what ships now), every target exists in the real UI", () => {
+    assert.deepEqual(TOUR_STEPS.map((s) => s.title), ["Projects & Threads", "Chat & Commands Strip", "Live Usage & Model Controls", "Protocol & Wave + Bees", "Docking & Layout Editor", "Quick Search, Keybinds & System Tray",
+      "Plan Tab & Start Work", "Auto-Hide Sidebars & Backgrounds", "Voice, Dictation, Read Aloud & AI Head", "One-Click Updates & Usage Zoom", "Left Alt + Wheel Lens Zoom", "Signed-In Browser & Agent Browsing"]);
     for (const s of TOUR_STEPS) {
       assert.ok(s.targets.length >= 1 && s.body.length > 40, s.id);
       for (const t of s.targets) {

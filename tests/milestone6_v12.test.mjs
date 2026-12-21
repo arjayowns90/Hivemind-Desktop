@@ -628,7 +628,7 @@ describe("3. 1-click CLI chat import", () => {
     assert.deepEqual(filterChats(chats, { source: "codex" }).map((c) => c.id), ["b"]);
     assert.deepEqual(filterChats(chats, { q: "LOGIN" }).map((c) => c.id), ["a"]);
     assert.deepEqual(filterChats(chats, { q: "csv" }).map((c) => c.id), ["b"]);
-    assert.deepEqual(sourceCounts(chats), { all: 3, claude: 1, codex: 1, antigravity: 1 });
+    assert.deepEqual(sourceCounts(chats), { all: 3, claude: 1, codex: 1, antigravity: 1, qwen: 0, copilot: 0, aider: 0, opencode: 0 }); // v2.4 Wave C3: all 7 CLIs
     const html = read("web", "index.html");
     // v1.2.7: + New chat and the compact ↓ Import share one pinned row above the thread list
     assert.match(html, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*>.*New chat.*<\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs"[^>]*>↓<\/button><\/div>\s*<ul class="sb-list" id="threadList">/);

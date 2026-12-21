@@ -16,6 +16,7 @@ import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
 import { createSentenceStreamer, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
 import { markdownToSpeech } from "./audio_focus.js";
+import { createOutputLevelMeter } from "./voice_level.js";
 
 export const VOICE_STATUS = Object.freeze({
   ready: "Ready", listening: "Listening...", thinking: "Thinking...", speaking: "Speaking", muted: "Auto-Muted",
@@ -65,6 +66,9 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   let ttsMuted = localStorage.getItem("hmd_voice_tts_muted") === "1";
   let stream = null; let audioCtx = null; let analyser = null; let sourceNode = null; let raf = 0; let lastLoud = 0; let idleTimer = 0;
   let pc = null; let dc = null; let micTrack = null; let remoteAudio = null; let connecting = null; let pendingCalls = 0; let audioOut = false;
+  // v2.4 Wave C3: live OUTPUT level (AnalyserNode taps on the audio that already plays; AUD-05: never a second source)
+  const outLevel = createOutputLevelMeter();
+  let remoteTapOff = null;
   let speechKind = null; // v2.2.0: "voice" | "read_aloud" | null (notifies single-audio-source coordinator)
   let readAloudId = null; let readAloudPhase = null; // v2.2.0: active Read Aloud message id + "loading" | "speaking" | null
   const notifySpeech = (kind, playing) => {
@@ -233,6 +237,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     try { pc?.getSenders().forEach((sn) => { try { sn.track?.stop(); } catch { /* ignore */ } }); } catch { /* ignore */ }
     try { pc?.close(); } catch { /* ignore */ }
     if (remoteAudio) { try { remoteAudio.srcObject = null; } catch { /* ignore */ } }
+    if (remoteTapOff) { remoteTapOff(); remoteTapOff = null; }
     if (audioOut) notifySpeech("voice", false);
     pc = null; dc = null; pendingCalls = 0; audioOut = false;
   }
@@ -255,7 +260,12 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       micTrack = s.getAudioTracks()[0]; micTrack.enabled = false;
       pc = new RTCPeerConnection();
       if (!remoteAudio) { remoteAudio = document.createElement("audio"); remoteAudio.autoplay = true; }
-      pc.ontrack = (e) => { remoteAudio.srcObject = e.streams[0]; };
+      pc.ontrack = (e) => {
+        remoteAudio.srcObject = e.streams[0];
+        // v2.4 Wave C3: measure GPT Voice's remote stream for the AI Head (analyser only - the <audio> element plays it)
+        if (remoteTapOff) remoteTapOff();
+        remoteTapOff = outLevel.tapStream(e.streams[0]);
+      };
       pc.addTrack(micTrack, s);
       pc.onconnectionstatechange = () => {
         const cs = pc?.connectionState;
@@ -455,12 +465,14 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   }
 
   // ------------------------------------------------------------ v1.2.34 spoken replies (sentence streaming)
-  let streamer = null; let curAudio = null; let curUtter = null;
+  let streamer = null; let curAudio = null; let curUtter = null; let speakGen = 0;
   function stopSpeaking({ keepFocus = false } = {}) {
+    speakGen++; // a sentence still awaiting the meter context never starts after a stop
     const st = streamer; streamer = null; st?.cancel();
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     if (curAudio) { try { curAudio.pause(); curAudio.src = ""; } catch { /* ignore */ } curAudio = null; }
     curUtter = null;
+    outLevel.reset(); // the AI Head's mouth closes smoothly (level decays to 0)
     if (audioOut) {
       try { sendEvent({ type: "response.cancel" }); sendEvent({ type: "output_audio_buffer.clear" }); } catch { /* ignore */ }
       audioOut = false;
@@ -477,16 +489,25 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     return new Promise((resolve, reject) => {
       if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { reject(new Error("no Windows voice")); return; }
       const u = new SpeechSynthesisUtterance(text); curUtter = u;
+      // v2.4 Wave C3: speechSynthesis exposes no samples in WebView2 - each word boundary drives a short speech envelope
+      u.onstart = () => { if (curUtter === u) outLevel.pulseWord(4); };
+      u.onboundary = (e) => { if (curUtter === u && (!e?.name || e.name === "word")) outLevel.pulseWord(Number(e?.charLength) || 0); };
       u.onend = () => resolve(); u.onerror = (e) => (e.error === "interrupted" || e.error === "canceled" ? resolve() : reject(new Error(e.error || "speech failed")));
       window.speechSynthesis.speak(u);
     });
   }
-  function playUrl(url) {
+  async function playUrl(url) {
+    const gen = speakGen;
+    await outLevel.prepare(); // bounded: resume the meter context so this sentence can be measured
+    if (gen !== speakGen) return; // stopped while waiting: never start this sentence (the streamer disposes the clip)
     return new Promise((resolve, reject) => {
       const a = new Audio(url); curAudio = a;
-      a.onended = () => { if (curAudio === a) curAudio = null; resolve(); };
-      a.onerror = () => { if (curAudio === a) curAudio = null; reject(new Error("audio playback failed")); };
-      a.play().catch((e) => { if (curAudio === a) curAudio = null; reject(e); });
+      // v2.4 Wave C3: the same <audio> element plays through an AnalyserNode (measured, never duplicated); null = untapped
+      const untap = outLevel.tapElement(a);
+      const done = () => { if (untap) untap(); };
+      a.onended = () => { if (curAudio === a) curAudio = null; done(); resolve(); };
+      a.onerror = () => { if (curAudio === a) curAudio = null; done(); reject(new Error("audio playback failed")); };
+      a.play().catch((e) => { if (curAudio === a) curAudio = null; done(); reject(e); });
     });
   }
   async function synthServer(text, engine) {
@@ -855,5 +876,5 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   setStatus("ready"); renderMute(); syncDictateBtn();
 
-  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

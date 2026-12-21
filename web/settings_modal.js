@@ -41,7 +41,12 @@ export const OPTIONS_TREE = Object.freeze([
           Object.freeze({ id: "window::sync", sec: "window", label: "Chat Import Folders", keywords: "live folder chat import folders claude codex antigravity" }),
         ]),
       }),
-      Object.freeze({ id: "about", sec: "about", label: "Profile & Updates", keywords: "profile display name automatic updates auto-update launch check now data storage" }),
+      Object.freeze({
+        id: "sub_profile", label: "Profile & Updates", children: Object.freeze([ // v2.4 Wave C3: focused sub-pages
+          Object.freeze({ id: "about::updates", sec: "about", label: "Profile & App Updates", keywords: "profile display name automatic updates auto-update launch check now install about" }),
+          Object.freeze({ id: "about::data", sec: "about", label: "Data, Sync & Storage", keywords: "data storage sync antigravity standalone app data folder zero telemetry recovery backups" }),
+        ]),
+      }),
       Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser & Ad Blocker", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile ad tracker blocker adblock" }),
       Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup, Sync & Peers", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer peer collaboration" }),
       Object.freeze({ id: "remote_companion", sec: "remote_companion", label: "Remote Companion", keywords: "remote companion phone pin wi-fi lan paired devices approve listener" }),
@@ -99,17 +104,31 @@ export const OPTIONS_TREE = Object.freeze([
   }),
   Object.freeze({
     id: "cat_voice", label: "Voice & Shortcuts", children: Object.freeze([
-      Object.freeze({ id: "voice", sec: "voice", label: "Voice & Dictation", keywords: "voice realtime dictation push to talk ptt tts stt microphone edge openai key offline models" }),
+      Object.freeze({
+        id: "sub_voice", label: "Voice & Dictation", children: Object.freeze([ // v2.4 Wave C3: focused sub-pages
+          Object.freeze({ id: "voice::engines", sec: "voice", label: "Voice & Read Aloud", keywords: "voice engine realtime gpt voice tts read aloud edge online kokoro piper windows openai key anthropic key offline models download" }),
+          Object.freeze({ id: "voice::dictation", sec: "voice", label: "Dictation & Mic", keywords: "dictation stt speech to text parakeet whisper zipformer moonshine microphone input test mic push to talk ptt key auto-mute silence hands-free" }),
+          Object.freeze({ id: "voice::playback", sec: "voice", label: "Auto-Read & Audio Focus", keywords: "auto-read replies aloud one audio source at a time pause other tabs audio focus" }),
+        ]),
+      }),
       Object.freeze({ id: "keybinds", sec: "keybinds", label: "Keybinds", keywords: "keybinds shortcuts hotkeys keyboard mouse gestures" }),
     ]),
   }),
   Object.freeze({
     id: "cat_safety", label: "Safety & Hardware", children: Object.freeze([
-      Object.freeze({ id: "safety", sec: "safety", label: "Account Safety Guards", keywords: "account safety claude concurrency cooldown api key mode worktrees parallel workers" }),
+      Object.freeze({
+        id: "sub_safety", label: "Safety & Limits", children: Object.freeze([ // v2.4 Wave C3: focused sub-pages
+          Object.freeze({ id: "safety::approvals", sec: "safety", label: "Permission Modes & Approvals", keywords: "permissions default conversation turbo request review read-only approvals anthropic api key mode prefer safe pools loops" }),
+          Object.freeze({ id: "safety::workers", sec: "safety", label: "Concurrency, Worktrees & Caps", keywords: "account safety claude concurrency cooldown parallel workers local model hang watchdog stall isolated git worktrees caps" }),
+        ]),
+      }),
       Object.freeze({ id: "hardware", sec: "hardware", label: "Hardware & Anti-Lockup", keywords: "hardware anti-lockup ram cpu gpu vram limits" }),
     ]),
   }),
 ]);
+
+/** First page of every split section (carries data-sec so section shortcuts land on it). */
+const OPTIONS_FIRST_LEAVES = new Set(["appearance::style", "window::tray", "layout::docking", "voice::engines", "safety::approvals", "about::updates"]);
 
 /** Pure recursive walk over OPTIONS_TREE returning { node, path } for every leaf. */
 function walkLeaves(nodes = OPTIONS_TREE, ancestors = []) {
@@ -336,7 +355,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
 
     const renderTree = (nodes, depth = 0) => nodes.map((node) => {
       if (!node.children?.length) {
-        const secAttr = node.id === node.sec || node.id === "appearance::style" || node.id === "window::tray" || node.id === "layout::docking" ? ` data-sec="${esc(node.sec)}"` : "";
+        const secAttr = node.id === node.sec || OPTIONS_FIRST_LEAVES.has(node.id) ? ` data-sec="${esc(node.sec)}"` : "";
         const topCls = depth === 0 ? " opt-top-leaf" : "";
         return `<button type="button" class="opt-leaf${topCls}" data-leaf="${esc(node.id)}" data-depth="${depth}"${secAttr}>${esc(node.label)}</button>`;
       }
@@ -405,6 +424,11 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
         if (el.hasAttribute("data-livesync") || el.hasAttribute("data-chatdirs")) return "window::sync";
         return "window::tray";
       }
+      // v2.4 Wave C3: every Voice / Safety / Profile block is tagged with its sub-page
+      if (secId === "voice" || secId === "safety" || secId === "about") {
+        const sub = el.getAttribute("data-subpage");
+        return sub ? `${secId}::${sub}` : `${secId}::${secId === "voice" ? "engines" : secId === "safety" ? "approvals" : "updates"}`;
+      }
       if (secId === "layout") {
         if (el.hasAttribute("data-aspect-profiles-sec")) return "layout::docking";
         const h = (el.querySelector("h3")?.textContent || "").trim();
@@ -416,13 +440,14 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
     };
 
     const filterLeafContent = (leafId) => {
-      for (const secId of ["appearance", "window", "layout"]) {
+      for (const secId of ["appearance", "window", "layout", "voice", "safety", "about"]) {
         const wrap = back.querySelector(`[data-content="${secId}"]`);
         if (!wrap) continue;
         const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
         for (const blk of wrap.querySelectorAll(":scope > .set-sec")) {
           const kind = classifyBlock(secId, blk);
           if (kind === "appearance::hidden_shell") { blk.hidden = true; continue; }
+          if (blk.dataset.dynHide === "1") { blk.hidden = true; continue; } // v2.4 Wave C3: not needed for the current choices
           if (leafId === null || !leafId.startsWith(`${secId}::`)) {
             if (blk.hasAttribute("data-aspect-profiles-sec")) blk.hidden = blk.dataset.autoOn === "0";
             else blk.hidden = false;
@@ -808,23 +833,26 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
     } else if (section === "safety") {
       const localOpts = localModelOptions(provs);
-      c.innerHTML = `<div class="set-sec"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
+      c.innerHTML = `<div class="set-sec" data-subpage="workers"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
         <div class="grid2">
           ${num("maxParallelWorkers", "Max parallel workers", 1, 12, "1–12 · default 6 (Full Tilt never exceeds this)")}
           ${num("localMaxConcurrent", "Local model concurrency", 1, 4, "1–4 · default 1 (protects VRAM / RAM)")}
           ${num("claudeMaxConcurrent", "Claude CLI max concurrent", 1, 10, "1–10 · default 3 on consumer login")}
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
         </div></div>
-        <div class="set-sec"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a silent stuck run automatically. 0 turns a watchdog off.</p>
+        <div class="set-sec" data-subpage="workers"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a silent stuck run automatically. 0 turns a watchdog off.</p>
         <div class="grid2">
           ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360")}
           ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240")}
         </div></div>
-        <div class="set-sec"><h3>Permissions &amp; Isolation</h3>
+        <div class="set-sec" data-subpage="approvals"><h3>Permissions &amp; Approvals</h3>
         <div class="opt-card">
           <label class="field">Default conversation permissions<select data-permission-default>${[["turbo","Turbo"],["review","Request Review"],["readonly","Read-Only"]].map(([id,label]) => `<option value="${id}" ${draft.safety.defaultPermissionMode === id ? "selected" : ""}>${label}</option>`).join("")}</select></label>
           ${tog('data-safety-b="claudeApiKeyMode"', draft.safety.claudeApiKeyMode, "Anthropic API key mode", "Use your Anthropic key (saved encrypted under Voice & Dictation, or ANTHROPIC_API_KEY) for headless loops.")}
           ${tog('data-safety-b="preferSafePoolsForLoops"', draft.safety.preferSafePoolsForLoops, "Prefer safe pools for loops", "Off by default so Model Controls order is always followed. Turn on to rank your Anthropic Claude account behind other seats during automatic follow-up loops.")}
+        </div></div>
+        <div class="set-sec" data-subpage="workers"><h3>Worktrees &amp; Local Model</h3>
+        <div class="opt-card">
           ${tog('data-safety-b="useGitWorktrees"', draft.safety.useGitWorktrees !== false, "Isolated git worktrees for parallel bees", "Parallel writable bees work in their own branch worktree so they never overwrite each other.")}
           <label class="field" data-localmodel-row${localOpts ? "" : " hidden"}>Local model<select data-localmodel><option value="">Auto-pick (smallest chat model)</option>${localOpts}</select><small>Discovered from Ollama / LM Studio.</small></label>
         </div></div>`;
@@ -974,26 +1002,32 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-coord-reset]").onclick = () => persist({ taskModels: { coordinator: null } });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field" data-keyrow="${prov}">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
-      c.innerHTML = `<div class="set-sec"><h3>Speech Engines</h3>
+      c.innerHTML = `<div class="set-sec" data-subpage="engines"><h3>Speech Engines</h3>
         <div class="opt-card">
           <label class="field">Voice Engine<select data-vtts>${TTS_ENGINE_IDS.map((id) => `<option value="${id}">${esc(TTS_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vtts-hint></small></label>
           <label class="field">Read Aloud Voice<select data-vreadaloud><option value="match">Match Voice Engine</option><option value="openai">OpenAI TTS (uses OpenAI API key)</option><option value="edge">Edge Online (free)</option><option value="kokoro">Kokoro (offline)</option><option value="piper">Piper (offline)</option><option value="windows">Windows Built-in (offline)</option></select><small>Used when clicking the speaker button on a chat reply (OpenAI TTS uses your encrypted OpenAI key, falling back to Edge Online only if no key is saved).</small></label>
           <label class="field" data-vmodel-row>Realtime model<select data-vmodel><option value="gpt-realtime-mini">gpt-realtime-mini (fast, low cost)</option><option value="gpt-realtime">gpt-realtime (best quality)</option></select><small>Used in OpenAI Realtime mode.</small></label>
           <label class="field" data-vedge-row>Edge Online voice<select data-vedge></select><small>Used by Edge Online and GPT Voice fallback.</small></label>
+        </div></div>
+        <div class="set-sec" data-subpage="dictation"><h3>Dictation</h3>
+        <div class="opt-card">
           <label class="field">Dictation Engine<select data-vstt>${STT_ENGINE_IDS.map((id) => `<option value="${id}">${esc(STT_ENGINE_INFO[id].label)}</option>`).join("")}</select><small data-vstt-hint></small></label>
+        </div></div>
+        <div class="set-sec" data-subpage="playback"><h3>Auto-Read &amp; Audio Focus</h3>
+        <div class="opt-card">
           ${tog("data-vautoread", Boolean(draft.voice.autoReadAloud), "Auto-read replies aloud", "Automatically speak new Queen and Direct replies using your Read Aloud Voice (click the speaker icon on any reply to read on demand).")}
           ${tog("data-vsingleaudio", draft.voice.singleAudioAutoPause !== false, "One audio source at a time", "Automatically pause other Browser tabs when a new tab plays or Read Aloud / Voice speaks, and resume the previous tab when it stops.")}
         </div></div>
-        <div class="set-sec" data-vmodels-sec><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
+        <div class="set-sec" data-vmodels-sec data-subpage="engines"><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
         <div class="opt-card opt-card-pad"><div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div></div>
-        <div class="set-sec"><h3>Microphone &amp; Input</h3>
+        <div class="set-sec" data-subpage="dictation"><h3>Microphone &amp; Input</h3>
         <div class="opt-card">
           <label class="field">Microphone input<select data-vmic><option value="">System default</option></select><div class="vmic-test-row"><button type="button" class="btn sm" data-vmic-test>Test Mic</button><div class="vmic-meter" aria-label="Microphone level"><i data-vmic-bar></i></div></div><small data-vmic-hint>Falls back to System default if unplugged.</small></label>
           ${tog("data-vptt", draft.voice.pushToTalk, "Push-to-Talk", "Hold the key to talk; off = hands-free mic.")}
           <label class="field" data-vkey-row>Push-to-talk key<select data-vkey>${PTT_KEYS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Works while the chat tab is open and no text field is focused.</small></label>
           <label class="field" data-vmute-row>Auto-mute after silence (seconds)<input type="number" min="5" max="300" step="1" data-vmute value="${esc(draft.voice.autoMuteSec)}"><small>5–300 · default 20 (hands-free mode)</small></label>
         </div></div>
-        <div class="set-sec" data-vkeys-sec><h3>API Keys (encrypted)</h3><p class="desc">Stored only on this computer, encrypted with Windows DPAPI.</p>
+        <div class="set-sec" data-vkeys-sec data-subpage="engines"><h3>API Keys (encrypted)</h3><p class="desc">Stored only on this computer, encrypted with Windows DPAPI.</p>
         <div class="opt-card">${keyField("openai", "OpenAI API key", "for GPT Voice")}${keyField("anthropic", "Anthropic API key", "for Anthropic API key mode")}</div></div>`;
       // v1.2.34 engine switchers + one-click offline models + v1.3.13 dynamic visibility
       const OFFLINE_DL_TTS = new Set(["kokoro", "piper"]);
@@ -1028,12 +1062,14 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const setH = (sel, hide) => { const el = c.querySelector(sel); if (el) el.hidden = Boolean(hide); };
         setH("[data-vmodel-row]", !isGpt);
         setH("[data-vedge-row]", !needsEdge);
-        setH("[data-vmodels-sec]", !needsOffline);
+        // v2.4 Wave C3: whole blocks are flagged (data-dyn-hide) so the sub-page filter stays in charge of .hidden
+        const setSecH = (sel, hide) => { const el = c.querySelector(sel); if (!el) return; el.dataset.dynHide = hide ? "1" : "0"; el.hidden = Boolean(hide); if (!hide) reapplyLeafFilter?.(); };
+        setSecH("[data-vmodels-sec]", !needsOffline);
         setH("[data-vkey-row]", !isPtt);
         setH("[data-vmute-row]", isPtt);
         setH('[data-keyrow="openai"]', !isGpt && raVal !== "openai");
         setH('[data-keyrow="anthropic"]', !needsAnthropicKey);
-        setH("[data-vkeys-sec]", !isGpt && raVal !== "openai" && !needsAnthropicKey);
+        setSecH("[data-vkeys-sec]", !isGpt && raVal !== "openai" && !needsAnthropicKey);
       };
       const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); syncVoiceVisibility(); };
       tts.onchange = () => { draft.voice.ttsEngine = tts.value; draft.voice.mode = tts.value === "gpt" ? "realtime" : "local"; hints(); };
@@ -1174,9 +1210,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });
     } else {
       const st = getState();
-      c.innerHTML = `<div class="set-sec"><h3>Display name</h3><div class="opt-card"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"><small>Shown on your chat messages (stays on this computer).</small></label></div></div>
-        <div class="set-sec"><h3>Data &amp; Sync</h3><div class="opt-card opt-card-pad"><p class="desc" style="margin:0 0 6px">Storage mode: <b>${esc(st.storage || "standalone")}</b>. Toggle Sync Antigravity from the top bar (↻).</p>
-        <p class="desc" style="margin:0">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p></div></div>
+      c.innerHTML = `<div class="set-sec" data-subpage="updates"><h3>Display name</h3><div class="opt-card"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"><small>Shown on your chat messages (stays on this computer).</small></label></div></div>
+        <div class="set-sec" data-subpage="data"><h3>Data &amp; Sync</h3><div class="opt-card opt-card-pad"><p class="desc" style="margin:0 0 6px">Storage mode: <b>${esc(st.storage || "standalone")}</b>. Toggle Sync Antigravity from the top bar (↻).</p>
+        <p class="desc" style="margin:0">Zero telemetry: nothing is sent anywhere; state is kept in this computer's app-data folder.${st.recovery?.status === "corrupt" ? ` A corrupt state file was backed up on startup.` : ""}</p>
+        <p class="desc" style="margin:6px 0 0">Encrypted backups, sync folders and peers live under <b>General › Backup, Sync &amp; Peers</b>.</p></div></div>
         ${updatesHtml(st.settings?.updates)}`;
       c.querySelector("[data-name]").oninput = (e) => { draft.displayName = e.target.value; };
       wireUpdates(c);
@@ -1187,7 +1224,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   function updatesHtml(u = {}) {
     const disabled = u?.check === false;
     const noAutoInstall = u?.autoInstallOnLaunch === false;
-    return `<div class="set-sec" data-updates><h3>Updates</h3><p class="desc">Checks on launch and every 5 minutes for newer verified Hivemind Desktop releases.</p>
+    return `<div class="set-sec" data-updates data-subpage="updates"><h3>Updates</h3><p class="desc">Checks on launch and every 5 minutes for newer verified Hivemind Desktop releases.</p>
       <div class="opt-card">${tog("data-upd-disable", disabled, "Disable automatic updates", "Automatic update checks are on by default")}
       <div data-upd-autoinstall-row${disabled ? " hidden" : ""}>${tog("data-upd-no-autoinstall", noAutoInstall, "Disable auto-update on launch", "Off = automatically downloads, verifies and installs newer releases on launch")}</div>
       <div class="opt-row"><div class="opt-row-info"><span class="opt-row-title">Manual check</span><span class="opt-row-hint set-msg" data-upd-msg></span></div><div class="opt-row-ctl"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button></div></div></div></div>`;

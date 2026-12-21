@@ -2231,7 +2231,11 @@ body[data-palette="light"] .qchip-h, body[data-palette="light"] .qchip { box-sha
 .diff-wts .dw-name { font-family: var(--mono); min-width: 0; flex: 1 1 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .diff-wts .dw-st { color: var(--text-2); font-size: 10.5px; }
 .diff-wts .dw-busy { color: var(--text-2); font-size: 10.5px; font-style: italic; padding: 0 4px; }
-.diff-wts .dw-acts { display: flex; gap: 4px; margin-left: auto; }
+.diff-wts .dw-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+/* v2.4 Wave C1: per-worktree dev-server preview status badge */
+.diff-wts .dw-prev { font: 10.5px/1.6 var(--mono); padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
+.diff-wts .dw-prev.ok { border-color: rgba(52,211,153,.45); color: #34d399; background: rgba(52,211,153,.08); }
+.diff-wts .dw-prev.bad { border-color: rgba(248,113,113,.45); color: #f87171; }
 .file-list .st-U, .file-list .st-A { color: #34d399; } .file-list .st-D { color: #f87171; }
 /* Bees panel: worktree badge + quick actions */
 .bz-wt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; min-width: 0; }
@@ -2579,6 +2583,19 @@ body[data-style="claude"][data-palette="light"] .choice-panel { background: #fff
 .rules-sec .rules-src { margin-top: 6px; overflow-wrap: anywhere; }
 /* ---- v1.2.18 Wave 4 Smart Capability Routing: inline "which model?" card above the composer + routed pill */
 .cap-pick-row { margin-bottom: 8px; min-width: 0; }
+/* v2.4 Wave C1: in-flow /batch Preview card (same grammar as the capability picker; never a floating overlay) */
+.batch-card-row { margin-bottom: 8px; min-width: 0; }
+.batch-card { max-width: 680px; padding: 10px 12px; border: 1px solid var(--accent-border); border-radius: 10px; background: linear-gradient(180deg, var(--accent-soft), transparent 140%), var(--surface); min-width: 0; overflow-x: hidden; }
+.batch-card .bc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 12.5px; min-width: 0; }
+.batch-card .bc-head b { color: var(--text); }
+.batch-card .bc-sub { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+.batch-card .bc-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; overflow-x: hidden; }
+.batch-card .bc-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 4px 6px; border-radius: 6px; background: var(--surface-2); font-size: 11.5px; min-width: 0; }
+.batch-card .bc-target { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.batch-card .bc-task { color: var(--text-2); flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.batch-card .bc-prov { font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
+.batch-card .bc-acts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.batch-card .bc-err { color: #f87171; font-size: 12px; overflow-wrap: anywhere; }
 .cap-card { max-width: 640px; padding: 10px 12px; border: 1px solid var(--accent-border); border-radius: 10px; background: linear-gradient(180deg, var(--accent-soft), transparent 140%), var(--surface); box-shadow: 0 1px 0 rgba(0,0,0,.2); animation: capIn .14s ease-out; }
 .cap-card.cap-card-save { border-color: rgba(245,185,66,.55); }
 @keyframes capIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -3549,6 +3566,10 @@ body[data-palette="light"] #protoSeg button.on { --pe: color-mix(in srgb, var(--
 .hb-end { position: absolute; top: 0; bottom: 18px; width: 0; border-left: 1.5px dashed var(--accent); transform: translateX(-1.5px); opacity: .8; pointer-events: none; }
 .u-zoom-1x { border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; line-height: 1; height: 15px; padding: 0 7px; cursor: pointer; }
 .u-zoom-1x:hover { background: var(--accent); color: #141005; }
+/* v2.4 Wave C3: Minimal tracks zoom / pan like the Expanded bars - compact 1x chip on the track's right end while zoomed */
+.u-track.zoomed { cursor: grab; }
+.u-track.zoomed.panning { cursor: grabbing; }
+.u-track-1x { position: absolute; right: -3px; top: 50%; transform: translateY(-50%); z-index: 5; height: 13px; padding: 0 5px; font-size: 9px; }
 
 /* ---- v1.2.34 Auto-hide: an 8 px hover strip on the edge; the panel slides out over the workspace */
 .ah-cell { position: relative; overflow: visible !important; z-index: 30; }
@@ -4204,6 +4225,14 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
   .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-state="thinking"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 7.5s ease-in-out infinite; }
   .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-state="working"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 6.5s ease-in-out infinite; }
   .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-speaking="1"] > .hc-head-2d-wrap { animation: hc-head-2d-speak-breathe 8.0s ease-in-out infinite; filter: brightness(calc(1.04 * var(--hc-2d-glow, 1))); }
+  /* v2.4 Wave C3: "waiting" (approval / question / permission / quota pause) breathes slower; a tool call lifts the image */
+  .hc-head-layer[data-hc-mode="2d"][data-hc-wave="on"][data-hc-activity="waiting"]:not([data-hc-speaking="1"]) > .hc-head-2d-wrap { animation: hc-head-2d-breathe 12s ease-in-out infinite; }
+  .hc-head-layer[data-hc-mode="2d"][data-hc-pulse="1"] .hc-head-2d { animation: hc-head-2d-tool-pulse 0.7s ease-out 1; }
+}
+@keyframes hc-head-2d-tool-pulse {
+  0% { filter: brightness(1); }
+  15% { filter: brightness(1.14); }
+  100% { filter: brightness(1); }
 }
 @keyframes hc-head-2d-breathe {
   0%, 100% { transform: scale(1); filter: brightness(calc(0.90 * var(--hc-2d-glow, 1))); }

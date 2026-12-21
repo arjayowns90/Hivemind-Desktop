@@ -181,10 +181,33 @@ const smoothBell = (u) => {
  * Drives live speech visemes (voice mode + incoming Queen/bee replies), natural eye blinks, and playful idle
  * expressions (wink, smile, lip-bite, looking left/right). Deterministic when given a custom `rand`.
  */
+/**
+ * v2.4 Wave C3: the AI Head state for the open thread (pure; app.js feeds it live inputs every tick).
+ * Priority: speaking > listening > waiting (plan approval / question card / permission card / quota pause) >
+ * reading (a bee or the Queen ran a tool call within `readingHoldMs`) > thinking (thread busy) > working (a bee runs) > idle.
+ */
+export function resolveHeadState({ voiceState = "", readAloudPhase = null, waiting = false, busy = false, beeWorking = false, lastToolAt = 0, now = Date.now(), readingHoldMs = 2500 } = {}) {
+  if (voiceState === "speaking" || readAloudPhase === "speaking") return "speaking";
+  if (voiceState === "listening") return "listening";
+  if (waiting) return "waiting";
+  const t = Number(lastToolAt) || 0;
+  if (t > 0 && now - t >= 0 && now - t < readingHoldMs && (busy || beeWorking)) return "reading";
+  if (busy) return "thinking";
+  if (beeWorking) return "working";
+  return "idle";
+}
+/** v2.4 Wave C3: tool-call pulse strength `msSince` the last tool event (quick flash, ~700 ms fade). */
+export const TOOL_PULSE_MS = 700;
+export function toolPulseLevel(msSince) {
+  const ms = Number(msSince);
+  if (!Number.isFinite(ms) || ms < 0 || ms >= TOOL_PULSE_MS) return 0;
+  return ms < 60 ? ms / 60 : Math.pow(1 - (ms - 60) / (TOOL_PULSE_MS - 60), 2);
+}
+
 export function createHeadAnimator({ rand = Math.random } = {}) {
   const IDLE_POOL = ["smile", "wink", "lipbite", "look_left", "look_right"];
   const s = {
-    lastNow: 0,
+    lastNow: 0, lastAudioAt: -1e12,
     nextBlink: 0, blinkStart: -1, blinkDur: 165, doubleBlink: false,
     nextIdle: 0, idleType: null, idleStart: -1, idleDur: 0, lastIdle: null,
     talkOpen: 0, talkRound: 0, blink: 0, wink: 0, smile: 0, lipBite: 0, lookYaw: 0, lookPitch: 0,
@@ -244,14 +267,24 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
 
       // 3. Soft, subtle, fluid lip-sync cadence (calm natural human speech — never wide/choppy jaw flapping)
       let openTarget = 0; let roundTarget = 0; let nodYaw = 0; let nodPitch = 0;
+      const level = Number.isFinite(Number(audio)) ? Math.max(0, Math.min(1, Number(audio))) : 0;
+      if (state === "speaking" && level > 0.02) s.lastAudioAt = now;
+      // v2.4 Wave C3: real output audio drives the mouth (it closes in pauses); the synthetic cadence is only used for a
+      // text-arrival burst or a voice whose level could not be measured at all during this speech stretch.
+      const realAudio = state === "speaking" && now - s.lastAudioAt < 1500;
       if (isSpeaking) {
-        const amp = state === "speaking" && audio > 0.05 ? Math.min(0.88, 0.42 + audio * 0.46) : 0.78;
-        // Smooth rolling syllables (~2.4-3.6 Hz) with soft breath pauses
-        const pauseGate = 0.5 + 0.5 * Math.tanh((Math.sin(t * 1.65 + 0.4) + 0.45) * 3.0);
         const syll = 0.46 + 0.32 * Math.sin(t * 6.2) + 0.16 * Math.sin(t * 10.1 + 1.1) + 0.10 * Math.sin(t * 3.8 + 2.2);
         const roundWave = 0.5 + 0.45 * Math.sin(t * 4.1 + 0.7) * Math.cos(t * 2.3);
-        openTarget = Math.max(0, Math.min(0.88, syll * amp * pauseGate));
-        roundTarget = Math.max(0, Math.min(0.76, roundWave * (openTarget > 0.16 ? 0.85 : 0.1) * amp * pauseGate));
+        if (realAudio) {
+          openTarget = Math.max(0, Math.min(0.88, level * (0.72 + 0.28 * syll)));
+          roundTarget = Math.max(0, Math.min(0.76, roundWave * (openTarget > 0.16 ? 0.85 : 0.1) * level));
+        } else {
+          // Smooth rolling syllables (~2.4-3.6 Hz) with soft breath pauses
+          const amp = 0.62;
+          const pauseGate = 0.5 + 0.5 * Math.tanh((Math.sin(t * 1.65 + 0.4) + 0.45) * 3.0);
+          openTarget = Math.max(0, Math.min(0.88, syll * amp * pauseGate));
+          roundTarget = Math.max(0, Math.min(0.76, roundWave * (openTarget > 0.16 ? 0.85 : 0.1) * amp * pauseGate));
+        }
         // Keep head/camera rock-steady while speaking (no distracting bobbing or tilting)
         nodPitch = 0;
         nodYaw = 0;
@@ -631,7 +664,9 @@ void main() {
   else if (uState == 3) { float sh = sin(uTime * 1.4 + dot(aInst.xyz, vec3(41.0, 23.0, 17.0))); glow = 0.2 + 0.25 * max(sh, 0.0); amp = 1.0 + 0.5 * max(sh, 0.0); }
   else if (uState == 4) { float sweep = fract(uTime * 0.28 + centre.x * 1.5); glow = 0.15 + 0.45 * smoothstep(0.92, 1.0, sweep); push = 0.002 * sweep; amp = 1.0 + 0.6 * smoothstep(0.85, 1.0, sweep); }
   else if (uState == 5) { float w = sin(uTime * 1.4 - h * 1.2) * 0.5 + 0.5; glow = 0.14 + 0.30 * uAudio * w; push = 0.0014 * uAudio * w; amp = 1.0 + 0.25 * uAudio * w; }
+  else if (uState == 6) { float br = 0.5 + 0.5 * sin(uTime * 1.15); glow = 0.07 + 0.17 * br * br; amp = 1.0 + 0.18 * br; }
   else { glow = 0.05 + 0.05 * sin(uTime * 0.5); }
+  if (uState == 2) { glow += 0.32 * uAudio; push += 0.0018 * uAudio; } // v2.4 Wave C3: tool-call pulse while reading
   // Continuous fluid bobbing & water-wave rise-and-fall (visible rolling motion across head + floating back cloud)
   float ph = hash13(aInst.xyz) * 6.2831853;
   float floatAmp = mix(0.00075, 0.0056, halo) * amp * (isInterior ? 0.30 : 1.0);
@@ -935,7 +970,7 @@ function noopController(reason) {
   const st = { running: false, reason, webgl2: false, cellCount: 0, drawCalls: 0, cellScale: DEFAULT_CELL_SCALE };
   const noop = () => {};
   return {
-    loadMold: (data) => validateMoldData(data).ok, loadExpressions: () => false, speakFor: noop, setState: noop, setPalette: noop, setConfig: noop, setQuality: noop, setOccluded: noop,
+    loadMold: (data) => validateMoldData(data).ok, loadExpressions: () => false, speakFor: noop, pulseTool: noop, setState: noop, setPalette: noop, setConfig: noop, setQuality: noop, setOccluded: noop,
     setModelColor: () => false, resize: noop, start: noop, stop: noop, destroy: noop,
     isRunning: () => false, status: () => ({ ...st }),
   };
@@ -968,7 +1003,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     cellScale: clampCellScale(cellScale),
     primaryColor: hexOrNull(primaryColor), secondaryColor: hexOrNull(secondaryColor),
     dotColor: hexOrNull(dotColor), glowColor: hexOrNull(glowColor), glowIntensity: clampGlow(glowIntensity), breathingWave: breathingWave !== false,
-    state: "idle", audio: 0, pool: null, poolMix: 0, speakUntil: 0,
+    state: "idle", audio: 0, pool: null, poolMix: 0, speakUntil: 0, toolAt: -1e12,
     modelColor: hexOrNull(modelColor), syncPal: modelSyncPalette(modelColor), // v2.2.2 "Model Sync" (used when palette === "modelSync")
     mold: null, interior: [], expr: null, animator: createHeadAnimator(), center: [0, 0, 0], radius: 1, depthMax: 1,
     want: true, occluded: false, hidden: !!(doc && doc.hidden), lost: false, destroyed: false,
@@ -1222,7 +1257,8 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     s.pitch += (targetPitch - s.pitch) * 0.08;
     // Head motion & speech feed a smooth outward wake ripple + time-delayed elastic tug trail into surrounding pieces
     const movePulse = Math.min(1, Math.hypot(s.yaw - prevYaw, s.pitch - prevPitch) * 75 + (anim.speaking ? Math.max(s.audio, anim.talkOpen) * 0.45 : 0));
-    s.wakeEnergy = Math.max(movePulse, s.wakeEnergy * 0.94);
+    const toolPulse = toolPulseLevel(nowMs - s.toolAt); // v2.4 Wave C3: subtle ripple each time a tool call fires
+    s.wakeEnergy = Math.max(movePulse, toolPulse * 0.55, s.wakeEnergy * 0.94);
     s.trail.push({ t: nowMs, yaw: s.yaw, pitch: s.pitch });
     while (s.trail.length > 90 && nowMs - s.trail[0].t > 1200) s.trail.shift();
     const trailAt = (lagMs) => {
@@ -1261,7 +1297,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.uniform1f(u.uBreathingWave, s.breathingWave ? 1 : 0);
     gl.uniform1f(u.uTime, t);
     gl.uniform1i(u.uState, anim.speaking ? (STATE_INDEX.speaking ?? 5) : (STATE_INDEX[s.state] ?? 0));
-    gl.uniform1f(u.uAudio, anim.speaking ? Math.max(s.audio, anim.talkOpen) : s.audio);
+    gl.uniform1f(u.uAudio, anim.speaking ? Math.max(s.audio, anim.talkOpen) : Math.max(s.audio, toolPulse));
     gl.uniform1f(u.uDepthMax, s.depthMax);
     gl.uniform2f(u.uWake, Math.max(0.18, s.wakeEnergy), s.yaw);
     gl.uniform4f(u.uYawTrail, s.yaw, tr1.yaw, tr2.yaw, tr3.yaw);
@@ -1391,6 +1427,8 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       try { if (res) uploadExpressions(); } catch (err) { s.error = String(err && err.message || err); }
       return true;
     },
+    /** v2.4 Wave C3: a bee / Queen tool call just fired -> one subtle glow + wake ripple through the cells. */
+    pulseTool() { if (!s.destroyed) s.toolAt = Date.now(); },
     speakFor(durationMs = 2800) {
       if (s.destroyed) return;
       const d = Math.max(400, Math.min(12000, Number(durationMs) || 2800));
@@ -1645,6 +1683,7 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     if (!s.layer) return;
     s.layer.setAttribute("data-hc-mode", s.mode);
     s.layer.setAttribute("data-hc-state", STATE_2D[s.state] || "idle");
+    s.layer.setAttribute("data-hc-activity", s.state); // v2.4 Wave C3: raw state (waiting / reading cues in 2D CSS)
     s.layer.setAttribute("data-hc-palette", s.palette);
     s.layer.setAttribute("data-hc-wave", s.breathingWave ? "on" : "off");
     const mult = 0.65 + (Math.max(0, Math.min(MAX_GLOW_INTENSITY, s.glowIntensity)) / DEFAULT_GLOW_INTENSITY) * 0.35;
@@ -1811,6 +1850,15 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
       s.head?.setState(state);
       syncAttrs();
     },
+    /** v2.4 Wave C3: a bee / Queen tool call fired: subtle cell ripple in 3D, a short brightness lift in 2D. */
+    pulseTool() {
+      if (s.disposed) return;
+      s.head?.pulseTool?.();
+      if (!s.layer) return;
+      s.layer.setAttribute("data-hc-pulse", "1");
+      clearTimeout(s.pulseTimer);
+      s.pulseTimer = setTimeout(() => { s.layer?.removeAttribute?.("data-hc-pulse"); }, TOOL_PULSE_MS);
+    },
     setAudio(level) {
       const v = Number(level);
       s.audio = finite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -1839,6 +1887,7 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     }),
     dispose() {
       if (s.disposed) return;
+      clearTimeout(s.pulseTimer);
       teardown3d(); stop2dAnim(); removeLayer();
       s.disposed = true; s.mode = "off";
     },

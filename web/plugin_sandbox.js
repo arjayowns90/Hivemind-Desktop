@@ -89,3 +89,73 @@ export function permissionBadgeHtml(permId, { esc = defaultEsc } = {}) {
   const known = Object.hasOwn(PERMISSION_LABELS, permId);
   return `<span class="plg-perm${known ? "" : " plg-perm-unknown"}" data-perm="${esc(permId)}">${esc(permissionLabel(permId))}</span>`;
 }
+
+// ---- v2.4 Wave C2: the live plugin host (web/v2_options_panel.js "Open" on an ENABLED plugin).
+// The frame document comes from GET /api/plugins/frame (per-plugin HMAC token, CSP `default-src 'none'; sandbox
+// allow-scripts`), so the plugin runs in an opaque origin: no HIVEMIND_ACCESS_TOKEN, no vault, no parent DOM, no network.
+// It may only call the host methods below, and only those its APPROVED permissions cover.
+
+/** Host method -> the permission it needs. Anything else is refused by createPluginMessageBridge(). */
+export const PLUGIN_HOST_METHODS = Object.freeze({ notify: "notifications", "ui.resize": "ui_panel" });
+export const PLUGIN_FRAME_MIN_PX = 80;
+export const PLUGIN_FRAME_MAX_PX = 800;
+
+function randomNonce() {
+  const c = globalThis.crypto;
+  if (c && typeof c.getRandomValues === "function") return [...c.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  throw new Error("secure random numbers are unavailable");
+}
+
+/** Methods a plugin may call, from its approved permissions only. */
+export function allowedHostMethods(approvedPermissions) {
+  const ok = new Set(Array.isArray(approvedPermissions) ? approvedPermissions : []);
+  return Object.keys(PLUGIN_HOST_METHODS).filter((m) => ok.has(PLUGIN_HOST_METHODS[m]));
+}
+
+export function createPluginHost({ api, toast = () => {}, esc = defaultEsc, target } = {}) {
+  if (typeof api !== "function") throw new Error("api is required");
+  const frames = new Map(); // pluginId -> { iframe, bridge }
+
+  function close(pluginId) {
+    const f = frames.get(pluginId);
+    if (!f) return false;
+    frames.delete(pluginId);
+    try { f.bridge.destroy(); } catch { /* already gone */ }
+    try { f.iframe.remove(); } catch { /* detached */ }
+    return true;
+  }
+
+  /** Mount an enabled plugin's sandboxed frame into `mountEl` and wire its strict bridge. */
+  async function open(plugin, mountEl) {
+    const id = String(plugin?.id || "");
+    if (!id || !mountEl) throw new Error("plugin and mount element are required");
+    if (!plugin.enabled) throw new Error("enable the plugin first");
+    close(id);
+    const r = await api(`/api/v2/plugins/${encodeURIComponent(id)}/frame-url`, {});
+    if (!isAllowedPluginSrc(r?.url)) throw new Error("the plugin frame URL was rejected");
+    mountEl.innerHTML = sandboxIframeHtml(id, r.url, { title: plugin?.manifest?.name || id, esc });
+    const iframe = mountEl.querySelector("iframe");
+    if (!iframe) throw new Error("plugin frame did not mount");
+    const nonce = randomNonce();
+    const methods = allowedHostMethods(plugin.approvedPermissions);
+    const bridge = createPluginMessageBridge({
+      pluginId: id, iframe, nonce, allowedMethods: methods, ...(target !== undefined ? { target } : {}),
+      onCall: (method, args) => {
+        if (method === "notify") { toast(`${plugin?.manifest?.name || id}: ${String(args?.text ?? "").slice(0, 200)}`, { ms: 2600 }); return true; }
+        if (method === "ui.resize") {
+          const h = Math.max(PLUGIN_FRAME_MIN_PX, Math.min(PLUGIN_FRAME_MAX_PX, Math.round(Number(args?.height) || 0)));
+          iframe.style.height = `${h}px`;
+          return h;
+        }
+        throw new Error("method not available");
+      },
+    });
+    // The plugin learns its id, nonce and allowed methods only from this message (sent into its own window).
+    iframe.addEventListener?.("load", () => { try { iframe.contentWindow?.postMessage({ type: "hmd-plugin-init", pluginId: id, nonce, methods }, "*"); } catch { /* frame gone */ } });
+    frames.set(id, { iframe, bridge });
+    return { pluginId: id, methods };
+  }
+
+  const closeAll = () => { for (const id of [...frames.keys()]) close(id); };
+  return { open, close, closeAll, active: () => [...frames.keys()] };
+}

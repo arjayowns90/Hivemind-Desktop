@@ -1,4 +1,5 @@
-// v1.2 1-click CLI chat import (Threads › ↓ Import): searchable list of Claude Code, Codex and Antigravity sessions.
+// v1.2 1-click CLI chat import (Threads › ↓ Import): searchable list of Claude Code, Codex and Antigravity sessions
+// (v2.4 Wave C3: + Qwen Code, GitHub Copilot CLI, Aider and OpenCode - all 7 installer CLIs, read-only).
 // Every row has its own Import button; already-imported chats show "Imported ✓" and open the existing thread.
 // v1.2.3: real titles, message counts + real times, a "Show N hidden worker / sub-agent runs" toggle, a Re-scan button
 // (POST /api/import/rescan re-reads every untouched imported chat) and a note about cloud-only web chats.
@@ -6,7 +7,13 @@ import { esc } from "./api.js";
 import { formatMsgTime, formatMsgTimeFull } from "./render_utils.js";
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
 
-export const IMPORT_FILTERS = Object.freeze([["all", "All"], ["claude", "Claude Code"], ["codex", "Codex"], ["antigravity", "Antigravity"]]);
+export const IMPORT_FILTERS = Object.freeze([["all", "All"], ["claude", "Claude Code"], ["codex", "Codex"], ["antigravity", "Antigravity"], ["qwen", "Qwen Code"], ["copilot", "Copilot CLI"], ["aider", "Aider"], ["opencode", "OpenCode"]]);
+const FILTER_LABEL = Object.freeze(Object.fromEntries(IMPORT_FILTERS));
+/** v2.4 Wave C3: honest empty-list text for the active filter chip (hasSourceChats: this source found any at all). */
+export function emptyListText(source, hasSourceChats) {
+  if (hasSourceChats) return "No chats match.";
+  return source === "all" ? "No local sessions found from Claude Code, Codex, Antigravity, Qwen Code, Copilot CLI, Aider or OpenCode." : `No local ${FILTER_LABEL[source] || source} sessions found on this PC.`;
+}
 export const CLOUD_ONLY_NOTE = "claude.ai Chat-tab and ChatGPT web conversations are cloud-only (not stored on this PC), so they can't be imported.";
 const HIDDEN_LABEL = { headless: "worker run", subagent: "sub-agent", scheduled: "scheduled run", released: "deleted" };
 
@@ -19,7 +26,7 @@ export function filterChats(chats, { source = "all", q = "" } = {}) {
 
 /** Per-source counts for the filter chips. */
 export function sourceCounts(chats) {
-  const out = { all: 0, claude: 0, codex: 0, antigravity: 0 };
+  const out = Object.fromEntries(IMPORT_FILTERS.map(([id]) => [id, 0]));
   for (const c of chats || []) { out.all++; if (c.source in out) out[c.source]++; }
   return out;
 }
@@ -64,7 +71,7 @@ export function openChatImport({ back, api, apiPatch = null, toast, onImported, 
     <div class="imp-head"><h3>Import chats</h3><button class="set-close" data-x aria-label="Close">×</button></div>
     <input type="search" class="ext-search" data-q placeholder="Search by title, project or id…">
     <div class="imp-filters" data-filters></div>
-    <div class="imp-list" data-list><div class="muted">Scanning Claude Code, Codex &amp; Antigravity sessions…</div></div>
+    <div class="imp-list" data-list><div class="muted">Scanning local Claude Code, Codex, Antigravity, Qwen Code, Copilot CLI, Aider &amp; OpenCode sessions…</div></div>
     <div class="imp-foot"><span class="grow" data-hidden></span><button type="button" class="btn sm" data-rescan data-tip="Re-read every imported chat you haven't continued here and refresh this list">↻ Re-scan</button></div>
     ${apiPatch ? `<details class="imp-sync"><summary>Live Folder Sync — keep imported chats up to date automatically</summary><div data-ls-host></div></details>` : ""}
     <div class="imp-note">${esc(CLOUD_ONLY_NOTE)}</div></div>`;
@@ -103,7 +110,7 @@ export function openChatImport({ back, api, apiPatch = null, toast, onImported, 
         <span class="ext-badge" data-src="${esc(c.source)}">${esc(c.sourceLabel || c.source)}</span>
         <div class="imp-main"><b data-tip="${esc(c.title)}">${esc(c.title)}${c.hidden ? `<span class="imp-hidden">${esc(HIDDEN_LABEL[c.kind] || "hidden")}</span>` : ""}</b><small data-tip="${esc(formatMsgTimeFull(c.updatedAt))}">${esc(c.note || rowMeta(c))}</small></div>
         ${c.alreadyImported ? `<button class="btn sm done" data-open="${esc(c.threadId || "")}">Imported ✓</button>` : c.note ? `<button class="btn sm" disabled data-tip="${esc(c.note)}">Import</button>` : `<button class="btn primary sm" data-imp="${esc(c.key)}" ${busy.has(c.key) ? "disabled" : ""}>${busy.has(c.key) ? "Importing…" : "Import"}</button>`}
-      </div>`).join("") || `<div class="muted">${chats.length ? "No chats match." : "No Claude Code, Codex or Antigravity chats found on this machine."}</div>`;
+      </div>`).join("") || `<div class="muted">${esc(emptyListText(source, chats.some((c) => source === "all" || c.source === source)))}</div>`;
     el.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { if (b.dataset.open) { close(); onImported({ id: b.dataset.open }); } }));
     el.querySelectorAll("[data-imp]").forEach((b) => (b.onclick = () => importOne(chats.find((c) => c.key === b.dataset.imp))));
   }
