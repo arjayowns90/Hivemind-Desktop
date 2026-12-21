@@ -355,6 +355,9 @@ export function saveImportedImage(attachmentsDir, b64, { name = "Image" } = {}) 
       fs.writeFileSync(tmp, buf);
       try { fs.renameSync(tmp, full); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } if (!safeStat(full)?.isFile()) throw e; }
     } catch { return null; }
+  } else {
+    // v2.4.3 (DAT-10): a reused content-addressed imp_<hash> file is touched so attachment GC sees it as fresh
+    try { const t = new Date(); fs.utimesSync(full, t, t); } catch { /* best effort */ }
   }
   return { name: clip(name, 200) || "Image", kind: "image", url: `/api/attachments/${file}` };
 }

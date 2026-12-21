@@ -22,7 +22,8 @@ describe("(a) CSP lets voice replies play their in-memory audio clips", () => {
   test("voice playback uses blob: URLs for every server engine (Edge Online / Kokoro / Piper)", () => {
     const voice = read("web", "voice.js");
     assert.match(voice, /return \{ kind: "url", url: URL\.createObjectURL\(await res\.blob\(\)\) \}/, "synthServer -> blob URL");
-    assert.match(voice, /synth: \(sentence\) => \(engine === "windows" \? \{ kind: "windows", text: sentence \} : synthServer\(sentence, engine\)\)/, "every non-Windows engine goes through synthServer");
+    // v2.4.3: synth also receives the per-sentence AbortSignal and the one-sentence fallback flag
+    assert.match(voice, /synth: \(sentence, signal, o\) => \(engineFor\(o\) === "windows" \? \{ kind: "windows", text: sentence \} : synthServer\(sentence, engineFor\(o\), signal\)\)/, "every non-Windows engine goes through synthServer");
     assert.match(voice, /new Audio\(url\)/);
   });
   for (const [name, csp] of Object.entries(sources)) {

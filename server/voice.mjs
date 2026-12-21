@@ -7,7 +7,7 @@ import { PROTOCOLS } from "./router.mjs";
 import crypto from "node:crypto";
 import { REALTIME_MODELS, TTS_ENGINES, READ_ALOUD_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
 import { redactSecrets } from "./keystore.mjs";
-import { edgeSynthesize, EDGE_VOICES } from "./edge_tts.mjs";
+import { edgeSynthesize, EDGE_VOICES, EDGE_ATTEMPT_TIMEOUT_MS } from "./edge_tts.mjs";
 import { OFFLINE_TTS, OFFLINE_STT, STREAMING_STT } from "./voice_models.mjs";
 import { pcmToWav, pcm16ToFloat } from "./sherpa_host.mjs";
 
@@ -17,6 +17,14 @@ export const TTS_MAX_CHARS = 1200;
 export const STT_SAMPLE_RATE = 16000;
 export const STT_MAX_PUSH_BYTES = STT_SAMPLE_RATE * 2 * 120;
 export const STT_SESSION_TTL_MS = 60_000;
+/**
+ * v2.4.3 (AUD-09): the ONE retry budget for Edge Online. A sentence gets at most EDGE_MAX_ATTEMPTS fresh WebSocket
+ * attempts (1 automatic retry) on a transient premature close / truncation / timeout, all inside EDGE_TTS_DEADLINE_MS.
+ * The browser never retries the same failing Edge sentence on top of this; a user abort is never retried.
+ */
+export const EDGE_MAX_ATTEMPTS = 2;
+export const EDGE_TTS_DEADLINE_MS = 22_000;
+const EDGE_MIN_RETRY_MS = 2_500; // never start a retry that cannot finish a short sentence before the deadline
 
 export const OPENAI_REALTIME_SESSIONS_URL = "https://api.openai.com/v1/realtime/sessions"; // legacy (beta) fallback
 export const OPENAI_REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"; // GA, tried first
@@ -46,6 +54,10 @@ export const VOICE_TOOLS = Object.freeze([
 ]);
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
+/** A request the client cancelled (Stop / message switch / page gone): 499, never a fallback, never retried. */
+const abortedError = () => httpError(499, "voice request cancelled", { aborted: true });
+/** AbortSignal that fires on the caller's signal OR after ms. */
+const withTimeout = (signal, ms) => (signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
 /** Markdown reply -> short plain-English text suitable for speech. */
 export function plainSpeech(md, { maxLines = 8, maxChars = 900 } = {}) {
@@ -92,6 +104,9 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
   // Server-side confirmation gate for full_tilt: { expiresAt } after the user was asked, else null. A client cannot
   // skip the question by sending confirmed: true on the first turn - the server must have asked within the TTL.
   let pendingFullTiltConfirm = null;
+  // v2.4.3 (SET-06): in-flight offline TTS / STT calls - the models-folder switch answers 409 while any is active
+  let activeSherpaCalls = 0;
+  const trackSherpa = async (fn) => { activeSherpaCalls++; try { return await fn(); } finally { activeSherpaCalls--; } };
 
   async function status() {
     const v = voiceSettings(); const k = keystore.status();
@@ -299,7 +314,32 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
    * Speak one sentence. engine: edge | kokoro | piper (windows + gpt are played by the browser itself).
    * Returns { audio: Buffer, mime, engine }. Offline engine not downloaded -> 409 { needsDownload, fallback: "windows" }.
    */
-  async function tts(body = {}) {
+  /**
+   * v2.4.3 (AUD-09): Edge Online with the SINGLE server-side retry budget. The full clip is buffered (edgeSynth only
+   * resolves after Path:turn.end with audio), attempt 2 runs on a FRESH connection only after a transient failure, and
+   * both share one overall deadline. Aborts (client gone) are never retried and never counted as truncation.
+   */
+  async function edgeWithRetry(text, voice, signal) {
+    const deadline = now() + EDGE_TTS_DEADLINE_MS;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= EDGE_MAX_ATTEMPTS; attempt++) {
+      if (signal?.aborted) throw abortedError();
+      const left = deadline - now();
+      if (attempt > 1 && left < EDGE_MIN_RETRY_MS) break;
+      try {
+        const r = await edgeSynth(text, { voice, signal, totalMs: Math.min(EDGE_ATTEMPT_TIMEOUT_MS, Math.max(1, left)) });
+        return { ...r, metrics: { ...(r.metrics || {}), attempts: attempt } };
+      } catch (e) {
+        if (signal?.aborted || e?.aborted) throw abortedError();
+        lastErr = e;
+        if (!(e?.transient || e?.truncated || e?.timeout)) break; // a hard failure (no WebSocket, bad endpoint) is not retried
+      }
+    }
+    throw httpError(502, String(lastErr?.message || lastErr || "Edge voice failed"), { fallback: "windows", ...(lastErr?.truncated ? { truncated: true } : {}) });
+  }
+
+  async function tts(body = {}, { signal = null } = {}) {
+    if (signal?.aborted) throw abortedError();
     const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
     if (!text) throw httpError(400, "text is required");
     if (text.length > TTS_MAX_CHARS) throw httpError(400, `text too long (max ${TTS_MAX_CHARS} characters per sentence)`);
@@ -318,7 +358,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
             method: "POST",
             headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
             body: JSON.stringify({ model: "gpt-4o-mini-tts", voice: "coral", input: text, response_format: "mp3" }),
-            signal: AbortSignal.timeout(20_000),
+            signal: withTimeout(signal, 20_000),
           });
           if (!resp.ok) {
             const raw = await resp.text().catch(() => "");
@@ -328,22 +368,21 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
           if (!audio.length) throw httpError(502, "OpenAI TTS returned empty audio", { fallback: "edge" });
           return { audio, mime: "audio/mpeg", engine: "openai" };
         } catch (e) {
+          if (signal?.aborted) throw abortedError(); // the client went away: no fallback, nothing forwarded anywhere
           if (e?.status) throw e;
           throw httpError(502, redactSecrets(String(e?.message || e), [apiKey]), { fallback: "edge" });
         }
       }
     }
     if (engine === "edge") {
-      try {
-        const r = await edgeSynth(text, { voice: typeof body.voice === "string" ? body.voice : v.edgeVoice });
-        return { audio: r.audio, mime: r.mime, engine };
-      } catch (e) { throw httpError(502, String(e?.message || e), { fallback: "windows" }); }
+      const r = await edgeWithRetry(text, typeof body.voice === "string" ? body.voice : v.edgeVoice, signal);
+      return { audio: r.audio, mime: r.mime, engine, metrics: r.metrics || null };
     }
     if (OFFLINE_TTS.includes(engine)) {
       if (!models || !sherpa) throw httpError(409, "offline voices are not available in this build", { fallback: "windows" });
       let setup;
       try { setup = models.engineSetup(engine); } catch (e) { throw Object.assign(e, { fallback: "windows" }); }
-      const r = await sherpa.tts(setup, text, { speed: 1 });
+      const r = await trackSherpa(() => sherpa.tts(setup, text, { speed: 1 }));
       return { audio: pcmToWav(r.samples, r.sampleRate), mime: "audio/wav", engine };
     }
     throw httpError(400, `voice engine ${engine} is played by the browser (use edge, kokoro or piper here)`);
@@ -373,21 +412,24 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     let session = typeof body.session === "string" && /^[\w-]{8,64}$/.test(body.session) ? body.session : null;
     if (!session && final) {
       if (!samples.length) return { engine, text: "" };
-      const r = await sherpa.stt(setup, samples, STT_SAMPLE_RATE);
+      const r = await trackSherpa(() => sherpa.stt(setup, samples, STT_SAMPLE_RATE));
       return { engine, text: r.text || "" };
     }
     if (!session) session = crypto.randomUUID();
     const known = sttSessions.get(session);
     if (known && known.engine !== engine) throw httpError(400, "session belongs to another engine");
     sttSessions.set(session, { engine, lastAt: now() });
-    const r = await sherpa.streamPush(setup, session, samples, STT_SAMPLE_RATE, { final, rolling: STREAMING_STT.includes(engine) });
+    const r = await trackSherpa(() => sherpa.streamPush(setup, session, samples, STT_SAMPLE_RATE, { final, rolling: STREAMING_STT.includes(engine) }));
     if (final) { sttSessions.delete(session); return { engine, session, text: r.text || "", partial: r.partial || "" }; }
     return { engine, session, partial: r.partial || "" };
   }
 
-  const modelStatus = () => ({ models: models ? models.status() : [], ready: models ? models.readyMap() : {} });
+  // v2.4.3 (SET-06): the machine-local models folder ({ dir, state, isDefault, defaultDir }) is projected into the status
+  const modelStatus = () => ({ models: models ? models.status() : [], ready: models ? models.readyMap() : {}, modelsDir: models?.dirStatus ? models.dirStatus() : null });
   const modelDownload = (body = {}) => { if (!models) throw httpError(400, "offline models are not available in this build"); models.download(String(body.id || "")); return modelStatus(); };
   const modelRemove = async (body = {}) => { if (!models) throw httpError(400, "offline models are not available in this build"); await models.remove(String(body.id || "")); return modelStatus(); };
 
-  return { status, updateSettings, setKey, createSession, runTool, tts, stt, modelStatus, modelDownload, modelRemove };
+  /** True while an offline TTS / STT call is running (SET-06 busy lock). */
+  const sherpaBusy = () => activeSherpaCalls > 0;
+  return { status, updateSettings, setKey, createSession, runTool, tts, stt, modelStatus, modelDownload, modelRemove, sherpaBusy };
 }

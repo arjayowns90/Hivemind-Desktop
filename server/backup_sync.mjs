@@ -26,6 +26,8 @@ import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, 
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
 import { isUncPath } from "./local_open.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
+import { hygieneLock, reconcileQuarantineForBackup, enforceBackupRetention, HYGIENE_STATE_FILE, HYGIENE_TRASH_DIR } from "./storage_hygiene.mjs"; // v2.4.3 DAT-03 / DAT-09 / DAT-10
+import { MACHINE_LOCAL_FILE } from "./voice_models.mjs"; // v2.4.3 SET-06 machine-local models folder
 
 export const BACKUP_MAGIC = "HMDBK1";
 export const BACKUP_EXT = ".hmdbackup";
@@ -208,7 +210,13 @@ export const BACKUP_PLUGIN_DIR = "plugins-v2";
  * v2.4.2: machine-local secrets that are deliberately NEVER exported: paired remote devices (hashed device tokens),
  * the vault / secrets keys and per-machine audit logs. Saved browser logins travel only re-wrapped (includeVault).
  */
-export const BACKUP_MACHINE_LOCAL = Object.freeze(["remote_devices.json", "remote_audit.jsonl", "secrets.key", "secrets.bin", "browser_vault.bin"]);
+export const BACKUP_MACHINE_LOCAL = Object.freeze(["remote_devices.json", "remote_audit.jsonl", "secrets.key", "secrets.bin", "browser_vault.bin", MACHINE_LOCAL_FILE]);
+/**
+ * v2.4.3 (DAT-03 / DAT-10): disposable per-machine hygiene data that is never exported nor restored: the 30-day
+ * quarantine folder and the hygiene ledger / config.
+ */
+export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE]);
+const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE]);
 /**
  * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)
  * back up completely; only when a ceiling is genuinely hit are the NEWEST files kept first, and every file left out is
@@ -259,6 +267,7 @@ async function collectBackupExtras(dir, { maxAttachmentBytes = BACKUP_ATT_MAX_BY
   const cap = attachmentCap(maxAttachmentBytes);
   const stores = {};
   for (const name of BACKUP_STORES) {
+    if (NEVER_EXPORTED.has(name)) continue; // machine-local config + hygiene ledger / trash never travel
     const p = path.join(dir, name);
     try { if ((await fsp.stat(p)).isFile()) stores[name] = await fsp.readFile(p, "utf8"); } catch { /* not created yet */ }
   }
@@ -375,7 +384,8 @@ function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.
   const validStores = [];
   if (extras.stores && typeof extras.stores === "object") {
     for (const name of BACKUP_STORES) {
-      if (typeof extras.stores[name] !== "string") continue;
+      if (NEVER_EXPORTED.has(name) || typeof extras.stores[name] !== "string") continue; // never overwrite this PC's machine-local files
+
       if (TEXT_STORES.has(name)) { validStores.push([name, extras.stores[name]]); continue; }
       try {
         JSON.parse(extras.stores[name]);
@@ -520,8 +530,12 @@ export async function createEncryptedBackup(opts = {}) {
   const out = assertLocalPath(opts.outPath, "outPath");
   if (path.extname(out).toLowerCase() !== BACKUP_EXT) throw backupErr(`Backup file name must end with ${BACKUP_EXT}`);
   validatePassword(opts.password);
-  const r = await writeEncryptedBackup(opts, () => out);
-  return { ok: true, outPath: out, bytes: r.bytes, sha256: r.sha256, header: publicHeader(r.header), ...r.report };
+  // v2.4.3 (DAT-03 / DAT-10): never overlaps a storage cleanup; still-referenced quarantined attachments go back first
+  return hygieneLock.run("backup-export", async () => {
+    const rec = await reconcileQuarantineForBackup(assertLocalPath(opts.dataDir, "dataDir"), { collectRefs: opts.collectAttachmentRefs });
+    const r = await writeEncryptedBackup(opts, () => out);
+    return { ok: true, outPath: out, bytes: r.bytes, sha256: r.sha256, header: publicHeader(r.header), ...r.report, reconciledAttachments: rec.restored };
+  });
 }
 
 /** Read ONLY the magic + header (never decrypts). Throws on a bad / UNC path; { valid: false } on bad content. */
@@ -669,7 +683,8 @@ export async function applyRestorePayload({ dataDir, bundle, backupExisting = tr
 export async function restoreEncryptedBackup({ filePath, password, dataDir, vaultImport, backupExisting = true, targetStorage = "auto", now = Date.now } = {}) {
   assertLocalPath(dataDir, "dataDir");
   const { header, bundle } = await decryptBackupFile({ filePath, password });
-  const applied = await applyRestorePayload({ dataDir, bundle, backupExisting, targetStorage, now });
+  const applied = await hygieneLock.run("restore", () => applyRestorePayload({ dataDir, bundle, backupExisting, targetStorage, now }));
+  void enforceBackupRetention(dataDir, { now }); // v2.4.3 DAT-09 writer-side cap for the new pre-restore copy
   const restoredVaultCount = await importVault(bundle, vaultImport);
   return { ok: true, sourceType: bundle.sourceType, restoredVaultCount, header: publicHeader(header), ...applied };
 }
@@ -684,7 +699,10 @@ async function importVault(bundle, vaultImport) {
  * Running-server restore: decrypt + verify now (wrong password fails immediately), merge the vault now, and stage the
  * data for applyStagedRestore() on the next start, so a live database / in-memory state is never swapped underneath.
  */
-export async function stageEncryptedRestore({ filePath, password, dataDir, vaultImport, now = Date.now } = {}) {
+export async function stageEncryptedRestore(opts = {}) {
+  return hygieneLock.run("restore", () => stageEncryptedRestoreUnlocked(opts)); // v2.4.3: never overlaps a cleanup
+}
+async function stageEncryptedRestoreUnlocked({ filePath, password, dataDir, vaultImport, now = Date.now } = {}) {
   const dir = assertLocalPath(dataDir, "dataDir");
   const { header, bundle } = await decryptBackupFile({ filePath, password });
   const stageDir = path.join(dir, RESTORE_STAGE_DIR);
@@ -708,8 +726,9 @@ export async function applyStagedRestore(dataDir, { now = Date.now } = {}) {
   if (!dataDir || !fs.existsSync(payload)) return null;
   try {
     const bundle = validateBundle(decodeBundle(await gunzipAsync(await fsp.readFile(payload), { maxOutputLength: MAX_PLAIN_BYTES })));
-    const r = await applyRestorePayload({ dataDir, bundle: { ...bundle, vault: null }, backupExisting: true, now });
+    const r = await hygieneLock.run("restore", () => applyRestorePayload({ dataDir, bundle: { ...bundle, vault: null }, backupExisting: true, now }));
     fs.rmSync(stageDir, { recursive: true, force: true });
+    void enforceBackupRetention(dataDir, { now }); // v2.4.3 DAT-09 writer-side cap for the new pre-restore copy
     return { ok: true, ...r };
   } catch (e) {
     try { renameWithRetry(stageDir, `${stageDir}.failed-${Number(now())}`); } catch { /* leave it */ }
@@ -744,7 +763,10 @@ export async function publishSyncSnapshot({ dataDir, syncDir, password, includeV
   try { st = fs.statSync(s); } catch { throw backupErr("Sync folder does not exist", 404); }
   if (!st.isDirectory()) throw backupErr("Sync folder is not a folder");
   let filename;
-  const { header, outPath: filePath, bytes, sha256: digest, report } = await writeEncryptedBackup({ dataDir, password, includeVault, deviceId, revision, now, ...rest }, (h) => {
+  const { collectAttachmentRefs, ...restOpts } = rest;
+  const { header, outPath: filePath, bytes, sha256: digest, report } = await hygieneLock.run("backup-export", async () => {
+    await reconcileQuarantineForBackup(assertLocalPath(dataDir, "dataDir"), { collectRefs: collectAttachmentRefs }); // v2.4.3 DAT-03
+    return writeEncryptedBackup({ dataDir, password, includeVault, deviceId, revision, now, ...restOpts }, (h) => {
     const safeId = safeDeviceId(h.deviceId);
     const rev = String(h.revision).padStart(6, "0");
     let ts = Number(now());
@@ -754,6 +776,7 @@ export async function publishSyncSnapshot({ dataDir, syncDir, password, includeV
       ts++;
     }
     return path.join(s, filename);
+    });
   });
   const safeId = safeDeviceId(header.deviceId);
   const keep = Math.max(1, Math.trunc(Number(retain)) || 10);

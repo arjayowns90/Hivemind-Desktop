@@ -14,7 +14,7 @@
 //    An offline engine that is not downloaded falls back to the Windows engine with a clear inline notice.
 import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
-import { createSentenceStreamer, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
+import { createSentenceStreamer, createWindowsSpeaker, createTtsFailurePolicy, isPermanentTtsError, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
 import { markdownToSpeech } from "./audio_focus.js";
 import { createOutputLevelMeter } from "./voice_level.js";
 
@@ -465,11 +465,26 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   }
 
   // ------------------------------------------------------------ v1.2.34 spoken replies (sentence streaming)
-  let streamer = null; let curAudio = null; let curUtter = null; let speakGen = 0;
+  let streamer = null; let curAudio = null; let curUtter = null; let speakGen = 0; let lastFirstAudioMs = null;
+  /** v2.4.3: honest first-audio latency - called from the real <audio> "playing" / utterance "start" event. */
+  const markPlaying = () => { try { streamer?.markPlaying?.(); } catch { /* ignore */ } };
+  // v2.4.3 (AUD-10): the Windows voice speaks <= 160-char chunks through ONE generation-aware speaker: it settles after a
+  // cancel() before speak(), "interrupted" / "canceled" count as success only for an intentional stop (gen !== speakGen),
+  // a never-started utterance is retried once, and a progress watchdog advances without replaying spoken words.
+  const winSpeaker = createWindowsSpeaker({
+    getSynth: () => window.speechSynthesis, getUtterance: () => window.SpeechSynthesisUtterance,
+    isCurrent: (gen) => gen === speakGen,
+    onStart: (u) => { if (curUtter === u) { outLevel.pulseWord(4); markPlaying(); } },
+    onUtterance: (u) => {
+      curUtter = u;
+      // v2.4 Wave C3: speechSynthesis exposes no samples in WebView2 - each word boundary drives a short speech envelope
+      u.onboundary = (e) => { if (curUtter === u && (!e?.name || e.name === "word")) outLevel.pulseWord(Number(e?.charLength) || 0); };
+    },
+  });
   function stopSpeaking({ keepFocus = false } = {}) {
     speakGen++; // a sentence still awaiting the meter context never starts after a stop
-    const st = streamer; streamer = null; st?.cancel();
-    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    const st = streamer; streamer = null; st?.cancel(); // aborts every in-flight /api/voice/tts request too
+    winSpeaker.cancel();
     if (curAudio) { try { curAudio.pause(); curAudio.src = ""; } catch { /* ignore */ } curAudio = null; }
     curUtter = null;
     outLevel.reset(); // the AI Head's mouth closes smoothly (level decays to 0)
@@ -486,32 +501,34 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     stopSpeaking();
   }
   function speakWindows(text) {
-    return new Promise((resolve, reject) => {
-      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { reject(new Error("no Windows voice")); return; }
-      const u = new SpeechSynthesisUtterance(text); curUtter = u;
-      // v2.4 Wave C3: speechSynthesis exposes no samples in WebView2 - each word boundary drives a short speech envelope
-      u.onstart = () => { if (curUtter === u) outLevel.pulseWord(4); };
-      u.onboundary = (e) => { if (curUtter === u && (!e?.name || e.name === "word")) outLevel.pulseWord(Number(e?.charLength) || 0); };
-      u.onend = () => resolve(); u.onerror = (e) => (e.error === "interrupted" || e.error === "canceled" ? resolve() : reject(new Error(e.error || "speech failed")));
-      window.speechSynthesis.speak(u);
-    });
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return Promise.reject(new Error("no Windows voice"));
+    return winSpeaker.speak(text, speakGen);
   }
   async function playUrl(url) {
     const gen = speakGen;
-    await outLevel.prepare(); // bounded: resume the meter context so this sentence can be measured
+    // bounded, and shared with the prepare() started when the reply began (concurrent with sentence 1 synthesis); a
+    // cached no-gesture verdict answers at once, so Auto-Read never stalls per sentence
+    await outLevel.prepare();
     if (gen !== speakGen) return; // stopped while waiting: never start this sentence (the streamer disposes the clip)
     return new Promise((resolve, reject) => {
-      const a = new Audio(url); curAudio = a;
+      let a = new Audio(url); curAudio = a;
       // v2.4 Wave C3: the same <audio> element plays through an AnalyserNode (measured, never duplicated); null = untapped
       const untap = outLevel.tapElement(a);
-      const done = () => { if (untap) untap(); };
+      // v2.4.3: a captured-but-silent element, or a routed context that is no longer running, fails OPEN to a fresh
+      // untapped <audio> so the sentence stays audible (the meter just misses it)
+      const live = untap && !untap.broken && outLevel.isRunning() ? untap : null;
+      if (untap && !live) { try { untap(); } catch { /* ignore */ } try { a.src = ""; } catch { /* ignore */ } a = new Audio(url); curAudio = a; }
+      const done = () => { if (live) live(); };
+      a.addEventListener?.("playing", markPlaying, { once: true });
       a.onended = () => { if (curAudio === a) curAudio = null; done(); resolve(); };
       a.onerror = () => { if (curAudio === a) curAudio = null; done(); reject(new Error("audio playback failed")); };
       a.play().catch((e) => { if (curAudio === a) curAudio = null; done(); reject(e); });
     });
   }
-  async function synthServer(text, engine) {
-    const res = await fetch("/api/voice/tts", { method: "POST", headers: { ...(authToken() ? { "x-hivemind-token": authToken() } : {}), "content-type": "application/json" }, body: JSON.stringify({ text, engine }) });
+  async function synthServer(text, engine, signal) {
+    // v2.4.3 (AUD-09): the streamer's per-sentence AbortSignal cancels the request on Stop / switch / fallback; the
+    // server owns the single Edge retry budget, so a failed response is never re-requested for the same engine here
+    const res = await fetch("/api/voice/tts", { method: "POST", signal, headers: { ...(authToken() ? { "x-hivemind-token": authToken() } : {}), "content-type": "application/json" }, body: JSON.stringify({ text, engine }) });
     if (!res.ok) { let j = null; try { j = await res.json(); } catch { j = null; } throw Object.assign(new Error(j?.error || `HTTP ${res.status}`), { status: res.status, data: j }); }
     return { kind: "url", url: URL.createObjectURL(await res.blob()) };
   }
@@ -539,16 +556,24 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
     setStatus("speaking", text.split("\n")[0].slice(0, 160));
     notifySpeech("voice", true);
+    // v2.4.3: resume the meter context WHILE sentence 1 synthesizes (never sequentially after it)
+    if (engine !== "windows") outLevel.prepare();
+    // v2.4.3: one failed sentence falls back alone; only 2 consecutive failures switch the rest of the reply
+    const fails = createTtsFailurePolicy(); let fbEngine = null;
+    const engineFor = (o) => (o?.fallback && fbEngine ? fbEngine : engine);
+    const t0 = performance.now();
     const st = createSentenceStreamer({
-      prefetch: 1,
-      synth: (sentence) => (engine === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engine)),
+      prefetch: 1, awaitPlaying: true,
+      synth: (sentence, signal, o) => (engineFor(o) === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engineFor(o), signal)),
       play: (clip) => (clip.kind === "windows" ? speakWindows(clip.text) : playUrl(clip.url)),
       dispose: (clip) => { if (clip?.kind === "url") URL.revokeObjectURL(clip.url); },
-      onSentence: (sentence) => { if (streamer === st && state === "speaking") textEl.textContent = sentence.slice(0, 160); },
+      onFirstAudio: () => { lastFirstAudioMs = Math.round(performance.now() - t0); },
+      onSentence: (sentence, info) => { if (!info?.fallback) fails.ok(); if (streamer === st && state === "speaking") textEl.textContent = sentence.slice(0, 160); },
       onError: (e) => {
         const next = nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
         if (!next) { toast(`Voice: ${e.message}`, { error: true }); return "stop"; }
         if (e.data?.needsDownload) cfg.modelsReady = { ...cfg.modelsReady, [engine]: false };
+        if (fails.fail({ permanent: isPermanentTtsError(e) }) === "fallback") { fbEngine = next; return "fallback"; }
         inlineNotice(`${TTS_ENGINE_INFO[engine].label} could not speak (${e.message}) - using the Windows voice.`);
         engine = next;
         return "retry";
@@ -588,9 +613,15 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     stopSpeaking({ keepFocus: true });
     setReadAloudState(key || "__msg__", "loading");
     notifySpeech("read_aloud", true);
+    if (engine !== "windows") outLevel.prepare(); // v2.4.3: concurrent with sentence 1 synthesis
+    const fails = createTtsFailurePolicy(); let fbEngine = null;
+    const engineFor = (o) => (o?.fallback && fbEngine ? fbEngine : engine);
+    const t0 = performance.now();
     const st = createSentenceStreamer({
-      prefetch: 1,
-      synth: (sentence) => (engine === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engine)),
+      prefetch: 1, awaitPlaying: true,
+      synth: (sentence, signal, o) => (engineFor(o) === "windows" ? { kind: "windows", text: sentence } : synthServer(sentence, engineFor(o), signal)),
+      onFirstAudio: () => { lastFirstAudioMs = Math.round(performance.now() - t0); },
+      onSentence: (_sentence, info) => { if (!info?.fallback) fails.ok(); },
       play: (clip) => {
         if (streamer === st && readAloudPhase !== "speaking") setReadAloudState(key || "__msg__", "speaking");
         return clip.kind === "windows" ? speakWindows(clip.text) : playUrl(clip.url);
@@ -603,6 +634,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
           : nextTtsFallback(engine, { hasSpeechSynthesis: hasWin });
         if (!next) { toast(`Read Aloud: ${e.message}`, { error: true }); return "stop"; }
         if (e.data?.needsDownload) cfg.modelsReady = { ...cfg.modelsReady, [engine]: false };
+        if (fails.fail({ permanent: isPermanentTtsError(e) }) === "fallback") { fbEngine = next; return "fallback"; } // this sentence only
         const lbl = engine === "openai" ? "OpenAI TTS" : (TTS_ENGINE_INFO[engine]?.label || engine);
         toast(`${lbl} could not speak (${e.message}) — falling back to ${next === "edge" ? "Edge Online" : "Windows voice"}.`, { ms: 3600 });
         engine = next;
@@ -876,5 +908,5 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   setStatus("ready"); renderMute(); syncDictateBtn();
 
-  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get firstAudioMs() { return lastFirstAudioMs; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

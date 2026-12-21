@@ -28,7 +28,8 @@ import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
-import { createModelManager } from "./voice_models.mjs";
+import { createModelManager, readMachineLocal, writeMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
+import { createStorageHygiene, hygieneLock } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 / DAT-10 Settings › Storage
 import { createSherpaHost } from "./sherpa_host.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
 import { compactMessages } from "./context_meter.mjs";
@@ -323,6 +324,7 @@ export async function startServer({
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
   storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
+  storageHygiene = {}, // v2.4.3: weekly hygiene schedule { firstDelayMs, intervalMs, busyRetryMs }; false = off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
@@ -926,10 +928,16 @@ export async function startServer({
   };
 
   // v1.2.34 offline voice models live in <dataDir>/models (never in the app folder), run by one hidden worker.
+  // v2.4.3 (SET-06): a machine-local custom folder (<dataDir>/machine_local.json, never exported / restored) may point
+  // elsewhere; ONE dynamic resolver feeds the model manager and the Sherpa worker's runtime thunk.
   const voiceModelsDir = voiceModelOptions.modelsDir || path.join(dataDir, "models");
-  const sherpa = sherpaHost || createSherpaHost({ runtimeDir: () => path.join(voiceModelsDir, "runtime") });
+  let machineLocal = readMachineLocal(dataDir);
+  const customModelsDir = () => (typeof machineLocal.modelsDir === "string" && machineLocal.modelsDir ? machineLocal.modelsDir : null);
+  const resolveModelsDir = () => customModelsDir() || voiceModelsDir;
+  const modelsFolderStatus = () => modelsDirStatus({ customDir: customModelsDir(), defaultDir: voiceModelsDir });
+  const sherpa = sherpaHost || createSherpaHost({ runtimeDir: () => path.join(resolveModelsDir(), "runtime") });
   const voiceModels = createModelManager({
-    ...voiceModelOptions, modelsDir: voiceModelsDir,
+    ...voiceModelOptions, modelsDir: () => resolveModelsDir(), dirStatus: modelsFolderStatus,
     emit: (models) => broadcast("voiceModels", { models }),
     beforeRemove: () => sherpa.stop(), // Windows keeps loaded DLLs / model files locked
   });
@@ -943,6 +951,40 @@ export async function startServer({
       disc = null; broadcast("discovery", { reason: "keys" }); // v1.2.21: a saved / cleared key can show or hide BYOK harnesses
     },
     ...(voiceFetch ? { fetchImpl: voiceFetch } : {}),
+  });
+
+  // v2.4.3 (SET-06): serialized models-folder switch. 409 while a download / extraction / Sherpa call runs; the Sherpa
+  // worker stops first (Windows DLL locks); machine_local.json is committed before the old copies are removed.
+  let modelsDirSwitching = false;
+  const mdErr = (msg, status = 409) => Object.assign(new Error(msg), { status });
+  async function setModelsDir(body = {}) {
+    if (modelsDirSwitching) throw mdErr("A models folder change is already running");
+    if (voiceModels.busy() || voice.sherpaBusy()) throw mdErr("Wait for the running voice model download or offline voice call to finish, then try again");
+    modelsDirSwitching = true;
+    try {
+      const reset = body?.reset === true || body?.path === null;
+      const target = reset ? voiceModelsDir : validateModelsDirPath(body?.path, { dataDir, installDir: ROOT, winDir: process.env.WINDIR || process.env.SystemRoot || null });
+      const from = modelsFolderStatus();
+      await sherpa.stop();
+      if (voiceModels.busy() || voice.sherpaBusy()) throw mdErr("Wait for the running voice model download or offline voice call to finish, then try again");
+      const migrate = body?.migrate !== false && (from.state === "ok" || from.state === "default");
+      const r = await switchModelsDir({ fromDir: from.dir, toDir: target, migrate, commit: async () => { machineLocal = writeMachineLocal(dataDir, { modelsDir: reset ? null : target }); } });
+      broadcast("voiceModels", { models: voiceModels.status() });
+      return { ...r, ...voice.modelStatus() };
+    } finally { modelsDirSwitching = false; }
+  }
+
+  // v2.4.3 (DAT-09 / DAT-10): built-in AppData self-cleaning. Skips its weekly pass while bees, chat import, a backup
+  // export / restore (the shared hygieneLock) or an update run; never runs on shutdown.
+  let manualChatImports = 0;
+  let autoImportSettled = false;
+  chatImportDone.then(() => { autoImportSettled = true; }, () => { autoImportSettled = true; });
+  const hygiene = createStorageHygiene({
+    dataDir, store, currentVersion: PKG.version, emit: broadcast,
+    isBusy: () => hygieneLock.busy || !autoImportSettled || manualChatImports > 0 || (store.state.workers || []).some((w) => ["working", "queued", "starting"].includes(w?.status)) || Boolean(updateInstaller.busy?.()),
+    getModelsDirStatus: () => modelsFolderStatus(),
+    getActiveModelIds: () => voiceModels.activeIds(),
+    getStagedUpdateDir: () => updateInstaller.staged?.()?.stageDir || null,
   });
 
   const projectCwd = (url) => {
@@ -1554,11 +1596,13 @@ export async function startServer({
       let am;
       if (m === "GET" && (am = p.match(/^\/api\/attachments\/([\w-]+\.(png|jpg|gif|webp))$/))) {
         const full = path.join(dataDir, "attachments", am[1]);
-        return fs.stat(full, (err, st) => {
-          if (err || !st.isFile()) return send(res, 404, { error: "not found" });
-          res.writeHead(200, { "content-type": MIME[`.${am[2]}`] || (am[2] === "gif" ? "image/gif" : "image/webp"), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
-          fs.createReadStream(full).pipe(res);
-        });
+        let ast = null;
+        try { ast = await fs.promises.stat(full); } catch { ast = null; }
+        // v2.4.3 (DAT-10) self-heal: a file still in the 30-day quarantine is renamed back, served, and auto GC latches off
+        if (!ast && await hygiene.healAttachment(am[1]).catch(() => false)) { try { ast = await fs.promises.stat(full); } catch { ast = null; } }
+        if (!ast || !ast.isFile()) return send(res, 404, { error: "not found" });
+        res.writeHead(200, { "content-type": MIME[`.${am[2]}`] || (am[2] === "gif" ? "image/gif" : "image/webp"), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
+        return fs.createReadStream(full).pipe(res);
       }
       if (m === "POST" && p === "/api/models/refresh") {
         // v1.2.28 one-click "Update Models" (single-flight: concurrent clicks share one refresh)
@@ -1752,11 +1796,19 @@ export async function startServer({
       // ---- v1.2.34 voice / dictation engines + one-click offline models
       if (m === "POST" && p === "/api/voice/tts") {
         const body = await readBody(req, 16 * 1024);
+        // v2.4.3 (AUD-09): cancel the Edge / OpenAI synthesis ONLY when the client really went away before the reply was
+        // written (Stop, message switch, fetch aborted). req "close" fires on normal request completion, so it is never used.
+        const ttsAbort = new AbortController();
+        res.on("close", () => { if (!res.writableFinished) ttsAbort.abort(); });
         let r;
-        try { r = await voice.tts(body); } catch (e) {
-          return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsDownload ? { needsDownload: e.needsDownload } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
+        try { r = await voice.tts(body, { signal: ttsAbort.signal }); } catch (e) {
+          if (ttsAbort.signal.aborted || res.destroyed) return; // nobody is listening any more
+          return send(res, e.status || 500, { error: String(e?.message || e), ...(e.needsDownload ? { needsDownload: e.needsDownload } : {}), ...(e.needsKey ? { needsKey: true } : {}), ...(e.truncated ? { truncated: true } : {}), ...(e.aborted ? { aborted: true } : {}), ...(e.fallback ? { fallback: e.fallback } : {}) });
         }
-        res.writeHead(200, { "content-type": r.mime, "content-length": r.audio.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "x-voice-engine": r.engine });
+        if (ttsAbort.signal.aborted || res.destroyed) return;
+        const mt = r.metrics; // timings only - the spoken text is never logged or echoed
+        const timing = mt ? `handshake=${mt.handshakeMs ?? ""};first=${mt.firstByteMs ?? ""};total=${mt.totalMs ?? ""};attempts=${mt.attempts ?? 1}` : null;
+        res.writeHead(200, { "content-type": r.mime, "content-length": r.audio.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "x-voice-engine": r.engine, ...(timing ? { "x-voice-timing": timing } : {}) });
         return res.end(r.audio);
       }
       if (m === "POST" && p === "/api/voice/stt") {
@@ -1765,7 +1817,12 @@ export async function startServer({
         }
       }
       if (m === "GET" && p === "/api/voice/models") return send(res, 200, voice.modelStatus());
-      if (m === "POST" && p === "/api/voice/models/download") return send(res, 200, voice.modelDownload(await readBody(req, 1024)));
+      if (m === "POST" && p === "/api/voice/models/download") {
+        const body = await readBody(req, 1024);
+        if (modelsDirSwitching) return send(res, 409, { error: "The models folder is being changed - try again in a moment" });
+        return send(res, 200, voice.modelDownload(body));
+      }
+      if (m === "POST" && p === "/api/voice/models/dir") return send(res, 200, await setModelsDir(await readBody(req, 4 * 1024))); // v2.4.3 SET-06
       if (m === "POST" && p === "/api/voice/models/remove") return send(res, 200, await voice.modelRemove(await readBody(req, 1024)));
       if (m === "POST" && p === "/api/voice/tool") {
         return send(res, 200, await voice.runTool(await readBody(req, 64 * 1024)));
@@ -2494,6 +2551,8 @@ export async function startServer({
         const body = await readBody(req, 64 * 1024);
         if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) return send(res, 400, { error: "items must list 1-50 { source, id } chats" });
         const imported = []; const skipped = [];
+        manualChatImports++; // v2.4.3: the weekly storage hygiene pass waits for a running import
+        try {
         for (const it of body.items) {
           const source = it?.source; const id = it?.id;
           const key = typeof source === "string" && typeof id === "string" ? importedKey(source, id) : null;
@@ -2507,6 +2566,7 @@ export async function startServer({
           const { thread, created } = importChatIntoStore(store, chat);
           if (created) imported.push({ ...thread, messageCount: chat.messages.filter((x) => x.role !== "system").length, truncated: Boolean(chat.truncated) }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
         }
+        } finally { manualChatImports--; }
         return send(res, 200, { imported, skipped });
       }
       // ---- v1.2.22 Built-In Interactive Browser
@@ -2692,11 +2752,19 @@ export async function startServer({
       }
       // ---- v2.2.1 (DAT-02): authenticated bounded flush endpoint called by the desktop shell before process-tree exit
       if (m === "POST" && p === "/api/shutdown") {
+        try { hygiene.stop(); } catch { /* v2.4.3: storage hygiene never runs on shutdown */ }
         try { store.flushHandoffs?.(); } catch { /* best effort */ }
         try { store.flush?.(); } catch { /* best effort */ }
         try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
         return send(res, 200, { ok: true, flushed: true });
       }
+      // ---- v2.4.3 Settings › Storage (DAT-09 / DAT-10): server-owned expiring preview plans; the client never sends paths
+      if (m === "GET" && p === "/api/storage/summary") return send(res, 200, await hygiene.summary());
+      if (m === "POST" && p === "/api/storage/clean") {
+        const body = await readBody(req, 8 * 1024);
+        return send(res, 200, await hygiene.clean({ planId: body?.planId, categories: body?.categories, action: body?.action, confirm: body?.confirm === true }));
+      }
+      if (m === "POST" && p === "/api/storage/config") return send(res, 200, hygiene.setConfig(await readBody(req, 4 * 1024)));
       // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
       if (m === "POST" && (p.startsWith("/api/backup/") || p.startsWith("/api/sync/"))) {
         const body = await readBody(req, 16 * 1024);
@@ -2706,14 +2774,15 @@ export async function startServer({
         if (p === "/api/backup/export") {
           // v2.4.2 (DAT-03 / H1): streamed export; the response always carries includedAttachments + skippedAttachments
           // (an optional smaller maxAttachmentBytes ceiling is honoured, never a bigger one than BACKUP_ATT_MAX_BYTES)
-          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport, maxAttachmentBytes: body?.maxAttachmentBytes }));
+          // v2.4.3 (DAT-03 / DAT-10): still-referenced quarantined attachments are reconciled back before the export
+          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport, maxAttachmentBytes: body?.maxAttachmentBytes, collectAttachmentRefs: () => hygiene.collectRefs() }));
         }
         if (p === "/api/backup/inspect") { const r = inspectEncryptedBackup(body?.filePath); return send(res, r.valid ? 200 : 400, r); }
         if (p === "/api/backup/restore") {
           return send(res, 200, await stageEncryptedRestore({ dataDir, filePath: body?.filePath, password: body?.password, vaultImport: (v) => passwordVault.importFromBackup(v) }));
         }
         if (p === "/api/sync/publish") {
-          return send(res, 200, await publishSyncForDataDir({ dataDir, db: store.db, syncDir: body?.syncDir, password: body?.password, includeVault: body?.includeVault === true, retain: body?.retain, appVersion: PKG.version, vaultExport }));
+          return send(res, 200, await publishSyncForDataDir({ dataDir, db: store.db, syncDir: body?.syncDir, password: body?.password, includeVault: body?.includeVault === true, retain: body?.retain, appVersion: PKG.version, vaultExport, collectAttachmentRefs: () => hygiene.collectRefs() }));
         }
         if (p === "/api/sync/status") return send(res, 200, syncStatusForDataDir({ dataDir, syncDir: body?.syncDir, db: store.db }));
         return send(res, 404, { error: "not found" });
@@ -2778,6 +2847,7 @@ export async function startServer({
     } catch (e) { broadcast("error", { error: `update auto-resume failed: ${String(e?.message || e)}` }); }
   });
   workTimers?.start(); // v1.2.29: a timer that came due while HMD was closed / the PC slept fires right now
+  if (storageHygiene !== false) hygiene.startSchedule(storageHygiene || {}); // v2.4.3: one .unref()'d weekly timer
   // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
   if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
     scheduleResetWake();
@@ -2786,6 +2856,7 @@ export async function startServer({
 
   const close = async () => {
     if (closed) return; closed = true;
+    hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
     clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
@@ -2817,7 +2888,7 @@ export async function startServer({
     await closeP;
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

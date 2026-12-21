@@ -276,6 +276,7 @@ describe("M12 voice level idle suspend", () => {
     assert.equal(meter.tapCount, 0);
     t.mock.timers.tick(IDLE_SUSPEND_MS + 1);
     assert.equal(suspended, 1, "the idle AudioContext is suspended after Stop");
+    await new Promise((r) => setImmediate(r)); // v2.4.3: the in-flight suspend() settles before the context is reused
 
     ctx.state = "running"; suspended = 0;
     meter.tapElement({});

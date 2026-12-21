@@ -2,9 +2,9 @@
 // streamed backups, priority-ordered rules cap, honest byte-cap Context meter, thread-pinned sends, project-scoped
 // drafts/diff comments + New Chat isolation, and no personal literals in shipped code
 // incremental SQLite row writes, debounced compact browser_data.json, slim sequence-guarded state refreshes
-// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..03).
+// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..03), bounded backup hygiene (DAT-09) and safe attachment GC (DAT-10).
 import os from "node:os";
-import { verdict, blockAfter } from "./_scan.mjs";
+import { verdict, blockAfter, stripJsComments } from "./_scan.mjs";
 
 // DAT-04 helpers. The retired personal Stop Work default is assembled from parts so no file in this repo carries it.
 const LEGACY_PERSONAL_TIME = new RegExp(String.raw`\b${"09"}:${"58"}\b`);
@@ -29,6 +29,8 @@ export const guardMeta = {
     "data_safety:incremental-sqlite-writes",
     "data_safety:browser-store-debounced",
     "data_safety:compact-state-sequence-guard",
+    "data_safety:bounded-backup-hygiene",
+    "data_safety:attachment-gc-safe",
   ],
 };
 
@@ -85,6 +87,12 @@ export async function run(ctx) {
   if (/gzipSync\(/.test(bsync) || !/await pipeline\(Readable\.from\(encodeBundle3\([^\n]*\), zlib\.createGzip\(\), cipher, async \(source\)/.test(bsync)) bak.push("server/backup_sync.mjs: backups must stream through zlib.createGzip() (never a blocking gzipSync)");
   if (!/skippedAttachments: ex\.skippedAttachments,\s*skippedAttachmentCount:/.test(bsync) || !/includedAttachments:/.test(bsync) || !/\.\.\.r\.report/.test(bsync)) bak.push("server/backup_sync.mjs: createEncryptedBackup() must return includedAttachments + skippedAttachments");
   if (!/maxAttachmentBytes: body\?\.maxAttachmentBytes/.test(idx)) bak.push("server/index.mjs: POST /api/backup/export must pass maxAttachmentBytes through");
+  // v2.4.3 (DAT-03 extension): machine-local config + hygiene ledger / trash never travel; quarantine reconciled first
+  if (!/export const BACKUP_MACHINE_LOCAL = Object\.freeze\(\[[^\]]*MACHINE_LOCAL_FILE\]\)/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_MACHINE_LOCAL must list MACHINE_LOCAL_FILE (machine_local.json is never exported or restored)");
+  if (!/export const BACKUP_DISPOSABLE = Object\.freeze\(\[HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE\]\);/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_DISPOSABLE must exclude hygiene-trash/ and the hygiene ledger from portable backups");
+  if (!/for \(const name of BACKUP_STORES\) \{\n\s*if \(NEVER_EXPORTED\.has\(name\)\) continue;/.test(bsync) || !/if \(NEVER_EXPORTED\.has\(name\) \|\| typeof extras\.stores\[name\] !== "string"\) continue;/.test(bsync)) bak.push("server/backup_sync.mjs: export and restore must skip every NEVER_EXPORTED (machine-local / disposable) store");
+  const ceb = (() => { const i = bsync.indexOf("export async function createEncryptedBackup("); const b = i < 0 ? -1 : bsync.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(bsync, b + 2); })();
+  if (!/hygieneLock\.run\("backup-export"/.test(ceb) || !/await reconcileQuarantineForBackup\([\s\S]*writeEncryptedBackup\(/.test(ceb)) bak.push("server/backup_sync.mjs: createEncryptedBackup() must hold the shared hygieneLock and reconcile referenced quarantined attachments BEFORE writing the export");
   if (!/export function exportResultHtml\(/.test(panel) || !/data-bs-export-skipped/.test(panel) || !/show\(exportMsg, exportResultHtml\(/.test(panel)) bak.push("web/backup_sync_panel.js: the export result must render skipped attachments as a visible warning (exportResultHtml)");
   out.push(verdict("data_safety:backup-stores-manifest", bak));
 
@@ -197,6 +205,49 @@ export async function run(ctx) {
   if (cSnap == null || !/compactMessageTail\(list\)/.test(cSnap) || !/compactWorkersForState\(this\.state\.workers\)/.test(cSnap) || !/fullThreadIds: \[\.\.\.full\]/.test(cSnap)) cs.push("server/state_store.mjs: compactSnapshot() must keep full lists for the open threads only and slim the rest");
   if (!/loadWorker: \(id\) => api\(`\/api\/workers\/\$\{encodeURIComponent\(id\)\}`\)/.test(app) || !/m === "GET" && \(mm = p\.match\(\/\^\\\/api\\\/workers\\\/\(\[\\w-\]\+\)\$\/\)\)/.test(idx)) cs.push("web/app.js + server/index.mjs: an omitted bee output must load on demand through GET /api/workers/:id (loadWorker)");
   out.push(verdict("data_safety:compact-state-sequence-guard", cs));
+
+  // DAT-09: deny-list before 3 anchored grammars, 2 validated retention pools, writer-side cap, exact-name legacy profile
+  const hyg = [];
+  const sh = ctx.text("server/storage_hygiene.mjs") || "";
+  const bodyOf = (text, sig) => { const i = text.indexOf(sig); if (i < 0) return ""; const b = text.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(text, b + 2); };
+  const shFn = (sig) => bodyOf(sh, sig);
+  if (!sh) hyg.push("server/storage_hygiene.mjs: the storage hygiene coordinator is missing");
+  if (!sh.includes("export const DB_POOL_GRAMMAR = Object.freeze([/^hivemind\\.db\\.[\\w.-]+\\.bak$/, /^hivemind\\.db\\.bak-[\\w.-]+$/]);")) hyg.push("server/storage_hygiene.mjs: DB_POOL_GRAMMAR must be exactly the two anchored hivemind.db backup grammars");
+  if (!sh.includes("export const STATE_POOL_GRAMMAR = Object.freeze([/^state\\.backup\\.[\\w.-]+\\.json$/, /^state\\.json\\.bak[\\w.-]*$/]);")) hyg.push("server/storage_hygiene.mjs: STATE_POOL_GRAMMAR must be exactly the two anchored state backup grammars");
+  const denyExact = (/export const BACKUP_DENY_EXACT = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(sh) || [])[1] || "";
+  for (const d of ["DB_FILENAME,", "`${DB_FILENAME}-wal`", "`${DB_FILENAME}-shm`", "LAST_GOOD_DB_NAME", "\"state.json\"", "\"v2_migrated.marker\""]) if (!denyExact.includes(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_EXACT must protect ${d.replace(/[,"`]/g, "")}`);
+  const denyPat = (/export const BACKUP_DENY_PATTERNS = Object\.freeze\(\[([^\n]*)\]\);/.exec(sh) || [])[1] || "";
+  for (const d of ["pre-v2-backup", "\\.corrupt", "\\.repair", "restore-staged", "\\.hmdbackup"]) if (!denyPat.includes(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_PATTERNS must protect ${d.replace(/\\/g, "")}`);
+  if (!/if \(isDeniedBackupName\(n\)\) return null;\s*if \(DB_POOL_GRAMMAR\.some/.test(shFn("export function classifyBackupName("))) hyg.push("server/storage_hygiene.mjs: classifyBackupName() must run the deny-list BEFORE any grammar");
+  const ab = shFn("export async function analyzeBackups(");
+  if (!/\/\/ 1\) deny-list FIRST[^\n]*\n\s*if \(isDeniedBackupName\(name\)\)/.test(ab) || ab.indexOf("isDeniedBackupName(name)") > ab.indexOf("const pool = classifyBackupName(name)") || /recursive:\s*true/.test(ab) || !/st\.isSymbolicLink\(\)/.test(ab) || !/realInside\(path\.join\(dataDir, name\), dataDir\)/.test(ab)) hyg.push("server/storage_hygiene.mjs: analyzeBackups() must deny-list first, stay non-recursive, skip symlinks and keep realpath inside <dataDir>");
+  if (!/export const BACKUP_KEEP_YOUNGER_MS = 14 \* DAY;/.test(sh) || !/export const BACKUP_KEEP_MIN_VALID = 3;/.test(sh) || !/for \(const pool of \["db", "state"\]\)/.test(ab) || !/if \(u\.valid\) \{ validCount\+\+; keep\.add\(u\.name\)/.test(ab) || !/const rankOf = \(st\) => Math\.max\(Number\(st\?\.birthtimeMs\) \|\| 0, Number\(st\?\.mtimeMs\) \|\| 0\);/.test(sh)) hyg.push("server/storage_hygiene.mjs: two independent pools must keep < 14 days PLUS the 3 newest VALIDATED copies ranked by max(birthtime, mtime)");
+  if (!/new DatabaseSync\(fp, \{ readOnly: true \}\);[\s\S]{0,80}quickCheck\(db\);/.test(shFn("export function validateDbBackup(")) || !/JSON\.parse\(/.test(shFn("export async function validateStateBackup("))) hyg.push("server/storage_hygiene.mjs: DB copies must pass a read-only quick_check and JSON copies must parse before they count as kept");
+  if (!/const sidecars = SIDECARS\.map/.test(ab) || !/for \(const name of \[unit\.name, \.\.\.\(unit\.sidecars \|\| \[\]\)\]\)/.test(sh)) hyg.push("server/storage_hygiene.mjs: -wal / -shm sidecars must be pruned with their backup as one unit");
+  if (!/if \(!force && !readHygieneState\(dataDir\)\.autoCleanBackups\) return/.test(shFn("export async function enforceBackupRetention(")) || !/autoCleanBackups: false,/.test(sh)) hyg.push("server/storage_hygiene.mjs: enforceBackupRetention() must honour the initial manual Preview -> Clean gate (autoCleanBackups defaults false)");
+  if (!/enforceBackupRetention\(this\.dataDir\)/.test(store) || [...bsync.matchAll(/enforceBackupRetention\(dataDir/g)].length < 2) hyg.push("server/state_store.mjs + server/backup_sync.mjs: Hivemind's own backup writers must call enforceBackupRetention() (writer-side cap)");
+  if (!/VACUUM INTO/.test(shFn("export async function refreshLastGoodDb(")) || !/if \(!validateDbBackup\(tmp\)\)/.test(sh) || !/await fsp\.rename\(tmp, dest\);/.test(sh)) hyg.push("server/storage_hygiene.mjs: the weekly last-good refresh must VACUUM INTO a temp file, quick_check it and rename atomically");
+  const legacyFn = shFn("async function quarantineLegacyProfile(");
+  if (!/export const LEGACY_BROWSER_PROFILE_DIR = "browser-profile";/.test(sh) || !/name !== "browser-profile"/.test(legacyFn) || /startsWith\(\s*["'`]browser-profile|startsWith\(LEGACY_BROWSER_PROFILE_DIR/.test(sh) || !/cats\.includes\("legacy_browser_profile"\) && body\?\.confirm !== true/.test(sh)) hyg.push("server/storage_hygiene.mjs: legacy browser-profile/ retirement must be manual-only, confirmed and use exact name equality (never startsWith, browser-profile-native/ is untouchable)");
+  if (!/timer\.unref\?\.\(\);/.test(shFn("function startSchedule(")) || !/hygiene\.stop\(\); \/\/ v2\.4\.3: storage hygiene never runs on shutdown/.test(idx) || !/export const hygieneLock = createHygieneLock\(\);/.test(sh) || !/import \{ hygieneLock,/.test(bsync)) hyg.push("server/storage_hygiene.mjs + server/index.mjs: one .unref()'d weekly timer, stopped on shutdown, sharing ONE hygieneLock with backup_sync.mjs");
+  out.push(verdict("data_safety:bounded-backup-hygiene", hyg));
+
+  // DAT-10: boot-health gate, fail-closed raw compacted_archives scan, >50% tripwire, 30-day self-healing quarantine,
+  // no client-supplied deletion paths
+  const gc = [];
+  const raw = shFn("export async function scanCompactedArchivesRaw(");
+  if (/readCompactedArchives/.test(stripJsComments(sh)) || !/SELECT id, payload FROM compacted_archives/.test(raw) || !/try \{ parsed = JSON\.parse\(String\(r\.payload\)\); \} catch \{ throw new Error/.test(raw)) gc.push("server/storage_hygiene.mjs: compacted_archives must be scanned RAW (strict JSON.parse, throw on a malformed row) and never through readCompactedArchives()");
+  const refsFn = shFn("export async function collectAttachmentRefs(");
+  if (!/await scanCompactedArchivesRaw\(db, refs, tick\)/.test(refsFn) || !/store\?\.state/.test(refsFn) || !/"messages"[\s\S]*"threads"[\s\S]*"workers"/.test(refsFn) || !/SELECT key, value FROM kv/.test(refsFn) || /catch \{\s*\/\*[^*]*\*\/\s*\}\s*\n\s*return refs/.test(refsFn)) gc.push("server/storage_hygiene.mjs: collectAttachmentRefs() must union in-memory state, messages / threads / workers / kv payloads and the raw archives, failing closed");
+  if (!/export const ORPHAN_TRIPWIRE_RATIO = 0\.5;/.test(sh) || !/export const ORPHAN_TRIPWIRE_MIN_FILES = 20;/.test(sh) || !/inv\.ownedCount >= ORPHAN_TRIPWIRE_MIN_FILES && inv\.orphanCount \/ inv\.ownedCount > ORPHAN_TRIPWIRE_RATIO/.test(sh)) gc.push("server/storage_hygiene.mjs: an automatic sweep must abort when > 50% of >= 20 attachments look orphaned");
+  const qa = shFn("async function quarantineAttachments(");
+  if (!/export const QUARANTINE_TTL_MS = 30 \* DAY;/.test(sh) || !/export const ATTACHMENT_MIN_AGE_MS = 7 \* DAY;/.test(sh) || !/await fsp\.rename\(fp, path\.join\(runDir, name\)\)/.test(qa) || /fsp\.(?:unlink|rm)\(/.test(qa) || !/if \(refs\.has\(name\)\)/.test(qa)) gc.push("server/storage_hygiene.mjs: attachment GC must move (never unlink) only unreferenced owned files >= 7 days old into the 30-day quarantine");
+  if (!/if \(refs\.has\(q\.name\)\)/.test(shFn("async function purgeQuarantine(")) || !/refs = await collectRefs\(\)/.test(shFn("async function purgeQuarantine("))) gc.push("server/storage_hygiene.mjs: emptying the quarantine must re-check references per file right before the final unlink");
+  if (!/if \(store && \(!prov \|\| prov\.gcAllowed !== true\)\)/.test(sh) || !/this\.bootProvenance = bootProvenanceOf\(loaded\.status/.test(store) || store.indexOf("this.bootProvenance = bootProvenanceOf(") > store.indexOf("const repaired = repairStateShape(this.state);")) gc.push("server/state_store.mjs + storage_hygiene.mjs: boot provenance must be captured before repairs and gate attachment GC");
+  if (!/await hygiene\.healAttachment\(am\[1\]\)/.test(idx) || !/setState\(\{ autoCleanAttachments: false, notice:/.test(shFn("async function healAttachment("))) gc.push("server/index.mjs: GET /api/attachments must self-heal from the quarantine and latch automatic attachment GC off");
+  if (!/hygiene\.clean\(\{ planId: body\?\.planId, categories: body\?\.categories, action: body\?\.action, confirm: body\?\.confirm === true \}\)/.test(idx) || !/const plan = plans\.get\(/.test(sh) || !/autoCleanAttachments: false, \/\/ v2\.4\.3: opt-in/.test(sh)) gc.push("server/index.mjs + storage_hygiene.mjs: POST /api/storage/clean accepts only { planId, categories, action, confirm } (never client paths); attachment GC is opt-in");
+  if (!/fs\.utimesSync\(full, t, t\)/.test(ctx.text("server/chat_import.mjs") || "")) gc.push("server/chat_import.mjs: a reused content-addressed imp_<hash> attachment must be touched (utimes)");
+  out.push(verdict("data_safety:attachment-gc-safe", gc));
 
   // DAT-04: shipped code never carries personal defaults, real Windows user folders or the builder's account name
   const personal = [];

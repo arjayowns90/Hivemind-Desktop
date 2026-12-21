@@ -2,6 +2,23 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.4.3
+
+**Built-in AppData Self-Cleaning, Custom Offline Voice Models Folder & Voice Clipping / Speed Fixes**
+- **AppData Self-Cleaning & Settings › Storage (`DAT-09`, `DAT-10`, `DAT-03`):**
+  - Added single-flight, tray-aware storage hygiene (`server/storage_hygiene.mjs` + **Settings › Storage & Cleanup**, GPU-00 DOM-only) sharing one lock with Backup/Restore so cleanup never overlaps export, restore, shutdown, or active bees.
+  - **Safe bounded backup rotation:** Hard deny-list first (never touches live `hivemind.db`, `-wal`/`-shm`, `last-good.bak`, `pre-v2-backup`, corrupt/repair evidence, staged restores, or `.hmdbackup` exports), 3 anchored grammars across two independent pools (DB & JSON state), keeping everything under 14 days plus at least **3 validated newest copies per pool**, plus a writer-side cap so backups never pile up again. First historical purge uses explicit **Preview → Clean**, with automatic weekly rotation after that.
+  - **Fail-closed, self-healing attachment GC:** Gated on clean boot provenance and raw strict parsing of `compacted_archives.payload` + live threads/workers/JSON history, with a 7-day age floor, >50% orphan-ratio tripwire, 30-day recoverable quarantine (`hygiene-trash/attachments/`), automatic restore + auto-GC latch-off if a quarantined file is ever requested, backup reconciliation before export, and a confirmed **Empty quarantine now** button (automatic attachment GC defaults off in `v2.4.3`).
+  - **Manual-only legacy `browser-profile/` retirement:** Exact-name match only (never touches `browser-profile-native/`), shown as an explicit confirmed row in Settings › Storage, plus safe cleanup of stale app-owned temp/update leftovers.
+- **Machine-Local Custom Offline Voice Models Folder (`SET-06`):**
+  - Added a per-machine voice models folder picker (`machine_local.json`, excluded from portable backups/restores) in Settings › Storage & Voice so large offline voice/dictation models can live on another drive instead of `C:\Users\...\AppData`.
+  - Validates paths strictly (rejecting UNC, drive roots, `%WINDIR%`, `dataDir`, install dir, and junctions), returns `409` while downloads/inference are active, stops Sherpa cleanly before switching, verifies runtime files independently of markers, offers **Move existing models (verified)** or **Switch only**, and blocks downloads with an actionable notice if the external drive is missing (never silently downloading gigabytes to C:).
+- **Voice & Read Aloud Clipping and Responsiveness Fixes (`AUD-09`, `AUD-10`, `AUD-06`):**
+  - Fixed Edge Online silently accepting truncated half-sentence audio when the socket closes before `Path:turn.end`; added ordered `Blob`/binary frame handling, 6 s idle / 12 s attempt timeouts, a single server-owned retry on a fresh socket (22 s total cap), and client-disconnect cancellation via `res.on("close")` gated by `!res.writableFinished`.
+  - Fixed slow start & auto-read stalls by splitting a long first sentence (>100 chars) at a natural clause boundary (`35–100` chars), starting `outLevel.prepare()` in parallel with sentence 1 synthesis, caching no-gesture `prepare()` verdicts (eliminating the hidden 400 ms per-sentence stall on Auto-Read), and falling back per single failed sentence (only switching the rest of the reply after 2 consecutive failures).
+  - Fixed silent routed `<audio>` mid-sentence drop-outs by awaiting any in-flight `suspend()` in `voice_level.js` and building the `AnalyserNode` before capturing the element (falling back cleanly to direct audible output if routing fails).
+  - Fixed Windows Built-in `speechSynthesis` dropping sentence #1 on cancel races (`createWindowsSpeaker`), capped Windows chunks at `<= 160` chars, made `interrupted`/`canceled` generation-aware, and added a non-replaying progress watchdog.
+
 ## v2.4.2
 
 **Real-Scale Speed, Data Preservation, Per-Bee Browser Isolation, Audio Recovery & v2 Module Hardening**

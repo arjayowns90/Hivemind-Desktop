@@ -1,11 +1,11 @@
 // Mechanism: Audio — Volume Mixer branding is event-driven, non-blocking and touches only our own sessions
-// (docs/DESIGN_RULES.md AUD-01..AUD-07).
+// (docs/DESIGN_RULES.md AUD-01..AUD-10).
 import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors", "audio:anchor-same-device-recovery"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors", "audio:anchor-same-device-recovery", "audio:edge-tts-complete", "audio:windows-speech-robust"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -96,10 +96,21 @@ export async function run(ctx) {
     const te = lvl.indexOf("tapElement(el)");
     const teBody = te >= 0 ? blockAfter(lvl, lvl.indexOf("{", te)) : "";
     if (te < 0 || !/state !== "running"\) return null/.test(teBody)) lv.push("web/voice_level.js: tapElement() must refuse to route an element while the context is not running");
+    // v2.4.3: transactional tap - the analyser is built BEFORE the element is captured, and a failed connect after the
+    // capture wires the source straight to the speakers (or flags it broken so the caller recreates an untapped <audio>)
+    const mkAt = teBody.indexOf("makeAnalyser(c)"); const capAt = teBody.indexOf("createMediaElementSource(el)");
+    if (mkAt < 0 || capAt < 0 || mkAt > capAt) lv.push("web/voice_level.js: tapElement() must build the analyser BEFORE createMediaElementSource(el) captures the element");
+    if (!/catch \{[\s\S]*src\.connect\(c\.destination\)/.test(teBody) || !/\.broken = true/.test(teBody)) lv.push("web/voice_level.js: tapElement() must fail open (src.connect(c.destination), else a .broken tap) when routing fails after the capture");
+    const prAt = lvl.indexOf("prepare(timeoutMs");
+    const prBody = prAt >= 0 ? blockAfter(lvl, lvl.indexOf("{", prAt)) : "";
+    const awaitAt = prBody.indexOf("await suspendPromise"); const resumeAt = prBody.indexOf("c.resume");
+    if (!/suspendPromise = mine/.test(lvl) || awaitAt < 0 || resumeAt < 0 || awaitAt > resumeAt) lv.push("web/voice_level.js: prepare() must await an in-flight idle suspend() (suspendPromise) before resuming");
+    if (!/if \(noGestureVerdict\) return false;/.test(prBody) || !/noGestureVerdict = true;/.test(prBody) || !/"pointerdown", clearNoGesture/.test(lvl) || !/onstatechange[\s\S]{0,80}noGestureVerdict = false/.test(lvl)) lv.push("web/voice_level.js: prepare() must cache the no-gesture verdict (cleared by a pointer / key gesture or a running context)");
     const rs = lvl.indexOf("reset() {");
     const rsBody = rs >= 0 ? blockAfter(lvl, lvl.indexOf("{", rs)) : "";
     if (!/scheduleIdleSuspend\(\);/.test(rsBody)) lv.push("web/voice_level.js: reset() must schedule the idle AudioContext suspend (v2.4.2 M12)");
   }
+  if ((voice.match(/if \(engine !== "windows"\) outLevel\.prepare\(\);/g) || []).length < 2 || !/const live = untap && !untap\.broken && outLevel\.isRunning\(\) \? untap : null;/.test(voice)) lv.push("web/voice.js: start outLevel.prepare() with the reply (concurrent with synthesis) and fail open to an untapped <audio> when the routed context is broken");
   if (!/outLevel\.tapStream\(/.test(voice) || !/outLevel\.tapElement\(/.test(voice) || !/onboundary[\s\S]{0,160}outLevel\.pulseWord\(/.test(voice)) lv.push("web/voice.js: every voice engine must feed the output meter (tapStream / tapElement / onboundary pulseWord)");
   if (/setAudio\(\s*[^)]*\b0\.\d+\s*:/.test(app) || !/head\.setAudio\(level\)/.test(app)) lv.push("web/app.js: head.setAudio() must use voice.getOutputLevel(), never a hardcoded constant");
   out.push(verdict("audio:output-level-tap-only", lv));
@@ -148,5 +159,54 @@ export async function run(ctx) {
   need(rec, /attempts >= ANCHOR_REOPEN_MAX_ATTEMPTS \{\s*return AnchorStep::GiveUp;/, "AnchorRecovery::plan() must give up after the cap (no busy-spin)");
   if (!/fn same_device_anchor_reopens_after_disconnect_with_backoff_and_cap\(/.test(full)) rec.push(`${FILE}: the same-device anchor recovery unit test is missing`);
   out.push(verdict("audio:anchor-same-device-recovery", rec));
+
+  // AUD-09 (v2.4.3): Edge Online resolves only a COMPLETE clip, the server owns ONE retry budget, aborts follow the client
+  const ed = [];
+  const edge = stripJsComments(ctx.text("server/edge_tts.mjs") || "");
+  const vsrv = stripJsComments(ctx.text("server/voice.mjs") || "");
+  const idx = stripJsComments(ctx.text("server/index.mjs") || "");
+  const eng = stripJsComments(ctx.text("web/voice_engines.js") || "");
+  if (!edge) ed.push("server/edge_tts.mjs: missing");
+  else {
+    if (/onclose\s*=\s*\([^)]*\)\s*=>\s*finish\(\s*chunks\.length/.test(edge) || /chunks\.length\s*\?\s*null/.test(edge)) ed.push("server/edge_tts.mjs: an early close must never resolve the partial chunks as success");
+    if (!/sawTurnEnd = true;/.test(edge) || !/"turn\.end"/.test(edge) || !/if \(!audioBytes\)/.test(edge)) ed.push("server/edge_tts.mjs: success requires a Path:turn.end frame of this request with non-empty audio (sawTurnEnd)");
+    if (!/ws\.onclose = \(\) => enqueue\(\(\) => \{ if \(!sawTurnEnd\)/.test(edge) || !/ws\.onerror = \(\) => enqueue\(\(\) => \{ if \(!sawTurnEnd\)/.test(edge) || !/truncated: true/.test(edge)) ed.push("server/edge_tts.mjs: onclose / onerror before turn.end must reject { truncated: true }");
+    if (!/x-requestid/.test(edge)) ed.push("server/edge_tts.mjs: frames must match the current X-RequestId");
+    if (!/typeof d\.arrayBuffer === "function"/.test(edge)) ed.push("server/edge_tts.mjs: Blob frames must be decoded in order");
+    if (!/EDGE_IDLE_TIMEOUT_MS = \d/.test(edge) || !/EDGE_ATTEMPT_TIMEOUT_MS = \d/.test(edge) || !/ws\.onmessage = \(ev\) => \{\s*if \(done\) return;\s*armIdle\(\);/.test(edge)) ed.push("server/edge_tts.mjs: each attempt needs an idle timer (re-armed on every frame) AND a total timeout");
+    if (!/signal\?\.addEventListener\?\.\("abort"/.test(edge) || !/aborted: true/.test(edge)) ed.push("server/edge_tts.mjs: an AbortSignal must close the socket and reject as aborted");
+    if (/console\.(?:log|info|warn|error)\([^)]*\b(?:clean|text)\b/.test(edge)) ed.push("server/edge_tts.mjs: never log the spoken text");
+  }
+  if (!/export const EDGE_MAX_ATTEMPTS = 2;/.test(vsrv) || !/async function edgeWithRetry\(/.test(vsrv) || !/if \(signal\?\.aborted \|\| e\?\.aborted\) throw abortedError\(\);/.test(vsrv) || !/EDGE_TTS_DEADLINE_MS/.test(vsrv)) ed.push("server/voice.mjs: Edge needs ONE server-side retry budget (EDGE_MAX_ATTEMPTS = 2, shared deadline, aborts never retried)");
+  if (!/needsKey: true/.test(vsrv)) ed.push("server/voice.mjs: OpenAI TTS must keep its needsKey error");
+  const ttsAt = idx.indexOf('p === "/api/voice/tts"');
+  const ttsRoute = ttsAt >= 0 ? blockAfter(idx, idx.indexOf("{", ttsAt)) : "";
+  if (!ttsRoute || !/res\.on\("close", \(\) => \{ if \(!res\.writableFinished\) ttsAbort\.abort\(\); \}\)/.test(ttsRoute) || !/voice\.tts\(body, \{ signal: ttsAbort\.signal \}\)/.test(ttsRoute)) ed.push("server/index.mjs: POST /api/voice/tts must abort only on res close when !res.writableFinished and pass the signal to voice.tts()");
+  if (/req\.on\("close"/.test(ttsRoute)) ed.push("server/index.mjs: never abort TTS on req close (it fires on normal completion)");
+  if (!/needsKey/.test(ttsRoute)) ed.push("server/index.mjs: the TTS error reply must keep needsKey");
+  if (!/export const TTS_SWITCH_AFTER_FAILURES = 2;/.test(eng) || !/verdict === "fallback" && !item\.fellBack/.test(eng) || !/abortItem\(item\)/.test(eng)) ed.push("web/voice_engines.js: one failed sentence falls back alone (no client double-retry), 2 consecutive failures switch, and cancel() aborts in-flight syntheses");
+  if (!/fetch\("\/api\/voice\/tts", \{ method: "POST", signal,/.test(voice)) ed.push("web/voice.js: /api/voice/tts requests must carry the streamer's AbortSignal");
+  out.push(verdict("audio:edge-tts-complete", ed));
+
+  // AUD-10 (v2.4.3): the Windows voice speaks <= 160-char chunks, generation-aware, with a non-replaying watchdog
+  const ws = [];
+  const capM = /export const WINDOWS_CHUNK_MAX = (\d+);/.exec(eng);
+  if (!capM || Number(capM[1]) > 160) ws.push("web/voice_engines.js: WINDOWS_CHUNK_MAX must be <= 160");
+  const spAt = eng.indexOf("function createWindowsSpeaker(");
+  const sp = spAt >= 0 ? blockAfter(eng, eng.indexOf(") {", spAt) + 2) : "";
+  if (!sp) ws.push("web/voice_engines.js: createWindowsSpeaker() is missing");
+  else {
+    if (!/windowsSpeechChunks\(text\)/.test(sp)) ws.push("web/voice_engines.js: the speaker must speak windowsSpeechChunks() (<= 160 chars)");
+    if (!/if \(code === "interrupted" \|\| code === "canceled"\) \{\s*if \(!isCurrent\(gen\)\) \{ done\(null/.test(sp) || !/retryable: true, started: false/.test(sp)) ws.push("web/voice_engines.js: interrupted / canceled is success ONLY when the generation moved on; an unexpected one before onstart is retried once");
+    if (!/e\?\.retryable && !e\.started && attempt === 0/.test(sp)) ws.push("web/voice_engines.js: retry a dropped utterance once, and only if it never started");
+    if (!/await settle\(\);/.test(sp) || !/settleMs/.test(sp)) ws.push("web/voice_engines.js: speak() must settle after cancel() before speechSynthesis.speak()");
+    if (!/startTimeoutMs/.test(sp) || !/estimate\(text, u\.rate\) \+ endSlackMs/.test(sp) || !/estimate = estimateSpeechMs,/.test(eng.slice(spAt, eng.indexOf(") {", spAt))) || !/resolve\(\{ watchdog: phase, started \}\)/.test(sp)) ws.push("web/voice_engines.js: a start / end progress watchdog must cancel and advance (never replay)");
+  }
+  for (const [f, src] of [["web/voice_engines.js", eng], ["web/voice.js", voice]]) {
+    if (/speechSynthesis\??\.(?:pause|resume)\(|getSynth\(\)\??\.(?:pause|resume)\(/.test(src)) ws.push(`${f}: no speechSynthesis pause()/resume() keep-alive hacks`);
+  }
+  if (!/createWindowsSpeaker\(\{/.test(voice) || !/isCurrent: \(gen\) => gen === speakGen/.test(voice) || !/return winSpeaker\.speak\(text, speakGen\);/.test(voice)) ws.push("web/voice.js: the Windows voice must speak through createWindowsSpeaker() with speakGen generations");
+  if (/e\.error === "interrupted" \|\| e\.error === "canceled" \? resolve\(\)/.test(voice)) ws.push("web/voice.js: the unconditional interrupted -> success handler is back");
+  out.push(verdict("audio:windows-speech-robust", ws));
   return out;
 }

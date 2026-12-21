@@ -19,6 +19,7 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
+import { enforceBackupRetention } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
 import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
 import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
@@ -1702,6 +1703,17 @@ export function resolveStorageMode(opt, env = process.env, fallback = "json") {
   return v;
 }
 
+/**
+ * v2.4.3 (DAT-10) boot provenance gate, captured BEFORE defaults or auto-repairs run: attachment GC is allowed only
+ * when this start loaded real, unrepaired data. An empty / missing database, a corrupt or missing state file, a
+ * last-good fallback or any record repair disables attachment GC for this run (safe temp cleanup still works).
+ */
+export function bootProvenanceOf(loadedStatus, { storage = "json" } = {}) {
+  if (loadedStatus === "ok") return { gcAllowed: true, reason: null, status: loadedStatus, storage };
+  const reason = loadedStatus === "missing" ? (storage === "sqlite" ? "empty database" : "no state file") : loadedStatus === "corrupt" ? "corrupt state file" : `state ${loadedStatus}`;
+  return { gcAllowed: false, reason, status: loadedStatus, storage };
+}
+
 export class StateStore {
   constructor(opts = {}) {
     if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
@@ -1751,11 +1763,12 @@ export class StateStore {
       loaded = loadJsonWithRecovery(this.statePath);
     }
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
+    this.bootProvenance = bootProvenanceOf(loaded.status, { storage: this.storage }); // v2.4.3 DAT-10: before defaults / repairs
     // v1.3.35: a corrupt state.json (already copied to .corrupt.bak) falls back to the rolling last-good copy before
     // starting empty, so a damaged write never silently costs the user their chats.
     if (loaded.status === "corrupt") {
       const lastGood = loadJsonWithRecovery(`${this.statePath}${LAST_GOOD_SUFFIX}`);
-      if (lastGood.status === "ok") { loaded.data = lastGood.data; this.recovery.restoredFromLastGood = true; }
+      if (lastGood.status === "ok") { loaded.data = lastGood.data; this.recovery.restoredFromLastGood = true; this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "restored from last-good copy" }; }
     }
     const saved = loaded.data;
     const base = freshState();
@@ -1779,6 +1792,7 @@ export class StateStore {
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
     const repaired = repairStateShape(this.state);
     this.recovery.repaired = repaired;
+    if (repaired) this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "records were auto-repaired at startup" };
     if (repaired && saved) {
       this.repairBackupPath = `${this.statePath}.repair.bak`;
       try { if (!fs.existsSync(this.repairBackupPath)) fs.copyFileSync(this.statePath, this.repairBackupPath); } catch { /* best effort */ }
@@ -1918,6 +1932,7 @@ export class StateStore {
               const { db: checkDb } = openDatabase(bakPath, { readOnly: true });
               try { dbQuickCheck(checkDb); } finally { checkDb.close(); }
               backedUp = true;
+              void enforceBackupRetention(this.dataDir); // DAT-09 writer-side cap (honours the initial cleanup gate)
             } else if (fs.existsSync(srcPath)) {
               fs.copyFileSync(srcPath, bakPath);
               backedUp = true;

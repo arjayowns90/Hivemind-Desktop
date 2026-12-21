@@ -562,10 +562,10 @@ describe("v1.2.34 Edge Online voice", () => {
   });
   test("edgeSynthesize collects the audio frames until turn.end (fake socket)", async () => {
     let sent = []; let url = ""; let headers = null;
-    const frame = (audio) => { const head = Buffer.from("X-RequestId:1\r\nPath:audio\r\n"); const b = Buffer.alloc(2 + head.length + audio.length); b.writeUInt16BE(head.length, 0); head.copy(b, 2); audio.copy(b, 2 + head.length); return b; };
+    const frame = (audio, rid) => { const head = Buffer.from(`X-RequestId:${rid}\r\nPath:audio\r\n`); const b = Buffer.alloc(2 + head.length + audio.length); b.writeUInt16BE(head.length, 0); head.copy(b, 2); audio.copy(b, 2 + head.length); return b; };
     const wsFactory = (u, o) => {
       url = u; headers = o.headers;
-      const ws = { send: (m) => { sent.push(m); if (sent.length === 2) setImmediate(() => { ws.onmessage({ data: frame(Buffer.from("ID3a")) }); ws.onmessage({ data: frame(Buffer.from("bc")) }); ws.onmessage({ data: "X-RequestId:1\r\nPath:turn.end\r\n\r\n{}" }); }); }, close() {} };
+      const ws = { send: (m) => { sent.push(m); if (sent.length === 2) { const rid = /X-RequestId:(\w+)/.exec(m)[1]; setImmediate(() => { ws.onmessage({ data: frame(Buffer.from("ID3a"), rid) }); ws.onmessage({ data: frame(Buffer.from("bc"), rid) }); ws.onmessage({ data: `X-RequestId:${rid}\r\nPath:turn.end\r\n\r\n{}` }); }); } }, close() {} };
       setImmediate(() => ws.onopen());
       return ws;
     };

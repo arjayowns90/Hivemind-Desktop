@@ -1,13 +1,14 @@
 // Mechanism: Settings — safe defaults, GPU-off only by the user's choice, per-aspect layouts follow the user, the close
-// button hides to the system tray by default, and provider labels / colors have one source (docs/DESIGN_RULES.md SET-01..SET-05).
+// button hides to the system tray by default, provider labels / colors have one source, and the machine-local voice
+// models folder is validated, busy-locked and migrated safely (docs/DESIGN_RULES.md SET-01..SET-06).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { verdict, stripJsComments } from "./_scan.mjs";
+import { verdict, stripJsComments, blockAfter } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "settings",
   mechanism: "Settings",
-  rules: ["settings:hw-accel-default-on", "settings:gpu-off-only-by-setting", "settings:aspect-layout-forks-on-edit", "settings:close-to-tray-default-on", "settings:provider-table-single-source"],
+  rules: ["settings:hw-accel-default-on", "settings:gpu-off-only-by-setting", "settings:aspect-layout-forks-on-edit", "settings:close-to-tray-default-on", "settings:provider-table-single-source", "settings:voice-models-dir-safe"],
 };
 
 export async function run(ctx) {
@@ -90,5 +91,29 @@ export async function run(ctx) {
   if (!/setProviderMeta\(st\.providerMeta\)/.test(ctx.text("web/app.js") || "")) one.push("web/app.js: refreshState() must call setProviderMeta(st.providerMeta)");
   if (!/export \{[^}]*DEFAULT_PROVIDER_COLORS[^}]*\} from "\.\/api\.js"/.test(ctx.text("web/customizer.js") || "")) one.push("web/customizer.js: must re-export DEFAULT_PROVIDER_COLORS from ./api.js");
   out.push(verdict("settings:provider-table-single-source", one));
+
+  // SET-06: machine-local models folder, strict path validation, 409 busy lock, verified migration, no silent C: fallback
+  const md = [];
+  const vm = ctx.text("server/voice_models.mjs") || "";
+  const idx = ctx.text("server/index.mjs") || "";
+  const vc = ctx.text("server/voice.mjs") || "";
+  const bs = ctx.text("server/backup_sync.mjs") || "";
+  const bodyOf = (text, sig) => { const i = text.indexOf(sig); if (i < 0) return ""; const b = text.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(text, b + 2); };
+  if (!/export const MACHINE_LOCAL_FILE = "machine_local\.json";/.test(vm) || !/BACKUP_MACHINE_LOCAL = Object\.freeze\(\[[^\]]*MACHINE_LOCAL_FILE\]/.test(bs)) md.push("server/voice_models.mjs + backup_sync.mjs: modelsDir lives in machine_local.json, which is never exported or restored");
+  const val = bodyOf(vm, "export function validateModelsDirPath(");
+  for (const [re, why] of [[/if \(isUncLike\(s\)\) throw/, "UNC paths"], [/path\.parse\(abs\)\.root/, "drive roots"], [/winDir && sameOrInside\(abs, winDir\)/, "%WINDIR%"], [/installDir && sameOrInside\(abs, installDir\)/, "the install folder"], [/dataDir && sameOrInside\(abs, dataDir\)/, "folders inside <dataDir>"], [/seg === "\.\."/, "'..' traversal"], [/if \(lst\.isSymbolicLink\(\)\) throw/, "junction / symlink escapes"]]) {
+    if (!re.test(val)) md.push(`server/voice_models.mjs: validateModelsDirPath() must reject ${why}`);
+  }
+  const mm = bodyOf(vm, "export function createModelManager(");
+  const dl = bodyOf(vm, "  function download(");
+  if (!/const root = \(\) => \(typeof modelsDir === "function" \? modelsDir\(\) : modelsDir\);/.test(mm) || !/assertUsable\(\);[^\n]*\n\s*if \(m\.kind !== "runtime" && !installed\("runtime"\)\) enqueue\("runtime"\);/.test(dl) || !/assertUsable\(\); \/\/ a folder that vanished/.test(vm) || !/ds\?\.state === "missing" \|\| ds\?\.state === "unwritable"\) throw httpError\(409, MODELS_DIR_UNAVAILABLE_ERROR/.test(mm) || !/MODELS_DIR_UNAVAILABLE_ERROR = "Models folder unavailable — reconnect drive or reset to default"/.test(vm)) md.push("server/voice_models.mjs: one dynamic modelsDir getter; a missing / unwritable folder must BLOCK downloads (never a silent C: fallback)");
+  if (!/modelsDir: \(\) => resolveModelsDir\(\), dirStatus: modelsFolderStatus/.test(idx) || !/runtimeDir: \(\) => path\.join\(resolveModelsDir\(\), "runtime"\)/.test(idx)) md.push("server/index.mjs: the model manager and the Sherpa runtime thunk must share ONE resolveModelsDir() resolver");
+  const sw = bodyOf(idx, "async function setModelsDir(");
+  if (!/if \(modelsDirSwitching\) throw/.test(sw) || !/if \(voiceModels\.busy\(\) \|\| voice\.sherpaBusy\(\)\) throw mdErr\([^\n]*\n\s*modelsDirSwitching = true;/.test(sw) || !/const mdErr = \(msg, status = 409\)/.test(idx) || !/await sherpa\.stop\(\);[\s\S]*switchModelsDir\(/.test(sw) || !/validateModelsDirPath\(body\?\.path/.test(sw)) md.push("server/index.mjs: the models-folder switch must be serialized, 409 while a download / Sherpa call runs, validate the path and stop Sherpa first");
+  if (!/trackSherpa\(\(\) => sherpa\.tts\(/.test(vc) || !/trackSherpa\(\(\) => sherpa\.streamPush\(/.test(vc) || !/const sherpaBusy = \(\) => activeSherpaCalls > 0;/.test(vc)) md.push("server/voice.mjs: every offline TTS / STT call must be tracked for the 409 busy lock");
+  const mig = bodyOf(vm, "export async function switchModelsDir(");
+  const commitAt = mig.indexOf("await commit();"); const rmAt = mig.indexOf("fs.rmSync(path.join(fromDir, id)");
+  if (commitAt < 0 || rmAt < 0 || commitAt > rmAt || !/if \(!MODEL_SUBFOLDERS\.includes\(id\)\) continue;/.test(mig) || !/const a = treeSizes\(src\); const b = treeSizes\(stage\);/.test(mig) || !/validateInstalledModel\(toDir, id\)\.ok/.test(mig)) md.push("server/voice_models.mjs: switchModelsDir() must verify copies, adopt only validated models, commit machine_local.json BEFORE removing ONLY owned catalog subfolders");
+  out.push(verdict("settings:voice-models-dir-safe", md));
   return out;
 }

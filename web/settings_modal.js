@@ -12,6 +12,7 @@ import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { learnedCorrectionsHtml, wireLearnedCorrections } from "./spell_learned_ui.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { mountBackupSyncPanel } from "./backup_sync_panel.js"; // v2.0.0 Phase 1 Backup & Sync
+import { mountStoragePanel, modelsDirBadgeHtml } from "./storage_panel.js"; // v2.4.3 Storage & Cleanup + models folder
 import { mountV2OptionsPanel } from "./v2_options_panel.js"; // v2.0.0 Int 4B v2.0 Tools cards
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_TYPE_LABELS, LINK_CLICK_TYPE_HINTS, LINK_CLICK_ACTION_LABELS, linkClickAction } from "./link_click.js"; // v2.3 Chat Links
@@ -22,7 +23,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["storage", "Storage & Cleanup"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings sections (ids every OPTIONS_TREE leaf maps to; Quick Search uses settingsSearchIndex()). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -49,6 +50,7 @@ export const OPTIONS_TREE = Object.freeze([
       }),
       Object.freeze({ id: "browser_import", sec: "browser_import", label: "Browser & Ad Blocker", keywords: "browser import bookmarks history chrome edge opera brave vivaldi firefox passwords vault csv autofill google profile ad tracker blocker adblock" }),
       Object.freeze({ id: "backup_sync", sec: "backup_sync", label: "Backup, Sync & Peers", keywords: "backup restore export encrypted hmdbackup sync folder snapshot onedrive google drive dropbox another pc transfer peer collaboration" }),
+      Object.freeze({ id: "storage", sec: "storage", label: "Storage & Cleanup", keywords: "storage cleanup disk space appdata reclaim old backups rotation attachments quarantine temp updates legacy browser profile voice models folder external drive" }), // v2.4.3
       Object.freeze({ id: "remote_companion", sec: "remote_companion", label: "Remote Companion", keywords: "remote companion phone pin wi-fi lan paired devices approve listener" }),
       Object.freeze({ id: "appinfo", sec: "appinfo", label: "About", keywords: "about version license runtime updates check now" }),
     ]),
@@ -300,7 +302,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let openerEl = null;
   let loadedSections = new Set();
   let deferApi = false;
-  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "workflows", "remote_companion", "browser_import", "backup_sync", "appinfo"]);
+  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "workflows", "remote_companion", "browser_import", "backup_sync", "storage", "appinfo"]);
   let onVoiceModels = null;
   let micTestStop = null;
   let closingConfirm = false;
@@ -318,7 +320,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
       wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate, skipInitialFetch: true });
       return;
     }
-    if (id === "extensions" || id === "browser_import" || id === "backup_sync") return;
+    if (id === "extensions" || id === "browser_import" || id === "backup_sync" || id === "storage") return;
     const prev = section;
     const prevDefer = deferApi;
     section = id;
@@ -1029,7 +1031,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${tog("data-vautoread", Boolean(draft.voice.autoReadAloud), "Auto-read replies aloud", "Automatically speak new Queen and Direct replies using your Read Aloud Voice (click the speaker icon on any reply to read on demand).")}
           ${tog("data-vsingleaudio", draft.voice.singleAudioAutoPause !== false, "One audio source at a time", "Automatically pause other Browser tabs when a new tab plays or Read Aloud / Voice speaks, and resume the previous tab when it stops.")}
         </div></div>
-        <div class="set-sec" data-vmodels-sec data-subpage="engines"><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your local app data folder.</p>
+        <div class="set-sec" data-vmodels-sec data-subpage="engines"><h3>Offline Voice Models</h3><p class="desc">One-click downloads saved in your models folder. <span data-vmodels-dir></span> <button type="button" class="linklike" data-vmodels-dir-link>Change folder in Storage &amp; Cleanup</button></p>
         <div class="opt-card opt-card-pad"><div class="vm-list" data-vmodels><div class="vm-empty">checking…</div></div></div></div>
         <div class="set-sec" data-subpage="dictation"><h3>Microphone &amp; Input</h3>
         <div class="opt-card">
@@ -1104,6 +1106,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
       const applyModels = (r) => {
         if (Array.isArray(r?.models)) vmodels = r.models;
+        if (r?.modelsDir) { const d = c.querySelector("[data-vmodels-dir]"); if (d) d.innerHTML = `${modelsDirBadgeHtml(r.modelsDir, esc)} <code>${esc(r.modelsDir.dir || "")}</code>${r.modelsDir.state === "missing" || r.modelsDir.state === "unwritable" ? " Downloads are blocked - reconnect the drive or reset to default." : ""}`; }
         vready = r?.ready || Object.fromEntries(vmodels.filter((x) => x.kind !== "runtime").map((x) => [x.id, x.state === "installed" && vmodels.find((y) => y.id === "runtime")?.state === "installed"]));
         renderModels(); hints();
       };
@@ -1111,6 +1114,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         try { applyModels(await api(`/api/voice/models/${kind}`, { id })); if (kind === "remove") onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
       }
       if (!deferApi) api("/api/voice/models").then(applyModels).catch(() => applyModels({ models: [] }));
+      const dirLink = c.querySelector("[data-vmodels-dir-link]"); // v2.4.3: Settings › Voice links to the models-folder picker
+      if (dirLink) dirLink.onclick = () => back.querySelector('.opt-leaf[data-leaf="storage"]')?.click();
       if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
       const onModels = (ev) => { if (!c.isConnected || !c.querySelector("[data-vmodels]")) { window.removeEventListener("hmd:voiceModels", onModels); if (onVoiceModels === onModels) onVoiceModels = null; return; } applyModels({ models: ev.detail?.models }); };
       onVoiceModels = onModels;
@@ -1216,6 +1221,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         mountBackupSyncPanel(c.querySelector("[data-bs-main]"), { api, toast, esc, pickFolder });
         mountV2OptionsPanel(c.querySelector('[data-v2o-host="peers"]'), { api, toast, esc, cards: ["peers"] });
       }
+    } else if (section === "storage") { // v2.4.3 Storage & Cleanup + machine-local voice models folder (in-modal DOM only, GPU-00)
+      c.innerHTML = `<div data-st-main></div>`;
+      if (!deferApi) mountStoragePanel(c.querySelector("[data-st-main]"), { api, toast, esc, pickFolder });
     } else if (section === "appinfo") { // v1.2.34 About (last section)
       c.innerHTML = aboutHtml(null);
       api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });

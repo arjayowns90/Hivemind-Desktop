@@ -168,42 +168,121 @@ export function edgeAudioPayload(buf) {
   return b.subarray(2 + hl);
 }
 
+/** Parse the "Key:Value" header block of one Edge frame (text frames: before the blank line; binary: the 2-byte prefixed head). */
+export function edgeFrameHeaders(head) {
+  const out = {};
+  for (const line of String(head || "").split(/\r?\n/)) {
+    if (!line) break;
+    const i = line.indexOf(":");
+    if (i > 0) out[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+/** Headers of one binary frame (null when the frame is malformed). */
+function binaryFrameHeaders(b) {
+  if (b.length < 2) return null;
+  const hl = b.readUInt16BE(0);
+  if (2 + hl > b.length) return null;
+  return edgeFrameHeaders(b.subarray(2, 2 + hl).toString("utf8"));
+}
+
+// v2.4.3 (AUD-09): bounded per-attempt timers. The SINGLE retry budget lives in server/voice.mjs (never here, never in
+// the browser), so one premature close costs at most one fresh connection.
+export const EDGE_IDLE_TIMEOUT_MS = 6_000;
+export const EDGE_ATTEMPT_TIMEOUT_MS = 12_000;
+
+/** A cancelled request (client went away / Stop): never treated as truncation, never retried. */
+export function edgeAbortError() { return Object.assign(new Error("Edge voice request was cancelled"), { name: "AbortError", aborted: true }); }
+const transientError = (message, extra = {}) => Object.assign(new Error(message), { transient: true, ...extra });
+
 /**
- * Synthesize one utterance to MP3 with Edge Online TTS.
+ * Synthesize one utterance to MP3 with Edge Online TTS (ONE attempt on ONE WebSocket).
  *  wsFactory(url, { headers }) -> a WHATWG-style WebSocket (tests inject a fake one).
- * Resolves { audio: Buffer, mime: "audio/mpeg" }. Rejects with a short plain-English error.
+ *  signal: AbortSignal - aborting closes the socket at once and rejects with { aborted: true }.
+ * Resolves { audio: Buffer, mime: "audio/mpeg", metrics: { handshakeMs, firstByteMs, totalMs, attempts } } ONLY after a
+ * `Path:turn.end` text frame for THIS request id with non-empty audio. A close / error before that rejects with
+ * { truncated: true, transient: true } (a half-sentence is never returned as success); idle / total timeouts reject with
+ * { timeout: true, transient: true }. Metrics carry timings only - the spoken text is never logged.
  */
-export function edgeSynthesize(text, { voice = EDGE_DEFAULT_VOICE, rate = 0, timeoutMs = 15_000, now = () => Date.now(), wsFactory = defaultWsFactory } = {}) {
+export function edgeSynthesize(text, { voice = EDGE_DEFAULT_VOICE, rate = 0, timeoutMs, totalMs = timeoutMs ?? EDGE_ATTEMPT_TIMEOUT_MS, idleMs = EDGE_IDLE_TIMEOUT_MS, signal = null, now = () => Date.now(), wsFactory = defaultWsFactory } = {}) {
   const clean = String(text || "").trim();
   if (!clean) return Promise.reject(new Error("nothing to speak"));
+  if (signal?.aborted) return Promise.reject(edgeAbortError());
   return new Promise((resolve, reject) => {
-    const connId = crypto.randomUUID().replace(/-/g, "");
-    const url = `${EDGE_WSS_URL}&ConnectionId=${connId}&Sec-MS-GEC=${secMsGecV2(now() / 1000)}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}`;
-    let ws;
-    try { ws = wsFactory(url, { headers: { ...EDGE_HEADERS, Cookie: `muid=${crypto.randomBytes(16).toString("hex").toUpperCase()};` } }); } catch (e) { reject(new Error(`Edge voice unavailable: ${e.message}`)); return; }
-    const chunks = []; let done = false;
+    const t0 = now();
+    const requestId = crypto.randomUUID().replace(/-/g, "");
+    const url = `${EDGE_WSS_URL}&ConnectionId=${requestId}&Sec-MS-GEC=${secMsGecV2(t0 / 1000)}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}`;
+    const chunks = []; let audioBytes = 0;
+    let sawTurnEnd = false; let done = false;
+    let handshakeMs = null; let firstByteMs = null;
+    let idleTimer = null; let totalTimer = null;
+    let frames = Promise.resolve(); // every frame / close / error is handled IN ARRIVAL ORDER (Blob frames decode async)
+    let ws = null;
+    const onAbort = () => finish(edgeAbortError());
     const finish = (err) => {
-      if (done) return; done = true; clearTimeout(timer);
-      try { ws.close(); } catch { /* ignore */ }
-      if (err) reject(err);
-      else if (!chunks.length) reject(new Error("Edge voice returned no audio"));
-      else resolve({ audio: Buffer.concat(chunks), mime: "audio/mpeg" });
+      if (done) return; done = true;
+      clearTimeout(idleTimer); clearTimeout(totalTimer);
+      try { signal?.removeEventListener?.("abort", onAbort); } catch { /* ignore */ }
+      if (ws) { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; try { ws.close(); } catch { /* ignore */ } }
+      if (err) { reject(err); return; }
+      resolve({ audio: Buffer.concat(chunks, audioBytes), mime: "audio/mpeg", metrics: { handshakeMs, firstByteMs, totalMs: now() - t0, attempts: 1 } });
     };
-    const timer = setTimeout(() => finish(new Error("Edge voice timed out")), timeoutMs);
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => finish(transientError("Edge voice stalled (no data)", { timeout: true })), idleMs);
+      idleTimer.unref?.();
+    };
+    totalTimer = setTimeout(() => finish(transientError("Edge voice timed out", { timeout: true })), totalMs);
+    totalTimer.unref?.();
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    try { ws = wsFactory(url, { headers: { ...EDGE_HEADERS, Cookie: `muid=${crypto.randomBytes(16).toString("hex").toUpperCase()};` } }); } catch (e) { finish(new Error(`Edge voice unavailable: ${e.message}`)); return; }
+    if (done) { try { ws.close(); } catch { /* ignore */ } return; }
+    armIdle();
     try { ws.binaryType = "arraybuffer"; } catch { /* ignore */ }
+    const ours = (headers) => !headers["x-requestid"] || headers["x-requestid"].toLowerCase() === requestId;
+    const handleText = (d) => {
+      const headers = edgeFrameHeaders(d);
+      if (!ours(headers)) return; // a frame of another turn: ignore
+      if (String(headers.path || "").toLowerCase() !== "turn.end") return;
+      if (!audioBytes) { finish(transientError("Edge voice returned no audio", { truncated: true, emptyTurn: true })); return; }
+      sawTurnEnd = true;
+      finish(null);
+    };
+    const handleBinary = (buf) => {
+      const headers = binaryFrameHeaders(buf);
+      if (!headers || !ours(headers)) return;
+      const audio = edgeAudioPayload(buf);
+      if (!audio || !audio.length) return;
+      if (firstByteMs == null) firstByteMs = now() - t0;
+      chunks.push(Buffer.from(audio)); audioBytes += audio.length;
+    };
+    const enqueue = (fn) => { frames = frames.then(() => (done ? null : fn())).catch((e) => finish(transientError(`Edge voice frame error: ${e?.message || e}`, { truncated: true }))); };
     ws.onopen = () => {
+      if (done) return;
+      handshakeMs = now() - t0;
+      armIdle();
       const ts = edgeDate();
-      ws.send(`X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"${EDGE_OUTPUT_FORMAT}"}}}}\r\n`);
-      ws.send(`X-RequestId:${connId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n${edgeSsml(clean, { voice, rate })}`);
+      try {
+        ws.send(`X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"${EDGE_OUTPUT_FORMAT}"}}}}\r\n`);
+        ws.send(`X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n${edgeSsml(clean, { voice, rate })}`);
+      } catch (e) { finish(transientError(`Edge voice send failed: ${e?.message || e}`, { truncated: true })); }
     };
     ws.onmessage = (ev) => {
-      const d = ev.data;
-      if (typeof d === "string") { if (/Path:turn\.end/.test(d)) finish(); return; }
-      const audio = edgeAudioPayload(d instanceof ArrayBuffer ? Buffer.from(d) : d);
-      if (audio && audio.length) chunks.push(Buffer.from(audio));
+      if (done) return;
+      armIdle();
+      const d = ev?.data;
+      if (typeof d === "string") { enqueue(() => handleText(d)); return; }
+      if (d && typeof d.arrayBuffer === "function" && !(d instanceof ArrayBuffer) && !Buffer.isBuffer(d)) {
+        const pending = d.arrayBuffer(); // Blob frame: start decoding now, consume in order
+        enqueue(async () => handleBinary(Buffer.from(await pending)));
+        return;
+      }
+      if (d == null) return;
+      enqueue(() => handleBinary(Buffer.isBuffer(d) ? d : ArrayBuffer.isView(d) ? Buffer.from(d.buffer, d.byteOffset, d.byteLength) : Buffer.from(d)));
     };
-    ws.onerror = () => finish(new Error("Edge voice connection failed (offline, or Microsoft changed the endpoint)"));
-    ws.onclose = () => finish(chunks.length ? null : new Error("Edge voice connection closed before any audio"));
+    // A close / error is judged AFTER every earlier frame was handled: only a seen turn.end counts as complete.
+    ws.onerror = () => enqueue(() => { if (!sawTurnEnd) finish(transientError("Edge voice connection failed (offline, or Microsoft changed the endpoint)", { truncated: audioBytes > 0 })); });
+    ws.onclose = () => enqueue(() => { if (!sawTurnEnd) finish(transientError(audioBytes ? "Edge voice connection closed mid-sentence (truncated audio)" : "Edge voice connection closed before any audio", { truncated: true })); });
   });
 }
 

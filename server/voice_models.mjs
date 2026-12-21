@@ -146,15 +146,24 @@ const dirBytes = (dir) => {
  *  emit(status[]): called (throttled) on every progress / state change.  beforeRemove(id): e.g. stop the sherpa worker
  *  so Windows releases the DLL / model file locks first.
  */
-export function createModelManager({ modelsDir, fetchImpl = (...a) => globalThis.fetch(...a), extractImpl = extractArchive, plan = downloadPlan, emit = () => {}, beforeRemove = async () => {}, platform = process.platform, arch = process.arch, emitEveryMs = 250, now = () => Date.now() } = {}) {
+export function createModelManager({ modelsDir, dirStatus = null, fetchImpl = (...a) => globalThis.fetch(...a), extractImpl = extractArchive, plan = downloadPlan, emit = () => {}, beforeRemove = async () => {}, platform = process.platform, arch = process.arch, emitEveryMs = 250, now = () => Date.now() } = {}) {
   if (!modelsDir) throw new Error("modelsDir is required");
+  // v2.4.3 (SET-06): ONE dynamic resolver - modelsDir may be a getter (the machine-local custom folder or the default)
+  const root = () => (typeof modelsDir === "function" ? modelsDir() : modelsDir);
+  /** { dir, state: "default" | "ok" | "missing" | "unwritable" } of the active folder (plain string -> always usable). */
+  const folderStatus = () => (typeof dirStatus === "function" ? dirStatus() : { dir: root(), state: "default", isDefault: true });
+  const assertUsable = () => {
+    const ds = folderStatus();
+    if (ds?.state === "missing" || ds?.state === "unwritable") throw httpError(409, MODELS_DIR_UNAVAILABLE_ERROR, { modelsDirState: ds.state, modelsDir: ds.dir });
+    return ds;
+  };
   const jobs = new Map(); // id -> { state, received, total, error, abort }
   const errors = new Map(); // id -> last error (until the next try)
   let queue = Promise.resolve();
   let lastEmit = 0; let emitTimer = null;
 
-  const dirOf = (id) => path.join(modelsDir, id);
-  const inside = (p) => { const rel = path.relative(modelsDir, p); return rel && !rel.startsWith("..") && !path.isAbsolute(rel); };
+  const dirOf = (id) => path.join(root(), id);
+  const inside = (p) => { const rel = path.relative(root(), p); return rel && !rel.startsWith("..") && !path.isAbsolute(rel); };
   const readMarker = (id) => { try { return JSON.parse(fs.readFileSync(path.join(dirOf(id), INSTALLED_MARKER), "utf8")); } catch { return null; } };
   const installed = (id) => Boolean(readMarker(id));
   const supported = () => Boolean(RUNTIME_PLATFORM[platformKey(platform, arch)]);
@@ -314,6 +323,8 @@ export function createModelManager({ modelsDir, fetchImpl = (...a) => globalThis
 
   async function install(id, job) {
     const steps = plan(id, { platform, arch });
+    assertUsable(); // a folder that vanished (unplugged drive) after queueing is never silently re-created on C:
+    const modelsDir = root();
     fs.mkdirSync(modelsDir, { recursive: true });
     const staging = path.join(modelsDir, `${id}.staging`);
     fs.rmSync(staging, { recursive: true, force: true });
@@ -368,6 +379,7 @@ export function createModelManager({ modelsDir, fetchImpl = (...a) => globalThis
     const m = byId(id);
     if (!m) throw httpError(400, `unknown voice model: ${id}`);
     if (!supported()) throw httpError(400, `Offline voice is not available on ${platformKey(platform, arch)} yet (Windows x64 only)`, { unsupported: true });
+    assertUsable(); // v2.4.3 (SET-06): a missing / unwritable custom folder BLOCKS downloads - never a silent C: fallback
     if (m.kind !== "runtime" && !installed("runtime")) enqueue("runtime");
     if (!installed(id)) enqueue(id);
     return status();
@@ -385,8 +397,8 @@ export function createModelManager({ modelsDir, fetchImpl = (...a) => globalThis
     try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch (e) { throw httpError(409, `could not remove ${m.label}: ${e.code === "EBUSY" || e.code === "EPERM" ? "files are still in use, try again in a moment" : e.message}`); }
     // Explicit remove/cancel cleans up any partial download files for this model
     try {
-      for (const f of fs.readdirSync(modelsDir)) {
-        if (f.startsWith(`${id}.`) && f.endsWith(".part")) fs.rmSync(path.join(modelsDir, f), { force: true });
+      for (const f of fs.readdirSync(root())) {
+        if (f.startsWith(`${id}.`) && f.endsWith(".part")) fs.rmSync(path.join(root(), f), { force: true });
       }
     } catch { /* modelsDir may not exist yet */ }
     notify(true);
@@ -409,5 +421,179 @@ export function createModelManager({ modelsDir, fetchImpl = (...a) => globalThis
   /** Cancel any running download (server shutdown). */
   function close() { for (const j of jobs.values()) j.abort.abort(); clearTimeout(emitTimer); }
 
-  return { status, readyMap, download, remove, engineSetup, installed, close, runtimeDir: () => dirOf("runtime"), modelsDir, idle: () => queue };
+  /** True while any download / extraction is queued or running (the models-folder switch answers 409 then). */
+  const busy = () => jobs.size > 0;
+  const activeIds = () => new Set(jobs.keys());
+  return { status, readyMap, download, remove, engineSetup, installed, close, runtimeDir: () => dirOf("runtime"), get modelsDir() { return root(); }, dirStatus: folderStatus, busy, activeIds, idle: () => queue };
+}
+
+// ------------------------------------------------------------------ v2.4.3 (SET-06) machine-local custom models folder
+/** Machine-local settings file in <dataDir> (never exported in portable backups, never restored over this PC's copy). */
+export const MACHINE_LOCAL_FILE = "machine_local.json";
+export const MODELS_DIR_UNAVAILABLE_ERROR = "Models folder unavailable — reconnect drive or reset to default";
+/** Only these catalog subfolders are ever copied / removed by a models-folder move (never unrelated files). */
+export const MODEL_SUBFOLDERS = Object.freeze(MODEL_CATALOG.map((m) => m.id));
+
+export function readMachineLocal(dataDir) {
+  try { const v = JSON.parse(fs.readFileSync(path.join(dataDir, MACHINE_LOCAL_FILE), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+/** Durable atomic write (fsync'd temp file + rename) of machine_local.json. */
+export function writeMachineLocal(dataDir, patch) {
+  const next = { ...readMachineLocal(dataDir), ...patch };
+  for (const [k, v] of Object.entries(next)) if (v === null || v === undefined) delete next[k];
+  const fp = path.join(dataDir, MACHINE_LOCAL_FILE);
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  const fd = fs.openSync(tmp, "w");
+  try { fs.writeSync(fd, JSON.stringify(next, null, 2), null, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.renameSync(tmp, fp); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
+  return next;
+}
+
+const canonPath = (p) => { const r = path.resolve(p).replace(/[\\/]+$/, "") || path.resolve(p); return process.platform === "win32" ? r.toLowerCase() : r; };
+const sameOrInside = (child, parent) => { const c = canonPath(child); const p = canonPath(parent); return c === p || c.startsWith(p.endsWith(path.sep) ? p : p + path.sep); };
+const isUncLike = (p) => /^[\\/]{2}/.test(p);
+
+/** Writable probe (Windows ignores W_OK on folders): create + remove a tiny file. */
+export function probeWritable(dir) {
+  const probe = path.join(dir, `.hmd-write-probe-${process.pid}-${crypto.randomBytes(3).toString("hex")}`);
+  try { fs.writeFileSync(probe, "ok"); fs.rmSync(probe, { force: true }); return true; } catch { try { fs.rmSync(probe, { force: true }); } catch { /* ignore */ } return false; }
+}
+
+/** { dir, state, isDefault, defaultDir } for a configured custom folder (or the default when none is set). */
+export function modelsDirStatus({ customDir = null, defaultDir }) {
+  if (!customDir) return { dir: defaultDir, state: "default", isDefault: true, defaultDir };
+  let st = null;
+  try { st = fs.statSync(customDir); } catch { st = null; }
+  if (!st || !st.isDirectory()) return { dir: customDir, state: "missing", isDefault: false, defaultDir };
+  return { dir: customDir, state: probeWritable(customDir) ? "ok" : "unwritable", isDefault: false, defaultDir };
+}
+
+/**
+ * Strict validation of a user-chosen models folder (SET-06). Rejects UNC paths, drive roots, %WINDIR%, the install
+ * folder, anything inside <dataDir>, `..` traversal and junction / symlink escapes (the deepest existing ancestor must
+ * resolve to itself). Returns the resolved absolute path or throws a 400.
+ */
+export function validateModelsDirPath(raw, { dataDir, installDir = null, winDir = process.env.WINDIR || process.env.SystemRoot || null, realpath = (p) => fs.realpathSync.native(p) } = {}) {
+  const bad = (msg) => httpError(400, msg);
+  if (typeof raw !== "string" || !raw.trim()) throw bad("Pick a folder for the voice models");
+  const s = raw.trim();
+  if (s.includes("\0") || /[<>"|?*]/.test(s.replace(/^[A-Za-z]:/, ""))) throw bad("That folder path has invalid characters");
+  if (isUncLike(s)) throw bad("Network (UNC) folders are not allowed for voice models - pick a local or external drive folder");
+  if (!path.isAbsolute(s) || (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(s))) throw bad("Use a full folder path such as E:\\HivemindModels");
+  if (s.split(/[\\/]+/).some((seg) => seg === "..")) throw bad("'..' is not allowed in the models folder path");
+  const abs = path.resolve(s);
+  if (path.parse(abs).root.replace(/[\\/]+$/, "").toLowerCase() === abs.replace(/[\\/]+$/, "").toLowerCase()) throw bad("Pick a folder on the drive, not the drive root itself");
+  if (winDir && sameOrInside(abs, winDir)) throw bad("The Windows folder cannot hold voice models");
+  if (installDir && sameOrInside(abs, installDir)) throw bad("The app's install folder cannot hold voice models (it is replaced on every update)");
+  if (dataDir && sameOrInside(abs, dataDir)) throw bad("Pick a folder outside the Hivemind data folder (or use Reset to default)");
+  // junction / symlink escape: every EXISTING component from the drive root down must be a real folder (lstat), and
+  // the deepest existing one must still resolve outside the protected locations
+  const parts = abs.slice(path.parse(abs).root.length).split(/[\\/]+/).filter(Boolean);
+  let cur = path.parse(abs).root;
+  let deepest = cur;
+  for (const seg of parts) {
+    cur = path.join(cur, seg);
+    let lst;
+    try { lst = fs.lstatSync(cur); } catch (e) { if (e?.code === "ENOENT") break; throw bad(`That folder cannot be checked (${e?.code || "error"})`); }
+    if (lst.isSymbolicLink()) throw bad("That folder goes through a junction or symbolic link - pick the real folder instead");
+    if (!lst.isDirectory()) throw bad("That path points at a file, not a folder");
+    deepest = cur;
+  }
+  let real = deepest;
+  try { real = realpath(deepest); } catch { real = deepest; }
+  if ((winDir && sameOrInside(real, winDir)) || (installDir && sameOrInside(real, installDir)) || (dataDir && sameOrInside(real, dataDir))) throw bad("That folder resolves into a protected location");
+  return abs;
+}
+
+/** Recursive { rel -> size } map of a folder (symlinks / junctions never followed). */
+function treeSizes(dir) {
+  const out = new Map();
+  const walk = (abs, rel) => {
+    for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
+      if (e.isSymbolicLink()) continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(abs, e.name), r);
+      else if (e.isFile()) out.set(r, fs.statSync(path.join(abs, e.name)).size);
+    }
+  };
+  walk(dir, "");
+  return out;
+}
+
+/**
+ * A model folder is valid only when its marker parses AND its real files are present: the runtime needs the
+ * sherpa-onnx-node package + a platform add-on with a native .node / .dll, an engine needs resolveEngineFiles() ok.
+ */
+export function validateInstalledModel(modelsDir, id) {
+  const dir = path.join(modelsDir, id);
+  let marker = null;
+  try { marker = JSON.parse(fs.readFileSync(path.join(dir, INSTALLED_MARKER), "utf8")); } catch { return { ok: false, reason: "no install marker" }; }
+  if (!marker || marker.id !== id) return { ok: false, reason: "foreign install marker" };
+  try {
+    if (id === "runtime") {
+      if (!fs.existsSync(path.join(dir, "node_modules", "sherpa-onnx-node", "package.json"))) return { ok: false, reason: "sherpa-onnx-node missing" };
+      const mods = fs.readdirSync(path.join(dir, "node_modules")).filter((n) => n.startsWith("sherpa-onnx-") && n !== "sherpa-onnx-node");
+      const native = mods.some((n) => { try { return fs.readdirSync(path.join(dir, "node_modules", n)).some((f) => /\.(node|dll)$/i.test(f)); } catch { return false; } });
+      return native ? { ok: true, marker } : { ok: false, reason: "native add-on missing" };
+    }
+    const r = resolveEngineFiles(id, fs.readdirSync(dir));
+    return r.ok ? { ok: true, marker } : { ok: false, reason: `missing ${r.missing.join(", ")}` };
+  } catch (e) { return { ok: false, reason: String(e?.code || e?.message || e) }; }
+}
+
+/**
+ * Switch the models folder (SET-06). The caller holds the switch mutex, has refused (409) while any download /
+ * extraction / Sherpa call is active and has stopped the Sherpa worker (releasing Windows DLL locks).
+ *  - Valid models already in the destination are adopted (validated files, never a marker alone).
+ *  - migrate: true copies each installed catalog subfolder into `<dest>/<id>.hmd-migrating`, verifies file counts and
+ *    sizes (and the marker's diskBytes), renames it into place, commits machine_local.json durably, and ONLY THEN
+ *    removes the known owned catalog subfolders from the old folder. migrate: false ("Switch only") leaves the old
+ *    folder untouched. Unrelated files in either folder are never touched.
+ */
+export async function switchModelsDir({ fromDir, toDir, migrate = true, commit, ids = MODEL_SUBFOLDERS }) {
+  if (typeof commit !== "function") throw new Error("commit is required");
+  const same = canonPath(fromDir) === canonPath(toDir);
+  fs.mkdirSync(toDir, { recursive: true });
+  if (!probeWritable(toDir)) throw httpError(400, "That folder is not writable - pick another one");
+  const adopted = []; const moved = []; const conflicts = []; const staged = [];
+  const plan = [];
+  for (const id of ids) {
+    const destValid = validateInstalledModel(toDir, id).ok;
+    if (destValid) { adopted.push(id); continue; }
+    if (fs.existsSync(path.join(toDir, id))) { if (!same && migrate && validateInstalledModel(fromDir, id).ok) conflicts.push(id); continue; }
+    if (!same && migrate && validateInstalledModel(fromDir, id).ok) plan.push(id);
+  }
+  if (conflicts.length) throw httpError(409, `The new folder already has ${conflicts.map((c) => `"${c}"`).join(", ")} that is not a valid Hivemind model - move it away or pick another folder`, { conflicts });
+  try {
+    for (const id of plan) {
+      const src = path.join(fromDir, id);
+      const stage = path.join(toDir, `${id}.hmd-migrating`);
+      fs.rmSync(stage, { recursive: true, force: true });
+      staged.push(stage);
+      await fs.promises.cp(src, stage, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+      const a = treeSizes(src); const b = treeSizes(stage);
+      if (a.size !== b.size || [...a].some(([rel, size]) => b.get(rel) !== size)) throw new Error(`copy of ${id} did not verify (file count / size mismatch)`);
+      if (!resolveCopiedMarker(stage, id)) throw new Error(`copy of ${id} did not verify (install marker)`);
+    }
+    for (const id of plan) { fs.renameSync(path.join(toDir, `${id}.hmd-migrating`), path.join(toDir, id)); moved.push(id); }
+    staged.length = 0;
+    for (const id of moved) if (!validateInstalledModel(toDir, id).ok) throw new Error(`${id} failed validation in the new folder`);
+    await commit(); // machine_local.json is durable BEFORE anything is removed from the old folder
+  } catch (e) {
+    for (const st of staged) { try { fs.rmSync(st, { recursive: true, force: true }); } catch { /* ignore */ } }
+    for (const id of moved) { try { fs.rmSync(path.join(toDir, id), { recursive: true, force: true }); } catch { /* ignore */ } }
+    throw e.status ? e : httpError(500, `Moving the voice models failed - nothing was changed (${String(e?.message || e).slice(0, 200)})`);
+  }
+  const removed = [];
+  const removeErrors = [];
+  for (const id of moved) {
+    if (!MODEL_SUBFOLDERS.includes(id)) continue; // only known owned catalog subfolders, never unrelated files
+    try { fs.rmSync(path.join(fromDir, id), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); removed.push(id); } catch (e) { removeErrors.push({ id, error: String(e?.code || e) }); }
+  }
+  return { ok: true, adopted, moved, removedFromOld: removed, removeErrors, migrated: migrate && !same };
+}
+/** The staged copy keeps the original marker (id = the catalog id), so verify it against the source id. */
+function resolveCopiedMarker(stageDir, id) {
+  try { const mk = JSON.parse(fs.readFileSync(path.join(stageDir, INSTALLED_MARKER), "utf8")); return mk?.id === id; } catch { return false; }
 }
