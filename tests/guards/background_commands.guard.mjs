@@ -242,14 +242,28 @@ export async function run(ctx) {
   if (!/const defaultExec = \(file, args, opts\) => execHiddenAsync\(file, args, opts\);/.test(cw)) cu.push(`${CW}: the default executor must be execHiddenAsync (BG-01..BG-03)`);
   const upd = fnBody(cw, /\basync function updateCli\(/);
   const gateAt = upd.indexOf("canAutoUpdate(cliId");
-  const execAt = upd.search(/runImpl\("npm", \["install", "-g", `\$\{pkg\}@latest`\], \{ timeout: UPDATE_TIMEOUT_MS \}\)/);
+  const execAt = upd.search(/runImpl\(npmExe, \["install", "-g", `\$\{pkg\}@latest`\], \{ timeout: UPDATE_TIMEOUT_MS \}\)/);
   if (!upd) cu.push(`${CW}: updateCli() is missing`);
   else {
     if (execAt < 0) cu.push(`${CW}: updateCli() must run exactly npm install -g <npmPackage>@latest (argv, no shell)`);
     if (gateAt < 0 || (execAt >= 0 && gateAt > execAt)) cu.push(`${CW}: updateCli() must check canAutoUpdate() BEFORE running npm`);
     if (!/NPM_PACKAGE_RE\.test\(pkg\)/.test(upd)) cu.push(`${CW}: updateCli() must validate the allowlisted npmPackage`);
+    // v2.5.0 (#16): npm is the ABSOLUTE npm(.cmd) launcher from resolveNpmCommand() (a bare "npm" never starts on Windows)
+    if (!/npmExe = npmCommand\(\)/.test(upd) || !/export function resolveNpmCommand\(/.test(cw)) cu.push(`${CW}: npm updates must run the absolute npm launcher resolved by resolveNpmCommand()`);
+    // v2.5.0 (#15): "updated" only for a strictly newer re-probed version (semantic compare, downgrades rejected)
+    if (!/compareSemver\(version, before\)/.test(upd) || !/cmp > 0 \? "updated"/.test(upd)) cu.push(`${CW}: updateCli() must report "updated" only when compareSemver(new, old) > 0`);
     if (!/previousVersion/.test(upd) || !/probeCli\(/.test(upd)) cu.push(`${CW}: updateCli() must record previousVersion and re-probe the CLI`);
+    // v2.5.0: confirmed native installs run ONLY the allowlisted official `<resolved exe> update` (claude / agy / codex)
+    const nativeAt = upd.search(/runImpl\(nativeExe, \[\.\.\.NATIVE_UPDATE_ARGS\[cliId\]\], \{ timeout: UPDATE_TIMEOUT_MS \}\)/);
+    const lockAt = upd.indexOf('lock.withLock(cliId, { op: "binary-update"');
+    if (nativeAt < 0) cu.push(`${CW}: native updates must run exactly <resolved exe> + NATIVE_UPDATE_ARGS[cliId] (argv, no shell)`);
+    if (gateAt < 0 || (nativeAt >= 0 && gateAt > nativeAt)) cu.push(`${CW}: updateCli() must check canAutoUpdate() BEFORE running a native update`);
+    if (lockAt < 0 || (execAt >= 0 && lockAt > execAt) || (nativeAt >= 0 && lockAt > nativeAt)) cu.push(`${CW}: every update must run inside the shared cliLock.withLock() (V2M-04)`);
+    if (!/channel === "native" && meta\.nativeUpdate && Object\.hasOwn\(NATIVE_UPDATE_ARGS, cliId\) && nativeExeOk\(cliId, exe\)/.test(upd) || !/const npmOk = channel !== "native"/.test(upd)) cu.push(`${CW}: the update method must follow the detected install channel (native self-update only for a confirmed native binary, npm never for a native install)`);
   }
+  if (!/export const NATIVE_UPDATE_ARGS = Object\.freeze\(\{ claude: Object\.freeze\(\["update"\]\), agy: Object\.freeze\(\["update"\]\), codex: Object\.freeze\(\["update"\]\) \}\);/.test(cw)) cu.push(`${CW}: NATIVE_UPDATE_ARGS must allowlist exactly claude / agy / codex \`update\``);
+  if (!/return new RegExp\(`\^\$\{cliId\}\(\?:\\\\\.exe\)\?\$`, "i"\)\.test\(path\.basename\(exePath\)\)/.test(fnBody(cw, /\bfunction nativeExeOk\(/)) || !/path\.isAbsolute\(exePath\)/.test(fnBody(cw, /\bfunction nativeExeOk\(/))) cu.push(`${CW}: a native self-update target must be the CLI's own absolute binary`);
+  if (/shell:\s*true/.test(cw)) cu.push(`${CW}: CLI updates never run through a shell`);
   const can = fnBody(cw, /\bfunction canAutoUpdate\(/);
   if (!/pinnedVersion/.test(can) || !/a bee is actively using this CLI/.test(can) || !/if \(!autoUpdate && forceManual !== true\)/.test(can)) cu.push(`${CW}: canAutoUpdate() must block pinned CLIs, CLIs a bee is using, and (unless Update Now) auto-update while off`);
   const tick = fnBody(cw, /\basync function autoUpdateTick\(/);

@@ -45,11 +45,20 @@ export function registrationProblems(root = REPO_ROOT) {
  */
 export const FAST_TIER_PINNED = Object.freeze(["tests/guards_mutation.test.mjs", "tests/design_rule_resolver.test.mjs", "tests/v131_gpu_design_rules.test.mjs"]);
 
+/**
+ * v2.5.0: explicitly reviewed non-guard suites that construct a JSON-mode StateStore / Orchestrator in a temp dir with
+ * in-memory fake runners (no SQLite, no listener, no child process), so they stay in the fast tier by name — never by
+ * dodging INTEGRATION_TEST_RE with constructor tricks. A browser marker still wins.
+ */
+export const FAST_TIER_ALLOWLIST = Object.freeze(["tests/v250_extensions_reach.test.mjs"]);
+
 /** Pure: the tier of one test file from its source text (pinned guard suites are always "fast"). */
 export function classifyTest(src, file = "") {
-  if (FAST_TIER_PINNED.includes(String(file).replace(/\\/g, "/"))) return "fast";
+  const rel = String(file).replace(/\\/g, "/");
+  if (FAST_TIER_PINNED.includes(rel)) return "fast";
   const s = String(src || "");
   if (BROWSER_TEST_RE.test(s)) return "browser";
+  if (FAST_TIER_ALLOWLIST.includes(rel)) return "fast";
   if (INTEGRATION_TEST_RE.test(s)) return "integration";
   return "fast";
 }

@@ -1083,6 +1083,8 @@ const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 export const CLI_SESSION_RUNNERS = Object.freeze(["claude", "codex", "agy"]);
 /** A CLI session id is a short opaque token (uuid-like); anything else is never passed to a command line. */
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,199}$/;
+/** v2.5.0: a model id recorded with a native CLI session (thread.cliSessionModels). */
+export const SESSION_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,119}$/;
 
 // ------------------------------------------------ v1.2.6 per-thread pinned Direct model
 
@@ -1446,6 +1448,10 @@ function freshState() {
       mutedSignInClis: [],
       // v1.2.28: per-seat Default model pins (Settings › CLI Paths & Local Models). Empty = follow the latest flagship.
       modelPins: {},
+      // v2.5.0: Settings › CLI & Model Updates — online model auto-refresh (default ON) and local model reconcile (default
+      // ON); both are independent of the opt-in CLI auto-update toggle (cli_watcher_state.json, default OFF).
+      autoRefreshModels: true,
+      autoReconcileLocal: true,
       // v1.2.29: optional per-seat Plan label overrides shown in the usage / model card tooltips (see server/plan_detect.mjs)
       planLabels: {},
       // v1.2.29: Start Work / Stop Work timers (see server/work_timers.mjs)
@@ -1867,6 +1873,8 @@ export class StateStore {
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
+    if (typeof this.state.settings.autoRefreshModels !== "boolean") this.state.settings.autoRefreshModels = true; // v2.5.0
+    if (typeof this.state.settings.autoReconcileLocal !== "boolean") this.state.settings.autoReconcileLocal = true; // v2.5.0
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
     this.state.settings.workTimers = migrateWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe) + v2.2.2 neutral Stop default
     this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
@@ -2433,6 +2441,8 @@ export class StateStore {
     if ("mutedSignInClis" in patch) ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
     // v1.2.28: per-seat Default model pins (full replace; {} = every seat follows the latest flagship)
     if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
+    // v2.5.0: CLI & Model Updates toggles (booleans only)
+    for (const k of ["autoRefreshModels", "autoReconcileLocal"]) if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); ui[k] = patch[k]; }
     // v1.2.29: per-seat Plan label overrides (full replace; {} = every seat shows its detected / default plan)
     if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
     // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
@@ -3177,16 +3187,34 @@ export class StateStore {
   // ------------------------------------------------ v1.2.5 CLI session continuity, Edit & Resend, full-text search
 
   /** Remember the real CLI session id (Claude Code session_id / Codex thread_id) for this thread + runner. */
-  setCliSession(threadId, runner, sessionId) {
+  setCliSession(threadId, runner, sessionId, model = undefined) {
     const t = this.getThread(threadId);
     if (!t || !isSessionKey(runner)) return null;
     const id = typeof sessionId === "string" && SESSION_ID_RE.test(sessionId) ? sessionId : null;
     const cur = t.cliSessions && typeof t.cliSessions === "object" ? t.cliSessions : {};
-    if ((cur[runner] || null) === id) return cur;
+    // v2.5.0 warm session model pinning: thread.cliSessionModels[runner] = the model this native session STARTED with,
+    // so a background model catalog refresh keeps a resumed session on it until a fresh session begins.
+    const models = t.cliSessionModels && typeof t.cliSessionModels === "object" ? t.cliSessionModels : {};
+    const wantModel = id && typeof model === "string" && SESSION_MODEL_RE.test(model) ? model : null;
+    const sameId = (cur[runner] || null) === id;
+    if (sameId && (!id || !wantModel || models[runner])) return cur;
     const next = { ...cur };
     if (id) next[runner] = id; else delete next[runner];
-    this.updateThread(threadId, { cliSessions: next, contextSchema: FULL_CONTEXT_SCHEMA });
+    const nextModels = { ...models };
+    if (id && wantModel && (!sameId || !models[runner])) nextModels[runner] = wantModel;
+    else if (!sameId) delete nextModels[runner];
+    this.updateThread(threadId, { cliSessions: next, cliSessionModels: nextModels, contextSchema: FULL_CONTEXT_SCHEMA });
     return next;
+  }
+
+  /** v2.5.0: the model the thread's stored native session for `runner` started with (null = unknown / no session). */
+  cliSessionModelFor(threadId, runner) {
+    const t = this.getThread(threadId);
+    if (!t || !isSessionKey(runner)) return null;
+    const own = t.cliSessions?.[runner];
+    if (typeof own !== "string" || !SESSION_ID_RE.test(own)) return null;
+    const m = t.cliSessionModels?.[runner];
+    return typeof m === "string" && SESSION_MODEL_RE.test(m) ? m : null;
   }
 
   /** The stored CLI session id for this thread + runner (untouched imported Claude / Codex archives fall back to their own id). */
@@ -3238,6 +3266,32 @@ export class StateStore {
     this.emit("thread", t);
     this.emit("state", { threadId, messages: index + 1 });
     return { thread: t, message: edited, removed: all.length - index - 1 };
+  }
+
+  /**
+   * v2.5.0 (MOD-01) non-destructive "Retry with <model>": resolve the failed run's own prompt for an unsupported-model
+   * notice WITHOUT touching the transcript (no truncation, no CLI session reset — unlike editResend()). Only valid for
+   * a notice that carries an explicit `retryModel`, has not been retried yet and matches the client's `fallbackModel`.
+   * Returns { notice, info, user } (pure read); the caller re-submits `user.text` as a NEW message at the end.
+   */
+  unsupportedRetryTarget(threadId, messageId, fallbackModel) {
+    const t = this.getThread(threadId);
+    if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    if (t.importedFrom) throw Object.assign(new Error("imported chats are read-only"), { status: 400 });
+    if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
+    const all = this.getMessages(threadId);
+    const idx = typeof messageId === "string" && messageId ? all.findIndex((m) => m?.id === messageId) : -1;
+    const notice = idx >= 0 ? all[idx] : null;
+    const info = notice?.role === "system" && notice.meta?.unsupportedModel && typeof notice.meta.unsupportedModel === "object" ? notice.meta.unsupportedModel : null;
+    if (!info) throw Object.assign(new Error("not an unsupported-model notice"), { status: 400 });
+    if (info.retried) throw Object.assign(new Error("this failed run was already retried"), { status: 409 });
+    const target = typeof info.retryModel === "string" && info.retryModel ? info.retryModel : null;
+    if (!target) throw Object.assign(new Error("no fallback model was suggested for this run"), { status: 400 });
+    if (typeof fallbackModel !== "string" || fallbackModel !== target) throw Object.assign(new Error("fallbackModel does not match the suggested model"), { status: 400 });
+    let user = null;
+    for (let i = idx - 1; i >= 0; i--) { if (all[i]?.role === "user") { user = all[i]; break; } }
+    if (!user || !String(user.text || "").trim()) throw Object.assign(new Error("no prompt found for the failed run"), { status: 400 });
+    return { notice, info, user };
   }
 
   /** Full-text search over every thread's message bodies (newest threads first). */

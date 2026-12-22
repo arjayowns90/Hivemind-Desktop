@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 
 const ID_SEG = "([A-Za-z0-9._:-]{1,128})";
 const EMPTY_LEDGER = Object.freeze({
@@ -230,17 +231,16 @@ function createWebPushConfig(dataDir) {
   };
 }
 
-/** v2.4: provider id of a worker record -> the watched CLI it runs on (CLI auto-update never touches a busy CLI). */
-const PROVIDER_TO_CLI = Object.freeze({ claude: "claude", gclaude: "claude", fable: "claude", codex: "codex", gemini: "agy", agy: "agy", opencode: "opencode", cursor: "cursor", grok: "grok" });
-export function activeCliIdsFromWorkers(workers) {
-  const out = new Set();
-  for (const w of Array.isArray(workers) ? workers : []) {
-    if (!w || !["working", "queued", "launching", "starting"].includes(w.status)) continue;
-    const cli = PROVIDER_TO_CLI[String(w.providerId || w.provider || "").split(":")[0].toLowerCase()];
-    if (cli) out.add(cli);
-  }
-  return out;
-}
+/**
+ * v2.4 / v2.5.0: worker records -> the watched CLIs busy right now (CLI auto-update never touches a busy CLI). The ONE
+ * seat -> CLI map is SEAT_TO_CLI in server/cli_lock.mjs (gclaude / gemini run on agy, claude / fable on claude).
+ * runners.listRuns() records are normalized separately by the shared cliLock (they carry no status field).
+ */
+export { SEAT_TO_CLI, seatToCli };
+export function activeCliIdsFromWorkers(workers) { return cliIdsFromWorkers(workers); }
+
+/** v2.5.0: the three independent Settings › CLI & Model Updates toggles. */
+export const CLI_UPDATE_TOGGLES = Object.freeze(["autoUpdateClis", "autoReconcileLocal", "autoRefreshModels"]);
 
 /** Memoize an async factory so the module import + instantiation happens exactly once, on first call. */
 function lazy(factory) {
@@ -260,7 +260,7 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
  */
-export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null } = {}) {
+export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
 
@@ -280,11 +280,26 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   const handoffFallback = lazy(async () => { const m = await import("./handoff_notes.mjs"); return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() }; });
   const batch = lazy(() => import("./batch_planner.mjs"));
   let cliLoaded = null; // the watcher once created (close() stops its timer without importing anything)
-  const cliWatcher = lazy(async () => { cliLoaded = (await import("./cli_watcher.mjs")).createCliWatcher({ dataDir }); return cliLoaded; });
+  // v2.5.0 (V2M-04): ONE shared per-CLI lock (server/index.mjs passes the instance its runners use; isolated tests get one
+  // that reads store.state.workers). Updates / installs hold it; bees wait for it.
+  const lock = cliLock && typeof cliLock.withLock === "function" && typeof cliLock.holder === "function" ? cliLock : createCliLock({ getWorkers: () => store?.state?.workers });
+  // v2.5.0 (#17): Cursor / Grok live in discovery's `extraClis` — look a binary up in BOTH maps so they are refreshable too
+  const cliPath = async (id) => { try { const d = typeof getDiscovery === "function" ? await getDiscovery() : null; return (await import("./discovery.mjs")).cliBinaryPath(d, id); } catch { return null; } };
+  const cliWatcher = lazy(async () => {
+    cliLoaded = (await import("./cli_watcher.mjs")).createCliWatcher({
+      dataDir, cliLock: lock, resolveExePath: cliPath,
+      onUpdated: (id, info) => {
+        try { modelUpdates?.onCliUpdated?.(id, info); } catch { /* cache invalidation is best effort */ }
+        try { cliPlugins?.markStale?.(id); } catch { /* v2.5.0: that CLI's plugin snapshot is stale (re-probed on demand) */ }
+      },
+    });
+    return cliLoaded;
+  });
   const activeClis = () => {
     try { if (typeof activeWorkerClis === "function") return activeWorkerClis() || new Set(); } catch { /* fall through */ }
-    return activeCliIdsFromWorkers(store?.state?.workers);
+    return lock.busy();
   };
+  const settingsToggle = (k) => store?.state?.settings?.[k] !== false;
   // v2.4 Wave C2: the SAME pool instance the orchestrator picks run accounts from (server/index.mjs passes it in)
   const accounts = lazy(async () => accountStore || (await import("./account_pool.mjs")).createAccountStore({ dataDir }));
   const accountMod = lazy(() => import("./account_pool.mjs"));
@@ -732,6 +747,67 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
       const w = await cliWatcher();
       if (b?.version === null || b?.unpin === true) { w.unpinVersion(mt[1]); return ok(res, { ok: true, pinnedVersion: null }); }
       return ok(res, { ok: true, pinnedVersion: w.pinVersion(mt[1], b?.version) });
+    }
+
+    // ---- v2.5.0 CLI & Model Updates (consolidated for Settings › CLI & Model Updates)
+    if (m === "GET" && p === "/api/v2/cli-updates/status") {
+      const w = await cliWatcher();
+      for (const id of Object.keys(w.status())) { try { await w.detectChannel(id); } catch { /* unknown stays unknown */ } }
+      const clis = w.status();
+      for (const id of Object.keys(clis)) clis[id] = { ...clis[id], installed: Boolean(clis[id].version) || Boolean(await cliPath(id)), busy: lock.busy().has(id) };
+      let models = null;
+      try { models = modelUpdates?.status ? await modelUpdates.status() : null; } catch (e) { models = { error: String(e?.message || e).slice(0, 160) }; }
+      return ok(res, {
+        clis, locks: lock.holders(), models,
+        autoUpdateClis: w.autoUpdateEnabled, autoReconcileLocal: settingsToggle("autoReconcileLocal"), autoRefreshModels: settingsToggle("autoRefreshModels"),
+        lastAutoCheckAt: w.lastAutoCheckAt, autoCheckScheduled: w.autoTimerRunning,
+      });
+    }
+    if (m === "POST" && p === "/api/v2/cli-updates/refresh") { // manual: CLI versions + live model probes + remote models.json
+      await body(req, 1024);
+      const w = await cliWatcher();
+      const probed = [];
+      for (const id of Object.keys(w.status())) {
+        const exe = await cliPath(id);
+        if (!exe) continue; // not installed: never spawn a missing CLI
+        if (lock.holder(id)) { probed.push({ cliId: id, skipped: true, reason: "update in progress" }); continue; }
+        try { const r = await w.probeCli(id, exe); const latest = r.version ? await w.checkLatest(id) : null; probed.push({ cliId: id, version: r.version, latestVersion: latest }); } catch (e) { probed.push({ cliId: id, error: String(e?.message || e).slice(0, 160) }); }
+      }
+      let models = null;
+      try { models = modelUpdates?.refresh ? await modelUpdates.refresh({ manual: true, network: true, local: true }) : null; } catch (e) { models = { ok: false, error: String(e?.message || e).slice(0, 160) }; }
+      return ok(res, { ok: true, probed, models, clis: w.status() });
+    }
+    if (m === "POST" && p === "/api/v2/cli-updates/update-cli") {
+      const b = await body(req, 1024);
+      const w = await cliWatcher();
+      if (typeof b?.cliId !== "string" || !Object.hasOwn(w.status(), b.cliId)) throw httpError(400, "cliId must name a watched CLI");
+      const r = await w.updateCli(b.cliId, { forceManual: true, activeWorkerClis: activeClis() });
+      if (r.code === "CLI_BUSY") return ok(res, { ...r, error: r.reason, cli: w.status()[b.cliId] }, 409);
+      if (!r.ok && r.status !== "unchanged") throw httpError(409, r.reason || "update refused");
+      return ok(res, { ...r, cli: w.status()[b.cliId] });
+    }
+    if (m === "POST" && p === "/api/v2/cli-updates/config") {
+      const b = await body(req, 1024);
+      const keys = CLI_UPDATE_TOGGLES.filter((k) => b && Object.hasOwn(b, k));
+      if (!keys.length) throw httpError(400, `send at least one of ${CLI_UPDATE_TOGGLES.join(", ")}`);
+      for (const k of keys) if (typeof b[k] !== "boolean") throw httpError(400, `${k} must be true or false`);
+      const w = await cliWatcher();
+      if (keys.includes("autoUpdateClis")) w.setAutoUpdate(b.autoUpdateClis); // stays in cli_watcher_state.json (default off)
+      const patch = Object.fromEntries(keys.filter((k) => k !== "autoUpdateClis").map((k) => [k, b[k]]));
+      if (Object.keys(patch).length) {
+        if (typeof store?.updateSettings !== "function") throw httpError(409, "settings are unavailable");
+        store.updateSettings(patch);
+        try { modelUpdates?.onConfig?.(patch); } catch { /* the next timer tick reads the toggles anyway */ }
+      }
+      return ok(res, { ok: true, autoUpdateClis: w.autoUpdateEnabled, autoReconcileLocal: settingsToggle("autoReconcileLocal"), autoRefreshModels: settingsToggle("autoRefreshModels") });
+    }
+    if (m === "POST" && p === "/api/v2/cli-updates/upgrade-pin") { // the user clicked "Opus 5.6 available" on a pinned seat
+      const b = await body(req, 2048);
+      if (typeof b?.seat !== "string" || typeof b?.modelId !== "string") throw httpError(400, "seat and modelId are required");
+      if (!modelUpdates?.upgradePin) throw httpError(409, "model updates are unavailable");
+      const r = await modelUpdates.upgradePin(b.seat, b.modelId);
+      if (!r?.ok) throw httpError(409, r?.error || "upgrade refused");
+      return ok(res, r);
     }
 
     // ---- account pool (metadata only — never tokens)

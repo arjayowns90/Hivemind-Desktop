@@ -21,6 +21,7 @@ import { planWave, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, e
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
 import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-ordered worker rules cap
+import { seatToCli } from "./cli_lock.mjs"; // v2.5.0: the ONE provider-seat -> CLI map (per-CLI skill summaries)
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -63,7 +64,28 @@ export const MESSAGE_QUEUE_MAX = 20;
 export const RESUME_FAILURE_RE = /no conversation found|session[^\n]{0,40}not found|not found[^\n]{0,40}session|could not (?:find|resume|load)[^\n]{0,40}(?:session|conversation|thread)|unknown (?:session|thread)|no such (?:session|thread)|thread[^\n]{0,20}not found|invalid session/i;
 export function looksLikeResumeFailure(res) {
   if (!res || res.ok || res.stopped || res.stalled) return false; // v1.2.34: a stalled run is not a bad session id
+  // v2.5.0 (#11): a CLI that rejected the MODEL is never "retried fresh" — the same rejected model would run again
+  if (res.unsupportedModel || looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return false;
   return !String(res.text || "").trim() || RESUME_FAILURE_RE.test(`${res.stderr || ""}\n${res.error || ""}\n${res.text || ""}`);
+}
+
+/**
+ * v2.5.0: did the CLI reject the requested MODEL itself (an auto-promoted id the installed CLI does not know yet)?
+ * Only model-specific wording counts — a generic failure, quota or auth error never suppresses a model.
+ */
+export const UNSUPPORTED_MODEL_RE = /\b(?:model_not_found|invalid_model|unsupported_model)\b|(?:unsupported|invalid|unknown|unrecognized|unavailable)\s+model\b|\bmodel\b[^\n]{0,80}?\b(?:not found|is not supported|not supported|is not available|not available|does not exist|is unsupported|is invalid|is unknown)\b|\bnot a valid model\b/i;
+export function looksLikeUnsupportedModel(text) {
+  const t = String(text || "");
+  return Boolean(t.trim()) && UNSUPPORTED_MODEL_RE.test(t.slice(-8000));
+}
+
+/** v2.5.0 (PLG-03): CLIs whose worker bees get their own filtered skill summary (natively loaded skills dropped). */
+export const WORKER_SUMMARY_CLIS = Object.freeze(["claude", "agy", "codex"]);
+/** v2.5.0: the brief for the bee's own CLI (item.briefByCli[cli]) when one was built, else the shared brief. */
+export function itemBriefFor(item, pick) {
+  const cli = seatToCli(pick?.providerId || pick?.provider?.id || "");
+  const own = cli && item?.briefByCli && typeof item.briefByCli === "object" && Object.hasOwn(item.briefByCli, cli) ? item.briefByCli[cli] : null;
+  return typeof own === "string" ? own : (item?.brief || "");
 }
 
 /** v1.3.0: live rate-limit / quota / stall / transient spawn error detection for automatic mid-wave failover. */
@@ -376,6 +398,17 @@ export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slas
  * A brand-new thread (nothing warm) or a thread already warm on the Fast Coordinator keeps the fast tier.
  * Returns the (possibly changed) tier object; never touches an explicit deep tier.
  */
+/**
+ * v2.5.0 (#10): may a stored warm Queen session be resumed for this turn? Both tiers known and different -> no; an
+ * explicitly requested model (Fast Coordinator / manual) that differs from the model the session started with -> no.
+ * Unknown legacy values stay compatible (an auto-promoted default never breaks a warm session, MOD-01).
+ */
+export function queenSessionCompatible({ sessionTier = null, tier = null, sessionModel = null, explicitModel = null } = {}) {
+  if (sessionTier && tier && sessionTier !== tier) return false;
+  if (explicitModel && sessionModel && explicitModel !== sessionModel) return false;
+  return true;
+}
+
 export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = null, deepProviderId = null, deepRunner = null, lastQueenProviderId = null, sessionFor = () => null, directTurnsSinceQueen = false } = {}) {
   if (!tier || tier.tier !== "fast" || directTurnsSinceQueen) return tier;
   if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner)) return tier;
@@ -1011,7 +1044,7 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null }) {
     // v2.4 Wave C2: the multi-account pool (server/account_pool.mjs store or a getter). With 2+ accounts for a CLI the
     // run gets that account's config-dir env (selectRunAccount); 0-1 accounts change nothing.
     this.accountPool = accountPool;
@@ -1026,6 +1059,8 @@ export class Orchestrator {
     this.quotaPaused = createPersistedQuotaMap(store);
     // v1.3.0: synchronous provider cache for local model context length hints (never blocks /context on network).
     this.getCachedProviders = typeof getCachedProviders === "function" ? getCachedProviders : null;
+    // v2.5.0: modelUpdates (or a getter) -> { suppress(seat, modelId) } for runtime-rejected auto-promoted models
+    this.modelUpdates = modelUpdates;
     this.lastProviders = null;
     // v1.3.0: per-project direct write tracking so concurrent threads on the same repo isolate via worktree or serialize.
     this.activeProjectWrites = new Map();
@@ -1792,7 +1827,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [] }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null }) {
     // v1.2.15 sticky Stop: a user-stopped worker is never (re)started - this is the last launch point every path shares
     // (first launch, steer follow-up / interrupt relaunch, resume fallback, Direct chat, Queen run).
     if (this.userStopped.has(workerId)) {
@@ -1853,7 +1888,11 @@ export class Orchestrator {
           }
         }
         runAccount = this.pickRunAccount(provider.id, threadId, Boolean(resume));
+        // v2.5.0 (#6): a writable run that queues (CLI update lock / Claude safety gate) re-reads the LIVE permission
+        // right before spawning — Direct needs Turbo, a worker bee needs a non-Read-Only chat.
+        const permCheck = readOnly ? null : (typeof checkPermission === "function" ? checkPermission : this.writablePermissionCheck(threadId, role));
         handle = this.runners.startRun({
+          ...(permCheck ? { checkPermission: permCheck } : {}),
           provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
@@ -1896,6 +1935,11 @@ export class Orchestrator {
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.noteAuthFailure(provider, res);
       this.noteRunAccount(runAccount, res);
+      // v2.5.0: an auto-promoted model the CLI rejects is suppressed for this session (never blindly auto-retried)
+      // v2.5.0 (#11): explicit = the caller's own boolean (a Direct / slash pick), never inferred by comparing ids
+      const explicit = typeof explicitModel === "boolean" ? explicitModel : (hasModel && Boolean(model));
+      const unsupported = this.noteUnsupportedModel({ provider, model: actualModel, explicit, res, threadId });
+      if (unsupported) res = { ...res, unsupportedModel: unsupported };
       const runDurationMs = Math.max(1, Date.now() - runStartedAt);
       res = { ...res, durationMs: runDurationMs };
       this.safeUpsertWorker({
@@ -1913,6 +1957,35 @@ export class Orchestrator {
       this.heavyWorkers.delete(workerId);
       if (role !== "queen") this.wakeGuardWaiters(); // a finished worker / direct chat may free RAM / GPU / the heavy slot
     }
+  }
+
+  /**
+   * v2.5.0 runtime unsupported-model suppression: when a run on an AUTO-PROMOTED seat default (modelSource "latest",
+   * never a user pin, a Direct pick or an explicit per-run model) fails because the CLI does not know that model, the
+   * model is suppressed for this seat in memory (`modelUpdates.suppress(seat, modelId)`, session-only) so the resolver
+   * falls back inside the family, and the chat gets an actionable "Retry with <model>" suggestion — no blind auto-retry.
+   */
+  noteUnsupportedModel({ provider, model, explicit = false, res, threadId = null } = {}) {
+    if (!res || res.ok || res.stopped || !provider?.id || typeof model !== "string" || !model || explicit) return null;
+    const source = provider.modelSource || provider.modelResolution?.source || null;
+    if (source !== "latest" || (provider.model || "") !== model) return null;
+    if (!looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return null;
+    const seat = String(provider.id).split(":")[0];
+    let mu = null;
+    try { mu = typeof this.modelUpdates === "function" ? this.modelUpdates() : this.modelUpdates; } catch { mu = null; }
+    let suppressed = false;
+    try { suppressed = mu?.suppress?.(seat, model) !== false && typeof mu?.suppress === "function"; } catch { suppressed = false; }
+    let next = null;
+    try { next = (this.getCachedProviders ? this.getCachedProviders() : null)?.[provider.id] || null; } catch { next = null; }
+    const retryModel = next && typeof next.model === "string" && next.model && next.model !== model ? next.model : null;
+    const retryLabel = retryModel ? String(next.label || retryModel).split(" · ").pop() : null;
+    const suggestion = retryLabel ? `Retry with ${retryLabel}` : "Retry with another model";
+    const info = { seat, providerId: provider.id, model, suppressed, retryModel, suggestion };
+    if (threadId) {
+      try { this.store.addMessage(threadId, { role: "system", text: `${provider.label || seat} rejected ${model} (the installed CLI does not support it yet). It is skipped for this session — ${suggestion}.`, meta: { unsupportedModel: info } }); } catch { /* notice only */ }
+    }
+    this.emit("orchestrator", { threadId, phase: "model_unsupported", providerId: provider.id, ...info });
+    return info;
   }
 
   /** v2.4 Wave C2: the pooled account for this run (null = the CLI's default login; always null with 0-1 accounts). */
@@ -2004,7 +2077,24 @@ export class Orchestrator {
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
     // pasted recent history (handoff) instead of resuming, so switching back to 👑 Queen Bee keeps the full context.
     // v1.2.32: same when the last Queen reply came from another seat (a Fast Coordinator on a different CLI).
-    const stored = continuity && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
+    let stored = continuity && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
+    // v2.5.0 warm session model pinning: a resumed native session keeps the model it STARTED with, so a background
+    // model catalog refresh (e.g. Opus 5.5 -> 5.6 auto-promotion) never swaps the model under a warm session; the new
+    // default applies as soon as a fresh session begins (new thread, resume fallback, seat change).
+    let pinnedModel = null;
+    if (stored && typeof this.store.cliSessionModelFor === "function") {
+      try { pinnedModel = this.store.cliSessionModelFor(threadId, runner) || null; } catch { pinnedModel = null; }
+    }
+    // v2.5.0 (#10): the Fast Coordinator can run on the Queen seat itself (same provider + runner, model override), so a
+    // warm session is resumed only when its Queen tier AND any explicitly requested model match — switching Fast
+    // Sonnet <-> Deep Fable never resumes the other tier's session (or runs its model).
+    if (stored && !queenSessionCompatible({
+      sessionTier: this.lastQueenTier(threadId), tier: tierInfo?.tier || null,
+      sessionModel: pinnedModel, explicitModel: typeof runModel === "string" && runModel ? runModel : null,
+    })) { stored = null; pinnedModel = null; }
+    const modelFor = (resume) => (resume && pinnedModel ? pinnedModel : runModel);
+    const startedModel = (resume) => (resume && pinnedModel) || (typeof runModel === "string" && runModel) || pick.provider?.model || null;
+    let lastRunModel = null; // the model the final run really used (recorded with its session id)
     // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
     // v1.3.31: the prompt builder learns which model really runs (its window caps the packed history)
     const runHint = { providerId: pick.providerId, runner: pick.provider?.runner || null, model: (typeof runModel === "string" && runModel) || pick.model || null, localContextLength: pick.provider?.contextLength ?? null };
@@ -2017,7 +2107,9 @@ export class Orchestrator {
     const once = async (resume) => {
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof runModel === "string" ? { model: runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
+      const m = modelFor(resume);
+      lastRunModel = startedModel(resume);
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -2032,8 +2124,8 @@ export class Orchestrator {
       session = { runner, resumed: false, fallback: true };
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
-      try { this.store.setCliSession(threadId, runner, res.sessionId); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
-      session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId };
+      try { this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
+      session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId, ...(lastRunModel ? { model: lastRunModel } : {}) };
     }
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
@@ -2070,6 +2162,13 @@ export class Orchestrator {
       if (t.cliSessions?.[runner] === id) this.store.setCliSession(threadId, runner, null);
       if (t.resumeSessionId === id) this.store.updateThread(threadId, { resumeSessionId: null });
     } catch { /* best effort: a fresh session id replaces it anyway */ }
+  }
+
+  /** v2.5.0 (#10): the Queen tier ("fast" | "deep") of this thread's latest Queen reply, or null when unknown. */
+  lastQueenTier(threadId) {
+    const list = this.store.getMessages?.(threadId) || [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "queen") { const t = list[i].meta?.queenTier; return t === "fast" || t === "deep" ? t : null; }
+    return null;
   }
 
   /** v2.4.1: the seat (providerId) of this thread's latest Queen reply, or null. */
@@ -2168,13 +2267,14 @@ export class Orchestrator {
     const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
     // v2.1.7 (WRK-02): only the docs/DESIGN_RULES.md rules matching this bee's files / task ("" = no doc or not a coding bee)
     const rulesBlock = resolveDesignRulesForTask({ projectPath: runCwd || null, item }).block;
+    const brief = itemBriefFor(item, pick);
     const briefHead = [
       project ? `Project: ${project.name} at ${runCwd}` : "",
       extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "",
       worktree ? worktreeNote(worktree) : "",
       `Task type: ${item.taskType}`,
       "",
-      item.brief ? `\n${item.brief}\n` : "",
+      brief ? `\n${brief}\n` : "",
     ].filter((x) => x !== "").join("\n");
     const briefTail = [
       item.task,
@@ -2216,7 +2316,7 @@ export class Orchestrator {
       ? [header, step.text].join("\n")
       : [
         project ? `Project: ${project.name} at ${steerCwd}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
-        item.brief ? `\n${item.brief}\n` : "", item.task, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
+        itemBriefFor(item, pick) ? `\n${itemBriefFor(item, pick)}\n` : "", item.task, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         header, step.text,
       ].filter((x) => x !== "").join("\n");
@@ -3401,6 +3501,19 @@ export class Orchestrator {
     return this.store.getThread?.(threadId)?.permissionMode || this.store.getSafety?.()?.defaultPermissionMode || "turbo";
   }
 
+  /**
+   * v2.5.0 (#6): the live permission re-check a queued WRITABLE launch runs synchronously right before the process launch.
+   * Direct runs need Turbo; worker bees need a chat that is not Read-Only. -> { ok } | { ok: false, error }
+   */
+  writablePermissionCheck(threadId, role) {
+    if (!threadId) return null;
+    return () => {
+      const m = this.mode(threadId);
+      const allowed = role === "direct" ? m === "turbo" : m !== "readonly";
+      return allowed ? { ok: true } : { ok: false, error: `conversation permission changed to ${m === "readonly" ? "Read-Only" : m} while this run was waiting — the writable launch was cancelled` };
+    };
+  }
+
   pause(threadId, plan) {
     if (this.store.getThread(threadId).pendingApproval) throw new Error("Resolve the existing approval first");
     const pendingApproval = { ...plan, id: randomUUID(), createdAt: Date.now() };
@@ -3453,8 +3566,9 @@ export class Orchestrator {
     if (!plan.items.length) return { ok: true, dispatched: 0 };
     const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true, turn, steps: this.trackSteps(threadId, plan.stepMessageId, plan.items, plan.stepTitles) });
     const planBrief = plan.workerBrief || "";
+    const planByCli = plan.workerBriefByCli && typeof plan.workerBriefByCli === "object" && Object.keys(plan.workerBriefByCli).length ? plan.workerBriefByCli : null;
     const planWeb = plan.web === true;
-    const withBrief = (items) => (planBrief || planWeb ? items.map((it) => ({ ...it, ...(planBrief ? { brief: planBrief } : {}), ...(planWeb ? { web: true } : {}) })) : items);
+    const withBrief = (items) => (planBrief || planWeb || planByCli ? items.map((it) => ({ ...it, ...(planBrief ? { brief: planBrief } : {}), ...(planByCli ? { briefByCli: planByCli } : {}), ...(planWeb ? { web: true } : {}) })) : items);
     return this.finish(threadId, project, results, plan.userText, plan.context, plan.research, turn, { text: plan.userText, options: planWeb ? { webSearch: true } : {}, withBrief });
   }
 
@@ -3789,23 +3903,39 @@ export class Orchestrator {
     const web = options.webSearch === true || options.deepResearch === true;
     if (options.webSearch === true) slash.text += "\n\nWeb access is ON for this message. If you have the WebSearch and WebFetch tools, use them yourself for quick lookups; use web-capable providers (taskType web_research) for larger research. Verify claims against sources and cite them.";
     if (options.deepResearch === true) slash.text += "\n\nConduct a thorough read-only research synthesis from multiple angles. Compare sources, uncertainties and conclusions.";
-    let extSummary = [];
-    try { extSummary = (await this.getExtensions?.({ project }))?.summary || []; } catch { extSummary = []; }
+    // v2.5.0 (PLG-03): the Queen gets the unfiltered summary (cli: null); each worker bee's brief gets its OWN CLI's
+    // summary (skills that CLI already loads natively are dropped before the 40-slot cap), memoized once per turn.
+    const extMemo = new Map();
+    const extFor = async (cli) => {
+      if (!extMemo.has(cli)) {
+        let lines = [];
+        try { lines = (await this.getExtensions?.({ project, cli }))?.summary || []; } catch { lines = []; }
+        extMemo.set(cli, Array.isArray(lines) ? lines : []);
+      }
+      return extMemo.get(cli);
+    };
+    const extSummary = await extFor(null);
+    const extByCli = {};
+    for (const cli of WORKER_SUMMARY_CLIS) extByCli[cli] = await extFor(cli);
     // v1.2.15: the user's own rules as text (Queen: full capped text on fresh sessions / when changed; bees: concise block)
     let rules = null;
     try { rules = (await this.getRules?.({ project })) || null; } catch { rules = null; }
     if (rules && !String(rules.text || "").trim()) rules = null;
     const rulesBlock = rules ? `## User rules (follow them - writing style, honesty, safety)\n${workerRulesText(rules, WORKER_RULES_CHARS)}` : "";
     const correctionMode = isCorrectionTurn(slash.text);
-    const workerBrief = [
+    const briefWith = (summary) => [
       options.deepResearch === true ? "Research only. Compare multiple angles and synthesize findings without editing files." : "",
       options.webSearch === true ? "Use web search where available. Cite the sources you verify." : "",
       correctionMode ? PROPER_FIX_GUARD_RULES : "",
       skill?.body ? `## Skill /${skill.slug} (follow these instructions)\n${skill.body}` : "",
-      extSummary.length ? `## Skills & rules\n${extSummary.join("\n")}` : "",
+      summary.length ? `## Skills & rules\n${summary.join("\n")}` : "",
       rulesBlock,
     ].filter(Boolean).join("\n\n");
-    const withBrief = (items) => (workerBrief || web ? items.map((it) => ({ ...it, ...(workerBrief ? { brief: workerBrief } : {}), ...(web ? { web: true } : {}) })) : items);
+    const workerBrief = briefWith(extSummary);
+    const workerBriefByCli = {};
+    for (const cli of WORKER_SUMMARY_CLIS) { const b = briefWith(extByCli[cli]); if (b !== workerBrief) workerBriefByCli[cli] = b; }
+    const hasByCli = Object.keys(workerBriefByCli).length > 0;
+    const withBrief = (items) => (workerBrief || web || hasByCli ? items.map((it) => ({ ...it, ...(workerBrief ? { brief: workerBrief } : {}), ...(hasByCli ? { briefByCli: workerBriefByCli } : {}), ...(web ? { web: true } : {}) })) : items);
     this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash, skill: skill ? skill.slug : null });
 
     // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
@@ -3953,7 +4083,7 @@ export class Orchestrator {
       if (turn?.stopped) return this.stoppedTurn(threadId);
       if (this.mode(threadId) === "review" && (items.length || parsed.plannedOps?.ops?.length)) {
         return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider), stepMessageId: queenMsg?.id || null, stepTitles: parsed.steps,
-          context, research: options.deepResearch === true, userText: slash.text, workerBrief, web, summary: parsed.reply || "Review the proposed work." });
+          context, research: options.deepResearch === true, userText: slash.text, workerBrief, workerBriefByCli, web, summary: parsed.reply || "Review the proposed work." });
       }
       if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
       if (!parsed.dispatch.length) {
@@ -4164,7 +4294,7 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, runHint: { providerId: provider.id, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
         // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
-        return this.runProvider({ provider, model: dm.model || "", prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
+        return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
       // v1.2.15: the per-thread Queen lock (one Queen / Direct process per thread; the session id is read inside it)
       const ran = await this.withQueenLock(threadId, async () => {

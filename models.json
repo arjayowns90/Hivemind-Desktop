@@ -1,27 +1,28 @@
 {
   "schema": 1,
-  "catalogVersion": "2026.12.14-1",
-  "updatedAt": "2026-12-14",
+  "catalogVersion": "2026.12.21-1",
+  "updatedAt": "2026-12-21",
   "providers": {
     "codex": {
       "default": "gpt-6.3-astra",
       "seatLabel": "Codex CLI · Astra 6.3",
       "models": [
-        { "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "o4-mini", "label": "o4-mini", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+        { "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gpt-astra", "revision": [6, 3] },
+        { "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gpt-astra", "revision": [6, 2] },
+        { "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gpt-sol", "revision": [6, 2] },
+        { "id": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gpt", "revision": [5, 4] },
+        { "id": "o4-mini", "label": "o4-mini", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "family": "o-mini", "revision": [4] }
       ]
     },
     "claude": {
       "default": "claude-opus-5-5",
       "seatLabel": "Claude CLI · Opus 5.5",
       "models": [
-        { "id": "claude-fable-5-2", "label": "Fable 5.2", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
-        { "id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "efforts": [], "defaultEffort": null }
+        { "id": "claude-fable-5-2", "label": "Fable 5.2", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high", "family": "claude-fable", "revision": [5, 2] },
+        { "id": "claude-opus-5-6", "label": "Opus 5.6", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "claude-opus", "revision": [5, 6], "minCliVersion": "2.1.340" },
+        { "id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "claude-opus", "revision": [5, 5] },
+        { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "claude-sonnet", "revision": [5, 5] },
+        { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "efforts": [], "defaultEffort": null, "family": "claude-haiku", "revision": [4, 5] }
       ]
     },
     "fable": {
@@ -33,17 +34,18 @@
       "default": "claude-opus-5-5",
       "seatLabel": "Google Claude · Opus 5.5 (agy)",
       "models": [
-        { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" },
-        { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+        { "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "family": "claude-opus", "revision": [5, 6] },
+        { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "family": "claude-opus", "revision": [5, 5] },
+        { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "family": "claude-sonnet", "revision": [5, 5] }
       ]
     },
     "gemini": {
       "default": "gemini-4-neon",
       "seatLabel": "Google Gemini · Neon 4 (agy)",
       "models": [
-        { "id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" },
-        { "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" },
-        { "id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" }
+        { "id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gemini-neon", "revision": [4] },
+        { "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "family": "gemini-carbon", "revision": [4] },
+        { "id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium", "family": "gemini-hydrogen", "revision": [4] }
       ]
     },
     "copilot": {

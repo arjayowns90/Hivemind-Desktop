@@ -61,6 +61,7 @@ import { createAutoHide, createTopBarAutoHide } from "./auto_hide.js"; // v1.2.3
 import { createQuickLaunch } from "./quick_launch.js"; // v1.2.34 shortcut bar under the chat window
 import { createComposerMemory } from "./composer_memory.js"; // v1.2.34 unsent drafts + chat box height per thread
 import { createChatPills, newestUnseen, firstLineSeen, jumpTopPx, NEW_PILL_TEXT } from "./chat_pills.js"; // v1.2.34 new-messages + status pills
+import { newModelsToast } from "./cli_updates_panel.js"; // v2.5.0 deduplicated "New models ready" toast
 import { modelsRefreshToast } from "./model_drag.js"; // v1.2.28 one-click "Update Models" toast text
 import { createDockDensity, DENSITY_PANELS } from "./dock_density.js"; // v1.2.30 right-dock auto density (no inner scrollbars)
 import { createRefreshButton } from "./refresh_button.js"; // v1.2.30 never-stuck top-bar Refresh
@@ -904,6 +905,7 @@ createRefreshButton($("#btnRefresh"), {
 // v1.2.28 one-click "Update Models" (Model Controls header + Settings › CLI Paths & Local Models). Hoisted function
 // declaration (TDZ-safe: the eager createSettings() above only stores a callback that calls it on a click).
 let modelsRefreshing = false;
+const announcedModelNotices = new Set(); // v2.5.0: "<kind>:<seat>:<model>" notices already toasted in this window
 async function updateModels() {
   if (modelsRefreshing) return;
   modelsRefreshing = true;
@@ -1900,6 +1902,12 @@ function renderChat(force = false) {
     } else if (m.role === "system" && m.meta?.questions) {
       const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
       html.push(choiceCardHtml(m, mi, { canChange })); // slim status or compact answered summary; interactive panel docks above composer
+    } else if (m.role === "system" && m.meta?.unsupportedModel) {
+      // v2.5.0 (MOD-01): the CLI rejected an auto-promoted model; offer "Retry with <model>" as a click — never an auto-retry
+      const um = m.meta.unsupportedModel;
+      // a click re-sends that run's prompt as a NEW message with the suggested model (POST /retry-model) — never edit-resend
+      const umBtn = um.retryModel && !um.retried ? `<div class="ext-actions"><button type="button" class="btn sm primary" data-retry-unsupported="${mi}" data-tip="Re-send that prompt as a new message with ${esc(um.retryModel)}; later messages are kept">${esc(um.suggestion || "Retry")}</button></div>` : "";
+      html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}${umBtn}</div></div>`);
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -2508,6 +2516,8 @@ $("#chatList").addEventListener("click", (e) => {
   if (editBtn) { startEdit(Number(editBtn.dataset.editMsg)); return; }
   const regenBtn = e.target.closest("[data-regenmsg]");
   if (regenBtn) { regenerateReply(Number(regenBtn.dataset.regenmsg)); return; }
+  const retryUm = e.target.closest("[data-retry-unsupported]"); // v2.5.0: user-clicked "Retry with <model>"
+  if (retryUm) { retryUm.disabled = true; retryUnsupportedModel(Number(retryUm.dataset.retryUnsupported)); return; }
   if (e.target.closest("[data-edit-cancel]")) { S.editing = null; renderChat(); return; }
   const abBtn = e.target.closest("[data-ab-decision]"); // v2.3 (BRW-04) agent browser approval card
   if (abBtn) {
@@ -3020,6 +3030,26 @@ async function regenerateReply(replyIndex) {
   } catch (e) {
     S.busy.delete(tid); clearThinking(tid);
     toast(e.message || "Regenerate failed", { error: true });
+    renderChat();
+  }
+}
+/**
+ * v2.5.0 (MOD-01): non-destructive "Retry with <model>" on an unsupported-model notice. Posts the notice id + its explicit
+ * fallbackModel to POST /api/threads/:id/retry-model, which re-sends that failed run's own prompt as a NEW message —
+ * never through edit-resend, so no later message is truncated and no CLI session is cleared.
+ */
+async function retryUnsupportedModel(noticeIndex) {
+  const tid = S.threadId;
+  if (!tid) return;
+  if (S.busy.has(tid)) { toast("Wait for the active turn to finish before retrying", { error: true }); renderChat(); return; }
+  const notice = (S.st?.messages?.[tid] || [])[noticeIndex];
+  const um = notice?.meta?.unsupportedModel;
+  if (!notice?.id || !um?.retryModel) { toast("No fallback model was suggested for this run", { error: true }); return; }
+  try {
+    await api(`/api/threads/${encodeURIComponent(tid)}/retry-model`, { messageId: notice.id, fallbackModel: um.retryModel });
+    await refreshState();
+  } catch (e) {
+    toast(e.message || "Retry failed", { error: true });
     renderChat();
   }
 }
@@ -5436,7 +5466,15 @@ function connect() {
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));
   on("discovery", () => providersSoon());
-  on("models", () => { refreshSoon(); providersSoon(); }); // v1.2.28: another window clicked "Update Models"
+  // v1.2.28: another window clicked "Update Models". v2.5.0: a refreshed catalog hot-swaps every model picker at once
+  // (zero restart) and announces new models in ONE deduplicated toast; Settings › CLI & Model Updates re-reads itself.
+  on("models", (d) => {
+    refreshSoon(); providersSoon();
+    try { window.dispatchEvent(new CustomEvent("hmd:models", { detail: d })); } catch { /* ignore */ }
+    const text = POPOUT ? "" : newModelsToast(d?.notices, announcedModelNotices);
+    if (text) toast(text, { ms: 5200 });
+  });
+  on("cli_plugins", (d) => { try { window.dispatchEvent(new CustomEvent("hmd:cliPlugins", { detail: d })); } catch { /* ignore */ } }); // v2.5.0 store freshness
   on("providers", () => providersSoon()); // v1.2.22: live sign-in changes (auth error at runtime, Recheck, terminal exit)
   on("extensions", () => loadExtensions());
   on("scheduled_update", () => { clearTimeout(schedT); schedT = setTimeout(() => scheduled.refresh(), 150); });

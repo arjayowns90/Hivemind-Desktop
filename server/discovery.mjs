@@ -103,6 +103,7 @@ const mdl = (providerId, model, label, efforts, defaultEffort = efforts.length ?
 export const CLI_MODELS = Object.freeze({
   claude: Object.freeze({ label: "Claude Code", icon: "claude", models: Object.freeze([
     mdl("claude", "claude-fable-5-2", "Fable 5.2", E4, "high"),
+    mdl("claude", "claude-opus-5-6", "Opus 5.6", E4), // v2.5.0: auto-promoted only when claude.exe meets minCliVersion (server/cli_models.mjs)
     mdl("claude", "claude-opus-5-5", "Opus 5.5", E4),
     mdl("claude", "claude-sonnet-5-5", "Sonnet 5.5", E4),
     mdl("claude", "claude-haiku-4-5", "Haiku 4.5", NONE),
@@ -115,6 +116,7 @@ export const CLI_MODELS = Object.freeze({
     mdl("codex", "o4-mini", "o4-mini", E3),
   ]) }),
   agy: Object.freeze({ label: "Antigravity", icon: "antigravity", models: Object.freeze([
+    mdl("gclaude", "claude-opus-5-6", "Claude Opus 5.6", E3), // v2.5.0: default only once `agy models` lists it
     mdl("gclaude", "claude-opus-5-5", "Claude Opus 5.5", E3),
     mdl("gclaude", "claude-sonnet-5-5", "Claude Sonnet 5.5", E3),
     mdl("gemini", "gemini-4-neon", "Gemini 4 Neon", E4),
@@ -767,6 +769,20 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
   const extraClis = await discoverExtraClis({ overrides, env, platform, home, skipPath, ...(extraExec ? { execImpl: extraExec } : {}) });
   Object.assign(providers, buildExtraProviders(extraClis, { env, home, platform, exists }));
   return { at: Date.now(), clis, local, providers, extraClis };
+}
+
+/**
+ * v2.5.0 (#17): the resolved binary of a CLI from a discovery result, across BOTH `clis` (claude, codex, agy, …) and
+ * `extraClis` (Cursor, Grok). -> absolute path | null (not installed)
+ */
+export function cliBinaryPath(d, id) {
+  if (typeof id !== "string" || !id) return null;
+  const own = (o) => (o && typeof o === "object" && Object.hasOwn(o, id) ? o[id] : null);
+  const main = own(d?.clis);
+  if (typeof main?.path === "string" && main.path) return main.path;
+  const extra = own(d?.extraClis);
+  if (extra && extra.found !== false && typeof extra.path === "string" && extra.path) return extra.path;
+  return null;
 }
 
 /**

@@ -211,11 +211,16 @@ export const BACKUP_PLUGIN_DIR = "plugins-v2";
  * the vault / secrets keys and per-machine audit logs. Saved browser logins travel only re-wrapped (includeVault).
  */
 export const BACKUP_MACHINE_LOCAL = Object.freeze(["remote_devices.json", "remote_audit.jsonl", "secrets.key", "secrets.bin", "browser_vault.bin", MACHINE_LOCAL_FILE]);
+/** v2.5.0 (MOD-02): the model catalog cache (written only by server/model_updater.mjs; rebuilt on the next refresh). */
+export const MODELS_CATALOG_CACHE_FILE = "models_catalog_cache.json";
+/** v2.5.0 (PLG-02): the native CLI plugin snapshot cache (written only by server/cli_plugins.mjs; re-probed on demand). */
+export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache.json";
 /**
  * v2.4.3 (DAT-03 / DAT-10): disposable per-machine hygiene data that is never exported nor restored: the 30-day
- * quarantine folder and the hygiene ledger / config.
+ * quarantine folder and the hygiene ledger / config. v2.5.0: plus the model catalog cache (per-machine CLI evidence)
+ * and the CLI plugin snapshot cache.
  */
-export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE]);
+export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE]);
 const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE]);
 /**
  * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)

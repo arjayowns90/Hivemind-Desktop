@@ -89,7 +89,10 @@ export async function run(ctx) {
   if (!/maxAttachmentBytes: body\?\.maxAttachmentBytes/.test(idx)) bak.push("server/index.mjs: POST /api/backup/export must pass maxAttachmentBytes through");
   // v2.4.3 (DAT-03 extension): machine-local config + hygiene ledger / trash never travel; quarantine reconciled first
   if (!/export const BACKUP_MACHINE_LOCAL = Object\.freeze\(\[[^\]]*MACHINE_LOCAL_FILE\]\)/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_MACHINE_LOCAL must list MACHINE_LOCAL_FILE (machine_local.json is never exported or restored)");
-  if (!/export const BACKUP_DISPOSABLE = Object\.freeze\(\[HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE\]\);/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_DISPOSABLE must exclude hygiene-trash/ and the hygiene ledger from portable backups");
+  if (!/export const BACKUP_DISPOSABLE = Object\.freeze\(\[HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE\]\);/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_DISPOSABLE must exclude hygiene-trash/, the hygiene ledger, the model catalog cache and the CLI plugin cache from portable backups");
+  if (!/export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache\.json";/.test(bsync) || /BACKUP_STORES = Object\.freeze\(\[[^\]]*cli_plugins_cache/.test(bsync)) bak.push("server/backup_sync.mjs: cli_plugins_cache.json must be listed in BACKUP_DISPOSABLE (never in BACKUP_STORES)");
+  // v2.5.0 (MOD-02): the per-machine model catalog cache never travels in a backup
+  if (!/export const MODELS_CATALOG_CACHE_FILE = "models_catalog_cache\.json";/.test(bsync) || /BACKUP_STORES = Object\.freeze\(\[[^\]]*models_catalog_cache/.test(bsync)) bak.push("server/backup_sync.mjs: models_catalog_cache.json must be listed in BACKUP_DISPOSABLE (never in BACKUP_STORES)");
   if (!/for \(const name of BACKUP_STORES\) \{\n\s*if \(NEVER_EXPORTED\.has\(name\)\) continue;/.test(bsync) || !/if \(NEVER_EXPORTED\.has\(name\) \|\| typeof extras\.stores\[name\] !== "string"\) continue;/.test(bsync)) bak.push("server/backup_sync.mjs: export and restore must skip every NEVER_EXPORTED (machine-local / disposable) store");
   const ceb = (() => { const i = bsync.indexOf("export async function createEncryptedBackup("); const b = i < 0 ? -1 : bsync.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(bsync, b + 2); })();
   if (!/hygieneLock\.run\("backup-export"/.test(ceb) || !/await reconcileQuarantineForBackup\([\s\S]*writeEncryptedBackup\(/.test(ceb)) bak.push("server/backup_sync.mjs: createEncryptedBackup() must hold the shared hygieneLock and reconcile referenced quarantined attachments BEFORE writing the export");
@@ -305,6 +308,24 @@ export async function run(ctx) {
       personal.push(`${rel}:${lineOf(text, m.index)}: hardcoded Windows user folder (use os.homedir() / %USERPROFILE% or a generic placeholder name)`);
     }
     if (mine) { const u = mine.exec(text); if (u) personal.push(`${rel}:${lineOf(text, u.index)}: contains the current OS account's user folder (<runtime-username>)`); }
+  }
+  // v2.5.0 (DAT-04): the model catalog cache stores ids / labels / timestamps only — never a resolved exePath or a credential
+  {
+    const mu = stripJsComments(ctx.text("server/model_updater.mjs") || "");
+    const i = mu.indexOf("export function saveOverlayCache(");
+    const b = i < 0 ? -1 : mu.indexOf(") {\n", i);
+    const save = b < 0 ? "" : blockAfter(mu, b + 2);
+    if (!save) personal.push("server/model_updater.mjs: saveOverlayCache() not found");
+    else if (/exePath|binPath|\.path\b|\benv\b|apiKey|accessToken|credential|homedir/i.test(save)) personal.push("server/model_updater.mjs: models_catalog_cache.json must never store an exePath, env, home folder or credential");
+  }
+  // v2.5.0 (DAT-04 / PLG-02): cli_plugins_cache.json stores ids / names / versions / tiers / timestamps only
+  {
+    const cp = stripJsComments(ctx.text("server/cli_plugins.mjs") || "");
+    const i = cp.indexOf("export function sanitizeCacheForDisk(");
+    const b = i < 0 ? -1 : cp.indexOf(") {\n", i);
+    const save = b < 0 ? "" : blockAfter(cp, b + 2);
+    if (!save) personal.push("server/cli_plugins.mjs: sanitizeCacheForDisk() not found");
+    else if (/exePath|binPath|installPath|\.path\b|\benv\b|apiKey|accessToken|token|credential|homedir/i.test(save)) personal.push("server/cli_plugins.mjs: cli_plugins_cache.json must never store an exePath, path, env, token or credential");
   }
   out.push(verdict("data_safety:no-personal-literals", personal));
 

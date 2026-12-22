@@ -4,9 +4,14 @@
 // diffs the discovered flags against the last-seen snapshot and flags breaking changes (a required flag vanished).
 // Auto-update is OFF by default and is always blocked while a CLI is pinned or actively used by a running bee.
 // The only file written is <dataDir>/cli_watcher_state.json (atomic tmp + rename). Zero dependencies.
+// v2.5.0 (BG-05 / V2M-04): updates hold the ONE shared per-CLI lock (server/cli_lock.mjs `withLock`, op
+// "binary-update"), so they fail fast while a bee / Queen / Direct run uses that CLI and new runs wait for them. The
+// install channel comes from the RESOLVED executable path: confirmed native installs of claude / agy / codex run the
+// CLI's own official `<exe> update`; npm installs (and unknown paths of npm-backed CLIs) keep `npm install -g <pkg>@latest`.
 import fs from "node:fs";
 import path from "node:path";
 import { execHiddenAsync } from "./subprocess.mjs";
+import { createCliLock } from "./cli_lock.mjs";
 
 export const CLI_WATCHER_STATE_FILE = "cli_watcher_state.json";
 export const HELP_MAX_BYTES = 128 * 1024;
@@ -21,24 +26,54 @@ const NPM_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,60}\/)?[a-z0-9][a-z0-9._-]{0,
 const MAX_FLAGS = 400;
 const PROMPT_LIST_MAX = 40;
 
-const cli = (label, requiredFlags, npmPackage = null) => Object.freeze({
+const cli = (label, requiredFlags, npmPackage = null, nativeUpdate = false) => Object.freeze({
   label,
   versionArgs: Object.freeze(["--version"]),
   helpArgs: Object.freeze(["--help"]),
   requiredFlags: Object.freeze([...requiredFlags]),
   npmPackage,
+  nativeUpdate,
 });
 
 /** CLIs the watcher tracks. requiredFlags = flags Hivemind's runners rely on (losing one is a breaking change). */
 export const WATCHED_CLIS = Object.freeze({
-  claude: cli("Claude CLI", ["--print", "--model", "--output-format"], "@anthropic-ai/claude-code"),
-  codex: cli("Codex CLI", ["--model", "--sandbox"], "@openai/codex"),
-  agy: cli("Antigravity CLI (agy)", ["--model"]),
+  claude: cli("Claude CLI", ["--print", "--model", "--output-format"], "@anthropic-ai/claude-code", true),
+  codex: cli("Codex CLI", ["--model", "--sandbox"], "@openai/codex", true),
+  agy: cli("Antigravity CLI (agy)", ["--model"], null, true),
   opencode: cli("OpenCode", ["--model"], "opencode-ai"),
   cursor: cli("Cursor Agent CLI", ["--model"]),
   grok: cli("Grok CLI", ["--model"]),
 });
 export const WATCHED_CLI_IDS = Object.freeze(Object.keys(WATCHED_CLIS));
+
+/** v2.5.0: the allowlist of official native self-update commands: `<resolved exe> update` (argv, never a shell). */
+export const NATIVE_UPDATE_ARGS = Object.freeze({ claude: Object.freeze(["update"]), agy: Object.freeze(["update"]), codex: Object.freeze(["update"]) });
+const NPM_PATH_RE = /\/node_modules\/|\/(?:npm|npm-global|\.npm-global|nvm|nvm4w|fnm|volta|pnpm|\.bun|yarn)\/|\.(?:cmd|ps1)$/;
+const NATIVE_PATH_RE = Object.freeze({
+  claude: /\/claude-data\/|\/\.claude\/(?:local|bin|downloads)\/|\/\.local\/bin\/claude(?:\.exe)?$|\/appdata\/local\/(?:programs\/)?(?:anthropic\/)?claude(?:-code)?\//,
+  agy: /\/appdata\/local\/(?:programs\/)?(?:agy|antigravity)\/|\/\.agy\/bin\/|\/\.local\/bin\/agy(?:\.exe)?$/,
+  codex: /\/openai\/codex\/bin\/|\/\.codex\/bin\/|\/\.local\/bin\/codex(?:\.exe)?$/,
+});
+
+/**
+ * v2.5.0: install channel of a CLI from its RESOLVED executable path: "npm" (an npm global / node_modules / .cmd shim),
+ * "native" (the vendor's own installer folder, e.g. Claude-Data, AppData\Local\agy, OpenAI\Codex\bin) or "unknown"
+ * (a bare name / anything else). Pure.
+ */
+export function detectInstallChannel(exePath, cliId = null) {
+  if (typeof exePath !== "string" || !exePath || exePath.length > 1024 || !/[\\/]/.test(exePath)) return "unknown";
+  const p = exePath.replace(/\\/g, "/").toLowerCase();
+  if (NPM_PATH_RE.test(p)) return "npm";
+  const ids = cliId ? [cliId] : Object.keys(NATIVE_PATH_RE);
+  for (const id of ids) if (NATIVE_PATH_RE[id]?.test(p)) return "native";
+  return "unknown";
+}
+
+/** A native self-update target must be the CLI's own absolute binary (claude / claude.exe, …), never a shim or a shell. */
+function nativeExeOk(cliId, exePath) {
+  if (typeof exePath !== "string" || !path.isAbsolute(exePath) || /["'&|<>^%!;\r\n`$]/.test(exePath)) return false;
+  return new RegExp(`^${cliId}(?:\\.exe)?$`, "i").test(path.basename(exePath));
+}
 
 const SEMVER_RE = /(?:^|[^0-9A-Za-z.])v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?!\.\d)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+){0,7}))?/;
 const SEMVER_STRICT_RE = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z.]{1,64}))?$/;
@@ -185,17 +220,46 @@ function writeAtomic(file, obj) {
 const defaultExec = (file, args, opts) => execHiddenAsync(file, args, opts);
 
 /**
+ * v2.5.0 (#16): the absolute npm launcher for `npm install -g`. On Windows npm is an `npm.cmd` shim (there is no
+ * npm.exe, so a bare "npm" never starts through execFile): look next to the running node.exe first, then on PATH
+ * (PATHEXT order), so `execHiddenAsync` -> `resolveDirectCommand()` can run the shim's node script directly.
+ * -> absolute path | null (npm not found)
+ */
+export function resolveNpmCommand({ platform = process.platform, env = process.env, nodePath = process.execPath, exists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } } } = {}) {
+  const win = platform === "win32";
+  const names = win ? ["npm.cmd", "npm.exe"] : ["npm"];
+  const join = win ? path.win32.join : path.posix.join;
+  const dirs = [];
+  if (typeof nodePath === "string" && nodePath) dirs.push((win ? path.win32 : path.posix).dirname(nodePath));
+  const pathVar = String(env?.PATH || env?.Path || env?.path || "");
+  for (const d of pathVar.split(win ? ";" : ":")) { const t = d.trim().replace(/^"|"$/g, ""); if (t) dirs.push(t); }
+  for (const d of dirs) {
+    if (win && /^\\\\/.test(d)) continue; // never a UNC share
+    for (const n of names) { const full = join(d, n); if (exists(full)) return full; }
+  }
+  return null;
+}
+
+/**
  * Creates a CLI watcher bound to `dataDir`. `execImpl(file, args, { timeout })` must resolve { ok, stdout, stderr }.
  * Auto-update defaults to OFF (opt-in); the user's choice is persisted in cli_watcher_state.json (`autoUpdateEnabled`).
  */
-export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = globalThis.fetch, now = Date.now, autoUpdateEnabled = false } = {}) {
+export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = globalThis.fetch, now = Date.now, autoUpdateEnabled = false, cliLock = null, onUpdated = null, resolveExePath = null, resolveNpm = null } = {}) {
+  // #16: the real executor resolves the absolute npm(.cmd) launcher; an injected test executor keeps the plain "npm" name
+  const npmCommand = typeof resolveNpm === "function" ? resolveNpm : execImpl === defaultExec ? () => resolveNpmCommand() : () => "npm";
   const stateFile = dataDir ? path.join(dataDir, CLI_WATCHER_STATE_FILE) : null;
   let autoUpdate = autoUpdateEnabled === true;
   let userChoice = null; // the user's explicit toggle (persisted); null = never chosen -> the default above (off)
   let autoTimer = null;
   let lastAutoCheckAt = null;
   let autoRunning = false;
-  const updating = new Set();
+  // v2.5.0 (V2M-04): the ONE shared per-CLI lock (server/index.mjs passes it in; isolated tests get their own instance)
+  const lock = cliLock && typeof cliLock.withLock === "function" && typeof cliLock.holder === "function" ? cliLock : createCliLock();
+  const channels = Object.create(null); // cliId -> last detected install channel (from the resolved path)
+  const resolveExe = async (cliId, given) => {
+    if (typeof given === "string" && given && given !== cliId) return given;
+    try { const p = typeof resolveExePath === "function" ? await resolveExePath(cliId) : null; return typeof p === "string" && p ? p : cliId; } catch { return cliId; }
+  };
   const entries = Object.create(null);
   for (const id of WATCHED_CLI_IDS) entries[id] = emptyEntry();
 
@@ -233,7 +297,8 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     const meta = WATCHED_CLIS[cliId];
     const entry = entries[cliId];
     const v = await run(exePath, meta.versionArgs);
-    const version = parseSemverLoose(capText(v.text, VERSION_MAX_BYTES));
+    // #15: a failed / timed-out --version is never parsed (an error message can contain a version-looking number)
+    const version = v.ok && !v.timedOut ? parseSemverLoose(capText(v.text, VERSION_MAX_BYTES)) : null;
     const neverProbed = !entry.capabilities;
     const changed = Boolean(version) && version !== entry.version;
     entry.checkedAt = now();
@@ -285,8 +350,8 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     if (!autoUpdate && forceManual !== true) return { allowed: false, reason: "auto-update is off" };
     const e = entries[cliId];
     if (e.pinnedVersion) return { allowed: false, reason: `pinned to ${e.pinnedVersion}` };
-    if (toSet(activeWorkerClis).has(cliId)) return { allowed: false, reason: "a bee is actively using this CLI" };
-    if (updating.has(cliId)) return { allowed: false, reason: "an update is already running" };
+    if (toSet(activeWorkerClis).has(cliId) || lock.busy().has(cliId)) return { allowed: false, reason: "a bee is actively using this CLI" };
+    if (lock.holder(cliId)) return { allowed: false, reason: "an update is already running" };
     return { allowed: true, reason: "ok" };
   }
 
@@ -300,50 +365,84 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
   }
 
   /**
-   * v2.4: update one allowlisted CLI with `npm install -g <npmPackage>@latest` through the hidden executor
-   * (execHiddenAsync: windowsHide, HIVEMIND_ACCESS_TOKEN stripped, argv only — never a shell string).
-   * Blocked while pinned, while a bee is using the CLI, while auto-update is off (unless the user clicked Update Now:
-   * `forceManual: true`), and for CLIs without a known npm package. Records `previousVersion` for rollback and re-probes
-   * the CLI afterwards so the capability diff is current.
+   * v2.4 / v2.5.0: update one allowlisted CLI through the hidden executor (execHiddenAsync: windowsHide,
+   * HIVEMIND_ACCESS_TOKEN stripped, argv only — never a shell string). A confirmed NATIVE install of claude / agy / codex
+   * runs its own official `<resolved exe> update`; an npm install keeps `npm install -g <npmPackage>@latest`.
+   * Blocked while pinned, while a bee uses the CLI, while auto-update is off (unless the user clicked Update Now:
+   * `forceManual: true`), and while another update / install holds the shared per-CLI lock (CLI_BUSY). Records
+   * `previousVersion` for rollback, re-probes `--version` UNDER the lock and reports installExitOk / versionVerified
+   * honestly (updated / unchanged / unverified / failed); `onUpdated(cliId)` then invalidates model / plugin caches.
    */
-  async function updateCli(cliId, { activeWorkerClis = new Set(), execImpl: runImpl = execImpl, forceManual = false, exePath = cliId } = {}) {
+  async function updateCli(cliId, { activeWorkerClis = new Set(), execImpl: runImpl = execImpl, forceManual = false, exePath = null } = {}) {
     assertCliId(cliId);
-    const pkg = WATCHED_CLIS[cliId].npmPackage;
-    if (!pkg || !NPM_PACKAGE_RE.test(pkg)) return { ok: false, cliId, reason: "this CLI has no npm package Hivemind can update — update it with its own installer" };
+    const meta = WATCHED_CLIS[cliId];
+    const pkg = meta.npmPackage;
+    const exe = await resolveExe(cliId, exePath);
+    const channel = detectInstallChannel(exe, cliId);
+    channels[cliId] = channel;
+    const nativeExe = channel === "native" && meta.nativeUpdate && Object.hasOwn(NATIVE_UPDATE_ARGS, cliId) && nativeExeOk(cliId, exe) ? exe : null;
+    const npmOk = channel !== "native" && Boolean(pkg) && NPM_PACKAGE_RE.test(pkg);
+    if (!nativeExe && !npmOk) {
+      return { ok: false, cliId, channel, reason: channel === "native" ? "this native install has no official self-update Hivemind can run — update it with its own installer" : "this CLI has no npm package Hivemind can update — update it with its own installer" };
+    }
     const gate = canAutoUpdate(cliId, { activeWorkerClis, forceManual });
-    if (!gate.allowed) return { ok: false, cliId, reason: gate.reason };
+    if (!gate.allowed) return { ok: false, cliId, channel, reason: gate.reason };
     const e = entries[cliId];
-    const before = e.version;
-    // v2.4.2 R2-H4 / R2-M6: the per-CLI lock covers install + post-install version verification + state persistence,
-    // so a second update / auto tick can never interleave with this one's probe or save.
-    updating.add(cliId);
+    const method = nativeExe ? "native" : "npm";
+    let npmExe = null;
+    if (method === "npm") {
+      try { npmExe = npmCommand(); } catch { npmExe = null; }
+      if (typeof npmExe !== "string" || !npmExe) return { ok: false, cliId, channel, method, status: "failed", installExitOk: false, versionVerified: false, reason: "npm was not found — install Node.js / npm or update this CLI with its own installer" };
+    }
+    // v2.5.0: the SHARED per-CLI lock covers install + post-install version verification + state persistence, so no
+    // second update / install / plugin mutation and no new bee spawn can interleave (withLock releases in finally).
     try {
-      let r;
-      try {
-        r = await runImpl("npm", ["install", "-g", `${pkg}@latest`], { timeout: UPDATE_TIMEOUT_MS });
-      } catch (err) {
-        r = { ok: false, stderr: String(err?.message || err) };
-      }
-      const installExitOk = Boolean(r?.ok);
-      if (!installExitOk) {
-        const why = capText(String(r?.stderr || r?.error || "npm install failed"), 600).replace(CONTROL_RE, " ").trim().split("\n")[0];
-        return { ok: false, cliId, status: "failed", installExitOk, versionVerified: false, reason: why || "npm install failed" };
-      }
-      let probe = null;
-      try { probe = await probeCli(cliId, exePath); } catch { probe = null; }
-      const version = probe?.version || null;
-      const changed = Boolean(version && version !== before);
-      if (before && cleanVersion(before) && changed) { e.previousVersion = cleanVersion(before); persist(); }
-      // Honest result: the installer exiting 0 is not an upgrade. Only a re-probed, NEW binary version is `updated`.
-      const status = !version ? "unverified" : changed ? "updated" : "unchanged";
-      const versionVerified = status === "updated";
-      const reason = status === "unverified" ? "npm finished but the CLI's version could not be verified afterwards"
-        : status === "unchanged" ? `still at ${version} after the update` : "ok";
-      return {
-        ok: versionVerified, cliId, package: pkg, status, installExitOk, versionVerified, reason,
-        previousVersion: cleanVersion(before), version: version ?? e.version, changed, diff: probe?.diff ?? null,
-      };
-    } finally { updating.delete(cliId); }
+      return await lock.withLock(cliId, { op: "binary-update", label: `Updating ${meta.label}` }, async () => {
+        // #15: a valid pre-update version is required (probed now when unknown), so "updated" is always provable
+        let before = cleanVersion(e.version);
+        if (!before) {
+          try { before = cleanVersion((await probeCli(cliId, exe)).version); } catch { before = null; }
+        }
+        if (!before) return { ok: false, cliId, channel, method, status: "failed", installExitOk: false, versionVerified: false, reason: "the current version could not be read, so an update could not be verified — nothing was changed" };
+        let r;
+        try {
+          r = nativeExe
+            ? await runImpl(nativeExe, [...NATIVE_UPDATE_ARGS[cliId]], { timeout: UPDATE_TIMEOUT_MS })
+            : await runImpl(npmExe, ["install", "-g", `${pkg}@latest`], { timeout: UPDATE_TIMEOUT_MS });
+        } catch (err) {
+          r = { ok: false, stderr: String(err?.message || err) };
+        }
+        const installExitOk = Boolean(r?.ok);
+        if (!installExitOk) {
+          const why = capText(String(r?.stderr || r?.error || `${method === "native" ? `${cliId} update` : "npm install"} failed`), 600).replace(CONTROL_RE, " ").trim().split("\n")[0];
+          return { ok: false, cliId, channel, method, status: "failed", installExitOk, versionVerified: false, reason: why || "update failed" };
+        }
+        // #15: re-resolve the executable (an install can move / replace it), then compare SEMANTIC versions
+        const after = await resolveExe(cliId, null);
+        const verifyExe = after && after !== cliId ? after : exe;
+        let probe = null;
+        try { probe = await probeCli(cliId, verifyExe); } catch { probe = null; }
+        const version = cleanVersion(probe?.version) || null;
+        const cmp = version ? compareSemver(version, before) : 0;
+        const changed = Boolean(version) && cmp !== 0;
+        if (version && cmp > 0) { e.previousVersion = before; persist(); }
+        // Honest result: the installer exiting 0 is not an upgrade. Only a re-probed, strictly NEWER version is `updated`;
+        // a downgrade is a failure, never reported as success.
+        const status = !version ? "unverified" : cmp > 0 ? "updated" : cmp < 0 ? "downgraded" : "unchanged";
+        const versionVerified = status === "updated";
+        const reason = status === "unverified" ? "the update finished but the CLI's version could not be verified afterwards"
+          : status === "downgraded" ? `the version went backwards (${before} -> ${version})`
+            : status === "unchanged" ? `still at ${version} after the update` : "ok";
+        try { if (typeof onUpdated === "function") onUpdated(cliId, { status, version }); } catch { /* cache invalidation is best effort */ }
+        return {
+          ok: versionVerified, cliId, channel, method, ...(pkg && method === "npm" ? { package: pkg } : {}), status, installExitOk, versionVerified, reason,
+          previousVersion: before, version: version ?? e.version, changed, diff: probe?.diff ?? null,
+        };
+      });
+    } catch (err) {
+      if (err?.code !== "CLI_BUSY") throw err;
+      return { ok: false, cliId, channel, status: "busy", code: "CLI_BUSY", reason: err.reason === "running" ? "a bee is actively using this CLI" : "an update or install is already running for this CLI", holder: err.holder || null };
+    }
   }
 
   /**
@@ -359,17 +458,23 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
       lastAutoCheckAt = now();
       for (const id of WATCHED_CLI_IDS) {
         if (!autoUpdate) break;
-        if (!WATCHED_CLIS[id].npmPackage) continue;
+        const meta = WATCHED_CLIS[id];
+        if (!meta.npmPackage && !meta.nativeUpdate) continue;
+        const exe = await resolveExe(id, null);
+        const nativeOnly = !meta.npmPackage;
+        if (nativeOnly && detectInstallChannel(exe, id) !== "native") continue; // agy: only its own native self-update
         let probe = null;
-        try { probe = await probeCli(id); } catch { probe = null; }
+        try { probe = await probeCli(id, exe); } catch { probe = null; }
         if (!probe?.version) continue; // not installed: never install something the user does not have
-        const latest = await checkLatest(id);
-        if (!latest || compareSemver(latest, probe.version) <= 0) continue;
+        if (!nativeOnly) {
+          const latest = await checkLatest(id);
+          if (!latest || compareSemver(latest, probe.version) <= 0) continue;
+        }
         const active = typeof activeWorkerClis === "function" ? activeWorkerClis() : activeWorkerClis;
         if (!canAutoUpdate(id, { activeWorkerClis: active }).allowed) continue;
-        const r = await updateCli(id, { activeWorkerClis: active });
+        const r = await updateCli(id, { activeWorkerClis: active, exePath: exe });
         if (r.ok && r.versionVerified) updated.push(id); // R2-M6: only a verified new binary counts as updated
-        else failed.push({ cliId: id, status: r.status || "failed", reason: r.reason || "update failed" });
+        else if (!(nativeOnly && r.status === "unchanged")) failed.push({ cliId: id, status: r.status || "failed", reason: r.reason || "update failed" });
       }
     } finally { autoRunning = false; }
     return { ran: true, ok: failed.length === 0, updated, failed };
@@ -437,6 +542,14 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     ].join("\n");
   }
 
+  /** v2.5.0: detect (and remember) a CLI's install channel from its resolved executable path. */
+  async function detectChannel(cliId, exePath = null) {
+    assertCliId(cliId);
+    const exe = await resolveExe(cliId, exePath);
+    channels[cliId] = detectInstallChannel(exe, cliId);
+    return channels[cliId];
+  }
+
   function status() {
     const out = {};
     for (const id of WATCHED_CLI_IDS) {
@@ -447,7 +560,8 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
         capabilities: e.capabilities ? { ...e.capabilities, flags: [...e.capabilities.flags] } : null,
         pendingDiff: e.pendingDiff ? JSON.parse(JSON.stringify(e.pendingDiff)) : null,
         updateAvailable: Boolean(e.version && e.latestVersion && compareSemver(e.latestVersion, e.version) > 0),
-        updatable: Boolean(WATCHED_CLIS[id].npmPackage), updating: updating.has(id),
+        updatable: Boolean(WATCHED_CLIS[id].npmPackage || WATCHED_CLIS[id].nativeUpdate), updating: Boolean(lock.holder(id)),
+        lock: lock.holder(id), channel: channels[id] || null, nativeUpdate: WATCHED_CLIS[id].nativeUpdate === true,
         probeError: e.probeError, probeTimedOut: e.probeTimedOut,
       };
     }
@@ -458,7 +572,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     get autoUpdateEnabled() { return autoUpdate; },
     get lastAutoCheckAt() { return lastAutoCheckAt; },
     get autoTimerRunning() { return autoTimer !== null; },
-    stateFile, probeCli, checkLatest, canAutoUpdate, setAutoUpdate, updateCli, autoUpdateTick, startAutoUpdateTimer, stopAutoUpdateTimer,
+    stateFile, probeCli, checkLatest, canAutoUpdate, setAutoUpdate, updateCli, autoUpdateTick, startAutoUpdateTimer, stopAutoUpdateTimer, detectChannel,
     pinVersion, unpinVersion, recordRollbackVersion, buildInspectPrompt, status,
   });
 }

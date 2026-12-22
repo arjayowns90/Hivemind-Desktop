@@ -196,14 +196,63 @@ export function skillRoots({ homeDir = os.homedir(), dataDir = null, projectPath
     { source: "antigravity", dir: path.join(homeDir, ".gemini", "config", "skills"), plugin: false },
     { source: "antigravity-plugin", dir: path.join(homeDir, ".gemini", "config", "plugins"), plugin: true },
     { source: "claude-code", dir: path.join(homeDir, ".claude", "skills"), plugin: false },
+    // v2.5.0: Codex user skills (`.system` and other dot-folders are skipped by listDirs)
+    { source: "codex", dir: path.join(homeDir, ".codex", "skills"), plugin: false },
   ];
   if (projectPath) roots.push({ source: "project", dir: path.join(projectPath, ".claude", "skills"), plugin: false });
+  if (projectPath) roots.push({ source: "project-agents", dir: path.join(projectPath, ".agents", "skills"), plugin: false });
   if (dataDir) roots.push({ source: "hmd-plugin", dir: path.join(dataDir, "plugins"), plugin: true });
   return roots;
 }
 
-function skillRecord({ source, skillDir, folder, plugin, disabled }) {
+const isLinkLike = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return true; } };
+const realOrNull = (p) => { try { return fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p); } catch { return null; } };
+
+/**
+ * v2.5.0 (PLG-03): a SKILL.md is read only when neither the file nor its skill folder is a symlink / junction / reparse
+ * point (`fs.lstatSync`) AND its canonical `fs.realpathSync` path stays inside the canonical skills root. Returns the
+ * file path, or null (skipped) when anything escapes or cannot be verified.
+ */
+export function safeSkillFile(root, skillDir) {
   const file = path.join(skillDir, "SKILL.md");
+  if (!root || !isInside(root, file) || isLinkLike(skillDir) || isLinkLike(file)) return null;
+  try { if (!fs.lstatSync(skillDir).isDirectory() || !fs.lstatSync(file).isFile()) return null; } catch { return null; }
+  const realRoot = realOrNull(root); const realFile = realOrNull(file);
+  if (!realRoot || !realFile || !isInside(realRoot, realFile)) return null;
+  return file;
+}
+
+/**
+ * v2.5.0 (PLG-03): a Bridge skill destination (`<skillsDir>/<slug>/SKILL.md`) is written only when no EXISTING component
+ * from the skills root down to the file is a symlink / junction, and the deepest existing ancestor's canonical realpath
+ * stays inside the canonical skills root (or the root's own existing parent when the root is not created yet).
+ */
+export function safeBridgeDest(root, dest) {
+  if (!root || !isInside(root, dest) || path.resolve(root) === path.resolve(dest)) return false;
+  const chain = [];
+  for (let p = path.resolve(dest); ; p = path.dirname(p)) { chain.push(p); if (p === path.resolve(root) || path.dirname(p) === p) break; }
+  let deepest = null;
+  for (const p of chain) {
+    let st = null;
+    try { st = fs.lstatSync(p); } catch { continue; }
+    if (st.isSymbolicLink()) return false;
+    if (!deepest) deepest = p;
+  }
+  if (!deepest) return true; // nothing exists yet below the root's parent chain we checked
+  const realRoot = realOrNull(root);
+  const realDeep = realOrNull(deepest);
+  if (!realDeep) return false;
+  if (realRoot) return isInside(realRoot, realDeep);
+  const realParent = realOrNull(path.dirname(path.resolve(root)));
+  return Boolean(realParent) && isInside(realParent, realDeep);
+}
+
+/** v2.5.0: deterministic short tag that keeps two folders slugifying to the same id (`a.b` vs `a-b`) apart. */
+const folderTag = (folder) => crypto.createHash("sha256").update(String(folder), "utf8").digest("hex").slice(0, 8);
+
+function skillRecord({ source, skillDir, folder, plugin, disabled, root }) {
+  const file = safeSkillFile(root, skillDir);
+  if (!file) return null;
   const text = readText(file);
   if (text == null) return null;
   const { attrs } = parseFrontmatter(text);
@@ -211,7 +260,7 @@ function skillRecord({ source, skillDir, folder, plugin, disabled }) {
   const slug = slugify(attrs.name || folder) || slugify(folder);
   if (!slug) return null;
   const id = `${source}:${plugin ? `${plugin}/` : ""}${slugify(folder) || slug}`;
-  return { id, slug, name, description: String(attrs.description || "").trim().slice(0, 500), source, plugin: plugin || null, path: file, enabled: !disabled.has(id), bytes: Buffer.byteLength(text) };
+  return { id, folder, slug, name, description: String(attrs.description || "").trim().slice(0, 500), source, plugin: plugin || null, path: file, enabled: !disabled.has(id), bytes: Buffer.byteLength(text) };
 }
 
 /** Discover SKILL.md skills from every root. Disabled ids come from settings.extensions.disabledSkills. */
@@ -221,15 +270,29 @@ export function discoverSkills({ homeDir = os.homedir(), dataDir = null, project
   const out = [];
   for (const r of skillRoots({ homeDir, dataDir, projectPath })) {
     if (!r.plugin) {
-      for (const folder of listDirs(r.dir)) { const s = skillRecord({ source: r.source, skillDir: path.join(r.dir, folder), folder, disabled }); if (s) out.push(s); }
+      for (const folder of listDirs(r.dir)) { const s = skillRecord({ source: r.source, skillDir: path.join(r.dir, folder), folder, disabled, root: r.dir }); if (s) out.push(s); }
       continue;
     }
     for (const plugin of listDirs(r.dir)) {
       if (r.source === "hmd-plugin" && !enabledPlugins.has(plugin)) continue; // a disabled HMD plugin contributes no skills
       const sd = path.join(r.dir, plugin, "skills");
-      for (const folder of listDirs(sd)) { const s = skillRecord({ source: r.source, skillDir: path.join(sd, folder), folder, plugin, disabled }); if (s) out.push(s); }
+      for (const folder of listDirs(sd)) { const s = skillRecord({ source: r.source, skillDir: path.join(sd, folder), folder, plugin, disabled, root: r.dir }); if (s) out.push(s); }
     }
   }
+  // v2.5.0: collision-resistant ids. A folder whose name already IS its slug keeps the historical id; any other folder
+  // that would collide with it (`a.b` / `a b` vs `a-b`) gets a deterministic `+<8 hex>` folder tag (EXT_ID_RE-safe), so every id is unique.
+  const byId = new Map();
+  for (const s of out) { if (!byId.has(s.id)) byId.set(s.id, []); byId.get(s.id).push(s); }
+  for (const group of byId.values()) {
+    if (group.length < 2) continue;
+    const keep = group.find((s) => s.folder === slugify(s.folder)) || null;
+    for (const s of group) {
+      if (s === keep) continue;
+      s.id = `${s.id}+${folderTag(s.folder)}`;
+      s.enabled = !disabled.has(s.id);
+    }
+  }
+  for (const s of out) delete s.folder;
   return out;
 }
 
@@ -419,21 +482,48 @@ export function loadSkillBody(skill, cap = SKILL_BODY_CAP) {
   return `${buf.subarray(0, cap).toString("utf8").replace(/�+$/, "")}\n…[skill truncated at ${Math.round(cap / 1024)} KB]`;
 }
 
+/**
+ * v2.5.0: the ONE skill source priority (slash resolution, summary order, dedupe). Unknown sources rank LAST
+ * (`skillRank()`), never ahead of "project".
+ */
+export const SKILL_PRIORITY = Object.freeze(["project", "project-agents", "hmd-plugin", "claude-code", "antigravity", "antigravity-plugin", "codex"]);
+export const skillRank = (source) => { const idx = SKILL_PRIORITY.indexOf(source); return idx < 0 ? 999 : idx; };
+/** v2.5.0: skill sources each CLI already loads natively (its bees need no summary line for them). */
+export const NATIVE_SKILL_SOURCES = Object.freeze({
+  claude: Object.freeze(["claude-code", "project"]),
+  agy: Object.freeze(["antigravity", "antigravity-plugin"]),
+  codex: Object.freeze(["codex", "project-agents"]),
+});
+/** v2.5.0: CLI id -> its Cross-CLI Bridge target. */
+export const CLI_BRIDGE_TARGET = Object.freeze({ claude: "claude", agy: "antigravity", codex: "codex" });
+
 /** Find an ENABLED skill for a `/<token>` slash trigger (slug, folder or name match). Built-ins never resolve. */
 export function findSkillForSlash(skills, token) {
   const t = slugify(String(token || "").replace(/^\//, ""));
   if (!t || BUILTIN_SLASH_TOKENS.includes(t)) return null;
   const enabled = (skills || []).filter((s) => s.enabled);
-  const prio = ["project", "hmd-plugin", "claude-code", "antigravity", "antigravity-plugin"];
   const hits = enabled.filter((s) => s.slug === t || slugify(s.name) === t || s.id.endsWith(`/${t}`) || s.id.endsWith(`:${t}`));
-  hits.sort((a, b) => prio.indexOf(a.source) - prio.indexOf(b.source));
+  hits.sort((a, b) => skillRank(a.source) - skillRank(b.source));
   return hits[0] || null;
 }
 
-/** Compact summary of enabled skills + rules for the Queen Bee context and worker briefs. */
-export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills = 40 } = {}) {
+/**
+ * Compact summary of enabled skills + rules for the Queen Bee context and worker briefs. v2.5.0 (PLG-03): skills are
+ * sorted by SKILL_PRIORITY, deduplicated by slug and — for a bee's `cli` — stripped of the skills that CLI already
+ * loads natively, all BEFORE the `maxSkills` slice (so Codex skills never crowd out project skills). `cli: null`
+ * (the Queen) stays unfiltered.
+ */
+export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills = 40, cli = null } = {}) {
   const lines = [];
-  const on = skills.filter((s) => s.enabled);
+  const native = cli && Object.hasOwn(NATIVE_SKILL_SOURCES, cli) ? new Set(NATIVE_SKILL_SOURCES[cli]) : null;
+  const seenSlugs = new Set();
+  const on = skills
+    .filter((s) => s.enabled)
+    .map((s, order) => ({ s, order }))
+    .sort((a, b) => skillRank(a.s.source) - skillRank(b.s.source) || a.order - b.order)
+    .map(({ s }) => s)
+    .filter((s) => { if (seenSlugs.has(s.slug)) return false; seenSlugs.add(s.slug); return true; })
+    .filter((s) => !native || !native.has(s.source));
   const rl = rules.filter((r) => r.enabled);
   if (!on.length && !rl.length) return lines;
   if (on.length) {
@@ -870,7 +960,7 @@ export function bridgeTargetInfo(target, { homeDir = os.homedir(), projectPath =
     case "antigravity": return { skillsDir: path.join(homeDir, ".gemini", "config", "skills"), ruleFile: "AGENTS.md", mcpFile: P.antigravity, mcpFormat: "json", skillSources: ["antigravity"] };
     // Claude Code MCP servers are bridged into the active project's .mcp.json (the user config is never written).
     case "claude": return { skillsDir: path.join(homeDir, ".claude", "skills"), ruleFile: "CLAUDE.md", mcpFile: projectPath ? path.join(projectPath, ".mcp.json") : null, mcpFormat: "json", skillSources: ["claude-code"] };
-    case "codex": return { skillsDir: path.join(homeDir, ".codex", "skills"), ruleFile: "AGENTS.md", mcpFile: P.codex, mcpFormat: "toml", skillSources: [] };
+    case "codex": return { skillsDir: path.join(homeDir, ".codex", "skills"), ruleFile: "AGENTS.md", mcpFile: P.codex, mcpFormat: "toml", skillSources: ["codex"] };
     case "qwen": return { skillsDir: path.join(homeDir, ".qwen", "skills"), ruleFile: "AGENTS.md", mcpFile: P.qwen, mcpFormat: "json", skillSources: [] };
     case "copilot": return { skillsDir: path.join(homeDir, ".copilot", "skills"), ruleFile: "AGENTS.md", mcpFile: P.copilot, mcpFormat: "json", skillSources: [] };
     default: return null;
@@ -912,12 +1002,18 @@ function tomlSection(name, def) {
  * Build the bridge plan. Nothing is written. Returns { actions: [{ target, kind, path, action, reason, name? }] }.
  * opts: { targets, includeSkills, includeRules, includeMcp, homeDir, dataDir, projectPath, extensions }
  */
-export function planBridge({ targets = [], includeSkills = true, includeRules = true, includeMcp = true, homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
+export function planBridge({ targets = [], includeSkills = true, includeRules = true, includeMcp = true, skillIds = null, homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   if (!Array.isArray(targets) || !targets.length) throw new Error(`targets must list at least one of ${BRIDGE_TARGETS.join(", ")}`);
   for (const t of targets) if (!BRIDGE_TARGETS.includes(t)) throw new Error(`unknown bridge target '${String(t).slice(0, 40)}'`);
+  // v2.5.0: optional skillIds = 1-click "Share skill to other CLIs" — only these (portable SKILL.md) skills are planned
+  if (skillIds != null && (!Array.isArray(skillIds) || !skillIds.length || skillIds.length > 50 || skillIds.some((x) => typeof x !== "string" || !EXT_ID_RE.test(x)))) throw new Error("skillIds must list 1-50 skill ids");
+  const only = Array.isArray(skillIds) ? new Set(skillIds) : null;
   const actions = []; const internal = [];
   const push = (a, op) => { actions.push(a); internal.push(op || null); };
-  const skills = includeSkills ? discoverSkills({ homeDir, dataDir, projectPath, extensions }).filter((s) => s.enabled) : [];
+  const skills = includeSkills ? discoverSkills({ homeDir, dataDir, projectPath, extensions }).filter((s) => s.enabled && (!only || only.has(s.id))) : [];
+  if (only) for (const id of only) { const n = skills.filter((s) => s.id === id).length; if (n > 1) throw new Error(`skill id '${id.slice(0, 80)}' is ambiguous (${n} matches)`); }
+  const roots = skillRoots({ homeDir, dataDir, projectPath });
+  const sourceOk = (s) => roots.some((r) => isInside(r.dir, s.path) && safeSkillFile(r.dir, path.dirname(s.path)));
   const rules = includeRules ? discoverRules({ homeDir, projectPath, extensions }).filter((r) => r.enabled && r.scope === "project") : [];
   const mcp = includeMcp ? readMcpRaw({ homeDir, dataDir }).filter((x) => !new Set(normalizeExtensions(extensions).disabledMcp).has(`${x.source}:${x.name}`)) : [];
 
@@ -932,12 +1028,14 @@ export function planBridge({ targets = [], includeSkills = true, includeRules = 
       const dest = path.join(info.skillsDir, s.slug, "SKILL.md");
       const base = { target, kind: "skill", name: s.slug, path: dest };
       if (nativeSlugs.has(s.slug) || path.resolve(dest) === path.resolve(s.path)) { push({ ...base, action: "skip", reason: "already native to this CLI" }); continue; }
+      if (!sourceOk(s)) { push({ ...base, action: "skip", reason: "source skill is a symlink / junction or escapes its folder" }); continue; }
+      if (!safeBridgeDest(info.skillsDir, dest)) { push({ ...base, action: "skip", reason: "destination is a symlink / junction or escapes the skills folder (left untouched)" }); continue; }
       const srcText = readText(s.path);
       if (srcText == null) { push({ ...base, action: "skip", reason: "source skill unreadable" }); continue; }
       const existing = readText(dest);
       if (existing === srcText) push({ ...base, action: "skip", reason: "already up to date" });
       else if (existing != null || fs.existsSync(dest)) push({ ...base, action: "skip", reason: "a different skill with this name already exists (left untouched)" });
-      else push({ ...base, action: "create", reason: `copy SKILL.md from ${s.source}` }, { type: "skill", dest, text: srcText });
+      else push({ ...base, action: "create", reason: `copy SKILL.md from ${s.source}` }, { type: "skill", dest, text: srcText, root: info.skillsDir });
     }
     // ---- rules: sync project AGENTS.md <-> CLAUDE.md
     if (includeRules && projectPath) {
@@ -1008,6 +1106,7 @@ export function applyBridge(opts = {}) {
     try {
       if (op.type === "skill" || op.type === "rule") {
         if (fs.existsSync(op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "appeared before apply (left untouched)" }; return; }
+        if (op.type === "skill" && !safeBridgeDest(op.root, op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "destination became a symlink / junction (left untouched)" }; return; }
         writeAtomic(op.dest, op.text);
         actions[i] = { ...actions[i], done: true };
       } else if (op.type === "mcp") {
@@ -1046,6 +1145,36 @@ export function applyBridge(opts = {}) {
   }
   return { actions, backups, summary: summarize(actions) };
 }
+
+// ---------------------------------------------------------------- v2.5.0 honest reach badges (PLG-03)
+
+const fileSha256 = (p) => { const t = readText(p); return t == null ? null : crypto.createHash("sha256").update(t, "utf8").digest("hex"); };
+
+/**
+ * v2.5.0 (PLG-03): where does this skill / plugin really reach? -> { claude, agy, codex: "native" | "bridged" | "none",
+ * accountScope: "Default account" }. "native" = that CLI loads it from its own folder; "bridged" ONLY when a
+ * hash-equal SKILL.md copy exists in that CLI's skills folder (a same-name but different skill is "none"). Pooled
+ * accounts use separate homes, so reach is claimed for the Default account only. Every UI reach badge comes from here.
+ */
+export function computeReach(item, { skills = [], homeDir = os.homedir(), projectPath = null } = {}) {
+  const out = { claude: "none", agy: "none", codex: "none", accountScope: "Default account" };
+  if (!item || typeof item !== "object") return out;
+  if (item.kind === "plugin" && Object.hasOwn(out, item.cli)) { out[item.cli] = "native"; return out; }
+  const srcHash = item.path ? fileSha256(item.path) : null;
+  for (const cli of ["claude", "agy", "codex"]) {
+    const info = bridgeTargetInfo(CLI_BRIDGE_TARGET[cli], { homeDir, projectPath });
+    if (NATIVE_SKILL_SOURCES[cli].includes(item.source) || (item.path && isInside(info.skillsDir, item.path))) { out[cli] = "native"; continue; }
+    if (!srcHash || !item.slug) continue;
+    const own = path.join(info.skillsDir, item.slug);
+    const candidates = new Set(safeSkillFile(info.skillsDir, own) ? [path.join(own, "SKILL.md")] : []);
+    for (const s of Array.isArray(skills) ? skills : []) if (s && s.slug === item.slug && s.path && s.path !== item.path && NATIVE_SKILL_SOURCES[cli].includes(s.source)) candidates.add(s.path);
+    for (const c of candidates) if (path.resolve(c) !== path.resolve(item.path) && fileSha256(c) === srcHash) { out[cli] = "bridged"; break; }
+  }
+  return out;
+}
+
+/** v2.5.0: a skill that can be shared as one standalone SKILL.md (plugin-bundled skills stay with their plugin). */
+export const isPortableSkill = (s) => Boolean(s && s.path && !s.plugin && path.basename(s.path) === "SKILL.md");
 
 // ---------------------------------------------------------------- one-call snapshot for GET /api/extensions
 

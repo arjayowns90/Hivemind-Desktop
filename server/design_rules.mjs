@@ -30,6 +30,7 @@ export const MECHANISM_KEYWORDS = Object.freeze({
   "Startup & Updates": ["splash", "startup", "boot", "updater", "update installer", "installer", "nsis", "handoff", "reveal", "auto-update"],
   Settings: ["setting", "settings", "hardware acceleration", "aspect ratio", "layout profile", "preferences"],
   Workers: ["orchestrator", "worker prompt", "worker brief", "completion gate", "completion audit", "guard suite", "design rules", "design_rules", "run_guards", "queen bee", "worktree", "worktrees"],
+  "Model Catalog": ["model catalog", "models.json", "model picker", "agy models", "model refresh", "seat model", "model pin", "model pins"],
   "Data & Isolation": ["backup", "restore", "compact", "compaction", "shutdown", "flush", "vault", "browser-data", "browser import", "private tab", "incognito", "autofill", "diff comment", "draft", "planned.md"],
 });
 

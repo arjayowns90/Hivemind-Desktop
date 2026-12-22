@@ -14,6 +14,7 @@ import {
   validateRemoteCatalog, fetchRemoteCatalog, readCodexModelsCache, fetchByokModels, filterByokIds, buildOverlay, applyModelOverlay,
   loadOverlayCache, diffCatalog, refreshModels, MODELS_CATALOG_MAX_BYTES, MODELS_CACHE_FILE, DEFAULT_MODELS_REPO, CATALOG_PROVIDERS,
 } from "../server/model_updater.mjs";
+import { DEFAULT_REPO } from "../server/updater.mjs";
 import { PROVIDER_CATALOG, CLI_MODELS, buildModelCatalog, canonicalDirectModel, findCatalogModel } from "../server/discovery.mjs";
 import { StateStore, normalizeModelPins } from "../server/state_store.mjs";
 import { buildGenericArgs } from "../server/runners.mjs";
@@ -87,7 +88,8 @@ describe("1. repo models.json", () => {
     // first fetch of the seed is a no-op: no new models, no moved default
     const ov = buildOverlay({ remote: { catalog: c } });
     assert.equal(Object.keys(ov.models).length, 0); assert.equal(Object.keys(ov.defaults).length, 0);
-    assert.equal(DEFAULT_MODELS_REPO, "");
+    // v2.5.0 (#8): no custom repo configured -> the official public repository (updater DEFAULT_REPO)
+    assert.equal(DEFAULT_MODELS_REPO, DEFAULT_REPO);
   });
 });
 
@@ -117,12 +119,13 @@ describe("2. remote catalog success", () => {
 
 // ------------------------------------------------------------------ 3
 describe("3. offline / HTTP 500", () => {
-  test("network error then 500 -> ok: true, from: cache, previous models kept; no cache -> from: none, built-ins intact", async () => {
+  test("network error then 500 -> honest ok: false + error, from: cache, previous models kept; no cache -> from: none, built-ins intact", async () => {
     const dataDir = tmp("offline");
     await refreshModels({ dataDir, state: { settings: {} }, fetchImpl: fakeFetch({ [CATALOG_URL]: () => json(catalogDoc({ addCodex: [NOVA] })) }), discover: discoverOf(), beforeProviders: providers(), repo: REPO, env: ENV });
     for (const handler of [() => { throw new TypeError("fetch failed"); }, () => new Response("oops", { status: 500 })]) {
       const r = await refreshModels({ dataDir, state: { settings: {} }, fetchImpl: fakeFetch({ [CATALOG_URL]: handler }), discover: discoverOf(), beforeProviders: providers(), repo: REPO, env: ENV });
-      assert.equal(r.ok, true);
+      // v2.5.0 (#8): a failed online refresh is reported honestly (never a silent success); the saved copy still applies
+      assert.equal(r.ok, false); assert.match(r.error, /^Online model catalog: /);
       assert.equal(r.sources.remoteCatalog.ok, false); assert.equal(r.sources.remoteCatalog.from, "cache");
       assert.ok(findCatalogModel(r.catalog, { providerId: "codex", model: "gpt-6.4-nova" }), "saved copy still applied");
     }
@@ -389,7 +392,7 @@ describe("11. POST /api/models/refresh", () => {
     assert.equal(f.calls.length, 1, "single-flight");
     assert.deepEqual(ja, jb);
     for (const k of ["overlay", "discovery", "providers"]) assert.equal(k in ja, false, k);
-    assert.deepEqual(Object.keys(ja).sort(), ["added", "catalog", "fetchedAt", "ok", "sources", "updatedDefaults"]);
+    assert.deepEqual(Object.keys(ja).sort(), ["added", "cacheWrite", "catalog", "fetchedAt", "notices", "ok", "sources", "updatedDefaults"]);
     assert.deepEqual(ja.added.map((x) => x.model), ["gpt-6.4-nova"]);
     assert.equal(ja.sources.codexCache.ok, false); assert.equal(ja.sources.codexCache.error, "not found");
     assert.equal(ja.sources.byok.skipped, true, "no saved key -> no BYOK request");
@@ -550,13 +553,13 @@ describe("15. hard constraints", () => {
     assert.match(pkg.scripts.test, /tests\/v1228_update_models\.test\.mjs/);
     assert.deepEqual(Object.keys(pkg.dependencies || {}), []); assert.deepEqual(Object.keys(pkg.devDependencies || {}), []);
   });
-  test("models.json is not shipped as a Tauri resource; DEFAULT_MODELS_REPO is empty; refresh has no boot fetch / timer", () => {
+  test("models.json is not shipped as a Tauri resource; DEFAULT_MODELS_REPO = DEFAULT_REPO; refresh has no boot fetch / timer", () => {
     const conf = read("src-tauri", "tauri.conf.json");
     assert.equal(/models\.json/.test(conf), false);
     const idx = read("server", "index.mjs");
     assert.match(idx, /p === "\/api\/models\/refresh"/);
     assert.doesNotMatch(idx, /setInterval\([^)]*refreshModels/);
-    assert.match(read("server", "model_updater.mjs"), /export const DEFAULT_MODELS_REPO = "";/);
+    assert.match(read("server", "model_updater.mjs"), /export const DEFAULT_MODELS_REPO = DEFAULT_REPO;/);
   });
   test("web files keep LF line endings", () => {
     for (const f of ["index.html", "styles.css", "app.js", "model_drag.js", "settings_modal.js"]) assert.equal(read("web", f).includes("\r\n"), false, f);

@@ -2,6 +2,20 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.5.0
+
+**CLI & Model Auto-Updates (Opus 5.6) & Unified CLI Plugins & Skills Store**
+- **Settings › CLI & Model Updates (`MOD-01`..`MOD-03`, `V2M-04`, `BG-05`):**
+  - Added a consolidated **CLI & Model Updates** screen showing installed CLIs (`Claude Code`, `Codex`, `Antigravity`, `Cursor`, `Grok`, etc.), install channel (`Native` / `npm`), live version, busy/lock state, 1-click **Update Now** using official hidden self-updates (`claude update`, `agy update`, `codex update`, plus resolved `npm.cmd` fallback), and version re-verification.
+  - Added live model discovery (`server/cli_models.mjs`) and hot catalog refresh (`server/model_updater.mjs`, online auto-refresh **ON by default** with Settings toggle, zero app restart required) + `models.json` schema CI validation (`tests/models_json_schema.test.mjs`) adding **Claude Opus 5.6** (`claude-opus-5-6`) while keeping `claude-opus-5-5` selectable and 100% backwards-compatible with v2.4.x.
+  - Strictly family-preserving, capability-gated auto-promotion (`resolveSeatModel`): Claude Opus seats automatically upgrade to **Opus 5.6** when `claude.exe` supports it, while Google Claude (`agy`) stays on **Opus 5.5** until `agy models` lists 5.6 (exact dispatch-effort validation). Pinned seats are never overwritten and offer a 1-click **Upgrade** synced cleanly with Settings drafts; warm sessions preserve their starting model and Queen tier; rejected models suppress per seat for the session with a non-destructive **"Retry with <fallback>"** button.
+- **Unified CLI Plugins & Skills Store (`PLG-01`..`PLG-03`, `server/cli_plugins.mjs`, `web/plugins_store.js`):**
+  - Built a merged **Codex + Antigravity + Claude** storefront inside **Settings › Extensions & Plugins** styled to match Hivemind Desktop (zero new windows, zero hover blur/compositor churn, hard 48-card page-replace DOM cap, 2-column shelves).
+  - Features **Browse** and **Installed** tabs, debounced server-side search, type & provider filters, **"Your plugins"** top strip (separating Claude's internal `@builtin` plugins into a toggle-only subsection), Anthropic Official / Partner Reviewed / category shelves, opt-in `"Show unreviewed"` toggle, in-flow Details view with verbatim `shownCommand` / `--accept-command <sha256>` approval (never `-y`), and 1-click **Share skill to other CLIs**.
+  - Added `~/.codex/skills` + `<project>/.agents/skills` discovery with symlink/junction containment checks, fixed Codex bridge self-copy and `findSkillForSlash()` priority bugs, added per-CLI `extensionsSummary()` filtering before the 40-skill cap, computed honest `computeReach()` badges, and hardened read-only Claude runs with `--settings '{"disableAllHooks":true}'` (never `--bare`).
+  - Preserved 100% of existing features: HMD UI Themes, Custom MCP (`••••` masking), Rules, Cross-CLI Bridge, and Local v2 Sandboxed Plugins.
+- **Shared Per-CLI Safety Lock (`server/cli_lock.mjs`):** Unified `SEAT_TO_CLI` (fixing `gclaude -> agy` lock mapping), normalized `workers ∪ listRuns()` separately, fail-fast `409 CLI_BUSY` for mutations, visible wait + cancellation & live permission revalidation before queued bee spawns, and patched all 27 Astra 6.3 High read-only diff-sweep catches.
+
 ## v2.4.5
 
 **Wave A Cleanliness, Performance & Green Test-Suite Baseline**

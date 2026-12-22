@@ -51,9 +51,9 @@ const PROVIDERS = () => ({
 describe("1. per-CLI model catalog & strict model-id validation", () => {
   test("CLI_MODELS lists the exact v1.2.6 models per CLI (friendly names, exact CLI ids, effort support)", () => {
     const ids = (cli) => CLI_MODELS[cli].models.map((m) => [m.label, m.providerId, m.model]);
-    assert.deepEqual(ids("claude"), [["Fable 5.2", "claude", "claude-fable-5-2"], ["Opus 5.5", "claude", "claude-opus-5-5"], ["Sonnet 5.5", "claude", "claude-sonnet-5-5"], ["Haiku 4.5", "claude", "claude-haiku-4-5"]]);
+    assert.deepEqual(ids("claude"), [["Fable 5.2", "claude", "claude-fable-5-2"], ["Opus 5.6", "claude", "claude-opus-5-6"], ["Opus 5.5", "claude", "claude-opus-5-5"], ["Sonnet 5.5", "claude", "claude-sonnet-5-5"], ["Haiku 4.5", "claude", "claude-haiku-4-5"]]);
     assert.deepEqual(ids("codex"), [["GPT-6.3 Astra", "codex", "gpt-6.3-astra"], ["GPT-6.2 Astra", "codex", "gpt-6.2-astra"], ["GPT-6.2 Sol", "codex", "gpt-6.2-sol"], ["GPT-5.4", "codex", "gpt-5.4"], ["o4-mini", "codex", "o4-mini"]]);
-    assert.deepEqual(ids("agy"), [["Claude Opus 5.5", "gclaude", "claude-opus-5-5"], ["Claude Sonnet 5.5", "gclaude", "claude-sonnet-5-5"], ["Gemini 4 Neon", "gemini", "gemini-4-neon"], ["Gemini 4 Carbon", "gemini", "gemini-4-carbon"], ["Gemini 4 Hydrogen", "gemini", "gemini-4-hydrogen"]]);
+    assert.deepEqual(ids("agy"), [["Claude Opus 5.6", "gclaude", "claude-opus-5-6"], ["Claude Opus 5.5", "gclaude", "claude-opus-5-5"], ["Claude Sonnet 5.5", "gclaude", "claude-sonnet-5-5"], ["Gemini 4 Neon", "gemini", "gemini-4-neon"], ["Gemini 4 Carbon", "gemini", "gemini-4-carbon"], ["Gemini 4 Hydrogen", "gemini", "gemini-4-hydrogen"]]);
     assert.equal(CLI_MODELS.copilot.models[0].model, "", "Copilot default = no --model flag");
     assert.ok(CLI_MODELS.copilot.models.some((m) => m.model === "claude-sonnet-5.5"), "Copilot uses its own dotted ids");
     assert.deepEqual(CLI_MODELS.qwen.models.map((m) => m.model), ["", "qwen3-coder-plus", "qwen3-coder-flash"]);

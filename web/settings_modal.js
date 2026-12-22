@@ -8,6 +8,7 @@ import { PATTERN_LABELS, SOLID_BG_PRESETS, FONT_LABELS, DENSITY_LABELS, PROVIDER
 import { createKeybindsEditor } from "./keybinds.js";
 import { CLI_ICON_KEYS, CLI_ICON_LABELS, CLI_ICON_ACCEPT, CLI_ICON_MAX_BYTES, cliBadgeHtml, validateCliIconDataUrl } from "./cli_icons.js";
 import { renderExtensions } from "./extensions_panel.js";
+import { renderCliUpdates, cliUpdatesHtml } from "./cli_updates_panel.js"; // v2.5.0 Settings › CLI & Model Updates
 import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { learnedCorrectionsHtml, wireLearnedCorrections } from "./spell_learned_ui.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
@@ -23,7 +24,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["storage", "Storage & Cleanup"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["cli_updates", "CLI & Model Updates"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["storage", "Storage & Cleanup"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings sections (ids every OPTIONS_TREE leaf maps to; Quick Search uses settingsSearchIndex()). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -98,6 +99,7 @@ export const OPTIONS_TREE = Object.freeze([
     id: "cat_ai", label: "AI Models & Routing", children: Object.freeze([
       Object.freeze({ id: "routing", sec: "routing", label: "Routing & Queen Speed", keywords: "smart capability routing fast coordinator deep queen scout model effort prompt suggestions remembered choices" }),
       Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Accounts", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label account pool extra clis watcher" }),
+      Object.freeze({ id: "cli_updates", sec: "cli_updates", label: "CLI & Model Updates", keywords: "cli updates update now check for updates native npm install channel version auto-update model catalog new models opus upgrade pinned follow latest live verified reconcile refresh" }), // v2.5.0
       Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
       Object.freeze({ id: "rules", sec: "rules", label: "User Rules", keywords: "user rules global rules.md instructions" }),
       Object.freeze({ id: "workflows", sec: "workflows", label: "Saved Workflows", keywords: "saved workflows automation reusable steps" }),
@@ -325,7 +327,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let openerEl = null;
   let loadedSections = new Set();
   let deferApi = false;
-  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "workflows", "remote_companion", "browser_import", "backup_sync", "storage", "appinfo"]);
+  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "cli_updates", "workflows", "remote_companion", "browser_import", "backup_sync", "storage", "appinfo"]);
   let onVoiceModels = null;
   let micTestStop = null;
   let closingConfirm = false;
@@ -953,16 +955,22 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       }).catch(() => { const box = c.querySelector("[data-hw]"); if (box) box.innerHTML = `<div class="hw-spec">Hardware info unavailable</div>`; });
     } else if (section === "clis") {
       const clis = provs?.clis || {};
-      c.innerHTML = `<div class="set-sec"><h3>CLI Path Overrides</h3><p class="desc">Leave empty to auto-discover. Only official, unmodified CLI binaries are launched.</p>
+      c.innerHTML = `<div class="set-sec"><h3>CLI Path Overrides</h3><p class="desc">Leave empty to auto-discover. Only official, unmodified CLI binaries are launched. <button type="button" class="btn sm ghost" data-goto-cli-updates>CLI &amp; Model Updates →</button></p>
         <div class="grid2">${CLIS.map((k) => `<label class="field">${k}<input type="text" data-cli="${k}" placeholder="${esc(clis[k]?.found ? "auto-discovered" : "not found — set a path")}" value="${esc(draft.cliOverrides[k] || "")}"><small>${clis[k]?.found ? `found · ${esc(clis[k].status || clis[k].source || "")}${clis[k].version ? ` · v${esc(clis[k].version)}` : ""}` : "not installed"}</small></label>`).join("")}</div></div>
         <div class="set-sec"><h3>Local model servers</h3><p class="desc">${(provs?.localModels || []).map((l) => `${esc(longName(l.providerId))}: ${l.available ? `${l.models.length} model(s)` : "offline"}`).join(" · ") || "No local servers detected."}</p></div>
         ${modelsSection(provs)}
         <div data-v2o-host="accounts"></div>`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
-      c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
       c.querySelectorAll("[data-planlabel]").forEach((i) => (i.oninput = () => { const k = i.dataset.planlabel; const v = i.value.trim(); if (v) draft.planLabels[k] = v.slice(0, 40); else delete draft.planLabels[k]; }));
       c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; }));
       if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="accounts"]'), { api, toast, esc, cards: ["accounts"] });
+      // wired after the accounts mount so the clis section stays compact (v2.5.0 quick link to CLI & Model Updates)
+      c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
+      c.querySelectorAll("[data-goto-cli-updates]").forEach((b) => (b.onclick = () => back.querySelector('.opt-leaf[data-leaf="cli_updates"]')?.click())); // v2.5.0 quick link
+    } else if (section === "cli_updates") {
+      // v2.5.0 Wave 3: installed CLIs (Native / npm), Update Now, per-CLI resolved models + Upgrade, 3 toggles (in-modal DOM only)
+      if (deferApi) c.innerHTML = cliUpdatesHtml(null);
+      else renderCliUpdates(c, { api, toast, onPinUpgraded: syncUpgradedPin });
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
@@ -994,7 +1002,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
     } else if (section === "extensions") {
       // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges + Local Plugins card (proper home under AI Models & Routing)
-      c.innerHTML = `<div data-ext-main></div><div data-v2o-host="plugins"></div>`;
+      // v2.5.0 Wave 3: the unified Plugins & Skills storefront; its Installed tab hosts [data-v2o-host="plugins"] (Local v2)
+      c.innerHTML = `<div data-ext-main></div>`;
       renderExtensions(c.querySelector("[data-ext-main]"), { api, apiDelete, toast, onChanged: onExtensions });
       if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="plugins"]'), { api, toast, esc, cards: ["plugins"] });
     } else if (section === "ai_head") {
@@ -1542,7 +1551,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       return `<label class="field">${esc(longName(p.id))}<select data-modelpin="${esc(p.id)}"><option value=""${pin ? "" : " selected"}>Auto — latest flagship</option>${opts}</select></label>`;
     }).join("");
     return `<div class="set-sec"><h3>Models</h3><p class="desc">Pull new models from your CLIs, local servers &amp; the GitHub model catalog — no app update needed. A Default model pin keeps a seat on that model.</p>
-      <div class="rules-row"><button type="button" class="btn sm" data-models-refresh>↻ Update Models</button></div>
+      <div class="rules-row"><button type="button" class="btn sm" data-models-refresh>↻ Update Models</button><button type="button" class="btn sm ghost" data-goto-cli-updates>CLI &amp; Model Updates →</button></div>
       ${rows ? `<div class="grid2">${rows}</div>` : `<p class="desc">No CLI seats installed.</p>`}</div>
       ${planLabelsSection(provs)}`;
   }
@@ -1563,6 +1572,20 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const out = [];
     for (const l of provs?.localModels || []) for (const m of l.models || []) out.push(`<option value="${esc(m)}">${esc(m)} · ${esc(longName(l.providerId))}</option>`);
     return out.join("");
+  }
+
+  /**
+   * v2.5.0 (#12): a 1-click "Upgrade" in CLI & Model Updates already saved the pin server-side. Sync BOTH the draft
+   * and the saved baseline (only that seat), so a later Save never reverts it and the upgrade alone never marks dirty.
+   */
+  function syncUpgradedPin(seat, modelId) {
+    if (!draft || typeof seat !== "string" || typeof modelId !== "string" || !seat || !modelId) return;
+    draft.modelPins = { ...(draft.modelPins || {}), [seat]: modelId };
+    try {
+      const base = JSON.parse(initialDraftJson || "{}");
+      base.modelPins = { ...(base.modelPins || {}), [seat]: modelId };
+      initialDraftJson = JSON.stringify(base);
+    } catch { /* no baseline yet */ }
   }
 
   async function persist(patch) {

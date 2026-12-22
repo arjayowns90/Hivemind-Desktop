@@ -11,6 +11,7 @@ import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden,
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
 import { ACCOUNT_ENV_VARS } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
+import { seatToCli, CLI_DISPLAY_NAMES, CLI_WAIT_TIMEOUT_MS } from "./cli_lock.mjs"; // v2.5.0 shared per-CLI safety lock
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
@@ -61,6 +62,54 @@ export function killProcessTree(pid, { timeoutMs = 5000, graceMs = 1500, platfor
   });
 }
 
+// ---------------------------------------------------------------- v2.5.0 shared per-CLI lock (V2M-04)
+// While a binary update / plugin install holds a CLI (server/cli_lock.mjs), a new run of that CLI waits visibly instead
+// of spawning a binary that is being replaced. The FINAL holder() check and the spawn (+ activeRuns.set inside
+// spawnTracked) happen in ONE synchronous tick, so an update can never start in between.
+let cliLock = null;
+/** Hand the runner the ONE shared lock (server/index.mjs). null = no lock (isolated tests). */
+export function configureCliLock(lock = null) {
+  cliLock = lock && typeof lock.holder === "function" && typeof lock.waitFree === "function" ? lock : null;
+  return Boolean(cliLock);
+}
+/** The CLI a provider runs on (claude / agy / codex / …) or null for local servers. */
+export function runCliOf(provider) {
+  return seatToCli(provider?.id) || (typeof provider?.cli === "string" && provider.cli ? provider.cli : null);
+}
+const cliWaitText = (cli, holder) => `Waiting for ${CLI_DISPLAY_NAMES[cli] || cli} ${holder?.op === "binary-update" ? "update" : "install"}…`;
+/**
+ * Spawn only once no update / install holds `cli`. -> { ok: true, handle } | { ok: false, reason, holder }
+ * ZERO await between the final cliLock.holder() check and the child process launch.
+ */
+async function spawnWhenCliFree(cli, launch, { signal = null, onEvent = null, timeoutMs = CLI_WAIT_TIMEOUT_MS, isCancelled = null, revalidate = null } = {}) {
+  for (;;) {
+    // v2.5.0 (#5): cancellation is checked synchronously right before launch (a Stop during / right after the wait wins)
+    if (signal?.aborted || isCancelled?.()) return { ok: false, reason: "aborted", holder: null };
+    const held = cliLock && cli ? cliLock.holder(cli) : null;
+    if (!held) {
+      // v2.5.0 (#6): re-read the LIVE permission before a queued launch — a chat downgraded to Read-Only while this
+      // writable run waited is cancelled cleanly instead of spawning with stale writable args.
+      const perm = revalidate ? revalidate() : null;
+      if (perm) return { ok: false, reason: "permission", error: perm, holder: null };
+      return { ok: true, handle: launch() }; // same synchronous tick as the holder() + cancellation checks
+    }
+    const w = await cliLock.waitFree(cli, { timeoutMs, signal, onWait: (h) => onEvent?.({ type: "status", text: cliWaitText(cli, h) }) });
+    if (!w.ok) return { ok: false, reason: w.reason, holder: w.holder || held };
+  }
+}
+
+/** v2.5.0 (#6): the error text of a queued writable launch whose permission was downgraded meanwhile (null = still allowed). */
+export const PERMISSION_DOWNGRADED_ERROR = "conversation permission changed to Read-Only while this run was waiting — the writable launch was cancelled";
+export function permissionRevalidator(checkPermission, readOnly) {
+  if (readOnly || typeof checkPermission !== "function") return null;
+  return () => {
+    let v;
+    try { v = checkPermission({ readOnly: false }); } catch (e) { return String(e?.message || e) || PERMISSION_DOWNGRADED_ERROR; }
+    if (v === true || v?.ok === true) return null;
+    return (v && typeof v === "object" && v.error) ? String(v.error) : PERMISSION_DOWNGRADED_ERROR;
+  };
+}
+
 /** v1.2.15: is this run still tracked (its process tree not yet closed)? */
 export function isRunActive(runId) { return activeRuns.has(runId); }
 
@@ -86,6 +135,8 @@ export async function stopRun(runId, { confirm = false, confirmMs = 4000 } = {})
   if (!r) return { runId, ok: false, error: "not running" };
   r.stopped = true;
   if (r.abort) {
+    // v2.5.0 (#5): abort() is synchronous and every queued launch re-checks signal.aborted / rec.stopped in the SAME
+    // tick as spawn(), so once this returns no queued launch of this run can still start a process.
     r.abort.abort();
     // claude-queued: the record is replaced by the spawned child under the same runId, so only drop the queued one
     if (activeRuns.get(runId) === r) { activeRuns.delete(runId); changed(); }
@@ -512,6 +563,8 @@ export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLau
 // limits BUILT-IN tools, so they must never load an MCP server: `--strict-mcp-config` with an explicit empty config file.
 // v1.3.0: kept inside <dataDir> (never predictable %TEMP%\hivemind-mcp-none.json).
 export const EMPTY_MCP_CONFIG = Object.freeze({ mcpServers: {} });
+/** v2.5.0 (PLG-03): read-only Claude runs pass `--settings` with every hook disabled (never `--bare`: it breaks Claude Max OAuth). */
+export const CLAUDE_READONLY_SETTINGS = Object.freeze({ disableAllHooks: true });
 export function emptyMcpConfigPath(dir = null) {
   let targetDir = dir || mcpLaunch.dataDir;
   if (!targetDir) {
@@ -546,6 +599,9 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
     let ok = false; try { ok = Boolean(f) && JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8"))) === JSON.stringify(EMPTY_MCP_CONFIG); } catch { ok = false; }
     a.push("--strict-mcp-config", "--mcp-config", ok ? f : JSON.stringify(EMPTY_MCP_CONFIG));
     a.push("--tools", web === true ? `${CLAUDE_READONLY_TOOLS},${CLAUDE_WEB_TOOLS}` : CLAUDE_READONLY_TOOLS, "--permission-mode", "bypassPermissions");
+    // v2.5.0 (PLG-03): no plugin / user hook may fire inside a read-only run (fresh or resumed). Never `--bare`, which
+    // also drops the Claude Max OAuth sign-in; `--settings` only switches hooks off for this one child.
+    a.push("--settings", JSON.stringify(CLAUDE_READONLY_SETTINGS));
   } else {
     // Writable runs keep the user's own servers: only an existing HMD config file is added, never with strict mode.
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
@@ -1005,7 +1061,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1069,31 +1125,63 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     });
     return handle;
   };
-  const finish = ({ code, stopped, error, stalled }) => {
+  const finish = ({ code, stopped, error, stalled, permissionDowngraded }) => {
     cleanupPrompt(); browser.revoke();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
-    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
+    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
+  const runCli = runCliOf(provider);
+  const revalidate = permissionRevalidator(checkPermission, ro);
+  const waitFailed = (w) => finish({ code: null, stopped: w.reason === "aborted", ...(w.reason === "permission" ? { permissionDowngraded: true } : {}), error: w.reason === "aborted" ? "cancelled while waiting for a CLI update" : w.reason === "permission" ? (w.error || PERMISSION_DOWNGRADED_ERROR) : `${CLI_DISPLAY_NAMES[runCli] || runCli} is still being updated after ${Math.round(CLI_WAIT_TIMEOUT_MS / 1000)} s — try again in a moment` });
   if (provider.runner !== "claude") {
-    let h;
-    try { h = spawnNow(null); } catch (e) { cleanupPrompt(); browser.revoke(); throw e; }
-    const { runId, pid, done } = h;
-    return { runId, pid, promise: done.then(finish) };
+    if (!(cliLock && runCli && cliLock.holder(runCli))) { // free right now: spawn in this same tick (unchanged fast path)
+      let h;
+      try { h = spawnNow(null); } catch (e) { cleanupPrompt(); browser.revoke(); throw e; }
+      const { runId, pid, done } = h;
+      return { runId, pid, promise: done.then(finish) };
+    }
+    // v2.5.0: an update / install holds this CLI — wait visibly (tracked + stoppable), then spawn
+    const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
+    const abort = new AbortController();
+    const waitRec = { runId, pid: null, providerId: provider.id, kind: "cli-wait", label: provider.label, startedAt: Date.now(), abort, stopped: false };
+    activeRuns.set(runId, waitRec);
+    changed();
+    const dropWait = () => { if (activeRuns.get(runId)?.kind === "cli-wait") { activeRuns.delete(runId); changed(); } };
+    const promise = spawnWhenCliFree(runCli, () => spawnNow(runId), { signal: abort.signal, onEvent, isCancelled: () => waitRec.stopped, revalidate }).then(
+      async (r) => {
+        if (!r.ok) { dropWait(); return waitFailed(r); }
+        onEvent?.({ type: "started", pid: r.handle.pid });
+        return finish(await r.handle.done);
+      },
+      (e) => { dropWait(); cleanupPrompt(); browser.revoke(); throw e; },
+    );
+    return { runId, pid: null, promise };
   }
 
   // claude.exe: wait for the account safety gate (concurrency cap + cooldown) before spawning.
   const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
   const abort = new AbortController();
-  activeRuns.set(runId, { runId, pid: null, providerId: provider.id, kind: "claude-queued", label: provider.label, startedAt: Date.now(), abort, stopped: false });
+  const queuedRec = { runId, pid: null, providerId: provider.id, kind: "claude-queued", label: provider.label, startedAt: Date.now(), abort, stopped: false };
+  activeRuns.set(runId, queuedRec);
   changed();
   const status = claudeStatus();
   if (!status.canStartNow) onEvent?.({ type: "queued", reason: `claude safety gate: ${status.waitReason || "queue"}`, waitMs: status.cooldownRemainingMs, ...status });
   const promise = acquireClaudeSlot({ signal: abort.signal }).then(
     async (release) => {
-      if (abort.signal.aborted) { release(); return finish({ code: null, stopped: true }); }
+      if (abort.signal.aborted || queuedRec.stopped) { release(); return finish({ code: null, stopped: true }); }
       let h;
-      try { h = spawnNow(runId); } catch (e) {
+      try {
+        // v2.5.0: a Claude Code update holding the lock makes this run wait visibly; spawn happens in the same tick as
+        // the final holder() check
+        const r = await spawnWhenCliFree(runCli, () => spawnNow(runId), { signal: abort.signal, onEvent, isCancelled: () => queuedRec.stopped, revalidate });
+        if (!r.ok) {
+          release();
+          if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }
+          return waitFailed(r);
+        }
+        h = r.handle;
+      } catch (e) {
         release(); browser.revoke();
         // v1.2.26 audit: a synchronous spawn failure (e.g. an unsafe .cmd argument) must not leave a phantom
         // "claude-queued" run tracked forever (END NOW counted it, the runs list showed a ghost entry).

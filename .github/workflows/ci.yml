@@ -45,7 +45,7 @@ jobs:
           tests/v217_context_meter_worker_codex.test.mjs tests/v217_dictation_send_clears.test.mjs
           tests/v217_worker_activity.test.mjs tests/v131_gpu_design_rules.test.mjs
           tests/v1319_drag_drop_acl_and_bg_menu.test.mjs tests/publish_release.test.mjs
-          tests/v200_phase1_platform.test.mjs
+          tests/v200_phase1_platform.test.mjs tests/models_json_schema.test.mjs
       - name: Fast test tier preview
         if: runner.os != 'Windows'
         continue-on-error: true

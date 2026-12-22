@@ -1,6 +1,9 @@
 // v1.2 Extensions: Skills & Rules, MCP Servers, UI Plugins & Themes, Cross-CLI Bridges (Settings › Extensions).
 // Secret values never reach the browser: the server masks every MCP env / header value as "••••".
+// v2.5.0 Wave 3: renderExtensions() mounts the unified Plugins & Skills storefront (web/plugins_store.js); these
+// sections live on inside its Installed tab as collapsible, still-mounted <details> (renderExtensionSections, embedded).
 import { esc } from "./api.js";
+import { mountPluginsStore, sectionVisible, providerMatches } from "./plugins_store.js";
 
 export const MASK = "••••";
 export const BRIDGE_TARGETS = Object.freeze([["antigravity", "Antigravity"], ["claude", "Claude Code"], ["codex", "Codex"], ["qwen", "Qwen"], ["copilot", "Copilot"]]);
@@ -52,10 +55,22 @@ const badge = (src) => `<span class="ext-badge" data-src="${esc(src)}">${esc(SOU
 
 /**
  * Render the Extensions section into `c`. deps: { api(path, body?), apiDelete(path), toast(text, opts), onChanged(snapshot) }
+ * v2.5.0: mounts the unified Plugins & Skills storefront; every section below stays inside its Installed tab.
  */
 export function renderExtensions(c, { api, apiDelete, toast, onChanged = () => {} }) {
+  return mountPluginsStore(c, { api, apiDelete, toast, onChanged, renderSections: renderExtensionSections, parseEnvLines });
+}
+
+/**
+ * The Skills / Rules / MCP / UI Plugins & Themes / Cross-CLI Bridge sections. `embedded` (the storefront's Installed
+ * tab) renders each as its own collapsible <details class="plg-sec"> driven by the store's search / Type / Provider
+ * filter (setFilter); standalone keeps the original two-column layout. -> { reload, setFilter, snapshot }
+ */
+export function renderExtensionSections(c, { api, apiDelete, toast, onChanged = () => {} }, { embedded = false, filter = null } = {}) {
   let snap = null; let q = ""; let busy = false;
   const ui = { targets: new Set(["claude", "codex"]), includeSkills: true, includeRules: true, includeMcp: true, plan: null, applied: null, mcpFormOpen: false };
+  let filt = { type: "all", provider: "all", q: "", ...(filter || {}) };
+  const closed = new Set();
 
   const load = async () => {
     try { snap = await api("/api/extensions"); onChanged(snap); } catch (e) { c.innerHTML = `<div class="set-sec"><h3>Extensions</h3><p class="desc">${esc(e.message)}</p></div>`; return; }
@@ -78,8 +93,8 @@ export function renderExtensions(c, { api, apiDelete, toast, onChanged = () => {
       <div class="ext-pills rules">${rules.map((r) => `<button class="ext-pill${r.enabled ? " on" : ""}" data-kind="rule" data-id="${esc(r.id)}" data-tip="${esc(r.path)}"><span class="ext-dot"></span>${esc(r.name)}${badge(r.scope === "user" ? "claude-code" : "project")}</button>`).join("") || `<span class="muted">No rule files (CLAUDE.md / AGENTS.md) found.</span>`}</div></div>`;
   }
 
-  function mcpHtml() {
-    const rows = (snap.mcpServers || []).map((m) => {
+  function mcpHtml(list = snap.mcpServers) {
+    const rows = (list || []).map((m) => {
       const target = m.url ? esc(m.url) : `${esc(m.command || "")} ${esc((m.args || []).join(" "))}`;
       const env = (m.envKeys || []).length ? `<small class="ext-env">env: ${m.envKeys.map((k) => `${esc(k)}=${MASK}`).join(" · ")}</small>` : "";
       return `<div class="ext-row"><div class="ext-main"><b>${esc(m.name)}</b>${badge(m.source)}<code class="ext-cmd">${target}</code>${env}</div>
@@ -99,8 +114,8 @@ export function renderExtensions(c, { api, apiDelete, toast, onChanged = () => {
         <div class="ext-actions"><button class="btn primary sm">Save MCP server</button></div></form></details></div>`;
   }
 
-  function pluginsHtml() {
-    const rows = (snap.plugins || []).map((p) => `<div class="ext-row"><div class="ext-main"><b>${esc(p.name)}</b><small>v${esc(p.version)}${p.author ? ` · ${esc(p.author)}` : ""}${p.hasCss ? " · theme" : ""}${p.skills ? ` · ${p.skills} skill(s)` : ""}</small><small class="muted">${esc(p.description || "")}</small></div>
+  function pluginsHtml(list = snap.plugins) {
+    const rows = (list || []).map((p) => `<div class="ext-row"><div class="ext-main"><b>${esc(p.name)}</b><small>v${esc(p.version)}${p.author ? ` · ${esc(p.author)}` : ""}${p.hasCss ? " · theme" : ""}${p.skills ? ` · ${p.skills} skill(s)` : ""}</small><small class="muted">${esc(p.description || "")}</small></div>
       <button class="btn sm" data-plugin-del="${esc(p.id)}">Uninstall</button><input type="checkbox" class="sw" data-kind="plugin" data-id="${esc(p.id)}" ${p.enabled ? "checked" : ""} aria-label="Enable ${esc(p.name)}"></div>`).join("");
     return `<div class="set-sec ext-sec" data-ext="plugins"><h3>UI Plugins &amp; Themes</h3>
       <p class="desc">Folders with a <code>hivemind-plugin.json</code> manifest (optional stylesheet, layout preset and skills).</p>
@@ -121,15 +136,39 @@ export function renderExtensions(c, { api, apiDelete, toast, onChanged = () => {
       ${rows ? `<ul class="ext-acts">${rows}</ul>` : ""}</div>`;
   }
 
+  // ---- v2.5.0 embedded (storefront Installed tab): one collapsible section per kind, filtered by the store
+  const sec = (id, title, count, inner) => `<details class="plg-sec ext-sec" data-plg-sec="${id}" data-ext="${id}"${closed.has(id) ? "" : " open"}${sectionVisible(id, filt) ? "" : " hidden"}><summary class="plg-sec-h"><span>${title}</span><span class="plg-count">${count}</span></summary><div class="plg-sec-b">${inner}</div></details>`;
+  const nameQ = (x) => !filt.q || [x.name, x.slug, x.description, x.url, x.command].some((v) => String(v || "").toLowerCase().includes(filt.q.toLowerCase()));
+  function embeddedHtml() {
+    const skills = filterSkills(snap.skills, filt.q).filter((s) => providerMatches(s.source, filt.provider));
+    const rules = filterSkills(snap.rules, filt.q);
+    const skillRows = skills.map((s) => `<div class="ext-row plg-row"><div class="ext-main"><button type="button" class="plg-link plg-skill-name" data-plg-skill="${esc(s.id)}">/${esc(s.slug)}</button>${badge(s.source)}<small class="muted plg-row-d" data-tip="${esc(s.path)}">${esc(s.description || s.name)}</small></div>
+      <button type="button" class="btn sm" data-plg-share-skill="${esc(s.id)}" data-tip="Share this SKILL.md with Claude, Antigravity and Codex (never overwrites)">Share</button><input type="checkbox" class="sw" data-kind="skill" data-id="${esc(s.id)}" ${s.enabled ? "checked" : ""} aria-label="Enable ${esc(s.slug)}"></div>`).join("");
+    const rulePills = rules.map((r) => `<button class="ext-pill${r.enabled ? " on" : ""}" data-kind="rule" data-id="${esc(r.id)}" data-tip="${esc(r.path)}"><span class="ext-dot"></span>${esc(r.name)}${badge(r.scope === "user" ? "claude-code" : "project")}</button>`).join("");
+    const mcpAll = snap.mcpServers || [];
+    const mcp = mcpAll.filter((m) => nameQ(m) && providerMatches(m.source, filt.provider));
+    const plugins = (snap.plugins || []).filter(nameQ);
+    return sec("skills", "Skills", skills.length, `<p class="desc">Auto-discovered <code>SKILL.md</code> skills (Claude Code, Antigravity, Codex <code>~/.codex/skills</code>, project <code>.agents/skills</code>, Hivemind). Type <b>/&lt;skill-name&gt;</b> in the chat to load one; <b>Share</b> copies a portable skill to the other CLIs.</p><div class="ext-list">${skillRows || `<span class="muted">No skills found.</span>`}</div>`)
+      + sec("mcp", "MCP Servers", mcp.length, mcpHtml(mcp).replace(/^<div class="set-sec ext-sec" data-ext="mcp"><h3>MCP Servers<\/h3>/, "<div>"))
+      + sec("rules", "Rules", rules.length, `<p class="desc">Rule files (AGENTS.md / CLAUDE.md) summarised for Queen Bee and every worker.</p><div class="ext-pills rules">${rulePills || `<span class="muted">No rule files (CLAUDE.md / AGENTS.md) found.</span>`}</div>`)
+      + sec("themes", "HMD UI Plugins &amp; Themes", plugins.length, pluginsHtml(plugins).replace(/^<div class="set-sec ext-sec" data-ext="plugins"><h3>UI Plugins &amp; Themes<\/h3>/, "<div>"))
+      + sec("bridge", "Cross-CLI Bridge", "", bridgesHtml().replace(/^<div class="set-sec ext-sec" data-ext="bridges"><h3>Cross-CLI Bridges<\/h3>/, "<div>"));
+  }
+
   function draw() {
     if (!snap) { c.innerHTML = `<div class="set-sec"><h3>Extensions</h3><p class="desc">Loading…</p></div>`; return; }
+    if (embedded) {
+      c.innerHTML = embeddedHtml();
+      c.querySelectorAll("details.plg-sec[data-plg-sec]").forEach((d) => (d.ontoggle = () => { if (d.open) closed.delete(d.dataset.plgSec); else closed.add(d.dataset.plgSec); }));
+    } else {
+      // Two columns when the settings body is wide (CSS container query): Skills + MCP | Plugins + Bridges.
+      c.innerHTML = `<div class="ext-grid"><div class="ext-col">${skillsHtml()}${mcpHtml()}</div><div class="ext-col">${pluginsHtml()}${bridgesHtml()}</div></div>`;
+    }
     const focused = document.activeElement?.matches?.("[data-ext-q]");
-    // Two columns when the settings body is wide (CSS container query): Skills + MCP | Plugins + Bridges.
-    c.innerHTML = `<div class="ext-grid"><div class="ext-col">${skillsHtml()}${mcpHtml()}</div><div class="ext-col">${pluginsHtml()}${bridgesHtml()}</div></div>`;
     c.querySelector("[data-mcp-add]").ontoggle = (e) => { ui.mcpFormOpen = e.target.open; };
     const search = c.querySelector("[data-ext-q]");
-    search.oninput = () => { q = search.value; const pos = search.selectionStart; draw(); const s2 = c.querySelector("[data-ext-q]"); s2.focus(); s2.setSelectionRange(pos, pos); };
-    if (focused) search.focus();
+    if (search) search.oninput = () => { q = search.value; const pos = search.selectionStart; draw(); const s2 = c.querySelector("[data-ext-q]"); s2.focus(); s2.setSelectionRange(pos, pos); };
+    if (focused && search) search.focus();
     c.querySelectorAll(".ext-pill[data-kind]").forEach((b) => (b.onclick = () => toggle(b.dataset.kind, b.dataset.id, !b.classList.contains("on"))));
     c.querySelectorAll("input.sw[data-kind]").forEach((i) => (i.onchange = () => toggle(i.dataset.kind, i.dataset.id, i.checked)));
     c.querySelectorAll("[data-mcp-del]").forEach((b) => (b.onclick = () => act(async () => { const r = await api("/api/extensions/mcp", { action: "delete", name: b.dataset.mcpDel }); snap.mcpServers = r.mcpServers; }, "MCP server removed")));
@@ -159,5 +198,9 @@ export function renderExtensions(c, { api, apiDelete, toast, onChanged = () => {
 
   draw();
   load();
-  return { reload: load };
+  return {
+    reload: load,
+    setFilter: (f) => { filt = { ...filt, ...(f || {}) }; if (embedded) draw(); },
+    snapshot: () => snap,
+  };
 }

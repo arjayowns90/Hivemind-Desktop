@@ -52,32 +52,87 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 - **Chat tools.** File and image attachments, sketches and numbered comments on images, a context meter with
   auto-compact, and voice input.
 
-## Screenshots
+## Screenshots — Complete Visual Tour
 
+Click any image to view full size. Every major workspace view, stage tab, and settings page is shown below (100 % synthetic demo data).
+
+### New in v2.5.0 — Unified Plugins & Skills Store and CLI & Model Updates
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/11-first-time-setup.png" alt="First-Time Setup welcome screen: detected AI tools on the right, and a Smart Default card on the left that picks Fable 5.2 as Queen Bee with Claude Code, Codex and Google Claude as workers"><br><sub>First-time setup: found AI tools and a one-click Smart Default.</sub></td>
-    <td width="50%"><img src="docs/screenshots/12-browser-import-passwords.png" alt="Options showing Browser Import and Passwords: Chrome, Edge and Firefox detected for import, and a local password vault with masked logins and a duplicate tag"><br><sub>Browser import and the encrypted local password vault.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/10-bees-live-status.png" alt="Bees panel with four running bees, each showing a one-line status such as Reading session_verify.js, Editing badge.html or Running tests"><br><sub>Running bees, each with a live status line.</sub></td>
-    <td width="50%"><img src="docs/screenshots/07-zone-backgrounds.png" alt="Workspace with a different background image behind the left sidebar, the chat and the right sidebar"><br><sub>A separate background for each sidebar and the chat.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/08-plan-and-browser.png" alt="Plan checklist for planned.md next to the built-in Browser panel"><br><sub>Plan checklist next to the built-in Browser.</sub></td>
-    <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with System Metrics and Live Usage as strips along the top and Protocol and Wave along the bottom"><br><sub>A custom layout with panels docked along the edges.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Options showing the Global background page with the Image animation menu and the Pan speed slider, next to the Left Side Panel, Right Side Panel and Main Chat background pages"><br><sub>Background settings: image animation, pan speed and zones.</sub></td>
-    <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the four UI styles, color themes, seasonal effects and panel glass options"><br><sub>UI styles, color themes and panel options.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/04-extensions-bridges.png" alt="Extensions settings with skills, rule files, MCP servers with masked secrets, a theme plugin and Cross-CLI Bridges"><br><sub>Skills, rules, MCP servers, plugins and bridges.</sub></td>
-    <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats window listing Claude Code, Codex and Antigravity chats"><br><sub>Importing chats from other CLIs.</sub></td>
+    <td width="50%"><img src="docs/screenshots/13-plugins-skills-store.png" alt="Unified Plugins & Skills Store merging Claude Code, Antigravity, Codex and Hivemind plugins, skills, connectors, themes and bridges into one searchable storefront"><br><sub><b>Plugins &amp; Skills Store (v2.5.0):</b> Browse &amp; Installed tabs, Claude / Antigravity / Codex filters, reviewed shelves, and one-click skill sharing.</sub></td>
+    <td width="50%"><img src="docs/screenshots/14-cli-model-updates.png" alt="CLI & Model Updates screen showing installed Claude Code, Codex and Antigravity CLIs, live lock states, Opus 5.6 model catalog and automatic update switches"><br><sub><b>CLI &amp; Model Updates (v2.5.0):</b> Official CLI updates, live model discovery (Opus 5.6), and independent auto-refresh toggles.</sub></td>
   </tr>
 </table>
 
-<sub>All screenshots use synthetic demo data and are generated with <code>npm run docs:screenshots</code>.</sub>
+### Workspace, Orchestration & Stage Tabs
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/11-first-time-setup.png" alt="First-Time Setup welcome screen: detected AI tools on the right, and a Smart Default card on the left that picks Fable 5.2 as Queen Bee with Claude Code, Codex and Google Claude as workers"><br><sub><b>First-Time Setup:</b> Auto-detected AI CLIs and one-click Smart Default routing.</sub></td>
+    <td width="50%"><img src="docs/screenshots/10-bees-live-status.png" alt="Bees panel with four running bees, each showing a one-line status such as Reading session_verify.js, Editing badge.html or Running tests"><br><sub><b>Live Bees Panel:</b> Queued, buzzing and finished worker bees with live single-line status.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/08-plan-and-browser.png" alt="Plan checklist for planned.md next to the built-in Browser panel"><br><sub><b>Plan &amp; Built-In Browser:</b> Live <code>planned.md</code> checklist side by side with the native signed-in Browser.</sub></td>
+    <td width="50%"><img src="docs/screenshots/15-diffs-panel.png" alt="Diffs tab showing repository git diffs and review view inside the main workspace"><br><sub><b>Diffs &amp; Code Review:</b> Inspect live repository changes without leaving the app.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/16-terminal-panel.png" alt="Integrated Terminal tab inside the Hivemind Desktop workspace"><br><sub><b>Integrated Terminal:</b> Run project commands directly inside a dockable workspace tab.</sub></td>
+    <td width="50%"><img src="docs/screenshots/17-board-graph.png" alt="Board tab visualizing the active hive graph and worker coordination"><br><sub><b>Hive Board Graph:</b> Visual overview of Queen Bee and active worker tasks.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/18-scheduled-tasks.png" alt="Scheduled tasks tab showing recurring automated runs and starter templates"><br><sub><b>Scheduled Tasks:</b> Recurring automated jobs and ready-to-use starter templates.</sub></td>
+    <td width="50%"><img src="docs/screenshots/19-sketchpad-annotate.png" alt="Sketchpad and image annotation canvas tab inside Hivemind Desktop"><br><sub><b>Sketchpad &amp; Annotations:</b> Draw mockups or annotate screenshots straight into chat.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/20-arcade-games.png" alt="Built-in Arcade tab with Flappy Bee and mini-games to play while bees work"><br><sub><b>Built-In Arcade:</b> Quick break games right inside the workspace while long waves run.</sub></td>
+    <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats window listing Claude Code, Codex and Antigravity chats"><br><sub><b>Chat Import:</b> One-click import and sync from Claude Code, Codex and Antigravity.</sub></td>
+  </tr>
+</table>
+
+### Layouts, Appearance & Customization
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal Live Usage mode with hover pace tooltip and compact narrow right sidebar"><br><sub><b>Minimal Usage &amp; Narrow Rail:</b> Compact usage bars with instant pace hover tooltips.</sub></td>
+    <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with System Metrics and Live Usage as strips along the top and Protocol and Wave along the bottom"><br><sub><b>Custom Edge Docking:</b> Drag any panel into horizontal strips, splits, or pop-out windows.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/07-zone-backgrounds.png" alt="Workspace with a different background image behind the left sidebar, the chat and the right sidebar"><br><sub><b>Per-Zone Backgrounds:</b> Independent images or slideshows behind left, chat, and right zones.</sub></td>
+    <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the four UI styles, color themes, seasonal effects and panel glass options"><br><sub><b>Visual Customizer:</b> Four UI styles, accent themes, seasonal effects, and glass controls.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Options showing the Global background page with the Image animation menu and the Pan speed slider, next to the Left Side Panel, Right Side Panel and Main Chat background pages"><br><sub><b>Background Controls:</b> Image animation, pan speed, dimness, and zone selectors.</sub></td>
+    <td width="50%"><img src="docs/screenshots/28-ai-head-settings.png" alt="AI Head settings for the optional 3D/2D honeycomb AI head chat backdrop"><br><sub><b>Honeycomb AI Head:</b> Optional reactive 3D/2D AI head backdrop behind the chat.</sub></td>
+  </tr>
+</table>
+
+### Routing, Tools, Safety, Storage & Companion Settings
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/29-routing-models.png" alt="Smart Capability Routing and Coordinator settings page"><br><sub><b>Smart Routing &amp; Coordinator:</b> Capability routing, remembered picks, and coordinator speed settings.</sub></td>
+    <td width="50%"><img src="docs/screenshots/27-rules-editor.png" alt="Global and project Rules editor with one-click import from Claude, Codex and Antigravity"><br><sub><b>User &amp; Project Rules:</b> Edit global rules and import existing rules from your other CLIs.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/26-workflows.png" alt="Saved Workflows settings page for reusable multi-step prompts"><br><sub><b>Saved Workflows:</b> Reusable prompt workflows and templates.</sub></td>
+    <td width="50%"><img src="docs/screenshots/04-extensions-bridges.png" alt="Classic Extensions overview with skills, rules, masked MCP servers, themes and Cross-CLI Bridges"><br><sub><b>Skills, MCP &amp; Cross-CLI Bridges:</b> Share skills, rules and non-secret MCP servers across CLIs.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/21-storage-cleanup.png" alt="Storage & Cleanup settings showing disk breakdown, backup rotation, 30-day attachment quarantine and custom voice models folder"><br><sub><b>Storage &amp; Cleanup:</b> Bounded backup rotation, 30-day self-healing attachment quarantine, and custom voice models folder.</sub></td>
+    <td width="50%"><img src="docs/screenshots/22-safety-permissions.png" alt="Safety & Permissions settings showing Agent Browser permissions, concurrency caps and hardware guards"><br><sub><b>Safety &amp; Browser Permissions:</b> Revocable per-site Agent Browser approvals, concurrency caps, and hardware guards.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/12-browser-import-passwords.png" alt="Options showing Browser Import and Passwords: Chrome, Edge and Firefox detected for import, and a local password vault with masked logins and a duplicate tag"><br><sub><b>Browser Import &amp; Password Vault:</b> Import Chrome/Edge/Firefox profiles and manage encrypted local logins.</sub></td>
+    <td width="50%"><img src="docs/screenshots/23-voice-audio.png" alt="Voice & Read Aloud settings for dictation and speech playback engines"><br><sub><b>Voice &amp; Read Aloud:</b> Dictation and streaming voice playback (Edge Online, Piper, Kokoro, Whisper, Windows).</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/24-backup-sync-peers.png" alt="Backup, Sync & Peers settings for encrypted backups, sync folders and LAN peer collaboration"><br><sub><b>Backup, Sync &amp; LAN Peers:</b> Encrypted <code>.hmdbackup</code> archives, folder sync, and opt-in LAN collaboration.</sub></td>
+    <td width="50%"><img src="docs/screenshots/25-remote-companion.png" alt="Remote Companion settings for pairing a phone over local Wi-Fi to approve actions"><br><sub><b>Remote Companion:</b> Pair a phone over local Wi-Fi to monitor waves and approve cards.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/30-keybinds-shortcuts.png" alt="Keybinds and shortcuts settings page"><br><sub><b>Keybinds &amp; Shortcuts:</b> Customize every keyboard shortcut and mouse gesture.</sub></td>
+    <td width="50%"><img src="docs/screenshots/01-main-workspace.png" alt="Full Hivemind Desktop main workspace showing chats, Queen Bee, live usage, model controls and bees"><br><sub><b>Main Workspace:</b> Everything coordinated in one single GPU-safe desktop window.</sub></td>
+  </tr>
+</table>
+
+<sub>All screenshots use 100 % synthetic demo data and pass an automated DOM privacy scan. Regenerate with <code>npm run docs:screenshots</code> and <code>node scripts/v250_gallery_screenshots.mjs</code>.</sub>
 
 ## Install
 

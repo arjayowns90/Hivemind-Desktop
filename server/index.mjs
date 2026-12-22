@@ -36,11 +36,14 @@ import { compactMessages } from "./context_meter.mjs";
 import { createUpdateChecker, parseRepo, UPDATE_CACHE_MS } from "./updater.mjs";
 import { createUpdateInstaller } from "./update_installer.mjs";
 import { createUpdateGate } from "./update_gate.mjs";
-import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO } from "./model_updater.mjs";
+import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO, cliVersionsOf, createRefreshCoordinator, startModelAutoRefresh, noticeText, isFamilyUpgrade, seatModelEvidence } from "./model_updater.mjs";
+import { createCliLock, seatToCli } from "./cli_lock.mjs"; // v2.5.0 (V2M-04): ONE shared per-CLI safety lock
+import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `agy models` spawner
+import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
-import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
@@ -315,6 +318,7 @@ export async function startServer({
   faviconOptions = {}, // v1.3.0: injectable { fetchImpl, lookupImpl } for /api/browser/favicon (tests)
   requestExit = null, // v1.2.34: how the update helper ends this server when no desktop window does it
   modelUpdaterOptions = {}, // v1.2.28 "Update Models": { fetchImpl, codexCachePath, repo, timeoutMs } (tests)
+  cliPluginsOptions = null, // v2.5.0: { execHiddenAsync, resolveCli, helpText } overrides for createCliPlugins() (tests)
   ghAvailable = null, // v1.2.5 Wave 3: injectable "is gh installed & authenticated?" probe for Open PR (tests)
   liveSyncOptions = {}, // v1.2.8: Live Folder Sync overrides ({ pollMs, startDelayMs, watch, debounceMs }); false = off (tests)
   capabilityEnv = process.env, // v1.2.18 Wave 4: where OPENAI_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY are read (tests inject {})
@@ -348,6 +352,10 @@ export async function startServer({
   // v2.1.4 pause-for-update gate (created once the orchestrator exists): every worker change lets it check "0 working"
   let updateGate = null;
   const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => { broadcast(type, data); if (type === "worker") updateGate?.check(); } });
+  // v2.5.0 (V2M-04): ONE shared per-CLI lock. Busy = working / queued / launching / starting bees PLUS every live run
+  // (runners.listRuns(): presence means active), normalized separately. Updates / installs hold it; runs wait for it.
+  const cliLock = createCliLock({ getWorkers: () => store.state.workers, getRuns: () => (runners.listRuns ? runners.listRuns() : []) });
+  const runnerLockOwned = runners.configureCliLock ? runners.configureCliLock(cliLock) : false;
   // v1.2.7: pasted images copied out of imported CLI chats live here as imp_<sha256_16>.<ext> (served by /api/attachments)
   const importAttDir = path.join(dataDir, "attachments");
   // v2.4 Wave C3: Aider keeps .aider.chat.history.md inside each project folder - scan the user's registered projects (read-only)
@@ -424,9 +432,13 @@ export async function startServer({
   let disc = null; let discAt = 0; let discInflight = null;
   // v1.2.28 "Update Models": the last refreshed model overlay (loaded from <dataDir>/models_catalog_cache.json at boot,
   // no network) is applied to every discovery result, so new models / seat defaults survive restarts and re-scans.
-  let modelOverlay = buildOverlay(loadOverlayCache(dataDir));
+  const bootModelCache = loadOverlayCache(dataDir);
+  let modelOverlay = buildOverlay(bootModelCache);
+  let modelLedger = bootModelCache.ledger; // v2.5.0: last accepted default per seat (resolver step 4) + notice ledger
+  const suppressedModels = new Set(); // v2.5.0: session-only model ids a CLI rejected at runtime (never auto-retried)
   let discRaw = null;
-  const overlaid = (raw) => ({ ...raw, providers: applyModelOverlay(raw?.providers || {}, modelOverlay, { pins: store.state.settings.modelPins }) });
+  // v2.5.0 (MOD-01): every seat default goes through resolveSeatModel (family-preserving, numeric revisions, pins first)
+  const overlaid = (raw) => ({ ...raw, providers: applyModelOverlay(raw?.providers || {}, modelOverlay, { pins: store.state.settings.modelPins, cliVersions: cliVersionsOf(raw), suppressed: [...suppressedModels], lastAccepted: modelLedger?.accepted || null }) });
   // v1.2.21: BYOK harnesses (Aider / OpenCode) also count a key saved in Hivemind's own key store - boolean status only,
   // the plaintext never reaches discovery or any provider object. (keystore is created below; discovery runs lazily.)
   const storedKeyPresent = () => { try { const st = keystore.status(); return st.hasOpenAiKey === true || st.hasAnthropicKey === true; } catch { return false; } };
@@ -609,6 +621,13 @@ export async function startServer({
   runners.configureMcp?.({ dataDir });
   refreshClaudeMcp();
   const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
+  // v2.5.0 (PLG-01 / PLG-02): native CLI plugins & catalog. Creating it runs NOTHING: probes happen only from the
+  // /api/cli-plugins/* routes (panel open / Refresh), never at startup and never inside GET /api/extensions.
+  const cliPlugins = createCliPlugins({
+    homeDir, dataDir, cliLock, extChanged, emit: (type, data) => broadcast(type, data), projectPath: () => activeProjectPath(),
+    resolveCli: async (cli) => { const d = await getDiscovery(); const c = d?.clis?.[cli]; return c?.path ? { path: c.path, version: c.version || null } : null; },
+    ...(cliPluginsOptions || {}),
+  });
   // v1.3.5: periodic conditional GitHub Releases check (5 min cache, ETag 304 = 0 quota) + live SSE push to all windows.
   const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), allowCustomRepo, ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
   // v1.2.34 one-click update: downloads + installs only on the user's click (POST /api/updates/install).
@@ -681,32 +700,53 @@ export async function startServer({
     if (process.env.NODE_TEST_CONTEXT) return null; // tests never read the host's real Codex cache
     return path.join(process.env.CODEX_HOME || path.join(homeDir, ".codex"), "models_cache.json");
   };
-  let modelsInflight = null;
-  const refreshModelsNow = () => {
-    if (modelsInflight) return modelsInflight;
-    modelsInflight = (async () => {
-      // BYOK keys stay in this closure: they only ever reach the provider's request header (never a log / cache / reply)
-      const keys = {};
+  // v2.5.0: single-flight with escalation (a manual / network request arriving mid-flight widens ONE queued follow-up)
+  let lastModelCacheWrite = { ok: true };
+  const runModelRefresh = async (scope = {}) => {
+    // v2.5.0 (#9): the scopes are independent. `local` (autoReconcileLocal / a manual click / a CLI update) is the ONLY
+    // scope that probes binaries, `agy models` or the Codex cache; an online-only pass re-uses the last discovery.
+    // BYOK /models listings use saved API keys, so they run ONLY on an explicit user action (`manual`), never on a timer.
+    const local = scope.local === true;
+    const network = scope.network === true;
+    const byok = network && scope.manual === true;
+    // BYOK keys stay in this closure: they only ever reach the provider's request header (never a log / cache / reply)
+    const keys = {};
+    if (byok) {
       try { if (keystore.status().hasAnthropicKey) keys.anthropicApiKey = await keystore.getKey("anthropicApiKey"); } catch { /* unreadable: skipped */ }
       try { if (keystore.status().hasOpenAiKey) keys.openaiApiKey = await keystore.getKey("openaiApiKey"); } catch { /* unreadable: skipped */ }
-      const repo = modelUpdaterOptions.repo ?? (parseRepo(store.getUpdateSettings().repo) || DEFAULT_MODELS_REPO);
-      const r = await refreshModels({
-        dataDir, state: store.state, keys, repo,
-        fetchImpl: modelUpdaterOptions.fetchImpl || null,
-        codexCachePath: codexModelsCachePath(),
-        ...(modelUpdaterOptions.timeoutMs ? { timeoutMs: modelUpdaterOptions.timeoutMs } : {}),
-        discover: () => runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) }),
-        beforeProviders: (await getDiscovery()).providers,
-      });
-      modelOverlay = r.overlay; discRaw = r.discovery; disc = overlaid(discRaw); discAt = Date.now();
-      broadcast("discovery", { reason: "models" });
-      broadcast("models", { added: r.added.length, fetchedAt: r.fetchedAt });
-      return { ok: r.ok, added: r.added, updatedDefaults: r.updatedDefaults, sources: r.sources, catalog: r.catalog, fetchedAt: r.fetchedAt };
-    })();
-    const mine = modelsInflight;
-    mine.then(() => {}, () => {}).finally(() => { if (modelsInflight === mine) modelsInflight = null; });
-    return mine;
+    }
+    // v2.5.0 (#8): no custom repo configured -> the official public repo (DEFAULT_MODELS_REPO = updater DEFAULT_REPO)
+    const repo = modelUpdaterOptions.repo ?? (parseRepo(store.getUpdateSettings().repo) || DEFAULT_MODELS_REPO);
+    const before = await getDiscovery();
+    const agyPath = before?.clis?.agy?.path || null;
+    const lastRaw = discRaw;
+    const r = await refreshModels({
+      dataDir, state: store.state, keys, repo, byok,
+      fetchImpl: modelUpdaterOptions.fetchImpl || null,
+      codexCachePath: local ? codexModelsCachePath() : null,
+      ...(modelUpdaterOptions.timeoutMs ? { timeoutMs: modelUpdaterOptions.timeoutMs } : {}),
+      discover: local || !lastRaw
+        ? () => runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) })
+        : () => lastRaw,
+      beforeProviders: before.providers,
+      network,
+      suppressed: [...suppressedModels],
+      // MOD-03: live `agy models` evidence only on a manual / local-reconcile pass (never per chat turn; skipped while
+      // an agy update holds the lock); tests inject modelUpdaterOptions.listAgyModels or get none
+      listAgyModels: local && (modelUpdaterOptions.listAgyModels || (agyPath && !process.env.NODE_TEST_CONTEXT))
+        ? () => (modelUpdaterOptions.listAgyModels ? modelUpdaterOptions.listAgyModels() : listCliModels("agy", { exePath: agyPath, cliLock }))
+        : null,
+    });
+    modelOverlay = r.overlay; modelLedger = r.ledger || modelLedger; discRaw = r.discovery; disc = overlaid(discRaw); discAt = Date.now();
+    lastModelCacheWrite = r.cacheWrite || { ok: true };
+    broadcast("discovery", { reason: "models" });
+    // v2.5.0: "New models ready: Opus 5.6" is announced once per model / seat (deduplicated ledger); warm sessions
+    // keep their model, fresh sessions pick up the resolved default from the re-applied discovery right away.
+    broadcast("models", { added: r.added.length, fetchedAt: r.fetchedAt, ...(r.notices?.length ? { notices: r.notices, notice: noticeText(r.notices) } : {}), ...(r.cacheWrite?.ok === false ? { sessionOnly: true } : {}) });
+    return { ok: r.ok, ...(r.error ? { error: r.error } : {}), added: r.added, updatedDefaults: r.updatedDefaults, sources: r.sources, catalog: r.catalog, fetchedAt: r.fetchedAt, notices: r.notices || [], cacheWrite: r.cacheWrite || { ok: true } };
   };
+  const modelRefresh = createRefreshCoordinator(runModelRefresh);
+  const refreshModelsNow = (scope = { manual: true, network: true, local: true }) => modelRefresh.request(scope);
 
   const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
   // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
@@ -763,7 +803,10 @@ export async function startServer({
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
-    getExtensions: async ({ project } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null)) }),
+    // v2.5.0 (PLG-03): cli = the bee's CLI (claude / agy / codex) drops the skills it loads natively BEFORE the 40-slot
+    // cap; cli null (the Queen) stays unfiltered. skillsFor() is cached, so per-CLI calls in one turn cost no rescan.
+    getExtensions: async ({ project, cli = null } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null), { cli }) }),
+    modelUpdates: () => modelUpdates, // v2.5.0: runtime-rejected auto-promoted models are suppressed per seat (session only)
     // v1.2.15: the TEXT of the user's enabled global + project rule files (capped, deduplicated) for Queen Bee + bees
     getRules: async ({ project } = {}) => loadRulesText(skillsFor(project?.path || null).rules),
     // v1.2.2 Context meter: enabled skills / rules / MCP servers for the thread's project.
@@ -1409,13 +1452,61 @@ export async function startServer({
 
   // lazy: no module loads until the first /api/v2/* call. v2.3: claims / notes are the orchestrator's LIVE registry + board.
   // v2.4 Wave C1: the orchestrator + scheduler back real workflow runs / schedules and the Remote Companion handlers.
+  // v2.5.0: the CLI & Model Updates adapter (Settings › CLI & Model Updates; GET/POST /api/v2/cli-updates/*)
+  const modelUpdates = {
+    status: async () => {
+      const d = await getDiscovery();
+      const seats = {};
+      const c = loadOverlayCache(dataDir);
+      // v2.5.0 (#23): honest per-seat evidence (live | catalog | cached | unavailable), never "Live verified" for a pin
+      // the live listing does not contain
+      const versions = cliVersionsOf(discRaw || d);
+      for (const [id, p] of Object.entries(d?.providers || {})) if (p?.modelResolution) seats[id] = { model: p.model, label: p.label, source: p.modelSource, ...p.modelResolution, seatLabel: p.label || id, cli: seatToCli(id), evidence: seatModelEvidence({ seat: id, model: p.model, resolution: p.modelResolution, overlay: modelOverlay, cliVersions: versions }) };
+      return {
+        catalogVersion: modelOverlay.catalogVersion || null,
+        remote: c.remote ? { fetchedAt: c.remote.fetchedAt, catalogVersion: c.remote.catalog?.catalogVersion || null } : null,
+        evidence: { agy: c.agy ? { checkedAt: c.agy.checkedAt, models: c.agy.models.length } : null, codex: c.codex ? { checkedAt: c.codex.readAt, models: c.codex.models.length } : null },
+        seats, pins: { ...(store.state.settings.modelPins || {}) }, cacheWrite: lastModelCacheWrite, refreshing: modelRefresh.running, suppressed: [...suppressedModels],
+      };
+    },
+    refresh: (scope) => modelRefresh.request(scope),
+    // the ONLY non-Settings writer of a pin: an explicit user click on "Opus 5.6 available" for that pinned seat
+    upgradePin: async (seat, modelId) => {
+      if (!Object.hasOwn(store.state.settings.modelPins || {}, seat)) return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
+      const d = await getDiscovery();
+      // v2.5.0 (#13): re-read the LATEST pins after the await (a Settings save may have landed meanwhile) and validate
+      // against the real resolver evidence (installed CLI versions + live `agy models` / Codex cache listings)
+      const pins = { ...(store.state.settings.modelPins || {}) };
+      if (!Object.hasOwn(pins, seat)) return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
+      if (!isFamilyUpgrade(modelOverlay, seat, pins[seat], modelId, { cliVersions: cliVersionsOf(discRaw || d), suppressed: [...suppressedModels] })) return { ok: false, error: "not a newer model of the pinned family that the installed CLI can run" };
+      store.updateSettings({ modelPins: { ...pins, [seat]: modelId } });
+      if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
+      broadcast("discovery", { reason: "model_pins" });
+      return { ok: true, seat, modelId, pins: { ...store.state.settings.modelPins } };
+    },
+    // a CLI binary changed: re-scan versions and reconcile the live model evidence (local only, no network)
+    onCliUpdated: () => { disc = null; broadcast("discovery", { reason: "cli_updated" }); modelRefresh.request({ local: true }).catch(() => {}); },
+    // suppress(modelId) = every seat; suppress(seat, modelId) = only that seat (a CLI rejected an auto-promoted model at
+    // runtime). Session-only, in memory: never persisted, never auto-retried (MOD-01).
+    suppress: (seatOrModel, maybeModel) => {
+      const seat = typeof maybeModel === "string" ? String(seatOrModel || "").split(":")[0] : "";
+      const modelId = typeof maybeModel === "string" ? maybeModel : seatOrModel;
+      if (typeof modelId !== "string" || !modelId || modelId.length > 120 || (seat && !/^[a-z][a-z0-9_-]{0,31}$/.test(seat))) return false;
+      suppressedModels.add(seat ? `${seat}:${modelId}` : modelId);
+      if (discRaw && disc) disc = overlaid(discRaw);
+      return true;
+    },
+  };
   const v2 = createV2Router({
-    dataDir, store, send, readBody, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    dataDir, store, send, readBody, cliLock, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
     accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
     pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
     getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options
   });
   if (startScheduler) v2.startBackground(); // opt-in CLI auto-update timer (unref'd, stopped in v2.close())
+  // v2.5.0: online model auto-refresh (default ON, its own unref'd timer — independent of CLI auto-update; reads the
+  // autoRefreshModels / autoReconcileLocal toggles on every tick and does nothing while both are off)
+  const modelAutoRefresh = startScheduler ? startModelAutoRefresh({ request: (s) => modelRefresh.request(s), getToggles: () => store.state.settings }) : null;
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -2326,6 +2417,30 @@ export async function startServer({
         orchestrator.handleMessage(tid, prompt, { chatText: String(r.message.text || "") }).catch((e) => broadcast("error", { threadId: tid, error: String(e?.message || e) }));
         return send(res, 202, { accepted: true, messageId: r.message.id, index: body.index, removed: r.removed, threadId: tid, ...(forked ? { forkedFromImported: mm[1] } : {}) });
       }
+      // ---- v2.5.0 (MOD-01) non-destructive "Retry with <model>": re-sends ONLY the failed run's own prompt as a NEW message
+      // at the end of the chat (never edit-resend: no later message is truncated and no CLI session is cleared), and only
+      // while the seat's live resolved default still IS the suggested fallbackModel (409 when it changed meanwhile).
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/retry-model$/))) {
+        const body = await readBody(req);
+        if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
+        if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Wait for the active turn to finish before retrying" });
+        let target;
+        try { target = store.unsupportedRetryTarget(mm[1], body.messageId, body.fallbackModel); } catch (e) { return send(res, e.status || 400, { error: String(e.message || e) }); }
+        const live = (disc?.providers || {})[target.info.providerId || target.info.seat] || null;
+        if (!live || live.model !== target.info.retryModel) return send(res, 409, { error: `${target.info.retryModel} is no longer the resolved model for this seat — refresh and try again` });
+        const atts = (target.user.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
+        const text = String(target.user.text);
+        const prompt = atts.length ? `${text}\n\nAttached image file(s) (read them with your Read tool):\n${atts.map((f) => `- ${f}`).join("\n")}` : text;
+        const meta = { retryOf: { noticeId: target.notice.id, userMessageId: target.user.id, model: target.info.retryModel }, ...(target.user.meta?.attachments ? { attachments: target.user.meta.attachments } : {}) };
+        store.updateMessageMeta(mm[1], target.notice.id, { unsupportedModel: { ...target.info, retried: true } });
+        let sub;
+        try { sub = orchestrator.submitMessage(mm[1], { text, prompt, meta, options: {} }); } catch (e) { sub = { error: String(e?.message || e), status: e?.status || 500 }; }
+        if (sub?.error || (!sub?.queued && !sub?.messageId)) {
+          try { store.updateMessageMeta(mm[1], target.notice.id, { unsupportedModel: { ...target.info, retried: false } }); } catch { /* notice only */ }
+          return send(res, sub?.status || 500, { error: String(sub?.error || "retry dispatch failed") });
+        }
+        return send(res, 202, { accepted: true, threadId: mm[1], messageId: sub.messageId || null, queued: sub.queued === true, model: target.info.retryModel, removed: 0 });
+      }
       if (m === "GET" && (mm = p.match(/^\/api\/workers\/([\w-]+)$/))) { // v2.4.2 (DAT-08): one bee's full record on demand
         const w = store.getWorker(mm[1]);
         return w ? send(res, 200, { worker: w }) : send(res, 404, { error: "unknown worker" });
@@ -2473,6 +2588,59 @@ export async function startServer({
         const css = Buffer.from(cssText, "utf8");
         res.writeHead(200, { "content-type": "text/css; charset=utf-8", "content-length": css.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
         return res.end(css);
+      }
+      // ---- v2.5.0 Unified CLI Plugins & Skills (PLG-01..03): bounded queries, two-step mutations, 1-click skill share
+      if (p.startsWith("/api/cli-plugins/")) {
+        const q = (k) => url.searchParams.get(k);
+        const flag = (k) => q(k) === "1" || q(k) === "true";
+        const cliErr = (e) => send(res, e?.status || 500, { error: String(e?.message || e), ...(e?.code ? { code: e.code } : {}), ...(e?.unsupported ? { unsupported: true } : {}), ...(e?.installable === false ? { installable: false } : {}) });
+        try {
+          if (m === "GET" && p === "/api/cli-plugins/installed") return send(res, 200, await cliPlugins.installedSnapshot());
+          if (m === "GET" && p === "/api/cli-plugins/shelves") return send(res, 200, await cliPlugins.shelves({ provider: q("provider") || "all", type: q("type") || "all", showUnreviewed: flag("showUnreviewed") }));
+          if (m === "GET" && p === "/api/cli-plugins/catalog") {
+            return send(res, 200, await cliPlugins.catalog({ cli: q("cli") || "all", type: q("type") || "all", category: q("category") || "", q: q("q") || "", showUnreviewed: flag("showUnreviewed"), cursor: q("cursor"), limit: q("limit") }));
+          }
+          if (m === "GET" && p === "/api/cli-plugins/item") return send(res, 200, await cliPlugins.item({ cli: q("cli"), id: q("id") }));
+          if (m === "GET" && p === "/api/cli-plugins/reach") {
+            // Wave 3 Details view: honest per-CLI reach of ONE discovered skill, only from computeReach() (PLG-03)
+            const o = extOpts();
+            const all = discoverSkills(o);
+            const skill = all.find((s) => s.id === q("skillId"));
+            if (!skill) return send(res, 404, { error: "skill not found" });
+            return send(res, 200, { skillId: skill.id, portable: isPortableSkill(skill), reach: computeReach(skill, { skills: all, homeDir: o.homeDir, projectPath: o.projectPath }) });
+          }
+          if (m === "POST" && p === "/api/cli-plugins/refresh") {
+            const body = await readBody(req, 4 * 1024);
+            const list = body.cli ? [body.cli] : [...PLUGIN_CLIS];
+            if (list.some((c) => !PLUGIN_CLIS.includes(c))) return send(res, 400, { error: "unknown cli" });
+            for (const c of list) cliPlugins.refresh(c, { available: body.available !== false }).catch(() => {}); // async single-flight
+            return send(res, 202, { ok: true, refreshing: list, freshness: cliPlugins.status() });
+          }
+          if (m === "POST" && p === "/api/cli-plugins/plan") {
+            const body = await readBody(req, 8 * 1024);
+            return send(res, 200, await cliPlugins.planMutation({ cli: body.cli, action: body.action, catalogId: body.catalogId ?? null, id: body.id ?? null, source: body.source ?? null }));
+          }
+          if (m === "POST" && p === "/api/cli-plugins/apply") {
+            const body = await readBody(req, 4 * 1024);
+            return send(res, 200, await cliPlugins.applyMutation({ planToken: body.planToken ?? null, acceptCommandToken: body.acceptCommandToken ?? null }));
+          }
+          if (m === "POST" && p === "/api/cli-plugins/share") {
+            // 1-click "Share skill to other CLIs": ONE portable SKILL.md through the non-destructive Bridge engine
+            const body = await readBody(req, 4 * 1024);
+            // v2.5.0: strictly ONE exact record — an ambiguous id (two colliding folders) is refused, never bridged twice
+            const matches = typeof body.skillId === "string" && body.skillId ? discoverSkills(extOpts()).filter((s) => s.id === body.skillId) : [];
+            if (matches.length > 1) return send(res, 409, { error: "skillId matches more than one skill — refresh and pick it again" });
+            const skill = matches[0] || null;
+            if (!skill || !isPortableSkill(skill)) return send(res, 400, { error: "skillId must name an installed, portable SKILL.md skill" });
+            const targets = Array.isArray(body.targets) ? [...new Set(body.targets)].filter((t) => BRIDGE_TARGETS.includes(t)) : [];
+            if (!targets.length) return send(res, 400, { error: `targets must list some of ${BRIDGE_TARGETS.join(", ")}` });
+            const opts = { ...extOpts(), targets, skillIds: [skill.id], includeSkills: true, includeRules: false, includeMcp: false };
+            if (body.dryRun === true) return send(res, 200, { dryRun: true, ...previewBridge(opts) });
+            const r = applyBridge(opts);
+            extChanged();
+            return send(res, 200, { dryRun: false, ...r });
+          }
+        } catch (e) { return cliErr(e); }
       }
       if (m === "POST" && (p === "/api/extensions/bridge/preview" || p === "/api/extensions/bridge/apply")) {
         const body = await readBody(req, 16 * 1024);
@@ -2894,6 +3062,7 @@ export async function startServer({
     try { await terminal.stopAll(); } catch { /* best effort */ }
     try { agentBrowser.close(); runners.configureAgentBrowser?.(null); } catch { /* best effort: v2.3 settle pending bridge calls */ }
     try { await v2.close(); } catch { /* best effort: v2.0 stop every running worktree preview */ }
+    try { modelAutoRefresh?.stop(); if (runners.configureCliLock && runnerLockOwned) runners.configureCliLock(null); } catch { /* best effort */ }
     for (const c of clients) { try { c.end(); } catch { /* gone */ } }
     clients.clear(); nativeHosts.clear();
     const closeP = new Promise((r) => server.close(() => r()));

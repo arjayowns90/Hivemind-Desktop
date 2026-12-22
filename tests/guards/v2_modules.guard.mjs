@@ -82,7 +82,9 @@ export async function run(ctx) {
     out.push(verdict("v2_modules:plugin-sandbox-open-gen", p));
   }
 
-  // V2M-04: CLI watcher — failed --help keeps the good snapshot; lock spans install + verify + save; honest status.
+  // V2M-04: CLI watcher — failed --help keeps the good snapshot; ONE shared per-CLI lock (cli_lock.mjs withLock) spans
+  // install + verify + save; honest status. v2.5.0: ONE SEAT_TO_CLI map (gclaude / gemini -> agy), runs and workers
+  // normalized separately, and no await between the runner's final holder() check and its spawn.
   {
     const F = "server/cli_watcher.mjs";
     const cw = src(F);
@@ -90,10 +92,42 @@ export async function run(ctx) {
     const probe = fnBody(cw, /\n\s+async function probeCli\(/);
     if (!/const capabilities = h\.ok \? parseHelpCapabilities\(h\.text\) : null;/.test(probe) || !/if \(!capabilities \|\| !capabilities\.flags\.length\)/.test(probe)) p.push(`${F}: probeCli() must ignore a failed / timed-out / empty --help and keep the last good capabilities`);
     const upd = fnBody(cw, /\n\s+async function updateCli\(/);
-    const dels = upd.match(/updating\.delete\(cliId\)/g) || [];
-    if (dels.length !== 1 || !order(upd, "probeCli(", "updating.delete(cliId)") || !order(upd, "persist()", "updating.delete(cliId)")) p.push(`${F}: updateCli() must hold the per-CLI lock across install, version verification and persist (one finally)`);
+    const locked = fnBody(upd, /lock\.withLock\(cliId, \{ op: "binary-update"/);
+    const lockedBody = (() => { const i = upd.indexOf('lock.withLock(cliId, { op: "binary-update"'); return i < 0 ? "" : upd.slice(i); })();
+    if (!/import \{ createCliLock \} from "\.\/cli_lock\.mjs";/.test(cw) || /\bnew Set\(\)[^\n]*\n?[^\n]*\bupdating\b|\bconst updating = /.test(cw) || /updating\.(?:add|delete|has)\(/.test(cw)) p.push(`${F}: updates must use the shared cli_lock (no closure-private \`updating\` Set)`);
+    if (!locked && !lockedBody) p.push(`${F}: updateCli() must hold cliLock.withLock(cliId, { op: "binary-update" }) across install, version verification and persist`);
+    else if (!order(lockedBody, "runImpl(", "probeCli(cliId, verifyExe)") || !order(lockedBody, "probeCli(cliId, verifyExe)", "persist()")) p.push(`${F}: updateCli() must hold the per-CLI lock across install, version verification and persist (one withLock)`);
     if (!/ok: versionVerified,/.test(upd) || !/installExitOk/.test(upd)) p.push(`${F}: updateCli() must distinguish installExitOk from versionVerified and only report ok for a verified new version`);
     if (!/if \(r\.ok && r\.versionVerified\) updated\.push\(id\);/.test(fnBody(cw, /\n\s+async function autoUpdateTick\(/))) p.push(`${F}: autoUpdateTick() may only count verified upgrades as updated`);
+    // the shared lock: one SEAT_TO_CLI map, runs never filtered by worker status, release in finally
+    const L = "server/cli_lock.mjs";
+    const cl = src(L);
+    const map = /export const SEAT_TO_CLI = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(cl)?.[1] || "";
+    if (!/gclaude: "agy"/.test(map) || !/gemini: "agy"/.test(map) || !/claude: "claude"/.test(map) || !/fable: "claude"/.test(map) || !/codex: "codex"/.test(map)) p.push(`${L}: SEAT_TO_CLI must map claude / fable -> claude, gclaude / gemini / agy -> agy, codex -> codex`);
+    const busy = fnBody(cl, /\n\s+function busy\(\)/);
+    if (!/cliIdsFromWorkers\(read\(getWorkers\)\)/.test(busy) || !/cliIdsFromRuns\(read\(getRuns\)\)/.test(busy) || /cliIdsFromWorkers\([^)]*getRuns/.test(busy)) p.push(`${L}: busy() must normalize workers and listRuns() SEPARATELY (runs have no status field)`);
+    if (/status|ACTIVE_WORKER_STATUSES/.test(fnBody(cl, /export function cliIdsFromRuns\(/))) p.push(`${L}: cliIdsFromRuns() must count EVERY live run (presence means active), never a status filter`);
+    if (!/finally \{\s*got\.release\(\);\s*\}/.test(fnBody(cl, /\n\s+async function withLock\(/))) p.push(`${L}: withLock() must always release in finally`);
+    for (const { rel, text } of ctx.list({ under: "server" })) {
+      if (rel === L || !/\.m?js$/.test(rel)) continue;
+      const t = stripJsComments(text);
+      if (/\bPROVIDER_TO_CLI\b/.test(t) || /gclaude:\s*["']claude["']/.test(t)) p.push(`${rel}: a second provider -> CLI map (SEAT_TO_CLI in ${L} is the only one; gclaude runs on agy)`);
+    }
+    // the runner: wait visibly, then holder() + spawn in ONE synchronous tick
+    const R = "server/runners.mjs";
+    const rn = src(R);
+    const wait = fnBody(rn, /\nasync function spawnWhenCliFree\(/);
+    const hAt = wait.indexOf("cliLock.holder(cli)"); const sAt = wait.indexOf("handle: launch()");
+    if (!/export function configureCliLock\(/.test(rn) || hAt < 0 || sAt < 0 || hAt > sAt || /\bawait\b/.test(wait.slice(hAt, sAt))) p.push(`${R}: spawnWhenCliFree() must re-check cliLock.holder() and spawn in the same tick (no await in between)`);
+    // v2.5.0 (#5 / #6): cancellation + live permission are re-checked in that same tick; waitFree never answers ok to an aborted caller
+    if (!/if \(signal\?\.aborted \|\| isCancelled\?\.\(\)\) return \{ ok: false, reason: "aborted"/.test(wait) || !/const perm = revalidate \? revalidate\(\) : null;/.test(wait)) p.push(`${R}: spawnWhenCliFree() must re-check cancellation and the live permission right before launch`);
+    const wf = fnBody(src("server/cli_lock.mjs"), /async function waitFree\(/);
+    if (!/if \(signal\?\.aborted\) return \{ ok: false, reason: "aborted", holder: holder\(cli\) \};\n\s*return \{ ok: true \};/.test(wf)) p.push("server/cli_lock.mjs: waitFree() must check signal.aborted before every { ok: true }");
+    const sr = fnBody(rn, /export function startRun\(/);
+    if (!/if \(!\(cliLock && runCli && cliLock\.holder\(runCli\)\)\) \{[^\n]*\n\s*let h;\n\s*try \{ h = spawnNow\(null\);/.test(sr) || !/spawnWhenCliFree\(runCli, \(\) => spawnNow\(runId\)/.test(sr)) p.push(`${R}: startRun() must route every CLI spawn through the shared lock (fast path or spawnWhenCliFree)`);
+    const idx = src("server/index.mjs");
+    if (!/createCliLock\(\{ getWorkers: \(\) => store\.state\.workers, getRuns: \(\) => \(runners\.listRuns/.test(idx) || !/runners\.configureCliLock\(cliLock\)/.test(idx) || !/createV2Router\(\{\s*dataDir, store, send, readBody, cliLock,/.test(idx)) p.push("server/index.mjs: ONE cliLock (workers + listRuns) must be shared by the runners and the v2 router");
+    if (!/createCliWatcher\(\{\s*dataDir, cliLock: lock,/.test(src("server/v2_routes.mjs"))) p.push("server/v2_routes.mjs: the CLI watcher must use the shared cliLock");
     out.push(verdict("v2_modules:cli-update-verified", p));
   }
 
