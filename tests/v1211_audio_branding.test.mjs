@@ -38,9 +38,9 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
       assert.ok(toml.includes(`"${f}"`), `feature ${f}`);
     }
   });
-  test("v2.1.6: main = \"Hivemind Desktop\", Browser = \"HmD - Browser\", both the Hivemind icon (v2.4.1: standalone .ico, exe,0 fallback), each its own fixed grouping GUID, writing only what differs", () => {
+  test("v2.1.6 / v2.5.2: main = \"Hivemind Desktop\", Browser = \"Hivemind Browser\", both the Hivemind icon (v2.4.1: standalone .ico, exe,0 fallback), each its own fixed grouping GUID, writing only what differs", () => {
     assert.match(rs, /pub\(crate\) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";/);
-    assert.match(rs, /pub\(crate\) const BROWSER_SESSION_NAME: &str = "HmD - Browser";/);
+    assert.match(rs, /pub\(crate\) const BROWSER_SESSION_NAME: &str = "Hivemind Browser";/);
     assert.match(rs, /format!\("\{\},0", strip_verbatim_prefix\(&exe\.display\(\)\.to_string\(\)\)\)/, "exe,0 fallback without a \\\\?\\ prefix");
     assert.match(rs, /Worker::spawn\(mixer_icon_path\(crate::data_dir\(\)\.as_deref\(\), &exe\)\)/, "v2.4.1: standalone hivemind-mixer.ico first");
     assert.match(rs, /\.SetDisplayName\(&HSTRING::from\(kind\.display_name\(\)\), &ctx\)/);

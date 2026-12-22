@@ -36,10 +36,32 @@ export function voiceClock(ms) {
 const MIN_HOLD_MS = 250;
 const MIC_IDLE_RELEASE_MS = 30_000; // release the mic (Windows mic indicator off) after 30 s idle
 const REALTIME_RETRY_MS = 120_000; // after a failed GPT Voice connect, use Free Local Voice for 2 min before retrying
+/** v2.5.2: post-playback speaker echo tail guard (WASAPI output buffer + room reverb) before reopening the mic. */
+export const SPEAKER_ECHO_TAIL_MS = 550;
 
-/** Pure: audio getUserMedia constraints for a selected inputDeviceId (or default mic when empty). */
-export function audioConstraintsFor(deviceId = "") {
-  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+/**
+ * v2.5.2 (AUD-11): pure derived half-duplex speaker-to-mic echo guard. Speaking state is derived live from active
+ * playback handles (`isPlaying`), so a missed end event can only lose the tail — it can never permanently latch shut.
+ */
+export function createSpeakerEchoGuard({ isPlaying = () => false, tailMs = SPEAKER_ECHO_TAIL_MS, now = () => performance.now() } = {}) {
+  const safeTail = Math.max(0, Number(tailMs) || 0);
+  let cooldownUntil = 0;
+  return {
+    onPlaybackEnd() { cooldownUntil = now() + safeTail; },
+    clearForBargeIn() { cooldownUntil = 0; },
+    isBlocked() { return Boolean(isPlaying()) || now() < cooldownUntil; },
+    remainingMs() { return isPlaying() ? safeTail : Math.max(0, Math.ceil(cooldownUntil - now())); },
+  };
+}
+
+/** Pure: standard WebAudio getUserMedia constraints with echo cancellation, noise suppression, auto gain and mono. */
+export function audioConstraintsFor(deviceId = "", { extended = true } = {}) {
+  const base = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    ...(extended ? { channelCount: 1 } : {}),
+  };
   const id = String(deviceId || "").trim();
   return { audio: id ? { ...base, deviceId: { exact: id } } : base };
 }
@@ -54,7 +76,7 @@ export function isVoicePttBlocked({
   return false;
 }
 
-export function createVoice({ getState = () => ({}), isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, onSpeechState = () => {}, onReadAloudChange = () => {}, composer = null } = {}) {
+export function createVoice({ getState = () => ({}), getActiveThreadId = () => null, ensureThread = null, isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, onSpeechState = () => {}, onReadAloudChange = () => {}, composer = null } = {}) {
   const bar = $("#voiceBar"); const box = $("#composerBox"); const textEl = $("#voiceText"); const stateEl = $("#voiceState"); const timerEl = $("#voiceTimer");
   const waveEl = bar.querySelector(".vb-wave");
   const micBtn = $("#btnVoice"); const chatMicBtn = $("#btnChatVoice"); const dictateBtn = $("#btnDictate"); const muteBtn = $("#voiceMute"); const gearBtn = $("#voiceGear"); const closeBtn = $("#voiceClose");
@@ -85,10 +107,126 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     readAloudId = id; readAloudPhase = phase;
     try { onReadAloudChange(id, phase); } catch { /* ignore */ }
   };
-  let rtApi = "beta"; let realtimeFailedAt = 0;
-  let rec = null; let transcript = ""; let localBusy = false;
+  let rtApi = "beta"; let realtimeFailedAt = 0; let rtThreadId = null; let rtUtteranceThreadId = null;
+  let rec = null; let recThreadId = null; let transcript = ""; let localBusy = false;
+  let voiceGen = 0; let ensuringThread = false;
+  let recPausedForPlayback = false; let echoResumeTimer = 0;
+  const echoGuard = createSpeakerEchoGuard({ isPlaying: () => Boolean(streamer || curAudio || curUtter || audioOut) });
   const localErrors = createLocalErrorPolicy(); // stops hands-free on fatal / 3 consecutive transient errors
   let barOpenAt = 0; let barTimer = 0;
+  const currentThreadId = () => {
+    try { const tid = getActiveThreadId?.(); return typeof tid === "string" && tid.trim() ? tid.trim() : null; } catch { return null; }
+  };
+  let lastKnownThreadId = currentThreadId();
+  async function resolveVoiceThreadId(pinned = null) {
+    const direct = (typeof pinned === "string" && pinned.trim()) ? pinned.trim() : currentThreadId();
+    if (direct) return direct;
+    if (typeof ensureThread !== "function") return null;
+    ensuringThread = true;
+    try {
+      const created = await ensureThread();
+      const id = typeof created === "string" && created.trim() ? created.trim() : null;
+      if (id) {
+        lastKnownThreadId = id;
+        if (pc && !rtThreadId) rtThreadId = id;
+      }
+      return id;
+    } finally {
+      ensuringThread = false;
+    }
+  }
+  /** v2.5.2: isolate Voice sessions across chat switches (null -> id from ensureThread is adopted, not reset). */
+  function onThreadChange(nextTid) {
+    const tid = typeof nextTid === "string" && nextTid.trim() ? nextTid.trim() : null;
+    if (tid === lastKnownThreadId) return;
+    const prev = lastKnownThreadId;
+    lastKnownThreadId = tid;
+    if (prev === null && tid !== null && ensuringThread) {
+      rtThreadId = tid;
+      return;
+    }
+    voiceGen++;
+    recThreadId = handsFree ? null : tid;
+    rtUtteranceThreadId = null;
+    transcript = "";
+    localBusy = false;
+    if (dict) dict.threadId = handsFree ? null : tid;
+    if (speechKind === "voice") stopSpeaking();
+    if (pc) {
+      teardownRealtime();
+      if (handsFree) begin();
+    }
+  }
+  /** v2.5.2: mute / pause active mic capture whenever speakers play (or Queen Bee is thinking in hands-free). */
+  function pauseMicForPlayback() {
+    clearTimeout(echoResumeTimer); echoResumeTimer = 0;
+    if (rec) {
+      recPausedForPlayback = true;
+      transcript = "";
+      const r = rec; rec = null;
+      try { r.abort(); } catch { /* ignore */ }
+    }
+    if (compDict?.sr) {
+      const csr = compDict.sr; compDict.sr = null;
+      try { csr.abort(); } catch { /* ignore */ }
+    }
+    if (dict) {
+      dict.bufs.length = 0; dict.len = 0; dict.heard = false;
+      if (dict.streaming) dict.session = newSession();
+    }
+    if (handsFree && micTrack) micTrack.enabled = false;
+  }
+  /** v2.5.2 (AUD-11): single idempotent reconciler for reopening hands-free mic capture after speech / thinking / tail. */
+  function reconcileMic() {
+    clearTimeout(echoResumeTimer); echoResumeTimer = 0;
+    if (!handsFree) return;
+    if (echoGuard.isBlocked()) {
+      echoResumeTimer = setTimeout(reconcileMic, echoGuard.remainingMs() + 30);
+      return;
+    }
+    if (localBusy || pendingCalls || speechKind) return;
+    if (stream) { for (const t of stream.getAudioTracks()) { if (t.readyState === "live") t.enabled = true; } }
+    if (micTrack && micTrack.readyState === "live") micTrack.enabled = true;
+    if (effectiveMode() === "realtime") {
+      if (pc && dc?.readyState === "open") {
+        sendEvent({ type: "input_audio_buffer.clear" });
+        setStatus("listening", "Listening (hands-free)…");
+        if (stream) startMeter(stream);
+      }
+      return;
+    }
+    if (dict) {
+      dict.bufs.length = 0; dict.len = 0; dict.heard = false;
+      setStatus("listening", `Listening… (${STT_ENGINE_INFO[dict.engine]?.label || "Local Voice"})`);
+      return;
+    }
+    if (recPausedForPlayback && !rec) {
+      recPausedForPlayback = false;
+      try { startLocal(); } catch { /* ignore */ }
+    }
+  }
+  /** v2.5.2: mark playback ended (arming the post-playback echo tail) and reconcile hands-free capture. */
+  function resumeMicAfterEchoTail() {
+    echoGuard.onPlaybackEnd();
+    reconcileMic();
+  }
+  /** Build mic source -> 100 Hz high-pass filter (cuts speaker rumble / fan hum) -> capture node. */
+  function connectMicFilter(ctx, mediaStream, node) {
+    const src = ctx.createMediaStreamSource(mediaStream);
+    let hp = null;
+    if (typeof ctx.createBiquadFilter === "function") {
+      hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 100;
+      hp.Q.value = 0.707;
+      src.connect(hp);
+      hp.connect(node);
+    } else {
+      src.connect(node);
+    }
+    node.connect(ctx.destination);
+    return { src, hp };
+  }
 
   // ------------------------------------------------------------ status + labels
   // v1.2.34: the idle label names the engine that will really speak / listen (GPT Voice, else the local voice engine).
@@ -153,12 +291,21 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (stream && stream.getAudioTracks().some((t) => t.readyState === "live")) return stream;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access is not available here");
     const devId = cfg.inputDeviceId || "";
+    const open = async (id) => {
+      try { return await navigator.mediaDevices.getUserMedia(audioConstraintsFor(id, { extended: true })); }
+      catch (e) {
+        if (e?.name === "OverconstrainedError" || e?.name === "TypeError") {
+          return await navigator.mediaDevices.getUserMedia(audioConstraintsFor(id, { extended: false }));
+        }
+        throw e;
+      }
+    };
     try {
-      stream = await navigator.mediaDevices.getUserMedia(audioConstraintsFor(devId));
+      stream = await open(devId);
     } catch (e) {
-      if (!devId) throw e;
+      if (!devId || e?.name === "NotAllowedError") throw e;
       // Graceful fallback when the saved microphone was unplugged or unavailable
-      stream = await navigator.mediaDevices.getUserMedia(audioConstraintsFor(""));
+      stream = await open("");
       toast("Saved microphone unavailable — using System default", { ms: 2600 });
     }
     return stream;
@@ -205,6 +352,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       if (rms > 0.03) lastLoud = performance.now();
       const step = Math.floor(buf.length / BARS);
       drawBars(bars.map((_, i) => { let p = 0; for (let k = i * step; k < (i + 1) * step; k++) p = Math.max(p, Math.abs(buf[k] - 128) / 128); return p * 2.4 + rms; }));
+      if (state !== "listening" || echoGuard.isBlocked() || localBusy || pendingCalls) lastLoud = performance.now();
       if (handsFree && performance.now() - lastLoud > (cfg.autoMuteSec || 20) * 1000) autoMute();
     };
     raf = requestAnimationFrame(loop);
@@ -233,13 +381,15 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     ? { type: "session.update", session: { type: "realtime", audio: { input: { turn_detection: td } } } }
     : { type: "session.update", session: { turn_detection: td } });
   function teardownRealtime() {
+    const wasAudioOut = audioOut;
     try { dc?.close(); } catch { /* ignore */ }
     try { pc?.getSenders().forEach((sn) => { try { sn.track?.stop(); } catch { /* ignore */ } }); } catch { /* ignore */ }
     try { pc?.close(); } catch { /* ignore */ }
     if (remoteAudio) { try { remoteAudio.srcObject = null; } catch { /* ignore */ } }
     if (remoteTapOff) { remoteTapOff(); remoteTapOff = null; }
-    if (audioOut) notifySpeech("voice", false);
-    pc = null; dc = null; pendingCalls = 0; audioOut = false;
+    pc = null; dc = null; pendingCalls = 0; audioOut = false; rtThreadId = null; rtUtteranceThreadId = null;
+    if (wasAudioOut) { notifySpeech("voice", false); echoGuard.onPlaybackEnd(); }
+    reconcileMic();
   }
   /** GPT Voice failed: release everything and switch to Free Local Voice (retried after REALTIME_RETRY_MS). */
   function fallbackToLocal(reason) {
@@ -248,10 +398,11 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     toast(`GPT Voice unavailable (${reason}) - using Free Local Voice`, { error: true, ms: 4200 });
   }
   async function connectRealtime() {
-    if (pc && dc?.readyState === "open" && pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
+    if (pc && dc?.readyState === "open" && pc.connectionState !== "failed" && pc.connectionState !== "closed" && rtThreadId === currentThreadId()) return;
     if (connecting) return connecting;
     connecting = (async () => {
       teardownRealtime();
+      rtThreadId = currentThreadId();
       const sess = await api("/api/voice/session", {});
       const eph = sess?.client_secret?.value;
       if (!eph) throw new Error("No ephemeral voice session was returned");
@@ -272,8 +423,9 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         if (cs === "failed") { const wasLive = held || handsFree; fallbackToLocal("connection failed"); setStatus("ready"); if (wasLive) startLocal(); }
         else if (cs === "closed") { teardownRealtime(); if (state !== "ready") setStatus("ready"); }
       };
-      dc = pc.createDataChannel("oai-events");
-      dc.onmessage = (e) => { let ev = null; try { ev = JSON.parse(e.data); } catch { return; } onRealtimeEvent(ev); };
+      const myDc = pc.createDataChannel("oai-events");
+      dc = myDc;
+      myDc.onmessage = (e) => { if (dc !== myDc) return; let ev = null; try { ev = JSON.parse(e.data); } catch { return; } onRealtimeEvent(ev, myDc); };
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       const connectUrl = typeof sess.connectUrl === "string" && /^https:\/\/api\.openai\.com\/v1\/realtime/.test(sess.connectUrl)
@@ -295,32 +447,58 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     return connecting;
   }
 
-  async function onRealtimeEvent(ev) {
+  async function onRealtimeEvent(ev, myDc = dc) {
+    if (myDc && dc !== myDc) return;
     switch (ev.type) {
+      case "input_audio_buffer.speech_started":
+        rtUtteranceThreadId = currentThreadId();
+        break;
       case "output_audio_buffer.started": case "response.audio.delta": case "response.output_audio.delta":
-        if (!audioOut) { stopReadAloud(); notifySpeech("voice", true); }
+        if (!audioOut) { stopReadAloud(); notifySpeech("voice", true); pauseMicForPlayback(); }
         audioOut = true; if (state !== "listening") setStatus("speaking"); break;
       case "output_audio_buffer.stopped": case "output_audio_buffer.cleared":
-        audioOut = false; notifySpeech("voice", false); if (state === "speaking" && !pendingCalls) setStatus(handsFree ? "listening" : "ready"); break;
+        audioOut = false; notifySpeech("voice", false);
+        if (state === "speaking" && !pendingCalls) setStatus("ready");
+        if (held) { clearTimeout(echoResumeTimer); echoResumeTimer = 0; echoGuard.clearForBargeIn(); }
+        else resumeMicAfterEchoTail();
+        break;
       case "response.done":
-        if (!audioOut && !pendingCalls && state !== "listening") setStatus(handsFree ? "listening" : "ready"); break;
+        if (!audioOut && !pendingCalls && state !== "listening") {
+          if (handsFree) reconcileMic();
+          else setStatus("ready");
+        }
+        break;
       case "response.audio_transcript.done": case "response.output_audio_transcript.done":
         if (ev.transcript) textEl.textContent = ev.transcript.slice(0, 160); break;
       case "response.function_call_arguments.done": {
+        const callGen = voiceGen;
         pendingCalls++; setStatus("thinking", `Running ${ev.name}…`);
         let output;
-        try { const r = await api("/api/voice/tool", { name: ev.name, arguments: ev.arguments, wait: true }); output = r.result || "Done."; }
+        try {
+          const payload = { name: ev.name, arguments: ev.arguments, wait: true };
+          const tid = await resolveVoiceThreadId(rtUtteranceThreadId);
+          if (ev.name === "send_to_queen" && !tid) {
+            toast("Voice cancelled — chat changed", { ms: 2600 });
+            output = "Cancelled because the chat changed.";
+          } else {
+            if (tid) payload.threadId = tid;
+            const r = await api("/api/voice/tool", payload); output = r.result || "Done.";
+          }
+        }
         catch (e) { output = `That did not work: ${e.message}`; }
-        sendEvent({ type: "conversation.item.create", item: { type: "function_call_output", call_id: ev.call_id, output } });
         pendingCalls = Math.max(0, pendingCalls - 1);
+        if (myDc && dc !== myDc || callGen !== voiceGen) { reconcileMic(); break; }
+        sendEvent({ type: "conversation.item.create", item: { type: "function_call_output", call_id: ev.call_id, output } });
         if (!pendingCalls) sendEvent({ type: "response.create" });
         onActivity();
+        reconcileMic();
         break;
       }
       case "error": {
         const code = ev.error?.code || "";
         if (!/commit_empty|buffer_too_small|response_cancel_not_active/.test(code)) toast(`GPT Voice: ${ev.error?.message || "error"}`, { error: true });
         if (state === "thinking" && !pendingCalls) setStatus("ready");
+        reconcileMic();
         break;
       }
       default: break;
@@ -334,22 +512,33 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (plan.notice) inlineNotice(plan.notice);
     if (plan.engine && plan.engine !== "windows") { startDictation(plan); return; }
     if (!SR) { toast("Speech recognition is not available in this browser", { error: true }); setStatus("ready"); return; }
-    stopSpeaking();
+    recPausedForPlayback = false;
+    stopSpeaking({ forBargeIn: Boolean(held) });
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     transcript = "";
-    rec = new SR();
-    rec.lang = navigator.language || "en-US"; rec.interimResults = true; rec.continuous = handsFree;
-    rec.onresult = (e) => {
+    recThreadId = handsFree ? null : currentThreadId();
+    const r = new SR();
+    rec = r;
+    r.lang = navigator.language || "en-US"; r.interimResults = true; r.continuous = handsFree;
+    r.onresult = (e) => {
+      if (rec !== r) return;
+      // v2.5.2: never capture speaker playback or post-playback room echo
+      if (echoGuard.isBlocked() || recPausedForPlayback || state === "speaking" || state === "thinking" || localBusy || speechKind) return;
+      if (!recThreadId) recThreadId = currentThreadId();
       let interim = "";
       localErrors.onResult();
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) { if (handsFree) submitLocal(t.trim()); else transcript += t; } else interim += t;
+        if (e.results[i].isFinal) {
+          if (handsFree) { const tid = recThreadId || currentThreadId(); recThreadId = null; submitLocal(t.trim(), tid); }
+          else transcript += t;
+        } else interim += t;
       }
       textEl.textContent = (transcript + interim).trim().slice(-160) || "Listening…";
       lastLoud = performance.now();
     };
-    rec.onerror = (e) => {
+    r.onerror = (e) => {
+      if (rec !== r) return;
       const verdict = localErrors.onError(e.error);
       if (verdict.action === "ignore") return;
       if (verdict.action === "stop") {
@@ -360,17 +549,22 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       }
       if (!handsFree && e.error !== "no-speech") toast(`Local voice: ${e.error}`, { error: true });
     };
-    rec.onend = () => {
-      const r = rec; rec = null;
-      if (handsFree && r) { try { startLocal(); } catch { /* ignore */ } return; }
+    r.onend = () => {
+      if (rec !== r) return;
+      rec = null;
+      if (recPausedForPlayback || echoGuard.isBlocked() || state === "speaking" || state === "thinking" || localBusy) return;
+      if (handsFree) { try { startLocal(); } catch { /* ignore */ } return; }
       const text = transcript.trim(); transcript = "";
-      if (text) submitLocal(text); else if (state === "listening") setStatus("ready");
+      const tid = recThreadId || currentThreadId(); recThreadId = null;
+      if (text) submitLocal(text, tid); else if (state === "listening") setStatus("ready");
     };
-    try { rec.start(); } catch (e) { toast(`Local voice: ${e.message}`, { error: true }); setStatus("ready"); return; }
+    try { r.start(); } catch (e) { if (rec === r) rec = null; toast(`Local voice: ${e.message}`, { error: true }); setStatus("ready"); return; }
     setStatus("listening", plan.notice || "Listening…"); // v1.2.34: the fallback notice stays inline until words arrive
     getMic().then((s) => { if (state === "listening" && rec) startMeter(s); else if (!pc) releaseMic(); }).catch(() => { /* meter is optional */ });
   }
   function stopLocal(silent = false) {
+    clearTimeout(echoResumeTimer); echoResumeTimer = 0;
+    recPausedForPlayback = false;
     if (dict) { stopMeter(); stopDictation(silent); releaseMic(); return; } // v1.2.34: audio is already captured
     stopMeter();
     releaseMic(); // the meter's getUserMedia stream is released too (SpeechRecognition owns its own capture)
@@ -409,51 +603,55 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   }
   async function startDictation(plan) {
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
-    stopSpeaking();
-    const d = { engine: plan.engine, streaming: plan.streaming, session: newSession(), bufs: [], len: 0, chain: Promise.resolve(), heard: false, lastVoice: 0, startedAt: performance.now() };
+    stopSpeaking({ forBargeIn: Boolean(held) });
+    const d = { engine: plan.engine, streaming: plan.streaming, session: newSession(), bufs: [], len: 0, chain: Promise.resolve(), heard: false, lastVoice: 0, startedAt: performance.now(), threadId: handsFree ? null : currentThreadId() };
     dict = d;
     setStatus("listening", `Listening… (${STT_ENGINE_INFO[d.engine].label})`);
     let s;
     try { s = await getMic(); } catch (e) { if (dict === d) dict = null; toast(`Dictation: ${e.message}`, { error: true }); setStatus("ready"); return; }
     if (dict !== d) return; // stopped while the mic permission prompt was open
     if (!held && !handsFree) { dict = null; setStatus("ready"); return; } // released before the mic opened
+    for (const t of s.getAudioTracks()) { if (t.readyState === "live") t.enabled = true; }
     try {
       audioCtx = audioCtx && audioCtx.state !== "closed" ? audioCtx : new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
-      d.src = audioCtx.createMediaStreamSource(s);
       d.node = audioCtx.createScriptProcessor(4096, 1, 1);
       d.node.onaudioprocess = (ev) => {
         if (dict !== d) return;
-        // Hands-free: never transcribe Queen Bee's own spoken reply (or talk over her answer while she thinks).
-        if (handsFree && (state === "speaking" || state === "thinking")) { d.heard = false; return; }
+        // v2.5.2: never transcribe Queen Bee's own spoken reply or its post-playback speaker echo tail
+        if (echoGuard.isBlocked() || speechKind || (handsFree && (state === "speaking" || state === "thinking" || localBusy))) {
+          d.bufs.length = 0; d.len = 0; d.heard = false; return;
+        }
         const f = downsample(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate, 16000);
         d.bufs.push(f); d.len += f.length;
         const now = performance.now();
-        if (rms(f) > 0.02) { d.heard = true; d.lastVoice = now; }
+        if (rms(f) > 0.025) { if (!d.heard) d.threadId = currentThreadId(); d.heard = true; d.lastVoice = now; }
         if (d.streaming && d.len >= DICT_FLUSH_SAMPLES) dictFlush(d, false);
         if (!d.streaming && d.len >= DICT_MAX_SAMPLES && !handsFree) { held = false; end(); syncBar(); return; }
         // Hands-free: a pause after speech ends the utterance; keep listening for the next one.
         if (handsFree && d.heard && now - d.lastVoice > HANDS_FREE_GAP_MS) finishUtterance(d, true);
       };
-      d.src.connect(d.node); d.node.connect(audioCtx.destination); // the processor only runs while connected (it outputs silence)
+      const chain = connectMicFilter(audioCtx, s, d.node);
+      d.src = chain.src; d.hp = chain.hp;
     } catch (e) { dict = null; toast(`Dictation: ${e.message}`, { error: true }); setStatus("ready"); return; }
     startMeter(s);
   }
   function detachDictation(d) {
     try { d.node && (d.node.onaudioprocess = null); } catch { /* ignore */ }
     try { d.src?.disconnect(); } catch { /* ignore */ }
+    try { d.hp?.disconnect(); } catch { /* ignore */ }
     try { d.node?.disconnect(); } catch { /* ignore */ }
   }
   /** Send the final push for the current utterance and hand the text to Queen Bee. keepListening: hands-free. */
   async function finishUtterance(d, keepListening) {
-    const segment = { ...d, bufs: d.bufs.splice(0), len: 0 };
-    d.len = 0; d.heard = false; d.session = newSession();
+    const segment = { ...d, bufs: d.bufs.splice(0), len: 0, threadId: d.threadId || currentThreadId() };
+    d.len = 0; d.heard = false; d.threadId = null; d.session = newSession();
     if (!keepListening) { detachDictation(d); if (dict === d) dict = null; }
     if (!segment.bufs.length && !segment.streaming) { if (!keepListening) setStatus("ready"); return; }
     if (!keepListening) setStatus("thinking", "Transcribing…");
     const r = await (d.chain = d.chain.then(async () => { try { return await sttPush(segment, true); } catch (e) { toast(`Dictation: ${e.message}`, { error: true }); return null; } }));
     const text = String(r?.text || "").trim();
-    if (text) submitLocal(text);
+    if (text) submitLocal(text, segment.threadId);
     else if (!keepListening && state !== "speaking") setStatus("ready");
   }
   function stopDictation(silent = false) {
@@ -481,7 +679,8 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       u.onboundary = (e) => { if (curUtter === u && (!e?.name || e.name === "word")) outLevel.pulseWord(Number(e?.charLength) || 0); };
     },
   });
-  function stopSpeaking({ keepFocus = false } = {}) {
+  function stopSpeaking({ keepFocus = false, forNewSpeech = false, forBargeIn = false } = {}) {
+    const wasSpeaking = Boolean(streamer || curAudio || curUtter || audioOut || readAloudId || speechKind);
     speakGen++; // a sentence still awaiting the meter context never starts after a stop
     const st = streamer; streamer = null; st?.cancel(); // aborts every in-flight /api/voice/tts request too
     winSpeaker.cancel();
@@ -491,10 +690,12 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (audioOut) {
       try { sendEvent({ type: "response.cancel" }); sendEvent({ type: "output_audio_buffer.clear" }); } catch { /* ignore */ }
       audioOut = false;
-      if (state === "speaking") setStatus(handsFree ? "listening" : "ready");
     }
+    if (state === "speaking" && !forNewSpeech && !forBargeIn) setStatus("ready");
     if (readAloudId) setReadAloudState(null, null);
     if (!keepFocus) notifySpeech(null, false);
+    if (forBargeIn) { clearTimeout(echoResumeTimer); echoResumeTimer = 0; echoGuard.clearForBargeIn(); }
+    else if (wasSpeaking && !forNewSpeech) resumeMicAfterEchoTail();
   }
   function stopReadAloud() {
     if (!readAloudId && speechKind !== "read_aloud") return;
@@ -533,27 +734,41 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     return { kind: "url", url: URL.createObjectURL(await res.blob()) };
   }
 
-  async function submitLocal(text) {
+  async function submitLocal(text, threadId = null) {
     if (!text || localBusy) return;
+    const gen = voiceGen;
     localBusy = true;
+    if (handsFree) pauseMicForPlayback();
     setStatus("thinking", text.slice(0, 160));
     try {
-      const r = await api("/api/voice/tool", { name: "send_to_queen", arguments: { instruction: text }, wait: true });
+      const tid = await resolveVoiceThreadId(threadId);
+      if (gen !== voiceGen) return;
+      if (!tid) { toast("Voice cancelled — chat changed", { ms: 2600 }); setStatus("ready"); return; }
+      const payload = { name: "send_to_queen", arguments: { instruction: text }, wait: true, threadId: tid };
+      const r = await api("/api/voice/tool", payload);
+      if (gen !== voiceGen) return;
       onActivity();
       speak(r.result || "Done.");
-    } catch (e) { toast(e.message, { error: true }); setStatus("ready"); }
-    finally { localBusy = false; }
+    } catch (e) { if (gen === voiceGen) { toast(e.message, { error: true }); setStatus("ready"); } }
+    finally {
+      if (gen === voiceGen) localBusy = false;
+      reconcileMic();
+    }
   }
   /** Speak a reply with the chosen Voice Engine, sentence by sentence (speechSynthesis for the Windows engine). */
   function speak(text) {
-    stopSpeaking();
-    const idle = () => setStatus(handsFree ? "listening" : "ready");
-    if (ttsMuted) { setStatus(handsFree ? "listening" : "ready", text.slice(0, 160)); return; }
+    stopSpeaking({ forNewSpeech: true });
+    const idle = () => {
+      setStatus("ready");
+      resumeMicAfterEchoTail();
+    };
+    if (ttsMuted) { idle(); textEl.textContent = text.slice(0, 160); return; }
     const plan = ttsPlan();
     if (plan.notice) inlineNotice(plan.notice);
-    if (!plan.engine) { setStatus(handsFree ? "listening" : "ready", text.slice(0, 160)); return; }
+    if (!plan.engine) { idle(); textEl.textContent = text.slice(0, 160); return; }
     let engine = plan.engine;
     const hasWin = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
+    pauseMicForPlayback();
     setStatus("speaking", text.split("\n")[0].slice(0, 160));
     notifySpeech("voice", true);
     // v2.4.3: resume the meter context WHILE sentence 1 synthesizes (never sequentially after it)
@@ -578,7 +793,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         engine = next;
         return "retry";
       },
-      onDone: () => { if (streamer === st) { streamer = null; notifySpeech("voice", false); if (state === "speaking") idle(); } },
+      onDone: () => { if (streamer === st) { streamer = null; notifySpeech("voice", false); if (state === "speaking") setStatus("ready"); resumeMicAfterEchoTail(); } },
     });
     streamer = st;
     st.speakAll(text);
@@ -610,7 +825,8 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     }
     if (!engine) { toast("No text-to-speech voice is available on this system.", { error: true }); return false; }
     // Keep audio focus continuously held across back-to-back Read Aloud switches (prevents Browser tab resume bounce).
-    stopSpeaking({ keepFocus: true });
+    stopSpeaking({ keepFocus: true, forNewSpeech: true });
+    pauseMicForPlayback();
     setReadAloudState(key || "__msg__", "loading");
     notifySpeech("read_aloud", true);
     if (engine !== "windows") outLevel.prepare(); // v2.4.3: concurrent with sentence 1 synthesis
@@ -645,6 +861,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
           streamer = null;
           setReadAloudState(null, null);
           notifySpeech("read_aloud", false);
+          resumeMicAfterEchoTail();
         }
       },
     });
@@ -655,6 +872,8 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
 
   // ------------------------------------------------------------ push-to-talk / toggle
   async function begin() {
+    rtUtteranceThreadId = currentThreadId();
+    stopSpeaking({ forBargeIn: Boolean(held) }); // always stop active speech / Read Aloud before opening the mic
     if (cfg.mode === "realtime" && !cfg.hasOpenAiKey) {
       setStatus("needsKey", `${voiceNow().text}. Add an OpenAI key in Settings › Voice for GPT Voice.`); await new Promise((r) => setTimeout(r, 900));
       if (!held && !handsFree) { setStatus("ready"); return; } // closed (×) or released during the notice
@@ -674,8 +893,9 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
     if (handsFree) setTurnDetection({ type: "server_vad", silence_duration_ms: 600 });
     if (!micTrack || micTrack.readyState !== "live") { fallbackToLocal("microphone unavailable"); setStatus("ready"); if (held || handsFree) startLocal(); return; }
     clearTimeout(idleTimer);
+    if (handsFree) { reconcileMic(); return; }
     micTrack.enabled = true;
-    setStatus("listening", handsFree ? "Listening (hands-free)…" : "Listening… release to send");
+    setStatus("listening", "Listening… release to send");
     startMeter(stream);
   }
   function end() {
@@ -766,6 +986,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   }
   async function startComposeDictate() {
     if (voiceBarOpen({ state, held, handsFree })) close();
+    if (speechKind || streamer || readAloudId) stopSpeaking(); // stop speaker playback while keeping the 550 ms echo tail
     const ta = composerEl(); if (!ta) return;
     const plan = sttPlan();
     if (plan.notice) toast(plan.notice, { ms: 3400 });
@@ -790,7 +1011,7 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       d.sr = r;
       r.lang = navigator.language || "en-US"; r.interimResults = true; r.continuous = true;
       r.onresult = (e) => {
-        if (compDict !== d) return;
+        if (compDict !== d || speechKind || echoGuard.isBlocked()) return;
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const t = e.results[i][0].transcript;
@@ -822,13 +1043,13 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
       if (!compDict && !held && !handsFree && !connecting && state !== "listening") releaseMic();
       return;
     }
+    for (const t of s.getAudioTracks()) { if (t.readyState === "live") t.enabled = true; }
     try {
       audioCtx = audioCtx && audioCtx.state !== "closed" ? audioCtx : new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
-      d.src = audioCtx.createMediaStreamSource(s);
       d.node = audioCtx.createScriptProcessor(4096, 1, 1);
       d.node.onaudioprocess = (ev) => {
-        if (compDict !== d || d.busy) return;
+        if (compDict !== d || d.busy || speechKind || echoGuard.isBlocked()) return;
         const f = downsample(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate, 16000);
         d.bufs.push(f); d.len += f.length;
         if (d.streaming && d.len >= DICT_FLUSH_SAMPLES) {
@@ -842,7 +1063,8 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
         }
         if (!d.streaming && d.len >= DICT_MAX_SAMPLES) stopComposeDictate();
       };
-      d.src.connect(d.node); d.node.connect(audioCtx.destination);
+      const chain = connectMicFilter(audioCtx, s, d.node);
+      d.src = chain.src; d.hp = chain.hp;
     } catch (e) { compDict = null; releaseMic(); syncDictateBtn(); toast(`Dictation: ${e.message}`, { error: true }); }
   }
   /** Stop dictating. Not cancelled: the last words are put in the chat box first. Resolves once the session is closed
@@ -908,5 +1130,5 @@ export function createVoice({ getState = () => ({}), isBlocked = () => false, op
   });
   setStatus("ready"); renderMute(); syncDictateBtn();
 
-  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get firstAudioMs() { return lastFirstAudioMs; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, onThreadChange, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get firstAudioMs() { return lastFirstAudioMs; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

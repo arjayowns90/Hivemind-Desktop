@@ -161,6 +161,8 @@ export function detectCapabilities(text, { attachments = [] } = {}) {
 const BROWSE_URL = String.raw`(?:https?:\/\/[^\s<>"'\x60)\]]+|(?<![\w./@-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{2,5})?(?:\/[^\s<>"'\x60)\]]*)?)`;
 // An explicit "open / browse / preview / inspect / visit ... <url>" (a few filler words allowed between) ...
 const BROWSE_VERB_RE = new RegExp(String.raw`\b(?:open(?:\s+up)?|browse(?:\s+to)?|preview|inspect|visit|load|navigate\s+to|go\s+to|screenshot|take\s+a\s+screenshot\s+of|pull\s+up|show\s+me)\s+(?:(?:the|my|this|our|page|site|website|web\s+page|url|app|dev\s+server|at|on)\s+){0,3}(${BROWSE_URL})`, "gi");
+// ... or "<url> inspect / review / check / look at / open / browse / preview / audit" (URL posted first, verb right after) ...
+const BROWSE_AFTER_URL_RE = new RegExp(String.raw`(${BROWSE_URL})\s+(?:please\s+)?(?:inspect|review|check(?:\s+out)?|look\s+at|open(?:\s+up)?|browse|preview|visit|load|audit|read)\b`, "gi");
 // ... or any URL plus "in the (built-in) browser" / "visually" anywhere in the message.
 const BROWSE_HINT_RE = /\b(?:in\s+(?:the\s+|your\s+|hivemind'?s?\s+)?(?:built[-\s]?in\s+|hivemind\s+|internal\s+)?browser|visually|with\s+the\s+browser)\b/i;
 const BROWSE_ANY_URL_RE = new RegExp(BROWSE_URL, "gi");
@@ -178,6 +180,7 @@ export function detectBrowseIntent(text) {
   const tidy = (u) => String(u || "").replace(/[.,;:!?]+$/, "");
   const ok = (u) => u && !isYoutubeUrl(u) && !NOT_A_PAGE_RE.test(u);
   for (const m of prose.matchAll(BROWSE_VERB_RE)) { const u = tidy(m[1]); if (ok(u)) return { url: u }; }
+  for (const m of prose.matchAll(BROWSE_AFTER_URL_RE)) { const u = tidy(m[1]); if (ok(u)) return { url: u }; }
   if (BROWSE_HINT_RE.test(prose)) for (const m of prose.matchAll(BROWSE_ANY_URL_RE)) { const u = tidy(m[0]); if (ok(u)) return { url: u }; }
   return null;
 }

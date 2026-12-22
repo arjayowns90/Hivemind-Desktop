@@ -1,11 +1,11 @@
 // Mechanism: Audio — Volume Mixer branding is event-driven, non-blocking and touches only our own sessions
-// (docs/DESIGN_RULES.md AUD-01..AUD-10).
+// (docs/DESIGN_RULES.md AUD-01..AUD-11).
 import { blockAfter, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "audio",
   mechanism: "Audio",
-  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors", "audio:anchor-same-device-recovery", "audio:edge-tts-complete", "audio:windows-speech-robust"],
+  rules: ["audio:event-driven-no-poll", "audio:callbacks-only-post", "audio:own-tree-only", "audio:worker-never-panics", "audio:single-source-separate", "audio:output-level-tap-only", "audio:mixer-icon-and-anchors", "audio:anchor-same-device-recovery", "audio:edge-tts-complete", "audio:windows-speech-robust", "audio:mic-reconcile-derived-guard"],
 };
 
 const FILE = "src-tauri/src/audio_branding.rs";
@@ -208,5 +208,23 @@ export async function run(ctx) {
   if (!/createWindowsSpeaker\(\{/.test(voice) || !/isCurrent: \(gen\) => gen === speakGen/.test(voice) || !/return winSpeaker\.speak\(text, speakGen\);/.test(voice)) ws.push("web/voice.js: the Windows voice must speak through createWindowsSpeaker() with speakGen generations");
   if (/e\.error === "interrupted" \|\| e\.error === "canceled" \? resolve\(\)/.test(voice)) ws.push("web/voice.js: the unconditional interrupted -> success handler is back");
   out.push(verdict("audio:windows-speech-robust", ws));
+
+  // AUD-11 (v2.5.2): derived speaker echo guard (no latchable speaking flag) and single reconcileMic() reopen path
+  const eg = [];
+  const guardAt = voice.indexOf("export function createSpeakerEchoGuard(");
+  const guardBody = guardAt >= 0 ? blockAfter(voice, voice.indexOf(") {", guardAt) + 2) : "";
+  if (!guardBody) eg.push("web/voice.js: createSpeakerEchoGuard() is missing");
+  else {
+    if (/\blet\s+speaking\s*=/.test(guardBody) || /\bonPlaybackStart\s*\(/.test(guardBody)) eg.push("web/voice.js: createSpeakerEchoGuard() must derive speaking state from isPlaying() (no latchable speaking boolean or onPlaybackStart)");
+    if (!/Boolean\(isPlaying\(\)\)\s*\|\|\s*now\(\)\s*<\s*cooldownUntil/.test(guardBody)) eg.push("web/voice.js: createSpeakerEchoGuard().isBlocked() must combine isPlaying() and cooldownUntil");
+  }
+  const tdAt = voice.indexOf("function teardownRealtime()");
+  const tdBody = tdAt >= 0 ? blockAfter(voice, voice.indexOf("{", tdAt)) : "";
+  if (!tdBody || !/reconcileMic\(\)/.test(tdBody)) eg.push("web/voice.js: teardownRealtime() must call reconcileMic()");
+  const recMicAt = voice.indexOf("function reconcileMic()");
+  const recMicBody = recMicAt >= 0 ? blockAfter(voice, voice.indexOf("{", recMicAt)) : "";
+  if (!recMicBody || !/if \(!handsFree\) return;/.test(recMicBody) || !/echoGuard\.remainingMs\(\)/.test(recMicBody)) eg.push("web/voice.js: reconcileMic() must guard on handsFree and reschedule using echoGuard.remainingMs()");
+  if ((voice.match(/echoGuard\.isBlocked\(\)/g) || []).length < 5) eg.push("web/voice.js: every capture callback (Windows SR, offline STT, Dictate, meter, reconcileMic) must check echoGuard.isBlocked()");
+  out.push(verdict("audio:mic-reconcile-derived-guard", eg));
   return out;
 }

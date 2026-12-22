@@ -1846,6 +1846,7 @@ function isChoiceReadOnly(t) {
 
 let chatRendered = { threadId: null, count: 0, sigs: [] };
 function renderChat(force = false) {
+  S.voice?.onThreadChange?.(S.threadId || null);
   renderWatchAgent(); // v2.4.1: the pill follows the thread in view
   const list = $("#chatList");
   // v2.4.2 DAT-08: an inactive thread from a compact snapshot holds only a tail; never render (or index) a partial list
@@ -4264,8 +4265,25 @@ S.audioFocus = createAudioFocus({
 });
 
 // ---- Voice agent: Hold-to-talk strip + top-bar mic (OpenAI Realtime or the free local fallback)
+async function ensureVoiceThread() {
+  if (S.threadId) return S.threadId;
+  const origin = S.threadId || null;
+  const t = await api("/api/threads", { projectId: currentProjectId() || undefined, title: "New chat" });
+  if ((S.threadId || null) !== origin) {
+    api(`/api/threads/${t.id}`, undefined, "DELETE").catch(() => {});
+    return null;
+  }
+  enterThreadDraft(t.id);
+  S.threadId = t.id;
+  S.newChatReady = false;
+  localStorage.setItem("hmd_thread", t.id);
+  refreshState();
+  return t.id;
+}
 const voice = createVoice({
   getState: () => S.st || {},
+  getActiveThreadId: () => S.threadId || null,
+  ensureThread: ensureVoiceThread,
   isBlocked: () => isVoicePttBlocked({
     chatVisible: dock.isVisible("chat"),
     modalOpen: settings.isOpen || !$("#modalBack").hidden || Boolean(document.querySelector(".modal-overlay")),
@@ -4303,7 +4321,7 @@ function checkAutoReadAloud() {
   if (!id || S.autoReadSeen.has(id)) return;
   for (const m of msgs) { const mid = String(m?.id || ""); if (mid) S.autoReadSeen.add(mid); }
   const fresh = !Number(newest?.at) || (Date.now() - Number(newest.at) < 20_000);
-  if (fresh && S.st?.settings?.voice?.autoReadAloud === true && !S.voice?.open && newest?.text) {
+  if (fresh && S.st?.settings?.voice?.autoReadAloud === true && !S.voice?.open && !S.voice?.dictating && newest?.text) {
     S.voice?.readAloud(id, msgText(newest));
   }
 }

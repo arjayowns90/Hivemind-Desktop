@@ -2478,7 +2478,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
 }
 
 /// Tell the Volume Mixer brander which WebView2 browser process runs the Browser environment, so this tab's audio
-/// shows as "HmD - Browser" on its own slider instead of mixing with the main app's "Hivemind Desktop" audio.
+/// shows as "Hivemind Browser" on its own slider instead of mixing with the main app's "Hivemind Desktop" audio.
 #[cfg(windows)]
 fn note_audio_owner(view: &Webview) {
     let _ = with_core(view, |_, core| {

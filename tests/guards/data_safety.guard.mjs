@@ -204,6 +204,24 @@ export async function run(ctx) {
   if (openFn == null || !/loadNotes\(\)/.test(openFn)) scope.push("web/app.js: openThread() must re-run loadNotes() so another project's notes.md banner clears");
   const termRoute = (() => { const i = idx.indexOf('p === "/api/terminal/start"'); return i < 0 ? "" : idx.slice(i, idx.indexOf("if (m === ", i + 30)); })();
   if (!/noProject/.test(termRoute) || !/searchParams\.has\("projectId"\)/.test(termRoute) || !/homeDir/.test(termRoute)) scope.push("server/index.mjs: POST /api/terminal/start must start an explicit empty projectId / noProject request in homeDir, not the active project");
+  // v2.5.2 (CTX-02): voice + standalone chat isolation on the server
+  const voiceSrv = stripJsComments(ctx.text("server/voice.mjs") || "");
+  const orchClean = stripJsComments(ctx.text("server/orchestrator.mjs") || "");
+  const fnBodyAfter = (src, sig) => { const i = src.indexOf(sig); if (i < 0) return ""; const o = src.indexOf(") {", i); return o < 0 ? "" : blockAfter(src, o + 2); };
+  if (/\bvoiceThread\s*\(/.test(voiceSrv)) scope.push("server/voice.mjs: voiceThread() fallback must not return (send_to_queen requires an explicit threadId)");
+  const sendToQueenFn = fnBodyAfter(voiceSrv, "async function sendToQueen(");
+  if (!sendToQueenFn || !/httpError\(400,/.test(sendToQueenFn) || !/httpError\(404,/.test(sendToQueenFn) || /activeProjectId/.test(sendToQueenFn)) scope.push("server/voice.mjs: sendToQueen() must require a valid threadId (400/404) and never read activeProjectId");
+  const hiveStatusFn = fnBodyAfter(voiceSrv, "async function hiveStatus(");
+  if (!hiveStatusFn || /activeProjectId/.test(hiveStatusFn)) scope.push("server/voice.mjs: hiveStatus() must scope to the open thread, never store.state.activeProjectId");
+  const handoffBlock = (() => { const i = idx.indexOf("if (body.handoffNotes === true)"); return i < 0 ? "" : blockAfter(idx, idx.indexOf("{", i)); })();
+  if (!handoffBlock || /activeProjectId/.test(handoffBlock)) scope.push("server/index.mjs: handoffNotes must use th.projectId only, never store.state.activeProjectId");
+  const projForFn = fnBodyAfter(orchClean, "  projectFor(thread)");
+  if (!projForFn || !/if \(!thread\) return null;/.test(projForFn) || /activeProjectId/.test(projForFn)) scope.push("server/orchestrator.mjs: projectFor(null) must return null and never fall back to activeProjectId");
+  const runProvFn = fnBodyAfter(orchClean, "  async runProvider(");
+  if (!runProvFn || !/if \(!cwd\) throw new Error\(/.test(runProvFn)) scope.push("server/orchestrator.mjs: runProvider() must throw when cwd is empty");
+  const launchWFn = fnBodyAfter(orchClean, "  launchWorker(item,");
+  const steerWFn = fnBodyAfter(orchClean, "  runSteered(item,");
+  if (!/this\.standaloneCwd\(threadId\)/.test(launchWFn) || !/this\.standaloneCwd\(threadId\)/.test(steerWFn)) scope.push("server/orchestrator.mjs: launchWorker() and runSteered() must fall back to this.standaloneCwd(threadId), never undefined/process.cwd()");
   out.push(verdict("data_safety:project-scoped-drafts", scope));
 
   // DAT-06: routine SQLite saves write only the changed rows; writeFullState() is reached only through save()

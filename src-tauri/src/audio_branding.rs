@@ -11,7 +11,7 @@
 //! them by its own default rules. Fix: classify each session by the WebView2 environment that owns it.
 //! * Browser tabs report their WebView2 `BrowserProcessId` (`note_browser_process`), stored with its creation time
 //!   so a recycled PID can never match. A session whose parent chain reaches that process is the Browser:
-//!   "HmD - Browser" + `BROWSER_GROUP`. Every other session in our tree (main UI, popouts, backend voice) is
+//!   "Hivemind Browser" + `BROWSER_GROUP`. Every other session in our tree (main UI, popouts, backend voice) is
 //!   "Hivemind Desktop" + `MAIN_GROUP`. Both use the Hivemind exe icon (`<exe>,0`).
 //! * The grouping GUIDs are fixed, so audio-service processes that are re-created later rejoin the same slider.
 //!
@@ -32,7 +32,7 @@
 //!   `OnGroupingParamChanged` only post `Msg::Rebrand` so the worker puts our brand back. Watches are unregistered
 //!   on `OnSessionDisconnected` / expiry and in `Brander::drop`.
 //! * Two silent anchor sessions (an `IAudioClient` per slider on the default render endpoint, initialized but NEVER
-//!   started: zero CPU, zero audio) keep BOTH "Hivemind Desktop" and "HmD - Browser" visible in the mixer at all times.
+//!   started: zero CPU, zero audio) keep BOTH "Hivemind Desktop" and "Hivemind Browser" visible in the mixer at all times.
 //!
 //! COM callbacks only post a message to the worker channel, so they never block audiosrv or the UI thread.
 //! Every failure is swallowed. If there is no audio endpoint, the worker idles until a device appears.
@@ -43,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 /// The label the main app's audio sessions show in the Windows Volume Mixer.
 pub(crate) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";
 /// The label the native Browser tabs' audio sessions show in the Windows Volume Mixer.
-pub(crate) const BROWSER_SESSION_NAME: &str = "HmD - Browser";
+pub(crate) const BROWSER_SESSION_NAME: &str = "Hivemind Browser";
 /// Fixed `SetGroupingParam` GUID for the main app: every main-app session (current and future) shares one slider.
 pub(crate) const MAIN_GROUP: u128 = 0x9b3f6c2e_51d4_4a8e_b7c1_6e2d0f4a8c11;
 /// Fixed `SetGroupingParam` GUID for the Browser tabs. MUST differ from `MAIN_GROUP` (separate slider).
@@ -467,7 +467,7 @@ mod imp {
     }
 
     /// Record a native Browser tab's WebView2 browser process (`ICoreWebView2::BrowserProcessId`). Its audio
-    /// service is then branded "HmD - Browser". A new entry makes the worker rescan, so a session that was branded
+    /// service is then branded "Hivemind Browser". A new entry makes the worker rescan, so a session that was branded
     /// as the main app before this report moves to the Browser slider right away. Cheap and non-blocking.
     pub(crate) fn note_browser_process(pid: u32) {
         if pid == 0 || pid == std::process::id() {
@@ -909,7 +909,7 @@ mod imp {
         }
 
         /// v2.4.1: with an audio endpoint, both silent anchors appear in OUR process as "Hivemind Desktop" /
-        /// "HmD - Browser" with their own grouping GUIDs and the standalone icon, never started (state Inactive = 0),
+        /// "Hivemind Browser" with their own grouping GUIDs and the standalone icon, never started (state Inactive = 0),
         /// and the worker tears down cleanly. (Windows keeps a released inactive session listed for the rest of the
         /// process's life, which is harmless.) Without any render endpoint there is nothing to anchor (skipped).
         #[test]
@@ -1186,9 +1186,9 @@ mod tests {
     #[test]
     fn main_and_browser_sliders_have_fixed_distinct_names_and_grouping_guids() {
         assert_eq!(AUDIO_SESSION_NAME, "Hivemind Desktop");
-        assert_eq!(BROWSER_SESSION_NAME, "HmD - Browser");
+        assert_eq!(BROWSER_SESSION_NAME, "Hivemind Browser");
         assert_eq!(SessionKind::Main.display_name(), "Hivemind Desktop");
-        assert_eq!(SessionKind::Browser.display_name(), "HmD - Browser");
+        assert_eq!(SessionKind::Browser.display_name(), "Hivemind Browser");
         assert_eq!(SessionKind::Main.grouping(), MAIN_GROUP);
         assert_eq!(SessionKind::Browser.grouping(), BROWSER_GROUP);
         assert_ne!(MAIN_GROUP, BROWSER_GROUP, "main and Browser audio must be separate sliders");

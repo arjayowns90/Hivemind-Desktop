@@ -20,6 +20,7 @@ function fakeVoiceStore() {
     state,
     getProtocol: () => "normal",
     addThread: ({ projectId, title }) => { const t = { id: `t${++n}`, projectId: projectId || null, title, updatedAt: Date.now() }; state.threads.push(t); state.messages[t.id] = []; return t; },
+    getThread: (tid) => state.threads.find((t) => t.id === tid) || null,
     addMessage: (tid, m) => { const msg = { id: `m${++n}`, ...m }; state.messages[tid].push(msg); return msg; },
     getMessages: (tid) => state.messages[tid] || [],
   };
@@ -94,15 +95,16 @@ describe("R2-C. voice + prompt suggest + updater: semver pre-release/build compa
 
   test("voice send_to_queen answers at once when the Queen turn is rejected (no 90 s 'still thinking' spin)", { timeout: 5000 }, async () => {
     const store = fakeVoiceStore();
+    const th = store.addThread({ title: "Voice test" });
     const orchestrator = { handleMessage: async () => { throw new Error("Resolve the pending plan first"); } };
     const v = createVoiceService({ store, keystore: { status: () => ({}) }, orchestrator, endNow: async () => ({}), pollMs: 10 });
     const t0 = Date.now();
-    const r = await v.runTool({ name: "send_to_queen", arguments: { instruction: "status please" } });
+    const r = await v.runTool({ name: "send_to_queen", arguments: { instruction: "status please" }, threadId: th.id });
     assert.ok(Date.now() - t0 < 2000);
     assert.equal(r.ok, false); assert.notEqual(r.pending, true);
     assert.match(r.result, /could not answer: Resolve the pending plan first/);
     const sync = createVoiceService({ store, keystore: { status: () => ({}) }, orchestrator: { handleMessage: () => { throw new Error("boom"); } }, endNow: async () => ({}), pollMs: 10 });
-    const s = await sync.runTool({ name: "send_to_queen", arguments: { instruction: "again" } });
+    const s = await sync.runTool({ name: "send_to_queen", arguments: { instruction: "again" }, threadId: th.id });
     assert.equal(s.ok, false); assert.match(s.result, /boom/);
   });
 

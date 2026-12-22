@@ -224,7 +224,7 @@ describe("2. true CLI session continuity", () => {
     assert.equal(JSON.stringify(msgs(s, thread.id)), before, "the imported thread got nothing");
     assert.equal(s.app.store.getThread(r.threadId).importedFrom, undefined); assert.equal(s.app.store.getThread(r.threadId).projectId, null);
     const gone = s.app.store.importThread({ title: "gone", importedFrom: "claude", importedKey: "claude:gone", importedCwd: path.join(tmpRoot, "does-not-exist"), messages: [{ role: "user", text: "x" }] }).thread;
-    assert.equal(s.app.orchestrator.projectFor(gone).path, proj.path, "a vanished importedCwd falls back to the active project");
+    assert.equal(s.app.orchestrator.projectFor(gone), null, "a vanished importedCwd with no project stays isolated (never inherits another active project)");
   });
 });
 

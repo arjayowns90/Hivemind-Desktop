@@ -476,6 +476,12 @@ describe("permanent guard suite", () => {
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "return idx < 0 ? 999 : idx; };", "return idx; };")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/cli_plugins.mjs", "reach: computeReach(inst ? { kind: \"plugin\", cli } : null, { homeDir }) };", "reach: { claude: \"native\", agy: \"none\", codex: \"none\" } };")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "fileSha256(c) === srcHash", "fs.existsSync(c)")],
+    // v2.5.2 CTX-02 + AUD-11: voice threadId isolation, standalone per-thread cwd, derived echo guard & reconcileMic
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "server/voice.mjs", "if (!rawThreadId) throw httpError(400, \"send_to_queen needs a threadId\");", "if (!rawThreadId) thread = voiceThread();")],
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "server/orchestrator.mjs", "if (!thread) return null;", "if (!thread) return byId(this.store.state?.activeProjectId);")],
+    ["data_safety:project-scoped-drafts", (f) => edit(f, "server/orchestrator.mjs", "const runCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);", "const runCwd = item.reviewCwd || worktree?.cwd || project?.path;")],
+    ["audio:mic-reconcile-derived-guard", (f) => edit(f, "web/voice.js", "let cooldownUntil = 0;", "let speaking = false;\n  let cooldownUntil = 0;")],
+    ["audio:mic-reconcile-derived-guard", (f) => edit(f, "web/voice.js", "if (wasAudioOut) { notifySpeech(\"voice\", false); echoGuard.onPlaybackEnd(); }\n    reconcileMic();", "if (wasAudioOut) notifySpeech(\"voice\", false);")],
   ];
   // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
   const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();

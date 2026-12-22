@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.5.2
+
+**Voice chat isolation & speaker-echo protection**
+- **Voice stays in the open chat.** Voice messages always go to the chat you have open; with no chat open, a new one is created first. The old shared "Voice" thread is no longer used. Switching chats starts a fresh GPT Voice session. Voice into an imported (read-only) or busy chat is declined with a spoken reason.
+- **Standalone chats are isolated.** A chat with no project gets no project header, no other-chat index and its own private working folder; bees never run in Hivemind's own folder.
+- **Half-duplex echo guard.** While Hivemind speaks, and for 550 ms after, hands-free and Dictate capture is paused; Push-to-Talk still interrupts at once. This covers Hivemind's own speech only, not audio from other apps. Auto-mute no longer fires while Queen Bee is thinking or speaking.
+- **Built-in signed-in Browser discovery & URL-first inspect.** Posting a URL before the verb (e.g. `https://github.com/... inspect this`) now triggers the built-in signed-in Browser auto-browse, and Queen Bee plus shell-capable bees are now explicitly told how to use `HIVEMIND_BROWSER_CLI` so they can inspect signed-in/private pages instead of claiming Hivemind has no browser.
+- **Volume Mixer label.** The Browser audio session is now named "Hivemind Browser" in the classic Volume Mixer and other mixers that honour session names. Xbox Game Bar still lists these sessions as `msedgewebview2`; this release does not change that.
+
 ## v2.5.1
 
 **Opus 5.6 Stability & Hardening Release (15 Surgical Fixes + 11 Astra Pre-Ship Sweep Catches)**

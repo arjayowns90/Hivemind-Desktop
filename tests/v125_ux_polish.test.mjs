@@ -56,7 +56,7 @@ describe("v1.2.5 Queen Bee workspace thread index", () => {
     assert.match(buildQueenContext({ protocol: "normal", routerState: { providers: {}, order: [] } }), /no project is selected/);
   });
 
-  test("end to end: the Queen prompt carries the index, and an unbound thread runs in the ACTIVE project's real path", async () => {
+  test("end to end: project chats carry the workspace index + project cwd, while standalone New Chats stay isolated with zero context", async () => {
     const d = fs.mkdtempSync(path.join(tmpRoot, "orch-"));
     const store = new StateStore({ dataDir: d, swarmStatePath: path.join(d, "shared.json") });
     store.setProtocol("end_now");
@@ -64,7 +64,8 @@ describe("v1.2.5 Queen Bee workspace thread index", () => {
     const proj = store.addProject({ name: "nova", path: projDir });
     const other = store.addThread({ projectId: proj.id, title: "Earlier design chat" });
     store.state.messages[other.id].push({ role: "user", text: "SECRET-BODY-TEXT never in the index", at: 1 });
-    const th = store.addThread({ title: "Unbound chat" }); // no projectId: falls back to the active project
+    const th = store.addThread({ projectId: proj.id, title: "Project chat" });
+    const standalone = store.addThread({ title: "New chat" }); // standalone: zero project / zero other-chat context (v2.5.2)
     const providers = { fable: { id: "fable", runner: "claude", tier: "flagship", capabilities: ["queen", "plan", "review"], queenOnly: true, readOnly: true, quotaGroup: "claude", defaultPrio: "burn", available: true } };
     const calls = [];
     const orch = new Orchestrator({
@@ -73,14 +74,22 @@ describe("v1.2.5 Queen Bee workspace thread index", () => {
       runners: { startRun: ({ provider, prompt, cwd }) => { calls.push({ id: provider.id, prompt, cwd }); return { runId: "q", pid: null, promise: Promise.resolve({ ok: true, text: "REPLY_TO_USER:\nYes.", steps: [], providerId: provider.id }) }; } },
     });
     assert.equal(orch.projectFor(th)?.path, projDir);
+    assert.equal(orch.projectFor(standalone), null, "standalone New Chat never inherits activeProjectId");
     await orch.handleMessage(th.id, "can you see my threads from other chats?");
     const q = calls.find((c) => c.id === "fable");
     assert.ok(q, "Queen ran");
-    assert.equal(q.cwd, projDir, "the exact active project path is the Queen's cwd");
+    assert.equal(q.cwd, projDir, "the exact project path is the Queen's cwd");
     assert.match(q.prompt, /## Available workspace threads/);
     assert.ok(q.prompt.includes(`"Earlier design chat" · Hivemind · 1 msg`) && q.prompt.includes(`id ${other.id}`));
     assert.ok(!q.prompt.includes("SECRET-BODY-TEXT"), "other threads' message text never reaches the prompt");
     assert.match(q.prompt, new RegExp(`cwd = ${projDir.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`));
+    calls.length = 0;
+    await orch.handleMessage(standalone.id, "Hello, how's it going?");
+    const qs = calls.find((c) => c.id === "fable");
+    assert.ok(qs, "Queen ran on standalone chat");
+    assert.notEqual(qs.cwd, projDir, "standalone chat never runs inside active project folder");
+    assert.doesNotMatch(qs.prompt, /## Available workspace threads/, "standalone chat gets zero other-chat index");
+    assert.doesNotMatch(qs.prompt, /Active project:/, "standalone chat gets zero active-project header");
   });
 });
 

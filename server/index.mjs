@@ -2189,7 +2189,10 @@ export async function startServer({
         const tid = mm[1];
         const activeW = (store.state?.workers || []).some((w) => w?.threadId === tid && (w.status === "working" || w.status === "queued" || w.status === "starting"));
         if (orchestrator.isThreadBusy(tid) || activeW) return send(res, 409, { error: "Stop the running work on this thread before deleting it." });
-        return send(res, 200, store.deleteThread(tid));
+        const deleted = store.deleteThread(tid);
+        // v2.5.2: remove the empty per-thread standalone working folder if unused (non-recursive: never deletes files a chat wrote).
+        if (dataDir && /^[\w-]+$/.test(tid)) { try { fs.rmdirSync(path.join(dataDir, "standalone-cwd", tid)); } catch { /* absent or non-empty */ } }
+        return send(res, 200, deleted);
       }
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/compacted-archive$/))) {
         // v2.4.2 (DAT-01): ALL snapshots from the append-only compacted_archives table (never a capped tail)
@@ -2320,7 +2323,7 @@ export async function startServer({
         if (body.handoffNotes === true) {
           if (draftToNotes) return send(res, 400, { error: "handoffNotes and draftToNotes cannot be combined" });
           const th = store.getThread(mm[1]);
-          const pr = th.projectId ? store.getProject(th.projectId) : (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null);
+          const pr = th.projectId ? store.getProject(th.projectId) : null;
           if (!pr) return send(res, 400, { error: "hand-off needs a project" });
           const notes = readNotesForHandoff(pr.path);
           if (notes == null) return send(res, 404, { error: "notes.md not found in this project" });

@@ -199,17 +199,19 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
 
   // ---------------------------------------------------------------- tools
 
-  function voiceThread() {
-    const pid = store.state.activeProjectId || null;
-    const t = store.state.threads.filter((x) => x.title === "Voice" && (x.projectId || null) === pid).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    return t || store.addThread({ projectId: pid || undefined, title: "Voice" });
-  }
-
-  async function sendToQueen(args, { wait = true, waitMs = 90_000 } = {}) {
+  async function sendToQueen(args, { wait = true, waitMs = 90_000, threadId = null } = {}) {
     const instruction = typeof args.instruction === "string" ? args.instruction.trim() : "";
     if (!instruction) throw httpError(400, "send_to_queen needs an instruction");
     if (instruction.length > 4000) throw httpError(400, "instruction too long (max 4000 characters)");
-    const thread = voiceThread();
+    // v2.5.2 (CTX-02): require an explicit valid threadId; never fall back to a stale project Voice thread.
+    const rawThreadId = typeof threadId === "string" ? threadId.trim() : "";
+    if (!rawThreadId) throw httpError(400, "send_to_queen needs a threadId");
+    const thread = store.getThread(rawThreadId);
+    if (!thread) throw httpError(404, "unknown thread");
+    if (thread.importedFrom) throw httpError(409, "imported chat is read-only — reply by text once to continue it");
+    if (orchestrator.updateHold || orchestrator.isThreadBusy?.(thread.id) || orchestrator.messageQueues?.get?.(thread.id)?.length) {
+      throw httpError(409, "this chat already has a running turn — wait a moment or send by text to queue it");
+    }
     const msg = store.addMessage(thread.id, { role: "user", text: instruction, meta: { voice: true } });
     // v1.2.26 audit R2: a rejected turn (e.g. "Resolve the pending plan first", unknown thread) posts no reply message,
     // so the poll below spun for the full 90 s and then claimed Queen Bee was "still thinking". Remember the failure
@@ -218,12 +220,12 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     try {
       Promise.resolve(orchestrator.handleMessage(thread.id, instruction)).catch((e) => { failed = e || new Error("failed"); emit("error", { threadId: thread.id, error: String(e?.message || e) }); });
     } catch (e) { failed = e || new Error("failed"); emit("error", { threadId: thread.id, error: String(e?.message || e) }); }
-    if (!wait) return { result: "Sent to Queen Bee. Her reply will appear in the Voice chat thread.", threadId: thread.id };
+    if (!wait) return { result: "Sent to Queen Bee. Her reply will appear in this chat.", threadId: thread.id };
     const t0 = Date.now();
     for (;;) {
       const msgs = store.getMessages(thread.id);
       const i = msgs.findIndex((m) => m.id === msg.id);
-      // v1.2.6: a Voice thread pinned to a Direct model answers with a direct reply (role "direct", or a worker
+      // v1.2.6: a thread pinned to a Direct model answers with a direct reply (role "direct", or a worker
       // message flagged meta.direct) instead of a Queen reply.
       const isDirect = (m) => m.role === "direct" || (m.role === "worker" && m.meta?.direct === true);
       const reply = msgs.slice(i + 1).find((m) => m.role === "queen" || isDirect(m) || m.role === "system");
@@ -236,18 +238,20 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
         const why = redactSecrets(String(failed?.message || failed), []).slice(0, 300);
         return { result: `Queen Bee could not answer: ${plainSpeech(why)}`, reply: "", error: why, threadId: thread.id, ok: false };
       }
-      if (Date.now() - t0 > waitMs) return { result: "Queen Bee is still thinking. Her reply will appear in the Voice chat thread.", threadId: thread.id, pending: true };
+      if (Date.now() - t0 > waitMs) return { result: "Queen Bee is still thinking. Her reply will appear in this chat.", threadId: thread.id, pending: true };
       await new Promise((r) => setTimeout(r, pollMs));
     }
   }
 
-  async function hiveStatus() {
+  async function hiveStatus({ threadId = null } = {}) {
     const protocol = store.getProtocol();
     const workers = (store.state.workers || []).filter((w) => w.status === "working" && w.role !== "queen");
     const slots = orchestrator.workerSlots?.() || { queued: 0, max: 0 };
-    const proj = store.state.projects.find((p) => p.id === store.state.activeProjectId);
+    const rawTid = typeof threadId === "string" ? threadId.trim() : "";
+    const thr = rawTid ? store.getThread?.(rawTid) || null : null;
+    const proj = thr ? (orchestrator.projectFor?.(thr) ?? (thr.projectId ? store.getProject?.(thr.projectId) || null : null)) : null;
     const parts = [`Protocol is ${PROTOCOL_LABEL[protocol] || protocol}.`];
-    parts.push(proj ? `Active project: ${proj.name}.` : "No project is selected.");
+    parts.push(proj?.name ? `Project: ${proj.name}.` : "This chat has no project.");
     parts.push(workers.length ? `${workers.length} worker${workers.length === 1 ? " is" : "s are"} running${workers.length <= 4 ? `: ${workers.map((w) => w.providerId || "worker").join(", ")}` : ""}.` : "No workers are running.");
     if (slots.queued) parts.push(`${slots.queued} more ${slots.queued === 1 ? "is" : "are"} queued.`);
     let usage = [];
@@ -299,12 +303,13 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
   }
 
   /** Execute one whitelisted tool call. Returns { ok, name, result (plain English), ... }. */
-  async function runTool({ name, arguments: rawArgs, args: altArgs, wait } = {}) {
+  async function runTool({ name, arguments: rawArgs, args: altArgs, wait, threadId } = {}) {
     if (!VOICE_TOOL_NAMES.includes(name)) throw httpError(400, `unknown voice tool (allowed: ${VOICE_TOOL_NAMES.join(", ")})`);
     const args = parseToolArgs(rawArgs ?? altArgs);
     let r;
-    if (name === "send_to_queen") r = await sendToQueen(args, { wait: wait !== false });
-    else if (name === "get_hive_status") r = await hiveStatus();
+    const tid = typeof threadId === "string" ? threadId : null;
+    if (name === "send_to_queen") r = await sendToQueen(args, { wait: wait !== false, threadId: tid });
+    else if (name === "get_hive_status") r = await hiveStatus({ threadId: tid });
     else if (name === "set_protocol") r = await setProtocol(args);
     else r = await switchProject(args);
     return { ok: r.ok !== false, name, ...r };

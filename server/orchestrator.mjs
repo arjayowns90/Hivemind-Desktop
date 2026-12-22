@@ -297,6 +297,7 @@ const DELEGATION_RULES = [
   "At most settings.safety.maxParallelWorkers workers run at once (extra items queue), and only localMaxConcurrent local-model inferences.",
   "Hardware anti-lockup guards are enforced in code: new workers queue while free RAM < minFreeRamGb, heavy (build / test / \"heavy\": true) items wait while CPU > maxCpuPct, and only local models and real GPU jobs (\"gpu\": true: Unreal / UE5 cooks, Blender, local LLM inference, CUDA / PyTorch training, ComfyUI / Stable Diffusion, NVENC encodes) wait while GPU or VRAM is above maxGpuPct / maxVramPct, so a game using the GPU never pauses coding / build / test bees. Only one heavy item runs at a time. Workers launch one by one (staggered), each after a fresh free-RAM read.",
   "Speed & focus: for small or medium scoped fixes and features (1-8 files), dispatch ONE coding bee directly without a scout so files are only read once; instruct workers to batch parallel reads/edits and run ONLY targeted tests for changed files (never the full test suite or headless-browser screenshot scripts unless the user explicitly asked). On routine build / bump / push / ship turns after tests already passed, dispatch ONE build-and-ship bee directly and tell it NOT to re-run already-passed test suites.",
+  "Built-in signed-in Browser: Hivemind Desktop has a built-in signed-in WebView2 Browser that shell-capable bees (readOnly: false) can drive via \"$HIVEMIND_BROWSER_NODE\" \"$HIVEMIND_BROWSER_CLI\" (navigate <url>, snapshot, click, type, press_key, scroll, wait), with Hivemind's own per-site approval prompts. When the user asks to inspect a private/signed-in page (like a private GitHub repo or logged-in web app) that public APIs return 404 for, dispatch a bee with readOnly: false to open it via HIVEMIND_BROWSER_CLI (or gh/git if appropriate) — NEVER claim Hivemind has no browser or cannot reach the user's signed-in browser session.",
   "Professional fix standard: always instruct coding bees to fix the true root cause cleanly (never a quick band-aid, hack or short-term workaround) and add a fast targeted regression or guard test for every bug fix so the mistake cannot return.",
 ];
 
@@ -1737,7 +1738,7 @@ export class Orchestrator {
   draftTarget(threadId, text) {
     const thread = this.store.getThread(threadId);
     if (!thread) throw Object.assign(new Error("unknown thread"), { status: 404 });
-    const project = thread.projectId ? this.store.getProject(thread.projectId) : (this.store.state?.activeProjectId ? this.store.getProject(this.store.state.activeProjectId) : null);
+    const project = this.projectFor(thread);
     if (!project?.path) throw Object.assign(new Error("Draft to notes.md needs a project (select one first)"), { status: 400 });
     const slash = parseSlash(text);
     // v1.2.6: no one-shot slash -> the thread's pinned Direct model drafts the note (exact CLI + model + effort)
@@ -1828,6 +1829,7 @@ export class Orchestrator {
    * never leave NORMAL protocol permanently "one worker busy".
    */
   async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null }) {
+    if (!cwd) throw new Error("run needs a working folder");
     // v1.2.15 sticky Stop: a user-stopped worker is never (re)started - this is the last launch point every path shares
     // (first launch, steer follow-up / interrupt relaunch, resume fallback, Direct chat, Queen run).
     if (this.userStopped.has(workerId)) {
@@ -2109,7 +2111,7 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
       const m = modelFor(resume);
       lastRunModel = startedModel(resume);
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path, effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -2264,9 +2266,9 @@ export class Orchestrator {
     const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
     const contractSuffix = formatContractSuffix(item.contract);
     const handoffBlock = this.handoffNotesBlock(workerId, { threadId, item });
-    const runCwd = item.reviewCwd || worktree?.cwd || project?.path;
+    const runCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);
     // v2.1.7 (WRK-02): only the docs/DESIGN_RULES.md rules matching this bee's files / task ("" = no doc or not a coding bee)
-    const rulesBlock = resolveDesignRulesForTask({ projectPath: runCwd || null, item }).block;
+    const rulesBlock = resolveDesignRulesForTask({ projectPath: project?.path ? runCwd : null, item }).block;
     const brief = itemBriefFor(item, pick);
     const briefHead = [
       project ? `Project: ${project.name} at ${runCwd}` : "",
@@ -2276,8 +2278,11 @@ export class Orchestrator {
       "",
       brief ? `\n${brief}\n` : "",
     ].filter((x) => x !== "").join("\n");
+    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
+    const browserHint = !readOnly ? '\nBuilt-in signed-in Browser CLI (available in your env): "$HIVEMIND_BROWSER_NODE" "$HIVEMIND_BROWSER_CLI" <navigate <url> | snapshot [--no-screenshot] | click <sel|ref> | type <sel|ref> <text> | press_key <key> | scroll <dy> | wait <ms>>' : "";
     const briefTail = [
       item.task,
+      browserHint,
       rulesBlock ? `\n${rulesBlock}` : "",
       speedBlock,
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
@@ -2291,7 +2296,6 @@ export class Orchestrator {
     this.steerNotes.delete(workerId);
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
-    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 200) } : null;
     return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(typeof item.model === "string" ? { model: item.model } : {}) });
   }
@@ -2310,8 +2314,8 @@ export class Orchestrator {
     const prior = String(previous?.text || "").trim();
     const extraDirs = this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
-    const steerCwd = item.reviewCwd || worktree?.cwd || project?.path;
-    const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: steerCwd || null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
+    const steerCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);
+    const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: project?.path ? steerCwd : null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
     const rawPrompt = resume
       ? [header, step.text].join("\n")
       : [
@@ -3050,7 +3054,7 @@ export class Orchestrator {
   grantedFolders(threadId) {
     const out = [];
     const t = threadId ? this.store.getThread?.(threadId) : null;
-    const proj = t?.projectId ? this.store.getProject?.(t.projectId) : (this.store.state?.activeProjectId ? this.store.getProject?.(this.store.state.activeProjectId) : null);
+    const proj = t ? this.projectFor(t) : null;
     for (const f of Array.isArray(proj?.extraFolders) ? proj.extraFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
     for (const f of Array.isArray(t?.allowedFolders) ? t.allowedFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
     for (const f of this.sessionFolders.get(threadId) || []) if (!out.includes(f)) out.push(f);
@@ -3572,23 +3576,34 @@ export class Orchestrator {
     return this.finish(threadId, project, results, plan.userText, plan.context, plan.research, turn, { text: plan.userText, options: planWeb ? { webSearch: true } : {}, withBrief });
   }
 
+  /** v2.5.2 (CTX-02): private per-thread working folder for standalone (no-project) chats so CLIs never read Hivemind's repo or collide across chats. */
+  standaloneCwd(threadId) {
+    const id = threadId == null ? "_default" : (typeof threadId === "string" ? threadId.trim() : "");
+    if (!/^[\w-]+$/.test(id)) throw new Error("standalone chat needs a valid threadId");
+    const root = this.store?.dataDir ? path.join(this.store.dataDir, "standalone-cwd") : path.join(os.tmpdir(), "hivemind-standalone-cwd");
+    const dir = path.join(root, id);
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.statSync(dir).isDirectory()) throw new Error(`standalone working folder is not a directory: ${dir}`);
+    return dir;
+  }
+
   /**
-   * v1.2.5: the project whose real folder the Queen and workers run in. A thread bound to a project uses that project;
-   * an unbound thread falls back to the active project (the same rule as Draft to notes.md), so the Queen always gets
-   * the exact active project path as cwd instead of none.
+   * v2.5.2 (CTX-02): a thread bound to a project uses that project; an imported CLI chat with an existing recorded cwd
+   * uses that folder; a standalone / New chat (projectId === null) or null thread has NO project — never inherit activeProjectId.
    */
   projectFor(thread) {
     const byId = (id) => (id ? this.store.getProject?.(id) || null : null);
-    if (thread?.projectId) return byId(thread.projectId);
+    if (!thread) return null;
+    if (thread.projectId) return byId(thread.projectId);
     // v1.2.5: an imported CLI chat with no project runs in the folder it was recorded in (when that still exists), so
     // a resumed Claude Code / Codex session finds its own session files and the right workspace.
-    const cwd = typeof thread?.importedCwd === "string" ? thread.importedCwd : "";
+    const cwd = typeof thread.importedCwd === "string" ? thread.importedCwd : "";
     if (cwd && path.isAbsolute(cwd)) {
       let isDir = false;
       try { isDir = fs.statSync(cwd).isDirectory(); } catch { isDir = false; }
       if (isDir) return { id: null, name: path.basename(cwd) || cwd, path: cwd, importedCwd: true };
     }
-    return byId(this.store.state?.activeProjectId);
+    return null;
   }
 
   /** v1.2.5: compact read-only workspace thread index lines for the Queen context (metadata only). */
@@ -3993,7 +4008,8 @@ export class Orchestrator {
         // (no thread ids) and other chats' bees are never pasted here.
         messages, board: null, hardware, threadId, historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens,
         maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: tailBytes + suggestBytes,
-        extensions: extSummary, skill, threadIndex: resuming ? null : this.threadIndex(threadId), resuming,
+        // v2.5.2: standalone / imported-cwd chats (no project.id) start with zero other-project / other-chat context.
+        extensions: extSummary, skill, threadIndex: resuming || !project?.id ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
         liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees,
@@ -4294,7 +4310,7 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, runHint: { providerId: provider.id, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
         // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
-        return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path, effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
+        return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path || this.standaloneCwd(threadId), effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
       // v1.2.15: the per-thread Queen lock (one Queen / Direct process per thread; the session id is read inside it)
       const ran = await this.withQueenLock(threadId, async () => {

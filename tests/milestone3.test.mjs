@@ -688,18 +688,20 @@ describe("voice agent", () => {
       const atlas = await (await post("/api/projects", { name: "atlas-web", path: pa })).json();
       const nova = await (await post("/api/projects", { name: "nova-api", path: pn })).json();
       await post("/api/projects", { name: "nova-admin", path: tmp("proj-nova-admin") });
-      // send_to_queen: realtime sends arguments as a JSON string; reply comes back as plain speech
-      const q = await tool("send_to_queen", JSON.stringify({ instruction: "How close is the auth wave?" }));
+      // send_to_queen: realtime sends arguments as a JSON string; reply comes back as plain speech (explicit threadId)
+      const atlasThread = await (await post("/api/threads", { projectId: atlas.id, title: "Atlas Voice" })).json();
+      const q = await tool("send_to_queen", JSON.stringify({ instruction: "How close is the auth wave?" }), { threadId: atlasThread.id });
       assert.equal(q.status, 200); assert.equal(q.body.ok, true);
       assert.equal(q.body.result, "Auth wave is two items from done.\nI will verify SessionVerify.ts next.\n(code omitted).");
       const voiceThread = (await get("/api/state")).threads.find((t) => t.id === q.body.threadId);
-      assert.equal(voiceThread.title, "Voice"); assert.equal(voiceThread.projectId, atlas.id);
+      assert.equal(voiceThread.id, atlasThread.id); assert.equal(voiceThread.projectId, atlas.id);
       assert.match(queenPrompts[0], /How close is the auth wave\?/);
-      const q2 = await tool("send_to_queen", { instruction: "and the cache refactor?" }, { wait: false });
-      assert.equal(q2.body.threadId, q.body.threadId, "one Voice thread per project is reused"); assert.match(q2.body.result, /Sent to Queen Bee/);
+      await waitFor(() => !app.orchestrator.isThreadBusy(atlasThread.id), { what: "atlas thread idle" });
+      const q2 = await tool("send_to_queen", { instruction: "and the cache refactor?" }, { wait: false, threadId: atlasThread.id });
+      assert.equal(q2.body.threadId, q.body.threadId, "voice posts into the open chat thread"); assert.match(q2.body.result, /Sent to Queen Bee/);
       // get_hive_status
-      const s = await tool("get_hive_status", "{}");
-      assert.match(s.body.result, /Protocol is Normal\. Active project: atlas-web\./); assert.match(s.body.result, /gigabytes RAM free/);
+      const s = await tool("get_hive_status", "{}", { threadId: atlasThread.id });
+      assert.match(s.body.result, /Protocol is Normal\. Project: atlas-web\./); assert.match(s.body.result, /gigabytes RAM free/);
       // set_protocol
       // M4: full_tilt needs explicit confirmation first
       const ask = await tool("set_protocol", { mode: "full tilt" });
