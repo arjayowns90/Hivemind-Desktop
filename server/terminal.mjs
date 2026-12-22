@@ -6,6 +6,7 @@
 // line / print mode; PowerShell and line-oriented CLIs work fully interactively.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { CliBusyError, isCliUpdating, registerActivity, unregisterActivity } from "./cli_lock.mjs";
 import { whichOnPath } from "./discovery.mjs";
 import { killProcessTree, stripAccessToken } from "./runners.mjs";
 import { psHiddenArgs, resolveDirectCommand, spawnHidden, withZeroFlashEnv, wrapWithExecHelper } from "./subprocess.mjs";
@@ -122,6 +123,9 @@ export function buildSignInLaunch(cli, binPath, { platform = process.platform, e
   return null;
 }
 
+/** 409 CLI_BUSY: this CLI's binary is being replaced right now. */
+const updatingError = (cli) => new CliBusyError(cli, "locked", { op: "binary-update", label: "an update" });
+
 /**
  * Launch a real native interactive terminal window for a whitelisted CLI sign-in, invoking onExit({ cli, exitCode })
  * once the sign-in window closes so Hivemind can re-check sign-in status automatically.
@@ -130,14 +134,23 @@ export function launchSignInTerminal(cli, binPath, { platform = process.platform
   const spec = SIGNIN_LAUNCH_CMDS[cli];
   const launch = buildSignInLaunch(cli, binPath, { platform, env, resolveOptions, which });
   if (!launch) return { ok: false, fallback: "terminal", cli, label: spec.label, command: spec.display };
-  const child = spawnHidden(launch.file, launch.args, { cwd, env: launch.env, stdio: "ignore", spawnImpl, reapTree: false });
+  // v2.5.1 (#13): registered in the same tick as the spawn, so no update can start under the sign-in window
+  const activityId = `signin_${crypto.randomBytes(5).toString("hex")}`;
+  if (!registerActivity(cli, activityId)) throw updatingError(cli);
+  let child;
+  try {
+    child = spawnHidden(launch.file, launch.args, { cwd, env: launch.env, stdio: "ignore", spawnImpl, reapTree: false });
+  } catch (e) { unregisterActivity(cli, activityId); throw e; }
+  if (!child?.once) unregisterActivity(cli, activityId); // nothing to observe: never leak the registration
   let done = false;
   const fin = (code) => {
+    unregisterActivity(cli, activityId);
     if (done) return;
     done = true;
     if (typeof onExit === "function") { try { onExit({ cli, exitCode: code ?? null }); } catch { /* never derail exit */ } }
   };
   child?.once?.("error", () => fin(null));
+  child?.once?.("exit", () => unregisterActivity(cli, activityId));
   child?.once?.("close", (code) => fin(code));
   child?.unref?.();
   return { ok: true, mode: "external", cli, label: launch.label, command: launch.display, pid: child?.pid ?? null };
@@ -232,6 +245,8 @@ export class TerminalManager {
 
   async startNow({ kind, cwd } = {}) {
     if (!TERMINAL_KINDS[kind]) throw Object.assign(new Error(`unknown terminal kind '${kind}' (use ${Object.keys(TERMINAL_KINDS).join(", ")})`), { status: 400 });
+    const cli = TERMINAL_KINDS[kind].cli;
+    if (cli && isCliUpdating(cli)) throw updatingError(cli); // before the running session is stopped for nothing
     // Stop the previous session completely (process tree gone, exit event sent) BEFORE the handle is replaced.
     if (this.session?.running) await this.stopNow({});
     const cmd = await this.resolveCommand(kind);
@@ -242,8 +257,15 @@ export class TerminalManager {
     const file = r.file; const args = r.args; const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
     const env = withZeroFlashEnv(stripAccessToken({ ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb", ...(cmd.env || {}) }));
     delete env.HIVEMIND_EXEC_HELPER;
-    const child = this.spawnImpl(file, args, { cwd: cwd || process.cwd(), env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...extra });
-    const s = { id: `term_${crypto.randomBytes(5).toString("hex")}`, kind, label: cmd.label || TERMINAL_KINDS[kind].label, pid: child.pid ?? null, startedAt: Date.now(), running: true, exitCode: null, cwd: cwd || null, child, backlog: "" };
+    const id = `term_${crypto.randomBytes(5).toString("hex")}`;
+    // v2.5.1 (#13): final check + registration + spawn in ONE synchronous tick (an update may have started meanwhile)
+    if (cli && !registerActivity(cli, id)) throw updatingError(cli);
+    const release = () => { if (cli) unregisterActivity(cli, id); };
+    let child;
+    try {
+      child = this.spawnImpl(file, args, { cwd: cwd || process.cwd(), env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...extra });
+    } catch (e) { release(); throw e; }
+    const s = { id, kind, label: cmd.label || TERMINAL_KINDS[kind].label, pid: child.pid ?? null, startedAt: Date.now(), running: true, exitCode: null, cwd: cwd || null, child, backlog: "" };
     this.session = s;
     child.stdout?.setEncoding?.("utf8");
     child.stderr?.setEncoding?.("utf8");
@@ -253,6 +275,7 @@ export class TerminalManager {
     s.exited = new Promise((resolve) => {
       let done = false;
       const fin = (code, error) => {
+        release();
         if (done) return; done = true;
         s.running = false; s.exitCode = code ?? null;
         if (error) this.push(s, "stderr", `\n[failed to start: ${error}]\n`);
@@ -262,6 +285,7 @@ export class TerminalManager {
         resolve(s.exitCode);
       };
       child.on("error", (e) => fin(null, e.message));
+      child.on("exit", release); // "close" can lag behind while a grandchild keeps the pipes open
       child.on("close", (code) => fin(code));
     });
     this.emit("terminal", { id: s.id, stream: "start", session: this.info(s) });

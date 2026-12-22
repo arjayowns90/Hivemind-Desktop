@@ -19,9 +19,9 @@ import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
-import { enforceBackupRetention } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
+import { enforceBackupRetention, pendingRecovery } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
 import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
-import { migrateStateJsonToSqlite } from "./db_migrate.mjs"; // v2.0 Phase 1
+import { migrateStateJsonToSqlite, isConfirmedDbCorruption, restoreFromLastGood } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
@@ -1029,6 +1029,19 @@ export function writeFileAtomic(p, data, renameOpts = {}) {
 
 export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.stringify(obj, null, 2), renameOpts); }
 
+/** v2.5.1: the few window settings the Rust shell needs before the server is up (state.json is frozen in SQLite mode). */
+export const SHELL_SETTINGS_FILE = "shell-settings.json";
+const shellSettingsOf = (settings) => ({
+  hardwareAcceleration: settings?.hardwareAcceleration !== false,
+  closeToTray: settings?.closeToTray !== false,
+});
+/** Atomically write <dataDir>/shell-settings.json (short bounded Windows rename retry). Throws when it cannot. */
+export function writeShellSettingsAtomic(dataDir, settings, renameOpts = { retries: 5, delayMs: 20 }) {
+  const doc = { schema: 1, ...shellSettingsOf(settings), v2Migrated: true, updatedAt: Date.now() };
+  writeJsonAtomic(path.join(dataDir, SHELL_SETTINGS_FILE), doc, renameOpts);
+  return doc;
+}
+
 // ---------------------------------------------------------------- v1.3.35 state.json size + rolling last-good backup
 /** Suffix of the rolling last-good copy of state.json (refreshed at most once per LAST_GOOD_INTERVAL_MS). */
 export const LAST_GOOD_SUFFIX = ".last-good.bak";
@@ -1784,15 +1797,25 @@ export class StateStore {
     this.hasFts5 = false;
     this.migration = null;
     let loaded;
+    let restored = null; // v2.5.1: details of a last-good restore done now, or earlier and not acknowledged yet
     if (this.storage === "sqlite") {
       // v2.0 Phase 1: verified state.json -> hivemind.db migration (writes the v2 marker), then load from SQLite.
       this.migration = migrateStateJsonToSqlite(dataDir);
-      const opened = openDatabase(this.migration.dbPath);
-      this.db = opened.db; this.hasFts5 = opened.hasFts5;
-      try {
-        const fromDb = readFullState(this.db);
-        loaded = { data: Object.keys(fromDb).length ? fromDb : null, status: Object.keys(fromDb).length ? "ok" : "missing" };
-      } catch (e) { try { this.db.close(); } catch { /* ignore */ } this.db = null; throw e; }
+      restored = this.migration.recovery || null;
+      const load = () => {
+        const opened = openDatabase(this.migration.dbPath);
+        this.db = opened.db; this.hasFts5 = opened.hasFts5;
+        try {
+          const fromDb = readFullState(this.db);
+          return { data: Object.keys(fromDb).length ? fromDb : null, status: Object.keys(fromDb).length ? "ok" : "missing" };
+        } catch (e) { try { this.db.close(); } catch { /* ignore */ } this.db = null; throw e; }
+      };
+      try { loaded = load(); } catch (e) {
+        if (!isConfirmedDbCorruption(e)) throw e; // damage quick_check did not see, hit while reading every row
+        restored = restoreFromLastGood(dataDir, e);
+        loaded = load();
+      }
+      restored ||= pendingRecovery(dataDir);
     } else {
       // v1.3.35: downgrade guard — refuse to load/overwrite a stale state.json once v2.0 has migrated this data folder.
       if (fs.existsSync(path.join(dataDir, V2_MARKER_FILE))) {
@@ -1802,6 +1825,11 @@ export class StateStore {
     }
     this.recovery = { status: loaded.status, backupPath: loaded.backupPath || null, staleWorkersReset: 0 };
     this.bootProvenance = bootProvenanceOf(loaded.status, { storage: this.storage }); // v2.4.3 DAT-10: before defaults / repairs
+    if (restored) {
+      const { restoredFromDate, quarantinedDb, restoredAt } = restored;
+      Object.assign(this.recovery, { restoredFromLastGood: true, restoredFromDate, quarantinedDb, restoredAt });
+      this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "restored from last-good copy" };
+    }
     // v1.3.35: a corrupt state.json (already copied to .corrupt.bak) falls back to the rolling last-good copy before
     // starting empty, so a damaged write never silently costs the user their chats.
     if (loaded.status === "corrupt") {
@@ -1832,8 +1860,8 @@ export class StateStore {
     this.recovery.repaired = repaired;
     if (repaired) this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "records were auto-repaired at startup" };
     if (repaired && saved) {
-      this.repairBackupPath = `${this.statePath}.repair.bak`;
-      try { if (!fs.existsSync(this.repairBackupPath)) fs.copyFileSync(this.statePath, this.repairBackupPath); } catch { /* best effort */ }
+      this.repairBackupPath = this.cleanupBackupPath("repair");
+      try { this.writeCleanupBackup(this.repairBackupPath); } catch { /* best effort */ }
     }
     stripRemovedProviders(this.state);
     // v1.2.6: older threads have no directModel (= Queen Bee); a damaged value falls back to Queen Bee too.
@@ -1924,8 +1952,8 @@ export class StateStore {
         const needsWork = this.state.threads.some((t) => t?.importedKey) || this.state.projects.length > 0;
         let backedUp = !needsWork;
         if (needsWork) {
-          this.importBackupPath = `${this.statePath}.import-v2.bak`;
-          try { if (!fs.existsSync(this.importBackupPath)) fs.copyFileSync(this.statePath, this.importBackupPath); backedUp = true; } catch { backedUp = false; }
+          this.importBackupPath = this.cleanupBackupPath("import-v2");
+          try { this.writeCleanupBackup(this.importBackupPath); backedUp = true; } catch { backedUp = false; }
         }
         if (backedUp) { this.importMigration = migrateImportCleanupV2(this.state); migrated = true; }
       }
@@ -1934,8 +1962,8 @@ export class StateStore {
         const needsWork = this.state.threads.some((t) => t?.importedKey);
         let backedUp = !needsWork;
         if (needsWork) {
-          this.importBackupV3Path = `${this.statePath}.import-v3.bak`;
-          try { if (!fs.existsSync(this.importBackupV3Path)) fs.copyFileSync(this.statePath, this.importBackupV3Path); backedUp = true; } catch { backedUp = false; }
+          this.importBackupV3Path = this.cleanupBackupPath("import-v3");
+          try { this.writeCleanupBackup(this.importBackupV3Path); backedUp = true; } catch { backedUp = false; }
         }
         if (backedUp) { this.importMigrationV3 = migrateImportCleanupV3(this.state); migrated = true; }
       }
@@ -1946,8 +1974,8 @@ export class StateStore {
       const leaks = countQueenLeaks(this.state);
       let backedUp = leaks === 0;
       if (leaks > 0) {
-        this.queenCleanV4BackupPath = `${this.statePath}.queen-clean-v4.bak`;
-        try { if (!fs.existsSync(this.queenCleanV4BackupPath)) fs.copyFileSync(this.statePath, this.queenCleanV4BackupPath); backedUp = true; } catch { backedUp = false; }
+        this.queenCleanV4BackupPath = this.cleanupBackupPath("queen-clean-v4");
+        try { this.writeCleanupBackup(this.queenCleanV4BackupPath); backedUp = true; } catch { backedUp = false; }
       }
       if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
     }
@@ -1990,6 +2018,41 @@ export class StateStore {
       }
     }
     if (stale || timesFixed || migrated || repaired || bgZonesMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    this.syncShellSettings();
+  }
+
+  /** v2.5.1: one-time backup name for a startup cleanup, next to the file that really holds the data in this mode. */
+  cleanupBackupPath(tag) {
+    return `${this.storage === "sqlite" ? path.join(this.dataDir, DB_FILENAME) : this.statePath}.${tag}.bak`;
+  }
+
+  /**
+   * Write that backup unless it exists. SQLite: a consistent VACUUM INTO snapshot of the live database (a plain file copy
+   * would miss rows still in the WAL), checked and then renamed into place. Throws on failure, leaving nothing partial.
+   */
+  writeCleanupBackup(dest) {
+    if (fs.existsSync(dest)) return;
+    if (this.storage !== "sqlite") { fs.copyFileSync(this.statePath, dest); return; }
+    const tmp = `${dest}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+    try {
+      this.db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+      const { db: checkDb } = openDatabase(tmp, { readOnly: true });
+      try { dbQuickCheck(checkDb); } finally { checkDb.close(); }
+      renameWithRetry(tmp, dest);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      throw e;
+    }
+  }
+
+  /**
+   * v2.5.1: mirror the window settings into shell-settings.json after a successful load / save. Written only when a value
+   * changed or the file is gone. Best effort: a locked file never fails a save, and the next save tries again.
+   */
+  syncShellSettings() {
+    const key = JSON.stringify(shellSettingsOf(this.state.settings));
+    if (key === this.shellSettingsKey && fs.existsSync(path.join(this.dataDir, SHELL_SETTINGS_FILE))) return;
+    try { writeShellSettingsAtomic(this.dataDir, this.state.settings); this.shellSettingsKey = key; } catch { this.shellSettingsKey = null; }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
@@ -2087,8 +2150,9 @@ export class StateStore {
   /**
    * Whole-state write (state.json, or writeFullState() in SQLite mode). Used for bulk / structural changes; routine
    * SQLite saves go through saveRows() instead. A failure keeps dirtyFull set so the next save / flush() retries it.
+   * `beforeCommit(db)` (SQLite only) runs inside the same transaction, so its changes commit or roll back with the state.
    */
-  save() {
+  save({ beforeCommit = null } = {}) {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     this.dirtyFull = false;
     this.clearDirtyRows(); // a whole-state write covers every pending row
@@ -2096,13 +2160,17 @@ export class StateStore {
     try {
       if (this.storage === "sqlite") {
         if (!this.db) throw new Error("state store is closed");
-        writeFullState(this.db, JSON.parse(JSON.stringify(diskState)));
+        const db = this.db;
+        // writeFullState() owns its transaction, so extra work joins it right before its COMMIT
+        const target = beforeCommit ? { prepare: (sql) => db.prepare(sql), exec: (sql) => { if (sql === "COMMIT") beforeCommit(db); return db.exec(sql); } } : db;
+        writeFullState(target, JSON.parse(JSON.stringify(diskState)));
         this.dbTableKeys = null;
       } else writeStateJsonAtomic(this.statePath, diskState);
     } catch (e) {
       this.dirtyFull = true; // v1.3.35: a failed write stays pending, so the next save / flush() on shutdown retries it
       throw e;
     }
+    this.syncShellSettings();
   }
 
   /** v2.4.2 (DAT-06): remember which rows changed: { messages: [[threadId, messageId]], threads, workers, kv, pruneWorkers }. */
@@ -2169,6 +2237,7 @@ export class StateStore {
       throw e;
     }
     if (!ok) this.save(); // a thread row was missing (layout drift): fall back to one whole-state write
+    else if (pending.kv.has("settings")) this.syncShellSettings();
   }
 
   armSaveTimer() {
@@ -2852,7 +2921,7 @@ export class StateStore {
     return { project, thread, copied, createdProject };
   }
 
-  /** Delete a thread and its messages. */
+  /** Delete a thread, its messages and (v2.5.1) its archived pre-compaction transcripts, all in one transaction. */
   deleteThread(id) {
     const t = this.getThread(id);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
@@ -2863,7 +2932,7 @@ export class StateStore {
     delete this.state.messages[id];
     if (qp !== undefined && this.state.quotaPaused) delete this.state.quotaPaused[id];
     if (bg) { this.state.settings.threadBackgrounds = { ...bgs }; delete this.state.settings.threadBackgrounds[id]; }
-    try { this.save(); } catch (e) {
+    try { this.save({ beforeCommit: (db) => db.prepare("DELETE FROM compacted_archives WHERE thread_id = ?").run(String(id)) }); } catch (e) {
       this.state.threads.push(t);
       if (msgs) this.state.messages[id] = msgs;
       if (qp !== undefined && this.state.quotaPaused) this.state.quotaPaused[id] = qp;

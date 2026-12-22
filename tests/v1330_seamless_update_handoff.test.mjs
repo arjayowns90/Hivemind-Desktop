@@ -200,7 +200,9 @@ describe("v1.3.30 handoff protocol guards (lib.rs / handoff.rs / installer.nsi)"
     const order = ["staged_installer_ok", "kill_backend(app)", "sha256_matches", "rename_aside(&exe, pid)", "run_installer_silently(", "plan_after_install(", "handoff_to_new_version("];
     let last = -1;
     for (const k of order) { const i = body.indexOf(k); assert.ok(i > last, `${k} in order`); last = i; }
-    assert.match(body, /RestoreAndContinue => \{\s*let _ = handoff::restore_aside\(&exe, &aside\);\s*Gate::RestartBackend/, "nothing installed -> our exe is put back and this version boots");
+    assert.match(body, /handoff::quarantine_partial\(&exe, &aside\)/, "partial replacement is quarantined before restore");
+    assert.match(body, /handoff::restore_aside\(&exe, &aside\)/, "aside exe is restored on failed install/handoff");
+    assert.match(body, /RestoreAndContinue => \{\s*rollback\([\s\S]*?\);\s*Gate::RestartBackend/, "nothing installed -> our exe is put back and this version boots");
   });
 
   test("handoff: lock released before the new exe starts; condition-based bounded wait; every outcome ends the splash", () => {

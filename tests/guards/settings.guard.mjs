@@ -18,6 +18,7 @@ export async function run(ctx) {
   const hw = [];
   if (!/hardwareAcceleration:\s*true/.test(ctx.text("server/state_store.mjs") || "")) hw.push("server/state_store.mjs: settings.hardwareAcceleration must default to true");
   if (!/"hardwareAcceleration"\)\?\.as_bool\(\)\)\s*\.unwrap_or\(true\)/.test(lib)) hw.push("src-tauri/src/lib.rs: initial_hardware_acceleration() must fall back to true (unwrap_or(true))");
+  if (!/shell-settings\.json/.test(lib) || !/v2_migrated\.marker/.test(lib)) hw.push("src-tauri/src/lib.rs: startup shell switches must read shell-settings.json first and check v2_migrated.marker before falling back to legacy state.json");
   out.push(verdict("settings:hw-accel-default-on", hw));
 
   const gpu = [];

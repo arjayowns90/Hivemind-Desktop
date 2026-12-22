@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
 import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -121,6 +122,46 @@ function send(res, status, obj) {
     "x-content-type-options": "nosniff",
   });
   res.end(body);
+}
+
+/**
+ * v2.5.1: the ONLY way this server streams a file. The file is opened before any header is written, so a missing or
+ * locked file is a clean JSON 404 / 500 instead of an unhandled stream error that would end the process. A client that
+ * goes away mid-stream is normal; the file handle is always released. Never rejects for file or network errors.
+ *   headers: response headers (content-length is added).  notFound: the 404 text.
+ *   rangeOf(stat): { start, end } -> 206, "unsatisfiable" -> 416, null -> the whole file.
+ */
+export async function sendFileStream(req, res, filePath, { headers = {}, notFound = "not found", rangeOf = () => null } = {}) {
+  let fh = null;
+  try {
+    let st;
+    try {
+      fh = await fs.promises.open(filePath, "r");
+      st = await fh.stat();
+    } catch (e) {
+      if (["ENOENT", "ENOTDIR", "EISDIR"].includes(e?.code)) return send(res, 404, { error: notFound });
+      if (e?.code === "ERR_INVALID_ARG_VALUE") return send(res, 400, { error: "invalid file name" });
+      return send(res, 500, { error: "the file could not be read (it may be in use) - try again" });
+    }
+    if (!st.isFile()) return send(res, 404, { error: notFound });
+    if (res.destroyed) return;
+    const range = rangeOf(st);
+    if (range === "unsatisfiable") { res.writeHead(416, { "content-range": `bytes */${st.size}` }); return res.end(); }
+    const { start, end } = range || { start: 0, end: st.size - 1 };
+    const expectedBytes = end - start + 1;
+    res.writeHead(range ? 206 : 200, { ...headers, ...(range ? { "content-range": `bytes ${start}-${end}/${st.size}` } : {}), "content-length": expectedBytes });
+    if (req.method === "HEAD" || end < start) return res.end();
+    let bytesSent = 0;
+    const rs = fh.createReadStream({ start, end });
+    rs.on("data", (chunk) => { bytesSent += chunk.length; });
+    try {
+      await pipeline(rs, res);
+      if (bytesSent < expectedBytes && !res.destroyed) res.destroy();
+    } catch (e) {
+      // Headers are gone, so the only honest signal is the dropped connection pipeline() already made.
+      if (e?.code !== "ERR_STREAM_PREMATURE_CLOSE" && !res.destroyed) res.destroy();
+    }
+  } finally { await fh?.close().catch(() => { /* already closed by its stream */ }); }
 }
 
 const IMAGE_EXT_MIME = Object.freeze({
@@ -1695,8 +1736,7 @@ export async function startServer({
         // v2.4.3 (DAT-10) self-heal: a file still in the 30-day quarantine is renamed back, served, and auto GC latches off
         if (!ast && await hygiene.healAttachment(am[1]).catch(() => false)) { try { ast = await fs.promises.stat(full); } catch { ast = null; } }
         if (!ast || !ast.isFile()) return send(res, 404, { error: "not found" });
-        res.writeHead(200, { "content-type": MIME[`.${am[2]}`] || (am[2] === "gif" ? "image/gif" : "image/webp"), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
-        return fs.createReadStream(full).pipe(res);
+        return await sendFileStream(req, res, full, { headers: { "content-type": MIME[`.${am[2]}`] || (am[2] === "gif" ? "image/gif" : "image/webp"), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" } });
       }
       if (m === "POST" && p === "/api/models/refresh") {
         // v1.2.28 one-click "Update Models" (single-flight: concurrent clicks share one refresh)
@@ -1802,11 +1842,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/appearance/background") {
         const bg = findBackground(dataDir);
         if (!bg) return send(res, 404, { error: "no background image" });
-        return fs.stat(bg.file, (err, st) => {
-          if (err || !st.isFile()) return send(res, 404, { error: "no background image" });
-          res.writeHead(200, { "content-type": bg.mime, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" });
-          fs.createReadStream(bg.file).pipe(res);
-        });
+        return await sendFileStream(req, res, bg.file, { notFound: "no background image", headers: { "content-type": bg.mime, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" } });
       }
       if (m === "POST" && p === "/api/appearance/background") {
         const body = await readBody(req, BG_BODY_LIMIT);
@@ -1833,18 +1869,13 @@ export async function startServer({
         }
         if (m === "GET" && p === "/api/bg/image") {
           const f = resolveSlideFile(pickedFolder(url.searchParams.get("folder")), url.searchParams.get("name"));
-          res.writeHead(200, { "content-type": f.mime, "content-length": f.size, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" });
-          return fs.createReadStream(f.file).on("error", () => res.destroy()).pipe(res);
+          return await sendFileStream(req, res, f.file, { notFound: "image not found", headers: { "content-type": f.mime, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" } });
         }
         if (m === "GET" && p === "/api/bg/panel-image") {
           const scope = url.searchParams.get("scope") || "panel";
           const img = findPanelImage(dataDir, bgImageKey(scope, scope === "panel" ? url.searchParams.get("panel") : url.searchParams.get("id")));
           if (!img) return send(res, 404, { error: "no panel image" });
-          return fs.stat(img.file, (err, st) => {
-            if (err || !st.isFile()) return send(res, 404, { error: "no panel image" });
-            res.writeHead(200, { "content-type": img.mime, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" });
-            fs.createReadStream(img.file).pipe(res);
-          });
+          return await sendFileStream(req, res, img.file, { notFound: "no panel image", headers: { "content-type": img.mime, "cache-control": "private, no-cache", "x-content-type-options": "nosniff" } });
         }
         if (m === "POST" && p === "/api/bg/panel-image") {
           const body = await readBody(req, BG_BODY_LIMIT);
@@ -2086,8 +2117,7 @@ export async function startServer({
         if (!sniffImage(head, effectiveExtension(real))) return send(res, 415, { error: "file content is not a valid image" });
         // v1.2.18: an SVG never runs script or loads anything, even when its preview URL is opened directly
         const svgCsp = type === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
-        res.writeHead(200, { "content-type": type, "content-length": st.size, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp });
-        return fs.createReadStream(real).pipe(res);
+        return await sendFileStream(req, res, real, { notFound: "image not found", headers: { "content-type": type, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp } });
       }
       // ---- v2.3 Side Panel audio / video player (Settings › Chat Links: media -> Side Panel). Same containment as
       // /api/file/preview, an extension-allowlisted MIME (nosniff) and byte-range streaming so <video> / <audio> can seek.
@@ -2096,17 +2126,9 @@ export async function startServer({
         const real = containReadable(abs);
         const type = mediaTypeFor(real);
         if (!type) return send(res, 415, { error: "only audio and video files can be played in the Side Panel" });
-        const st = statTarget(real);
-        if (!st.isFile) return send(res, 404, { error: "media file not found" });
         const head = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", "content-security-policy": "default-src 'none'; sandbox" };
-        const range = parseByteRange(req.headers.range, st.size);
-        if (range === "unsatisfiable") { res.writeHead(416, { "content-range": `bytes */${st.size}` }); return res.end(); }
-        if (range) {
-          res.writeHead(206, { ...head, "content-range": `bytes ${range.start}-${range.end}/${st.size}`, "content-length": range.end - range.start + 1 });
-          return fs.createReadStream(real, { start: range.start, end: range.end }).pipe(res);
-        }
-        res.writeHead(200, { ...head, "content-length": st.size });
-        return fs.createReadStream(real).pipe(res);
+        // a Range request answers 206 (or 416 when it is outside the file)
+        return await sendFileStream(req, res, real, { headers: head, notFound: "media file not found", rangeOf: (st) => parseByteRange(req.headers.range, st.size) });
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
       if (m === "GET" && p === "/api/file/viz") {
@@ -2956,8 +2978,9 @@ export async function startServer({
         if (p === "/api/backup/export") {
           // v2.4.2 (DAT-03 / H1): streamed export; the response always carries includedAttachments + skippedAttachments
           // (an optional smaller maxAttachmentBytes ceiling is honoured, never a bigger one than BACKUP_ATT_MAX_BYTES)
+          // v2.5.1: saved browser logins are exported only on an explicit opt-in (includeVault / includeLogins: true)
           // v2.4.3 (DAT-03 / DAT-10): still-referenced quarantined attachments are reconciled back before the export
-          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault !== false, appVersion: PKG.version, vaultExport, maxAttachmentBytes: body?.maxAttachmentBytes, collectAttachmentRefs: () => hygiene.collectRefs() }));
+          return send(res, 200, await createEncryptedBackup({ dataDir, outPath: body?.outPath, password: body?.password, includeVault: body?.includeVault === true || body?.includeLogins === true, appVersion: PKG.version, vaultExport, maxAttachmentBytes: body?.maxAttachmentBytes, collectAttachmentRefs: () => hygiene.collectRefs() }));
         }
         if (p === "/api/backup/inspect") { const r = inspectEncryptedBackup(body?.filePath); return send(res, r.valid ? 200 : 400, r); }
         if (p === "/api/backup/restore") {
@@ -3000,12 +3023,7 @@ export async function startServer({
           res.end(m === "HEAD" ? undefined : out);
         });
       }
-      fs.stat(full, (err, st) => {
-        if (err || !st.isFile()) return send(res, 404, { error: "not found" });
-        res.writeHead(200, { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
-        if (m === "HEAD") return res.end();
-        fs.createReadStream(full).pipe(res);
-      });
+      return await sendFileStream(req, res, full, { headers: { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
     } catch (e) {
       send(res, e.status || 400, { error: String(e?.message || e) });
     }

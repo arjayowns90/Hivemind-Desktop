@@ -280,7 +280,7 @@ describe("CLI auto-update honesty", () => {
       }
       return { ok: true, stdout: HELP };
     };
-    w = createCliWatcher({ dataDir: tmp("cli-lock"), execImpl });
+    w = createCliWatcher({ dataDir: tmp("cli-lock"), execImpl, resolveExePath: (id) => `/opt/npm/bin/${id}` });
     await w.probeCli("claude");
 
     const up = await w.updateCli("claude", { forceManual: true });
@@ -312,7 +312,7 @@ describe("CLI auto-update honesty", () => {
       return { ok: true, stdout: HELP };
     };
     const fetchImpl = async () => ({ ok: true, text: async () => JSON.stringify({ version: "3.5.0" }) });
-    const w = createCliWatcher({ dataDir: tmp("cli-tick"), execImpl, fetchImpl, autoUpdateEnabled: true });
+    const w = createCliWatcher({ dataDir: tmp("cli-tick"), execImpl, fetchImpl, autoUpdateEnabled: true, resolveExePath: (id) => `/opt/npm/bin/${id}` });
     const r = await w.autoUpdateTick({ activeWorkerClis: () => new Set() });
     assert.equal(r.ran, true);
     assert.deepEqual(r.updated, []);

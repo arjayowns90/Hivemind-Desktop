@@ -23,7 +23,7 @@
 //! a launch that installs an update keeps ONE splash on screen from Launch to the new version's reveal.
 //!
 //! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
-//! close-to-tray for the main window (state.json `settings.closeToTray`, live toggle via `win_set_close_to_tray`),
+//! close-to-tray for the main window (`closeToTray` in shell-settings.json, live toggle via `win_set_close_to_tray`),
 //! Start with Windows (HKCU Run value "HivemindDesktop"), per-window bounds in `<data dir>/window_state.json`
 //! (validated against the connected monitors), Mica / Acrylic backdrops (DWM) and native toast notifications.
 
@@ -313,10 +313,13 @@ pub(crate) const WEBVIEW_ARGS: &str =
 const WEBVIEW_ARGS_NO_GPU: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu-compositing";
 
-/// state.json -> settings.hardwareAcceleration (default true).
+/// Startup value of `hardwareAcceleration` (see `startup_settings`; default true).
 fn initial_hardware_acceleration() -> bool {
-    data_dir()
-        .and_then(|d| read_json(&d.join("state.json")))
+    hardware_acceleration_in(data_dir())
+}
+
+fn hardware_acceleration_in(dir: Option<PathBuf>) -> bool {
+    dir.and_then(|d| startup_settings(&d, "hardwareAcceleration"))
         .and_then(|v| v.get("settings")?.get("hardwareAcceleration")?.as_bool())
         .unwrap_or(true)
 }
@@ -1350,10 +1353,34 @@ fn read_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// state.json -> settings.closeToTray (default true: the × button hides to the system tray; Exit quits).
+/// v2.5.1: the server's small plain-JSON mirror of the switches the shell needs before the server runs.
+const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
+/// Both mean "SQLite owns the settings now" (server/db_migrate.mjs): state.json is then a frozen pre-v2 copy.
+const V2_MIGRATED_FILES: [&str; 2] = ["v2_migrated.marker", "hivemind.db"];
+
+/// v2.5.1: where the shell reads one boolean switch from at startup, as a `{ "settings": { … } }` document:
+///  1. shell-settings.json (flat, or nested under `settings`) when it holds a real boolean for `key`;
+///  2. legacy state.json, ONLY while the data folder was never migrated to SQLite (afterwards it is stale);
+///  3. None -> the caller's default.
+fn startup_settings(dir: &Path, key: &str) -> Option<serde_json::Value> {
+    let mirrored = read_json(&dir.join(SHELL_SETTINGS_FILE))
+        .and_then(|v| v.get(key).or_else(|| v.get("settings")?.get(key))?.as_bool());
+    if let Some(on) = mirrored {
+        return Some(serde_json::json!({ "settings": { key: on } }));
+    }
+    if V2_MIGRATED_FILES.iter().any(|f| dir.join(f).exists()) {
+        return None;
+    }
+    read_json(&dir.join("state.json"))
+}
+
+/// Startup value of `closeToTray` (SET-04 default true: the × button hides to the system tray; Exit quits).
 fn initial_close_to_tray() -> bool {
-    data_dir()
-        .and_then(|d| read_json(&d.join("state.json")))
+    close_to_tray_in(data_dir())
+}
+
+fn close_to_tray_in(dir: Option<PathBuf>) -> bool {
+    dir.and_then(|d| startup_settings(&d, "closeToTray"))
         .and_then(|v| v.get("settings")?.get("closeToTray")?.as_bool())
         .unwrap_or(true)
 }
@@ -2593,16 +2620,37 @@ fn seamless_install(app: &AppHandle, resp: &BootUpdateResp) -> Gate {
     };
     // 4. Silent install (/HMDHANDOFF: the installer skips killing this still-running splash).
     say(0.12, &format!("Installing update{tag}..."));
-    let _code = run_installer_silently(&installer, |t| say(0.12 + 0.78 * boot_progress::wait_sub(t, Duration::from_secs(6)), &format!("Installing update{tag}...")));
+    let code = run_installer_silently(&installer, |t| say(0.12 + 0.78 * boot_progress::wait_sub(t, Duration::from_secs(6)), &format!("Installing update{tag}...")));
     drop_stage();
-    match handoff::plan_after_install(exe.is_file()) {
+    // v2.5.1: only exit code 0 AND a complete new exe counts; anything else is moved away so ours can come back.
+    let plan = handoff::plan_after_install(code, handoff::replacement_exe_ok(&exe));
+    let rollback = |why: &str| {
+        if let Err(e) = handoff::quarantine_partial(&exe, &aside) {
+            eprintln!("[updater] {why}: could not quarantine partial replacement: {e}");
+        }
+        match handoff::restore_aside(&exe, &aside) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("[updater] {why}: restore_aside skipped because replacement exe is still in place"),
+            Err(e) => eprintln!("[updater] {why}: restore_aside failed: {e}"),
+        }
+    };
+    match plan {
         handoff::AfterInstall::RestoreAndContinue => {
-            let _ = handoff::restore_aside(&exe, &aside);
+            rollback("install did not complete cleanly");
             Gate::RestartBackend
         }
         handoff::AfterInstall::Handoff => {
             say(1.0, &format!("Starting Hivemind{tag}..."));
-            handoff_to_new_version(app, &exe, &tag)
+            let gate = handoff_to_new_version(app, &exe, &tag);
+            if gate == Gate::RestartBackend {
+                // The new version never came up, not even on its clean relaunch: this version comes back.
+                rollback("new version failed to start");
+                if another_instance_running() {
+                    close_splash_and_exit(app, false); // someone else took the lock meanwhile: never run twice
+                    return Gate::Exited;
+                }
+            }
+            gate
         }
     }
 }
@@ -2637,56 +2685,51 @@ fn run_installer_silently(installer: &Path, mut tick: impl FnMut(Duration)) -> O
     None
 }
 
-/// Start the freshly installed exe in handoff mode and keep this splash up until it is ready (step 5/5).
+/// Start the freshly installed exe in handoff mode and keep this splash up until it is ready (step 5/5). v2.5.1: a new
+/// version that cannot start or dies before it is ready gets one clean relaunch (fresh token, still under this one
+/// splash); when that fails too, `Gate::RestartBackend` tells the caller to roll back to this version.
 #[cfg(windows)]
 fn handoff_to_new_version(app: &AppHandle, exe: &Path, tag: &str) -> Gate {
     let shell = app.state::<Shell>();
-    let token = random_token();
-    let events = handoff::HandoffEvents::create(&token).ok();
     // The new version must be able to take the single-instance lock (the port was freed with the server).
     release_single_instance();
-    let mut cmd = Command::new(exe);
-    if events.is_some() {
-        cmd.args(handoff::handoff_cli_args(&token, std::process::id())).env(handoff::HANDOFF_ARGS_ENV, webview_args());
-    }
-    if let Some(dir) = exe.parent() {
-        cmd.current_dir(dir);
-    }
-    let Ok(child) = cmd.spawn() else {
-        fail(app, "The update was installed, but the new version could not be started. Please start Hivemind Desktop again.".into());
-        return Gate::Exited;
-    };
-    handoff::allow_foreground(child.id());
-    let Some(events) = events else {
-        // No ready signal possible: the new version opens with its own splash.
-        close_splash_and_exit(app, false);
-        return Gate::Exited;
-    };
-    let t0 = Instant::now();
-    let outcome = loop {
-        let sub = boot_progress::wait_sub(t0.elapsed(), Duration::from_secs(4));
-        shell.step(BootStep::Opening, BootPath::Update, sub, &format!("Opening Hivemind{tag}..."));
-        if let Some(o) = events.wait(&child, WAIT_SLICE) {
-            break o;
+    for _ in 0..handoff::HANDOFF_ATTEMPTS {
+        let token = random_token();
+        let events = handoff::HandoffEvents::create(&token).ok();
+        let mut cmd = Command::new(exe);
+        if events.is_some() {
+            cmd.args(handoff::handoff_cli_args(&token, std::process::id())).env(handoff::HANDOFF_ARGS_ENV, webview_args());
         }
-        if t0.elapsed() >= HANDOFF_READY_TIMEOUT {
-            break handoff::HandoffOutcome::TimedOut;
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
         }
-    };
-    match outcome {
-        handoff::HandoffOutcome::Ready => close_splash_and_exit(app, true),
-        // Failed: the new version shows its own error. TimedOut: it keeps booting and opens its window by itself.
-        handoff::HandoffOutcome::Failed | handoff::HandoffOutcome::TimedOut => close_splash_and_exit(app, false),
-        handoff::HandoffOutcome::ChildExited => {
-            // The new version quit before it was ready: start it the normal way (its own splash shows any error).
-            if Command::new(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().is_ok() {
-                close_splash_and_exit(app, false);
-            } else {
-                fail(app, "The update was installed, but the new version could not be started. Please start Hivemind Desktop again.".into());
+        let Ok(child) = cmd.spawn() else { continue };
+        handoff::allow_foreground(child.id());
+        let Some(events) = events else {
+            // No ready signal possible: the new version opens with its own splash.
+            close_splash_and_exit(app, false);
+            return Gate::Exited;
+        };
+        let t0 = Instant::now();
+        let outcome = loop {
+            let sub = boot_progress::wait_sub(t0.elapsed(), Duration::from_secs(4));
+            shell.step(BootStep::Opening, BootPath::Update, sub, &format!("Opening Hivemind{tag}..."));
+            if let Some(o) = events.wait(&child, WAIT_SLICE) {
+                break o;
             }
+            if t0.elapsed() >= HANDOFF_READY_TIMEOUT {
+                break handoff::HandoffOutcome::TimedOut;
+            }
+        };
+        match outcome {
+            handoff::HandoffOutcome::Ready => close_splash_and_exit(app, true),
+            // Failed: the new version shows its own error. TimedOut: it keeps booting and opens its window by itself.
+            handoff::HandoffOutcome::Failed | handoff::HandoffOutcome::TimedOut => close_splash_and_exit(app, false),
+            handoff::HandoffOutcome::ChildExited => continue, // it quit before it was ready
         }
+        return Gate::Exited;
     }
-    Gate::Exited
+    Gate::RestartBackend
 }
 
 /// Old splash, end of the handoff: 5/5 + fade (when the new window is ready), then this process exits.
@@ -3525,6 +3568,41 @@ mod tests {
         let unknown = resp("updating", None, None, None);
         assert_eq!(splash_update_step(&unknown).1, BootStep::Checking);
         assert!(at(&resp("updating", Some("downloading"), Some(f32::NAN), None)).progress.is_finite());
+    }
+
+    #[test]
+    fn startup_switches_prefer_shell_settings_then_unmigrated_state_json_then_defaults() {
+        let dir = std::env::temp_dir().join(format!("hmd-shell-settings-test-{}", std::process::id()));
+        let reset = |files: &[(&str, &str)]| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, body) in files {
+                std::fs::write(dir.join(name), body).unwrap();
+            }
+            (hardware_acceleration_in(Some(dir.clone())), close_to_tray_in(Some(dir.clone())))
+        };
+        const STATE_OFF: (&str, &str) = ("state.json", r#"{"settings":{"hardwareAcceleration":false,"closeToTray":false}}"#);
+        const STATE_ON: (&str, &str) = ("state.json", r#"{"settings":{"hardwareAcceleration":true,"closeToTray":true}}"#);
+        const MARKER: (&str, &str) = ("v2_migrated.marker", "2.0.0\n");
+        const DB: (&str, &str) = ("hivemind.db", "");
+        let off = "{\"hardwareAcceleration\":false,\"closeToTray\":false}";
+
+        assert_eq!((hardware_acceleration_in(None), close_to_tray_in(None)), (true, true), "no data folder");
+        assert_eq!(reset(&[]), (true, true), "fresh folder: defaults");
+        assert_eq!(reset(&[STATE_OFF]), (false, false), "never migrated: legacy state.json counts");
+        assert_eq!(reset(&[STATE_OFF, MARKER]), (true, true), "marker: stale state.json is ignored");
+        assert_eq!(reset(&[STATE_OFF, DB]), (true, true), "database present: stale state.json is ignored");
+        // shell-settings.json wins on both sides of the migration, flat or nested, with or without a BOM
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, off), STATE_ON]), (false, false));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, off), STATE_ON, MARKER, DB]), (false, false));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, &format!("\u{feff}{{\"settings\":{off}}}")), MARKER]), (false, false));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, "{\"hardwareAcceleration\":true,\"closeToTray\":true}"), STATE_OFF]), (true, true));
+        // each key falls back on its own; corrupt files and non-boolean values never count
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, "{\"hardwareAcceleration\":false}"), MARKER]), (false, true));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, "{\"closeToTray\":\"no\",\"hardwareAcceleration\":0}"), STATE_OFF]), (false, false));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, "{oops"), STATE_OFF]), (false, false));
+        assert_eq!(reset(&[(SHELL_SETTINGS_FILE, "{oops"), STATE_OFF, MARKER]), (true, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

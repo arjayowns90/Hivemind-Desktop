@@ -58,7 +58,13 @@ export async function run(ctx) {
   if (!/readCompactedArchives\(this\.db, threadId\)/.test(store) || !/migrateCompactedArchives\(this\.db, this\.state\)/.test(store)) comp.push("server/state_store.mjs: getCompactedArchive() must read every snapshot from compacted_archives and legacy arrays must migrate on open");
   for (const { rel, text } of ctx.list({}).filter((f) => f.rel.startsWith("server/"))) {
     if (/compactedArchive[^;\n]*\.(?:slice\(\s*-|splice\(|shift\(\))/.test(text)) comp.push(`${rel}: destructive compactedArchive truncation (.slice(-N) / .splice / .shift) is banned — every snapshot is kept`);
-    if (/(?:DELETE\s+FROM|UPDATE)\s+compacted_archives\b/i.test(text)) comp.push(`${rel}: compacted_archives is append-only (no DELETE / UPDATE)`);
+    if (/UPDATE\s+compacted_archives\b/i.test(text)) comp.push(`${rel}: compacted_archives is append-only (no UPDATE)`);
+    if (/DELETE\s+FROM\s+compacted_archives\b/i.test(text)) {
+      const delOk = rel === "server/state_store.mjs"
+        && [...text.matchAll(/DELETE\s+FROM\s+compacted_archives\b/gi)].length === 1
+        && /deleteThread\(id\) \{[\s\S]{0,900}DELETE FROM compacted_archives WHERE thread_id = \?/.test(text);
+      if (!delOk) comp.push(`${rel}: compacted_archives may only be deleted inside StateStore.deleteThread()`);
+    }
   }
   if (!/getCompactedArchive\(/.test(store) || !/compacted-archive/.test(idx) || !/store\.getCompactedArchive\(mm\[1\]\)/.test(idx)) comp.push("server/index.mjs: must expose read-only /api/threads/:id/compacted-archive returning every snapshot");
   out.push(verdict("data_safety:non-destructive-compaction", comp));
@@ -214,9 +220,9 @@ export async function run(ctx) {
   if (persist == null || !/writeRowsIncremental\(this\.db,/.test(persist)) inc.push("server/state_store.mjs: persistDirty() must write pending rows through writeRowsIncremental(this.db, …)");
   const flushFn = body(store, "  flush() {");
   if (flushFn == null || !/if \(this\.dirtyFull\) this\.save\(\);/.test(flushFn) || !/this\.persistDirty\(\)/.test(flushFn)) inc.push("server/state_store.mjs: flush() must write a due full save AND every pending row synchronously");
-  const fullCalls = [...store.matchAll(/writeFullState\(this\.db,/g)].length;
-  const saveFn = body(store, "  save() {");
-  if (fullCalls !== 1 || saveFn == null || !/writeFullState\(this\.db,/.test(saveFn)) inc.push("server/state_store.mjs: writeFullState() may only be called from save() (bulk / structural writes)");
+  const fullCalls = [...store.matchAll(/writeFullState\((?:this\.db|target),/g)].length;
+  const saveFn = body(store, "  save(");
+  if (fullCalls !== 1 || saveFn == null || !/writeFullState\((?:this\.db|target),/.test(saveFn)) inc.push("server/state_store.mjs: writeFullState() may only be called from save() (bulk / structural writes)");
   out.push(verdict("data_safety:incremental-sqlite-writes", inc));
 
   // DAT-07: compact debounced browser_data.json, download progress never hits disk, flush on exit, throttled native events
@@ -291,6 +297,9 @@ export async function run(ctx) {
   if (!/await hygiene\.healAttachment\(am\[1\]\)/.test(idx) || !/setState\(\{ autoCleanAttachments: false, notice:/.test(shFn("async function healAttachment("))) gc.push("server/index.mjs: GET /api/attachments must self-heal from the quarantine and latch automatic attachment GC off");
   if (!/hygiene\.clean\(\{ planId: body\?\.planId, categories: body\?\.categories, action: body\?\.action, confirm: body\?\.confirm === true \}\)/.test(idx) || !/const plan = plans\.get\(/.test(sh) || !/autoCleanAttachments: false, \/\/ v2\.4\.3: opt-in/.test(sh)) gc.push("server/index.mjs + storage_hygiene.mjs: POST /api/storage/clean accepts only { planId, categories, action, confirm } (never client paths); attachment GC is opt-in");
   if (!/fs\.utimesSync\(full, t, t\)/.test(ctx.text("server/chat_import.mjs") || "")) gc.push("server/chat_import.mjs: a reused content-addressed imp_<hash> attachment must be touched (utimes)");
+  for (const { rel, text } of ctx.list({ under: "server", ext: ".mjs" })) {
+    if (/\.pipe\(\s*res\b/.test(stripJsComments(text))) gc.push(`${rel}: bare .pipe(res) is banned — use sendFileStream() / stream.pipeline`);
+  }
   out.push(verdict("data_safety:attachment-gc-safe", gc));
 
   // DAT-04: shipped code never carries personal defaults, real Windows user folders or the builder's account name

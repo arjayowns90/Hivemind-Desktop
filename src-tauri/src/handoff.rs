@@ -10,7 +10,8 @@
 //!  6. waits (condition-based, bounded) on named events `...-ready` / `...-failed` and on the child process handle.
 //! The new instance creates no splash, boots its server, loads `main` cloaked and signals `ready` once it painted;
 //! the old splash then fills 5/5, fades and exits while the new window is revealed. Leftover `*.old` files are deleted
-//! on every later launch. Every failure path ends either in the old version continuing its normal boot, in the new
+//! on every later launch. v2.5.1: an installer that fails (any exit code but 0) or leaves a missing / partial exe, and a
+//! new version that dies twice before it is ready, are rolled back to the old exe. Every failure path ends either in the old version continuing its normal boot, in the new
 //! version opening on its own, or in a clear error with a Quit button - never an endless splash.
 
 use std::ffi::OsString;
@@ -45,12 +46,15 @@ pub enum HandoffOutcome {
     TimedOut,
 }
 
+/// How often the new version is started before we roll back: the first launch plus one clean relaunch.
+pub const HANDOFF_ATTEMPTS: u32 = 2;
+
 /// What to do once the silent installer returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterInstall {
-    /// A new exe sits at the install path: start it in handoff mode.
+    /// The installer succeeded and a complete new exe sits at the install path: start it in handoff mode.
     Handoff,
-    /// Nothing was placed: put our own exe back and continue booting the current version.
+    /// The install failed or left no usable exe: put our own exe back and continue booting the current version.
     RestoreAndContinue,
 }
 
@@ -121,21 +125,81 @@ pub fn rename_aside(exe: &Path, pid: u32) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
-/// After the installer: a new exe at `exe` -> hand off; nothing there -> put ours back and continue.
-pub fn plan_after_install(exe_present: bool) -> AfterInstall {
-    if exe_present {
+/// After the installer: exit code 0 AND a complete new exe -> hand off; anything else (a non-zero code, a timeout / kill
+/// = None, a missing or partial exe) -> put ours back and continue.
+pub fn plan_after_install(exit_code: Option<i32>, replacement_ok: bool) -> AfterInstall {
+    if exit_code == Some(0) && replacement_ok {
         AfterInstall::Handoff
     } else {
         AfterInstall::RestoreAndContinue
     }
 }
 
-/// Put our renamed exe back when the installer placed nothing. Ok(true) = restored.
+/// Is `exe` a complete Windows executable? Checks the MZ / PE signatures and that every section's bytes are really in
+/// the file, so an empty, truncated or half-written replacement never passes.
+pub fn replacement_exe_ok(exe: &Path) -> bool {
+    pe_is_complete(exe).unwrap_or(false)
+}
+
+fn pe_is_complete(exe: &Path) -> io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let mut f = std::fs::File::open(exe)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let mut dos = [0u8; 64];
+    f.read_exact(&mut dos)?;
+    if &dos[..2] != b"MZ" {
+        return Ok(false);
+    }
+    let pe_at = u64::from(u32_at(&dos, 0x3c));
+    f.seek(SeekFrom::Start(pe_at))?;
+    let mut coff = [0u8; 24]; // "PE\0\0" + COFF header
+    f.read_exact(&mut coff)?;
+    let sections = usize::from(u16_at(&coff, 6));
+    if &coff[..4] != b"PE\0\0" || sections == 0 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(pe_at + 24 + u64::from(u16_at(&coff, 20))))?;
+    let mut table = vec![0u8; sections * 40];
+    f.read_exact(&mut table)?;
+    let end = table.chunks_exact(40).map(|s| u64::from(u32_at(s, 16)) + u64::from(u32_at(s, 20))).max().unwrap_or(0);
+    Ok(end > 0 && end <= meta.len())
+}
+
+/// A virus scanner or a process that just died can hold an exe for a moment: a few short retries, then the real error.
+fn retry_io<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..10 {
+        if let Ok(v) = f() {
+            return Ok(v);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    f()
+}
+
+/// Move a failed replacement away from `exe` so `restore_aside` can put ours back. Does nothing (Ok(false)) unless our
+/// own exe still waits at `aside`: the only copy is never touched. The file is renamed to a free `<exe>.<n>.old` name
+/// (works even while it is locked for deletion; `cleanup_leftovers` sweeps it later), then deleted when possible.
+pub fn quarantine_partial(exe: &Path, aside: &Path) -> io::Result<bool> {
+    if !aside.is_file() || !exe.exists() {
+        return Ok(false);
+    }
+    let parked = (1u32..).map(|n| aside_path(exe, n)).find(|p| !p.exists()).ok_or_else(|| io::Error::other("no free name"))?;
+    retry_io(|| std::fs::rename(exe, &parked))?;
+    let _ = std::fs::remove_file(&parked);
+    Ok(true)
+}
+
+/// Put our renamed exe back once nothing sits at `exe` any more. Ok(true) = restored (copied when it cannot be moved).
 pub fn restore_aside(exe: &Path, aside: &Path) -> io::Result<bool> {
     if exe.exists() || !aside.exists() {
         return Ok(false);
     }
-    std::fs::rename(aside, exe)?;
+    retry_io(|| std::fs::rename(aside, exe)).or_else(|_| std::fs::copy(aside, exe).map(|_| ()))?;
     Ok(true)
 }
 
@@ -343,6 +407,72 @@ mod tests {
         d
     }
 
+    /// The smallest file our check accepts: DOS header, PE header without optional header, one 32-byte section.
+    fn tiny_pe() -> Vec<u8> {
+        let mut b = vec![0u8; 160];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x3c] = 64;
+        b[64..68].copy_from_slice(b"PE\0\0");
+        b[70] = 1; // one section
+        b[88 + 16] = 32; // SizeOfRawData
+        b[88 + 20] = 128; // PointerToRawData
+        b
+    }
+
+    #[test]
+    fn only_exit_code_zero_with_a_complete_exe_hands_off() {
+        assert_eq!(plan_after_install(Some(0), true), AfterInstall::Handoff);
+        for (code, ok) in [(Some(0), false), (Some(1), true), (Some(2), true), (Some(-1), true), (None, true), (None, false)] {
+            assert_eq!(plan_after_install(code, ok), AfterInstall::RestoreAndContinue, "{code:?} {ok}");
+        }
+        let d = tmp_dir("pe");
+        let exe = d.join("hivemind-desktop.exe");
+        let check = |bytes: &[u8]| {
+            std::fs::write(&exe, bytes).unwrap();
+            replacement_exe_ok(&exe)
+        };
+        let good = tiny_pe();
+        assert!(check(&good));
+        for cut in [0, 1, 63, 70, 100, 127, 159] {
+            assert!(!check(&good[..cut]), "truncated to {cut} bytes");
+        }
+        assert!(!check(&[b"XX", &good[2..]].concat()), "no MZ");
+        let mut bad = good.clone();
+        bad[64] = b'X';
+        assert!(!check(&bad), "no PE signature");
+        let mut far = good;
+        far[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(!check(&far), "PE offset past the end");
+        assert!(!replacement_exe_ok(&d), "a folder");
+        assert!(!replacement_exe_ok(&d.join("missing.exe")));
+        #[cfg(windows)]
+        assert!(replacement_exe_ok(&std::env::current_exe().unwrap()), "a real executable passes");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_partial_replacement_is_moved_away_and_ours_comes_back() {
+        let d = tmp_dir("rollback");
+        let exe = d.join("hivemind-desktop.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        assert!(!quarantine_partial(&exe, &aside_path(&exe, 99)).unwrap(), "no aside: the only exe is never touched");
+        assert!(exe.exists());
+        let aside = rename_aside(&exe, 99).unwrap();
+        std::fs::write(&exe, &tiny_pe()[..100]).unwrap();
+        assert_eq!(plan_after_install(Some(0), replacement_exe_ok(&exe)), AfterInstall::RestoreAndContinue);
+        assert!(!restore_aside(&exe, &aside).unwrap(), "blocked while the partial exe is in the way");
+        assert!(quarantine_partial(&exe, &aside).unwrap());
+        assert!(restore_aside(&exe, &aside).unwrap());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert!(!aside.exists());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "the partial exe is gone");
+        // nothing was placed at all
+        let aside = rename_aside(&exe, 99).unwrap();
+        assert!(!quarantine_partial(&exe, &aside).unwrap());
+        assert!(restore_aside(&exe, &aside).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn rename_restore_and_cleanup_on_real_files() {
         let d = tmp_dir("files");
@@ -353,15 +483,16 @@ mod tests {
         let aside = rename_aside(&exe, 99).unwrap();
         assert!(!exe.exists() && std::fs::read(&aside).unwrap() == b"old");
         // installer placed nothing -> restore ours
-        assert_eq!(plan_after_install(exe.exists()), AfterInstall::RestoreAndContinue);
+        assert_eq!(plan_after_install(Some(0), replacement_exe_ok(&exe)), AfterInstall::RestoreAndContinue);
         assert!(restore_aside(&exe, &aside).unwrap());
         assert!(exe.exists() && !aside.exists());
         // installer placed a new exe -> keep it, hand off, never overwrite it with the old one
         let aside = rename_aside(&exe, 99).unwrap();
-        std::fs::write(&exe, b"new").unwrap();
-        assert_eq!(plan_after_install(exe.exists()), AfterInstall::Handoff);
+        let new = tiny_pe();
+        std::fs::write(&exe, &new).unwrap();
+        assert_eq!(plan_after_install(Some(0), replacement_exe_ok(&exe)), AfterInstall::Handoff);
         assert!(!restore_aside(&exe, &aside).unwrap());
-        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(&exe).unwrap(), new);
         std::fs::write(d.join("hivemind-desktop.exe.old"), b"x").unwrap();
         assert_eq!(cleanup_leftovers(&exe), 2, "both leftover asides removed");
         assert!(exe.exists() && d.join("notes.txt").exists(), "nothing else touched");

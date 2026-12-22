@@ -471,7 +471,8 @@ function fakeExec({ versions = ["1.0.0", "1.1.0"], npmOk = true } = {}) {
 test("CLI auto-update: real persisted boolean (default false), Update Now via npm install -g <pkg>@latest, previousVersion + re-probe", async () => {
   const dataDir = tmp("cli");
   const ex = fakeExec();
-  const w = createCliWatcher({ dataDir, execImpl: ex.impl });
+  const npmExe = (id) => (id === "agy" ? null : `/opt/npm/bin/${id}`);
+  const w = createCliWatcher({ dataDir, execImpl: ex.impl, resolveExePath: npmExe });
   assert.equal(w.autoUpdateEnabled, false);
   await w.probeCli("claude");
   assert.equal(w.status().claude.version, "1.0.0");
@@ -510,7 +511,7 @@ test("CLI auto-update: real persisted boolean (default false), Update Now via np
 
   // a failed npm install is reported honestly
   const bad = fakeExec({ npmOk: false });
-  const w2 = createCliWatcher({ dataDir: tmp("cli-bad"), execImpl: bad.impl });
+  const w2 = createCliWatcher({ dataDir: tmp("cli-bad"), execImpl: bad.impl, resolveExePath: npmExe });
   await w2.probeCli("codex");
   const f = await w2.updateCli("codex", { forceManual: true });
   assert.equal(f.ok, false);

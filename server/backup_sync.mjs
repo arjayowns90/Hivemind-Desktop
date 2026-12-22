@@ -45,7 +45,8 @@ const SALT_LEN = 32;
 const IV_LEN = 12;
 const TAG_LEN = 16;
 const HEADER_MAX = 16 * 1024;
-const PASSWORD_MIN = 4;
+const PASSWORD_MIN = 4; // decrypt / restore: archives made before v2.5.1 may use a password this short
+export const EXPORT_PASSWORD_MIN = 12; // v2.5.1: every NEW encrypted file
 const PASSWORD_MAX = 1024;
 const MAX_PLAIN_BYTES = 2 * 1024 * 1024 * 1024; // gunzip ceiling (2 GiB: DB + 512 MiB attachments + plugins) so a crafted file cannot exhaust memory
 const gunzipAsync = promisify(zlib.gunzip);
@@ -75,6 +76,13 @@ export function assertLocalPath(p, label = "path") {
 export function validatePassword(password) {
   if (typeof password !== "string" || password.length < PASSWORD_MIN) throw backupErr(`Backup password must be at least ${PASSWORD_MIN} characters`);
   if (password.length > PASSWORD_MAX) throw backupErr(`Backup password must be at most ${PASSWORD_MAX} characters`);
+  return password;
+}
+
+/** v2.5.1: the stricter rule for NEW encrypted exports and sync snapshots. Never used to open an existing archive. */
+export function validateExportPassword(password) {
+  validatePassword(password);
+  if (password.length < EXPORT_PASSWORD_MIN) throw backupErr(`Use a backup password of at least ${EXPORT_PASSWORD_MIN} characters for new backups`);
   return password;
 }
 
@@ -457,7 +465,7 @@ async function hashFile(fp) {
  * Returns { header, outPath, bytes, sha256, report } where report lists included / skipped attachments.
  */
 async function writeEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, maxAttachmentBytes, now = Date.now } = {}, outPathFor) {
-  validatePassword(password);
+  validateExportPassword(password);
   const dir = assertLocalPath(dataDir, "dataDir");
   const src = await readSourceData({ dataDir: dir, dbWorkerClient });
   let vault = null;
@@ -534,7 +542,7 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
 export async function createEncryptedBackup(opts = {}) {
   const out = assertLocalPath(opts.outPath, "outPath");
   if (path.extname(out).toLowerCase() !== BACKUP_EXT) throw backupErr(`Backup file name must end with ${BACKUP_EXT}`);
-  validatePassword(opts.password);
+  validateExportPassword(opts.password);
   // v2.4.3 (DAT-03 / DAT-10): never overlaps a storage cleanup; still-referenced quarantined attachments go back first
   return hygieneLock.run("backup-export", async () => {
     const rec = await reconcileQuarantineForBackup(assertLocalPath(opts.dataDir, "dataDir"), { collectRefs: opts.collectAttachmentRefs });
@@ -814,7 +822,7 @@ export function assertSyncDirSafe(dataDir, syncDir) {
 /** Publish one immutable encrypted snapshot into the sync folder and prune this device's oldest beyond `retain`. */
 export async function publishSyncSnapshot({ dataDir, syncDir, password, includeVault = false, deviceId, revision, retain = 10, now = Date.now, ...rest } = {}) {
   const s = assertSyncDirSafe(dataDir, syncDir);
-  validatePassword(password);
+  validateExportPassword(password);
   let st;
   try { st = fs.statSync(s); } catch { throw backupErr("Sync folder does not exist", 404); }
   if (!st.isDirectory()) throw backupErr("Sync folder is not a folder");
@@ -950,7 +958,7 @@ function appliedFromDb(db) {
 /** Server helper: publish with this folder's identity and remember the published revision. */
 export async function publishSyncForDataDir({ dataDir, db = null, ...opts } = {}) {
   assertSyncDirSafe(dataDir, opts.syncDir);
-  validatePassword(opts.password);
+  validateExportPassword(opts.password);
   const id = localSyncIdentity({ dataDir, db });
   const r = await publishSyncSnapshot({ dataDir, ...opts, deviceId: id.deviceId, revision: id.revision });
   const st = readSyncState(dataDir);

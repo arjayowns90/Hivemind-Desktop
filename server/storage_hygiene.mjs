@@ -149,6 +149,7 @@ export const DEFAULT_HYGIENE_STATE = Object.freeze({
   lastLastGoodAt: null,
   freedBytesTotal: 0,
   notice: null,
+  recovery: null, // v2.5.1: a last-good restore the user has not acknowledged yet (pauses backup rotation)
 });
 
 /** Machine-local hygiene config / ledger (never exported in portable backups). */
@@ -160,6 +161,7 @@ export function readHygieneState(dataDir) {
   for (const k of ["firstManualCleanAt", "lastAutoRunAt", "lastLastGoodAt"]) s[k] = Number.isFinite(Number(s[k])) && s[k] !== null ? Number(s[k]) : null;
   s.freedBytesTotal = Math.max(0, Number(s.freedBytesTotal) || 0);
   s.notice = isObj(s.notice) ? { kind: String(s.notice.kind || "info").slice(0, 40), text: String(s.notice.text || "").slice(0, 400), at: Number(s.notice.at) || 0 } : null;
+  s.recovery = isObj(s.recovery) ? s.recovery : null;
   return s;
 }
 export function writeHygieneState(dataDir, patch) {
@@ -167,6 +169,14 @@ export function writeHygieneState(dataDir, patch) {
   writeJsonAtomicSync(path.join(dataDir, HYGIENE_STATE_FILE), next);
   return next;
 }
+
+/**
+ * v2.5.1: after hivemind.db was restored from its last-good copy, every older backup may hold newer chats than the live
+ * database. Until the user acknowledges the restore (POST /api/storage/config { acknowledgeRecovery: true }), no backup
+ * is pruned and the last-good copy is not replaced. Persisted, so a restart does not silently resume rotation.
+ */
+export const pendingRecovery = (dataDir) => readHygieneState(dataDir).recovery;
+export const markRecoveryPending = (dataDir, recovery) => writeHygieneState(dataDir, { recovery });
 
 // ------------------------------------------------------------------------------------------------ the shared lock
 /** One exclusive async lock shared by cleanup, backup export and restore (single-flight, FIFO). */
@@ -274,6 +284,7 @@ async function unlinkBackupUnit(dataDir, unit) {
 
 /** Prune every unit the fresh analysis marks prunable (optionally restricted to `onlyNames`). */
 export async function pruneBackups(dataDir, { now = Date.now(), onlyNames = null } = {}) {
+  if (pendingRecovery(dataDir)) return { freedBytes: 0, pruned: [], skipped: [{ name: "backups", reason: "paused until the database restore is acknowledged" }], errors: [] };
   const a = await analyzeBackups(dataDir, { now });
   let freedBytes = 0; const pruned = []; const errors = []; const skipped = [];
   const allowed = onlyNames ? new Set(onlyNames) : null;
@@ -305,6 +316,7 @@ export async function enforceBackupRetention(dataDir, { now = Date.now, force = 
  */
 export async function refreshLastGoodDb({ dataDir, db }) {
   if (!db) return { ok: false, skipped: "json-mode" };
+  if (pendingRecovery(dataDir)) return { ok: false, skipped: "recovery-unacknowledged" };
   quickCheck(db);
   const dest = path.join(dataDir, LAST_GOOD_DB_NAME);
   const tmp = path.join(dataDir, `${LAST_GOOD_DB_NAME}.${process.pid}.${rand(6)}.tmp`);
@@ -648,6 +660,7 @@ export function createStorageHygiene({ dataDir, store = null, isBusy = () => fal
       quarantinedBytes, protectedBytes, freedBytes: cfg.freedBytesTotal,
       config: { autoCleanBackups: cfg.autoCleanBackups, autoCleanAttachments: cfg.autoCleanAttachments, firstManualCleanAt: cfg.firstManualCleanAt, lastAutoRunAt: cfg.lastAutoRunAt, lastLastGoodAt: cfg.lastLastGoodAt },
       notice: cfg.notice,
+      recovery: cfg.recovery,
     };
   }
 
@@ -787,14 +800,15 @@ export function createStorageHygiene({ dataDir, store = null, isBusy = () => fal
     }, { wait: false });
   }
 
-  /** POST /api/storage/config { autoCleanBackups?, autoCleanAttachments?, clearNotice? } */
+  /** POST /api/storage/config { autoCleanBackups?, autoCleanAttachments?, clearNotice?, acknowledgeRecovery? } */
   function setConfig(body = {}) {
     const patch = {};
     if (typeof body?.autoCleanBackups === "boolean") { patch.autoCleanBackups = body.autoCleanBackups; patch.autoCleanBackupsUserSet = true; }
     if (typeof body?.autoCleanAttachments === "boolean") patch.autoCleanAttachments = body.autoCleanAttachments;
     if (body?.clearNotice === true) patch.notice = null;
+    if (body?.acknowledgeRecovery === true) { patch.recovery = null; if (store?.recovery) store.recovery.acknowledged = true; }
     const s = Object.keys(patch).length ? setState(patch) : state();
-    return { ok: true, config: { autoCleanBackups: s.autoCleanBackups, autoCleanAttachments: s.autoCleanAttachments, firstManualCleanAt: s.firstManualCleanAt }, notice: s.notice };
+    return { ok: true, config: { autoCleanBackups: s.autoCleanBackups, autoCleanAttachments: s.autoCleanAttachments, firstManualCleanAt: s.firstManualCleanAt }, notice: s.notice, recovery: s.recovery };
   }
 
   /** The weekly automatic pass (never on shutdown, never while busy, never overlapping an export / restore). */

@@ -50,6 +50,9 @@ const MIN_SIDE: f64 = 10.0;
 const REVEAL_WAIT: Duration = Duration::from_secs(15);
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(4000);
 const CDP_TIMEOUT: Duration = Duration::from_millis(8000);
+/// v2.5.1: longest wait for WebView2 to report that browsing data is really cleared (a big cache takes a while).
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLEAR_DATA_TIMEOUT: Duration = Duration::from_secs(15);
 /// WebView2 captures the NEXT painted frame, and a page at rest paints none (measured: 1.5 s instead of ~45 ms). This
 /// invisible quarter-second fade makes it paint without touching the page's content.
 const PAINT_NUDGE_JS: &str = "try { document.documentElement.animate([{ opacity: 0.999 }, { opacity: 1 }], { duration: 250 }); } catch {}";
@@ -227,6 +230,8 @@ pub struct NativeBrowser {
     site_permissions: Mutex<HashMap<String, HashMap<String, String>>>,
     /// Tabs whose page runs in a private (incognito) session: never available to agent browsing.
     private_tabs: Mutex<HashSet<String>>,
+    /// v2.5.1: what the last `needsApproval` answer of an agent tab was about (tab id -> kind + target). Single use.
+    agent_approvals: Mutex<HashMap<String, AgentApproval>>,
     /// v2.3 (GPU-12): ad & tracker blocker shared with every tab's `WebResourceRequested` handler.
     adblock: Arc<Adblock>,
 }
@@ -256,6 +261,7 @@ impl Default for NativeBrowser {
             menu_nonce: Mutex::new(None),
             site_permissions: Mutex::new(HashMap::new()),
             private_tabs: Mutex::new(HashSet::new()),
+            agent_approvals: Mutex::new(HashMap::new()),
             adblock: Arc::new(Adblock::default()),
         }
     }
@@ -844,14 +850,83 @@ fn check_agent_text(raw: Option<&str>) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// A sensitive key press / line break the user was asked about: its exact kind and target (page load, focused element
+/// and the control it would activate, see `AGENT_SUBMIT_JS`).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct AgentApproval {
+    kind: String,
+    target: String,
+}
+
+/// The approval an agent step arrives with.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct AgentGrant {
+    approved: bool,
+    kind: Option<String>,
+    /// The page the user was asked about, when the server asked before the native check ran.
+    page_url: Option<String>,
+}
+
+/// Same page, ignoring only the `#fragment`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_page(a: &str, b: &str) -> bool {
+    let clean = |s: &str| Url::parse(s).ok().map(|mut u| {
+        u.set_fragment(None);
+        u
+    });
+    matches!((clean(a), clean(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// May a key press / line break classified as `now` on page `href` go through? Nothing sensitive: yes. Otherwise the
+/// approval must be for exactly this kind AND still fit: the page the server asked about, or the very target our own
+/// `needsApproval` answer named. A navigation, a moved focus or a changed button voids it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn grant_covers(now: &AgentApproval, href: &str, grant: &AgentGrant, asked: Option<&AgentApproval>) -> bool {
+    if now.kind.is_empty() {
+        return true;
+    }
+    if !grant.approved || grant.kind.as_deref() != Some(now.kind.as_str()) {
+        return false;
+    }
+    match grant.page_url.as_deref() {
+        Some(url) => same_page(url, href),
+        None => asked == Some(now),
+    }
+}
+
+/// How a key can activate something: "enter" (Enter and NumpadEnter: buttons, links and a form's default submit),
+/// "space" (the focused control only), or None.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn activating_key(k: &AgentKey) -> Option<&'static str> {
+    match (k.key, k.code) {
+        ("Enter", _) | (_, "Enter" | "NumpadEnter") => Some("enter"),
+        (" ", _) | (_, "Space") => Some("space"),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn has_line_break(text: &str) -> bool {
+    text.contains(['\n', '\r'])
+}
+
+/// CDP input is trusted input (`isTrusted`), so an agent must never click / type / press while our own overlay menu is
+/// open in that page.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn menu_open_in(active: &Option<(String, String)>, tab_id: &str) -> bool {
+    active.as_ref().is_some_and(|(t, _)| t == tab_id)
+}
+
 /// One fully validated agent step (everything checked before any page is touched).
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 enum AgentStep {
     Navigate(Url),
     Click { sel: String, approved: bool, approved_kind: Option<String> },
-    Type { sel: String, text: String, approved: bool, approved_kind: Option<String> },
-    PressKey(AgentKey),
+    Type { sel: String, text: String, grant: AgentGrant },
+    PressKey { key: AgentKey, grant: AgentGrant },
     Scroll { dx: f64, dy: f64 },
     Wait { ms: u64, sel: Option<String> },
     Snapshot,
@@ -881,6 +956,7 @@ fn normalize_approved_kind(raw: Option<&str>) -> Option<String> {
 fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, String> {
     let sel = || agent_selector(a.selector.unwrap_or(""));
     let approved_kind = normalize_approved_kind(a.approved_sensitive_kind);
+    let grant = || AgentGrant { approved: a.approved_sensitive, kind: approved_kind.clone(), page_url: a.url.map(str::to_string) };
     Ok(match action {
         "navigate" => {
             let url = validate_native_browser_url(a.url.unwrap_or(""), hmd_port)?;
@@ -890,8 +966,11 @@ fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, S
             AgentStep::Navigate(url)
         }
         "click" => AgentStep::Click { sel: sel()?, approved: a.approved_sensitive, approved_kind },
-        "type" => AgentStep::Type { sel: sel()?, text: check_agent_text(a.text)?, approved: a.approved_sensitive, approved_kind },
-        "press_key" => AgentStep::PressKey(agent_key(a.key.unwrap_or("")).ok_or_else(|| "that key is not allowed".to_string())?),
+        "type" => AgentStep::Type { sel: sel()?, text: check_agent_text(a.text)?, grant: grant() },
+        "press_key" => AgentStep::PressKey {
+            key: agent_key(a.key.unwrap_or("")).ok_or_else(|| "that key is not allowed".to_string())?,
+            grant: grant(),
+        },
         "scroll" => AgentStep::Scroll { dx: clamp_agent_scroll(a.dx), dy: clamp_agent_scroll(a.dy) },
         "wait" => AgentStep::Wait {
             ms: clamp_agent_wait_ms(a.ms),
@@ -1283,6 +1362,9 @@ fn forget(app: &AppHandle, id: &str) {
     if let Ok(mut private) = app.state::<NativeBrowser>().private_tabs.lock() {
         private.remove(id);
     }
+    if let Ok(mut approvals) = app.state::<NativeBrowser>().agent_approvals.lock() {
+        approvals.remove(id);
+    }
 }
 
 /// Reject agent access to a private tab (checked against the live private-tab set).
@@ -1414,8 +1496,7 @@ unsafe fn apply_tracking_level_core(core: &ICoreWebView2, level: TrackingLevel) 
 #[cfg(windows)]
 unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, id: &str, port: u16) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
     use webview2_com::{DownloadStartingEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
     use windows::core::{w, HSTRING, Interface, PWSTR};
@@ -1439,16 +1520,15 @@ unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, i
     // 2. Sub-resource isolation: block fetch/XHR/img/script/ws targeting loopback hmd_port ONLY.
     // Narrowing the WebView2 filter to loopback + hmd_port avoids routing external sites (e.g. YouTube comments
     // POST /youtubei/v1/next) through the synchronous UI-thread COM callback.
-    for pat in [
+    let own_server = [
         format!("*://127.*:{port}/*"),
         format!("*://localhost:{port}/*"),
         format!("*://*.localhost:{port}/*"),
         format!("*://0.0.0.0:{port}/*"),
         format!("*://[::*]:{port}/*"),
         format!("*://[0:*]:{port}/*"),
-    ] {
-        let _ = core.AddWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-    }
+    ];
+    add_request_filters(core, &own_server);
     // 2b. GPU-12 ad & tracker blocker: ONLY the capped scoped `https://<host>/*` + `https://*.<host>/*` patterns.
     let scoped = ab.rules.read().map(|r| r.scoped.clone()).unwrap_or_default();
     add_adblock_filters(core, &scoped);
@@ -1589,16 +1669,18 @@ struct DownloadMeta<'a> {
     total_bytes: i64,
 }
 
-#[cfg(windows)]
 /// v2.4.2 (DAT-07): at most one live download "progress" UI event per this many ms; state changes
 /// (done / failed / interrupted) always go out at once through the StateChanged handler.
+#[cfg_attr(not(windows), allow(dead_code))]
 const DOWNLOAD_PROGRESS_MIN_INTERVAL_MS: u64 = 250;
 
 /// Pure throttle decision for download progress events (unit-tested).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn download_progress_due(last: Option<Instant>, now: Instant) -> bool {
     last.map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(DOWNLOAD_PROGRESS_MIN_INTERVAL_MS))
 }
 
+#[cfg(windows)]
 unsafe fn wire_download_operation(app: &AppHandle, op: &ICoreWebView2DownloadOperation, meta: DownloadMeta<'_>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
@@ -2460,25 +2542,67 @@ fn apply_lens_scale(core: &ICoreWebView2, scale: f64) {
     }
 }
 
-/// GPU-12: register the capped scoped ad-block patterns (built by `scoped_adblock_patterns`, never `*`).
+/// v2.5.1: register WebResourceRequested patterns for document requests INCLUDING cross-origin iframes
+/// (`ICoreWebView2_22`, source kind DOCUMENT). A runtime without it (or one that refuses a pattern) gets the legacy
+/// filter, which cannot see inside cross-origin iframes; that weaker coverage is logged once per run.
 #[cfg(windows)]
-fn add_adblock_filters(core: &ICoreWebView2, patterns: &[String]) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-    use windows::core::HSTRING;
-    for pat in patterns.iter().take(ADBLOCK_MAX_SCOPED_PATTERNS) {
-        // SAFETY: COM call on the UI thread that owns this core webview.
+fn add_request_filters(core: &ICoreWebView2, patterns: &[String]) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+    };
+    use windows::core::{Interface, HSTRING};
+    static DEGRADED_LOGGED: AtomicBool = AtomicBool::new(false);
+    let core22 = core.cast::<ICoreWebView2_22>().ok();
+    for pat in patterns {
+        // SAFETY: COM calls on the UI thread that owns this core webview.
+        let full = core22.as_ref().is_some_and(|c| unsafe {
+            c.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &HSTRING::from(pat.as_str()),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+            )
+            .is_ok()
+        });
+        if full {
+            continue;
+        }
+        // SAFETY: as above.
         let _ = unsafe { core.AddWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) };
+        if !DEGRADED_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!("Hivemind Browser: this WebView2 runtime has no ICoreWebView2_22 request filters; loopback and ad-block filters do not cover cross-origin iframes");
+        }
     }
 }
 
-/// Drop scoped ad-block patterns that are no longer in force.
+/// GPU-12: register the capped scoped ad-block patterns (built by `scoped_adblock_patterns`, never `*`).
+#[cfg(windows)]
+fn add_adblock_filters(core: &ICoreWebView2, patterns: &[String]) {
+    let capped: Vec<String> = patterns.iter().take(ADBLOCK_MAX_SCOPED_PATTERNS).cloned().collect();
+    add_request_filters(core, &capped);
+}
+
+/// Drop scoped ad-block patterns that are no longer in force (through the same interface they were added with).
 #[cfg(windows)]
 fn remove_adblock_filters(core: &ICoreWebView2, patterns: &[String]) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-    use windows::core::HSTRING;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+    };
+    use windows::core::{Interface, HSTRING};
+    let core22 = core.cast::<ICoreWebView2_22>().ok();
     for pat in patterns {
-        // SAFETY: COM call on the UI thread that owns this core webview.
-        let _ = unsafe { core.RemoveWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) };
+        // SAFETY: COM calls on the UI thread that owns this core webview.
+        let done = core22.as_ref().is_some_and(|c| unsafe {
+            c.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+                &HSTRING::from(pat.as_str()),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+            )
+            .is_ok()
+        });
+        if !done {
+            // SAFETY: as above.
+            let _ = unsafe { core.RemoveWebResourceRequestedFilter(&HSTRING::from(pat.as_str()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) };
+        }
     }
 }
 
@@ -3330,7 +3454,17 @@ pub fn browser_native_lens_zoom(webview: Webview, tab_id: Option<String>, step: 
     Ok(next)
 }
 
+/// The regular Browser tabs data can be cleared through: `browser-tab-*` labels whose tab is not private. The app's own
+/// `main` webview, pop-outs and `browser-popup-*` windows never qualify.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clearable_tab_labels(mut labels: Vec<String>, private: &HashSet<String>) -> Vec<String> {
+    labels.retain(|l| l.strip_prefix(TAB_PREFIX).is_some_and(|id| !private.contains(id)));
+    labels.sort();
+    labels
+}
+
 /// Clear browsing data ONLY on the isolated `browser-profile-native` WebView2 profile (never touches HMD's UI storage!).
+/// Ok(true) = WebView2 reported completion. Ok(false) = no regular tab is open (or nothing to clear), nothing was done.
 #[tauri::command]
 pub async fn browser_native_clear_data(webview: Webview, kinds: Vec<String>, since_ms: Option<f64>) -> Result<bool, String> {
     only_host(&webview)?;
@@ -3344,7 +3478,7 @@ pub async fn browser_native_clear_data(webview: Webview, kinds: Vec<String>, sin
             COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY,
         };
         use webview2_com::ClearBrowsingDataCompletedHandler;
-        use windows::core::Interface;
+        use windows::core::{Interface, BOOL};
 
         let mut mask = 0i32;
         for k in &kinds {
@@ -3360,11 +3494,14 @@ pub async fn browser_native_clear_data(webview: Webview, kinds: Vec<String>, sin
         if mask == 0 {
             return Ok(false);
         }
-        // Only ever clear through a `browser-tab-*` webview (which owns `browser-profile-native`), NEVER `main`.
-        let tab_wv = app.webviews().into_iter().find(|(l, _)| l.starts_with(TAB_PREFIX)).map(|(_, v)| v);
-        let Some(view) = tab_wv else {
+        // Only ever clear through a regular `browser-tab-*` webview (which owns `browser-profile-native`), NEVER `main`,
+        // and never a private tab: its throwaway profile would report success while the real data stays.
+        let private = app.state::<NativeBrowser>().private_tabs.lock().map_err(|_| "the built-in browser is not available".to_string())?.clone();
+        let views: Vec<Webview> =
+            clearable_tab_labels(app.webviews().into_keys().collect(), &private).iter().filter_map(|l| app.get_webview(l)).collect();
+        if views.is_empty() {
             return Ok(false);
-        };
+        }
         let now_sec = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
@@ -3375,27 +3512,48 @@ pub async fn browser_native_clear_data(webview: Webview, kinds: Vec<String>, sin
         };
         let end_sec = now_sec + 3600.0;
         tauri::async_runtime::spawn_blocking(move || {
-            let (tx, rx) = std::sync::mpsc::channel::<Result<bool, String>>();
-            with_core(&view, move |_, core| {
-                let fail = tx.clone();
-                // SAFETY: COM calls on UI thread owning `browser-profile-native` webview.
-                let res = unsafe {
-                    core.cast::<ICoreWebView2_13>()
-                        .and_then(|c13| c13.Profile())
-                        .and_then(|p| p.cast::<ICoreWebView2Profile2>())
-                        .and_then(|p2| {
+            let deadline = Instant::now() + CLEAR_DATA_TIMEOUT;
+            for view in views {
+                // Some(result) = clearing ended; None = WebView2 itself says this profile is private: try the next tab
+                let (tx, rx) = std::sync::mpsc::channel::<Option<Result<(), String>>>();
+                let asked = with_core(&view, move |_, core| {
+                    let reply = tx.clone();
+                    // SAFETY: COM calls on the UI thread that owns this `browser-profile-native` webview.
+                    let res = unsafe {
+                        core.cast::<ICoreWebView2_13>().and_then(|c13| c13.Profile()).and_then(|p| {
+                            let mut in_private = BOOL(1);
+                            p.IsInPrivateModeEnabled(&mut in_private)?;
+                            if in_private.as_bool() {
+                                let _ = reply.send(None);
+                                return Ok(());
+                            }
                             let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |hr| {
-                                let _ = tx.send(hr.map(|_| true).map_err(|e| e.to_string()));
+                                let _ = reply.send(Some(hr.map_err(|e| e.to_string())));
                                 Ok(())
                             }));
-                            p2.ClearBrowsingDataInTimeRange(COREWEBVIEW2_BROWSING_DATA_KINDS(mask), start_sec, end_sec, &handler)
+                            p.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataInTimeRange(
+                                COREWEBVIEW2_BROWSING_DATA_KINDS(mask),
+                                start_sec,
+                                end_sec,
+                                &handler,
+                            )
                         })
-                };
-                if let Err(e) = res {
-                    let _ = fail.send(Err(e.to_string()));
+                    };
+                    if let Err(e) = res {
+                        let _ = tx.send(Some(Err(e.to_string())));
+                    }
+                });
+                if asked.is_err() {
+                    continue; // the tab closed in between
                 }
-            })?;
-            rx.recv_timeout(CDP_TIMEOUT).map_err(|_| "clearing browsing data timed out".to_string())?
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(Some(done)) => return done.map(|()| true),
+                    Ok(None) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("clearing browsing data timed out".to_string()),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("the tab closed before its data was cleared".to_string()),
+                }
+            }
+            Ok(false)
         })
         .await
         .map_err(|e| format!("built-in browser: {e}"))?
@@ -3560,6 +3718,79 @@ return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.h
     )
 }
 
+/// v2.5.1 (BRW-04): what would Enter / Space / a typed line break set off? Finds the focused element (through open shadow
+/// roots and same-origin frames) or the element about to be typed into, plus the form's default submit control, and
+/// classifies them like `agent_preflight_js`. When the focus cannot be resolved (nothing focused, a cross-origin frame, a
+/// closed shadow root) any purchase / password signal on the page counts, so it fails closed. `target` names the page
+/// load, the element and the control, and binds the user's approval. `__MODE__` = "enter" | "space" | "newline".
+#[cfg_attr(not(windows), allow(dead_code))]
+const AGENT_SUBMIT_JS: &str = r#"(function(mode,sel){
+var BUY=/\b(buy|check[\s-]*out|purchase|pay|payment|place order|subscribe|confirm payment|complete order)\b/i;
+var BUY_URL=/(?:^|[\/_.-])(?:check-?out|purchase|payments?|pay|buy(?:-?now)?|place-?order|complete-?order|subscribe)(?=$|[\/_.-])/i;
+var FILE=/\.(exe|msi|zip|dmg|apk|bat|cmd|ps1|scr|7z|rar|iso)$/i;
+var CONTROL='button,a[href],input[type="submit" i],input[type="button" i],input[type="image" i],[role="button"],[role="link"],summary';
+var getAttr=Element.prototype.getAttribute;
+var attr=function(e,n){return String(getAttr.call(e,n)||'');};
+var tagOf=function(e){return String(e.localName||'').toLowerCase();};
+var pathOf=function(u){try{return new URL(u,location.href).pathname;}catch(e){return '';}};
+var words=function(e){var t=attr(e,'type').toLowerCase();
+return (String(e.innerText||e.textContent||'').slice(0,200)+' '+attr(e,'aria-label')+' '+attr(e,'title')+' '+(tagOf(e)==='input'&&/^(submit|button|image)$/.test(t)?attr(e,'value')+' '+attr(e,'alt'):'')).replace(/\s+/g,' ').trim();};
+var secret=function(e){if(!/^(input|textarea|select)$/.test(tagOf(e)))return false;var ac=attr(e,'autocomplete').toLowerCase();
+return attr(e,'type').toLowerCase()==='password'||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||/passw|cvv|cvc|card.?num/i.test(attr(e,'name')+' '+attr(e,'id'));};
+var download=function(e){var a=e.closest('a[href]');return !!a&&(a.hasAttribute('download')||FILE.test(pathOf(attr(a,'href'))));};
+var where=function(e){var out=[];while(e){var p=e.parentNode;if(!p)break;out.unshift(tagOf(e)+':'+Array.prototype.indexOf.call(p.children||[],e));
+if(p.nodeType===9){try{e=p.defaultView.frameElement;}catch(x){e=null;}}else e=p.nodeType===11?p.host:p;}return out.join('>');};
+var el=null;var lost=false;
+if(sel!==null){el=document.querySelector(sel);if(!el)return {found:false};}
+else{el=document.activeElement;for(;;){
+if(!el||el===el.ownerDocument.body||el===el.ownerDocument.documentElement){lost=true;break;}
+if(el.shadowRoot){if(!el.shadowRoot.activeElement)break;el=el.shadowRoot.activeElement;continue;}
+if(/^(iframe|frame|object|embed|fencedframe)$/.test(tagOf(el))){var d=null;try{d=el.contentDocument;}catch(e){}if(!d){lost=true;break;}el=d.activeElement;continue;}
+if(tagOf(el).indexOf('-')>0&&!el.isContentEditable)lost=true;
+break;}}
+var kind='';var ctrl=null;var form=null;var action='';
+if(lost){
+var buy=BUY_URL.test(location.pathname);var pass=false;
+var scan=function(root){var all=root.querySelectorAll('*');for(var i=0;i<all.length&&!buy;i++){var e=all[i];
+if(secret(e))pass=true;
+if(e.matches(CONTROL)&&BUY.test(words(e)))buy=true;
+if(tagOf(e)==='iframe'){var f=attr(e,'title')+' '+attr(e,'name');if(BUY.test(f)||BUY_URL.test(pathOf(attr(e,'src'))))buy=true;var fd=null;try{fd=e.contentDocument;}catch(x){}if(fd)scan(fd);}
+if(e.shadowRoot)scan(e.shadowRoot);}};
+scan(document);kind=buy?'purchase':pass?'password':'';
+}else{
+ctrl=el.closest(CONTROL);
+var field=/^(input|textarea|select)$/.test(tagOf(el))||el.isContentEditable;
+if(!ctrl&&!field)ctrl=el;
+if(mode!=='space'){
+form=el.form||(ctrl&&ctrl.form)||el.closest('form');
+if(form){
+var isSubmit=function(c){var t=attr(c,'type').toLowerCase();return tagOf(c)==='button'?(t!=='button'&&t!=='reset'):tagOf(c)==='input'&&(t==='submit'||t==='image');};
+if(!ctrl){
+var own=Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,'elements').get.call(form);
+var subs=Array.prototype.filter.call(own,isSubmit).concat(Array.prototype.slice.call(Element.prototype.querySelectorAll.call(form,'input[type="image" i]')));
+subs.sort(function(a,b){return a.compareDocumentPosition(b)&4?-1:1;});
+ctrl=subs[0]||null;
+if(ctrl&&!words(ctrl))ctrl=subs.filter(function(c){return BUY.test(words(c));})[0]||ctrl;
+}
+if(!ctrl||isSubmit(ctrl))action=pathOf((ctrl&&attr(ctrl,'formaction'))||attr(form,'action')||location.href);
+}else if(field)action=location.pathname;
+}
+if((ctrl&&BUY.test(words(ctrl)))||BUY_URL.test(action))kind='purchase';
+else if(mode!=='newline'&&secret(el))kind='password';
+else if(ctrl&&download(ctrl))kind='download';
+}
+var name=function(e){var t=attr(e,'type');var l=(attr(e,'aria-label')||attr(e,'placeholder')||(/^(input|textarea|select)$/.test(tagOf(e))?'':words(e))).slice(0,60);return tagOf(e)+(t?'[type='+t+']':'')+(l?' "'+l+'"':'');};
+var detail=(mode==='space'?'Space':mode==='enter'?'Enter':'a line break')+(lost?' with no readable focus':' on '+name(el))+(ctrl&&ctrl!==el?' (submits "'+words(ctrl).slice(0,60)+'")':'');
+return {found:true,kind:kind,detail:detail,href:String(location.href),
+target:JSON.stringify([performance.timeOrigin,mode,lost?'':where(el),ctrl?where(ctrl):'',ctrl?words(ctrl):'',action])};
+})(__MODE__,__SEL__)"#;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn agent_submit_js(mode: &str, sel: Option<&str>) -> String {
+    // __SEL__ goes last: a selector that contains a placeholder is never expanded again
+    AGENT_SUBMIT_JS.replacen("__MODE__", &js_str(mode), 1).replacen("__SEL__", &sel.map_or_else(|| "null".into(), js_str), 1)
+}
+
 /// `Runtime.evaluate` returning the value; a page exception becomes an error.
 #[cfg(windows)]
 fn agent_eval(view: &Webview, expr: &str, context_id: Option<i64>, timeout: Duration) -> Result<Value, String> {
@@ -3674,7 +3905,35 @@ fn agent_navigate(app: &AppHandle, id: &str, url: Url, port: u16) -> Result<Valu
 
 /// Run one validated non-navigate step against an existing agent page.
 #[cfg(windows)]
-fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Result<Value, String> {
+fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static str, step: AgentStep) -> Result<Value, String> {
+    let menu_closed = || -> Result<(), String> {
+        let st = app.state::<NativeBrowser>();
+        let open = st.menu_nonce.lock().map_or(true, |g| menu_open_in(&g, id));
+        if open { Err("a Hivemind menu is open on this page: try again when it is closed".into()) } else { Ok(()) }
+    };
+    if matches!(step, AgentStep::Click { .. } | AgentStep::Type { .. } | AgentStep::PressKey { .. } | AgentStep::Scroll { .. }) {
+        menu_closed()?;
+    }
+    let nb_state = app.state::<NativeBrowser>();
+    let approvals = || nb_state.agent_approvals.lock().map_err(|_| "the built-in browser is not available".to_string());
+    // Every step ends whatever this tab asked before: an approval only ever fits the very next call.
+    let asked = approvals()?.remove(id);
+    // Some(answer) = stop and ask the user; the question is remembered so only this exact target can be approved.
+    let submit_gate = |mode: &str, sel: Option<&str>, grant: &AgentGrant| -> Result<Option<Value>, String> {
+        let pre = agent_eval_isolated(view, &agent_submit_js(mode, sel))?;
+        if pre["found"].as_bool() != Some(true) {
+            return Err("no element matches that selector".into());
+        }
+        let (Some(kind), Some(target), Some(href)) = (pre["kind"].as_str(), pre["target"].as_str(), pre["href"].as_str()) else {
+            return Err("could not check what that key would do".into());
+        };
+        let now = AgentApproval { kind: kind.to_string(), target: target.to_string() };
+        if grant_covers(&now, href, grant, asked.as_ref()) {
+            return Ok(None);
+        }
+        approvals()?.insert(id.to_string(), now);
+        Ok(Some(json!({ "ok": false, "needsApproval": kind, "detail": pre["detail"], "action": action })))
+    };
     let needs_approval = |pre: &Value| json!({ "ok": false, "needsApproval": pre["kind"], "detail": pre["detail"], "action": action });
     let preflight = |sel: &str, focus: bool, approved: bool, approved_kind: Option<&str>| -> Result<Value, String> {
         let pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved, approved_kind))?;
@@ -3697,6 +3956,7 @@ fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Resu
                 return Err("that element is not visible".into());
             }
             let (x, y) = (pre["x"].as_f64().unwrap_or(0.0), pre["y"].as_f64().unwrap_or(0.0));
+            menu_closed()?;
             for (kind, button, buttons) in [("mouseMoved", "none", 0), ("mousePressed", "left", 1), ("mouseReleased", "left", 0)] {
                 let mut params = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons });
                 if kind != "mouseMoved" {
@@ -3706,21 +3966,40 @@ fn agent_run_step(view: &Webview, action: &'static str, step: AgentStep) -> Resu
             }
             Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
         }
-        AgentStep::Type { sel, text, approved, approved_kind } => {
+        AgentStep::Type { sel, text, grant } => {
             // a hidden background page is never OS-focused: let it act focused so the insert lands (best effort)
             let _ = call_cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#.into(), CDP_TIMEOUT);
-            let pre = preflight(&sel, true, approved, approved_kind.as_deref())?;
+            let (approved, approved_kind) = (grant.approved, grant.kind.as_deref());
+            if has_line_break(&text) {
+                // a line break can submit the form: that is checked like Enter, before anything is focused or typed
+                if let Some(ask) = submit_gate("newline", Some(&sel), &grant)? {
+                    let field = preflight(&sel, false, false, None)?;
+                    if field["kind"].as_str().is_some_and(|k| !k.is_empty() && ask["needsApproval"] != k) {
+                        let _ = approvals()?.remove(id);
+                        return Err("type this field without a line break, then press Enter as its own step (each needs its own approval)".into());
+                    }
+                    return Ok(ask);
+                }
+            }
+            let pre = preflight(&sel, true, approved, approved_kind)?;
             if pre["editable"].as_bool() != Some(true) {
                 return Err("that element cannot be typed into".into());
             }
-            if !is_allowed_sensitive(&pre, approved, approved_kind.as_deref()) {
+            if !is_allowed_sensitive(&pre, approved, approved_kind) {
                 return Ok(needs_approval(&pre));
             }
+            menu_closed()?;
             call_cdp(view, "Input.insertText", json!({ "text": text }).to_string(), CDP_TIMEOUT)?;
             Ok(json!({ "ok": true, "action": action, "typed": text.chars().count() }))
         }
-        AgentStep::PressKey(k) => {
+        AgentStep::PressKey { key: k, grant } => {
             let _ = call_cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#.into(), CDP_TIMEOUT);
+            if let Some(mode) = activating_key(&k) {
+                if let Some(ask) = submit_gate(mode, None, &grant)? {
+                    return Ok(ask);
+                }
+            }
+            menu_closed()?;
             let mut down = json!({
                 "type": if k.text.is_some() { "keyDown" } else { "rawKeyDown" },
                 "key": k.key, "code": k.code, "windowsVirtualKeyCode": k.vk, "nativeVirtualKeyCode": k.vk,
@@ -3831,7 +4110,7 @@ pub async fn browser_native_agent_action(
     {
         tauri::async_runtime::spawn_blocking(move || match (step, view) {
             (AgentStep::Navigate(url), _) => agent_navigate(&app, &id, url, port),
-            (step, Some(view)) => agent_run_step(&view, action, step),
+            (step, Some(view)) => agent_run_step(&app, &id, &view, action, step),
             (_, None) => Err(AGENT_NO_PAGE.to_string()),
         })
         .await
@@ -4313,6 +4592,67 @@ mod tests {
         assert!(agent_selector("div\tspan").is_err());
         assert!(agent_selector(&"a".repeat(513)).is_err());
         assert!(agent_selector(&"a".repeat(512)).is_ok());
+    }
+
+    #[test]
+    fn activating_keys_and_line_breaks_are_gated() {
+        for (name, mode) in [("Enter", Some("enter")), ("Space", Some("space")), ("Tab", None), ("Escape", None), ("Backspace", None), ("ArrowDown", None)] {
+            assert_eq!(activating_key(&agent_key(name).unwrap()), mode, "{name}");
+        }
+        assert_eq!(activating_key(&AgentKey { key: "Enter", code: "NumpadEnter", vk: 13, text: Some("\r") }), Some("enter"));
+        assert!(has_line_break("a\nb") && has_line_break("a\r") && !has_line_break("a b\t"));
+        let args = AgentArgs { key: Some("Enter"), approved_sensitive: true, approved_sensitive_kind: Some("purchase"), url: Some("https://a.example/"), ..AgentArgs::default() };
+        let AgentStep::PressKey { key, grant } = agent_step("press_key", &args, PORT).unwrap() else { panic!("press_key") };
+        assert_eq!(key.code, "Enter");
+        assert_eq!(grant, AgentGrant { approved: true, kind: Some("purchase".into()), page_url: Some("https://a.example/".into()) });
+        let junk = AgentArgs { approved_sensitive_kind: Some("everything"), ..args };
+        let AgentStep::PressKey { grant, .. } = agent_step("press_key", &junk, PORT).unwrap() else { panic!("press_key") };
+        assert_eq!(grant.kind, None, "an unknown kind approves nothing");
+    }
+
+    #[test]
+    fn key_approvals_are_bound_to_kind_target_and_page() {
+        let ask = |kind: &str, target: &str| AgentApproval { kind: kind.into(), target: target.into() };
+        let grant = |kind: Option<&str>, url: Option<&str>| AgentGrant { approved: true, kind: kind.map(Into::into), page_url: url.map(Into::into) };
+        let (pay, page) = (ask("purchase", "load1/pay"), "https://shop.example/cart?x=1#top");
+        assert!(grant_covers(&ask("", "t"), page, &AgentGrant::default(), None), "nothing sensitive needs no approval");
+        assert!(!grant_covers(&pay, page, &AgentGrant::default(), Some(&pay)), "not approved");
+        assert!(grant_covers(&pay, page, &grant(Some("purchase"), None), Some(&pay)));
+        assert!(!grant_covers(&pay, page, &grant(Some("purchase"), None), None), "we never asked");
+        assert!(!grant_covers(&pay, page, &grant(Some("purchase"), None), Some(&ask("purchase", "load2/pay"))), "reloaded or moved focus");
+        for kind in [None, Some("download"), Some("password")] {
+            assert!(!grant_covers(&pay, page, &grant(kind, None), Some(&pay)), "{kind:?}");
+        }
+        // the server asked first: bound to the page the user saw
+        assert!(grant_covers(&pay, page, &grant(Some("purchase"), Some("https://shop.example/cart?x=1")), None));
+        for url in ["https://shop.example/cart?x=2", "https://evil.example/cart?x=1", "", "nonsense"] {
+            assert!(!grant_covers(&pay, page, &grant(Some("purchase"), Some(url)), Some(&pay)), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn submit_check_script_embeds_only_json_literals() {
+        assert!(agent_submit_js("enter", None).ends_with(r#"("enter",null)"#));
+        let nasty = "a[title=\"__MODE__ __SEL__\"]\n</script>";
+        assert!(agent_submit_js("newline", Some(nasty)).ends_with(&format!("(\"newline\",{})", js_str(nasty))));
+    }
+
+    #[test]
+    fn agent_input_is_blocked_only_while_a_menu_is_open_in_that_tab() {
+        let mut slot = Some(("agent-1".to_string(), "deadbeef".to_string()));
+        assert!(menu_open_in(&slot, "agent-1"));
+        assert!(!menu_open_in(&slot, "agent-2"));
+        assert!(verify_menu_msg(&mut slot, "agent-1", "hmd_menu_close:deadbeef").is_some());
+        assert!(!menu_open_in(&slot, "agent-1"));
+    }
+
+    #[test]
+    fn browsing_data_is_only_cleared_through_regular_browser_tabs() {
+        let labels = ["main", "splash", "popout-browser", "browser-popup-1", "browser-tab-t2", "browser-tab-priv", "browser-tab-agent-1"];
+        let private = HashSet::from(["priv".to_string()]);
+        assert_eq!(clearable_tab_labels(labels.map(String::from).to_vec(), &private), ["browser-tab-agent-1", "browser-tab-t2"]);
+        assert!(clearable_tab_labels(vec!["main".into(), "browser-tab-priv".into()], &private).is_empty());
+        assert_eq!(CLEAR_DATA_TIMEOUT, Duration::from_secs(15));
     }
 
     #[test]

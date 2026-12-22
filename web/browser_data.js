@@ -693,8 +693,16 @@ export function createBrowserData(root, {
           await reqDelete(`/api/browser-data/downloads?sinceMs=${sinceMs}`);
           downloads = sinceMs === 0 ? [] : downloads.filter((d) => (d.startedAt || 0) < sinceMs);
         }
-        if (native?.invoke) await native.invoke("browser_native_clear_data", { kinds, sinceMs: sinceMs || null }).catch(() => {});
-        toast("Cleared selected browser data", { ms: 2000 });
+        let nativeCleared = false;
+        const needsNative = kinds.some((k) => k === "cache" || k === "cookies" || k === "storage");
+        if (native?.invoke) {
+          nativeCleared = Boolean(await native.invoke("browser_native_clear_data", { kinds, sinceMs: sinceMs || null }));
+        }
+        if (needsNative && !nativeCleared) {
+          toast(native?.invoke ? "Open a regular (non-private) browser tab first to clear cache, cookies, or site storage" : "Built-in browser is unavailable — cache, cookies, and site storage were not cleared", { error: true, ms: 3400 });
+        } else {
+          toast("Cleared selected browser data", { ms: 2000 });
+        }
         renderDrawer();
       } catch (err) { toast(err.message || "Clear browsing data failed", { error: true }); }
     }

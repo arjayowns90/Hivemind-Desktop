@@ -2,19 +2,38 @@
   if (window !== window.top) return;
   if (window.__hmdOverlayMenu) return;
 
-  // Capture pristine DOM & WebView2 primitives before any webpage script runs.
+  // Capture pristine DOM & WebView2 primitives before any webpage script runs. v2.5.1: every call that touches a node of
+  // the closed shadow tree (or an event inside it) goes through these, so a page that patches a DOM prototype never
+  // gets hold of a menu node. `uncurry` binds Function.prototype.call once, so patching .call / .apply does not help.
+  const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+  const accessor = (proto, name) => Object.getOwnPropertyDescriptor(proto, name);
   const webview = window.chrome && window.chrome.webview;
   const rawPost = webview && typeof webview.postMessage === 'function' ? webview.postMessage.bind(webview) : null;
-  const attachShadow = Element.prototype.attachShadow;
-  const createElement = Document.prototype.createElement;
+  const attachShadow = uncurry(Element.prototype.attachShadow);
+  const createElement = uncurry(Document.prototype.createElement);
+  const appendChild = uncurry(Node.prototype.appendChild);
+  const addListener = uncurry(EventTarget.prototype.addEventListener);
+  const removeEl = uncurry(Element.prototype.remove);
+  const setAttr = uncurry(Element.prototype.setAttribute);
+  const setText = uncurry(accessor(Node.prototype, 'textContent').set);
+  const setScrollTop = uncurry(accessor(Element.prototype, 'scrollTop').set);
+  const styleOf = uncurry(accessor(HTMLElement.prototype, 'style').get);
+  const setProp = uncurry(CSSStyleDeclaration.prototype.setProperty);
+  const removeProp = uncurry(CSSStyleDeclaration.prototype.removeProperty);
+  const classesOf = uncurry(accessor(Element.prototype, 'classList').get);
+  const toggleClass = uncurry(DOMTokenList.prototype.toggle);
+  const preventDefault = uncurry(Event.prototype.preventDefault);
+  const stopPropagation = uncurry(Event.prototype.stopPropagation);
+  const composedPath = uncurry(Event.prototype.composedPath);
+  const swallow = (ev) => { preventDefault(ev); stopPropagation(ev); };
   const addWinListener = window.addEventListener.bind(window);
   const remWinListener = window.removeEventListener.bind(window);
 
   let activeNonce = '';
   let hostEl = null;
-  let shadow = null;
+  let layerEl = null;
   let sbStyleEl = null;
-  let rendered = []; // [{ el, items }]
+  let rendered = []; // [{ el, btns }] (btns[i] = the button of item i; separators have none)
   let listenersOn = false;
 
   const post = (m) => { try { if (rawPost) rawPost(m); } catch {} };
@@ -70,23 +89,24 @@
 
   function ensureLayer(theme, pageZoom) {
     if (!hostEl || !hostEl.isConnected) {
-      hostEl = createElement.call(document, 'div');
-      hostEl.setAttribute('data-hmd-overlay-menu', '1');
-      hostEl.style.cssText = 'position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;margin:0!important;padding:0!important;border:0!important;background:none!important;';
-      shadow = attachShadow.call(hostEl, { mode: 'closed' });
-      const style = createElement.call(document, 'style');
-      style.textContent = CSS;
-      const layer = createElement.call(document, 'div');
-      layer.className = 'hmd-ctx-layer';
-      shadow.appendChild(style);
-      shadow.appendChild(layer);
-      (document.documentElement || document.body).appendChild(hostEl);
+      hostEl = createElement(document, 'div');
+      setAttr(hostEl, 'data-hmd-overlay-menu', '1');
+      setAttr(hostEl, 'style', 'position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;margin:0!important;padding:0!important;border:0!important;background:none!important;');
+      const shadow = attachShadow(hostEl, { mode: 'closed' });
+      const style = createElement(document, 'style');
+      setText(style, CSS);
+      layerEl = createElement(document, 'div');
+      setAttr(layerEl, 'class', 'hmd-ctx-layer');
+      appendChild(shadow, style);
+      appendChild(shadow, layerEl);
+      appendChild(document.documentElement || document.body, hostEl);
     }
-    const layer = shadow.querySelector('.hmd-ctx-layer');
+    const layer = layerEl;
+    const layerStyle = styleOf(layer);
     const z = Number(pageZoom) > 0.2 && Number(pageZoom) <= 5 ? Number(pageZoom) : 1;
-    layer.style.zoom = z === 1 ? '' : String(1 / z);
+    if (z === 1) removeProp(layerStyle, 'zoom'); else setProp(layerStyle, 'zoom', String(1 / z));
     const t = theme || {};
-    const setVar = (k, v) => { if (typeof v === 'string' && v.trim()) layer.style.setProperty(k, v.trim()); else layer.style.removeProperty(k); };
+    const setVar = (k, v) => { if (typeof v === 'string' && v.trim()) setProp(layerStyle, k, v.trim()); else removeProp(layerStyle, k); };
     setVar('--hm-bg', t.bg);
     setVar('--hm-hover', t.hoverBg);
     setVar('--hm-border', t.border);
@@ -101,8 +121,9 @@
   }
 
   function inOurMenus(ev) {
-    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
-    return path.some((n) => n === hostEl || (n && n.classList && n.classList.contains('hmd-ctx-menu')));
+    const path = composedPath(ev); // seen from the window a closed shadow tree is retargeted to its host
+    for (let i = 0; i < path.length; i++) if (path[i] === hostEl) return true;
+    return false;
   }
 
   function onOutsidePointer(ev) {
@@ -118,7 +139,7 @@
   function onKeyDown(ev) {
     if (!activeNonce) return;
     if (ev.key === 'Escape') {
-      ev.preventDefault(); ev.stopPropagation();
+      swallow(ev);
       hide(true);
     }
   }
@@ -144,15 +165,14 @@
   }
 
   function clearMenus() {
-    while (rendered.length) {
-      const r = rendered.pop();
-      try { r.el.remove(); } catch {}
-    }
+    const old = rendered;
+    rendered = [];
+    for (let i = 0; i < old.length; i++) { try { removeEl(old[i].el); } catch {} }
   }
 
   function clearScrollbarBridge() {
     if (sbStyleEl) {
-      try { sbStyleEl.remove(); } catch {}
+      try { removeEl(sbStyleEl); } catch {}
       sbStyleEl = null;
     }
   }
@@ -188,12 +208,12 @@
       const pb = (parseFloat(cs.paddingBottom) || 0) + sbH;
       rules.push('padding-bottom: ' + pb + 'px !important;');
     }
-    sbStyleEl = createElement.call(document, 'style');
-    sbStyleEl.setAttribute('data-hmd-sb-bridge', '1');
-    sbStyleEl.textContent =
+    sbStyleEl = createElement(document, 'style');
+    setAttr(sbStyleEl, 'data-hmd-sb-bridge', '1');
+    setText(sbStyleEl,
       'html { ' + rules.join(' ') + ' }\n' +
-      'html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }';
-    (document.head || docEl).appendChild(sbStyleEl);
+      'html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }');
+    appendChild(document.head || docEl, sbStyleEl);
   }
 
   function hide(notifyHost) {
@@ -202,19 +222,91 @@
     clearMenus();
     clearScrollbarBridge();
     unbindListeners();
-    if (hostEl && hostEl.isConnected) { try { hostEl.remove(); } catch {} }
-    hostEl = null; shadow = null;
+    if (hostEl && hostEl.isConnected) { try { removeEl(hostEl); } catch {} }
+    hostEl = null; layerEl = null;
     if (notifyHost && nonce) post('hmd_menu_close:' + nonce);
   }
 
   function applyFocus(levelIdx, activeIdx, subOpenIdx) {
     const rec = rendered[levelIdx];
     if (!rec) return;
-    rec.el.querySelectorAll('.hmd-ctx-item').forEach((b) => {
-      const i = Number(b.dataset.i);
-      b.classList.toggle('focus', i === activeIdx);
-      if (typeof subOpenIdx === 'number') b.classList.toggle('sub-open', i === subOpenIdx);
+    for (let i = 0; i < rec.btns.length; i++) {
+      if (!rec.btns[i]) continue;
+      const cls = classesOf(rec.btns[i]);
+      toggleClass(cls, 'focus', i === activeIdx);
+      if (typeof subOpenIdx === 'number') toggleClass(cls, 'sub-open', i === subOpenIdx);
+    }
+  }
+
+  function span(cls, text) {
+    const el = createElement(document, 'span');
+    setAttr(el, 'class', cls);
+    setText(el, text);
+    return el;
+  }
+
+  function renderLevel(lvl, levelIdx) {
+    const menu = createElement(document, 'div');
+    setAttr(menu, 'class', 'hmd-ctx-menu');
+    setAttr(menu, 'role', 'menu');
+    setAttr(menu, 'data-level', String(levelIdx));
+    // Place at the EXACT screen-aligned offset from #browserStage (negative x/y allowed — never shifted!)
+    const px = (v) => (Math.round((Number(v) || 0) * 100) / 100) + 'px';
+    const menuStyle = styleOf(menu);
+    setProp(menuStyle, 'left', px(lvl.x));
+    setProp(menuStyle, 'top', px(lvl.y));
+    if (Number(lvl.width) > 0) setProp(menuStyle, 'width', px(lvl.width));
+    if (Number(lvl.height) > 0) setProp(menuStyle, 'height', px(lvl.height));
+    addListener(menu, 'contextmenu', swallow);
+
+    const items = Array.isArray(lvl.items) ? lvl.items : [];
+    const btns = [];
+    for (let i = 0; i < items.length; i++) {
+      btns[i] = items[i].separator ? null : renderItem(items[i], i, lvl, levelIdx);
+      if (btns[i]) { appendChild(menu, btns[i]); continue; }
+      const sep = createElement(document, 'div');
+      setAttr(sep, 'class', 'hmd-ctx-sep');
+      setAttr(sep, 'role', 'separator');
+      appendChild(menu, sep);
+    }
+    return { el: menu, btns };
+  }
+
+  function renderItem(it, i, lvl, levelIdx) {
+    const btn = createElement(document, 'button');
+    setAttr(btn, 'type', 'button');
+    setAttr(btn, 'data-i', String(i));
+    setAttr(btn, 'class', 'hmd-ctx-item'
+      + (it.danger ? ' danger' : '')
+      + (it.disabled ? ' disabled' : '')
+      + (it.hasSub ? ' has-sub' : '')
+      + (it.checked ? ' checked' : '')
+      + (it.strong ? ' strong' : '')
+      + (lvl.active === i ? ' focus' : '')
+      + (lvl.subOpen === i ? ' sub-open' : ''));
+
+    const ico = span('hmd-ctx-ico', it.checked ? '✓' : (it.icon || ''));
+    if (it.color && /^#[0-9a-f]{6}$/i.test(it.color) && !it.checked) setProp(styleOf(ico), 'color', it.color);
+    appendChild(btn, ico);
+    appendChild(btn, span('hmd-ctx-lbl', it.label || ''));
+    if (it.hint) appendChild(btn, span('hmd-ctx-hint', it.hint));
+    if (it.hasSub) appendChild(btn, span('hmd-ctx-sub', '›'));
+
+    addListener(btn, 'pointerenter', (e) => {
+      if (e.isTrusted !== true || !activeNonce) return;
+      applyFocus(levelIdx, i);
+      post('hmd_menu_hover:' + activeNonce + ':' + levelIdx + ':' + i);
     });
+    addListener(btn, 'pointerdown', (e) => { stopPropagation(e); });
+    addListener(btn, 'click', (e) => {
+      swallow(e);
+      if (e.isTrusted !== true) return; // only a real user click picks an item, never el.click() / dispatchEvent()
+      if (it.disabled || !activeNonce) return;
+      const nonceNow = activeNonce;
+      if (!it.hasSub) hide(false);
+      post('hmd_menu_pick:' + nonceNow + ':' + levelIdx + ':' + i);
+    });
+    return btn;
   }
 
   function sync(payload, nonce) {
@@ -227,87 +319,12 @@
     const layer = ensureLayer(payload.theme, payload.zoom);
     clearMenus();
 
-    payload.levels.forEach((lvl, levelIdx) => {
-      const menu = createElement.call(document, 'div');
-      menu.className = 'hmd-ctx-menu';
-      menu.setAttribute('role', 'menu');
-      menu.dataset.level = String(levelIdx);
-      // Place at the EXACT screen-aligned offset from #browserStage (negative x/y allowed — never shifted!)
-      const px = (v) => (Math.round((Number(v) || 0) * 100) / 100) + 'px';
-      menu.style.left = px(lvl.x);
-      menu.style.top = px(lvl.y);
-      if (Number(lvl.width) > 0) menu.style.width = px(lvl.width);
-      if (Number(lvl.height) > 0) menu.style.height = px(lvl.height);
-      menu.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
-
-      const items = Array.isArray(lvl.items) ? lvl.items : [];
-      items.forEach((it, i) => {
-        if (it.separator) {
-          const sep = createElement.call(document, 'div');
-          sep.className = 'hmd-ctx-sep';
-          sep.setAttribute('role', 'separator');
-          menu.appendChild(sep);
-          return;
-        }
-        const btn = createElement.call(document, 'button');
-        btn.type = 'button';
-        btn.dataset.i = String(i);
-        btn.className = [
-          'hmd-ctx-item',
-          it.danger ? 'danger' : '',
-          it.disabled ? 'disabled' : '',
-          it.hasSub ? 'has-sub' : '',
-          it.checked ? 'checked' : '',
-          it.strong ? 'strong' : '',
-          lvl.active === i ? 'focus' : '',
-          lvl.subOpen === i ? 'sub-open' : '',
-        ].filter(Boolean).join(' ');
-
-        const ico = createElement.call(document, 'span');
-        ico.className = 'hmd-ctx-ico';
-        ico.textContent = it.checked ? '✓' : (it.icon || '');
-        if (it.color && /^#[0-9a-f]{6}$/i.test(it.color) && !it.checked) {
-          ico.style.color = it.color;
-        }
-        const lbl = createElement.call(document, 'span');
-        lbl.className = 'hmd-ctx-lbl';
-        lbl.textContent = it.label || '';
-        btn.appendChild(ico);
-        btn.appendChild(lbl);
-
-        if (it.hint) {
-          const h = createElement.call(document, 'span');
-          h.className = 'hmd-ctx-hint';
-          h.textContent = it.hint;
-          btn.appendChild(h);
-        }
-        if (it.hasSub) {
-          const s = createElement.call(document, 'span');
-          s.className = 'hmd-ctx-sub';
-          s.textContent = '›';
-          btn.appendChild(s);
-        }
-
-        btn.addEventListener('pointerenter', () => {
-          if (!activeNonce) return;
-          applyFocus(levelIdx, i);
-          post('hmd_menu_hover:' + activeNonce + ':' + levelIdx + ':' + i);
-        });
-        btn.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
-        btn.addEventListener('click', (e) => {
-          e.preventDefault(); e.stopPropagation();
-          if (it.disabled || !activeNonce) return;
-          const nonceNow = activeNonce;
-          if (!it.hasSub) hide(false);
-          post('hmd_menu_pick:' + nonceNow + ':' + levelIdx + ':' + i);
-        });
-        menu.appendChild(btn);
-      });
-
-      layer.appendChild(menu);
-      if (Number(lvl.scrollTop) > 0) menu.scrollTop = Number(lvl.scrollTop);
-      rendered.push({ el: menu, items });
-    });
+    for (let l = 0; l < payload.levels.length; l++) {
+      const rec = renderLevel(payload.levels[l], l);
+      appendChild(layer, rec.el);
+      if (Number(payload.levels[l].scrollTop) > 0) setScrollTop(rec.el, Number(payload.levels[l].scrollTop));
+      rendered[l] = rec;
+    }
 
     bindListeners();
   }

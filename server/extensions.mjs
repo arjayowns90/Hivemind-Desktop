@@ -690,12 +690,119 @@ export function writeClaudeMcpConfig({ homeDir = os.homedir(), dataDir = null, e
   return { mcpConfig: file, disallow: plan.disallow, enabled: plan.enabled };
 }
 
-/** Validate + apply an add / update / delete of an HMD-managed MCP server in <dataDir>/mcp_servers.json. */
+// ---------------------------------------------------------------- v2.5.1 (#2) strict, corrupt-safe MCP config access
+
+/** Offset of the first syntax error in `s` (JSON.parse messages quote file text, so they are never used), or -1. */
+function jsonErrorOffset(s) {
+  const WS = /[ \t\r\n]*/y; const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y; const LIT = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+  let i = 0;
+  const eat = (re) => { re.lastIndex = i; if (!re.test(s)) return false; i = re.lastIndex; return true; };
+  const stack = []; // "}" | "]" per open container
+  let want = "value"; // value | first (value or "]") | key | firstKey (key or "}") | next ("," or a close)
+  for (;;) {
+    eat(WS);
+    const c = s[i];
+    if (want === "next") {
+      if (!stack.length) return i < s.length ? i : -1;
+      if (c === stack.at(-1)) { stack.pop(); i++; continue; }
+      if (c !== ",") return i;
+      i++; want = stack.at(-1) === "}" ? "key" : "value";
+    } else if (want === "key" || want === "firstKey") {
+      if (want === "firstKey" && c === "}") { stack.pop(); i++; want = "next"; continue; }
+      if (!eat(STR)) return i;
+      eat(WS);
+      if (s[i] !== ":") return i;
+      i++; want = "value";
+    } else if (want === "first" && c === "]") { stack.pop(); i++; want = "next"; }
+    else if (c === "{") { stack.push("}"); i++; want = "firstKey"; }
+    else if (c === "[") { stack.push("]"); i++; want = "first"; }
+    else if (eat(STR) || eat(LIT)) want = "next";
+    else return i;
+  }
+}
+
+/**
+ * Read a JSON file without ever confusing "missing" with "damaged":
+ * { status: "missing" } | { status: "ok", data } | { status: "corrupt", line, column, position }.
+ * A UTF-8 BOM is stripped (position counts from after it). File text is never part of the result or of an error. A file
+ * that exists but cannot be read throws, so a caller never treats it as empty and overwrites it.
+ */
+export function readJsonStrict(filePath) {
+  let raw;
+  try { raw = fs.readFileSync(filePath); } catch (e) {
+    if (e?.code === "ENOENT") return { status: "missing" };
+    throw Object.assign(new Error(`could not read ${path.basename(filePath)} (${e?.code || "read error"})`), { code: e?.code, status: 500, statusCode: 500 });
+  }
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(raw); } catch {
+    return { status: "corrupt", line: 1, column: 1, position: 0 };
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  try { return { status: "ok", data: JSON.parse(text) }; } catch {
+    let position = 0;
+    try { position = Math.max(0, jsonErrorOffset(text)); } catch { /* a single multi-MB string can exceed the regex stack */ }
+    const before = text.slice(0, position);
+    return { status: "corrupt", line: before.split("\n").length, column: position - before.lastIndexOf("\n"), position };
+  }
+}
+
+/** Private byte-for-byte copy of a damaged config: <file>.corrupt.<ts>.bak. An identical earlier copy is reused. */
+function backupCorrupt(file) {
+  const bytes = fs.readFileSync(file);
+  const dir = path.dirname(file); const prefix = `${path.basename(file)}.corrupt.`;
+  for (const n of fs.readdirSync(dir)) {
+    if (!n.startsWith(prefix) || !n.endsWith(".bak")) continue;
+    try { if (fs.readFileSync(path.join(dir, n)).equals(bytes)) return path.join(dir, n); } catch { /* unreadable: make a new one */ }
+  }
+  for (let ts = Date.now(); ; ts++) {
+    const b = path.join(dir, `${prefix}${ts}.bak`);
+    try { fs.writeFileSync(b, bytes, { flag: "wx", mode: 0o600 }); return b; } catch (e) { if (e?.code !== "EEXIST") throw e; }
+  }
+}
+
+/**
+ * The current config object for a read-modify-write ({} when missing or blank). A damaged file, or one whose root /
+ * `mcpServers` is not an object, is backed up, left untouched and refused with 409 MCP_CONFIG_CORRUPT.
+ */
+function readMcpConfigForWrite(file) {
+  const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const r = readJsonStrict(file);
+  if (r.status === "missing") return {};
+  if (r.status === "ok" && isObj(r.data) && (r.data.mcpServers === undefined || isObj(r.data.mcpServers))) return r.data;
+  if (r.status === "corrupt" && /^\uFEFF?\s*$/.test(fs.readFileSync(file, "utf8"))) return {}; // blank: nothing to lose
+  let backupFile = null;
+  try { backupFile = path.basename(backupCorrupt(file)); } catch { /* the original stays in place either way */ }
+  const where = r.status === "corrupt" ? `is not valid JSON (line ${r.line}, column ${r.column}, position ${r.position})` : "does not hold an MCP server map";
+  throw Object.assign(new Error(`${path.basename(file)} ${where}. It was left unchanged${backupFile ? ` and copied to ${backupFile}` : ""} — fix the file and try again`), {
+    statusCode: 409, status: 409, code: "MCP_CONFIG_CORRUPT", backupFile, ...(r.status === "corrupt" ? { line: r.line, column: r.column, position: r.position } : {}),
+  });
+}
+
+const mcpQueues = new Map(); // absolute config path -> tail of its mutation queue
+/** Run `fn` after every earlier queued mutation of the same config file has settled (a failure never blocks the next). */
+export function queueMcpMutation(file, fn) {
+  const key = process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
+  const run = (mcpQueues.get(key) || Promise.resolve()).then(fn);
+  const tail = run.then(() => {}, () => {}).then(() => { if (mcpQueues.get(key) === tail) mcpQueues.delete(key); });
+  mcpQueues.set(key, tail);
+  return run;
+}
+
+/** Queued form of upsertCustomMcp() for async callers. */
+export async function upsertCustomMcpAsync(dataDir, body = {}) {
+  if (!dataDir) throw new Error("no data folder");
+  return queueMcpMutation(path.join(dataDir, "mcp_servers.json"), () => upsertCustomMcp(dataDir, body));
+}
+
+/**
+ * Validate + apply an add / update / delete of an HMD-managed MCP server in <dataDir>/mcp_servers.json. The whole
+ * read-modify-write is synchronous, so direct calls and queued ones can never interleave inside this process.
+ */
 export function upsertCustomMcp(dataDir, body = {}) {
   if (!dataDir) throw new Error("no data folder");
   const file = path.join(dataDir, "mcp_servers.json");
-  const cur = readJson(file);
-  const servers = cur && typeof cur.mcpServers === "object" && !Array.isArray(cur.mcpServers) ? { ...cur.mcpServers } : {};
+  const cur = readMcpConfigForWrite(file);
+  const servers = { ...cur.mcpServers };
   const action = body.action || (body.delete === true ? "delete" : "upsert");
   const name = body.name;
   if (typeof name !== "string" || !MCP_NAME_RE.test(name)) throw new Error("name must be 1-64 letters, digits, dot, dash or underscore");
@@ -737,7 +844,7 @@ export function upsertCustomMcp(dataDir, body = {}) {
     servers[name] = def;
   } else throw new Error("action must be upsert or delete");
   fs.mkdirSync(dataDir, { recursive: true });
-  writeAtomic(file, JSON.stringify({ mcpServers: servers }, null, 2));
+  writeAtomic(file, JSON.stringify({ ...cur, mcpServers: servers }, null, 2));
   return { ok: true, action, name };
 }
 
@@ -940,11 +1047,23 @@ export function loadPluginCss(dataDir, id) {
 
 // ---------------------------------------------------------------- Cross-CLI bridges
 
+const RENAME_RETRIES = 15; const RENAME_DELAY_MS = 40; // <= 600 ms: antivirus / indexer / another CLI holds the target
+/** Temp file + rename, retrying brief Windows sharing violations. (state_store.mjs has the same loop but imports this file.) */
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, text);
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmp, file); return; } catch (e) {
+        if (!["EPERM", "EBUSY", "EACCES"].includes(e?.code) || attempt >= RENAME_RETRIES) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_DELAY_MS);
+      }
+    }
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    throw e;
+  }
 }
 const stamp = (now) => new Date(now).toISOString().replace(/[:.]/g, "-");
 function backup(file, now) {
@@ -1128,10 +1247,8 @@ export function applyBridge(opts = {}) {
         if (exists) backups.push(backup(file, now));
         writeAtomic(file, `${cur.replace(/\s*$/, "")}${cur.trim() ? "\n" : ""}${fresh.map((a) => tomlSection(a.name, a.def)).join("\n")}\n`.replace(/^\n+/, ""));
       } else {
-        const raw = exists ? fs.readFileSync(file, "utf8").replace(/^﻿/, "") : "";
-        const j = raw.trim() ? JSON.parse(raw) : {};
-        if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("target config is not a JSON object");
-        const servers = j.mcpServers && typeof j.mcpServers === "object" && !Array.isArray(j.mcpServers) ? j.mcpServers : {};
+        const j = readMcpConfigForWrite(file); // damaged: backed up, left untouched, skipped with a position-only reason
+        const servers = { ...j.mcpServers };
         let added = 0;
         for (const a of adds) if (!(a.name in servers)) { servers[a.name] = a.def; added++; }
         if (!added) continue;

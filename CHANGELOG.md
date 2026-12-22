@@ -2,6 +2,23 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.5.1
+
+**Opus 5.6 Stability & Hardening Release (15 Surgical Fixes + 11 Astra Pre-Ship Sweep Catches)**
+- **Storage, Backups & Database Safety (`DAT-03`, `DAT-05`, `DAT-09`, `DAT-10`):**
+  - **Automatic corrupt-DB recovery (`server/db_migrate.mjs`, `server/state_store.mjs`):** Confirmed SQLite corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB` / `integrity_check` failure — never `SQLITE_BUSY`, schema-newer, or disk-full) automatically quarantines `hivemind.db` + `-wal`/`-shm`/`-journal` sidecars and restores from the validated `last-good` backup, persisting a recovery notice that locks attachment GC and backup rotation until acknowledged.
+  - **SQLite-native hygiene snapshots & archive cleanup (`server/storage_hygiene.mjs`, `server/state_store.mjs`):** Cleanup safety backups now snapshot `hivemind.db` via SQLite `.backup()` (not stale `state.json`), and `deleteThread()` deletes matching `compacted_archives` rows in the same SQLite transaction so orphaned attachments release cleanly.
+  - **Safer backup defaults & shell settings mirror (`server/backup_sync.mjs`, `server/state_store.mjs`):** Encrypted backup exports now require `>= 12`-character passwords (existing 4-char archives still decrypt/restore), omit saved browser logins unless explicitly opted in (`includeVault: true`), and mirror non-secret shell settings (`minimizeToTray`, `closeToTray`, `startWithWindows`) atomically to `shell-settings.json` with Windows `EPERM`/`EBUSY` rename retry.
+- **Media Streaming, Offline Voice & Seamless Updater (`AUD-09`, `SET-06`):**
+  - **Safe file streaming (`server/index.mjs`):** Replaced all 6 bare `createReadStream().pipe(res)` sites with one shared `sendFileStream()` helper handling pre-open 404/500 JSON responses, `Range`/`206`/`416`, client aborts, truncated-stream detection, and handle cleanup without uncaught stream errors.
+  - **Immediate offline voice `Stop` (`server/voice.mjs`):** Aborting Kokoro/Piper TTS now rejects immediately, drops any late clip, cancels queued sentences behind it, and keeps `sherpaBusy()` accurate until the active worker finishes.
+  - **Verified seamless-update rollback (`src-tauri/src/handoff.rs`, `src-tauri/src/lib.rs`):** Installer exit code `0` now also requires a verified replacement binary before handoff; partial/failed replacements are quarantined and logged before restoring the original executable.
+- **CLI Safety, MCP Config & Browser Polish (`V2M-04`, `BG-05`, `BRW-07`):**
+  - **Strict install-channel detection (`server/cli_watcher.mjs`):** Only confirmed global npm installs run `npm install -g`; `pnpm`, `bun`, `yarn`, `volta`, `winget`, `scoop`, project-local `.bin`, and unknown paths refuse npm cleanly with exact manual update hints.
+  - **Two-way CLI exclusion & background checks (`server/cli_lock.mjs`, `server/terminal.mjs`, `server/cli_watcher.mjs`, `server/cli_plugins.mjs`):** Terminal sessions, sign-ins, plugin probes, and bees now share two-way exclusion with CLI updates; timed-out installers kill their full process tree before releasing the lock; opted-in auto-update runs a startup check when overdue (`> 6 h`) and preserves per-CLI errors until cleared.
+  - **Atomic, strict MCP config writes (`server/extensions.mjs`):** `readJsonStrict()` uses fatal UTF-8 decoding and refuses corrupt or malformed `mcpServers` files (backing up without overwriting), serializes concurrent edits, and retries Windows atomic renames.
+  - **Built-in Browser hardening (`src-tauri/src/native_browser.rs`, `src-tauri/src/overlay_menu_init.js`, `web/browser_data.js`):** Bound `close_native_tab` to the native tab list, tightened `native_browser_clear_data` reporting (default `nativeCleared = false`), and hardened overlay menu initialization.
+
 ## v2.5.0
 
 **CLI & Model Auto-Updates (Opus 5.6) & Unified CLI Plugins & Skills Store**

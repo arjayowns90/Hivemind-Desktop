@@ -106,6 +106,8 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
   let pendingFullTiltConfirm = null;
   // v2.4.3 (SET-06): in-flight offline TTS / STT calls - the models-folder switch answers 409 while any is active
   let activeSherpaCalls = 0;
+  // v2.5.1: offline sentences run one at a time, so a sentence cancelled while it waits never reaches the voice worker
+  let offlineTail = Promise.resolve();
   const trackSherpa = async (fn) => { activeSherpaCalls++; try { return await fn(); } finally { activeSherpaCalls--; } };
 
   async function status() {
@@ -338,6 +340,27 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     throw httpError(502, String(lastErr?.message || lastErr || "Edge voice failed"), { fallback: "windows", ...(lastErr?.truncated ? { truncated: true } : {}) });
   }
 
+  /**
+   * v2.5.1: offline synthesis that Stop really cancels. An abort rejects at once and the late clip is dropped. The worker
+   * cannot interrupt a sentence it already started, so that call stays counted in sherpaBusy() until it truly ends.
+   */
+  function offlineSynth(setup, text, signal) {
+    const before = offlineTail;
+    const job = (async () => {
+      await before;
+      if (signal?.aborted) throw abortedError();
+      const r = await trackSherpa(() => sherpa.tts(setup, text, { speed: 1 }));
+      return r;
+    })();
+    offlineTail = job.then(() => {}, () => {});
+    if (!signal) return job;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(abortedError());
+      signal.addEventListener("abort", onAbort, { once: true });
+      job.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+
   async function tts(body = {}, { signal = null } = {}) {
     if (signal?.aborted) throw abortedError();
     const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
@@ -382,7 +405,8 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
       if (!models || !sherpa) throw httpError(409, "offline voices are not available in this build", { fallback: "windows" });
       let setup;
       try { setup = models.engineSetup(engine); } catch (e) { throw Object.assign(e, { fallback: "windows" }); }
-      const r = await trackSherpa(() => sherpa.tts(setup, text, { speed: 1 }));
+      const r = await offlineSynth(setup, text, signal);
+      if (signal?.aborted) throw abortedError();
       return { audio: pcmToWav(r.samples, r.sampleRate), mime: "audio/wav", engine };
     }
     throw httpError(400, `voice engine ${engine} is played by the browser (use edge, kokoro or piper here)`);

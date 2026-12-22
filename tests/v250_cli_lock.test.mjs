@@ -75,7 +75,7 @@ test("tryAcquire: ok / locked (holder) / running; release is idempotent; withLoc
 });
 
 test("waitFree: immediate when free, onWait once, wakes on release, times out, aborts", async () => {
-  assert.equal(CLI_WAIT_TIMEOUT_MS, 150_000);
+  assert.equal(CLI_WAIT_TIMEOUT_MS, 330_000);
   const lock = createCliLock();
   assert.deepEqual(await lock.waitFree("claude"), { ok: true });
   const h = lock.tryAcquire("claude", { op: "binary-update", label: "Updating Claude CLI" });

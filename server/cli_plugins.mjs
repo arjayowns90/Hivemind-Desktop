@@ -19,6 +19,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
+import { CliBusyError, execWithTreeKill, registerActivity, unregisterActivity } from "./cli_lock.mjs";
 import { parseToml, parseFrontmatter, GITHUB_URL_RE, computeReach } from "./extensions.mjs";
 
 export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache.json";
@@ -368,7 +369,14 @@ export function createCliPlugins({ homeDir = os.homedir(), dataDir = null, resol
   let catalogRev = 0;
 
   const cachePath = () => (dataDir ? path.join(dataDir, CLI_PLUGINS_CACHE_FILE) : null);
-  const exec = (exe, args, opts) => execImpl(exe, args, { ...opts, windowsHide: true });
+  // v2.5.1 (#13): a timeout kills the whole process tree before the caller goes on (and releases its lock)
+  const exec = (exe, args, opts) => execWithTreeKill(execImpl, exe, args, { ...opts, windowsHide: true });
+  /** Run one read-only probe as a registered activity (no update can start meanwhile); null while an update holds the CLI. */
+  async function whileActive(cli, fn) {
+    const id = `probe_${crypto.randomBytes(5).toString("hex")}`;
+    if (!registerActivity(cli, id, { kind: "plugin-probe" })) return null;
+    try { return await fn(); } finally { unregisterActivity(cli, id); }
+  }
   const childEnv = (cli) => (cli === "agy" ? { ...process.env, ...AGY_CHILD_ENV } : undefined);
   const notify = (cli) => { try { emit?.("cli_plugins", { cli, status: state[cli].status, at: now() }); } catch { /* best effort */ } };
 
@@ -408,7 +416,9 @@ export function createCliPlugins({ homeDir = os.homedir(), dataDir = null, resol
   async function probeInstalled(cli, exe, { underLock = false } = {}) {
     if (!underLock && cliLock?.holder?.(cli)) return { ok: false, skipped: "locked" };
     const t0 = now();
-    const res = await exec(exe, ["plugin", "list", "--json"], { timeout: LIST_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER, ...(childEnv(cli) ? { env: childEnv(cli) } : {}) });
+    const list = async () => await exec(exe, ["plugin", "list", "--json"], { timeout: LIST_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER, ...(childEnv(cli) ? { env: childEnv(cli) } : {}) });
+    const res = await (underLock ? list() : whileActive(cli, list));
+    if (!res) return { ok: false, skipped: "locked" };
     const parsed = res.ok ? parseInstalledList(res.stdout, cli) : null;
     if (parsed) return { ok: true, ...parsed };
     return { ok: false, timeout: timedOut(res, t0, LIST_TIMEOUT_MS), error: str(res.error || res.stderr || "unreadable plugin list", 300) };
@@ -418,7 +428,8 @@ export function createCliPlugins({ homeDir = os.homedir(), dataDir = null, resol
   async function probeAvailable(cli, exe) {
     if (cliLock?.holder?.(cli)) return { ok: false, skipped: "locked" };
     const t0 = now();
-    const res = await exec(exe, ["plugin", "list", "--available", "--json"], { timeout: AVAILABLE_TIMEOUT_MS, maxBuffer: AVAILABLE_MAX_BUFFER });
+    const res = await whileActive(cli, async () => await exec(exe, ["plugin", "list", "--available", "--json"], { timeout: AVAILABLE_TIMEOUT_MS, maxBuffer: AVAILABLE_MAX_BUFFER }));
+    if (!res) return { ok: false, skipped: "locked" };
     const list = res.ok ? parseAvailableList(stripBom(res.stdout)) : null;
     if (list) return { ok: true, available: list };
     return { ok: false, timeout: timedOut(res, t0, AVAILABLE_TIMEOUT_MS), error: str(res.error || res.stderr || "unreadable available list", 300) };
@@ -502,7 +513,8 @@ export function createCliPlugins({ homeDir = os.homedir(), dataDir = null, resol
     let text = "";
     if (helpText) text = typeof helpText === "function" ? String(helpText(cli) || "") : String(helpText[cli] || "");
     else if (info?.path) {
-      const r = await exec(info.path, ["plugin", "--help"], { timeout: HELP_TIMEOUT_MS, maxBuffer: HELP_MAX_BUFFER, ...(childEnv(cli) ? { env: childEnv(cli) } : {}) });
+      const r = await whileActive(cli, async () => await exec(info.path, ["plugin", "--help"], { timeout: HELP_TIMEOUT_MS, maxBuffer: HELP_MAX_BUFFER, ...(childEnv(cli) ? { env: childEnv(cli) } : {}) }));
+      if (!r) throw new CliBusyError(cli, "locked", { op: "binary-update", label: "an update" }); // never cached as "no flags"
       text = stripBom(`${r.stdout || ""}\n${r.stderr || ""}`);
     }
     const verbs = new Set();
