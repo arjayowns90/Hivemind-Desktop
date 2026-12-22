@@ -7,7 +7,7 @@
 // capabilities.mjs (media seats), so a new seat that the router cannot use for a role can never be ranked for it.
 import { PROVIDER_CATALOG, DEFAULT_ORDER, TIERS } from "./discovery.mjs";
 import { CAPABILITIES, CAPABILITY_ORDER, SEAT_NAMES } from "./capabilities.mjs";
-import { DEFAULT_SCOUT_MODEL, DEFAULT_COORDINATOR_MODEL, PROTOCOLS } from "./router.mjs";
+import { DEFAULT_QUEEN_MODEL, DEFAULT_SCOUT_MODEL, DEFAULT_COORDINATOR_MODEL, PROTOCOLS } from "./router.mjs";
 
 /** Rank rows: [providerId, score 0-100, short reason]. Higher score = better for that role. */
 const rows = (list) => Object.freeze(list.map(([id, score, why]) => Object.freeze({ id, score, tier: PROVIDER_CATALOG[id]?.tier || "local", why })));
@@ -19,16 +19,16 @@ const rows = (list) => Object.freeze(list.map(([id, score, why]) => Object.freez
  */
 export const MODEL_RANKINGS = Object.freeze({
   queen: rows([
-    ["fable", 100, "Fable 5.2 High: the dedicated read-only Queen Bee"],
+    ["claude", 100, "Opus 5.6 High: #1 overall intelligence & software architecture"],
+    ["fable", 96, "Fable 5.2 High: dedicated read-only Queen Bee & deep cross-checker"],
     ["codex", 92, "GPT-6.3 Astra: strong planner and reviewer"],
-    ["gclaude", 90, "Opus 5.5 through Antigravity"],
-    ["claude", 88, "Opus 5.5 through Claude Code"],
-    ["gemini", 85, "Gemini Neon 4 through Antigravity"],
+    ["gclaude", 88, "Opus 5.6 through Antigravity (tool-less last resort)"],
+    ["gemini", 85, "Gemini Neon 4 through Antigravity (tool-less last resort)"],
   ]),
   worker: rows([
-    ["claude", 95, "Opus 5.5: best all-round coder"],
+    ["claude", 95, "Opus 5.6: best all-round coder"],
     ["codex", 94, "GPT-6.3 Astra: fast, precise coder"],
-    ["gclaude", 92, "Opus 5.5 on the Antigravity quota"],
+    ["gclaude", 92, "Opus 5.6 on the Antigravity quota"],
     ["gemini", 86, "Gemini Neon 4: huge context"],
     ["copilot", 78, "GitHub Copilot CLI"],
     ["opencode", 72, "OpenCode (API key)"],
@@ -42,7 +42,7 @@ export const MODEL_RANKINGS = Object.freeze({
     ["gemini", 90, "Gemini Neon 4: very long context"],
     ["qwen", 82, "Qwen Code: free budget reads"],
     ["codex", 80, "Codex: solid reads on its own quota"],
-    ["gclaude", 78, "Opus 5.5 on the Antigravity quota"],
+    ["gclaude", 78, "Opus 5.6 on the Antigravity quota"],
     ["ollama", 60, "Ollama: free, offline"],
     ["lmstudio", 58, "LM Studio: free, offline"],
   ]),
@@ -118,6 +118,7 @@ export function recommendSetupFromProviders(providers) {
   const rec = {
     statuses, detected, installed, missing, queen, workers, media, empty,
     queenReason: queenReason(queen, statuses),
+    queenSlot: queenModelSlot(queen),
     scout: scoutSlot(scoutId),
     coordinator: coordinatorSlot(queen, statuses),
     order: base.order, priorities: base.priorities,
@@ -129,9 +130,18 @@ export function recommendSetupFromProviders(providers) {
 
 function queenReason(queen, statuses) {
   if (!queen) return "No Queen-capable tool detected";
+  if (queen === "claude") return "Claude Code detected - Opus 5.6 High leads the hive";
   if (queen === "fable") return "Claude Code detected - Fable 5.2 leads the hive";
-  const fableNote = statuses.fable === "missing" ? "Fable not installed - skipped automatically" : "Fable needs a sign-in first";
-  return `${SEAT_NAMES[queen] || queen} is the top-ranked installed Queen (${fableNote})`;
+  const claudeNote = statuses.claude === "missing" ? "Claude Code not installed - skipped automatically" : "Claude Code needs a sign-in first";
+  return `${SEAT_NAMES[queen] || queen} is the top-ranked installed Queen (${claudeNote})`;
+}
+
+/** v2.5.4: Deep Queen taskModels.queen slot matching the detected/chosen Queen seat. */
+function queenModelSlot(queen) {
+  if (!queen) return null;
+  if (queen === "claude") return { ...DEFAULT_QUEEN_MODEL };
+  if (queen === "fable") return { providerId: "claude", model: "claude-fable-5-2", effort: "high" };
+  return { providerId: queen, model: "", effort: PROVIDER_CATALOG[queen]?.tier === "local" ? null : "high" };
 }
 
 function scoutSlot(id) {
@@ -154,7 +164,7 @@ function coordinatorSlot(queen, statuses) {
  */
 export function buildRouting({ queen = null, workers = [], statuses = {}, existingPriorities = null } = {}) {
   const isIn = (id) => statuses[id] && statuses[id] !== "missing";
-  const lead = queen && queen !== "fable" ? [queen] : [];
+  const lead = queen && queen !== "fable" && queen !== "claude" ? [queen] : [];
   const seen = new Set();
   const push = (arr, id) => { if (Object.hasOwn(PROVIDER_CATALOG, id) && !seen.has(id)) { seen.add(id); arr.push(id); } };
   const order = [];
@@ -172,7 +182,7 @@ export function buildRouting({ queen = null, workers = [], statuses = {}, existi
     const def = PROVIDER_CATALOG[id].defaultPrio || "normal";
     priorities[id] = def === "save" ? "normal" : def; // an installed seat is never left switched off
   }
-  if (queen && queen !== "fable") { priorities.fable = "save"; if (priorities[queen] === "save") priorities[queen] = "normal"; }
+  if (queen && queen !== "fable" && queen !== "claude") { priorities.fable = "save"; if (priorities[queen] === "save") priorities[queen] = "normal"; }
   if (queen === "fable") priorities.fable = "burn";
   return { order, priorities };
 }
@@ -232,6 +242,8 @@ export function buildSetupPlan(rec, body = {}, { palette = "obsidian", existingP
   }
   const routing = buildRouting({ queen, workers, statuses: rec.statuses, existingPriorities });
   const taskModels = {};
+  const qSlot = queenModelSlot(queen);
+  if (qSlot) taskModels.queen = qSlot;
   if (rec.scout) taskModels.scout = rec.scout;
   const coord = coordinatorSlot(queen, rec.statuses);
   if (coord) taskModels.coordinator = coord;

@@ -125,15 +125,15 @@ describe("v1.2.32 Fast Coordinator vs Deep Queen", () => {
       assert.equal(lastQueen().meta.queenTier, "fast"); assert.match(lastQueen().meta.queenModel, /Sonnet 5\.5 Medium/);
 
       await orch.handleMessage(th.id, "Design the architecture for a multi-step plugin migration");
-      assert.equal(calls.at(-1).id, "fable"); assert.equal(calls.at(-1).model, null, "Deep Queen runs the seat's own Fable model"); assert.equal(calls.at(-1).effort, "high");
-      assert.equal(lastQueen().meta.queenTier, "deep"); assert.match(lastQueen().meta.queenModel, /Fable 5\.2 High/);
+      assert.equal(calls.at(-1).id, "claude"); assert.equal(calls.at(-1).model, "claude-opus-5-6", "Deep Queen defaults to Opus 5.6 High"); assert.equal(calls.at(-1).effort, "high");
+      assert.equal(lastQueen().meta.queenTier, "deep"); assert.match(lastQueen().meta.queenModel, /Opus 5\.6 High/);
 
       await orch.handleMessage(th.id, "/queen hi");
       assert.equal(lastQueen().meta.queenTier, "deep");
 
       store.updateSettings({ fastCoordinatorEnabled: false });
       await orch.handleMessage(th.id, "hi again");
-      assert.equal(calls.at(-1).model, null); assert.equal(calls.at(-1).effort, "high");
+      assert.equal(calls.at(-1).model, "claude-opus-5-6"); assert.equal(calls.at(-1).effort, "high");
       assert.equal(lastQueen().meta.queenTier, "deep"); assert.match(lastQueen().meta.tierReason, /off/i);
     } finally { fs.rmSync(d, { recursive: true, force: true }); }
   });
@@ -165,11 +165,11 @@ describe("v1.2.32 smart small-task batching + single consolidated batch review",
     const prov = PROVIDERS();
     const queenRuns = []; const bees = new Map(); let beeN = 0;
     const dispatch = [{ name: "Bee one", task: "task one", taskType: "code" }, { name: "Bee two", task: "task two", taskType: "code" }];
-    const startRun = ({ provider, prompt }) => {
-      if (provider.id === "fable") {
+    const startRun = ({ provider, readOnly, prompt }) => {
+      if (readOnly) {
         queenRuns.push(prompt);
         const isReview = /## Worker results/.test(prompt);
-        return { runId: `q${queenRuns.length}`, pid: null, promise: Promise.resolve({ ok: true, text: QUEEN_TEXT(isReview ? [] : dispatch), steps: [], providerId: "fable" }) };
+        return { runId: `q${queenRuns.length}`, pid: null, promise: Promise.resolve({ ok: true, text: QUEEN_TEXT(isReview ? [] : dispatch), steps: [], providerId: provider.id }) };
       }
       const key = /task (one|two)/.exec(prompt)?.[1] || `x${++beeN}`;
       let finish; const promise = new Promise((r) => { finish = r; });

@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback"],
 };
 
 /** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
@@ -215,5 +215,58 @@ export async function run(ctx) {
     }
   }
   out.push(verdict("workers:fixture-repo-owners", fro));
+
+  // WRK-19 (v2.5.4): customizable Deep Queen slot + native-CLI-first Queen & Coordinator fallback (never silently agy)
+  const qfb = [];
+  const modal = ctx.text("web/settings_modal.js") || "";
+  if (!/data-queen-model/.test(modal) || !/data-queen-effort/.test(modal) || !/data-queen-reset/.test(modal)) {
+    qfb.push("web/settings_modal.js: Settings › Routing must expose data-queen-model, data-queen-effort and data-queen-reset");
+  }
+  if (!/queenSlot:\s*manualProvider\s*\?\s*null\s*:\s*this\.queenSlot\(\)/.test(orchCode)) {
+    qfb.push(`${ORCH}: runQueenUnlocked() must pass queenSlot: this.queenSlot() into pickForTask("queen")`);
+  }
+  try {
+    const R = await mod(ctx, "server/router.mjs");
+    if (!R.TASK_MODEL_SLOTS.includes("queen")) qfb.push("server/router.mjs: TASK_MODEL_SLOTS must include 'queen'");
+    const baseProviders = {
+      fable: { id: "fable", runner: "claude", tier: "flagship", quotaGroup: "claude", capabilities: ["queen", "plan", "review"], queenOnly: true, prio: "burn", available: true },
+      claude: { id: "claude", runner: "claude", tier: "flagship", quotaGroup: "claude", capabilities: ["code", "review", "read_heavy"], prio: "normal", available: true },
+      gclaude: { id: "gclaude", runner: "agy", tier: "flagship", quotaGroup: "agy-3p", capabilities: ["code", "review", "read_heavy"], prio: "normal", available: true },
+      codex: { id: "codex", runner: "codex", tier: "flagship", quotaGroup: "codex", capabilities: ["code", "review", "read_heavy"], prio: "normal", available: true },
+    };
+    // 1. Fable capped with gclaude #1 in drag order -> Queen fallback MUST pick native claude Opus 5.6, never toolless gclaude
+    const stFableCap = { protocol: "normal", activeCount: 0, order: ["gclaude", "claude", "codex", "fable"], providers: { ...baseProviders, fable: { ...baseProviders.fable, weeklyPct: 99 } } };
+    const p1 = R.pickForTask("queen", stFableCap);
+    if (!p1.ok || p1.providerId !== "claude" || p1.model !== "claude-opus-5-6") {
+      qfb.push(`server/router.mjs: capped fable with gclaude #1 must fall back to native claude Opus 5.6 (got ${p1.providerId}/${p1.model})`);
+    }
+    // 2. Shared Claude 5h full -> MUST pick native codex Astra ahead of gclaude #1
+    const st5h = { protocol: "normal", activeCount: 0, order: ["gclaude", "claude", "codex", "fable"], providers: { ...baseProviders, fable: { ...baseProviders.fable, fiveHPct: 99 }, claude: { ...baseProviders.claude, fiveHPct: 99 } } };
+    const p2 = R.pickForTask("queen", st5h, { queenSlot: R.DEFAULT_QUEEN_MODEL });
+    if (!p2.ok || p2.providerId !== "codex") qfb.push(`server/router.mjs: shared Claude 5h cap must fall back to codex ahead of gclaude (got ${p2.providerId})`);
+    // 3. Coordinator spillover with gclaude #1 and codex on SAVE while Fable is healthy -> MUST return ok:false (hand off to Deep Queen), never toolless gclaude
+    const stCoord = { protocol: "normal", activeCount: 0, order: ["gclaude", "claude", "codex", "fable"], providers: { ...baseProviders, claude: { ...baseProviders.claude, prio: "save" }, codex: { ...baseProviders.codex, prio: "save" } } };
+    const p3 = R.pickCoordinator(stCoord, R.DEFAULT_COORDINATOR_MODEL);
+    if (p3.ok) qfb.push(`server/router.mjs: pickCoordinator spillover must not silently pick toolless agy seat while native Queen is alive (got ${p3.providerId})`);
+    // 4. Fable on SAVE with slot claude::claude-fable-5-2 -> MUST NOT run claude-fable-5-2 on providers.claude
+    const stFableSave = { protocol: "normal", activeCount: 0, order: ["gclaude", "claude", "codex", "fable"], providers: { ...baseProviders, fable: { ...baseProviders.fable, prio: "save" } } };
+    const p4 = R.pickQueen(stFableSave, { providerId: "claude", model: "claude-fable-5-2", effort: "high" });
+    if (!p4.ok || p4.providerId !== "claude" || /fable/i.test(p4.model || "")) {
+      qfb.push(`server/router.mjs: blocked Fable slot must never run claude-fable-5-2 on claude seat (got ${p4.providerId}/${p4.model})`);
+    }
+    // 5. CLI < 2.1.340 (blockedModels contains claude-opus-5-6) -> must drop back to seat default ("") instead of forcing 5.6
+    const stOldCli = { protocol: "normal", activeCount: 0, order: ["claude", "codex", "fable"], providers: { ...baseProviders, claude: { ...baseProviders.claude, model: "claude-opus-5-5", blockedModels: ["claude-opus-5-6"] } } };
+    const p5 = R.pickQueen(stOldCli, R.DEFAULT_QUEEN_MODEL);
+    if (!p5.ok || p5.providerId !== "claude" || p5.model !== "") {
+      qfb.push(`server/router.mjs: blockedModels must prevent forcing claude-opus-5-6 on older Claude CLI (got ${p5.providerId}/${p5.model})`);
+    }
+    // 6. Google-only setup (zero native Queen seats alive) -> coordinator allows warned agy Medium spillover
+    const stGOnly = { protocol: "normal", activeCount: 0, order: ["gclaude", "claude", "codex", "fable"], providers: { ...baseProviders, claude: { ...baseProviders.claude, available: false }, codex: { ...baseProviders.codex, available: false }, fable: { ...baseProviders.fable, available: false } } };
+    const p6 = R.pickCoordinator(stGOnly, R.DEFAULT_COORDINATOR_MODEL);
+    if (!p6.ok || p6.providerId !== "gclaude" || !p6.warning) {
+      qfb.push(`server/router.mjs: Google-only coordinator spillover must allow warned agy Medium fallback (got ok=${p6.ok} id=${p6.providerId})`);
+    }
+  } catch (e) { qfb.push(`server/router.mjs: WRK-19 self-test failed: ${e?.message || e}`); }
+  out.push(verdict("workers:queen-slot-and-native-fallback", qfb));
   return out;
 }

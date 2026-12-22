@@ -5183,7 +5183,12 @@ function renderBees() {
   const finTop = root.querySelector('.bz-sec[data-sec="finished"]')?.scrollTop || 0; // v1.2.30: the archive scrolls itself
   // v2.1.7: overlay the live worker_event activity (fresher than the once-a-minute persisted record) on running bees
   const workers = (S.st?.workers || []).map((w) => (w?.status === "working" && beeActivity.has(w.id) ? { ...w, ...beeActivity.get(w.id) } : w));
-  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter }));
+  const qSlot = S.st?.settings?.taskModels?.queen || { providerId: "claude", model: "claude-opus-5-6", effort: "high" };
+  const qPid = qSlot.providerId === "claude" && /fable/i.test(qSlot.model || "") ? "fable" : (qSlot.providerId || "claude");
+  const qCatalogModel = (S.st?.modelCatalog || []).flatMap((g) => g.models || []).find((m) => m.providerId === (qSlot.providerId === "fable" ? "claude" : qSlot.providerId) && (m.model || "") === (qSlot.model || ""));
+  const qEff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[qSlot.effort] || "";
+  const qLabel = `${qCatalogModel?.label || (qSlot.model === "claude-opus-5-6" ? "Opus 5.6" : qSlot.model === "claude-fable-5-2" ? "Fable 5.2" : (qSlot.model || shortName(qPid)))}${qEff ? ` ${qEff}` : ""}`;
+  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter, queenLabel: qLabel, queenProviderId: qPid, queenEffort: qSlot.effort || "high" }));
   if (changed && f) { // a re-render replaced the filter box: keep typing where the caret was
     const nf = root.querySelector("[data-bz-filter]");
     if (nf) { nf.focus({ preventScroll: true }); try { nf.setSelectionRange(sel[0], sel[1]); } catch { /* type=search without selection */ } }

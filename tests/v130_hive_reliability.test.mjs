@@ -132,7 +132,7 @@ describe("1. Persistent Quota Auto-Resume", () => {
     const makeRunners = () => ({
       startRun(opts) {
         started.push({ id: opts.provider.id, task: opts.prompt });
-        if (opts.provider.id === "fable") {
+        if (opts.readOnly) {
           const isReview = opts.prompt.includes("## Worker results");
           const isWeb = /research online/i.test(opts.prompt);
           return {
@@ -336,7 +336,7 @@ describe("2. Mid-Wave Worker Failover & Unified Auto-Rework", () => {
       }),
       runners: {
         startRun(opts) {
-          if (opts.provider.id === "fable") {
+          if (opts.readOnly) {
             queenCalls.push({ model: opts.model ?? null, effort: opts.effort, prompt: opts.prompt });
             const isEarly = opts.prompt.includes("## Early failure review");
             const isFinalReview = opts.prompt.includes("## Worker results") && !isEarly;
@@ -374,7 +374,7 @@ describe("2. Mid-Wave Worker Failover & Unified Auto-Rework", () => {
 
     assert.equal(reworkRan, 1, "FULL TILT unified auto-rework dispatched fix for Bee one");
     const finishReview = queenCalls[2];
-    assert.equal(finishReview.model, null, "finish() review stayed on Deep Queen (not downgraded to Fast Coordinator Sonnet)");
+    assert.equal(finishReview.model, "claude-opus-5-6", "finish() review stayed on Deep Queen (not downgraded to Fast Coordinator Sonnet)");
     assert.equal(finishReview.effort, "high");
     assert.match(finishReview.prompt, /Earlier failed bee\(s\) in this batch/);
     assert.match(finishReview.prompt, /Bee one/);
@@ -405,7 +405,7 @@ describe("3. Preserve User Rules, Skills & Web Flags in Auto-Rework Rounds", () 
       }),
       runners: {
         startRun(opts) {
-          if (opts.provider.id === "fable") {
+          if (opts.readOnly) {
             qCount++;
             if (qCount === 1) return { runId: "q1", pid: 1, promise: Promise.resolve({ ok: true, text: queenReply("R1", [{ name: "Round one", task: "Step 1", taskType: "code" }]), steps: [] }) };
             if (qCount === 2) return { runId: "q2", pid: 1, promise: Promise.resolve({ ok: true, text: queenReply("R2", [{ name: "Round two", task: "Step 2 rework", taskType: "fix" }]), steps: [] }) };
@@ -604,7 +604,7 @@ describe("5. Git Worktree Hygiene, Conflict-Before-Commit & Project Write Lock",
       }),
       runners: {
         startRun(opts) {
-          if (opts.provider.id === "fable") {
+          if (opts.readOnly) {
             qStep++;
             if (opts.prompt.includes("## Worker results")) reviewPrompts.push(opts.prompt);
             if (qStep === 1) {
@@ -935,7 +935,7 @@ describe("7. Protocol-Switch Races, Sync Safety & Compaction/Sessions", () => {
       }),
       runners: {
         startRun(opts) {
-          if (opts.provider.id === "fable") {
+          if (opts.readOnly) {
             const isRev = opts.prompt.includes("## Worker results");
             return {
               runId: "q", pid: 1,

@@ -37,13 +37,126 @@ export const SPECIALIZED_TASKS = Object.freeze({
   data_viz: Object.freeze(["codex", "gemini"]),
 });
 export const TASK_TYPES = [...CHEAP_TASKS, ...CODE_TASKS, ...QUEEN_TASKS, ...SCOUT_TASKS, ...Object.keys(SPECIALIZED_TASKS)];
-/** v1.2.30: per-task routing slots (settings.taskModels) and their defaults. */
-export const TASK_MODEL_SLOTS = Object.freeze(["scout", "coordinator"]);
-export const TASK_MODEL_LABELS = Object.freeze({ scout: "Scout / Big Reads & Audits", coordinator: "Fast Coordinator" });
+/** v1.2.30 / v2.5.4: per-task routing slots (settings.taskModels) and their defaults. */
+export const TASK_MODEL_SLOTS = Object.freeze(["queen", "scout", "coordinator"]);
+export const TASK_MODEL_LABELS = Object.freeze({ queen: "Deep Queen Bee", scout: "Scout / Big Reads & Audits", coordinator: "Fast Coordinator" });
+/** v2.5.4: default Deep Queen slot (Opus 5.6 High on native Claude CLI; user-customizable in Settings › Routing). */
+export const DEFAULT_QUEEN_MODEL = Object.freeze({ providerId: "claude", model: "claude-opus-5-6", effort: "high" });
 export const DEFAULT_SCOUT_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
-/** v1.2.32: the Fast Coordinator slot (routine Queen turns); Deep Queen stays Fable 5.2 High. */
+/** v1.2.32: the Fast Coordinator slot (routine Queen turns). */
 export const DEFAULT_COORDINATOR_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
-export const DEFAULT_TASK_MODELS = Object.freeze({ scout: DEFAULT_SCOUT_MODEL, coordinator: DEFAULT_COORDINATOR_MODEL });
+export const DEFAULT_TASK_MODELS = Object.freeze({ queen: DEFAULT_QUEEN_MODEL, scout: DEFAULT_SCOUT_MODEL, coordinator: DEFAULT_COORDINATOR_MODEL });
+
+/** v2.5.4 (WRK-19): headless Antigravity (`agy`) seats run without direct Queen tools (`AGY_QUEEN_NO_TOOLS_NOTE`). */
+export const isToollessQueenRunner = (p) => p?.runner === "agy";
+
+/**
+ * v2.5.4 (WRK-19): resolve a Queen model id against seat version-gating / suppression (`p.blockedModels`).
+ * If the wanted model is blocked on the installed CLI (e.g. `claude-opus-5-6` on `claude.exe < 2.1.340`), or already
+ * equals the seat's auto-resolved default `p.model`, return "" so the seat runs its resolved default non-explicitly
+ * (keeping `noteUnsupportedModel` runtime recovery intact).
+ */
+function resolveQueenModelForSeat(p, wantedModel) {
+  const m = typeof wantedModel === "string" ? wantedModel : "";
+  if (!m) return "";
+  if (Array.isArray(p?.blockedModels) && p.blockedModels.includes(m)) return "";
+  if (p?.model && p.model === m) return "";
+  return m;
+}
+
+/**
+ * v2.5.4 (WRK-19): resolve a Queen Bee fallback when the primary Deep Queen seat is SAVE, capped or unavailable.
+ * Prefers native tool-capable CLI seats (Claude Opus 5.6 High -> Fable 5.2 High -> Codex Astra High -> any other
+ * non-agy review seat in drag order) before falling back to tool-less `agy` seats as a warned last resort.
+ */
+function pickNativeFirstQueenFallback(state, all, excludeIds = []) {
+  const skip = new Set(excludeIds);
+  const providers = state.providers || {};
+  const nativeSpecs = [
+    { id: "claude", model: "claude-opus-5-6", effort: "high" },
+    { id: "fable", model: "claude-fable-5-2", effort: "high" },
+    { id: "codex", model: "", effort: "high" },
+  ];
+  for (const spec of nativeSpecs) {
+    if (skip.has(spec.id)) continue;
+    const p = providers[spec.id];
+    if (!p || isToollessQueenRunner(p)) continue;
+    if (eligible(p) && p.prio !== "save" && !isExhausted(p, "head", state)) {
+      const resolvedModel = resolveQueenModelForSeat(p, spec.model);
+      const shownModel = resolvedModel || p.model || spec.model;
+      return {
+        ok: true,
+        providerId: p.id,
+        provider: p,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        effort: spec.effort,
+        fallback: true,
+        reason: `queen fallback -> ${p.id}${shownModel ? ` ${shownModel}` : ""} (native CLI)`,
+      };
+    }
+  }
+  const otherNative = all.filter((p) => !skip.has(p.id) && !isToollessQueenRunner(p) && (p.capabilities || []).includes("review"));
+  const nativeOther = pickFrom(state, otherNative, "head", "queen fallback (native)");
+  if (nativeOther) return { ...nativeOther, fallback: true };
+  const agySeats = all.filter((p) => !skip.has(p.id) && isToollessQueenRunner(p) && (p.capabilities || []).includes("review"));
+  const agyPick = pickFrom(state, agySeats, "head", "queen fallback (agy last resort)");
+  if (agyPick) {
+    return {
+      ...agyPick,
+      fallback: true,
+      warning: "Using headless Antigravity Queen fallback (no direct tools)",
+    };
+  }
+  return null;
+}
+
+/**
+ * v2.5.4 (WRK-19): pick the Deep Queen seat from a user-configured slot (`settings.taskModels.queen`).
+ * Honors the chosen provider/model/effort (routing `claude` + `claude-fable-*` strictly through `providers.fable` so
+ * Fable's SAVE lock & weekly cap are never bypassed), respects `blockedModels` CLI version gates, preserves explicit
+ * `effort: null` ("Model default"), and falls back native-CLI-first (`claude` -> `fable` -> `codex` -> other native
+ * -> warned `agy` last resort).
+ */
+export function pickQueen(state, slot = DEFAULT_QUEEN_MODEL, { exclude = [] } = {}) {
+  const cfg = slot && typeof slot === "object" && typeof slot.providerId === "string" ? slot : DEFAULT_QUEEN_MODEL;
+  const providers = state?.providers || {};
+  const skip = new Set(exclude);
+  const all = Object.values(providers).filter((p) => !skip.has(p.id));
+  const rawModel = typeof cfg.model === "string" ? cfg.model : "";
+  const effort = cfg.effort === null ? null : (typeof cfg.effort === "string" && cfg.effort ? cfg.effort : "high");
+
+  // Selecting Fable 5.2 under Claude Code strictly targets the dedicated `fable` seat; if SAVE/capped/excluded, never
+  // fall through onto `providers.claude` with a Fable model — jump straight to native fallback with `fable` excluded.
+  if (cfg.providerId === "claude" && /fable/i.test(rawModel)) {
+    const fable = providers.fable;
+    if (!skip.has("fable") && eligible(fable) && fable.prio !== "save" && !isExhausted(fable, "head", state)) {
+      return { ok: true, providerId: "fable", provider: fable, model: rawModel, effort, reason: `queen: fable ${rawModel}${effort ? ` (${effort})` : ""}` };
+    }
+    const fb = pickNativeFirstQueenFallback(state, all, [...exclude, "fable"]);
+    return fb || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
+  }
+
+  let p = providers[cfg.providerId];
+  if (cfg.providerId === "local") p = rankCandidates(state, all.filter((x) => x.tier === "local" && eligible(x)), "head")[0]?.p;
+  if (p && !skip.has(p.id) && eligible(p) && p.prio !== "save" && !isExhausted(p, "head", state)) {
+    const model = resolveQueenModelForSeat(p, rawModel);
+    const shownModel = model || p.model || rawModel;
+    return {
+      ok: true,
+      providerId: p.id,
+      provider: p,
+      model,
+      effort,
+      ...(isToollessQueenRunner(p) ? { warning: "Headless Antigravity Queen runs without direct tools" } : {}),
+      reason: `queen: ${p.id}${shownModel ? ` ${shownModel}` : ""}${effort ? ` (${effort})` : ""}`,
+    };
+  }
+
+  const blocked = new Set(exclude);
+  if (p?.id) blocked.add(p.id);
+  const fb = pickNativeFirstQueenFallback(state, all, [...blocked]);
+  return fb || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
+}
 
 /**
  * v1.2.32 / v1.3.0: pick the seat for a Fast Coordinator (read-only Queen) turn. Checks the configured slot's own
@@ -80,9 +193,10 @@ export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
     return { ok: true, providerId: p.id, provider: p, model, effort, coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
   }
 
-  // Configured slot is SAVE / unavailable / capped -> spill cleanly to the next eligible non-SAVE review-capable seat.
-  const fallbacks = Object.values(providers).filter((x) => x && x.id !== p.id && !x.queenOnly && (x.capabilities || []).includes("review"));
-  const fb = pickFrom(state, fallbacks, "worker", "fast coordinator spillover");
+  // Configured slot is SAVE / unavailable / capped -> spill cleanly to the next eligible non-SAVE native-tool review seat
+  // (never silently spilling onto tool-less headless `agy` while any native Queen-capable seat is alive; WRK-19).
+  const nativeFallbacks = Object.values(providers).filter((x) => x && x.id !== p.id && !x.queenOnly && !isToollessQueenRunner(x) && (x.capabilities || []).includes("review"));
+  const fb = pickFrom(state, nativeFallbacks, "worker", "fast coordinator spillover");
   if (fb) {
     return {
       ...fb,
@@ -92,6 +206,24 @@ export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
       fallback: true,
       reason: `${slotBlockedReason} -> ${fb.reason}`,
     };
+  }
+  // Google-only / all-native-exhausted PCs: allow warned agy Medium spillover only when zero native Queen seats are alive
+  // (so routine turns don't unnecessarily escalate to agy High).
+  const hasNativeQueen = Object.values(providers).some((x) => x && !isToollessQueenRunner(x) && (x.queenOnly || (x.capabilities || []).includes("review")) && eligible(x) && x.prio !== "save" && !isExhausted(x, "head", state));
+  if (!hasNativeQueen) {
+    const agyFallbacks = Object.values(providers).filter((x) => x && x.id !== p.id && !x.queenOnly && isToollessQueenRunner(x) && (x.capabilities || []).includes("review"));
+    const agyFb = pickFrom(state, agyFallbacks, "worker", "fast coordinator spillover (agy last resort)");
+    if (agyFb) {
+      return {
+        ...agyFb,
+        model: "",
+        effort: agyFb.provider?.effort || "medium",
+        coordinator: true,
+        fallback: true,
+        warning: "Using headless Antigravity Fast Coordinator fallback (no direct tools)",
+        reason: `${slotBlockedReason} -> ${agyFb.reason}`,
+      };
+    }
   }
   return { ok: false, reason: slotBlockedReason };
 }
@@ -336,7 +468,7 @@ function pickFrom(state, list, role, why, opts = {}) {
  * opts.loop / opts.isLoop: a genuine automated multi-step / rework loop; with safety.preferSafePoolsForLoops (and no
  *   API-key mode) consumer claude.exe is ranked after the other eligible seats of its pace group. Nothing else moves.
  */
-export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false } = {}) {
+export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false, queenSlot = null } = {}) {
   loop = loop || isLoop;
   const providers = state.providers || {};
   const skip = new Set(exclude);
@@ -361,9 +493,17 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
   }
 
   if (isQueenTask) {
+    // v2.5.4 (WRK-19): explicit Deep Queen slot (Settings › Routing) takes priority for `taskType === "queen"`.
+    if (taskType === "queen" && queenSlot && typeof queenSlot === "object" && typeof queenSlot.providerId === "string") {
+      return pickQueen(state, queenSlot, { exclude });
+    }
     const fable = providers.fable;
-    if (eligible(fable) && fable.prio !== "save" && !isExhausted(fable, "head", state)) {
+    if (!skip.has("fable") && eligible(fable) && fable.prio !== "save" && !isExhausted(fable, "head", state)) {
       return { ok: true, providerId: "fable", provider: fable, reason: "queen: fable (read-only, high)" };
+    }
+    if (taskType === "queen") {
+      const fb = pickNativeFirstQueenFallback(state, all, [...exclude, "fable"]);
+      return fb || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
     }
     const reviewers = all.filter((p) => p.id !== "fable" && (p.capabilities || []).includes("review"));
     const r = pickFrom(state, reviewers, "head", "queen fallback");

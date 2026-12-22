@@ -48,9 +48,10 @@ describe("AI Model Rankings Chart", () => {
 });
 
 describe("Smart Default from detected CLIs (recommendSetupFromProviders)", () => {
-  test("full stack: Fable Queen, Claude/Codex lead the workers, Sonnet scout, nothing parked", () => {
+  test("full stack: Opus 5.6 (claude) Queen, Claude/Codex lead the workers, Sonnet scout, nothing parked", () => {
     const rec = recommendSetupFromProviders(machine(FULL));
-    assert.equal(rec.queen, "fable");
+    assert.equal(rec.queen, "claude");
+    assert.deepEqual(rec.queenSlot, { providerId: "claude", model: "claude-opus-5-6", effort: "high" });
     assert.deepEqual(rec.workers.slice(0, 3), ["claude", "codex", "gclaude"]);
     assert.equal(rec.scout.providerId, "claude");
     assert.equal(rec.media.image_gen, "gemini");
@@ -71,12 +72,13 @@ describe("Smart Default from detected CLIs (recommendSetupFromProviders)", () =>
     assert.equal(rec.coordinator.providerId, "codex", "Fast Coordinator never points at a missing Claude");
     for (const id of Object.keys(PROVIDER_CATALOG)) if (id !== "codex") assert.equal(rec.priorities[id], "save", id);
     assert.equal(routerQueen(providers, rec), "codex", "the real router picks Codex as Queen");
-    assert.match(rec.queenReason, /Fable not installed/);
+    assert.match(rec.queenReason, /Claude Code not installed/);
   });
-  test("Claude only: the claude CLI powers Fable -> Fable Queen, Claude worker, Sonnet scout", () => {
+  test("Claude only: the claude CLI powers Opus 5.6 Queen + Fable fallback, Claude worker, Sonnet scout", () => {
     const rec = recommendSetupFromProviders([{ id: "claude", available: true, installed: true }]);
     assert.equal(rec.statuses.fable, "detected", "fable shares the claude CLI");
-    assert.equal(rec.queen, "fable");
+    assert.equal(rec.queen, "claude");
+    assert.deepEqual(rec.queenSlot, { providerId: "claude", model: "claude-opus-5-6", effort: "high" });
     assert.deepEqual(rec.workers, ["claude"]);
     assert.equal(rec.scout.model, "claude-sonnet-5-5");
     assert.equal(rec.priorities.codex, "save");

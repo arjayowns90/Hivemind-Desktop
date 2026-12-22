@@ -1908,7 +1908,18 @@ export class StateStore {
     this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
     if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
-    this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 (corruption-safe)
+    // v2.5.4: preserve a v2.5.3 custom-wizard non-Claude Queen (which stored fable: "save" + chosen Queen first in order)
+    // when upgrading from a state file that predates settings.taskModels.queen.
+    const savedTaskModels = saved?.settings?.taskModels;
+    if (savedTaskModels && typeof savedTaskModels === "object" && !Object.hasOwn(savedTaskModels, "queen")
+      && saved?.settings?.onboarding?.mode === "custom" && saved?.priorities?.fable === "save") {
+      const reviewIds = new Set(["codex", "gclaude", "gemini", "claude"]);
+      const firstCustom = (Array.isArray(saved.order) ? saved.order : []).find((id) => reviewIds.has(id) && saved.priorities?.[id] !== "save");
+      if (firstCustom && firstCustom !== "claude") {
+        this.state.settings.taskModels = { ...savedTaskModels, queen: { providerId: firstCustom, model: "", effort: "high" } };
+      }
+    }
+    this.state.settings.taskModels = normalizeTaskModels(this.state.settings.taskModels); // v1.2.30 / v2.5.4 (corruption-safe)
     if (typeof this.state.settings.spellAutoCorrect !== "boolean") this.state.settings.spellAutoCorrect = true;
     if (typeof this.state.settings.spellCheck !== "boolean") this.state.settings.spellCheck = true; // v1.3.26
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);

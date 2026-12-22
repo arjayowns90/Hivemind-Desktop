@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
-import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL } from "./router.mjs";
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
@@ -412,7 +412,7 @@ export function queenSessionCompatible({ sessionTier = null, tier = null, sessio
 
 export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = null, deepProviderId = null, deepRunner = null, lastQueenProviderId = null, sessionFor = () => null, directTurnsSinceQueen = false } = {}) {
   if (!tier || tier.tier !== "fast" || directTurnsSinceQueen) return tier;
-  if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner)) return tier;
+  if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner) || (fastRunner === "claude" && deepRunner === "claude")) return tier;
   const warm = (providerId, runner) => Boolean(runner) && lastQueenProviderId === providerId && Boolean(sessionFor(runner));
   if (warm(fastProviderId, fastRunner) || !warm(deepProviderId, deepRunner)) return tier;
   return { tier: "deep", reason: `${tier.reason || "routine turn"} -> staying on the warm Deep Queen session (no cold switch)`, warmSession: true };
@@ -1693,8 +1693,10 @@ export class Orchestrator {
    */
   contextModelHint(thread) {
     const dm = thread?.directModel?.providerId ? thread.directModel : null;
-    const providerId = dm ? dm.providerId : "fable";
-    const model = (dm?.model || "") || null;
+    const qs = !dm ? this.queenSlot() : null;
+    const qPid = qs ? (qs.providerId === "claude" && /fable/i.test(qs.model || "") ? "fable" : qs.providerId) : "fable";
+    const providerId = dm ? dm.providerId : qPid;
+    const model = (dm ? (dm.model || "") : (qs?.model || "")) || null;
     let localContextLength = null;
     const provs = (this.getCachedProviders ? this.getCachedProviders() : null) || this.lastProviders || null;
     const p = provs?.[providerId] || null;
@@ -2057,7 +2059,8 @@ export class Orchestrator {
 
   async runQueenUnlocked(opts) {
     const { threadId, prompt, buildPrompt = null, project, manualProvider = null, web = false, tier = null, turn = null } = opts;
-    let { effort = "high" } = opts;
+    const explicitEffort = typeof opts.effort === "string" && opts.effort ? opts.effort : null;
+    let effort = explicitEffort || "high";
     const st = await this.routerState();
     // v1.2.32 Fast Coordinator vs Deep Queen: a "fast" turn runs on the coordinator slot (read-only, its own model /
     // effort); when that seat is unusable (SAVE / missing / capped) the turn quietly escalates to Deep Queen.
@@ -2068,7 +2071,7 @@ export class Orchestrator {
       // v2.4.1 (WRK-17): never cold-switch a thread off its warm resumed Deep Queen session onto a Fast Coordinator
       // that would have to re-digest the whole chat; stay warm unless the coordinator is already warm here.
       if (cp.ok && threadId && typeof this.store.cliSessionFor === "function") {
-        const deepPick = pickForTask("queen", st);
+        const deepPick = pickForTask("queen", st, { queenSlot: this.queenSlot() });
         if (deepPick.ok) {
           tierInfo = preferWarmQueenTier(tierInfo, {
             fastProviderId: cp.providerId, fastRunner: cp.provider?.runner || null,
@@ -2077,7 +2080,7 @@ export class Orchestrator {
             sessionFor: (runner) => this.store.cliSessionFor(threadId, runner),
             directTurnsSinceQueen: Boolean(this.directTurnsSinceQueen(threadId)),
           });
-          if (tierInfo.tier === "deep") effort = "high";
+          if (tierInfo.tier === "deep" && !explicitEffort) effort = deepPick.effort === null ? NO_EFFORT : (deepPick.effort || "high");
         }
       }
       if (tierInfo.tier === "fast") { // otherwise: stays on the warm Deep Queen session (pick below)
@@ -2085,11 +2088,20 @@ export class Orchestrator {
         else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
       }
     }
-    if (!pick) pick = pickForTask("queen", st, { manual: manualProvider }); // allowed under end_now: the Queen is read-only
+    if (!pick) {
+      pick = pickForTask("queen", st, { manual: manualProvider, queenSlot: manualProvider ? null : this.queenSlot() }); // allowed under end_now: the Queen is read-only
+      if (pick.ok) {
+        if (typeof pick.model === "string" && pick.model) runModel = pick.model;
+        if (!explicitEffort) effort = pick.effort === null ? NO_EFFORT : (typeof pick.effort === "string" && pick.effort ? pick.effort : "high");
+      }
+    }
     if (!pick.ok) return { ok: false, error: pick.reason };
+    if (pick.warning && tierInfo) tierInfo.reason = tierInfo.reason ? `${tierInfo.reason} · ${pick.warning}` : pick.warning;
+    const shownEffort = effort === NO_EFFORT ? "" : effort;
+    const shownModel = runModel || pick.provider?.model || "";
     if (tierInfo) tierInfo.label = tierInfo.tier === "fast"
-      ? `Fast Coordinator · ${pick.fallback ? this.deepQueenLabel(pick.providerId, effort) : this.coordinatorLabel()}`
-      : `Deep Queen · ${this.deepQueenLabel(pick.providerId, effort)}`;
+      ? `Fast Coordinator · ${pick.fallback ? this.deepQueenLabel(pick.providerId, shownEffort, shownModel) : this.coordinatorLabel()}`
+      : `Deep Queen · ${this.deepQueenLabel(pick.providerId, shownEffort, shownModel)}`;
     const runner = pick.provider?.runner;
     const continuity = Boolean(threadId) && CLI_SESSION_RUNNERS.includes(runner) && typeof this.store.cliSessionFor === "function";
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
@@ -2145,7 +2157,7 @@ export class Orchestrator {
       try { this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId, ...(lastRunModel ? { model: lastRunModel } : {}) };
     }
-    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
+    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
     if (!isUnusableQueenReply(out) || turn?.stopped) return out;
@@ -2154,11 +2166,11 @@ export class Orchestrator {
     const who = tierInfo?.tier === "fast" ? "Fast Coordinator" : "Queen Bee";
     const why = queenFailureReason(out);
     if (tierInfo?.tier === "fast") {
-      const deep = pickForTask("queen", await this.routerState());
-      if (deep.ok && (deep.providerId !== pick.providerId || (runModel || pick.provider.model || "") !== (deep.provider.model || ""))) {
+      const deep = pickForTask("queen", await this.routerState(), { queenSlot: this.queenSlot() });
+      if (deep.ok && (deep.providerId !== pick.providerId || (runModel || pick.provider.model || "") !== (deep.model || deep.provider.model || ""))) {
         if (threadId) this.store.addMessage(threadId, { role: "system", text: `Fast Coordinator (${this.coordinatorLabel()}) ${why}, so Deep Queen is taking over this turn.`, meta: { queenFallback: { from: pick.providerId, to: deep.providerId } } });
         this.emit("orchestrator", { threadId, phase: "queen_fallback", from: pick.providerId, to: deep.providerId });
-        const res2 = await this.runQueenUnlocked({ ...opts, effort: "high", tier: { tier: "deep", reason: `Fast Coordinator ${why} -> Deep Queen` } });
+        const res2 = await this.runQueenUnlocked({ ...opts, effort: explicitEffort || undefined, tier: { tier: "deep", reason: `Fast Coordinator ${why} -> Deep Queen` } });
         if (String(res2.text || "").trim() || res2.stopped) return res2;
         return { ...res2, error: `Fast Coordinator ${why}. Deep Queen could not answer either: ${res2.error || "run failed"}` };
       }
@@ -2209,6 +2221,12 @@ export class Orchestrator {
   /** v1.2.32: settings.fastCoordinatorEnabled (default ON). */
   fastCoordinatorOn() { return this.store.state?.settings?.fastCoordinatorEnabled !== false; }
 
+  /** v2.5.4: the configured Deep Queen slot ({ providerId, model, effort }; default Opus 5.6 High). */
+  queenSlot() {
+    const s = this.store.state?.settings?.taskModels?.queen;
+    return s && typeof s === "object" && typeof s.providerId === "string" ? s : DEFAULT_QUEEN_MODEL;
+  }
+
   /** v1.2.32: the configured Fast Coordinator slot ({ providerId, model, effort }; default Sonnet 5.5 Medium). */
   coordinatorSlot() {
     const s = this.store.state?.settings?.taskModels?.coordinator;
@@ -2217,8 +2235,9 @@ export class Orchestrator {
 
   /** "Sonnet 5.5 Medium"-style label of a task-model slot. */
   slotLabel(s, { withSeat = true } = {}) {
+    const catId = s.providerId === "fable" ? "claude" : s.providerId;
     let label = s.model || `${s.providerId} default`;
-    try { label = findCatalogModel(buildModelCatalog({ [s.providerId]: { id: s.providerId } }), s)?.label || label; } catch { /* raw id */ }
+    try { label = findCatalogModel(buildModelCatalog({ [catId]: { id: catId } }), { ...s, providerId: catId })?.label || label; } catch { /* raw id */ }
     const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[s.effort];
     return `${label}${eff ? ` ${eff}` : ""}${withSeat ? ` (${s.providerId})` : ""}`;
   }
@@ -2226,8 +2245,9 @@ export class Orchestrator {
   /** v1.2.32: Fast Coordinator label for the message footer (e.g. "Sonnet 5.5 Medium"). */
   coordinatorLabel() { return this.slotLabel(this.coordinatorSlot(), { withSeat: false }); }
 
-  /** v1.2.32: Deep Queen label ("Fable 5.2 High" on the Queen seat, else the fallback seat's name). */
-  deepQueenLabel(providerId, effort) {
+  /** v1.2.32 / v2.5.4: Deep Queen label ("Opus 5.6 High", "Fable 5.2 High", or fallback seat label). */
+  deepQueenLabel(providerId, effort, model = "") {
+    if (model) return this.slotLabel({ providerId: providerId === "fable" ? "claude" : providerId, model, effort }, { withSeat: false });
     const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[effort] || "";
     return providerId === "fable" ? `Fable 5.2${eff ? ` ${eff}` : ""}` : `${providerId}${eff ? ` ${eff}` : ""}`;
   }
@@ -4051,7 +4071,7 @@ export class Orchestrator {
     const correctionTail = correctionMode ? `\n\n${PROPER_FIX_GUARD_RULES}` : "";
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {
@@ -4082,7 +4102,7 @@ export class Orchestrator {
       this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });
       results = await this.runWorkers({ threadId, items: withBrief(batchOk.items), project, turn });
     } else {
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || "high", tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       const context = lastContext || await ctxFor();

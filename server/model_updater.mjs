@@ -521,8 +521,21 @@ export function applyModelOverlay(providers, overlay, { pins = null, cliVersions
     } else if (typeof r.id === "string" && r.id !== (p.model ?? "")) {
       model = r.id; label = seatLabelFor(id, labelOf(r.id)); modelSource = r.source === "latest" ? "latest" : r.source;
     }
+    const cliKey = seatToCli(id);
+    const cliVer = cliVersions && typeof cliVersions === "object" ? cliVersions[cliKey] || null : null;
+    const suppressedSet = new Set(
+      (Array.isArray(suppressed) ? suppressed : [])
+        .filter((s) => s && (s.seat === id || s.cli === cliKey) && (!s.until || s.until > now))
+        .map((s) => s.model)
+    );
+    const blocked = [];
+    for (const entry of catalog[id === "fable" ? "claude" : id] || []) {
+      if (!entry?.id) continue;
+      const versionTooOld = Boolean(entry.minCliVersion) && (!cliVer || compareSemver(cliVer, entry.minCliVersion) < 0);
+      if (versionTooOld || suppressedSet.has(entry.id)) blocked.push(entry.id);
+    }
     const resolution = { source: modelSource, family: r.family, pinned: Boolean(pin), ...(r.pinUnavailable ? { pinUnavailable: true } : {}), ...(r.upgradeAvailable ? { upgradeAvailable: { ...r.upgradeAvailable } } : {}) };
-    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution) };
+    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution), ...(blocked.length ? { blockedModels: Object.freeze(blocked) } : {}) };
   }
   return out;
 }

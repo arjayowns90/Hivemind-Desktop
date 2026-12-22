@@ -487,6 +487,12 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Rule: Every `github.com/<owner>/` URL in `tests/**` uses only an explicit placeholder owner in `FIXTURE_REPO_OWNERS` (`your-org`, `example`, `other`, `k2-fsa`), so no real personal or private repository owner name can ever be committed into public test suites.
 - Safe-Wrapper: `FIXTURE_REPO_OWNERS` in `tests/guards/workers.guard.mjs`
 
+### WRK-19: Deep Queen is customizable and Queen/Coordinator fallbacks prefer native CLI runners over tool-less agy
+- Applies-To: server/router.mjs, server/orchestrator.mjs, server/setup_defaults.mjs, server/model_updater.mjs, server/state_store.mjs, web/settings_modal.js, web/bees_panel.js, web/app.js
+- Guard: workers:queen-slot-and-native-fallback
+- Rule: `TASK_MODEL_SLOTS` exposes `"queen"` alongside `"scout"` and `"coordinator"` so the Deep Queen model and effort (`settings.taskModels.queen`, default Opus 5.6 High) are customizable in Settings › Routing (`data-queen-model`, `data-queen-effort`, `data-queen-reset`) and forwarded through `orchestrator.mjs` (`pickForTask("queen", st, { queenSlot: this.queenSlot() })`, honoring `pick.model`, `pick.effort`, and explicit `null` as `NO_EFFORT`). Selecting Fable 5.2 routes strictly through `providers.fable` and never falls through onto `providers.claude` when `fable` is SAVE or capped; `blockedModels` from `applyModelOverlay()` prevents forcing `claude-opus-5-6` on `claude.exe < 2.1.340`. When a Deep Queen slot is SAVE, capped or unavailable, `pickQueen()` / `pickForTask("queen")` fallback tries native tool-capable CLI seats (`claude` -> `fable` -> `codex` -> other non-`agy` review seats) BEFORE falling back to headless tool-less `agy` (`gclaude` / `gemini`) as a warned last resort (`pick.warning` surfaced in `tierInfo.reason` and `out.warning`). `pickCoordinator()` spillover skips `isToollessQueenRunner()` seats (`agy`) while any native Queen-capable seat is alive, allowing warned `agy` Medium spillover only on Google-only / all-native-exhausted setups. `preferWarmQueenTier()` short-circuits `fastRunner === "claude" && deepRunner === "claude"` so default Sonnet routine turns work while cross-CLI WRK-17 warmth stays intact. Dispatched `review` and `plan` tasks and worker drag-order routing (WRK-13) remain unchanged.
+- Safe-Wrapper: `pickQueen()` + `isToollessQueenRunner()` in `server/router.mjs` + `queenSlot()` in `server/orchestrator.mjs`
+
 ---
 
 ## Mechanism: Data & Isolation

@@ -45,7 +45,7 @@ describe("v1.2.30 Scout task-routing slot + autoDelegateReads setting", () => {
       assert.equal(s.state.settings.autoDelegateReads, true);
       assert.deepEqual(s.state.settings.taskModels.scout, { providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
       assert.deepEqual({ ...DEFAULT_SCOUT_MODEL }, { providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
-      assert.deepEqual(TASK_MODEL_SLOTS, ["scout", "coordinator"]); // v1.2.32: + Fast Coordinator slot
+      assert.deepEqual(TASK_MODEL_SLOTS, ["queen", "scout", "coordinator"]); // v2.5.4: + Deep Queen slot
       for (const t of ["scout", "read", "audit"]) assert.ok(TASK_TYPES.includes(t), t);
       s.updateSettings({ autoDelegateReads: false, taskModels: { scout: { providerId: "codex", model: "o4-mini", effort: "low" } } });
       const again = new StateStore({ dataDir: d, swarmStatePath: path.join(d, "shared.json") });

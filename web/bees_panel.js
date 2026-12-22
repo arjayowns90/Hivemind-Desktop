@@ -200,25 +200,28 @@ const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Fail
  * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second). v1.2.30: queued + buzzing bees are
  * always rendered in full; finished bees render `finishedShown` cards (default 50) of the (filtered) newest-first list.
  */
-export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "" } = {}) {
+export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high" } = {}) {
   const { queen, queued, buzzing, finished } = beeSections(workers);
   const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}">${esc(label || modelLabel(w, shortName))}</span>`;
   const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${esc(SECTION_LABELS[key])}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
 
-  // 1. Queen Bee
-  const qColor = color("fable");
+  // 1. Queen Bee (v2.5.4: displays the configured / active Deep Queen model, falling back to legacy label for old callers)
+  const qPid = queenProviderId || "fable";
+  const qColor = color(qPid);
+  const qLabel = queenLabel || "Fable 5.2 High";
+  const qEffort = queen?.effort || queenEffort || "high";
   let queenCard;
   if (queen && queen.status === "working") {
     queenCard = `<div class="bz-card bz-queen working" style="--bc:${esc(qColor)}" data-id="${esc(queen.id)}" data-tip="Inspect ${esc(beeDisplayName(queen))}">
-      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(queen.effort || "high")}</div>
-      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(qEffort)}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, qPid, qLabel)}</div>
       <div class="bz-role">${esc(firstLine(queen.task && queen.task !== "queen" ? queen.task : "Reviewing worker results & escalations"))}</div></div>
       <div class="bz-right"><span class="bz-time" data-elapsed="${esc(queen.startedAt || "")}">${queen.startedAt ? esc(fmtElapsed(now - queen.startedAt)) : ""}</span><span class="bz-sub">reviewing</span></div></div>`;
   } else {
     const idleFrom = queen?.endedAt || null;
     queenCard = `<div class="bz-card bz-queen standby" style="--bc:${esc(qColor)}"${queen ? ` data-id="${esc(queen.id)}" data-tip="Inspect ${esc(beeDisplayName(queen))}"` : ""}>
-      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons("high")}</div>
-      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, "fable", "Fable 5.2 High")}</div>
+      <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(queenEffort || "high")}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${pill(queen, qPid, qLabel)}</div>
       <div class="bz-role">${queen ? `Standby · last review ${esc(queen.status || "done")} — wakes on wave sign-off or escalation` : "Standby — wakes on wave sign-off & escalation only"}</div></div>
       <div class="bz-right">${idleFrom ? `<span class="bz-time" data-elapsed="${esc(idleFrom)}">${esc(fmtElapsed(now - idleFrom))}</span>` : `<span class="bz-time">—</span>`}<span class="bz-sub">idle</span></div></div>`;
   }

@@ -231,8 +231,13 @@ export function scoutModelOptions(catalog, cur = DEFAULT_SCOUT_SLOT) {
     }).join("");
     return opts ? `<optgroup label="${esc(g.label || g.cli || "")}">${opts}</optgroup>` : "";
   }).join("");
-  const isDefault = cur.providerId === DEFAULT_SCOUT_SLOT.providerId && (cur.model || "") === DEFAULT_SCOUT_SLOT.model;
-  const extra = found ? "" : `<option value="${esc(curKey)}" selected>${esc(isDefault ? "Sonnet 5.5 (Claude Code)" : `${cur.model || "default"} (${cur.providerId})`)}</option>`;
+  const DEFAULT_LABELS = {
+    "claude::claude-opus-5-6": "Opus 5.6 (Claude Code)",
+    "claude::claude-fable-5-2": "Fable 5.2 (Claude Code)",
+    "claude::claude-sonnet-5-5": "Sonnet 5.5 (Claude Code)",
+  };
+  const fallbackLabel = DEFAULT_LABELS[curKey] || `${cur.model || "default"} (${cur.providerId})`;
+  const extra = found ? "" : `<option value="${esc(curKey)}" selected>${esc(fallbackLabel)}</option>`;
   return extra + groups;
 }
 
@@ -242,7 +247,7 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
   const cat = Array.isArray(catalog) ? catalog : [];
   const tog = (attr, checked, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${checked ? "checked" : ""}></label>`;
   const on = s.autoDelegateReads !== false;
-  return `<div class="set-sec" data-task-routing><h3>Task Routing · Queen Bee quota protection</h3><p class="desc">Big file scans, chat / history mining, repo-wide audits, heavy grepping and bulk copy / summarize jobs go to a cheap read-only <b>Scout</b> bee first. Queen Bee then plans and reviews from its compact brief instead of spending Fable quota. A Scout model on SAVE is never used: the cheapest available fast worker steps in.</p>
+  return `<div class="set-sec" data-task-routing><h3>Task Routing · Queen Bee quota protection</h3><p class="desc">Big file scans, chat / history mining, repo-wide audits, heavy grepping and bulk copy / summarize jobs go to a cheap read-only <b>Scout</b> bee first. Queen Bee then plans and reviews from its compact brief instead of spending Deep Queen quota. A Scout model on SAVE is never used: the cheapest available fast worker steps in.</p>
     <div class="scout-row">
       ${tog("data-autodelegate", on, "Auto-delegate bulky reads &amp; scouting", "On: Queen Bee always spawns a Scout bee for heavy reading. Off: she may read herself (scouts stay available).")}
       <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
@@ -251,19 +256,26 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
     </div></div>`;
 }
 
+/** v2.5.4: default Deep Queen slot (mirrors server/router.mjs DEFAULT_QUEEN_MODEL). */
+export const DEFAULT_QUEEN_SLOT = Object.freeze({ providerId: "claude", model: "claude-opus-5-6", effort: "high" });
 /** v1.2.32: default Fast Coordinator slot (mirrors server/router.mjs DEFAULT_COORDINATOR_MODEL). */
 export const DEFAULT_COORDINATOR_SLOT = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
 
 /**
- * v1.2.32: Settings › Task Routing - Queen speed: "Fast Coordinator" toggle + its model / effort picker. Routine turns
- * run on the Fast Coordinator; /queen, complex plans, tough debugging, failures and release sign-off go to Deep Queen.
+ * v1.2.32 / v2.5.4: Settings › Task Routing - Deep Queen Bee model/effort picker + Fast Coordinator toggle & picker.
+ * Every role is customizable; Deep Queen defaults to Opus 5.6 High (or any installed model you pick, including Fable 5.2).
  */
 export function coordinatorRoutingHtml(s = {}, catalog = null) {
+  const rawQ = s.taskModels?.queen && typeof s.taskModels.queen === "object" ? s.taskModels.queen : DEFAULT_QUEEN_SLOT;
+  const curQ = rawQ.providerId === "fable" ? { providerId: "claude", model: rawQ.model || "claude-fable-5-2", effort: rawQ.effort === undefined ? "high" : rawQ.effort } : rawQ;
   const cur = s.taskModels?.coordinator && typeof s.taskModels.coordinator === "object" ? s.taskModels.coordinator : DEFAULT_COORDINATOR_SLOT;
   const cat = Array.isArray(catalog) ? catalog : [];
   const on = s.fastCoordinatorEnabled !== false;
-  return `<div class="set-sec" data-queen-speed><h3>Queen Speed · Fast Coordinator vs Deep Queen</h3><p class="desc"><b>Fast Coordinator</b> answers quick questions, short replies, status checks, protocol switches, simple dispatches and clean batch reviews in seconds. <b>Deep Queen</b> (Fable 5.2 High) still takes <code>/queen</code> (or <code>/deep</code>) messages, multi-step architecture and design, tough root-cause debugging, worker failure recovery and release / wave sign-off. Every reply shows which one answered.</p>
+  return `<div class="set-sec" data-queen-speed><h3>Queen Bee &amp; Speed · Deep Queen vs Fast Coordinator</h3><p class="desc"><b>Deep Queen Bee</b> leads architecture, tough root-cause debugging, worker failure recovery, <code>/queen</code> (or <code>/deep</code>) turns and release sign-off. <b>Fast Coordinator</b> answers quick questions, short replies, status checks and clean batch reviews in seconds. Every reply shows which one answered.</p>
     <div class="scout-row">
+      <div class="scout-pick" data-queen-pick><label class="field">Deep Queen Bee model<select data-queen-model aria-label="Deep Queen Bee model">${scoutModelOptions(cat, curQ)}</select><small>Default: Opus 5.6 · High (Claude Code). Picking Fable 5.2 automatically uses Fable's dedicated weekly bucket.</small></label>
+        <label class="field">Effort<select data-queen-effort aria-label="Deep Queen effort">${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(curQ.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+        <button type="button" class="btn sm ghost" data-queen-reset title="Back to Opus 5.6 High">Reset</button></div>
       <label class="toggle"><span>Fast Coordinator for routine turns<small>Off: Deep Queen answers every turn (slower, deepest reasoning).</small></span><input type="checkbox" class="sw" data-fastcoord ${on ? "checked" : ""}></label>
       <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Fast Coordinator model<select data-coord-model aria-label="Fast Coordinator model"${on ? "" : " disabled"}>${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
         <label class="field">Effort<select data-coord-effort aria-label="Fast Coordinator effort"${on ? "" : " disabled"}>${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
@@ -1065,6 +1077,15 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-scout-model]").onchange = scoutPick;
       c.querySelector("[data-scout-effort]").onchange = scoutPick;
       c.querySelector("[data-scout-reset]").onclick = () => persist({ taskModels: { scout: null } });
+      // v2.5.4 Deep Queen model / effort picker (Settings › Routing; saves immediately via taskModels.queen)
+      const queenPick = () => {
+        const [providerId, ...rest] = String(c.querySelector("[data-queen-model]").value).split("::");
+        const effort = c.querySelector("[data-queen-effort]").value || null;
+        persist({ taskModels: { queen: { providerId, model: rest.join("::"), effort } } });
+      };
+      c.querySelector("[data-queen-model]").onchange = queenPick;
+      c.querySelector("[data-queen-effort]").onchange = queenPick;
+      c.querySelector("[data-queen-reset]").onclick = () => persist({ taskModels: { queen: null } });
       // v1.2.32 Queen speed: Fast Coordinator toggle + model / effort slot (each change saves at once)
       c.querySelector("[data-fastcoord]").onchange = (e) => persist({ fastCoordinatorEnabled: e.target.checked });
       const coordPick = () => {

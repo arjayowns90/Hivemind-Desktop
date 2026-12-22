@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.5.4
+
+**Customizable Deep Queen Bee Picker, Opus 5.6 Default & Native-CLI Queen Fallback (`WRK-19`)**
+- **Deep Queen Bee picker in Settings › Routing:** Added a full **Deep Queen Bee** model, effort, and reset picker (`settings.taskModels.queen`) right alongside Fast Coordinator and Scout so every Queen role is customizable. Defaults to **Claude Opus 5.6 High** when Claude Code is installed (picking **Fable 5.2** automatically routes onto Fable's dedicated weekly bucket).
+- **Native-CLI-first Queen & Coordinator fallback (`WRK-19`):** Fixed both `pickForTask("queen")` fallback and `pickCoordinator()` spillover so a capped or SAVE seat never silently drops onto tool-less headless Antigravity (`gclaude` / `gemini`) ahead of native tool-capable CLIs (`claude.exe` Opus 5.6 High → `fable` → `codex.exe` Astra High). Headless Antigravity stays available as a warned last resort for Google-only setups, while dispatched `review`/`plan` and worker drag-order routing remain untouched.
+- **Context-sensitive Smart Defaults refreshed (`setup_defaults.mjs`):** Updated the Queen/worker rankings chart from stale `Opus 5.5` to **Opus 5.6**, ranked native Claude Code ahead of tool-less Google Claude for Queen, and wired first-launch setup to populate `taskModels.queen` matching the user's installed CLIs.
+
 ## v2.5.3
 
 **Built-in signed-in Browser hardening & reliability (4-seat, 3-round Mini-Council)**
