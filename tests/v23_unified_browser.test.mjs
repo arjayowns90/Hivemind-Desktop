@@ -180,17 +180,17 @@ describe("v2.3 scoped browser tokens on the real server", () => {
     } finally { host.close(); await app.close(); }
   });
 
-  test("revoked when the bee run ends: a real CLI run can use its token while it runs, never sees the access token", async () => {
+  test("a read-only run gets no browser token and never sees the access token", async () => {
     const { app, tok } = await boot();
     const host = await fakeHost(app, tok, nativeLike());
     try {
-      const prompt = `(async()=>{const r=await fetch(process.env.HIVEMIND_BROWSER_URL+"/action",{method:"POST",headers:{"content-type":"application/json","x-hivemind-browser-token":process.env.HIVEMIND_BROWSER_TOKEN},body:JSON.stringify({action:"wait",ms:1})});console.log("BEE",r.status,process.env.HIVEMIND_ACCESS_TOKEN?"LEAK":"clean",String(process.env.HIVEMIND_BROWSER_TOKEN).length,require("fs").existsSync(process.env.HIVEMIND_BROWSER_CLI))})()`;
+      const prompt = `console.log("BEE",String(process.env.HIVEMIND_BROWSER_TOKEN),process.env.HIVEMIND_ACCESS_TOKEN?"LEAK":"clean")`;
       assert.equal(app.agentBrowser.tokenCount, 0);
       const run = runners.startRun({ provider: { id: "qwen", runner: "qwen", binPath: process.execPath, label: "Fake bee" }, prompt, readOnly: true, browserScope: "thread:bee1" });
-      await waitFor(() => app.agentBrowser.tokenCount === 1, { what: "token minted for the run" });
+      assert.equal(app.agentBrowser.tokenCount, 0, "no browser token minted for readOnly run");
       const r = await run.promise;
-      assert.match(r.text, /BEE 200 clean 64 true/, r.text + r.stderr);
-      assert.equal(app.agentBrowser.tokenCount, 0, "revoked as soon as the run ended");
+      assert.match(r.text, /BEE undefined clean/, r.text + r.stderr);
+      assert.equal(app.agentBrowser.tokenCount, 0, "token count stays 0 after readOnly run");
     } finally { host.close(); await app.close(); }
   });
 });

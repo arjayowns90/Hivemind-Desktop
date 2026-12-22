@@ -5408,7 +5408,7 @@ const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(()
 
 let schedT = 0;
 /** v2.3 (BRW-04): one inline approval card (rendered in the chat list; never a separate surface over the Browser). */
-const AB_KIND = { origin: ["🌐", "Use your Browser on a new site"], password: ["🔑", "Type into a password / credential field"], download: ["⬇", "Download a file"], purchase: ["💳", "Checkout / payment / purchase"] };
+const AB_KIND = { origin: ["🌐", "Use your Browser on a new site"], password: ["🔑", "Password / sign-in / credential action"], download: ["⬇", "Download a file"], purchase: ["💳", "Checkout / payment / purchase"] };
 /**
  * v2.4.4 approval scopes: [decision, label, primary?] per kind. Origin / download can be remembered (revocable in
  * Settings › Safety); password / purchase ONLY ever offer "Allow once" / "Deny".

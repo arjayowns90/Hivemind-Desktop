@@ -7,8 +7,11 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners"],
 };
+
+/** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
+export const FIXTURE_REPO_OWNERS = Object.freeze(["your-org", "example", "other", "k2-fsa"]);
 
 const ORCH = "server/orchestrator.mjs";
 /** Body of a class method (`name(…) {` or `async name(…) {`), brace matched; "" when missing. */
@@ -195,5 +198,22 @@ export async function run(ctx) {
   const trimAt = bqc.indexOf("const recentNeed = hist.slice(start)");
   if (trimAt < 0 || trimAt > bqc.indexOf("packHistory(hist,") || !/lines\.splice\(cut\.start, cut\.count, \.\.\.cut\.stub\)/.test(bqc) || !/rank: 1, stub: \["\(Thread index left out/.test(bqc)) agy.push(`${ORCH}: buildQueenContext() must trim threadIndex / skill summaries BEFORE packing (never drop recent turns first)`);
   out.push(verdict("workers:agy-stream-json-and-warm-session", agy));
+
+  // WRK-18 (v2.5.3): test fixtures use only placeholder github.com/<owner>/ owners (no personal/private repo names)
+  const fro = [];
+  const ownerRe = /github\.com\/([A-Za-z0-9][A-Za-z0-9-]*)\//g;
+  for (const { rel, text } of ctx.list({ under: "tests" })) {
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      ownerRe.lastIndex = 0;
+      let m;
+      while ((m = ownerRe.exec(lines[i])) !== null) {
+        if (!FIXTURE_REPO_OWNERS.includes(m[1].toLowerCase())) {
+          fro.push(`${rel}:${i + 1}: non-placeholder github.com owner in test fixture (use one of: ${FIXTURE_REPO_OWNERS.join(", ")})`);
+        }
+      }
+    }
+  }
+  out.push(verdict("workers:fixture-repo-owners", fro));
   return out;
 }

@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.5.3
+
+**Built-in signed-in Browser hardening & reliability (4-seat, 3-round Mini-Council)**
+- **Live-origin verification on every agent step (`BRW-08`):** Every non-navigate, non-wait step now checks the tab's live `location.origin` natively before acting or reading content. If a click or redirect moved to a new site, mutating clicks/typing fail closed (`409`, asking the bee to re-snapshot) and snapshots prompt for approval on the new site before returning any text or screenshot.
+- **Read-only token & liveness containment (`BRW-04`, `BRW-08`):** Read-only runs never receive a browser token (`HIVEMIND_BROWSER_*`); revoking a bee's token, disconnecting the CLI request, or closing the server immediately expires waiting approval cards so a late click never fires an orphaned action.
+- **OAuth consent, 2FA/OTP & agent popup protection (`BRW-04`, `BRW-09`):** One-time-code / 2FA fields, sign-in pages, and OAuth consent phrases (`Authorize`, `Grant access`, `Allow access`, `Continue as`) are now always once-only (`Allow once` / `Deny`) even with "Allow always (all sites)" enabled. Background agent tabs can no longer open desktop popup windows or orphan user tabs.
+- **Honest private-page & CLI signals (`BRW-10`):** Resumed Queen Bee sessions always receive a compact `BROWSER_REMINDER`, and one shared `browserCliHint()` gives writable shell-capable bees both PowerShell (`& $env:...`) and Bash invocation forms across worker, steered, and Direct runs. Snapshot blocks now report HTTP 401/403/404 and sign-in forms honestly ("may be private or signed out"), honor `--no-screenshot`, drop unmeasured `"Console errors: none"`, mark truncated text accurately, and frame CLI snapshot output with an untrusted-content notice.
+- **Tighter browse-intent matching & test-fixture hygiene (`WRK-18`):** Fixed `detectBrowseIntent()` same-line matching (avoiding false triggers on `open source`, `read-only`, `check failed`, or across blank lines while catching polite phrasings and Markdown links), scrubbed a non-placeholder test URL in `tests/v252_voice_isolation_echo.test.mjs`, and added a permanent guard (`workers:fixture-repo-owners`) keeping test fixtures on placeholder repo owners.
+
 ## v2.5.2
 
 **Voice chat isolation & speaker-echo protection**

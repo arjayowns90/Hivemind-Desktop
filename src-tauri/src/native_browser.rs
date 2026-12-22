@@ -2400,6 +2400,7 @@ fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<We
             port,
             popup_app.state::<NativeBrowser>().popup_mode.lock().map(|g| *g).unwrap_or_default(),
         ) {
+                _ if is_agent_opener(&popup_id) => NewWindowResponse::Deny, // v2.5.3 (BRW-09)
                 Popup::Window => {
                     let seq = popup_app.state::<NativeBrowser>().popup_seq.fetch_add(1, Ordering::SeqCst) + 1;
                     let label = format!("{POPUP_PREFIX}{seq}");
@@ -3643,12 +3644,71 @@ pub async fn browser_native_capture(webview: Webview, tab_id: Option<String>, qu
 
 // ------------------------------------------------------------------------------------------------ agent browsing
 
+/// v2.5.3 (BRW-09): true for any background agent tab id (`agent-<suffix>`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_agent_opener(id: &str) -> bool {
+    id.len() > AGENT_TAB_PREFIX.len() && id.starts_with(AGENT_TAB_PREFIX)
+}
+
+/// v2.5.3 (BRW-08): verify the live origin matches the server-approved expectedOrigin.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn origin_mismatch(expected: Option<&str>, live: &str) -> Result<Option<String>, String> {
+    let Some(exp) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("agent step needs its approved origin".into());
+    };
+    if exp == live {
+        Ok(None)
+    } else {
+        Ok(Some(live.to_string()))
+    }
+}
+
+/// v2.5.3 (BRW-04): escalate empty / download preflight verdicts on sign-in / OAuth pages to once-only `password`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn escalate_sign_in(pre: &mut Value) {
+    let kind = pre["kind"].as_str().unwrap_or("");
+    if !kind.is_empty() && kind != "download" {
+        return;
+    }
+    let Some(href) = pre["href"].as_str() else { return; };
+    let Ok(parsed) = Url::parse(href) else { return; };
+    if !is_sign_in_page(&parsed) {
+        return;
+    }
+    pre["kind"] = json!("password");
+    let detail = pre["detail"].as_str().unwrap_or("");
+    pre["detail"] = json!(format!("sign-in / consent page: {detail}"));
+}
+
+#[cfg(windows)]
+fn url_origin(raw: &str) -> Option<String> {
+    let u = Url::parse(raw).ok()?;
+    if u.scheme() != "http" && u.scheme() != "https" {
+        return None;
+    }
+    Some(u.origin().ascii_serialization())
+}
+
+#[cfg(windows)]
+fn agent_origin_gate(view: &Webview, expected: Option<&str>, action: &'static str) -> Result<Option<Value>, String> {
+    let live = agent_eval_isolated(view, "String(location.origin)")?
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    match origin_mismatch(expected, &live)? {
+        None => Ok(None),
+        Some(actual) => Ok(Some(json!({ "ok": false, "needsOrigin": actual, "action": action }))),
+    }
+}
+
 /// Read-only page summary for agents. Never reads form field contents (`.value`); only tags elements with a stable
 /// `data-hmd-ref` number so later actions can target them.
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const AGENT_SNAPSHOT_JS: &str = r#"(function(){
-var out={url:'',title:'',text:'',textLength:0,links:[],interactive:[]};
+var out={url:'',title:'',text:'',textLength:0,status:0,signIn:false,links:[],interactive:[]};
 try{out.url=String(location.href);out.title=String(document.title||'');}catch(e){}
+try{var nav=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];if(nav&&typeof nav.responseStatus==='number')out.status=nav.responseStatus;}catch(e){}
+try{out.signIn=!!document.querySelector('input[type="password" i]');}catch(e){}
 var clip=function(s,n){s=String(s==null?'':s).replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n):s;};
 var shown=function(el){try{var r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;var cs=getComputedStyle(el);return cs.visibility!=='hidden'&&cs.display!=='none'&&parseFloat(cs.opacity)!==0;}catch(e){return false;}};
 try{var raw=document.body?String(document.body.innerText||''):'';
@@ -3689,7 +3749,7 @@ const AGENT_NO_PAGE: &str = "the agent tab has no page yet — navigate first";
 
 /// Preflight for click / type: find the element, scroll it to the middle, and classify whether acting on it is
 /// sensitive (`password` / `download` / `purchase`). Only for `type` (and only when allowed) is it focused.
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn agent_preflight_js(sel: &str, focus_if_allowed: bool, approved: bool, approved_kind: Option<&str>) -> String {
     let sel = js_str(sel);
     let ak = approved_kind.map(js_str).unwrap_or_else(|| "''".into());
@@ -3700,18 +3760,19 @@ var r=el.getBoundingClientRect();var tag=el.tagName.toLowerCase();
 var type=String(el.getAttribute('type')||'').toLowerCase();var ac=String(el.getAttribute('autocomplete')||'').toLowerCase();
 var ident=String((el.getAttribute('name')||'')+' '+(el.id||''));
 var kind='';
-if((tag==='input'&&type==='password')||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||/passw|cvv|cvc|card.?num/i.test(ident))kind='password';
+if((tag==='input'&&type==='password')||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||ac.indexOf('one-time-code')>=0||/passw|cvv|cvc|card.?num|otp|2fa|mfa|one.?time/i.test(ident))kind='password';
 if(!kind){{var a=el.closest?el.closest('a[href]'):null;if(a){{if(a.hasAttribute('download'))kind='download';else{{try{{var p=new URL(a.href,location.href).pathname.toLowerCase();if(/\.(exe|msi|zip|dmg|apk|bat|cmd|ps1|scr|7z|rar|iso)$/.test(p))kind='download';}}catch(e){{}}}}}}}}
 var c=(el.closest&&el.closest('button,a[href],input,[role="button"],[role="link"]'))||el;
 var ctype=String(c.getAttribute('type')||'').toLowerCase();
 var words=String(c.innerText||'').slice(0,200)+' '+(c.getAttribute('aria-label')||'')+' '+(c.getAttribute('title')||'')+' '+((c.tagName==='INPUT'&&/^(submit|button)$/.test(ctype))?(c.getAttribute('value')||''):'');
 if(kind!=='password'&&/\b(buy|check[\s-]*out|purchase|pay|payment|place order|subscribe|confirm payment|complete order)\b/i.test(words))kind='purchase';
+if(!kind&&/\b(authori[sz]e|grant access|allow access|continue as)\b/i.test(words))kind='password';
 var editable=tag==='textarea'||(tag==='input'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type))||!!el.isContentEditable;
 var label=String(el.getAttribute('aria-label')||el.getAttribute('placeholder')||(tag==='input'?'':el.innerText)||el.getAttribute('title')||'').replace(/\s+/g,' ').trim().slice(0,60);
 var detail=tag+(type?'[type='+type+']':'')+(label?' "'+label+'"':'');
 var okKind=!kind||({approved}&&(!{ak}||{ak}===kind));
 if({focus}&&editable&&okKind){{try{{el.focus();}}catch(e){{}}}}
-return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.height/2,kind:kind,detail:detail,editable:editable}};}})()"#,
+return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.height/2,kind:kind,detail:detail,editable:editable,href:String(location.href)}};}})()"#,
         focus = focus_if_allowed,
         approved = approved,
         ak = ak,
@@ -3726,6 +3787,7 @@ return {{found:true,visible:r.width>0&&r.height>0,x:r.left+r.width/2,y:r.top+r.h
 #[cfg_attr(not(windows), allow(dead_code))]
 const AGENT_SUBMIT_JS: &str = r#"(function(mode,sel){
 var BUY=/\b(buy|check[\s-]*out|purchase|pay|payment|place order|subscribe|confirm payment|complete order)\b/i;
+var CONSENT=/\b(authori[sz]e|grant access|allow access|continue as)\b/i;
 var BUY_URL=/(?:^|[\/_.-])(?:check-?out|purchase|payments?|pay|buy(?:-?now)?|place-?order|complete-?order|subscribe)(?=$|[\/_.-])/i;
 var FILE=/\.(exe|msi|zip|dmg|apk|bat|cmd|ps1|scr|7z|rar|iso)$/i;
 var CONTROL='button,a[href],input[type="submit" i],input[type="button" i],input[type="image" i],[role="button"],[role="link"],summary';
@@ -3736,7 +3798,7 @@ var pathOf=function(u){try{return new URL(u,location.href).pathname;}catch(e){re
 var words=function(e){var t=attr(e,'type').toLowerCase();
 return (String(e.innerText||e.textContent||'').slice(0,200)+' '+attr(e,'aria-label')+' '+attr(e,'title')+' '+(tagOf(e)==='input'&&/^(submit|button|image)$/.test(t)?attr(e,'value')+' '+attr(e,'alt'):'')).replace(/\s+/g,' ').trim();};
 var secret=function(e){if(!/^(input|textarea|select)$/.test(tagOf(e)))return false;var ac=attr(e,'autocomplete').toLowerCase();
-return attr(e,'type').toLowerCase()==='password'||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||/passw|cvv|cvc|card.?num/i.test(attr(e,'name')+' '+attr(e,'id'));};
+return attr(e,'type').toLowerCase()==='password'||ac.indexOf('password')>=0||ac.indexOf('cc-')>=0||ac.indexOf('one-time-code')>=0||/passw|cvv|cvc|card.?num|otp|2fa|mfa|one.?time/i.test(attr(e,'name')+' '+attr(e,'id'));};
 var download=function(e){var a=e.closest('a[href]');return !!a&&(a.hasAttribute('download')||FILE.test(pathOf(attr(a,'href'))));};
 var where=function(e){var out=[];while(e){var p=e.parentNode;if(!p)break;out.unshift(tagOf(e)+':'+Array.prototype.indexOf.call(p.children||[],e));
 if(p.nodeType===9){try{e=p.defaultView.frameElement;}catch(x){e=null;}}else e=p.nodeType===11?p.host:p;}return out.join('>');};
@@ -3778,6 +3840,7 @@ if(!ctrl||isSubmit(ctrl))action=pathOf((ctrl&&attr(ctrl,'formaction'))||attr(for
 if((ctrl&&BUY.test(words(ctrl)))||BUY_URL.test(action))kind='purchase';
 else if(mode!=='newline'&&secret(el))kind='password';
 else if(ctrl&&download(ctrl))kind='download';
+if(!kind&&ctrl&&CONSENT.test(words(ctrl)))kind='password';
 }
 var name=function(e){var t=attr(e,'type');var l=(attr(e,'aria-label')||attr(e,'placeholder')||(/^(input|textarea|select)$/.test(tagOf(e))?'':words(e))).slice(0,60);return tagOf(e)+(t?'[type='+t+']':'')+(l?' "'+l+'"':'');};
 var detail=(mode==='space'?'Space':mode==='enter'?'Enter':'a line break')+(lost?' with no readable focus':' on '+name(el))+(ctrl&&ctrl!==el?' (submits "'+words(ctrl).slice(0,60)+'")':'');
@@ -3825,13 +3888,22 @@ fn snapshot_blocking(view: &Webview, shot: bool) -> Result<Value, String> {
     if !snap.is_object() {
         return Err("could not read the page".into());
     }
-    let picture = if shot {
+    let mut picture = if shot {
         call_cdp(view, "Page.captureScreenshot", r#"{"format":"jpeg","quality":70}"#.into(), AGENT_SHOT_TIMEOUT)
             .ok()
             .and_then(|v| v["data"].as_str().filter(|d| !d.is_empty()).map(|d| format!("data:image/jpeg;base64,{d}")))
     } else {
         None
     };
+    if picture.is_some() {
+        let snap_origin = snap["url"].as_str().and_then(url_origin);
+        let post_origin = agent_eval_isolated(view, "String(location.origin)")
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string));
+        if snap_origin.is_none() || post_origin != snap_origin {
+            picture = None;
+        }
+    }
     snap["screenshot"] = picture.map_or(Value::Null, Value::String);
     Ok(snap)
 }
@@ -3905,7 +3977,7 @@ fn agent_navigate(app: &AppHandle, id: &str, url: Url, port: u16) -> Result<Valu
 
 /// Run one validated non-navigate step against an existing agent page.
 #[cfg(windows)]
-fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static str, step: AgentStep) -> Result<Value, String> {
+fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static str, step: AgentStep, shot: bool) -> Result<Value, String> {
     let menu_closed = || -> Result<(), String> {
         let st = app.state::<NativeBrowser>();
         let open = st.menu_nonce.lock().map_or(true, |g| menu_open_in(&g, id));
@@ -3920,10 +3992,11 @@ fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static st
     let asked = approvals()?.remove(id);
     // Some(answer) = stop and ask the user; the question is remembered so only this exact target can be approved.
     let submit_gate = |mode: &str, sel: Option<&str>, grant: &AgentGrant| -> Result<Option<Value>, String> {
-        let pre = agent_eval_isolated(view, &agent_submit_js(mode, sel))?;
+        let mut pre = agent_eval_isolated(view, &agent_submit_js(mode, sel))?;
         if pre["found"].as_bool() != Some(true) {
             return Err("no element matches that selector".into());
         }
+        escalate_sign_in(&mut pre);
         let (Some(kind), Some(target), Some(href)) = (pre["kind"].as_str(), pre["target"].as_str(), pre["href"].as_str()) else {
             return Err("could not check what that key would do".into());
         };
@@ -3936,10 +4009,11 @@ fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static st
     };
     let needs_approval = |pre: &Value| json!({ "ok": false, "needsApproval": pre["kind"], "detail": pre["detail"], "action": action });
     let preflight = |sel: &str, focus: bool, approved: bool, approved_kind: Option<&str>| -> Result<Value, String> {
-        let pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved, approved_kind))?;
+        let mut pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved, approved_kind))?;
         if pre["found"].as_bool() != Some(true) {
             return Err("no element matches that selector".into());
         }
+        escalate_sign_in(&mut pre);
         Ok(pre)
     };
     let is_allowed_sensitive = |pre: &Value, approved: bool, approved_kind: Option<&str>| -> bool {
@@ -4035,7 +4109,7 @@ fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static st
             }
         }
         AgentStep::Snapshot => {
-            let mut snap = snapshot_blocking(view, true)?;
+            let mut snap = snapshot_blocking(view, shot)?;
             snap["ok"] = json!(true);
             snap["action"] = json!(action);
             Ok(snap)
@@ -4083,6 +4157,8 @@ pub async fn browser_native_agent_action(
     url: Option<String>,
     approved_sensitive: Option<bool>,
     approved_sensitive_kind: Option<String>,
+    expected_origin: Option<String>,
+    screenshot: Option<bool>,
 ) -> Result<Value, String> {
     only_host(&webview)?;
     let app = webview.app_handle().clone();
@@ -4108,9 +4184,17 @@ pub async fn browser_native_agent_action(
     };
     #[cfg(windows)]
     {
+        let shot = screenshot != Some(false);
         tauri::async_runtime::spawn_blocking(move || match (step, view) {
             (AgentStep::Navigate(url), _) => agent_navigate(&app, &id, url, port),
-            (step, Some(view)) => agent_run_step(&app, &id, &view, action, step),
+            (step, Some(view)) => {
+                if !matches!(step, AgentStep::Wait { .. }) {
+                    if let Some(moved) = agent_origin_gate(&view, expected_origin.as_deref(), action)? {
+                        return Ok(moved);
+                    }
+                }
+                agent_run_step(&app, &id, &view, action, step, shot)
+            }
             (_, None) => Err(AGENT_NO_PAGE.to_string()),
         })
         .await
@@ -4118,7 +4202,7 @@ pub async fn browser_native_agent_action(
     }
     #[cfg(not(windows))]
     {
-        let _ = (step, view);
+        let _ = (step, view, expected_origin, screenshot);
         Err("agent browsing requires Windows WebView2".into())
     }
 }
@@ -4847,5 +4931,57 @@ mod tests {
         let rule = &js[at..at + 600.min(js.len() - at)];
         assert!(!rule.contains("#search") && !rule.contains("accounts.google.com") && !rule.contains("#rso"), "never hides results / sign-in");
         assert!(js.contains(r"(^|\.)google\.[a-z.]+$"), "scoped to Google hosts");
+    }
+
+    #[test]
+    fn v253_agent_opener_origin_mismatch_and_signin_escalation() {
+        assert!(is_agent_opener("agent-bee-0123456789"));
+        assert!(is_agent_opener("agent-chat"));
+        assert!(!is_agent_opener("agent-"));
+        assert!(!is_agent_opener("t3"));
+
+        assert_eq!(origin_mismatch(Some("https://example.com"), "https://example.com"), Ok(None));
+        assert_eq!(
+            origin_mismatch(Some("https://example.com"), "https://other.example.com"),
+            Ok(Some("https://other.example.com".to_string()))
+        );
+        assert_eq!(
+            origin_mismatch(Some("https://example.com"), "null"),
+            Ok(Some("null".to_string()))
+        );
+        assert!(origin_mismatch(None, "https://example.com").is_err());
+        assert!(origin_mismatch(Some("   "), "https://example.com").is_err());
+
+        let mut oauth = json!({
+            "kind": "",
+            "detail": "button \"Authorize\"",
+            "href": concat!("https://github.com", "/login/oauth/authorize?client_id=1")
+        });
+        escalate_sign_in(&mut oauth);
+        assert_eq!(oauth["kind"], "password");
+        assert!(oauth["detail"].as_str().unwrap_or("").starts_with("sign-in / consent page: "));
+
+        let mut buy = json!({
+            "kind": "purchase",
+            "detail": "button \"Pay\"",
+            "href": "https://accounts.google.com/o/oauth2/auth"
+        });
+        escalate_sign_in(&mut buy);
+        assert_eq!(buy["kind"], "purchase", "purchase kind is preserved");
+
+        let mut normal = json!({
+            "kind": "",
+            "detail": "button \"Next\"",
+            "href": "https://example.com/docs"
+        });
+        escalate_sign_in(&mut normal);
+        assert_eq!(normal["kind"], "", "normal pages stay untouched");
+
+        let pre_js = agent_preflight_js("#x", false, false, None);
+        for blob in [pre_js.as_str(), AGENT_SUBMIT_JS] {
+            assert!(blob.contains("one-time-code"), "OTP autocomplete check required");
+            assert!(blob.contains("passw|cvv|cvc|card.?num|otp|2fa|mfa|one.?time"), "OTP regex required");
+            assert!(blob.contains("authori[sz]e|grant access|allow access|continue as"), "consent regex required");
+        }
     }
 }

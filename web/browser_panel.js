@@ -2019,7 +2019,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     beeTabIds.add(tabId); render();
     return true;
   }
-  const AGENT_ARG_KEYS = ["selector", "text", "key", "dx", "dy", "ms", "url"];
+  const AGENT_ARG_KEYS = ["selector", "text", "key", "dx", "dy", "ms", "url", "screenshot", "expectedOrigin"];
   /**
    * One "agent_browser_request" from the server: { requestId, action, tabId, url?, selector?, text?, key?, dx?, dy?, ms?,
    * approvedSensitive? }. Runs ONLY on the native WebView2 Browser (no native page here = a clear error, never a fallback)

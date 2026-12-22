@@ -482,6 +482,16 @@ describe("permanent guard suite", () => {
     ["data_safety:project-scoped-drafts", (f) => edit(f, "server/orchestrator.mjs", "const runCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);", "const runCwd = item.reviewCwd || worktree?.cwd || project?.path;")],
     ["audio:mic-reconcile-derived-guard", (f) => edit(f, "web/voice.js", "let cooldownUntil = 0;", "let speaking = false;\n  let cooldownUntil = 0;")],
     ["audio:mic-reconcile-derived-guard", (f) => edit(f, "web/voice.js", "if (wasAudioOut) { notifySpeech(\"voice\", false); echoGuard.onPlaybackEnd(); }\n    reconcileMic();", "if (wasAudioOut) notifySpeech(\"voice\", false);")],
+    // v2.5.3 BRW-04 / BRW-08 / BRW-09 / BRW-10 / WRK-18: signed-in browser hardening & placeholder repo fixtures
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "server/runners.mjs", "const browser = ro ? { env: {}, revoke: () => {} } : mintRunBrowserEnv(", "const browser = mintRunBrowserEnv(")],
+    ["browser_privacy:agent-browser-gated", (f) => edit(f, "src-tauri/src/native_browser.rs", "||ac.indexOf('one-time-code')>=0", "")],
+    ["browser_privacy:agent-origin-bound", (f) => edit(f, "server/agent_browser.mjs", "const now = res?.url || res?.pageUrl;", "const now = res?.pageUrl || res?.url;")],
+    ["browser_privacy:agent-origin-bound", (f) => edit(f, "server/agent_browser.mjs", ", ...(expectsOrigin ? { expectedOrigin: origin } : {})", "")],
+    ["browser_privacy:agent-origin-bound", (f) => edit(f, "server/agent_browser.mjs", "}, { alive });", "});")],
+    ["browser_privacy:agent-tabs-no-popups", (f) => edit(f, "src-tauri/src/native_browser.rs", "                _ if is_agent_opener(&popup_id) => NewWindowResponse::Deny, // v2.5.3 (BRW-09)\n", "")],
+    ["browser_privacy:browser-hint-parity", (f) => edit(f, "server/orchestrator.mjs", "    \"  PowerShell: & $env:HIVEMIND_BROWSER_NODE $env:HIVEMIND_BROWSER_CLI navigate 'https://example.com/page'\",\n", "")],
+    ["browser_privacy:browser-hint-parity", (f) => edit(f, "server/orchestrator.mjs", "    lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser\n", "")],
+    ["workers:fixture-repo-owners", (f) => f.set("tests/zz_probe.test.mjs", `export const U = "https://${["github.com", "zz-private-owner", "repo"].join("/")}";\n`)],
   ];
   // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
   const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();

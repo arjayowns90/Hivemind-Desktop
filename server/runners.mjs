@@ -1105,7 +1105,8 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   // v2.3 (BRW-04): a scoped browser token for this run only (revoked in finish() / on a failed spawn)
   // v2.4.2 (BRW-07): approvals stay per chat (browserScope); the agent tab is this bee's own (browserTabKey = bee:<workerId>)
-  const browser = mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id, tabKey: browserTabKey });
+  // v2.5.3 (BRW-04): read-only runs never get a browser token
+  const browser = ro ? { env: {}, revoke: () => {} } : mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id, tabKey: browserTabKey });
   // v2.4 Wave C2: a pooled account only adds its provider's config-dir variable; spawnTracked() still strips the access
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...sanitizeAccountEnv(accountEnv), ...browser.env };

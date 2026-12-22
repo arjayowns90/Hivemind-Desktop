@@ -2785,7 +2785,9 @@ export async function startServer({
         const r = p.slice("/api/agent-browser/".length);
         if (agentRec && (r === "action" || r === "snapshot")) {
           const body = await readBody(req, 16 * 1024);
-          return send(res, 200, await agentBrowser.runAction(agentRec, r === "snapshot" ? { ...body, action: "snapshot" } : body));
+          const gone = new AbortController();
+          res.on("close", () => { if (!res.writableFinished) gone.abort(); }); // v2.5.3 (BRW-08)
+          return send(res, 200, await agentBrowser.runAction(agentRec, r === "snapshot" ? { ...body, action: "snapshot" } : body, { signal: gone.signal }));
         }
         if (m === "GET" && r === "approvals") return send(res, 200, { approvals: agentBrowser.listApprovals() });
         // v2.4.4: { approvalId, decision: allow_once | allow_site | allow_always | deny } (bare "allow" stays compatible);

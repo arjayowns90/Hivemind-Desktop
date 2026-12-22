@@ -159,10 +159,13 @@ export function detectCapabilities(text, { attachments = [] } = {}) {
 
 // A live web URL or a bare local dev server (localhost:5173, 127.0.0.1:8080).
 const BROWSE_URL = String.raw`(?:https?:\/\/[^\s<>"'\x60)\]]+|(?<![\w./@-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{2,5})?(?:\/[^\s<>"'\x60)\]]*)?)`;
-// An explicit "open / browse / preview / inspect / visit ... <url>" (a few filler words allowed between) ...
-const BROWSE_VERB_RE = new RegExp(String.raw`\b(?:open(?:\s+up)?|browse(?:\s+to)?|preview|inspect|visit|load|navigate\s+to|go\s+to|screenshot|take\s+a\s+screenshot\s+of|pull\s+up|show\s+me)\s+(?:(?:the|my|this|our|page|site|website|web\s+page|url|app|dev\s+server|at|on)\s+){0,3}(${BROWSE_URL})`, "gi");
-// ... or "<url> inspect / review / check / look at / open / browse / preview / audit" (URL posted first, verb right after) ...
-const BROWSE_AFTER_URL_RE = new RegExp(String.raw`(${BROWSE_URL})\s+(?:please\s+)?(?:inspect|review|check(?:\s+out)?|look\s+at|open(?:\s+up)?|browse|preview|visit|load|audit|read)\b`, "gi");
+// An explicit "open / browse / preview / inspect / visit / review / audit ... <url>" (a few filler words allowed between) ...
+const BROWSE_VERB_RE = new RegExp(String.raw`\b(?:open(?:\s+up)?|browse(?:\s+to)?|preview|inspect|review|audit|look\s+at|check\s+out|visit|load|navigate\s+to|go\s+to|screenshot|take\s+a\s+screenshot\s+of|pull\s+up|show\s+me)\s+(?:(?:the|my|this|our|page|site|website|web\s+page|url|app|dev\s+server|at|on)\s+){0,3}(${BROWSE_URL})`, "gi");
+// ... or "<url> inspect / review / audit / check this out / open this" (same line only, bounded polite fillers) ...
+const AFTER_FILLER = String.raw`(?:(?:[-–—:,]|please|pls|can\s+you|could\s+you|would\s+you|and|then|just)[ \t]+){0,4}`;
+const AFTER_STRONG = String.raw`(?:inspect|review|audit|browse|preview|visit|screenshot|look[ \t]+at|check[ \t]+out)(?![-\w])`;
+const AFTER_WEAK = String.raw`(?:open(?:[ \t]+up)?|read|load|check)[ \t]+(?:this|that|it|them|the[ \t]+(?:page|site|link|url|repo))\b`;
+const BROWSE_AFTER_URL_RE = new RegExp(String.raw`(${BROWSE_URL})[)\]>*_"']*[ \t]+${AFTER_FILLER}(?:${AFTER_STRONG}|${AFTER_WEAK})`, "gi");
 // ... or any URL plus "in the (built-in) browser" / "visually" anywhere in the message.
 const BROWSE_HINT_RE = /\b(?:in\s+(?:the\s+|your\s+|hivemind'?s?\s+)?(?:built[-\s]?in\s+|hivemind\s+|internal\s+)?browser|visually|with\s+the\s+browser)\b/i;
 const BROWSE_ANY_URL_RE = new RegExp(BROWSE_URL, "gi");
@@ -177,7 +180,7 @@ const isYoutubeUrl = (u) => /^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com|yout
 export function detectBrowseIntent(text) {
   const prose = stripCode(text);
   if (!prose.trim()) return null;
-  const tidy = (u) => String(u || "").replace(/[.,;:!?]+$/, "");
+  const tidy = (u) => String(u || "").replace(/[.,;:!?*]+$/, "");
   const ok = (u) => u && !isYoutubeUrl(u) && !NOT_A_PAGE_RE.test(u);
   for (const m of prose.matchAll(BROWSE_VERB_RE)) { const u = tidy(m[1]); if (ok(u)) return { url: u }; }
   for (const m of prose.matchAll(BROWSE_AFTER_URL_RE)) { const u = tidy(m[1]); if (ok(u)) return { url: u }; }

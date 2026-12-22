@@ -2,6 +2,9 @@
 // v2.3 (BRW-04) Zero-dependency CLI that lets ANY bee (Claude, Codex, Antigravity, Qwen, Copilot, Aider, OpenCode, ...)
 // drive the user's real, signed-in Hivemind Browser through Hivemind's own local server.
 //
+//   PowerShell: & $env:HIVEMIND_BROWSER_NODE $env:HIVEMIND_BROWSER_CLI navigate 'https://example.com/page'
+//   Bash:       "$HIVEMIND_BROWSER_NODE" "$HIVEMIND_BROWSER_CLI" navigate 'https://example.com/page'
+//
 //   node agent_browser_cli.mjs navigate <url>
 //   node agent_browser_cli.mjs snapshot [--no-screenshot]
 //   node agent_browser_cli.mjs click <css-selector | ref-number-from-snapshot>
@@ -19,6 +22,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+export const CLI_FETCH_TIMEOUT_MS = 450_000;
 export const USAGE = "usage: agent_browser_cli <navigate <url> | snapshot [--no-screenshot] | click <selector|ref> | type <selector|ref> <text|-> | press_key <key> | scroll <dy> [dx] | wait <ms> [selector] | --json <json|->>";
 
 /** argv (after the script path) -> request body. Throws on bad usage. `stdin` is the already-read stdin text (for "-"). */
@@ -55,7 +59,13 @@ export async function runCli(body, { env = process.env, fetchImpl = globalThis.f
   if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/api\/agent-browser$/.test(base)) throw new Error("HIVEMIND_BROWSER_URL is missing (run this from a Hivemind bee)");
   if (!token) throw new Error("HIVEMIND_BROWSER_TOKEN is missing (run this from a Hivemind bee)");
   const route = body.action === "snapshot" ? "snapshot" : "action";
-  const res = await fetchImpl(`${base}/${route}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-browser-token": token }, body: JSON.stringify(body) });
+  let res;
+  try {
+    res = await fetchImpl(`${base}/${route}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-browser-token": token }, body: JSON.stringify(body), signal: AbortSignal.timeout(CLI_FETCH_TIMEOUT_MS) });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") throw new Error("timed out waiting for the Hivemind Browser (an approval card may still be waiting in chat)");
+    throw e;
+  }
   let out = null; try { out = await res.json(); } catch { out = null; }
   if (!res.ok) throw new Error(String(out?.error || `HTTP ${res.status}`));
   return out;

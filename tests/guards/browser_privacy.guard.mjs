@@ -2,7 +2,7 @@
 // browsing, ONE unified native browser engine and token-scoped / approval-gated agent browsing
 // (docs/DESIGN_RULES.md BRW-01..06): v2.4.1 Watch Agent switches tabs only on a click, and Browser tabs / popups send
 // a clean Chromium User-Agent (no Edge token, so no browser-download nags).
-import { stripJsComments, verdict, blockAfter } from "./_scan.mjs";
+import { stripJsComments, verdict, blockAfter, matchParen } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "browser_privacy",
@@ -15,11 +15,20 @@ export const guardMeta = {
     "browser_privacy:watch-agent-click-only",
     "browser_privacy:clean-chromium-ua",
     "browser_privacy:agent-tabs-per-bee",
+    "browser_privacy:agent-origin-bound",
+    "browser_privacy:agent-tabs-no-popups",
+    "browser_privacy:browser-hint-parity",
   ],
 };
 
-/** Body of `function <name>(` (JS) or `fn <name>(` (Rust) up to its matching brace, or "". */
-const fnBody = (src, re) => { const m = re.exec(src); return m ? blockAfter(src, m.index + m[0].length) : ""; };
+/** Body of `function <name>(` (JS), `fn <name>(` (Rust), or `if (` up to its matching brace, skipping destructured `{}` in params. */
+const fnBody = (src, re) => {
+  const m = re.exec(src);
+  if (!m) return "";
+  const open = src.indexOf("(", m.index);
+  const close = open >= 0 ? matchParen(src, open) : m.index + m[0].length;
+  return close < 0 ? "" : blockAfter(src, close);
+};
 
 export async function run(ctx) {
   const out = [];
@@ -124,6 +133,13 @@ export async function run(ctx) {
   }
   const run = stripJsComments(ctx.text("server/runners.mjs") || "");
   if (!/\/\^HIVEMIND_BROWSER_\[A-Z_\]\+\$\//.test(run) || !/const finish = \(\{[^}]*\}\) => \{\s*cleanupPrompt\(\); browser\.revoke\(\);/.test(run)) brw4.push("server/runners.mjs: bee runs get only HIVEMIND_BROWSER_* env from mintRunBrowserEnv() and revoke it when they end");
+  if (!/ro \? \{ env: \{\}, revoke: \(\) => \{\} \} : mintRunBrowserEnv\(\{ scope: browserScope,/.test(run)) brw4.push("server/runners.mjs: startRun() must never mint a browser token for a read-only run");
+  if (!/otp\|2fa\|mfa\|one\.\?time/.test(ab)) brw4.push("server/agent_browser.mjs: PASSWORD_HINT_RE must cover otp / 2fa / mfa / one-time fields");
+  if (!/settle\(id, "expired", \{ internal: true \}\)/.test(fnBody(ab, /function close\(\)\s*/))) brw4.push("server/agent_browser.mjs: close() must settle pending approvals internally");
+  if ((nb.match(/ac\.indexOf\('one-time-code'\)>=0/g) || []).length < 2) brw4.push("src-tauri/src/native_browser.rs: both native preflight and submit checks must detect autocomplete=one-time-code");
+  if ((nb.match(/passw\|cvv\|cvc\|card\.\?num\|otp\|2fa\|mfa\|one\.\?time/g) || []).length < 2) brw4.push("src-tauri/src/native_browser.rs: both native preflight and submit checks must detect otp / 2fa / mfa / one-time fields");
+  if ((nb.match(/authori\[sz\]e\|grant access\|allow access\|continue as/g) || []).length < 2) brw4.push("src-tauri/src/native_browser.rs: both native preflight and submit checks must gate OAuth / sign-in consent phrases");
+  if ((nb.match(/escalate_sign_in\(&mut pre\)/g) || []).length < 2) brw4.push("src-tauri/src/native_browser.rs: both preflight and submit_gate must call escalate_sign_in(&mut pre)");
   for (const cmd of ["browser_native_snapshot", "browser_native_agent_action"]) {
     const body = fnBody(nb, new RegExp(`pub async fn ${cmd}\\(`));
     if (!body || !/only_host\(&webview\)\?/.test(body)) brw4.push(`src-tauri/src/native_browser.rs: ${cmd} must start with only_host(&webview)?`);
@@ -197,6 +213,43 @@ export async function run(ctx) {
   if (!/hmd-no-browser-nag/.test(nb) || !/iframe\[name="callout"\]\[src\*="ogs\.google\.com\/widget\/callout"\]/.test(nb)) ua.push("src-tauri/src/native_browser.rs: BROWSER_UX_INIT_JS must hide Google's browser-download callout");
   if (!/google\\\.\[a-z\.\]\+\$\/i\.test\(location\.hostname\)\) \{\s*const addNag/.test(nb)) ua.push("src-tauri/src/native_browser.rs: the browser-nag CSS is scoped to Google hosts only");
   out.push(verdict("browser_privacy:clean-chromium-ua", ua));
+
+  // BRW-08 (v2.5.3): agent steps bound to approved live origin + live run / client connection
+  const ob = [];
+  const runAct = fnBody(abSrc, /async function runAction\(/);
+  const reqFn = fnBody(abSrc, /function request\(/);
+  const revFn = fnBody(abSrc, /function revokeToken\(/);
+  if (!/expectsOrigin \? \{ expectedOrigin: origin \} : \{\}/.test(runAct) || !/, \{ alive \}\)/.test(runAct)) ob.push("server/agent_browser.mjs: runAction() must send expectedOrigin and pass { alive } to request()");
+  const needsOriginAt = runAct.indexOf("res?.needsOrigin !== undefined");
+  const needsApprAt = runAct.indexOf("if (res?.needsApproval) {");
+  if (needsOriginAt < 0 || needsApprAt < 0 || needsOriginAt > needsApprAt) ob.push("server/agent_browser.mjs: runAction() must handle res?.needsOrigin before res?.needsApproval");
+  if (!/const now = res\?\.url \|\| res\?\.pageUrl;/.test(runAct)) ob.push("server/agent_browser.mjs: runAction() must prefer live res?.url over cached pageUrl");
+  if (!/if \(alive && !alive\(\)\) return Promise\.reject\(/.test(reqFn)) ob.push("server/agent_browser.mjs: request() must reject immediately when alive() is false");
+  if (!/expireApprovalsOf\(gone\.id\)/.test(revFn)) ob.push("server/agent_browser.mjs: revokeToken() must expire pending approvals bound to gone.id");
+  if (!/!res\.writableFinished\) gone\.abort\(\)/.test(abIdx) || !/\{ signal: gone\.signal \}/.test(abIdx)) ob.push("server/index.mjs: /api/agent-browser/* must abort pending approvals on premature disconnect");
+  if (!/"screenshot", "expectedOrigin"\]/.test(bpCode)) ob.push("web/browser_panel.js: AGENT_ARG_KEYS must forward screenshot and expectedOrigin");
+  if (!/fn origin_mismatch\(/.test(nb)) ob.push("src-tauri/src/native_browser.rs: origin_mismatch() helper is required");
+  const gateAt = act.indexOf("agent_origin_gate(");
+  const stepAt = act.indexOf("agent_run_step(");
+  if (gateAt < 0 || stepAt < 0 || gateAt > stepAt) ob.push("src-tauri/src/native_browser.rs: browser_native_agent_action must run agent_origin_gate() before agent_run_step()");
+  out.push(verdict("browser_privacy:agent-origin-bound", ob));
+
+  // BRW-09 (v2.5.3): agent tabs never open desktop popups or orphan user tabs
+  const pop = [];
+  if (!/fn is_agent_opener\(/.test(nb)) pop.push("src-tauri/src/native_browser.rs: is_agent_opener() is required");
+  if (!/match popup_policy\([\s\S]{0,300}\)\s*\{\s*_ if is_agent_opener\(&popup_id\) => NewWindowResponse::Deny/.test(nb)) pop.push("src-tauri/src/native_browser.rs: on_new_window must deny is_agent_opener(&popup_id) as its first match arm");
+  out.push(verdict("browser_privacy:agent-tabs-no-popups", pop));
+
+  // BRW-10 (v2.5.3): resumed Queen remembers Browser; one shared PowerShell+Bash browserCliHint() across all writable paths
+  const hp = [];
+  const hintFn = fnBody(orchSrc, /export function browserCliHint\(\)\s*/);
+  if (!hintFn || !/& \$env:HIVEMIND_BROWSER_NODE \$env:HIVEMIND_BROWSER_CLI/.test(hintFn) || !/\\?"\$HIVEMIND_BROWSER_NODE\\?" \\?"\$HIVEMIND_BROWSER_CLI\\?"/.test(hintFn)) hp.push("server/orchestrator.mjs: browserCliHint() must include both PowerShell and Bash command forms");
+  if ((orchSrc.match(/\$HIVEMIND_BROWSER_NODE\b/g) || []).length !== 1) hp.push("server/orchestrator.mjs: \"$HIVEMIND_BROWSER_NODE\" must appear only once (inside browserCliHint)");
+  if ((orchSrc.match(/\bbrowserCliHint\(/g) || []).length < 4) hp.push("server/orchestrator.mjs: browserCliHint() must be defined and wired into launchWorker, runSteered, and directPrompt");
+  const bqcSrc = fnBody(orchSrc, /export function buildQueenContext\(/);
+  const resBlock = fnBody(bqcSrc, /if \(resuming\)\s*/);
+  if (!/lines\.push\(BROWSER_REMINDER\)/.test(resBlock)) hp.push("server/orchestrator.mjs: buildQueenContext() must push BROWSER_REMINDER on resumed sessions");
+  out.push(verdict("browser_privacy:browser-hint-parity", hp));
 
   return out;
 }
