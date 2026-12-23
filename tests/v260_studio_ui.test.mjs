@@ -177,7 +177,7 @@ describe("Studio Setup", () => {
     const html = studioSetupHtml(model());
     assert.deepEqual([...html.matchAll(/data-preset="\w+"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Game Dev", "Web App", "Desktop App", "Blank"]);
     assert.deepEqual([...html.matchAll(/class="hs-switch">.*?data-cfg="(\w+)"( checked)?/g)].map((m) => [m[1], Boolean(m[2])]), [["memoryEnabled", true], ["honeyClimbEnabled", false], ["everBuzzEnabled", false]]);
-    assert.match(html, /<option value="in_place_checkpointed" selected>/); assert.match(html, /24 AI launches per job · 85% Lead cap · 1 writer per project/);
+    assert.match(html, /<option value="in_place_checkpointed" selected>/); assert.match(html, /16 AI launches per department, 24 to 240 per job · 85% Lead cap · 1 writer per project/);
   });
   test("editor: title, icon, folders, Lead, suggestion Use, overrides, structure actions", () => {
     const list = [dept(0, { leadSlot: { providerId: "claude", model: "m1", effort: "medium" }, leadSuggestion: { providerId: "claude", suggestedProviderId: "codex", suggestedModel: "gpt", suggestedEffort: "medium", suggestedLabel: "Astra Medium", suggestedReason: "separate quota" } }), dept(1)];

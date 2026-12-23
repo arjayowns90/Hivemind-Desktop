@@ -36,6 +36,30 @@ export const CYCLE_CEILINGS = Object.freeze({
   VIDEO_MAX_ATTEMPTS: 4,
 });
 
+/**
+ * v2.7.2: launch limit of a Studio JOB (Queen -> Leads -> workers). It grows with the departments the job dispatched, never
+ * below the old flat 24 and never above the ceiling. Honey Climb and Ever-Buzz keep CYCLE_CEILINGS.STUDIO_MAX_LAUNCHES.
+ */
+export const STUDIO_MIN_LAUNCHES = 24;
+export const STUDIO_LAUNCHES_PER_DEPT = 16;
+export const STUDIO_MAX_LAUNCHES_CEILING = 240;
+/** `stored` = the limit the job already has: it is only ever raised, and the ceiling always wins. */
+export function studioLaunchLimit(departments, stored = 0) {
+  const n = Number.isInteger(departments) && departments > 0 ? departments : 0;
+  const had = Number.isInteger(stored) && stored > 0 ? stored : 0;
+  return Math.min(STUDIO_MAX_LAUNCHES_CEILING, Math.max(STUDIO_MIN_LAUNCHES, had, n * STUDIO_LAUNCHES_PER_DEPT));
+}
+
+/** v2.7.2: time limit of a Studio job, scaled the same way. Climbs keep CYCLE_CEILINGS.CLIMB_MAX_MINUTES (120). */
+export const STUDIO_MIN_MINUTES = 120;
+export const STUDIO_MINUTES_PER_DEPT = 30;
+export const STUDIO_MAX_MINUTES_CEILING = 720;
+export function studioMinuteLimit(departments, stored = 0) {
+  const n = Number.isInteger(departments) && departments > 0 ? departments : 0;
+  const had = Number.isFinite(stored) && stored > 0 ? stored : 0;
+  return Math.min(STUDIO_MAX_MINUTES_CEILING, Math.max(STUDIO_MIN_MINUTES, had, n * STUDIO_MINUTES_PER_DEPT));
+}
+
 /** Usage telemetry older than this is treated as unavailable. */
 export const TELEMETRY_MAX_AGE_MS = 15 * 60_000;
 /** A reading stamped further in the future than this is a clock problem, not fresh data. */
@@ -235,14 +259,34 @@ export function createJobBudget({ maxLaunches = CYCLE_CEILINGS.STUDIO_MAX_LAUNCH
   return { maxLaunches: Math.min(maxLaunches, CYCLE_CEILINGS.STUDIO_MAX_LAUNCHES), used, reserved: 0 };
 }
 
-const launchCap = (b) => Math.min(b.maxLaunches, CYCLE_CEILINGS.STUDIO_MAX_LAUNCHES);
+/**
+ * Budgets made by createStudioBudget(). Membership is the only way to the higher Studio ceiling: a climb, an Ever-Buzz spec
+ * or a budget read back from the database cannot claim it, whatever its fields say.
+ */
+const studioBudgets = new WeakSet();
+const launchCap = (b) => Math.min(b.maxLaunches, studioBudgets.has(b) ? STUDIO_MAX_LAUNCHES_CEILING : CYCLE_CEILINGS.STUDIO_MAX_LAUNCHES);
+
+/** v2.7.2: the launch budget of one Studio job, same shape and same rules as createJobBudget(). */
+export function createStudioBudget({ departments = 0, stored = 0, used = 0 } = {}) {
+  if (!Number.isInteger(used) || used < 0) throw new TypeError("used must be a non-negative integer");
+  const b = { maxLaunches: studioLaunchLimit(departments, stored), used, reserved: 0 };
+  studioBudgets.add(b);
+  return b;
+}
+/** The Queen's rework round brought in more departments: raise the limit (never lower it, never above the ceiling). */
+export function raiseStudioBudget(budget, departments) {
+  if (!studioBudgets.has(budget)) throw new TypeError("raiseStudioBudget: a budget from createStudioBudget() is required");
+  budget.maxLaunches = studioLaunchLimit(departments, budget.maxLaunches);
+  return budget.maxLaunches;
+}
 
 /**
  * Atomically reserve the worst-case launches of the next COMPLETE attempt, before anything is spawned. estimatedCalls
  * is a positive integer or a { worker, critics, reviews, signOff } breakdown.
  * -> { ok: true, reservation: { charge(), refund(), release(), remaining() } } | { ok: false, reason, required, available }
  * charge() is called right before every launch and is never undone, so failed, killed and retried runs all count.
- * refund() is only for a launch that was refused before any process existed (heldError): it goes back into the reservation.
+ * refund() is only for a launch that was refused before any process existed (heldError), or that the provider itself turned
+ * away because its quota is used up (Studio failover; the caller bounds how many): it goes back into the reservation.
  * release() returns only what was never launched.
  */
 export function reserveAttempt({ jobBudget, estimatedCalls } = {}) {
@@ -294,7 +338,7 @@ export const ACTIVE_STATUSES = Object.freeze(["running", "resting", "waiting"]);
 /** stopAll reason -> final status. Only the user's own stop ends a job for good. */
 export const STOP_ALL_STATUS = Object.freeze({ end_now: "stopped", update_hold: "parked", shutdown: "parked" });
 const FINISH_STATUSES = Object.freeze(["done", "failed", "stopped", "parked"]);
-const maxMinutesFor = (kind) => (kind === "ever_buzz" ? CYCLE_CEILINGS.EVER_BUZZ_MAX_HOURS * 60 : CYCLE_CEILINGS.CLIMB_MAX_MINUTES);
+const maxMinutesFor = (kind) => (kind === "ever_buzz" ? CYCLE_CEILINGS.EVER_BUZZ_MAX_HOURS * 60 : kind === "studio" ? STUDIO_MAX_MINUTES_CEILING : CYCLE_CEILINGS.CLIMB_MAX_MINUTES);
 
 /** Resolve true when the promise settles within ms, else false. Never rejects and leaves no timer behind. */
 function settledWithin(promise, ms) {
@@ -365,6 +409,15 @@ export function createJobRegistry({ now = Date.now, stopRun = null, confirmStopp
     jobs.set(id, j);
     armDeadline(j);
     emit(j);
+    return view(j);
+  }
+
+  /** v2.7.2: more departments joined a running Studio job, so its deadline moves out. Never in, never past the ceiling. */
+  function raiseMinutes(id, minutes) {
+    const j = need(id);
+    if (j.kind !== "studio") fail("ERR_JOB_KIND", "only the time limit of a Studio job can grow");
+    const next = Math.min(maxMinutesFor(j.kind), Number(minutes) || 0);
+    if (next > j.maxMinutes) Object.assign(j, { maxMinutes: next, deadlineAt: j.startedAt + next * 60_000 }); // the timer re-reads it every minute
     return view(j);
   }
 
@@ -548,7 +601,7 @@ export function createJobRegistry({ now = Date.now, stopRun = null, confirmStopp
   }
 
   return {
-    register, unregister, stopJob, stopAll, resumeJob, finish, trackRun, setResting, setRunning, waitForUser, decideGate, restore,
+    register, unregister, raiseMinutes, stopJob, stopAll, resumeJob, finish, trackRun, setResting, setRunning, waitForUser, decideGate, restore,
     restUntil: restJob,
     get: (id) => { const j = jobs.get(id); return j ? view(j) : null; },
     list: () => [...jobs.values()].map(view),

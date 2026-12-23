@@ -14,7 +14,7 @@ import { createWorktreeManager } from "../server/git_worktrees.mjs";
 import { Orchestrator, projectWriteKey, sameTree } from "../server/orchestrator.mjs";
 import { buildRouterState, pickLead } from "../server/router.mjs";
 import { StateStore, isUserVisibleThread } from "../server/state_store.mjs";
-import { STUDIO_MAX_PARALLEL_DEPARTMENTS, createStudio, detectSealChecks, directiveBlock, effortForAttempt, findConflictMarkers, parseLeadReply, parseQueenDispatch, takeMarker, verifyDirective } from "../server/studio.mjs";
+import { createStudio, detectSealChecks, directiveBlock, effortForAttempt, findConflictMarkers, parseLeadReply, parseQueenDispatch, takeMarker, verifyDirective } from "../server/studio.mjs";
 import { createStudioServices } from "../server/studio_services.mjs";
 import { execHiddenAsync } from "../server/subprocess.mjs";
 import { auditBatchChanges, planWave } from "../server/wave_planner.mjs";
@@ -294,7 +294,6 @@ describe("Studio jobs in isolated worktrees", { concurrency: 2 }, () => {
     };
     const [a, b] = await Promise.all([run(["UI", "Core"]), run([{ dept: "UI", brief: "after core", needs: ["Core"] }, "Core"])]);
     assert.equal(a.peak, 2); assert.equal(b.peak, 1); assert.deepEqual(b.order, ["Core", "UI"]);
-    assert.equal(STUDIO_MAX_PARALLEL_DEPARTMENTS, 3);
   });
 
   test("a worker that edits another department is rejected; retry #2 runs at high effort and can still succeed", async () => {
@@ -521,7 +520,7 @@ describe("stopAll across Studio jobs", { concurrency: 2 }, () => {
 
   test("Stop after the running step", async () => {
     let go; const gate = new Promise((r) => { go = r; });
-    const h = await makeHive({ script: happyScript({ to: ["UI"], over: { plan: () => json("DEPT_DISPATCH", { tasks: [TASK("one"), TASK("two")] }), worker: async (o) => { await gate; write(o.cwd, "ui/1.txt", "1"); return "ok"; } } }) });
+    const h = await makeHive({ script: happyScript({ to: ["UI"], over: { plan: () => json("DEPT_DISPATCH", { tasks: [TASK("one", { name: "One" }), TASK("two", { name: "Two", needs: ["One"] })] }), worker: async (o) => { await gate; write(o.cwd, "ui/1.txt", "1"); return "ok"; } } }) });
     const j = await running(h);
     const v = await h.studio.stopJob(j.id, "after_cycle"); assert.equal(v.stopAfterCycle, true);
     go(); await h.studio.whenDone(j.id);

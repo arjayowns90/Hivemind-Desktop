@@ -1,6 +1,6 @@
 // Mechanism: Hive Studio — off means untouched, three tiers, verbatim directives, one writer per folder, any number of
 // departments, hidden Lead threads, safe file restore, Lead routing and the stop order (docs/DESIGN_RULES.md
-// HST-01..HST-08). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
+// HST-01..HST-10). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
 import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, findCalls, matchParen, stripJsComments, verdict } from "./_
 export const guardMeta = {
   id: "studio",
   mechanism: "Hive Studio",
-  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry"],
+  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const STUDIO = "server/studio.mjs"; const INDEX = "server/index.mjs"; const SNAP = "server/scoped_snapshots.mjs"; const ROUTER = "server/router.mjs"; const STATE = "server/state_store.mjs";
@@ -182,6 +182,46 @@ export async function run(ctx) {
     need(/stopAll\?\.\("update_hold"\)/.test(method(orch, "setUpdateHold")), `${ORCH}: setUpdateHold() must park the jobs`);
     need((index.match(/jobRegistry\.stopAll\("shutdown"\)/g) || []).length >= 3, `${INDEX}: /api/shutdown, close() and the signal handler must each park the jobs`);
     need(/STOP_ALL_STATUS = Object\.freeze\(\{ end_now: "stopped", update_hold: "parked", shutdown: "parked" \}\)/.test(src("server/cycle_engine.mjs")), "server/cycle_engine.mjs: END NOW stops; an update and a shutdown park");
+  });
+
+  // HST-09
+  await check("studio:parallel-tasks-stay-safe", async (need) => {
+    need(/const parallelJob = \(ctx\) => ctx\.isolated && fullTilt\(\);/.test(studio), `${STUDIO}: only an Isolated job in Full Tilt may overlap its writers`);
+    const tasks = fn(studio, "runTasks"); const one = fn(studio, "runTask");
+    need(/const cap = parallelJob\(ctx\) \? Math\.max\(1, orch\(\)\.maxWorkers\(\)\) : 1;/.test(tasks), `${STUDIO}: runTasks() must run one task at a time outside parallelJob() and stay within maxWorkers()`);
+    need(/if \(!running\.size\) return /.test(tasks) && (tasks.match(/\breturn \{ results/g) || []).length === 1, `${STUDIO}: runTasks() may only return once none of its tasks runs`);
+    need(/lockIf\(!parallelJob\(ctx\), `dept:/.test(one) && /lockIf\(grants\.length > 0, `shared:/.test(one) && /lockIf\(!ctx\.isolated && !readOnly, `write:/.test(one), `${STUDIO}: runTask() must keep the department, shared-file and in-place writer locks`);
+    for (const m of studio.matchAll(/worktrees\.integrate\(|commitSnapshot\([^\n]*ctx\.integration\.ownerId[^\n]*"Studio integration"\)\)/g)) need(/lockFor\(`merge:\$\{ctx\.id\}`\)\(\(\) => $/.test(studio.slice(Math.max(0, m.index - 60), m.index).replace(/worktrees\.$/, "")), `${STUDIO}: the job's branch may only be changed inside lockFor("merge:" + job)`);
+    const { taskWaits } = await mod(ctx, STUDIO); const t = (id, o = {}) => ({ id, name: id, needs: [], files: [], ...o });
+    const w = taskWaits([t("a", { files: ["src/ui"] }), t("b", { files: ["src/ui/x.js"] }), t("c", { needs: ["a"] }), t("d", { needs: ["nobody"] }), t("e")]);
+    const x = taskWaits([t("use", { needs: ["make"], files: ["w.js"] }), t("make", { files: ["./*.js"] }), t("p", { needs: ["q"] }), t("q", { needs: ["p"] })]);
+    need(x[0].needs.join() === "make" && !x[1].after.includes("use") && x[1].after.length === 0 && !x[2].needs.length && x[3].needs.join() === "p", `${STUDIO}: \`needs\` must win over list order, and taskWaits() must never leave a circle`);
+    need(/if \(reaches\(j, i\)\) return false;/.test(fn(studio, "waitGraph")), `${STUDIO}: waitGraph() must leave out whatever would close a circle`);
+    need((studio.match(/waitGraph\(/g) || []).length >= 3 && /const \{ on, circular \} = waitGraph\(/.test(fn(studio, "runDepartments")) && !/open\[0\]/.test(tasks), `${STUDIO}: tasks and departments must both be ordered by waitGraph(), without a fallback that skips a need`);
+    need(/let snapshotId = null;/.test(one) && before(one, /let snapshotId = null;/, /for \(let n = 1;/) && /if \(!ctx\.isolated && !readOnly && !snapshotId\)/.test(one) && before(one, /snapshotId && !r\.ok \? await checkLeftovers\(/, /ran out of quota/), `${STUDIO}: runTask() must keep one snapshot per task and check what an unfinished bee left behind before the next one starts`);
+    need(w[1].after.join() === "a" && w[2].needs.join() === "a" && w[3].after.join() === "a,b,c" && !w[4].after.length && !w[4].needs.length, `${STUDIO}: taskWaits() self-test failed`);
+  });
+
+  // HST-10
+  await check("studio:quota-failover-and-launch-limit", async (need) => {
+    const { pickLead } = await mod(ctx, ROUTER); const { classifyWorkerFailure } = await mod(ctx, ORCH); const E = await mod(ctx, "server/cycle_engine.mjs");
+    need(classifyWorkerFailure({ ok: false, error: "code = resource_exhausted" }) === "quota", `${ORCH}: RESOURCE_EXHAUSTED must count as quota`);
+    const seat = (id) => ({ id, label: id, cli: id, runner: id, model: "m", effort: "medium", tier: "flagship", quotaGroup: id, capabilities: ["code", "review"], prio: "normal", available: true, enabled: true });
+    const st = { providers: { a: seat("a"), b: seat("b") }, order: ["a", "b"], protocol: "full_tilt" };
+    need(pickLead(st, { exclude: ["a"], dept: { modelPin: { providerId: "a" } } }).providerId === "b" && pickLead(st, { exclude: ["a", "b"] }).ok === false, `${ROUTER}: pickLead() must never return an excluded seat`);
+    need(/const quotaOut = item\.studio \?/.test(method(orch, "runWorkers")) && /exclude: quotaOut/.test(method(orch, "runWorkers")), `${ORCH}: runWorkers() must leave out seats without quota for Studio bees`);
+    need(/ctx\.quotaRefunds >= STUDIO_MAX_QUOTA_REFUNDS/.test(fn(studio, "refundQuota")) && (studio.match(/reservation\.refund\(\)/g) || []).length === 1, `${STUDIO}: refundQuota() must be the only refund and must be bounded`);
+    need(E.studioLaunchLimit(1) === 24 && E.studioLaunchLimit(9) === 144 && E.studioLaunchLimit(500, 9999) === 240, "server/cycle_engine.mjs: studioLaunchLimit() must stay between 24 and 240");
+    need(E.studioMinuteLimit(1) === 120 && E.studioMinuteLimit(9) === 270 && E.studioMinuteLimit(500, 9999) === 720 && E.CYCLE_CEILINGS.CLIMB_MAX_MINUTES === 120, "server/cycle_engine.mjs: a Studio job runs 30 minutes per department (120 to 720), a climb at most 120");
+    need(/if \(j\.kind !== "studio"\) fail\(/.test(fn(src("server/cycle_engine.mjs"), "raiseMinutes")), "server/cycle_engine.mjs: raiseMinutes() must refuse Honey Climb and Ever-Buzz");
+    const reg = E.createJobRegistry({ stopRun: async () => ({ confirmed: true }) }); const refused = (f) => { try { f(); return false; } catch { return true; } };
+    reg.restore([{ id: "s", kind: "studio", startedAt: Date.now(), maxMinutes: 120, status: "parked" }, { id: "c", kind: "honey_climb", startedAt: Date.now(), maxMinutes: 60, status: "parked" }]);
+    need(reg.raiseMinutes("s", 270).maxMinutes === 270 && reg.raiseMinutes("s", 60).maxMinutes === 270 && refused(() => reg.raiseMinutes("c", 120)) && refused(() => reg.register({ kind: "honey_climb", maxMinutes: 121 })), "server/cycle_engine.mjs: raiseMinutes() may only lengthen a Studio job");
+    const launch = method(orch, "runProvider");
+    need(before(launch, /\n\s+restIfEmpty\(res\);/, /\} finally \{\s*this\.runIdOf\.delete\(workerId\)/) && /if \(noteQuota && classifyWorkerFailure\(res\) === "quota"\) this\.noteQuotaExhausted\(/.test(launch) && /noteQuota: true/.test(method(orch, "studioRunOptions")) && /noteQuota: skipQuotaOut/.test(method(orch, "runJobSeat")), `${ORCH}: runProvider() must rest an empty seat before it wakes the waiting bees`);
+    need(classifyWorkerFailure({ ok: false, stalled: true, error: "stalled: no output", text: "429 rate limit" }) === "stall" && classifyWorkerFailure({ ok: false, error: "build failed", text: "429 rate limit" }) === "error", `${ORCH}: a bee that writes about rate limits must never rest a quota pool`);
+    need(!/ctx\.park \|\|= (?!why;|"WIND DOWN)/.test(studio) && /ctx\.park \|\|= why; drainQueued\(ctx\);/.test(studio), `${STUDIO}: a job is paused through parkJob(), which also ends the bees that wait for a slot`);
+    need(E.createJobBudget({ maxLaunches: 240 }).maxLaunches === 24 && !E.reserveAttempt({ jobBudget: { ...E.createStudioBudget({ departments: 9 }), used: 24 }, estimatedCalls: 1 }).ok, "server/cycle_engine.mjs: only createStudioBudget() may pass 24 launches");
   });
   return out;
 }

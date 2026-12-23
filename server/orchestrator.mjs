@@ -65,7 +65,7 @@ export const MESSAGE_QUEUE_MAX = 20;
  */
 export const RESUME_FAILURE_RE = /no conversation found|session[^\n]{0,40}not found|not found[^\n]{0,40}session|could not (?:find|resume|load)[^\n]{0,40}(?:session|conversation|thread)|unknown (?:session|thread)|no such (?:session|thread)|thread[^\n]{0,20}not found|invalid session/i;
 export function looksLikeResumeFailure(res) {
-  if (!res || res.ok || res.stopped || res.stalled) return false; // v1.2.34: a stalled run is not a bad session id
+  if (!res || res.ok || res.stopped || res.stalled || res.blocked) return false; // v1.2.34: a stalled run is not a bad session id; a blocked one never started
   // v2.5.0 (#11): a CLI that rejected the MODEL is never "retried fresh" — the same rejected model would run again
   if (res.unsupportedModel || looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return false;
   return !String(res.text || "").trim() || RESUME_FAILURE_RE.test(`${res.stderr || ""}\n${res.error || ""}\n${res.text || ""}`);
@@ -91,8 +91,19 @@ export function itemBriefFor(item, pick) {
 }
 
 /** v1.3.0: live rate-limit / quota / stall / transient spawn error detection for automatic mid-wave failover. */
-const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
+const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|resource_exhausted|resource\s+has\s+been\s+exhausted|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
 const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|spawn\s+\S+\s+failed|failed\s+to\s+spawn|local\s+model\s+HTTP\s+(?:429|500|502|503|504))\b/i;
+
+/**
+ * v2.7.2: what the CLI itself says about a failed run: its error, stderr and last error event (Codex reports a used-up limit
+ * only there). The answer text counts only when there is no other error (Claude puts the limit message into its result), so a
+ * bee that merely writes about "429" or rate limits never rests a whole quota pool.
+ */
+function failureText(res) {
+  const event = (Array.isArray(res?.steps) ? res.steps : []).findLast((s) => s?.type === "error" && s.text)?.text || "";
+  const own = [res?.error, event].filter(Boolean).join("\n");
+  return `${own}\n${res?.stderr || ""}\n${own.trim() || res?.stalled ? "" : String(res?.text || "").slice(-1000)}`;
+}
 
 /**
  * v2.1.1: Explicit failure classification (never lumps quota limits, stalls, spawn blips, and logic errors together).
@@ -101,11 +112,37 @@ const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMED
 export function classifyWorkerFailure(res) {
   if (!res || res.ok || res.stopped || res.userStopped || res.blocked) return null;
   if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return "quota";
-  const hay = `${res.error || ""}\n${res.stderr || ""}\n${String(res.text || "").slice(-1000)}`;
+  const hay = failureText(res);
   if (RETRYABLE_RATE_LIMIT_RE.test(hay)) return "quota";
   if (res.stalled === true || /\bstalled:\s*no output\b/i.test(String(res.error || ""))) return "stall";
   if (RETRYABLE_SPAWN_RE.test(hay)) return "spawn_error";
   return "error";
+}
+
+/** v2.7.2: how long a seat that ran out of quota is left alone when its error names no reset time, and the longest wait believed. */
+const QUOTA_COOLDOWN_MS = 15 * 60_000;
+const RATE_COOLDOWN_MS = 2 * 60_000;
+const MAX_QUOTA_COOLDOWN_MS = 24 * 3600_000;
+/** One "30m", "5 minutes" or "500 milliseconds". Only whole unit words count, so an unknown unit is never read as minutes. */
+const WAIT_PART = String.raw`(\d+(?:\.\d+)?)\s*(milliseconds?|millis|msecs?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])`;
+const WAIT_RE = new RegExp(String.raw`\b(?:resets?|retry|try again|available)\b[^\n\d]{0,24}\b(?:in|after)\b["']?\s*[:=]?\s*["']?((?:${WAIT_PART.replace(/\((?!\?)/g, "(?:")}[\s,]*(?:and\s+)?)+)`, "i");
+/** The HTTP header form `Retry-After: 3600`: a bare number is seconds. */
+const RETRY_AFTER_RE = /\bretry[-_ ]?after\b["']?[ \t]*[:=]?[ \t]*["']?(\d+(?:\.\d+)?)(?![\d.]*[ \t]*[a-z])/i;
+/** Milliseconds until a "quota" failure may be tried again: the provider's own reset time ("Resets in 30m44s"), else a default. */
+export function quotaCooldownMs(res, nowMs = Date.now()) {
+  const clamp = (ms) => Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(30_000, ms));
+  const at = (Array.isArray(res?.rateLimits) ? res.rateLimits : []).filter((r) => /rejected|exceeded/i.test(String(r?.status || ""))).map((r) => Number(r.resetsAt) * (Number(r.resetsAt) < 1e12 ? 1000 : 1)).filter((t) => t > nowMs);
+  if (at.length) return clamp(Math.max(...at) - nowMs);
+  const hay = failureText(res);
+  const m = WAIT_RE.exec(hay);
+  if (m) {
+    let ms = 0;
+    for (const [, n, unit] of m[1].matchAll(new RegExp(WAIT_PART, "gi"))) ms += Number(n) * (/^m(?:s|illi)/i.test(unit) ? 1 : { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 }[unit[0].toLowerCase()]);
+    if (ms > 0) return clamp(ms);
+  }
+  const header = RETRY_AFTER_RE.exec(hay);
+  if (header && Number(header[1]) > 0) return clamp(Number(header[1]) * 1000);
+  return /\b(?:quota|usage\s+limit|credit\s+balance|resource_exhausted|resource\s+has\s+been\s+exhausted)\b/i.test(hay) ? QUOTA_COOLDOWN_MS : RATE_COOLDOWN_MS;
 }
 
 export function isRetryableWorkerFailure(res) {
@@ -1112,6 +1149,7 @@ export class Orchestrator {
     this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : s);
     this.activeWorkers = new Set();
     this.heavyWorkers = new Set();
+    this.quotaCooldowns = new Map(); // v2.7.2: quota pool (or single seat) -> { until, label }, Studio routing only
     this.workerActivity = new Map(); // v2.1.7: workerId -> live activity state (web/worker_activity.js), running bees only
     // Global worker-slot pool (settings.safety.maxParallelWorkers), shared by every thread.
     this.slotsInUse = 0;
@@ -1453,6 +1491,34 @@ export class Orchestrator {
   }
 
   maxWorkers() { return workerCap(this.store.getSafety?.()); }
+
+  // v2.7.2 Studio quota failover: seats a provider turned away for quota, per quota pool, until their reset. Only Studio
+  // picks read this (runWorkers for a Studio item, pickLead through studio.mjs); every other route decides as before.
+  /** Remember that this seat's quota is used up. Every seat of the same pool rests with it. */
+  noteQuotaExhausted(providerId, res = null) {
+    const p = this.lastProviders?.[providerId];
+    const key = p?.tier !== "local" && p?.quotaGroup ? `pool:${p.quotaGroup}` : `seat:${providerId}`;
+    const until = Date.now() + quotaCooldownMs(res);
+    this.quotaCooldowns.set(key, { until: Math.max(until, this.quotaCooldowns.get(key)?.until || 0), label: p?.label || providerId });
+  }
+  /** Provider ids no Studio run may use right now. */
+  quotaExcluded() {
+    const at = Date.now();
+    for (const [k, v] of this.quotaCooldowns) if (v.until <= at) this.quotaCooldowns.delete(k);
+    if (!this.quotaCooldowns.size) return [];
+    const ids = [...this.quotaCooldowns.keys()].filter((k) => k.startsWith("seat:")).map((k) => k.slice(5));
+    for (const p of Object.values(this.lastProviders || {})) if (p?.quotaGroup && p.tier !== "local" && this.quotaCooldowns.has(`pool:${p.quotaGroup}`)) ids.push(p.id);
+    return [...new Set(ids)];
+  }
+  /** One plain sentence for a Studio job that has no seat left, or null when no seat is resting. */
+  quotaExhaustedReason(work = "this work") {
+    this.quotaExcluded(); // drops what is over
+    const list = [...this.quotaCooldowns.values()];
+    if (!list.length) return null;
+    const min = Math.max(1, Math.ceil((Math.min(...list.map((x) => x.until)) - Date.now()) / 60_000));
+    return `Quota exhausted: ${list.map((x) => x.label).join(", ")} reached the limit, and no other seat outside SAVE can take ${work}. Next try possible in about ${min} min`;
+  }
+  clearQuotaCooldowns() { this.quotaCooldowns.clear(); }
 
   get studio() { return typeof this.studioSource === "function" ? this.studioSource() : this.studioSource; }
 
@@ -1910,8 +1976,9 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false }) {
     if (!cwd) throw new Error("run needs a working folder");
+    const restIfEmpty = (res) => { if (noteQuota && classifyWorkerFailure(res) === "quota") this.noteQuotaExhausted(provider.id, res); return res; };
     // v1.2.15 sticky Stop: a user-stopped worker is never (re)started - this is the last launch point every path shares
     // (first launch, steer follow-up / interrupt relaunch, resume fallback, Direct chat, Queen run).
     if (this.userStopped.has(workerId)) {
@@ -2005,7 +2072,7 @@ export class Orchestrator {
         });
       } catch (e) {
         this.safeUpsertWorker({ id: workerId, status: "failed", error: String(e?.message || e), endedAt: Date.now() });
-        return { ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id };
+        return restIfEmpty({ ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id });
       }
       this.runIdOf.set(workerId, handle.runId); // v1.2.15: Stop always targets the live run
       if (typeof onHandle === "function") { try { onHandle(handle); } catch (e) { void Promise.resolve(this.runners.stopRun?.(handle.runId, { confirm: true })).catch(() => {}); this.emit("error", { threadId, error: `untracked run stopped: ${String(e?.message || e)}` }); } }
@@ -2027,6 +2094,8 @@ export class Orchestrator {
       const explicit = typeof explicitModel === "boolean" ? explicitModel : (hasModel && Boolean(model));
       const unsupported = this.noteUnsupportedModel({ provider, model: actualModel, explicit, res, threadId });
       if (unsupported) res = { ...res, unsupportedModel: unsupported };
+      // v2.7.2 (HST-10): before the finally below wakes the waiting bees and before the slot is free, so none starts on this seat
+      restIfEmpty(res);
       const runDurationMs = Math.max(1, Date.now() - runStartedAt);
       res = { ...res, durationMs: runDurationMs };
       this.safeUpsertWorker({
@@ -2093,7 +2162,7 @@ export class Orchestrator {
   noteRunAccount(runAccount, res) {
     if (!runAccount?.account?.id || typeof runAccount.pool?.noteUsage !== "function") return;
     const text = `${res?.error || ""}\n${String(res?.stderr || "").slice(-4000)}`;
-    const limited = !res?.ok && /rate.?limit|usage limit|quota (?:exceeded|exhausted)|too many requests|\b429\b/i.test(text);
+    const limited = !res?.ok && /rate.?limit|usage limit|quota (?:exceeded|exhausted|reached)|resource_exhausted|too many requests|\b429\b/i.test(text);
     try { runAccount.pool.noteUsage(runAccount.account.id, { limited }); } catch { /* removed meanwhile */ }
   }
 
@@ -2411,7 +2480,7 @@ export class Orchestrator {
 
   /** v2.6.0: run options every Studio worker launch shares (first run and steer relaunch). */
   studioRunOptions(item, project) {
-    return { noSubagents: true, disableFeatures: item.disableFeatures || [], readOnlyDirs: this.projectExtraFolders(project), onHandle: item.studio.onHandle || null };
+    return { noSubagents: true, noteQuota: true, disableFeatures: item.disableFeatures || [], readOnlyDirs: this.projectExtraFolders(project), onHandle: item.studio.onHandle || null };
   }
 
   directiveRefusal(workerId, reason, record = {}) {
@@ -2560,12 +2629,13 @@ export class Orchestrator {
       stepOf.set(workerId, idx);
       const heavy = isHeavyItem(item);
       const t0 = Date.now(); let announced = null; let launch = null;
+      let guardWaited = 0; // v2.7.2: only time spent on a guard counts, not the wait for a free slot (long with many departments)
       let release; let pick; let worktree = null; let holdsProjectWrite = false;
       // v1.2.15: short readable name (the Queen's "name", else "<Task> bee <n>" numbered per thread)
       const name = cleanBeeName(item.name) || nextBeeName(this.store.state?.workers, threadId, item.taskType);
       // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
       this.queuedIds.add(workerId);
-      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.studio?.title || item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.studio ? { deptId: item.studio.deptId ?? item.deptId ?? null, studioJobId: item.studio.jobId, attempt: item.studio.attempt } : item.deptId ? { deptId: item.deptId } : {}), ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
+      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.studio?.title || item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.studio ? { deptId: item.studio.deptId ?? item.deptId ?? null, studioJobId: item.studio.jobId, studioTaskId: item.studio.taskId || null, attempt: item.studio.attempt } : item.deptId ? { deptId: item.deptId } : {}), ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
       const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
@@ -2655,7 +2725,9 @@ export class Orchestrator {
             g = { ok: false, guard: "protocol_normal", reason: "protocol normal: waiting for active worker to finish" };
           }
           if (g?.ok !== false) {
-            try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }) }); } catch (e) { release(); done(); throw e; }
+            // v2.7.2: a Studio bee never starts on a seat that just ran out of quota (its own earlier try or another bee's)
+            const quotaOut = item.studio ? this.quotaExcluded() : [];
+            try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }), ...(quotaOut.length ? { exclude: quotaOut } : {}) }); } catch (e) { release(); done(); throw e; }
             if (stopRequested()) { await bail(); return; }
             if (!pick.ok) {
               // If protocol switched to normal right during resolveWorker, serialize cleanly instead of failing.
@@ -2664,7 +2736,8 @@ export class Orchestrator {
               } else if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
                 release(); blocked(item, workerId, pick.reason, false, { woundDown: true }); return;
               } else {
-                release(); blocked(item, workerId, pick.reason); return;
+                const out = quotaOut.length && pick.blocked !== "protocol" ? this.quotaExhaustedReason("this task") || `Quota exhausted on every seat that may take this task (${pick.reason})` : null;
+                release(); blocked(item, workerId, out || pick.reason, false, out ? { quotaExhausted: true } : null); return;
               }
             }
           }
@@ -2761,7 +2834,7 @@ export class Orchestrator {
         } finally { unlock(); }
         // Anti-lockup guard / protocol serialization / project write lock: give the slot back and wait.
         release(); release = null;
-        if (g.guard !== "protocol_normal" && g.guard !== "project_write_lock" && Date.now() - t0 >= this.guardMaxWaitMs) {
+        if (g.guard !== "protocol_normal" && g.guard !== "project_write_lock" && guardWaited >= this.guardMaxWaitMs) {
           blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return;
         }
         if (announced !== g.guard) {
@@ -2769,7 +2842,8 @@ export class Orchestrator {
           this.safeUpsertWorker({ id: workerId, waitReason: g.reason || g.guard });
           this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason });
         }
-        try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
+        const g0 = Date.now();
+        try { await this.waitForGuard({ workerId, guard: g.guard }); guardWaited += Date.now() - g0; } catch (e) { if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
       }
       // every early return above already ran done(); a launched bee is no longer queued
       this.cancelledIds.delete(workerId);
@@ -2865,6 +2939,7 @@ export class Orchestrator {
           if (mergedUsage) this.safeUpsertWorker({ id: workerId, usage: mergedUsage });
         }
         const userStopped = this.userStopped.has(workerId) || Boolean(res.userStopped);
+        const quotaFailed = Boolean(item.studio) && !userStopped && classifyWorkerFailure(res) === "quota";
         // v1.3.20: detect self-reported `BLOCKED: <question>` on the last line of scrubbed final text (never silently `done`).
         const blockedQuestion = (!userStopped && !res.stopped && res.ok) ? extractBlockedQuestion(res.text) : null;
         if (blockedQuestion) {
@@ -2887,7 +2962,7 @@ export class Orchestrator {
             wtMeta = { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, ownerId: wtOwnerId, reused: Boolean(worktree.reused) };
           }
         }
-        pushResult({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(wtMeta ? { worktree: wtMeta } : {}), ...(diffStat ? { diffStat } : {}) });
+        pushResult({ item, workerId, name, providerId: pick.providerId, reason: pick.reason, ...res, ...(userStopped ? { userStopped: true, stopped: true, ok: false } : {}), ...(quotaFailed ? { failureKind: "quota" } : {}), ...(wtMeta ? { worktree: wtMeta } : {}), ...(diffStat ? { diffStat } : {}) });
         stepDone(workerId);
         settled(results[results.length - 1]);
       } finally {
@@ -4404,7 +4479,7 @@ export class Orchestrator {
    * pool, launch lock and hardware guards as every bee. Returns the run result plus workerId; `blocked` = never started.
    * writeLock: the project a writer edits directly (no worktree), serialized with every other writer in that folder.
    */
-  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [] }) {
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const chosen = model || provider.model || "";
     const runEffort = this.effortOn(provider, chosen, effort);
@@ -4416,14 +4491,16 @@ export class Orchestrator {
       this.safeUpsertWorker({ id, status: stopped ? "stopped" : "blocked", error, endedAt: Date.now() });
       return { ok: false, blocked: !stopped, stopped, text: "", steps: [], error, workerId: id };
     };
+    // v2.7.2: a Lead that waited for a slot while its seat ran out of quota is not started there; the caller picks another seat
+    const quotaOut = () => (skipQuotaOut && this.quotaExcluded().includes(provider.id) ? { ...drop("Not started here: this seat ran out of quota while the bee waited", true), stopped: false, blocked: true, failureKind: "quota", notStarted: true } : null);
     // `held` = a pause, not a failure: a council that already sits may finish its rounds under WIND DOWN, nothing else starts
     const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
       : this.updateHold ? { ...drop("held for the update restart"), held: true }
-        : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : null);
+        : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : quotaOut());
     const onAbort = () => { if (!this.cancelWorker(id)) { const runId = this.runIdOf.get(id); if (runId) void Promise.resolve(this.runners.stopRun?.(runId, { confirm: true })).catch(() => {}); } };
     signal?.addEventListener("abort", onAbort, { once: true });
     const key = writeLock ? projectWriteKey(writeLock) : null;
-    const t0 = Date.now(); let release = null; let holds = false;
+    let guardWaited = 0; let release = null; let holds = false;
     try {
       const disableFeatures = await this.subagentFeatures(provider);
       for (;;) {
@@ -4440,14 +4517,15 @@ export class Orchestrator {
           if (g.ok !== false) {
             if (key) { const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set); holds = true; }
             this.queuedIds.delete(id); this.lastLaunchAt = Date.now(); this.inFlight.add(id);
-            run = this.runProvider({ provider, model: model || undefined, explicitModel: Boolean(model), prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs });
+            run = this.runProvider({ provider, model: model || undefined, explicitModel: Boolean(model), prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut });
           }
         } finally { unlock(); }
         if (run) return { ...(await run), workerId: id };
         release(); release = null;
-        if (Date.now() - t0 >= this.guardMaxWaitMs) return drop(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
+        if (guardWaited >= this.guardMaxWaitMs) return drop(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
         this.safeUpsertWorker({ id, waitReason: g.reason || g.guard });
-        try { await this.waitForGuard({ workerId: id, guard: g.guard }); } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
+        const g0 = Date.now();
+        try { await this.waitForGuard({ workerId: id, guard: g.guard }); guardWaited += Date.now() - g0; } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
@@ -4461,30 +4539,32 @@ export class Orchestrator {
    * One turn of a department Lead on its hidden thread. Inside one job it resumes its own CLI session; another job or
    * another seat starts fresh. With Memory off nothing is resumed and no session id is stored.
    */
-  async runLead({ threadId, project, pick, cwd, turn = null, memoryOn = true, sessionKey = "", directive, buildPrompt, onHandle = null, readOnlyDirs = [], record = {}, task = "" }) {
+  async runLead({ threadId, project, pick, cwd, turn = null, memoryOn = true, sessionKey = "", directive, buildPrompt, onHandle = null, readOnlyDirs = [], record = {}, task = "", workerId = null }) {
     const runner = pick.provider?.runner;
     const key = `${sessionKey}|${pick.providerId}|${pick.model || ""}`;
     const stale = memoryOn ? null : this.store.getThread(threadId);
     if (stale && Object.values(stale.cliSessions || {}).some(Boolean)) this.store.updateThread(threadId, { cliSessions: {}, leadSession: null });
     const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
     const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
-    const once = async (resume) => {
+    const once = async (resume, id = workerId) => {
       const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume) }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
       if (!v.ok) return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
-      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", task, record, resume, onHandle, turn, readOnlyDirs });
+      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true });
     };
     let res = await once(stored);
-    if (stored && looksLikeResumeFailure(res) && !turn?.stopped) {
+    // v2.7.2: "quota exhausted" with an empty answer is not a bad session: the same seat is never asked twice for it
+    if (stored && looksLikeResumeFailure(res) && classifyWorkerFailure(res) !== "quota" && !turn?.stopped) {
       this.forgetSession(threadId, runner, stored);
       const usage = res.usage;
-      res = await once(null);
+      res = await once(null, workerId && `${workerId}_2`);
       const merged = sumUsage(usage, res.usage);
       if (merged) res = { ...res, usage: merged };
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
       try { this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null); this.store.updateThread(threadId, { leadSession: key }); } catch { /* the next turn starts fresh */ }
     }
+    if (classifyWorkerFailure(res) === "quota") res = { ...res, failureKind: "quota" };
     return res;
   }
 

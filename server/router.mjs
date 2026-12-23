@@ -170,6 +170,7 @@ const seatLabel = (p, model, effort) => `${model && model !== p.model ? `${p.sho
 /** Why a seat may not lead right now (null = it may). The 85 % cap is per POOL: every seat sharing the quota counts, for every vendor. */
 function leadBlock(state, p, { capMatters = true } = {}) {
   if (!p) return "not configured";
+  if (state.quotaOut?.has(p.id)) return "out of quota (its last run was turned away)";
   if (p.available === false) return "not installed";
   if (p.enabled === false) return "switched off";
   if (p.needsSignIn === true) return "not signed in";
@@ -198,9 +199,10 @@ function leadBlock(state, p, { capMatters = true } = {}) {
  * Returns { ok, providerId, provider, model, effort, label, reason, suggestedProviderId, suggestedModel, suggestedEffort,
  * suggestedLabel, suggestedReason, skippedNote, poolWarning }. `suggested*` is a 1-click alternative (null = none).
  * Read-only and never gated by protocol; the caller's launch path applies END NOW / WIND DOWN.
+ * v2.7.2: `exclude` = seats that just answered "quota exhausted". Not even a pin or a suggestion may use them.
  */
-export function pickLead(state, { explain = true, dept = null, queenProviderId = null } = {}) {
-  const st = { ...state, providers: state?.providers || {} };
+export function pickLead(state, { explain = true, dept = null, queenProviderId = null, exclude = [] } = {}) {
+  const st = { ...state, providers: state?.providers || {}, quotaOut: new Set(exclude) };
   const providers = st.providers;
   const queenSeat = providers[queenProviderId || "fable"] || null;
   const queenPool = poolOf(queenSeat);

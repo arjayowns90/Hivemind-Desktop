@@ -152,6 +152,19 @@ export function beeSections(workers = []) {
   return { queen, queued, buzzing, finished };
 }
 
+/**
+ * v2.7.2 Hive Studio: work of the running job that no bee has picked up yet (activeJob.queuedTasks), with its department.
+ * A task that already has a queued or buzzing bee is left out, so nothing is listed twice. -> { items, more }
+ */
+export function studioQueue(studio, workers = []) {
+  const job = studio && studio.enabled === true ? studio.activeJob : null;
+  const list = Array.isArray(job?.queuedTasks) ? job.queuedTasks.filter((t) => t && t.id) : [];
+  const taken = new Set((Array.isArray(workers) ? workers : []).filter((w) => w?.studioTaskId && ["queued", "starting", "working"].includes(w.status)).map((w) => w.studioTaskId));
+  const items = list.filter((t) => !taken.has(t.id));
+  const depts = new Map((Array.isArray(studio?.departments) ? studio.departments : []).map((d) => [d?.id, d]));
+  return { items: items.map((t) => ({ ...t, dept: depts.get(t.deptId) || null })), more: Math.max(0, (Number(job?.queuedTotal) || 0) - list.length) };
+}
+
 const fmtDur = (ms) => {
   const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
   const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const r = s % 60;
@@ -229,13 +242,19 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
       <div class="bz-right">${idleFrom ? `<span class="bz-time" data-elapsed="${esc(idleFrom)}">${esc(fmtElapsed(now - idleFrom))}</span>` : `<span class="bz-time">—</span>`}<span class="bz-sub">idle</span></div></div>`;
   }
 
-  // 2. Queued
-  const queuedHtml = queued.length
+  // 2. Queued (v2.7.2: with Studio on also the job's waiting tasks and departments)
+  const waiting = studioQueue(studio, workers); const waitingN = waiting.items.length + waiting.more;
+  const waitingHtml = waiting.items.map((t) => `<div class="bz-card queued" data-studio-task="${esc(t.id)}"${t.dept ? ` data-dept-open="${esc(t.dept.id)}" data-tip="Open ${esc(t.dept.name)} in the Hive View"` : ""}>
+        <div class="bz-av" aria-hidden="true">${esc(t.dept?.icon || "🐝")}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(t.dept?.name || "Department")}</span></div>
+        <div class="bz-role">${esc(firstLine([t.name, t.title].filter(Boolean).join(": ")) || "Task")}</div>
+        <div class="bz-role bz-wait">${t.kind === "department" ? "Waiting for another department" : "Waiting for its turn"}</div></div></div>`).join("") + (waiting.more ? `<div class="bz-empty slim">+${waiting.more} more waiting</div>` : "");
+  const queuedHtml = queued.length || waitingN
     ? `<div class="bz-list">${queued.map((w) => `<div class="bz-card queued" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 26 })}${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${pill(w, w.providerId)}</div>
         <div class="bz-role bz-wait">${esc(firstLine(w.waitReason || w.error || "Waiting for a free worker slot"))}</div></div>
-        <div class="bz-right"><button type="button" class="bz-btn bz-cancel" data-cancel="${esc(w.id)}" aria-label="Cancel queued bee" data-tip="Cancel this queued bee">×</button></div></div>`).join("")}</div>`
+        <div class="bz-right"><button type="button" class="bz-btn bz-cancel" data-cancel="${esc(w.id)}" aria-label="Cancel queued bee" data-tip="Cancel this queued bee">×</button></div></div>`).join("")}${waitingHtml}</div>`
     : `<div class="bz-empty slim">No bees queued.</div>`;
 
   // 3. Buzzing now
@@ -281,21 +300,21 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   return (hs ? `<div class="bz-scroll" data-bz-scroll>${studioHeadHtml(hs)}` : "")
     + `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
     + (hs ? studioDepartmentsHtml(hs, { workers, color, shortName }) : "")
-    + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length)}${queuedHtml}</section>`
+    + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length + waitingN)}${queuedHtml}</section>`
     + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${buzzHtml}</section>`
     + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`
     + (hs ? "</div>" : "")
-    + beesStripHtml({ queen, queued, buzzing, finished, studioActive: hs ? activeDepts(hs.departments).length : null });
+    + beesStripHtml({ queen, queued, waiting: waitingN, buzzing, finished, studioActive: hs ? activeDepts(hs.departments).length : null });
 }
 
 /** v1.2.30: the one-row summary the Bees panel collapses to in its ultra-thin density (CSS shows it only there). */
-export function beesStripHtml({ queen = null, queued = [], buzzing = [], finished = [], studioActive = null } = {}) {
+export function beesStripHtml({ queen = null, queued = [], waiting = 0, buzzing = [], finished = [], studioActive = null } = {}) {
   const busy = queen && queen.status === "working";
   const part = (k, n, label) => `<span class="bz-st" data-st="${k}"><b>${n}</b> ${label}</span>`;
-  return `<div class="bz-strip" data-bz-strip data-tip="Bees: Queen ${busy ? "reviewing" : "on standby"} · ${queued.length} queued · ${buzzing.length} buzzing · ${finished.length} done — drag the pane taller for the full view">`
+  return `<div class="bz-strip" data-bz-strip data-tip="Bees: Queen ${busy ? "reviewing" : "on standby"} · ${queued.length + waiting} queued · ${buzzing.length} buzzing · ${finished.length} done — drag the pane taller for the full view">`
     + `<span class="bz-st bz-st-queen${busy ? " busy" : ""}" data-st="queen"><span aria-hidden="true">👑</span> Queen ${busy ? "Reviewing" : "Standby"}</span>`
     + (studioActive == null ? "" : `<span class="bz-st-sep" aria-hidden="true">·</span><span class="bz-st bz-st-studio" data-st="studio"><span aria-hidden="true">⬢</span> <b>${studioActive}</b> Active</span>`)
-    + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("queued", queued.length, "Queued")}`
+    + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("queued", queued.length + waiting, "Queued")}`
     + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("buzzing", buzzing.length, "Buzzing")}`
     + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("done", finished.length, "Done")}</div>`;
 }

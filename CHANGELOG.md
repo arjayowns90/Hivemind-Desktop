@@ -2,6 +2,18 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.7.2
+
+**Hive Studio: Real Parallel Departments, Quota Failover & Launch Limits That Fit the Job**
+- **All departments at once:** In Full Tilt, every independent department plans and works at the same time. Before, only three did. How many bees really run is up to **Max parallel workers** and the hardware guards. Normal still runs one at a time.
+- **Parallel tasks inside a department (`HST-09`):** With Isolated Worktrees in Full Tilt, independent tasks run side by side, each in its own worktree. A Lead can say that a task `needs` another one and which `files` it changes; those run in order. When two results conflict, the later task is redone on top of the merged work, so nothing is lost. Checkpointed projects keep one writer at a time.
+- **Out of quota means the next model, at once (`HST-10`):** When a worker or Lead is turned away with `RESOURCE_EXHAUSTED` or another quota error, its work moves to your next model that is not on SAVE. The empty model rests until its reset time, no attempt is used up and the refused start is not counted. The job pauses only when no model is left, and says so.
+- **Launch limit that grows with the job:** 16 AI launches per department, at least 24 and at most 240 per job, instead of 24 for every job. Studio Setup and the Studio tab show the real limit. A paused job from v2.7.1 gets the new limit on Resume. Honey Climb and Ever-Buzz are unchanged.
+- **Time limit that grows with the job:** 30 minutes per department, at least 2 hours and at most 12 hours, instead of 2 hours for every job. Before, a healthy job with many departments was stopped after 2 hours and could not be resumed. Paused jobs get the new limit on Resume.
+- **QUEUED shows what is waiting:** The Bees panel lists waiting Studio tasks and departments with icon and title. Click one to open its department.
+- **Fixes:** "Stop after this cycle" and pausing no longer start bees that were still waiting for a slot. Stop also ends a waiting Lead. Audit tasks read the job's branch instead of your checkout. A long wait for a slot no longer uses up the time a bee may wait for free memory. A resumed job keeps the launch counts of finished departments. A crashed department shows as failed, a stopped job leaves no open tasks, and empty worktrees of failed tasks are removed.
+- **Order and hand-over fixes:** What a task or department `needs` always comes first, even when both change the same file. A failed department skips everything that depends on it, and one with nothing to change no longer counts as failed. In Checkpointed projects, a bee that stops partway no longer hides its edits from the folder check or from the next bee. A bee that only writes about rate limits no longer pauses a model, reset times in milliseconds, seconds or `Retry-After` are read correctly, and Codex's own usage-limit message is recognized. Stray files from a read-only bee no longer cost a writer an attempt.
+
 ## v2.7.1
 
 **Studio Setup Finds the Folders of a Brand-New Project, plus Small Reliability Fixes**
