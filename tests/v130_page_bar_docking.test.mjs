@@ -605,4 +605,15 @@ describe("v2.6.1 real headless Chrome: watching a page costs next to nothing", {
     await c.evaluate(`(() => { history.pushState({}, "", "/generic?next=1"); for (const h of document.querySelectorAll("header, nav, aside")) h.remove(); const h = document.createElement("header"); h.id = "late"; h.style.cssText = "position:fixed;top:0;left:0;width:100%;height:60px;background:#333"; document.body.prepend(h); return true; })()`);
     await sleep(900); assert.deepEqual((await c.evaluate("window.__hmdPageDock.getState()")).bars.top, { detected: true, docked: false, fullSize: 60 }, "the next page's bar");
   });
+  test("v2.6.2: a flood of attribute changes is looked at once per element and never more than MAX_CHECKED of them", async () => {
+    const c = await open("/generic");
+    const flood = (els, times) => c.evaluate(`(async () => {
+      const box = document.querySelector("#v262") || document.body.appendChild(Object.assign(document.createElement("section"), { id: "v262" })); box.replaceChildren(...Array.from({ length: ${els} }, () => document.createElement("i")));
+      await new Promise((r) => setTimeout(r, 3500)); // past the scan (and its back-off) that new elements cause
+      const real = Element.prototype.matches; const looked = []; Element.prototype.matches = function (s) { if (this.parentElement === box) looked.push(this); return real.call(this, s); };
+      window.__spy.scans = 0; for (let t = 0; t < ${times}; t++) for (const el of box.children) el.className = "c" + t;
+      await new Promise((r) => setTimeout(r, 50)); Element.prototype.matches = real; const calls = looked.length; await new Promise((r) => setTimeout(r, 2600)); return { calls, elements: new Set(looked).size, scans: window.__spy.scans }; })()`);
+    const few = await flood(20, 100); assert.equal(few.elements, 20); assert.ok(few.calls <= 40, `2,000 changes on 20 elements: ${JSON.stringify(few)}`); assert.equal(few.scans, 0, "class changes on ordinary elements cause no scan");
+    const many = await flood(3000, 1); assert.ok(many.elements <= 200, JSON.stringify(many)); assert.ok(many.scans >= 1, "a bigger flood counts as a change, so a bar inside it is still found");
+  });
 });

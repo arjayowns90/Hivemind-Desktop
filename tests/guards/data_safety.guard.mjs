@@ -2,7 +2,7 @@
 // streamed backups, priority-ordered rules cap, honest byte-cap Context meter, thread-pinned sends, project-scoped
 // drafts/diff comments + New Chat isolation, and no personal literals in shipped code
 // incremental SQLite row writes, debounced compact browser_data.json, slim sequence-guarded state refreshes
-// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..03), bounded backup hygiene (DAT-09) and safe attachment GC (DAT-10).
+// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..04), bounded backup hygiene (DAT-09), safe attachment GC (DAT-10) and the confined project scaffold (DAT-11).
 import os from "node:os";
 import { verdict, blockAfter, stripJsComments } from "./_scan.mjs";
 
@@ -23,7 +23,9 @@ export const guardMeta = {
     "data_safety:backup-stores-manifest",
     "data_safety:thread-pinned-before-await",
     "data_safety:project-scoped-drafts",
+    "data_safety:pill-links-standalone-only",
     "data_safety:no-personal-literals",
+    "data_safety:wizard-scaffold-confined",
     "data_safety:rules-priority-cap",
     "data_safety:context-meter-byte-cap",
     "data_safety:incremental-sqlite-writes",
@@ -224,6 +226,18 @@ export async function run(ctx) {
   if (!/this\.standaloneCwd\(threadId\)/.test(launchWFn) || !/this\.standaloneCwd\(threadId\)/.test(steerWFn)) scope.push("server/orchestrator.mjs: launchWorker() and runSteered() must fall back to this.standaloneCwd(threadId), never undefined/process.cwd()");
   out.push(verdict("data_safety:project-scoped-drafts", scope));
 
+  // CTX-04 (v2.6.2): the project pill links a standalone chat in place and never moves any other chat
+  const link = [];
+  if (!/function standaloneThread\(\) \{ const th = currentThread\(\); return th && !th\.projectId && !th\.importedFrom \? th : null; \}/.test(app)) link.push("web/app.js: standaloneThread() must be a native chat without a project");
+  const items = fnBody("function projMenuItems() {", "\n}\n") || "";
+  if (!/const link = standaloneThread\(\);/.test(items) || !/link \? linkThreadToProject\(link\.id, p\)\.catch\(failToast\) : selectProject\(p\.id\)/.test(items)) link.push("web/app.js: projMenuItems() links only a standalone chat, everything else switches through selectProject()");
+  if (!/items = projMenuShown = projMenuItems\(\);/.test(app) || !/if \(!m\.hidden\) mirrorTopMenu\(m, items\);/.test(app)) link.push("web/app.js: #projMenu and its mirrored menu must come from the same projMenuItems() list");
+  const lt = fnBody("async function linkThreadToProject(", "\n}\n") || "";
+  if (!/if \(!own \|\| own\.projectId \|\| own\.importedFrom\) return selectProject\(project\.id\);/.test(lt)) link.push("web/app.js: linkThreadToProject() must never move a chat that already has a project");
+  if (/openThread\(|S\.threadId = /.test(lt)) link.push("web/app.js: linkThreadToProject() must keep the open chat open");
+  for (const call of ["loadGit()", "loadPlanned()", "loadNotes()", "studioProjectSwitched()", "fileExplorer?.refresh()"]) if (!lt.includes(call)) link.push(`web/app.js: linkThreadToProject() must run ${call}`);
+  out.push(verdict("data_safety:pill-links-standalone-only", link));
+
   // DAT-06: routine SQLite saves write only the changed rows; writeFullState() is reached only through save()
   const inc = [];
   const body = (text, sig, end = "\n  }\n") => { const i = text.indexOf(sig); return i < 0 ? null : text.slice(i, text.indexOf(end, i)); };
@@ -319,6 +333,26 @@ export async function run(ctx) {
     if (/\.pipe\(\s*res\b/.test(stripJsComments(text))) gc.push(`${rel}: bare .pipe(res) is banned — use sendFileStream() / stream.pipeline`);
   }
   out.push(verdict("data_safety:attachment-gc-safe", gc));
+
+  // DAT-11 (v2.7.0): the Guided Project Creator writes only new folders and copies only its own images
+  const wz = []; const wiz = stripJsComments(ctx.text("server/project_wizard.mjs") || "");
+  const wzFn = (head) => { const i = wiz.indexOf(head); const b = i < 0 ? -1 : wiz.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(wiz, b + 2); };
+  const scaffoldFn = wzFn("async function scaffold("); const readFn = wzFn("export function readConfinedImage("); const loadFn = wzFn("function loadApproved("); const targetFn = wzFn("export function validateTargetDir("); const gitFn = wzFn("async function initGit(");
+  const at = (s) => scaffoldFn.indexOf(s);
+  if (at("checkTarget(") < 0 || at("if (!t.ok) throw") < 0 || at("loadApproved(") < 0 || at("writeTree(") < at("loadApproved(") || at("writeTree(") < at("if (!t.ok) throw")) wz.push("server/project_wizard.mjs: scaffold() must validate the folder and every picture before writeTree()");
+  if (!/unsafePathShape\(raw\)/.test(targetFn) || !/path\.parse\(parent\)\.root === parent/.test(targetFn) || (targetFn.match(/blockedFolderReason\(/g) || []).length < 2 || !/realFolderPath\(probe\)/.test(targetFn) || !/entries\.length/.test(targetFn) || !/isSymbolicLink\(\)/.test(targetFn)) wz.push("server/project_wizard.mjs: validateTargetDir() must reject unsafe shapes, roots, blocked folders (typed and real path), links and non-empty folders");
+  if (!/segs\.includes\("appdata"\)/.test(wiz) || !/sensitiveFolderReason\(abs, \{ dataDir/.test(wiz)) wz.push("server/project_wizard.mjs: blockedFolderReason() must keep AppData and the shared sensitive-folder check");
+  if (!/isSymbolicLink\(\)/.test(readFn) || !/insideReal\(file, r\)/.test(readFn) || !/st\.size > maxBytes/.test(readFn) || !/sniffImage\(buf, e\)/.test(readFn)) wz.push("server/project_wizard.mjs: readConfinedImage() must check links, the real folder, size and magic bytes");
+  if (!/ATTACHMENT_NAME_RE\.test\(name\)/.test(loadFn) || !/readConfinedImage\(path\.join\(attDir, name\), \[attDir\]\)/.test(loadFn) || !wiz.includes("export const ATTACHMENT_NAME_RE = /^[a-zA-Z0-9._-]+\\.(png|jpg|jpeg|webp)$/;")) wz.push("server/project_wizard.mjs: approved pictures must be bare names read only from attachments/");
+  if (!/fs\.existsSync\(path\.join\(target, "\.git"\)\)/.test(gitFn) || !/core\.hooksPath=/.test(gitFn) || !/user\.email=creator@local/.test(gitFn) || /"push"|--global|"remote"/.test(wiz)) wz.push("server/project_wizard.mjs: git must stay local: own .git first, no hooks, throwaway identity, no push / remote / --global");
+  if (/copyFile|\bcpSync|writeFileSync\(f, data\)/.test(wiz) || !/writeFileSync\(f, data, \{ flag: "wx" \}\)/.test(wiz)) wz.push("server/project_wizard.mjs: project files are written from validated bytes with the wx flag, never copied by path");
+  if (!/threadId: null, projectId: null, role: "wizard"/.test(wiz) || !/for \(const id of order\) \{[^}]*refuseIfPaused\(\);\s*const r = /.test(wiz) || !/wizardType\(typeId\); refuseIfPaused\(\);/.test(wiz) || !/customPrompt \}\); refuseIfPaused\(\);/.test(wiz) || /runSeat\(|runJobSeat\(/.test(scaffoldFn)) wz.push("server/project_wizard.mjs: AI work starts only from the questions / concept calls, and never under END NOW or WIND DOWN");
+  if (!/insideText\(file, r\)/.test(readFn) || readFn.indexOf("insideText(file, r)") > readFn.indexOf("lstatSync(")) wz.push("server/project_wizard.mjs: readConfinedImage() must judge the path text before any file call (a //host/share path contacts that host)");
+  const seatFn = wzFn("async function conceptFromSeat("); const seatRoots = /const roots = \[([^\]]*)\]/.exec(seatFn)?.[1] || "";
+  if (!/^stage, .*"antigravity", "brain".*"antigravity-cli", "brain"/.test(seatRoots) || /attDir/.test(seatRoots)) wz.push("server/project_wizard.mjs: a picture named in a reply may only come from the staging folder or Antigravity's brain folders");
+  if (!/t\.ok \? projectAt\(t\.path\) : null/.test(wzFn("function checkTarget(")) || at("projectAt(t.path)") < at("initGit(") || at("projectAt(t.path)") > at("store.addProject(") || at("projectAt(t.path)") < 0) wz.push("server/project_wizard.mjs: a folder that already is a project must be refused by checkTarget() and again right before addProject()");
+  if (!/generateImage\(\{ optionId, prompt, signal \}\)/.test(wiz) || !/generateImageViaApi\(\{ optionId, prompt, key, signal,/.test(idx)) wz.push("server/project_wizard.mjs + server/index.mjs: Cancel must reach the image API call");
+  out.push(verdict("data_safety:wizard-scaffold-confined", wz));
 
   // DAT-04: shipped code never carries personal defaults, real Windows user folders or the builder's account name
   const personal = [];

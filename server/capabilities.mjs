@@ -484,11 +484,22 @@ export const geminiImageUrl = (model = GEMINI_IMAGE_MODEL) => `${GEMINI_API_MODE
 /**
  * Generate one image with an API key (OpenAI Images or the Gemini API). Returns { ok: true, mime, base64, text } or
  * { ok: false, error }. Never throws; the key is only ever sent to the matching official API host.
+ * v2.7.0: the caller's signal cancels the request -> { ok: false, cancelled: true, error: "cancelled" }.
  */
-export async function generateImageViaApi({ optionId, prompt, key, fetchImpl = globalThis.fetch, timeoutMs = 120_000 } = {}) {
+export async function generateImageViaApi({ signal = null, ...request } = {}) {
+  const cancelled = { ok: false, cancelled: true, error: "cancelled" };
+  if (signal?.aborted) return cancelled;
+  const ctrl = new AbortController();
+  const stop = () => ctrl.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const r = await requestImage(request, ctrl);
+    return signal?.aborted ? cancelled : r;
+  } finally { signal?.removeEventListener("abort", stop); }
+}
+async function requestImage({ optionId, prompt, key, fetchImpl = globalThis.fetch, timeoutMs = 120_000 }, ctrl) {
   if (!key) return { ok: false, error: "no API key configured" };
   if (typeof fetchImpl !== "function") return { ok: false, error: "fetch unavailable" };
-  const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs); timer.unref?.();
   try {
     if (optionId === "openai_image") {

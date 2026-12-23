@@ -261,7 +261,7 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
  */
-export function createV2Router({ hive = null, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
+export function createV2Router({ hive = null, wizard = null, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
 
@@ -563,6 +563,30 @@ export function createV2Router({ hive = null, dataDir, store = null, send, readB
   const body = (req, limit = 64 * 1024) => readBody(req, limit);
   const ok = (res, obj, status = 200) => { send(res, status, obj); return true; };
 
+  /**
+   * v2.7.0 Guided Project Creator. Every POST is one user click. Closing the dialog drops the request, which also stops
+   * the AI run it started.
+   */
+  async function wizardRoute(req, res, action) {
+    if (!wizard) throw httpError(404, "The Guided Project Creator is not available");
+    if (req.method === "GET" && action === "meta") return ok(res, await wizard.meta());
+    if (req.method !== "POST") return false;
+    const input = async (limit) => { const v = await body(req, limit); if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required"); return v; };
+    if (action === "check-target") return ok(res, wizard.checkTarget(await input()));
+    if (action === "upload") return ok(res, wizard.uploadConcept(await input(36 * 1024 * 1024))); // one 25 MB picture as base64
+    if (action === "scaffold") return ok(res, await wizard.scaffold(await input(256 * 1024)), 201);
+    if (action !== "questions" && action !== "concept") return false;
+    const { typeId, slotId, answers, customPrompt, backend } = await input(256 * 1024);
+    const gone = new AbortController();
+    const onClose = () => { if (!res.writableEnded) gone.abort(); };
+    res.on("close", onClose);
+    try {
+      const r = action === "questions" ? await wizard.generateFollowUps({ typeId, answers, signal: gone.signal }) : await wizard.generateConcept({ typeId, slotId, answers, customPrompt, backend, signal: gone.signal });
+      return res.destroyed ? true : ok(res, r);
+    } catch (e) { if (res.destroyed) return true; throw e; } finally { res.off("close", onClose); }
+  }
+
+  const WIZARD_PATH = /^\/api\/v2\/wizard\/([a-z-]{1,24})$/;
   const HIVE_PATH = /^\/api\/v2\/(studio|honey-climb|ever-buzz|council)\/(.+)$/;
   const HIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
   /**
@@ -648,8 +672,9 @@ export function createV2Router({ hive = null, dataDir, store = null, send, readB
     const p = url.pathname;
     let mt;
 
-    if ((mt = HIVE_PATH.exec(p))) {
-      try { return await hiveRoute(req, res, url, mt[1], mt[2]); } catch (e) {
+    const wiz = WIZARD_PATH.exec(p);
+    if (wiz || (mt = HIVE_PATH.exec(p))) {
+      try { return await (wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2])); } catch (e) {
         const status = [400, 403, 404, 409, 413].includes(e?.status) ? e.status : e?.status ? 500 : 400;
         if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}) });
         return true;

@@ -1,15 +1,18 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..30).
+// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..36).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
-// Usage: node scripts/v250_gallery_screenshots.mjs [output-folder] [browser-executable]
+// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard] [output-folder] [browser-executable]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startDemo } from "./demo_server.mjs";
+import * as runners from "../server/runners.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const isWin = process.platform === "win32";
+const onlyWizard = process.argv.includes("--only-wizard");
+const onlyStudio = onlyWizard || process.argv.includes("--only-studio");
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440;
 const VH = 900;
@@ -129,6 +132,27 @@ function seedSyntheticStore(homeDir, dataDir, projectDir) {
 }
 
 const SETTLE = `new Promise((r) => (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`;
+/** Synthetic concept pictures (drawn on a canvas in the page), handed out by a fake image seat: no real AI is called. */
+const conceptArt = {};
+const artStartRun = ({ provider, cwd = "", prompt = "" }) => {
+  const slot = /wiz_stage_/.test(cwd) ? /as (\w+)\.png/.exec(prompt)?.[1] : null;
+  if (slot && conceptArt[slot]) fs.writeFileSync(path.join(cwd, `${slot}.png`), conceptArt[slot]);
+  return { runId: `demo_${Date.now().toString(36)}`, pid: null, promise: Promise.resolve({ ok: true, code: 0, text: "demo output", steps: [], providerId: provider.id }) };
+};
+const DRAW_ART = `(() => {
+  const make = (draw) => { const c = document.createElement("canvas"); c.width = 1280; c.height = 720; draw(c.getContext("2d")); return c.toDataURL("image/png").split(",")[1]; };
+  const sky = (x, a, b, d) => { const g = x.createLinearGradient(0, 0, 0, 720); g.addColorStop(0, a); g.addColorStop(.62, b); g.addColorStop(1, d); x.fillStyle = g; x.fillRect(0, 0, 1280, 720); };
+  const dunes = (x, tint, top) => { for (let k = 0; k < 4; k++) { x.fillStyle = "rgba(" + tint + "," + (.35 + k * .2) + ")"; x.beginPath(); x.moveTo(0, 720); for (let a = 0; a <= 1280; a += 10) x.lineTo(a, top + k * 62 + Math.sin(a / (110 + k * 40) + k * 2.1) * 42); x.lineTo(1280, 720); x.fill(); } };
+  const poly = (x, fill, pts) => { x.fillStyle = fill; x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.fill(); };
+  const disc = (x, fill, a, b, r) => { x.fillStyle = fill; x.beginPath(); x.arc(a, b, r, 0, 7); x.fill(); };
+  const courier = (x, a, b, s, cloak, skin, scarf) => { poly(x, cloak, [[a - 34 * s, b], [a - 16 * s, b - 96 * s], [a + 16 * s, b - 96 * s], [a + 34 * s, b]]); disc(x, skin, a, b - 112 * s, 17 * s); poly(x, cloak, [[a - 22 * s, b - 106 * s], [a, b - 142 * s], [a + 22 * s, b - 106 * s], [a, b - 120 * s]]); poly(x, scarf, [[a - 14 * s, b - 96 * s], [a - 78 * s, b - 84 * s], [a - 70 * s, b - 70 * s], [a + 14 * s, b - 86 * s]]); };
+  const machine = (x, a, b, s, body, eye) => { poly(x, body, [[a - 60 * s, b - 40 * s], [a - 44 * s, b - 130 * s], [a + 44 * s, b - 130 * s], [a + 60 * s, b - 40 * s]]); for (const k of [-46, -16, 16, 46]) poly(x, body, [[a + k * s, b - 44 * s], [a + k * 1.5 * s, b], [a + k * 1.5 * s + 9 * s, b], [a + k * s + 14 * s, b - 44 * s]]); disc(x, eye, a, b - 92 * s, 13 * s); };
+  return {
+    gameplay: make((x) => { sky(x, "#1b1430", "#c4562f", "#f5b942"); disc(x, "#ffd98a", 900, 300, 74); dunes(x, "26,12,28", 400); machine(x, 930, 560, 1.5, "#1d1222", "#ffb347"); courier(x, 470, 640, 1.7, "#2b1a2e", "#e8b48a", "#e0543a"); }),
+    characters: make((x) => { x.fillStyle = "#e9dfcc"; x.fillRect(0, 0, 1280, 720); x.fillStyle = "#d6c8ae"; x.fillRect(0, 610, 1280, 110); courier(x, 270, 610, 2.5, "#5a3a4e", "#e2ad84", "#d9553b"); courier(x, 500, 610, 2.5, "#4a2f40", "#d39d76", "#5c6b6e"); machine(x, 760, 610, 1.5, "#5c6b6e", "#e8a33a"); machine(x, 1040, 610, 2.3, "#3c484c", "#d9553b"); }),
+    hud_mood: make((x) => { sky(x, "#1a0b12", "#5a1024", "#ff6a3d"); dunes(x, "18,6,12", 470); machine(x, 700, 640, 3.6, "#12070d", "#ffd36b"); courier(x, 300, 680, 1.2, "#2a1220", "#e8b48a", "#f5b942"); const bar = (a, b, w, h, f, c) => { x.fillStyle = "rgba(10,6,10,.78)"; x.fillRect(a, b, w, h); x.fillStyle = c; x.fillRect(a + 4, b + 4, (w - 8) * f, h - 8); }; bar(340, 42, 600, 26, .68, "#d9432f"); bar(48, 636, 300, 22, .8, "#e0543a"); bar(48, 666, 230, 16, .55, "#f5b942"); for (let k = 0; k < 4; k++) { x.fillStyle = "rgba(10,6,10,.78)"; x.fillRect(960 + k * 70, 620, 58, 58); x.strokeStyle = "#f5b942"; x.lineWidth = 2; x.strokeRect(961 + k * 70, 621, 56, 56); disc(x, k ? "#8a5a3c" : "#ffd36b", 989 + k * 70, 649, 14); } }),
+  };
+})()`;
 let demo = null; let browser = null; let ws = null; let profile = null; let demoBaseDir = null;
 
 function killBrowserSync() {
@@ -142,7 +166,7 @@ process.on("exit", killBrowserSync);
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
-  demo = await startDemo({ port: 0, tmpRoot, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
+  demo = await startDemo({ port: 0, tmpRoot, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, runners: { ...runners, startRun: artStartRun } } });
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
@@ -223,6 +247,7 @@ try {
     await sleep(200);
   };
 
+  if (!onlyStudio) {
   // 13. NEW v2.5.0: Plugins & Skills Storefront (Browse tab)
   await openSettings("extensions", "!!document.querySelector('.plg-store .plg-card')");
   await shot("13-plugins-skills-store.png");
@@ -283,20 +308,171 @@ try {
   await shot("30-keybinds-shortcuts.png");
 
   await closeSettings();
+  }
 
-  // Stage Tabs: Diffs, Terminal, Board, Scheduled, Sketch, Arcade
+  // Stage Tabs: Diffs, Terminal, Board/Studio, Scheduled, Sketch, Arcade
   const clickTab = async (tab, file) => {
-    const ok = await evaluate(`(() => { const t = document.querySelector('#tabs .tab[data-tab="${tab}"]'); if (!t) return false; t.click(); return true; })()`);
+    const ok = await evaluate(`(() => { const t = document.querySelector('#tabs .tab[data-tab="${tab}"], [data-stage-tab="${tab}"]'); if (!t) return false; t.click(); return true; })()`);
     if (!ok) { console.log(`skip tab ${tab} (not present)`); return; }
     await sleep(450);
-    await shot(file);
+    if (file) await shot(file);
   };
-  await clickTab("diffs", "15-diffs-panel.png");
-  await clickTab("terminal", "16-terminal-panel.png");
-  await clickTab("board", "17-board-graph.png");
-  await clickTab("scheduled", "18-scheduled-tasks.png");
-  await clickTab("sketch", "19-sketchpad-annotate.png");
-  await clickTab("arcade", "20-arcade-games.png");
+  if (!onlyStudio) {
+    await clickTab("diffs", "15-diffs-panel.png");
+    await clickTab("terminal", "16-terminal-panel.png");
+    await clickTab("scheduled", "18-scheduled-tasks.png");
+    await clickTab("sketch", "19-sketchpad-annotate.png");
+    await clickTab("arcade", "20-arcade-games.png");
+  }
+
+  if (!onlyWizard) {
+  // ---- NEW v2.6.0+: Hivemind Studio showcase (100% synthetic Game Dev studio + Council run)
+  const cfgRes = await apiCall("/api/v2/studio/config", { projectId: demo.projectId, patch: { enabled: true } });
+  if (cfgRes?.error) throw new Error(`studio config failed: ${cfgRes.error}`);
+  const preRes = await apiCall("/api/v2/studio/apply-preset", { projectId: demo.projectId, presetId: "game_dev", replace: true });
+  if (preRes?.error) throw new Error(`apply-preset failed: ${preRes.error}`);
+  const studioDb = demo.app.store.studioStore;
+  const depts = studioDb.listDepartments(demo.projectId);
+  const ownedMap = {
+    "Combat & Abilities": ["src/combat"],
+    "Character & Movement": ["src/character"],
+    "AI & NPCs": ["src/ai"],
+    "World Systems": ["src/world"],
+    "Items & Progression": ["src/items"],
+    "UI & HUD": ["src/ui"],
+    "Netcode & Online": ["src/netcode"],
+    "Build, Tools & Tests": ["scripts/build"],
+  };
+  for (const d of depts) {
+    const owns = ownedMap[d.name];
+    if (owns) studioDb.updateDepartment(d.id, { owns });
+  }
+  const combat = depts.find((d) => d.name === "Combat & Abilities") || depts[0];
+  const uiDept = depts.find((d) => d.name === "UI & HUD") || depts[1];
+  const aiDept = depts.find((d) => d.name === "AI & NPCs") || depts[2];
+  const nowMs = Date.now();
+  if (combat) {
+    studioDb.addMemory({ deptId: combat.id, kind: "rule", text: "All hitboxes validate against server tick latency (max 120 ms rewind).", paths: ["src/combat/hitboxes.ts"], pinned: true });
+    studioDb.addMemory({ deptId: combat.id, kind: "decision", text: "Combo cancel windows stay data-driven in abilities.json for designer tuning.", paths: ["src/combat/abilities.json"], pinned: true });
+  }
+  const jobRes = studioDb.createJob({
+    projectId: demo.projectId, threadId: demo.threadId, status: "working", workspace: "worktree",
+    limits: { maxLaunches: 24, maxMinutes: 120 },
+    spent: { launches: 6, startedAt: nowMs - 420_000, waxSeal: { status: "passed", summary: "42/42 checks passed", checkedAt: nowMs - 60_000 } },
+  });
+  const jobId = jobRes?.job?.id;
+  if (jobId && combat) {
+    const t1 = studioDb.addTask({ jobId, deptId: combat.id, tier: 3, brief: "Implement stamina-gated parry window and recoil sparks in src/combat/parry.ts", status: "queued" });
+    if (t1?.task?.id) studioDb.claimTask(t1.task.id, "w_studio_combat_1");
+    studioDb.addTask({ jobId, deptId: combat.id, tier: 3, brief: "Add deterministic damage-table unit tests for weapon poise breaks", status: "queued" });
+    studioDb.addTask({ jobId, deptId: combat.id, tier: 3, brief: "Sync stamina bar cost preview with abilities.json", status: "done" });
+    demo.app.store.upsertWorker({
+      id: "w_studio_combat_1", name: "combat-parry-bee", threadId: demo.threadId, role: "worker",
+      providerId: "claude", effort: "medium", deptId: combat.id, studioJobId: jobId,
+      task: "Implementing stamina-gated parry window in src/combat/parry.ts", status: "working",
+      startedAt: nowMs - 95_000, lastActivity: "Editing src/combat/parry.ts · running combat unit tests",
+    });
+  }
+  if (jobId && uiDept) {
+    const t2 = studioDb.addTask({ jobId, deptId: uiDept.id, tier: 3, brief: "Wire radial ability wheel cooldown sweep in src/ui/ability_hud.ts", status: "queued" });
+    if (t2?.task?.id) studioDb.claimTask(t2.task.id, "w_studio_ui_1");
+    demo.app.store.upsertWorker({
+      id: "w_studio_ui_1", name: "hud-wheel-bee", threadId: demo.threadId, role: "worker",
+      providerId: "codex", effort: "medium", deptId: uiDept.id, studioJobId: jobId,
+      task: "Wiring radial ability wheel cooldown sweep in src/ui/ability_hud.ts", status: "working",
+      startedAt: nowMs - 62_000, lastActivity: "Updating src/ui/ability_hud.ts",
+    });
+  }
+  if (jobId && aiDept) {
+    studioDb.addTask({ jobId, deptId: aiDept.id, tier: 3, brief: "Add flank-telegraph audio hook before heavy melee wind-up", status: "done" });
+  }
+  studioDb.saveCouncilRun({
+    projectId: demo.projectId, threadId: demo.threadId,
+    topic: "Audit Combat & HUD integration before Wax Seal merge",
+    status: "done", createdAt: nowMs - 180_000,
+    result: {
+      headline: "Unanimous 3-0 Approve (183 / 183 weighted) — ready for Wax Seal merge",
+      seats: [
+        { id: "fable", label: "Fable 5.2", weight: 62 },
+        { id: "astra", label: "GPT-6.3 Astra", weight: 62 },
+        { id: "neon", label: "Gemini 4 Neon", weight: 59 },
+      ],
+      tally: {
+        unanimous: true, approved: true, tie: false, winner: "APPROVE_MERGE", headcount: "3 - 0",
+        weighted: { for: 183, total: 183, pct: 100 }, holdouts: [], abstained: [],
+      },
+      rounds: [
+        { round: 1, outputs: [{ seat: "fable", text: "Parry window and rewind cap are deterministic." }, { seat: "astra", text: "HUD cooldown sweep matches tick cadence." }, { seat: "neon", text: "Zero cross-department ownership leaks." }] },
+        { round: 2, outputs: [{ seat: "fable", text: "No blockers after cross-critique." }, { seat: "astra", text: "Agreed; tests cover poise breaks." }, { seat: "neon", text: "Agreed; ready for shared plan sign-off." }] },
+        { round: 3, outputs: [{ seat: "fable", text: "APPROVE_MERGE" }, { seat: "astra", text: "APPROVE_MERGE" }, { seat: "neon", text: "APPROVE_MERGE" }] },
+      ],
+      plan: {
+        sections: {
+          decision: { status: "agreed", text: "Approve Combat & HUD branch for Wax Seal merge. All 3 seats verified server-authoritative parry timing and clean folder isolation." },
+          evidence: { status: "agreed", text: "42/42 automated checks passing; abilities.json schema validated; zero out-of-scope file edits across src/combat and src/ui." },
+          roadmap: { status: "agreed", text: "1. Run final Wax Seal verification. 2. Merge integration branch into main. 3. Start next wave for AI & NPCs flank telegraphing." },
+          risks: { status: "agreed", text: "Monitor high-latency (>120 ms) parry edge cases during live playtest; rollback available via scoped snapshot." },
+        },
+      },
+    },
+  });
+
+  // Reload page cleanly so the Studio summary + active workers are live in state
+  await S("Page.navigate", { url: `${demo.url}/?noReveal=1#token=${token}` });
+  await waitFor("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd", 15000);
+  await sleep(300);
+
+  // 31. NEW v2.6: Hivemind Studio — Macro Hive View cutaway floor plan
+  await clickTab("board", null);
+  await waitFor("!!document.querySelector('[data-studio-bar] [data-studio-sub=\"hive\"]')", 6000);
+  await evaluate(`document.querySelector('[data-studio-bar] button[data-studio-sub="hive"]')?.click(); true`);
+  await waitFor("document.querySelectorAll('#view-board [data-room]').length >= 8", 6000);
+  await sleep(450);
+  await shot("31-studio-hive-view.png");
+
+  // 32. NEW v2.6: Hivemind Studio — Micro Department Room (Combat & Abilities with Lead, workers, Pollen Queue, memory)
+  await evaluate(`document.querySelector('#view-board [data-room]')?.click(); true`);
+  await waitFor("!!document.querySelector('#view-board [data-hs-back]')", 6000);
+  await sleep(500);
+  await shot("32-studio-department-room.png");
+
+  // 33. NEW v2.6: Hivemind Studio — Studio Setup modal
+  await evaluate(`document.querySelector('[data-studio-bar] [data-studio-setup]')?.click(); true`);
+  await waitFor("!!document.querySelector('#modalBack:not([hidden]) .modal.hs-setup')", 6000);
+  await sleep(500);
+  await shot("33-studio-setup.png");
+  await evaluate(`document.querySelector('#modalBack [data-setup-close], #modalBack [data-x]')?.click(); true`);
+  await sleep(250);
+
+  // 34. NEW v2.6: Hivemind Studio — 3-Seat Collaborative Review Council tab
+  await evaluate(`document.querySelector('[data-studio-bar] button[data-studio-sub="council"]')?.click(); true`);
+  await waitFor("!!document.querySelector('#view-board [data-council-tally]')", 6000);
+  await sleep(450);
+  await shot("34-studio-council.png");
+
+  // 17. Refreshed Studio › Graph view
+  await evaluate(`document.querySelector('[data-studio-bar] button[data-studio-sub="graph"]')?.click(); true`);
+  await sleep(500);
+  await shot("17-board-graph.png");
+  }
+
+  // ---- NEW v2.7.0: ✨ Guided Project Creator (synthetic game idea, drawn pictures, project in the throwaway folder)
+  for (const [k, v] of Object.entries(await evaluate(DRAW_ART))) conceptArt[k] = Buffer.from(v, "base64");
+  demo.app.store.setPriority({ id: "gemini", prio: "normal" });
+  const press = async (sel) => { if (!(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e?.click(); return !!e; })()`))) throw new Error(`nothing to click: ${sel}`); };
+  const fill = (name, v) => evaluate(`(() => { const e = document.querySelector('.pw [data-text="${name}"]'); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+  const need = async (expr) => { if (!(await waitFor(expr, 20000))) throw new Error(`timeout: ${expr}`); };
+  await press("#openWizard"); await need(`document.querySelectorAll(".pw-type").length === 4`);
+  await press('.pw [data-type="game_dev"]'); await press(".pw [data-next]");
+  await fill("name", "Emberfall Courier"); await fill("parentDir", path.join(demoBaseDir, "projects"));
+  await fill("pitch", "A lone courier crosses a storm-torn desert, bargaining with old machines to bring the rain back.");
+  for (const [f, o] of [["genre", 0], ["artStyle", 5], ["camera", 0], ["engine", 0], ["scale", 2], ["players", 0]]) await press(`.pw [data-chip="${f}"][data-opt="${o}"]`);
+  await press(".pw [data-next]"); await need(`!!document.querySelector(".pw [data-gen-all]")`);
+  await press(".pw [data-gen-all]"); await need(`document.querySelectorAll(".pw-pic img").length === 3`);
+  await press('.pw [data-approve="gameplay"]'); await press('.pw [data-approve="characters"]');
+  await shot("35-guided-creator-concept-art.png");
+  await press('.pw [data-approve="hud_mood"]'); await press(".pw [data-next]"); await need(`!!document.querySelector(".pw [data-launch]")`);
+  await shot("36-guided-creator-launch.png");
 
   console.log("ALL_GALLERY_SCREENSHOTS_OK");
 } finally {

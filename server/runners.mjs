@@ -862,6 +862,9 @@ export function usageFromEvent(ev) {
  */
 export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens)) : 0; }
 
+/** v2.6.2: at most one "alive" event per run in this time while a CLI streams lines that carry no event of their own. */
+export const ALIVE_EVENT_MS = 5_000;
+
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
@@ -1159,13 +1162,18 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...sanitizeAccountEnv(accountEnv), ...browser.env };
   const spawnNow = (runId) => {
-    let handle = null;
+    let handle = null; let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, args, {
       cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
       onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
       onLine: (line) => {
         if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
-        for (const ev of parser.push(line)) {
+        const evs = parser.push(line);
+        // v2.6.2: tool progress, tool results and thinking deltas carry no event of their own (agy streams many): a rare
+        // "alive" keeps the bee's last activity honest instead of flagging a busy bee as stalled
+        if (evs.length) lastEventAt = Date.now();
+        else if (Date.now() - lastEventAt >= ALIVE_EVENT_MS) { lastEventAt = Date.now(); onEvent?.({ type: "alive" }); }
+        for (const ev of evs) {
           onEvent?.(ev);
           if (ev.type === "result") handle?.markResult?.();
         }

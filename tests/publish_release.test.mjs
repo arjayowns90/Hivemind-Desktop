@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag } from "../scripts/publish_release.mjs";
+import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag, readmeGalleryPreflight } from "../scripts/publish_release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -88,5 +88,39 @@ describe("publish_release cleanup & verification guards", () => {
     assert.doesNotMatch(codeOnly, /make_latest:\s*["'](?:true|false)["']/);
     assert.match(codeOnly, /prerelease:\s*flags\.prerelease/);
     assert.match(codeOnly, /make_latest:\s*flags\.make_latest/);
+  });
+
+  test("WRK-20 readmeGalleryPreflight blocks feature releases missing a vX.Y showcase or missing screenshot files", () => {
+    const goodReadme = "## Visual Tour\n### New in v2.6 — Studio\n<img src=\"docs/screenshots/31-studio-hive-view.png\">";
+    const ok = readmeGalleryPreflight({
+      tag: "v2.6.0",
+      readFile: () => goodReadme,
+      existsSync: () => true,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.screenshotsChecked, 1);
+
+    const missingMinor = readmeGalleryPreflight({
+      tag: "v2.7.0",
+      readFile: () => goodReadme,
+      existsSync: () => true,
+    });
+    assert.equal(missingMinor.ok, false);
+    assert.ok(missingMinor.errors.some((e) => /v2\.7/.test(e)));
+
+    const patchOk = readmeGalleryPreflight({
+      tag: "v2.7.1",
+      readFile: () => goodReadme,
+      existsSync: () => true,
+    });
+    assert.equal(patchOk.ok, true, "patch releases do not require a new minor heading");
+
+    const brokenImg = readmeGalleryPreflight({
+      tag: "v2.6.1",
+      readFile: () => goodReadme,
+      existsSync: () => false,
+    });
+    assert.equal(brokenImg.ok, false);
+    assert.ok(brokenImg.errors.some((e) => /missing screenshot/.test(e)));
   });
 });

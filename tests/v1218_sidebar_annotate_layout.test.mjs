@@ -169,7 +169,7 @@ describe("v1.2.18 real headless Chrome: narrow sidebar, icon rail, Annotate focu
     assert.ok(s.threads.length > 0);
     for (const t of s.threads) { assert.ok(t.dot, `${t.tip}: dot shown`); assert.equal(t.t, false); assert.equal(t.fb, false); inside(t.row, "thread pill"); centered(t.dot, "thread dot"); }
     assert.equal(s.div.lbl, false, "divider label hidden"); assert.ok(s.div.b.w <= 26, "thin divider bar"); centered(s.div.b, "divider bar");
-    assert.ok(s.top.length === 3);
+    assert.ok(s.top.length === 4); // v2.7.0: + New chat, New project, ✨ Guided Project Creator, Import
     for (let i = 0; i < s.top.length; i++) { inside(s.top[i], `top button ${i}`); centered(s.top[i], `top button ${i}`); if (i) assert.ok(s.top[i].t >= s.top[i - 1].b - 0.5, "stacked without overlap"); }
     assert.equal(s.list, true, "no horizontal overflow in the list"); assert.equal(s.cq, true, "no horizontal overflow in the panel");
     await restore();

@@ -189,6 +189,47 @@ export function gitPreflight({ tag, root = ROOT, git = defaultGitRunner(root), v
   return { ok: errors.length === 0, errors, headSha };
 }
 
+/**
+ * WRK-20: verify README.md gallery & screenshots before publishing.
+ * - Every `docs/screenshots/...` image referenced in README.md must exist on disk (all releases).
+ * - Every stable feature release (`vX.Y.0`, non-prerelease) must have a `vX.Y` section/mention in README.md
+ *   backed by at least one real screenshot in `docs/screenshots/` so GitHub visuals stay up to date automatically.
+ */
+export function readmeGalleryPreflight({
+  tag,
+  root = ROOT,
+  readFile = (p) => fs.readFileSync(p, "utf8"),
+  existsSync = (p) => fs.existsSync(p),
+} = {}) {
+  const errors = [];
+  const readmePath = path.join(root, "README.md");
+  let readme = "";
+  try {
+    readme = readFile(readmePath);
+  } catch {
+    return { ok: false, errors: ["README.md is missing or unreadable"] };
+  }
+
+  const refs = new Set();
+  for (const m of readme.matchAll(/docs\/screenshots\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)/gi)) refs.add(m[0]);
+  if (!refs.size) errors.push("README.md has no docs/screenshots/* images");
+  for (const rel of refs) {
+    if (!existsSync(path.join(root, rel))) errors.push(`README.md references missing screenshot: ${rel}`);
+  }
+
+  const clean = String(tag || "").trim().replace(/^v/i, "").replace(/\+.*$/, "");
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(clean);
+  if (m && m[3] === "0") {
+    const minorSeries = `v${m[1]}.${m[2]}`;
+    const seriesRe = new RegExp(`\\b${minorSeries.replace(".", "\\.")}(?:\\.0)?\\b`, "i");
+    if (!seriesRe.test(readme)) {
+      errors.push(`README.md has no ${minorSeries} feature/screenshot showcase for feature release ${tag}; update scripts/v250_gallery_screenshots.mjs, docs/screenshots/ and README.md before publishing`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors, screenshotsChecked: refs.size };
+}
+
 function gh(args, opts = {}) {
   return execFileSync("gh", args, {
     encoding: "utf8",
@@ -293,6 +334,11 @@ function main() {
       process.exit(1);
     }
     targetCommitish = pre.headSha;
+    const gallery = readmeGalleryPreflight({ tag: cfg.tag });
+    if (!gallery.ok) {
+      console.error(`README GALLERY PREFLIGHT FAILED:\n- ${gallery.errors.join("\n- ")}`);
+      process.exit(1);
+    }
     console.log(`Git preflight OK: clean tree at ${pre.headSha.slice(0, 12)}, versions match ${cfg.tag}`);
   }
 

@@ -98,6 +98,24 @@ describe("v2.6.1 Studio dialogs and Ledger (headless Chrome)", { skip: BROWSER ?
     await paneHeight(null);
   });
 
+  test("v2.6.2: a Ledger with recorded usage shows its rows and scrolls to the last one, in panes from 90 to 200 px", async () => {
+    for (let i = 0; i < 12; i++) demo.app.store.recordUsage({ provider: `demo-provider-${i}`, model: `demo-model-${i}`, projectId: demo.projectId, taskType: "code", inputTokens: 1000 * (i + 1), outputTokens: 200, costUsd: 0.01 * (i + 1), durationMs: 5000 });
+    for (const h of [200, 120, 90]) {
+      await paneHeight(h); await clickOn("[data-v2-ledger-toggle]"); await page.waitFor(`document.querySelectorAll("[data-v2-usage-ledger] .ul-rows .ul-row").length > 0`, 4000); await sleep(200);
+      const s = await usage(); const at = `${h} px: ${JSON.stringify(s)}`;
+      assert.deepEqual([s.open, s.hidden, s.empty, s.pills, s.exp + s.min, s.oy, s.sideways], ["1", false, "", 7, 0, "auto", false], at); assert.notEqual(s.density, "ultrathin", at); assert.ok(s.ledgerH > 80 && s.bodyH > 30, at);
+      const rows = await ev(`(() => { const p = document.querySelector('.dpanel[data-panel="charts"]'); const b = p.parentElement; const rows = [...p.querySelectorAll(".ul-rows .ul-row")]; b.scrollTop = 99999; const box = b.getBoundingClientRect(); const last = rows.at(-1).getBoundingClientRect(); const out = { n: rows.length, thin: rows.filter((r) => r.getBoundingClientRect().height < 12).length, lastSeen: last.bottom <= box.bottom + 1 && last.bottom > box.top, scrolled: b.scrollTop > 0 }; b.scrollTop = 0; return out; })()`);
+      assert.ok(rows.n > 0, at); assert.deepEqual([rows.thin, rows.lastSeen, rows.scrolled], [0, true, true], `${at} ${JSON.stringify(rows)}`);
+      await clickOn("[data-v2-ledger-toggle]"); await sleep(150);
+    }
+    await paneHeight(null);
+  });
+
+  test("v2.6.2: data-dd-scroll (even the tightest level does not fit) scrolls the pane body instead of clipping it", async () => {
+    const oy = (on) => ev(`(() => { const p = document.querySelector('.dpanel[data-panel="protocol"]'); if (${on}) p.dataset.ddScroll = ""; else delete p.dataset.ddScroll; const cs = getComputedStyle(p.parentElement); const out = [cs.overflowX, cs.overflowY]; delete p.dataset.ddScroll; return out; })()`);
+    assert.deepEqual(await oy(false), ["hidden", "hidden"]); assert.deepEqual(await oy(true), ["hidden", "auto"]);
+  });
+
   test("bug 4: a narrow dock wraps the pills instead of running sideways", async () => {
     const width = (w) => ev(`(() => { let c = document.querySelector('.dpanel[data-panel="charts"]').closest(".dock-pane"); while (c.parentElement && !c.parentElement.classList.contains("row")) c = c.parentElement; ${w ? `c.style.flex = "0 0 ${w}px"; c.style.minWidth = "0";` : `c.style.flex = ""; c.style.minWidth = "";`} window.dispatchEvent(new Event("resize")); return true; })()`);
     await ev(`document.querySelector("[data-v2-ledger-toggle]").click(); true`);

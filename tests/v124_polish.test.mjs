@@ -246,7 +246,7 @@ describe("v1.2.4 zero gemini_cli", () => {
 // ============================================================ v1.2.4: Add project modal + native folder picker
 describe("v1.2.4 Add project: New Project placeholder + win_pick_folder", () => {
   const app = read("web", "app.js");
-  const modal = app.slice(app.indexOf("function addProjectModal()"), app.indexOf("// ------------------------------------------------------------------ markdown"));
+  const modal = app.slice(app.indexOf("function addProjectModal("), app.indexOf("// ------------------------------------------------------------------ markdown"));
 
   test("Name is a placeholder only (\"New Project\"), never a pre-filled fake value", () => {
     assert.match(modal, /<input name="name" required maxlength="120" placeholder="New Project">/);

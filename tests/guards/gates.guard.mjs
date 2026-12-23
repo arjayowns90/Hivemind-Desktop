@@ -1,12 +1,14 @@
 // Mechanism: Workers — every check / test / build / release / CI gate runs the design-rule guard suite and stops on
 // a non-zero exit (docs/DESIGN_RULES.md WRK-09). Pure text checks on the shared index, so a gate can never silently
 // stop invoking scripts/run_guards.mjs.
+import fs from "node:fs";
+import path from "node:path";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "gates",
   mechanism: "Workers",
-  rules: ["gates:run-guards-wired"],
+  rules: ["gates:run-guards-wired", "gates:release-readme-gallery"],
 };
 
 const RUNNER = "scripts/run_guards.mjs";
@@ -123,7 +125,32 @@ export async function run(ctx) {
     if (!/create\[A-Za-z\]\*Server/.test(src)) bad.push(`${TIERS}: INTEGRATION_TEST_RE must classify suites that start real listeners (create*Server()) as integration`);
   }
 
-  return [verdict("gates:run-guards-wired", bad)];
+  // 8. WRK-20: README screenshots stay synced with feature releases and publish_release.mjs enforces readmeGalleryPreflight()
+  const gal = [];
+  const readme = ctx.text("README.md");
+  if (readme == null) gal.push("README.md: missing");
+  else {
+    const refs = [...new Set([...readme.matchAll(/docs\/screenshots\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)/gi)].map((m) => m[0]))];
+    if (!refs.length) gal.push("README.md: must include docs/screenshots/* gallery images");
+    for (const rel of refs) if (!fs.existsSync(path.join(ctx.root, rel))) gal.push(`README.md: referenced screenshot missing on disk: ${rel}`);
+    const ver = /^(\d+)\.(\d+)\.\d+/.exec(String(pkg?.version || ""));
+    if (ver) {
+      const series = `v${ver[1]}.${ver[2]}`;
+      const seriesRe = new RegExp(`\\b${series.replace(".", "\\.")}(?:\\.0)?\\b`, "i");
+      if (!seriesRe.test(readme)) gal.push(`README.md: missing ${series} showcase/screenshot section for current package.json version ${pkg.version}`);
+    }
+  }
+  if (pub != null) {
+    const pubSrc = stripJsComments(pub);
+    if (!/export\s+function\s+readmeGalleryPreflight\s*\(/.test(pubSrc) || !/readmeGalleryPreflight\s*\(\s*\{\s*tag:\s*cfg\.tag\s*\}\s*\)/.test(pubSrc)) {
+      gal.push("scripts/publish_release.mjs: must export and call readmeGalleryPreflight({ tag: cfg.tag }) before publishing");
+    }
+  }
+
+  return [
+    verdict("gates:run-guards-wired", bad),
+    verdict("gates:release-readme-gallery", gal),
+  ];
 }
 
 /** True when a shell command line actually executes `node scripts/run_guards.mjs` (not commented out or `echo ...`). */

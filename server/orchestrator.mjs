@@ -1098,6 +1098,7 @@ export class Orchestrator {
     this.getRules = getRules;
     // v1.2.15 inline permissions: read-only folders granted for this app session (threadId -> Set of folders)
     this.sessionFolders = new Map();
+    this.webOnce = new Set(); // v2.6.2 (WRK-21): "Allow once" for web search on a card that re-sends nothing: the next message gets it
     // v2.4 Wave C1: listeners told when an inline permission card is offered / resolved (Remote Companion approval tickets)
     this.permissionListeners = new Set();
     // v1.2: getExtensions({ project }) -> { summary: string[] }; resolveSkill(name, { project }) -> { slug, source, body } | null
@@ -1274,6 +1275,12 @@ export class Orchestrator {
 
   /** v1.2.15: worker ids of the thread's Queen / Direct runs that are running or waiting to start right now. */
   queenRunsOf(threadId) { return [...(this.threadQueens.get(threadId) || [])]; }
+
+  /**
+   * v2.6.2 (WRK-22): the Queen's part is over for now (her reply is posted and bees carry on, or a review of a background
+   * job ended), so the UI drops "Queen Bee is thinking". Silent while another Queen / Direct run of this chat is live.
+   */
+  queenIdle(threadId) { if (threadId && !this.threadQueens.get(threadId)?.size) this.emit("orchestrator", { threadId, phase: "queen_idle" }); }
 
   trackQueen(threadId, workerId, on) {
     if (!threadId) return;
@@ -2483,6 +2490,7 @@ export class Orchestrator {
   }
 
   async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
+    this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen
     const results = [];
     const initialProtocol = this.store.getProtocol();
     const wtEnabled = this.worktreesAllowed(project);
@@ -3222,7 +3230,7 @@ export class Orchestrator {
   /** Is this request already satisfied (gate open), so no card is needed? */
   permissionSatisfied(threadId, r, retry) {
     const t = this.store.getThread?.(threadId);
-    if (r.kind === "web_search") return retry?.options?.webSearch === true || t?.permissionGrants?.webSearch === true;
+    if (r.kind === "web_search") return retry?.options?.webSearch === true || t?.permissionGrants?.webSearch === true || this.webOnce.has(threadId);
     if (r.kind === "switch_protocol") {
       const target = permissionTargetProtocol(r); const cur = this.store.getProtocol();
       return target ? cur === target : !STOPPED_PROTOCOLS.includes(cur);
@@ -3238,6 +3246,7 @@ export class Orchestrator {
   /**
    * Post inline approval cards (role "system" messages with meta.permission) for the requests not already satisfied
    * or already pending in this thread. retry = { text, options } re-runs the blocked request once a card is approved.
+   * v2.6.2 (WRK-21): a turn that already started work passes noResend(options) - approving then only grants.
    */
   offerPermissions(threadId, requests, retry = null) {
     const clean = cleanPermissionRequests(requests, { dataDir: this.store.dataDir });
@@ -3249,7 +3258,7 @@ export class Orchestrator {
       const key = permissionKey(r);
       if (pending.has(key) || this.permissionSatisfied(threadId, r, retry)) continue;
       pending.add(key);
-      const permission = { id: `perm_${randomUUID().slice(0, 8)}`, ...r, status: "pending", createdAt: Date.now(), ...(retry?.text ? { retry: { text: String(retry.text).slice(0, 20_000), options: retryOptions(retry.options) } } : {}) };
+      const permission = { id: `perm_${randomUUID().slice(0, 8)}`, ...r, status: "pending", createdAt: Date.now(), ...(retry?.text ? { retry: { text: String(retry.text).slice(0, RETRY_TEXT_MAX), options: retryOptions(retry.options) } } : {}) };
       try {
         const msg = this.store.addMessage(threadId, { role: "system", text: `Permission needed: ${r.label}`, meta: { permission } });
         out.push(msg);
@@ -3306,6 +3315,7 @@ export class Orchestrator {
     if (perm.kind === "web_search") {
       options.webSearch = true;
       if (decision === "always") this.store.updateThread(threadId, { permissionGrants: { ...(t.permissionGrants || {}), webSearch: true } });
+      else if (!perm.retry?.text) this.webOnce.add(threadId);
     } else if (perm.kind === "switch_protocol") {
       // v1.2.34: go to the protocol the card names (before: always Normal, so a Full Tilt card never did anything). A plain
       // "let bees start" card lifts a stop to Normal, and never pulls a hive that is already running out of Full Tilt.
@@ -3358,7 +3368,11 @@ export class Orchestrator {
         this.messageQueues.set(threadId, list);
         retried = "queued";
       }
-      if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
+      if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) {
+        this.drainQueue(threadId);
+        // v2.6.2: no re-sent turn will end and wake a plan run that waited for this card, so it goes on from here
+        if (!perm.retry?.text && this.store.planRunForThread?.(threadId)?.status === "waiting") this.planTurnExit(threadId, { result: { ok: true } });
+      }
     }
     this.emitQueue(threadId);
     return { ok: true, status: "allowed", scope: decision, retried };
@@ -3708,7 +3722,12 @@ export class Orchestrator {
     if (decision === "reject") return { ok: true, dispatched: 0 };
     const project = this.projectFor(thread);
     this.applyOps(project, plan.plannedOps, threadId);
-    if (plan.studio) return this.startStudioJob(threadId, project, plan.studio);
+    if (plan.studio) {
+      const r = this.startStudioJob(threadId, project, plan.studio);
+      if (r.ok) this.grantOnly(threadId, plan); // a job that did not start may still be asked for again
+      return r;
+    }
+    this.grantOnly(threadId, plan);
     if (!plan.items.length) return { ok: true, dispatched: 0 };
     const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true, turn, steps: this.trackSteps(threadId, plan.stepMessageId, plan.items, plan.stepTitles) });
     const planBrief = plan.workerBrief || "";
@@ -3716,6 +3735,29 @@ export class Orchestrator {
     const planWeb = plan.web === true;
     const withBrief = (items) => (planBrief || planWeb || planByCli ? items.map((it) => ({ ...it, ...(planBrief ? { brief: planBrief } : {}), ...(planByCli ? { briefByCli: planByCli } : {}), ...(planWeb ? { web: true } : {}) })) : items);
     return this.finish(threadId, project, results, plan.userText, plan.context, plan.research, turn, { text: plan.userText, options: planWeb ? { webSearch: true } : {}, withBrief });
+  }
+
+  /**
+   * v2.7.0 (WRK-21): the user approved this paused plan, so its request runs now. Its open permission cards may only
+   * grant from here on, and a retry that was already allowed and queued goes. Both are matched by the exact text they
+   * would send, so cards and queued messages of any other request stay as they are.
+   */
+  grantOnly(threadId, plan) {
+    const text = String(plan.studio?.directiveText ?? plan.resendText ?? plan.userText ?? "").slice(0, RETRY_TEXT_MAX);
+    if (!text) return;
+    for (const m of [...(this.store.getMessages(threadId) || [])]) {
+      const perm = m?.meta?.permission;
+      if (perm?.status !== "pending" || perm.retry?.text !== text) continue;
+      try { this.store.updateMessageMeta(threadId, m.id, { permission: { ...perm, retry: noResend(perm.retry.options) } }); } catch (e) { this.emit("error", { threadId, error: `permission card not updated: ${String(e?.message || e)}` }); }
+    }
+    const list = this.messageQueues.get(threadId) || [];
+    const gone = list.filter((q) => q.meta?.permissionRetry && q.prompt === text);
+    if (!gone.length) return;
+    const rest = list.filter((q) => !gone.includes(q));
+    if (rest.length) this.messageQueues.set(threadId, rest); else this.messageQueues.delete(threadId);
+    // "Allow once" for web search must not get lost with its retry (a plan that already had the web never needed it)
+    if (plan.web !== true && gone.some((q) => q.options?.webSearch === true)) this.webOnce.add(threadId);
+    this.emitQueue(threadId);
   }
 
   /** v2.5.2 (CTX-02): private per-thread working folder for standalone (no-project) chats so CLIs never read Hivemind's repo or collide across chats. */
@@ -4055,7 +4097,8 @@ export class Orchestrator {
     }
     if (sw?.to === "end_now") return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
     // v1.2.15: "Always allow" on a web-search permission card keeps web access on for this thread
-    if (thread.permissionGrants?.webSearch === true && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
+    const webOnce = this.webOnce.delete(threadId);
+    if ((webOnce || thread.permissionGrants?.webSearch === true) && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
     const originalText = text;
     const slash = parseSlash(text);
     // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
@@ -4243,12 +4286,13 @@ export class Orchestrator {
       if (dept?.error) this.store.addMessage(threadId, { role: "system", text: `Queen Bee's department plan could not be read (${dept.error}), so nothing was started.` });
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
+      const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
-      this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
+      // v2.6.2 (WRK-21): bees start on this very turn, so approving a card must not send the request a second time
+      this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], willDispatch ? noResend(options) : { text: originalText, options: retryOptions(options) });
       // v1.2.24: never bury a question card above dispatched workers — only show it right away when no workers are
       // starting; if Queen emitted both workers and questions, defer the card until after finish() so it lands at the
       // bottom of the chat and pauses any queued follow-ups there.
-      const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
       if (willDispatch && parsed.userQuestions.length) deferredQuestions = parsed.userQuestions;
       else this.offerQuestions(threadId, parsed.userQuestions);
       if (this.mode(threadId) === "readonly") {
@@ -4264,7 +4308,7 @@ export class Orchestrator {
       if (turn?.stopped) return this.stoppedTurn(threadId);
       if (this.mode(threadId) === "review" && (items.length || parsed.plannedOps?.ops?.length)) {
         return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider), stepMessageId: queenMsg?.id || null, stepTitles: parsed.steps,
-          context, research: options.deepResearch === true, userText: slash.text, workerBrief, workerBriefByCli, web, summary: parsed.reply || "Review the proposed work." });
+          context, research: options.deepResearch === true, userText: slash.text, resendText: originalText, workerBrief, workerBriefByCli, web, summary: parsed.reply || "Review the proposed work." });
       }
       if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
       if (!parsed.dispatch.length) {
@@ -4305,13 +4349,18 @@ export class Orchestrator {
   dispatchStudio(threadId, project, { q, parsed, entries, directiveText, planRun = false }) {
     const msg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || "I handed this to the departments.", meta: { providerId: q.providerId, dispatch: [], studioDispatch: entries.map((e) => ({ dept: e.dept, brief: oneLine(e.brief, 300) })), ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
     if (parsed.dispatch.length) this.store.addMessage(threadId, { role: "system", text: `${parsed.dispatch.length} extra bee(s) outside the departments were not started: a Studio job runs on its own.` });
-    this.offerPermissions(threadId, parsed.permissionRequests, { text: directiveText, options: {} });
-    this.offerQuestions(threadId, parsed.userQuestions);
+    const ask = (retry) => { this.offerPermissions(threadId, parsed.permissionRequests, retry); this.offerQuestions(threadId, parsed.userQuestions); };
+    const resend = { text: directiveText, options: {} };
     const ops = parsed.plannedOps?.ops?.length ? { ...parsed.plannedOps, ops: parsed.plannedOps.ops.filter((o) => !["tick", "untick"].includes(o?.op)) } : null; // nothing is finished yet
     const studio = { entries, directiveText, messageId: msg?.id || null, planRun };
-    if (this.mode(threadId) === "review") return this.pause(threadId, { items: [], plannedOps: ops, studio, userText: directiveText, summary: `Start a Studio job with ${entries.length} department(s)?\n${entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`).join("\n")}` });
+    if (this.mode(threadId) === "review") {
+      ask(resend);
+      return this.pause(threadId, { items: [], plannedOps: ops, studio, userText: directiveText, summary: `Start a Studio job with ${entries.length} department(s)?\n${entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`).join("\n")}` });
+    }
     if (ops?.ops.length) this.applyOps(project, ops, threadId);
-    return this.startStudioJob(threadId, project, studio);
+    const r = this.startStudioJob(threadId, project, studio);
+    ask(r.ok ? noResend() : resend); // v2.6.2 (WRK-21): a job that runs is never asked for again; one that did not start may be
+    return r;
   }
 
   startStudioJob(threadId, project, { entries, directiveText, messageId = null }) {
@@ -4326,6 +4375,7 @@ export class Orchestrator {
   /** The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. */
   async runStudioReview({ threadId, project, turn, tail, onHandle }) {
     const thread = this.store.getThread(threadId);
+    // v2.6.2: a Studio job reviews outside a chat turn, so no "done" follows her run
     return this.runQueen({
       threadId, turn, project, onHandle,
       buildPrompt: async ({ resuming, runHint }) => {
@@ -4337,7 +4387,7 @@ export class Orchestrator {
         });
         return fitPromptBytes(head, tail, this.queenPromptBytes(runHint));
       },
-    });
+    }).finally(() => this.queenIdle(threadId));
   }
 
   /** The effort this model really has, closest to the wanted one (NO_EFFORT for a model without an effort control). */
@@ -4752,7 +4802,7 @@ export class Orchestrator {
       r.earlyReviewed = true;
       reviews.push(this.failureReview({ threadId, project, result: r, userText, context, turn, pending }).catch((e) => {
         this.emit("error", { threadId, error: `failure review: ${String(e?.message || e)}` });
-      }));
+      }).finally(() => this.queenIdle(threadId))); // v2.6.2: the siblings still run
     };
     return { onSettled, reviews };
   }
@@ -4832,8 +4882,11 @@ export class Orchestrator {
     const canAutoRework = this.store.getProtocol() === "full_tilt" && !research && this.mode(threadId) === "turbo" && reworkRound < this.maxReworkRounds;
     // v1.2.15 / v1.3.0: bees WIND DOWN / END NOW kept from starting -> a one-click "switch back to Normal" card,
     // EXCEPT unstarted bees wound down cleanly mid-batch when the user switched to Wind Down on purpose.
+    // v2.6.2 (WRK-21): once any bee of this turn ran, its cards only grant; the whole request is re-sent only when nothing started
+    const started = reworkRound > 0 || results.some((r) => !r.blocked || r.blockedByWorker);
+    const cardRetry = started ? noResend(retry?.options) : retry;
     const protoBlocked = results.filter((r) => r.blocked && !r.woundDown && /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i.test(String(r.reason || "")));
-    if (protoBlocked.length && retry) this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.` }], retry);
+    if (protoBlocked.length && retry) this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.${started ? " The other bees already ran, so your request is not sent again: tell Queen Bee to continue after you allow this." : ""}` }], cardRetry);
     if (results.length && !reviewable.length && earlyReviewed && !canAutoRework) {
       cpNote(); // v1.2.32: every remaining bee was already covered by its failure review (or stopped by the user)
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "early_reviewed" });
@@ -4931,7 +4984,7 @@ export class Orchestrator {
         this.store.addMessage(threadId, { role: "system", text: `Auto-rework paused — ${uniqueUnmergedWts.length} unmerged branches exist (${names}). Merge them first so rework does not drop earlier changes.` });
       }
       if (!research && this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
-      if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, retry);
+      if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, cardRetry);
       const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
       if (qToShow.length && !willAutoRework) this.offerQuestions(threadId, qToShow);
       if (!research && parsed.plannedOps?.ops?.length && this.mode(threadId) !== "readonly") {
@@ -5009,6 +5062,10 @@ export function buildUpdateResumePrompt(t) {
   }
   return lines.join("\n");
 }
+
+/** v2.6.2 (WRK-21): the retry of a card whose turn already runs: its web flags (is the gate open?) but no text to re-send. */
+const RETRY_TEXT_MAX = 20_000;
+const noResend = (o) => ({ text: "", options: retryOptions(o) });
 
 function retryOptions(o) {
   const out = {};

@@ -105,7 +105,7 @@ describe("fullscreen wiring", () => {
 });
 
 describe("Bug 3: pages load without waiting for Hivemind", () => {
-  const rs = read("src-tauri", "src", "native_browser.rs"); const lib = read("src-tauri", "src", "lib.rs"); const code = rs.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+  const rs = read("src-tauri", "src", "native_browser.rs"); const lib = read("src-tauri", "src", "lib.rs"); const code = rs.split("\n").map((l) => l.replace(/(^|[^:])\/\/.*$/, "$1")).join("\n");
   test("the clean User-Agent is known before the first tab exists, so no page is ever loaded twice", () => {
     const main = lib.indexOf('format!("main window: {e}")'); const seed = lib.indexOf("native_browser::seed_clean_user_agent(&main)"); assert.ok(main > 0 && seed > main && seed < lib.indexOf("let main = AsRef::<tauri::Webview>"), "seeded right after main is built");
     const watch = code.slice(code.indexOf("fn watch_page("), code.indexOf("fn watch_page(") + 6000); assert.doesNotMatch(watch, /core\.Reload\(\)|ua_known_before/); assert.match(watch, /apply_clean_user_agent\(core\);/);

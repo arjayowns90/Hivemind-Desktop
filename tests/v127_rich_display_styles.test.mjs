@@ -537,7 +537,7 @@ describe("8. final UI refinements (pinned + New chat, slim borderless labels, em
     const panel = html.slice(html.indexOf('data-panel="threads"'), html.indexOf('data-panel="metrics"'));
     const top = panel.indexOf('id="threadTop"'); const list = panel.indexOf('id="threadList"');
     assert.ok(top > 0 && list > top, "pinned row comes before the thread list");
-    assert.match(panel, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*><span class="pl" aria-hidden="true">\+<\/span><span class="lbl">New chat<\/span><\/button><button type="button" class="sb-import sb-addproj" id="addProject" data-tip="New project" aria-label="New project"><svg[^>]*>.*?<\/svg><\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓<\/button><\/div>/);
+    assert.match(panel, /<div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread"[^>]*><span class="pl" aria-hidden="true">\+<\/span><span class="lbl">New chat<\/span><\/button><button type="button" class="sb-import sb-addproj" id="addProject" data-tip="New project" aria-label="New project"><svg[^>]*>.*?<\/svg><\/button><button type="button" class="sb-import sb-wizard" id="openWizard"[^>]*>✨<\/button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓<\/button><\/div>/);
     assert.equal((html.match(/id="addThread"/g) || []).length, 1, "exactly one + New chat button");
     assert.doesNotMatch(panel.slice(list), /addThread|importThreads|sb-actions/, "nothing buried below the list");
     const css = read("web", "styles.css");

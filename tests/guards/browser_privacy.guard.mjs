@@ -272,6 +272,7 @@ export async function run(ctx) {
   const start = fnBody(dock, /function startObserver\(/);
   if ((start.match(/subtree: true/g) || []).length !== 1 || !/if \(mode === "page"\) \{\s*observer\.observe\(document\.documentElement/.test(start)) light.push("src-tauri/src/page_dock_init.js: on YouTube only single elements may be watched, never a subtree");
   if (!/movesBars\(m\)/.test(dock) || !/Math\.min\(SCAN_MAX_MS, scanGap \* 2\)/.test(dock)) light.push("src-tauri/src/page_dock_init.js: scans must ignore feeds / players and back off");
+  if (!/kind\?\.size > MAX_CHECKED \|\| movesBars\(m\)/.test(dock) || !/attributes: new Set\(\)/.test(dock)) light.push("src-tauri/src/page_dock_init.js: one batch may look at no more than MAX_CHECKED elements, attribute changes included");
   if (/new MutationObserver\(check\)/.test(mem) || !/new MutationObserver\(checkSoon\)/.test(mem)) light.push("src-tauri/src/page_state_init.js: a restore must not measure the page on every mutation");
   if (/new ResizeObserver\((?!checkSoon\))/.test(mem) || !/new ResizeObserver\(checkSoon\)/.test(mem)) light.push("src-tauri/src/page_state_init.js: page growth must share the checkSoon throttle with mutations");
   out.push(verdict("browser_privacy:page-scripts-stay-light", light));

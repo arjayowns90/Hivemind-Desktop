@@ -12,6 +12,7 @@ import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
 import { createStudioTab } from "./studio_hive_view.js"; // v2.6.0 Studio tab: Hive View · Kanban · Graph · Council
 import { createStudioSetup, askMidJob, studioError } from "./studio_setup.js";
+import { createProjectWizard } from "./project_wizard.js";
 import { createStudioCards } from "./hill_card.js";
 import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
@@ -223,10 +224,24 @@ const studioSetup = createStudioSetup({
   modal: (h, o) => modal(h, o), confirmBox: (o) => confirmBox(o), toast: (t, o) => toast(t, o), api, apiPatch, apiDelete, storage: localStorage,
   getCatalog: () => S.st?.modelCatalog || [], getContext: () => studioCtx(), isJobLive: () => studioJobLive(), onSaved: () => refreshState(),
 });
+// v2.7.0 ✨ Guided Project Creator (sidebar button, Studio tab, quick search)
+const projectWizard = createProjectWizard({
+  modal: (h, o) => modal(h, o), confirmBox: (o) => confirmBox(o), toast: (t, o) => toast(t, o), api,
+  pickFolder: IN_SHELL ? (title) => shellInvoke("win_pick_folder", { title }) : null,
+  onCreated: () => refreshState(),
+  async openProject({ project, thread, studio }, { setup = false } = {}) {
+    try {
+      await refreshState(); await selectProject(project.id);
+      if (thread?.id && S.threadId !== thread.id) openThread(thread.id);
+      setTab("board"); if (studio?.enabled) studioTab.onToggled();
+      if (setup) studioSetup.open();
+    } catch (e) { toast(e.message, { error: true }); }
+  },
+});
 const studioTab = createStudioTab($("#view-board"), {
   api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), promptText: (o) => promptText(o), modal: (h, o) => modal(h, o), color: (id) => providerColor(id), shortName: (id) => shortName(id), storage: localStorage,
   getContext: () => studioCtx(), liveText: (id) => S.live.get(id) || "", board, getKanban: () => kanbanView, cards: studioCards,
-  openSetup: (o) => studioSetup.open(o), setEnabled: (on) => setStudioEnabled(on), stopWorker: (id) => stopWorker(id), worktreeAction: (b) => worktreeAction(b),
+  openSetup: (o) => studioSetup.open(o), openWizard: () => projectWizard.open(), setEnabled: (on) => setStudioEnabled(on), stopWorker: (id) => stopWorker(id), worktreeAction: (b) => worktreeAction(b),
   peekDept: (id) => peekDept(id), reviewFiles: (id) => reviewSnapshot(id), refresh: () => refreshSoon(),
 });
 /** Open the before / after file picker of one saved snapshot in the chat (a Studio job's, or one ordinary bee's). */
@@ -1545,22 +1560,46 @@ async function selectProject(id) {
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   } catch (e) { toast(e.message, { error: true }); }
 }
+/** v2.6.2 (CTX-04): the open chat when it is a native chat outside every project, else null (project / imported chats never move). */
+function standaloneThread() { const th = currentThread(); return th && !th.projectId && !th.importedFrom ? th : null; }
+/** v2.6.2 (CTX-04): put a standalone chat into a project in place: the same chat stays open, everything around it follows. */
+async function linkThreadToProject(tid, project, done = `Linked chat to ${project.name}`) {
+  const own = S.st.threads.find((x) => x.id === tid);
+  if (!own || own.projectId || own.importedFrom) return selectProject(project.id); // it got a project (or was deleted) meanwhile: never move it
+  const updated = await api(`/api/threads/${encodeURIComponent(tid)}/update`, { projectId: project.id });
+  if (S.threadId === tid && project.id !== S.st.activeProjectId) { await api("/api/projects/active", { projectId: project.id }); S.st.activeProjectId = project.id; }
+  const t = S.st.threads.find((x) => x.id === tid); if (t) t.projectId = updated?.projectId || project.id;
+  toggleProjFold(project.id, true);
+  await refreshState();
+  loadGit(); loadPlanned(); loadNotes(); studioProjectSwitched();
+  if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
+  if (dock.isVisible("diffs") || dock.isPopped("diffs")) loadDiffs();
+  toast(done);
+}
+/** v2.6.2: the project menu, built once for both the #projMenu dropdown and the mirrored menu, so they never differ. */
+function projMenuItems() {
+  const th = currentThread() || null; const link = standaloneThread();
+  const pill = projectPillState({ thread: th, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
+  const note = link ? "Link this chat to a project" : !pill.muted || !th ? "" : pill.imported ? "Imported chat · not in a project" : "Standalone chat · not in a project";
+  return [
+    ...(note ? [{ label: note, disabled: true }, "-"] : []),
+    ...(S.st?.projects || []).map((p) => ({ label: p.name, projectId: p.id, checked: p.id === pill.projectId, action: () => (link ? linkThreadToProject(link.id, p).catch(failToast) : selectProject(p.id)) })),
+    "-",
+    { label: "Add project…", icon: "+", action: () => addProjectModal(link ? { linkThreadId: link.id } : {}) },
+  ];
+}
+let projMenuShown = []; // the items #projMenu was drawn from
 $("#projPill").onclick = (e) => {
   e.stopPropagation();
-  const m = $("#projMenu");
-  const pill = projectPillState({ thread: currentThread() || null, projects: S.st?.projects, activeProjectId: S.st?.activeProjectId }); // v1.2.30
-  m.innerHTML = (pill.muted && pill.imported ? `<div class="menu-note muted">Imported chat · not in a project</div>` : pill.muted && !pill.projectId && currentThread() ? `<div class="menu-note muted">Standalone chat · not in a project</div>` : "") + (S.st?.projects || []).map((p) => `<button data-id="${esc(p.id)}" class="${p.id === pill.projectId ? "on" : ""}">${esc(p.name)}</button>`).join("") + `<button data-add>+ Add project…</button>`;
+  const m = $("#projMenu"); const items = projMenuShown = projMenuItems();
+  m.innerHTML = items.map((it, i) => (it === "-" ? "" : it.disabled ? `<div class="menu-note muted">${esc(it.label)}</div>`
+    : it.projectId ? `<button data-pi="${i}" data-id="${esc(it.projectId)}" class="${it.checked ? "on" : ""}">${esc(it.label)}</button>` : `<button data-pi="${i}" data-add>+ ${esc(it.label)}</button>`)).join("");
   m.hidden = !m.hidden;
-  if (!m.hidden) mirrorTopMenu(m, [
-    ...(pill.muted && pill.imported ? [{ label: "Imported chat · not in a project", disabled: true }, "-"] : pill.muted && !pill.projectId && currentThread() ? [{ label: "Standalone chat · not in a project", disabled: true }, "-"] : []),
-    ...(S.st?.projects || []).map((p) => ({ label: p.name, checked: p.id === pill.projectId, action: () => selectProject(p.id) })),
-    "-",
-    { label: "Add project…", icon: "+", action: () => addProjectModal() },
-  ]);
+  if (!m.hidden) mirrorTopMenu(m, items);
 };
-$("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; if (b.dataset.add !== undefined) addProjectModal(); else selectProject(b.dataset.id); });
+$("#projMenu").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; $("#projMenu").hidden = true; projMenuShown[Number(b.dataset.pi)]?.action(); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#projMenu")) $("#projMenu").hidden = true; });
-$("#addProject").onclick = () => addProjectModal();
+$("#addProject").onclick = () => { const th = standaloneThread(); addProjectModal(th && (S.st?.messages?.[th.id] || []).length > 0 ? { linkThreadId: th.id } : {}); };
 // v1.2 ↓ Import: 1-click import of Claude Code / Codex / Antigravity chats; opens the imported thread right away.
 async function openImportedThread(t) {
   await refreshState();
@@ -1574,6 +1613,7 @@ async function openImportedThread(t) {
   if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   syncOpenedThread(th.id);
 }
+$("#openWizard").onclick = () => projectWizard.open();
 $("#importThreads").onclick = () => openChatImport({
   dismissOpen: () => dismissActiveModal(), // v2.6.1 (MNU-10): #modalBack has one owner at a time
   back: $("#modalBack"), api, apiPatch, toast,
@@ -1595,12 +1635,14 @@ $("#addThread").onclick = async () => {
     $("#composer").focus();
   } catch (e) { toast(e.message, { error: true }); }
 };
-function addProjectModal() {
+/** v2.6.2: linkThreadId = the standalone chat this dialog offers to put into the new project (ticked by default). */
+function addProjectModal(opts = {}) {
   // v1.2.4: placeholder only (never a pre-filled fake name); native folder picker (win_pick_folder) inside the desktop app.
   // v1.2.26 audit R2: shared modal() (Escape / backdrop / Tab trap / focus restore)
   const { back, form: f, close } = modal(`<form class="modal small"><h3>Add project</h3>
     <label class="field">Name<input name="name" required maxlength="120" placeholder="New Project"></label>
-    <label class="field" style="margin-top:10px">Folder path<span class="path-row"><input name="path" required placeholder="${IN_SHELL ? "Click to choose a folder, or type / paste a path" : "Full path to the project folder"}" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>planned.md in that folder is picked up automatically.${IN_SHELL ? " Tab into the box to type or paste a path instead." : ""}</small></label>
+    <label class="field" style="margin-top:10px">Folder path<span class="path-row"><input name="path" required placeholder="${IN_SHELL ? "Click to choose a folder, or type / paste a path" : "Full path to the project folder"}" autocomplete="off" spellcheck="false">${IN_SHELL ? `<button type="button" class="btn path-browse" data-browse data-tip="Choose the project folder">Browse…</button>` : ""}</span><small>planned.md in that folder is picked up automatically.${IN_SHELL ? " Tab into the box to type or paste a path instead." : ""}</small></label>${opts.linkThreadId ? `
+    <label class="chk" style="margin-top:10px"><input type="checkbox" name="link" checked> Link current chat to this project</label>` : ""}
     <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Add project</button></div></form>`);
   f.name.focus();
   back.querySelector("[data-x]").onclick = close;
@@ -1626,8 +1668,12 @@ function addProjectModal() {
   f.path.addEventListener("input", () => { manual = true; });
   f.onsubmit = async (e) => {
     e.preventDefault();
-    try { const p = await api("/api/projects", { name: f.name.value.trim(), path: f.path.value.trim() }); close(); await selectProject(p.id); await refreshState(); toast(`Added ${p.name}`); }
-    catch (err) { back.querySelector("[data-msg]").textContent = err.message; }
+    const linkId = opts.linkThreadId && f.link?.checked ? opts.linkThreadId : null;
+    let p; try { p = await api("/api/projects", { name: f.name.value.trim(), path: f.path.value.trim() }); } catch (err) { back.querySelector("[data-msg]").textContent = err.message; return; }
+    close();
+    if (!linkId) { await selectProject(p.id); await refreshState(); toast(`Added ${p.name}`); return; }
+    try { await linkThreadToProject(linkId, p, `Added ${p.name} & linked chat`); }
+    catch (err) { await refreshState(); toast(`Added ${p.name}, but the chat was not linked: ${err.message}`, { error: true }); }
   };
 }
 
@@ -2004,6 +2050,8 @@ function renderChat(force = false) {
       // a click re-sends that run's prompt as a NEW message with the suggested model (POST /retry-model) — never edit-resend
       const umBtn = um.retryModel && !um.retried ? `<div class="ext-actions"><button type="button" class="btn sm primary" data-retry-unsupported="${mi}" data-tip="Re-send that prompt as a new message with ${esc(um.retryModel)}; later messages are kept">${esc(um.suggestion || "Retry")}</button></div>` : "";
       html.push(`<div class="msg" data-mi="${mi}"><div class="avatar sys">!</div><div class="msg-head muted">System${msgTimeHtml(m.at)}</div><div class="msg-body muted">${md(m.text)}${umBtn}</div></div>`);
+    } else if (m.role === "system" && m.meta?.projectWizard) {
+      html.push(`<div class="msg queen" data-mi="${mi}"><div class="msg-body">${md(m.text)}${attHtml(m)}</div></div>`); // v2.7.0 the opening note of a guided project
     } else if (m.role === "system" && m.meta?.imported) {
       html.push(`<div class="msg-omitted" data-mi="${mi}">${esc(m.text)}</div>`);
     } else if (m.role === "worker" && m.meta?.direct === true) {
@@ -2122,6 +2170,8 @@ function tickTyping() {
   }
 }
 setInterval(tickTyping, 1000);
+/** v2.6.2: a turn the UI starts itself (Regenerate) shows the indicator at once, before the server's first event. */
+function setThinking(threadId, phase) { S.thinking.set(threadId, phase); S.thinkingSince.set(threadId, Date.now()); S.activity.delete(threadId); }
 function clearThinking(threadId) { S.thinking.delete(threadId); S.thinkingSince.delete(threadId); S.activity.delete(threadId); }
 
 // ---- v1.2.5 Edit & Resend (hover ✎ or right-click a user message)
@@ -5528,7 +5578,10 @@ function resyncAfterReconnect() {
   if (!live) return false;
   for (const tid of [...S.busy]) if (!live.has(tid)) S.busy.delete(tid);
   for (const tid of live) S.busy.add(tid);
-  for (const tid of [...S.thinking.keys()]) if (!live.has(tid)) clearThinking(tid);
+  // v2.6.2: a busy thread whose bees work without a Queen / Direct run is not thinking (the "queen_idle" event was lost)
+  const working = (S.st.workers || []).filter((w) => w?.status === "working"); const isQueen = (w) => w.role === "queen" || w.role === "direct";
+  const beesOnly = (tid) => working.some((w) => w.threadId === tid) && !working.some((w) => w.threadId === tid && isQueen(w));
+  for (const tid of [...S.thinking.keys()]) if (!live.has(tid) || beesOnly(tid)) clearThinking(tid);
   renderChat(); renderProtocol(); renderStopButton();
   loadQueue(S.threadId);
   return true;
@@ -5649,7 +5702,8 @@ function connect() {
   on("orchestrator", (d) => {
     if (d?.phase === "guard_wait") toast(`Held back: ${d.reason}`, { ms: 4000 });
     if (!d?.threadId) return;
-    if (d.phase === "done") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); S.thinking.set(d.threadId, d.phase === "review" ? "review" : "queen"); }
+    // v2.6.2 (WRK-22): "queen_idle" = her reply is posted and bees carry on; the next "queen" / "review" event shows it again
+    if (d.phase === "done" || d.phase === "queen_idle") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); S.thinking.set(d.threadId, d.phase === "review" || (d.phase === "queen" && S.thinking.get(d.threadId) === "review") ? "review" : "queen"); } // the "queen" event of the review's own run keeps "reviewing"
     if (S.thinking.has(d.threadId) && !S.thinkingSince.has(d.threadId)) S.thinkingSince.set(d.threadId, Date.now());
     if (d.threadId === S.threadId) renderChat();
     renderProtocol(); renderStopButton();
@@ -5704,7 +5758,7 @@ function connect() {
   on("sync", (d) => { refreshSoon(); try { window.dispatchEvent(new CustomEvent("hmd-sync", { detail: d })); } catch { /* old webview */ } });
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
-  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
+  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else { S.busy.delete(d.threadId); if (S.thinking.has(d.threadId)) { clearThinking(d.threadId); if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } } if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
   on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
@@ -6125,6 +6179,7 @@ const quickSearch = createQuickSearch({
       { kind: "action", label: "Visual Layout Editor", sub: prettyShortcut(shortcutFor(keybindRows, "layout.editor")), run: () => openLayoutEditor() },
       ...studioSearchItems({ enabled: studioCtx().enabled, hasProject: Boolean(currentProjectId()), shortcut: prettyShortcut(shortcutFor(keybindRows, "studio.toggle")), toggle: () => toggleStudio(), setup: () => studioSetup.open(), open: () => { setTab("board"); studioTab.openCouncil(); } }),
       { kind: "action", label: "New thread", run: () => $("#addThread").click() },
+      { kind: "action", label: "Guided Project Creator", keywords: "wizard new project game app concept art create", run: () => projectWizard.open() },
       { kind: "action", label: "Import chats (Claude Code, Codex, Antigravity, Qwen, Copilot, Aider, OpenCode)", run: () => $("#importThreads").click() },
       { kind: "action", label: "Replay Quick Tour", keywords: "welcome tour help intro guide onboarding", run: () => replayTour() },
       { kind: "action", label: "Exit Hivemind Desktop", keywords: "quit close", run: () => quitApp() },

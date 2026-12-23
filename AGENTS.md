@@ -27,7 +27,8 @@ Every Windows installer build must be moved (not copied) to `dist\Hivemind Deskt
 ## GitHub Release Publishing Rule
 
 - **NEVER run raw `gh release create` directly** (retrying it after a transient GitHub HTTP 500 leaves duplicate empty draft releases pinned above the latest release).
-- **ALWAYS publish via `node scripts/publish_release.mjs --tag v<ver> --notes-file <path>`** — it prunes empty/duplicate drafts, creates or reuses a single release, retries asset uploads with `--clobber` against that same release, cleans up on failure, and verifies `0` drafts, `0` duplicate tags, and both canonical assets before exiting `0`.
+- **ALWAYS publish via `node scripts/publish_release.mjs --tag v<ver> --notes-file <path>`** — it runs design-rule guards, verifies `README.md` screenshots (`readmeGalleryPreflight()`), prunes empty/duplicate drafts, creates or reuses a single release, retries asset uploads with `--clobber` against that same release, cleans up on failure, and verifies `0` drafts, `0` duplicate tags, and both canonical assets before exiting `0`.
+- **GitHub README & Screenshots (mandatory on every feature release `vX.Y.0`):** Before publishing any minor/major release (or any release that changes major UI screens), update `scripts/v250_gallery_screenshots.mjs` with 100% synthetic demo data, regenerate `docs/screenshots/*.png`, inspect every captured screenshot visually, and update `README.md` with a **`New in vX.Y`** showcase section. `publish_release.mjs` and `gates:release-readme-gallery` automatically block publishing if `README.md` is missing the current `vX.Y` gallery section or references a missing screenshot file.
 - Run `node scripts/publish_release.mjs --audit-only` anytime to verify live releases are clean without changing anything.
 
 ## UI Mockups Rule

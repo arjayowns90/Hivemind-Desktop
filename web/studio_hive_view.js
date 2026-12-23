@@ -30,12 +30,12 @@ export function studioBarHtml({ sub = "graph", enabled = false, departments = []
   return `<div class="hs-seg" role="tablist" aria-label="Studio view">${seg}</div>${chips}<span class="hs-bar-sp"></span>`
     + (macro ? `<input type="search" class="hs-search" data-keep="studio-filter" data-studio-query placeholder="Filter rooms…" aria-label="Filter rooms" value="${esc(query)}" spellcheck="false" autocomplete="off">` : "")
     + (enabled ? `<button type="button" class="btn sm" data-studio-add>+ Add Dept</button>` : "")
-    + `<button type="button" class="btn sm" data-studio-setup>⚙ Studio Setup</button>`;
+    + `<button type="button" class="btn sm" data-studio-wizard data-tip="Guided Creator — start a new project step by step" aria-label="Guided Creator">✨<span> Guided Creator</span></button><button type="button" class="btn sm" data-studio-setup>⚙ Studio Setup</button>`;
 }
 
 export function enablePromptHtml({ projectName = "", busy = false } = {}) {
-  if (!projectName) return `<div class="hs-prompt" data-studio-off><div class="hs-prompt-ico" aria-hidden="true">⬢</div><h2>Open a project to use Hive Studio</h2><p>Studio gives one project its own departments. Pick a project in the sidebar first.</p></div>`;
-  return `<div class="hs-prompt" data-studio-off><div class="hs-prompt-ico" aria-hidden="true">⬢</div><h2>Hive Studio is off for ${esc(projectName)}</h2><p>Split this project into departments. Each one gets its own Lead bee, folders and memory, and the Queen hands work to the right one. Your chats and bees keep working as they do now.</p><div class="hs-prompt-acts"><button type="button" class="btn primary" data-studio-enable${busy ? " disabled" : ""}>${busy ? "Turning on…" : "Enable Hive Studio"}</button><button type="button" class="btn" data-studio-setup>Look at the setup first</button></div></div>`;
+  if (!projectName) return `<div class="hs-prompt" data-studio-off><div class="hs-prompt-ico" aria-hidden="true">⬢</div><h2>Open a project to use Hive Studio</h2><p>Studio gives one project its own departments. Pick a project in the sidebar, or create a new one step by step.</p><div class="hs-prompt-acts"><button type="button" class="btn primary" data-studio-wizard>✨ Guided Creator</button></div></div>`;
+  return `<div class="hs-prompt" data-studio-off><div class="hs-prompt-ico" aria-hidden="true">⬢</div><h2>Hive Studio is off for ${esc(projectName)}</h2><p>Split this project into departments. Each one gets its own Lead bee, folders and memory, and the Queen hands work to the right one. Your chats and bees keep working as they do now.</p><div class="hs-prompt-acts"><button type="button" class="btn primary" data-studio-enable${busy ? " disabled" : ""}>${busy ? "Turning on…" : "Enable Hive Studio"}</button><button type="button" class="btn" data-studio-setup>Look at the setup first</button><button type="button" class="btn" data-studio-wizard>✨ Guided Creator</button></div></div>`;
 }
 
 // ------------------------------------------------------------------------------------------------ macro geometry
@@ -317,6 +317,7 @@ export function createStudioTab(root, deps) {
     const at = (sel) => { const el = e.target.closest(sel); return el && bar.contains(el) ? el : null; }; const s = at("button[data-studio-sub]"); if (s) { setSub(s.dataset.studioSub); return; }
     const f = at("[data-studio-filter]"); if (f) { filter = f.dataset.studioFilter; render(); return; }
     if (at("[data-studio-add]")) { deps.openSetup({ add: true }); return; }
+    if (at("[data-studio-wizard]")) { deps.openWizard?.(); return; }
     if (at("[data-studio-setup]")) deps.openSetup({});
   });
   view.addEventListener("input", (e) => { if (council.onInput(e)) return; if (e.target.matches("[data-mem-text]")) memText = e.target.value; });
@@ -333,6 +334,7 @@ export function createStudioTab(root, deps) {
     const room = at("[data-room]"); if (room) { enter(room.dataset.room); return; }
     if (at("[data-hs-back]")) { const from = deptId; deptId = null; render(); [...view.querySelectorAll("[data-room]")].find((b) => b.dataset.room === from)?.focus({ preventScroll: true }); return; }
     if (at("[data-studio-enable]")) { enable(); return; }
+    if (at("[data-studio-wizard]")) { deps.openWizard?.(); return; }
     if (at("[data-studio-setup]")) { deps.openSetup({}); return; }
     if (at("[data-studio-clear]")) { filter = "all"; query = ""; render(); return; }
     const z = at("[data-hs-zoom]"); if (z) { if (z.dataset.hsZoom === "fit") { cam.fit = true; applyCam(); } else zoomBy(z.dataset.hsZoom === "+" ? 1.2 : 1 / 1.2); return; }

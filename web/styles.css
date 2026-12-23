@@ -3231,11 +3231,16 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
    itself is inset 7 px: the header is always wider than its chats and visibly frames them. Icon rail (<= 84 px) and
    horizontal strips keep their own look. */
 .dock-pane:not([data-orient="horizontal"]) #threadList { isolation: isolate; --grp-bg: color-mix(in srgb, var(--surface) 62%, transparent); --grp-line: var(--line); --grp-div: color-mix(in srgb, var(--line) 70%, transparent); }
+/* v2.7.0: with four buttons, a narrow sidebar uses slimmer icon buttons so "New chat" is never cut off */
+@container sb (min-width: 151px) and (max-width: 209px) {
+  .dock-pane:not([data-orient="horizontal"]) #threadTop#threadTop { gap: 3px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop#threadTop .sb-import { width: 23px; }
+}
 /* v1.3.0: lock consistent pill heights, vertical padding, border-radius, font-size and gap across ALL normal
    Projects & Threads sidebar widths (> 150 px) so resizing between ~210–340 px never shifts pill shapes. */
 @container sb (min-width: 151px) {
   .dock-pane:not([data-orient="horizontal"]) #threadTop { gap: 4px; }
-  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-new { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; gap: 6px; }
+  .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-new { height: 28px; padding: 0 6px; border-radius: 8px; font-size: 12.5px; gap: 5px; } /* v2.7.0: room for the ✨ button beside a full "New chat" */
   .dock-pane:not([data-orient="horizontal"]) #threadTop .sb-import { width: 28px; height: 28px; border-radius: 8px; }
   .dock-pane:not([data-orient="horizontal"]) #threadList li.proj-group { height: 26px; min-height: 26px; padding: 0 6px 0 8px; border-radius: 6px; font-size: 12.5px; line-height: 1; gap: 5px; }
   .dock-pane:not([data-orient="horizontal"]) #threadList li[data-id] { height: 28px; min-height: 28px; padding: 0 9px; border-radius: 6px; font-size: 12.5px; line-height: 1; gap: 7px; }
@@ -3274,6 +3279,7 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
    does not fit (e.g. the opened timer panel in a very short pane), so scrolling comes back instead of clipping. */
 .dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"], [data-panel="metrics"])[data-density]),
 .dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"], [data-panel="metrics"])) { overflow: hidden !important; scrollbar-gutter: auto; }
+.dock-pane > .dock-body.scroll:has(> .dpanel:is([data-panel="charts"], [data-panel="models"], [data-panel="protocol"], [data-panel="metrics"])[data-density][data-dd-scroll]) { overflow-x: hidden !important; overflow-y: auto !important; }
 .dock-pane > .dock-body > .dpanel.dd-measure { min-height: 0 !important; }
 
 /* LIVE USAGE: normal = both bar charts, slimmed to fit the default dock; compact = tighter bars (side-by-side when >= 260 px
@@ -4246,8 +4252,9 @@ body[data-tab="browser"] .ql-host.ah-cell.ah-open > .ah-strip { display: none; }
    nothing here sets backdrop-filter / will-change (GPU-09) and every scroller is vertical only (MNU-08). */
 #view-board { --hs-bg: #111317; --hs-card: #181b20; --hs-line: rgba(255,255,255,.09); }
 body[data-palette="light"] #view-board { --hs-bg: var(--bg); --hs-card: var(--panel); --hs-line: var(--line); }
-.hs-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 7px 10px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+.hs-bar { container: hsbar / inline-size; flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 7px 10px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
 .hs-bar-sp { flex: 1 1 0; min-width: 0; }
+@container hsbar (max-width: 860px) { .hs-bar [data-studio-wizard] span { display: none; } } /* v2.7.0: the bar stays one row in a narrow pane */
 .hs-seg, .hs-filters { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; }
 .hs-seg button, .hs-filters button { border: 0; background: none; border-radius: 6px; padding: 3px 11px; font-size: 12px; line-height: 18px; color: var(--text-2); white-space: nowrap; }
 .hs-seg button:hover, .hs-filters button:hover { color: var(--text); }
@@ -4424,6 +4431,62 @@ button.hs-chip:hover { border-color: var(--accent-border); color: var(--text); }
 .dock-pane .dpanel[data-panel="bees"][data-density="ultrathin"] .bz-scroll { display: none; } .bz-st-studio { color: var(--accent); }
 .kb-pill.kb-dept { color: var(--dc); border-color: color-mix(in srgb, var(--dc) 45%, transparent); background: color-mix(in srgb, var(--dc) 10%, transparent); }
 :is(.hs-pollen ul, .hs-insp-b, .hs-log, .hs-clist, .hs-cmain, .hs-files, .hs-rows, .hs-icongrid, .hs-mbody, .hs-prompt) { scrollbar-width: none; }
+
+/* ---------------------------------------------------------------- v2.7.0 ✨ Guided Project Creator (same family as Studio Setup) */
+.modal.pw { display: flex; flex-direction: column; position: relative; width: min(1000px, 94vw); height: min(800px, 90vh); outline: 0; }
+.pw :is(button, input, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pw-head { flex: none; display: flex; align-items: center; gap: 20px; padding: 13px 20px; border-bottom: 1px solid var(--line-soft); }
+.pw-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
+.pw-steps { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.pw-steps li { display: flex; align-items: center; gap: 6px; }
+.pw-steps span { display: grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 50%; font-size: 11px; }
+.pw-steps svg { width: 12px; height: 12px; stroke-width: 2.5; }
+.pw-steps .on { color: var(--text); font-weight: 600; } .pw-steps .on span { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.pw-steps .done { color: var(--text-2); } .pw-steps .done span { border-color: var(--accent-border); color: var(--accent); }
+.pw-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 18px 20px; }
+.pw-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 11px 20px; border-top: 1px solid var(--line-soft); }
+.pw-msg { flex: 1 1 0; min-width: 0; text-align: right; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; } .pw-msg.err { color: #f87171; }
+.pw-note { margin: 8px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.pw-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-height: 100%; }
+.pw-type { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 7px; padding: 22px 26px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; }
+.pw-type svg { width: 44px; height: 44px; margin-bottom: 6px; color: var(--accent); stroke-width: 1.2; }
+.pw-type b { font-size: 17px; } .pw-type span { color: var(--text-2); } .pw-type em { font-style: normal; font-size: 12px; color: var(--muted); }
+.pw-type:hover { border-color: var(--accent-border); } .pw-type.on { border-color: var(--accent); background: var(--accent-soft); }
+.pw-two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px 16px; }
+.pw textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); line-height: 1.45; resize: vertical; outline: 0; }
+.pw-pitch { margin-top: 12px; }
+.pw-field { min-width: 0; margin: 14px 0 0; padding: 0; border: 0; } .pw-field legend { padding: 0; margin-bottom: 6px; font-size: 12px; color: var(--text-2); } .pw-field small { color: var(--muted); }
+.pw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pw-chip { padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12.5px; line-height: 18px; color: var(--text-2); }
+.pw-chip:hover { border-color: var(--accent-border); color: var(--text); } .pw-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.pw-own { width: 170px; height: 28px; padding: 0 11px; border: 1px dashed var(--line); border-radius: 999px; background: none; font-size: 12.5px; outline: 0; }
+.pw-ask { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+.pw-askhead { display: flex; align-items: center; gap: 14px; } .pw-askhead > div { flex: 1 1 0; min-width: 0; } .pw-askhead b { display: block; } .pw-askhead span { font-size: 12px; color: var(--muted); }
+.pw-q { margin-top: 12px; } .pw-q > b { display: block; margin-bottom: 6px; font-size: 12.5px; }
+.pw-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.pw-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; } .pw-card.ok { border-color: var(--accent); }
+.pw-pic { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; aspect-ratio: 16 / 9; padding: 0; border: 0; border-bottom: 1px solid var(--line-soft); background: var(--bg); color: var(--muted); font-size: 12px; text-align: center; overflow: hidden; }
+.pw-pic span { padding: 0 14px; } .pw-pic img { width: 100%; height: 100%; object-fit: cover; } button.pw-pic { cursor: zoom-in; }
+.pw-ph { width: 40px; height: 40px; stroke-width: 1; }
+.pw-cbody { display: flex; flex-direction: column; flex: 1 1 auto; gap: 6px; padding: 11px 12px 12px; } .pw-cbody small { color: var(--muted); font-size: 11px; }
+.pw-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.pw-yes.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.pw-tweak { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.pw-spin { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: pw-spin 0.9s linear infinite; }
+@keyframes pw-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pw-spin { animation: none; } }
+.pw-build { max-width: 520px; margin: 8vh auto 0; } .pw-build h3 { margin: 0 0 16px; font-size: 18px; overflow-wrap: anywhere; } .pw-build ul { margin: 0 0 16px; padding: 0; list-style: none; }
+.pw-build li { display: flex; align-items: center; gap: 12px; padding: 8px 0; } .pw-dot { width: 8px; height: 8px; margin: 5px; border-radius: 50%; background: var(--line); }
+.pw-donehead { display: flex; align-items: center; gap: 14px; } .pw-donehead > span { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); } .pw-donehead svg { width: 24px; height: 24px; stroke-width: 2.2; }
+.pw-donehead h3 { margin: 0 0 2px; font-size: 18px; overflow-wrap: anywhere; } .pw code { font: 11.5px/1.5 var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
+.pw-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 18px 0; border: 1px solid var(--line-soft); border-radius: 10px; }
+.pw-facts > div { padding: 10px 14px; } .pw-facts > div + div { border-left: 1px solid var(--line-soft); } .pw-facts b { display: block; font-size: 19px; color: var(--accent); } .pw-facts span { font-size: 12px; color: var(--muted); }
+.pw-thumbs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; } .pw-thumbs figure { margin: 0; } .pw-thumbs figcaption { margin-top: 5px; font-size: 12px; color: var(--text-2); }
+.pw-thumbs button { display: block; width: 100%; aspect-ratio: 16 / 9; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); overflow: hidden; cursor: zoom-in; } .pw-thumbs img { width: 100%; height: 100%; object-fit: cover; }
+.pw-depts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
+.pw-depts li { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.3fr); align-items: baseline; gap: 6px; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 12.5px; }
+.pw-zoom { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 18px; background: rgba(8, 10, 14, .94); cursor: zoom-out; } .pw-zoom img { max-width: 100%; max-height: 100%; min-height: 0; border-radius: 8px; object-fit: contain; } .pw-zoom .hs-x { position: absolute; top: 12px; right: 12px; background: var(--panel); }
+@media (max-width: 760px) { .pw-two, .pw-cards, .pw-types, .pw-depts, .pw-thumbs { grid-template-columns: minmax(0, 1fr); } .pw-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pw-steps li:not(.on) { font-size: 0; gap: 0; } }
 
 /* === v2.0.0 modules === */
 /* GPU-safe: no backdrop-filter, no will-change, no universal transitions, no horizontal scroll containers.

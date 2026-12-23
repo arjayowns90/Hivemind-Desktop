@@ -78,11 +78,11 @@ export function classifyBackupName(name) {
 
 // ------------------------------------------------------------------------------------------------ DAT-10 grammar
 /** Owned managed attachments (the only files attachment GC may ever move). */
-export const OWNED_ATTACHMENT_RE = /^(?:img|imp|gen|brw)_[\w-]{1,80}\.(?:png|jpg|gif|webp)$/;
+export const OWNED_ATTACHMENT_RE = /^(?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png|jpg|gif|webp)$/;
 /** Same shape as the GET /api/attachments/<file> route. */
 export const ATTACHMENT_URL_RE = /\/api\/attachments\/([\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
 /** Bare owned file names (paths in bee output / prompts) also count as references: a superset is always safer. */
-const OWNED_NAME_SCAN_RE = /(?<![\w-])((?:img|imp|gen|brw)_[\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
+const OWNED_NAME_SCAN_RE = /(?<![\w-])((?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
 /** Temp files our own atomic writers leave behind (state_store, backup_sync, chat import). */
 export const OWNED_TMP_RES = Object.freeze([/\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^hivemind\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/]);
 const UPDATE_DIR_RE = /^upd-(\d+)\.(\d+)\.(\d+)(?:[-+][\w.]+)?-[\w]{6}$/;
@@ -372,7 +372,7 @@ async function scanTablePayloads(db, table, keyCol, valCol, refs, tick) {
 /** Any managed media name in a Honey Climb row: links and bare owned names, with audio / video extensions too. */
 const CLIMB_MEDIA_RES = Object.freeze([
   /\/api\/attachments\/([\w-]{1,80}\.\w{2,5})(?!\w)/g,
-  /(?<![\w-])((?:img|imp|gen|brw|aud|vid)_[\w-]{1,80}\.\w{2,5})(?!\w)/g,
+  /(?<![\w-])((?:img|imp|gen|brw|wiz|aud|vid)_[\w-]{1,80}\.\w{2,5})(?!\w)/g,
 ]);
 const CLIMB_REF_COLUMNS = Object.freeze({
   hill_runs: Object.freeze(["spec_json", "baseline_json", "best_json"]),

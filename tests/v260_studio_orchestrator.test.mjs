@@ -131,6 +131,22 @@ async function makeHive({ script = happyScript(), workspace = "isolated_worktree
   return h;
 }
 
+// ==================================================================================================== v2.6.2 permission cards (WRK-21)
+describe("v2.6.2 a Studio job and permission cards", () => {
+  const QUEEN = (o, h) => `REPLY_TO_USER:\nOn it.\n\n${json("DEPT_DISPATCH", { departments: [{ dept: "UI", brief: "Do the UI part" }] })}\n\n${json("PERMISSION_REQUESTS", [{ kind: "web_search", label: "Search the web" }])}`;
+  const card = (h) => h.store.getMessages(h.tid).find((m) => m.meta?.permission);
+  test("a started job: Allow only grants, no second job is queued, and the chat is told when the final review ends", async () => {
+    const h = await makeHive({ script: happyScript({ over: { queen: QUEEN } }) }); await h.say("build it"); await h.job();
+    const r = await h.orch.respondPermission(h.tid, card(h).id, "once"); assert.equal(r.retried, false); assert.equal((h.orch.messageQueues.get(h.tid) || []).length, 0);
+    await h.finish(); assert.equal(h.runners.log.filter((x) => x.kind === "queen").length, 1); assert.equal(h.hive.studio.jobs(h.pid).length, 1);
+    await until(() => h.runners.log.some((x) => x.kind === "queen_review") && h.events.filter((e) => e.type === "orchestrator" && e.data.threadId === h.tid).at(-1)?.data.phase === "queen_idle", "queen_idle after the Studio review", 5000);
+  });
+  test("a job that could not start keeps the retry", async () => {
+    const h = await makeHive({ script: happyScript({ over: { queen: QUEEN } }) }); h.orch.startStudioJob = () => ({ ok: false, reason: "test" });
+    await h.say("build it"); assert.equal(card(h).meta.permission.retry.text, "build it");
+  });
+});
+
 // ==================================================================================================== pickLead
 describe("pickLead", () => {
   const usage = (fiveHPct, extra = {}) => ({ weeklyPct: 10, fiveHPct, weeklyResetsAt: Date.now() + 86_400_000, fiveHResetsAt: Date.now() + 3_600_000, ...extra });

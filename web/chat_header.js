@@ -46,7 +46,7 @@ export function projectPillState({ thread = null, projects = [], activeProjectId
       return { label: own.name, muted: false, imported: true, projectId: own.id, tip: "Switch project" };
     }
     if (!own) {
-      return { label: "No project", muted: true, imported: false, projectId: null, tip: "Standalone chat — not in a project folder. Click to switch project." };
+      return { label: "No project", muted: true, imported: false, projectId: null, tip: "Standalone chat — not in a project folder. Click to link it to a project." };
     }
     return { label: own.name, muted: false, imported: false, projectId: own.id, tip: "Switch project" };
   }

@@ -60,6 +60,7 @@ import { createPasswordVault } from "./password_vault.mjs";
 import { createEncryptedBackup, inspectEncryptedBackup, stageEncryptedRestore, applyStagedRestore, publishSyncForDataDir, syncStatusForDataDir } from "./backup_sync.mjs"; // v2.0 Pass 1B
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
+import { createProjectWizardService } from "./project_wizard.mjs";
 import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
 import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
 import { createV2Router, PLUGIN_FRAME_CSP } from "./v2_routes.mjs";
@@ -802,12 +803,12 @@ export async function startServer({
     try { openai = openai || keystore.status().hasOpenAiKey === true; } catch { /* key store unreadable: env only */ }
     return { openai, gemini: Boolean(envKey("GEMINI_API_KEY", "GOOGLE_API_KEY")) };
   };
-  const generateImage = async ({ optionId, prompt }) => {
+  const generateImage = async ({ optionId, prompt, signal = null }) => {
     let key = null;
     if (optionId === "openai_image") { try { key = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { key = null; } key = key || envKey("OPENAI_API_KEY"); }
     else if (optionId === "gemini_image") key = envKey("GEMINI_API_KEY", "GOOGLE_API_KEY");
-    const r = await generateImageViaApi({ optionId, prompt, key, ...(imageFetch ? { fetchImpl: imageFetch } : {}) });
-    if (!r.ok) return r;
+    const r = await generateImageViaApi({ optionId, prompt, key, signal, ...(imageFetch ? { fetchImpl: imageFetch } : {}) });
+    if (!r.ok) return r; // a cancelled call ends here too, so nothing is saved
     const ext = IMAGE_TYPES[r.mime] || ".png";
     const file = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}${ext}`;
     fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
@@ -1553,8 +1554,13 @@ export async function startServer({
       return true;
     },
   };
+  // v2.7.0 Guided Project Creator: concept images, follow-up questions and the project scaffold (all user clicks)
+  const wizard = createProjectWizardService({
+    store, dataDir, orchestrator: () => orchestrator, studio: () => hive.studio, generateImage, imageKeys: capabilityKeys,
+    saveUpload: (list) => saveMessageAttachments(list, dataDir), ...(homeDir ? { home: homeDir } : {}),
+  });
   const v2 = createV2Router({
-    dataDir, store, send, readBody, cliLock, hive, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    dataDir, store, send, readBody, cliLock, hive, wizard, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
     accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
     pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
     getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options

@@ -870,10 +870,12 @@
     if (lostBar()) { scanGap = SCAN_MIN_MS; if (!scanTimer) scheduleScan(); return; }
     if (scanTimer) return;
     if (observerMode === "youtube") { scheduleScan(); return; }
-    const seen = new Set(); let moved = false; // one look per element; a flood bigger than that just counts as a change
+    // one look per element and kind of change; a flood bigger than MAX_CHECKED just counts as a change
+    const seen = { childList: new Set(), attributes: new Set() }; let moved = false;
     for (const m of mutations) {
-      if (m.type === "childList" && m.target !== document.body && m.target !== document.documentElement) { if (seen.has(m.target)) continue; seen.add(m.target); }
-      if (seen.size > MAX_CHECKED || movesBars(m)) { moved = true; break; }
+      const kind = seen[m.type];
+      if (kind && m.target !== document.body && m.target !== document.documentElement) { if (kind.has(m.target)) continue; kind.add(m.target); }
+      if (kind?.size > MAX_CHECKED || movesBars(m)) { moved = true; break; }
     }
     if (!moved) return;
     const wait = Math.max(SCAN_MIN_MS, scanGap - (performance.now() - lastScanAt));

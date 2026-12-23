@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-17).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-22).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking"],
 };
 
 /** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
@@ -268,5 +268,32 @@ export async function run(ctx) {
     }
   } catch (e) { qfb.push(`server/router.mjs: WRK-19 self-test failed: ${e?.message || e}`); }
   out.push(verdict("workers:queen-slot-and-native-fallback", qfb));
+
+  // WRK-21 (v2.6.2): a permission card of a turn that already runs only grants
+  const grant = []; const code = stripJsComments(orch);
+  if (!/const noResend = \(o\) => \(\{ text: "", options: retryOptions\(o\) \}\);/.test(code)) grant.push(`${ORCH}: noResend() must carry no text`);
+  if (!/parsed\.permissionRequests\], willDispatch \? noResend\(options\) : \{ text: originalText,/.test(code)) grant.push(`${ORCH}: a turn that dispatches bees must offer its cards with noResend()`);
+  if (!/ask\(r\.ok \? noResend\(\) : resend\)/.test(methodBody(code, "dispatchStudio"))) grant.push(`${ORCH}: a started Studio job must offer its cards with noResend()`);
+  const fin = methodBody(code, "finish");
+  if (!/const cardRetry = started \? noResend\(retry\?\.options\) : retry;/.test(fin) || /this\.offerPermissions\([^\n]*, retry\);/.test(fin)) grant.push(`${ORCH}: finish() must offer its cards with cardRetry (nothing is re-sent once a bee ran)`);
+  if (!/if \(perm\.retry\?\.text\)/.test(methodBody(code, "respondPermission"))) grant.push(`${ORCH}: respondPermission() may only re-send a retry that has text`);
+  // v2.7.0: an approved Request Review plan runs its request, so its cards and its queued retry must not send it again
+  const decide = methodBody(code, "decideTurn"); const only = methodBody(code, "grantOnly");
+  if (!/if \(r\.ok\) this\.grantOnly\(threadId, plan\);/.test(decide) || !/\n\s*this\.grantOnly\(threadId, plan\);\s*if \(!plan\.items\.length\)/.test(decide) || decide.indexOf("this.grantOnly(") < decide.indexOf('decision === "reject") return')) grant.push(`${ORCH}: decideTurn() must call grantOnly() for an approved plan and a started Studio job, never for a rejected plan or a job that did not start`);
+  if (!/perm\.retry\?\.text !== text/.test(only) || !/retry: noResend\(perm\.retry\.options\)/.test(only) || !/q\.meta\?\.permissionRetry && q\.prompt === text/.test(only)) grant.push(`${ORCH}: grantOnly() must strip open cards and drop queued retries of exactly this request`);
+  if (!/q\.options\?\.webSearch === true\)\) this\.webOnce\.add\(threadId\)/.test(only)) grant.push(`${ORCH}: grantOnly() must keep an "Allow once" for web search`);
+  if (!/resendText: originalText/.test(code)) grant.push(`${ORCH}: a paused plan must remember the text its cards would send`);
+  out.push(verdict("workers:permission-grant-only", grant));
+
+  // WRK-22 (v2.6.2): the thinking indicator ends with the Queen's own run
+  const idle = [];
+  if (!/!this\.threadQueens\.get\(threadId\)\?\.size\) this\.emit\("orchestrator", \{ threadId, phase: "queen_idle" \}\)/.test(methodBody(code, "queenIdle"))) idle.push(`${ORCH}: queenIdle() must stay silent while a Queen / Direct run is live`);
+  if (!/^\s*\{?\s*this\.queenIdle\(threadId\);/.test(methodBody(code, "runWorkers"))) idle.push(`${ORCH}: runWorkers() must start with queenIdle()`);
+  if ((code.match(/\.finally\(\(\) => this\.queenIdle\(threadId\)\)/g) || []).length < 2) idle.push(`${ORCH}: failure reviews and the Studio review must end with queenIdle()`);
+  if (!/if \(d\.phase === "done" \|\| d\.phase === "queen_idle"\) clearThinking\(d\.threadId\)/.test(app)) idle.push("web/app.js: queen_idle must clear the thinking indicator");
+  if (!/S\.busy\.delete\(d\.threadId\); if \(S\.thinking\.has\(d\.threadId\)\) \{ clearThinking\(d\.threadId\);/.test(app)) idle.push("web/app.js: a thread that is no longer busy must not keep the thinking indicator");
+  if (/\bsetThinking\(/.test(app) && !/function setThinking\(/.test(app)) idle.push("web/app.js: setThinking() is used but not defined");
+  if (!/Date\.now\(\) - lastEventAt >= ALIVE_EVENT_MS/.test(ctx.text("server/runners.mjs") || "")) idle.push("server/runners.mjs: event-less stream lines must send a throttled alive event");
+  out.push(verdict("workers:queen-idle-clears-thinking", idle));
   return out;
 }

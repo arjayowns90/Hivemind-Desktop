@@ -158,6 +158,8 @@ export async function run(ctx) {
   if (!/dismissOpen: \(\) => dismissActiveModal\(\)/.test(app) || !/^\s+dismissOpen\(\);/m.test(ctx.text("web/chat_import_modal.js") || "")) own.push("web/app.js: Import chats must end the open dialog before it takes #modalBack");
   if (!/dismissHosted: \(\) => dismissHostedModal\(\)/.test(app) || (setJs.match(/^\s+dismissHosted\(\);/gm) || []).length < 2) own.push("web/settings_modal.js: Settings must call dismissHosted() when it opens and closes");
   if (!/session\.live\(\)/.test(setup) || !/live: \(\) => el\.isConnected && !back\.hidden/.test(setup)) own.push("web/studio_setup.js: a stale session (element gone) must never be reused");
+  const wizard = ctx.text("web/project_wizard.js") || "";
+  if (!/session\.live\(\)/.test(wizard) || !/live: \(\) => el\.isConnected && !back\.hidden/.test(wizard) || !/= modal\(`<div class="modal pw"/.test(wizard) || !/onDismiss: \(\) => end\(\)/.test(wizard)) own.push("web/project_wizard.js: open through modal(), end the session on dismiss and never reuse a stale one");
   if (!/return el && bar\.contains\(el\) \? el : null/.test(hive)) own.push("web/studio_hive_view.js: the bar's click handler must ignore closest() matches outside the bar");
   for (const { rel } of ctx.list({ under: "web", ext: ".js" })) if (!["web/app.js", "web/settings_modal.js", "web/chat_import_modal.js"].includes(rel) && /(?:getElementById\("modalBack"\)|\$\("#modalBack"\))\.innerHTML\s*=/.test(ctx.text(rel) || "")) own.push(`${rel}: open dialogs through modal(), never by writing #modalBack`);
   out.push(verdict("menus_overlays:modal-back-one-owner", own));
@@ -168,6 +170,7 @@ export async function run(ctx) {
   if (!/o\.onToggle\?\.\(st\.open\)/.test(bridge) || !/dockDensity\?\.refresh\("charts"\)/.test(app)) led.push("web/app.js: opening / closing the Ledger must re-pick the density (onToggle -> dockDensity.refresh)");
   if (!/dataset\.ledgerOpen\)[^\n]*return \["normal", "compact"\]/.test(app)) led.push("web/app.js: no ultrathin LIVE USAGE while the Ledger is open");
   if (!/\[data-ledger-open="1"\]\) \{ overflow-x: hidden !important; overflow-y: auto !important; \}/.test(plainCss) || !/\[data-ledger-open="1"\] :is\(\.u-exp, \.u-min\) \{ display: none !important; \}/.test(plainCss)) led.push("web/styles.css: an open Ledger must replace the bars and scroll in the pane body");
+  if (!/\[data-density\]\[data-dd-scroll\]\) \{ overflow-x: hidden !important; overflow-y: auto !important; \}/.test(plainCss)) led.push("web/styles.css: data-dd-scroll (nothing fits) must let the pane body scroll up / down");
   out.push(verdict("menus_overlays:opened-panel-view-shows", led));
   return out;
 }

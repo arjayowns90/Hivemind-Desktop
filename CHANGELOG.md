@@ -2,6 +2,19 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.7.0
+
+**✨ Guided Project Creator, plus Permission, Project Linking & Thinking Indicator Fixes**
+- **✨ Guided Project Creator (`server/project_wizard.mjs`, `web/project_wizard.js`):** Turn an idea into a ready project in five steps. Open it from the ✨ button above the chat list or **`✨ Guided Creator`** in the Studio tab, pick **Game**, **Desktop App**, **Web App** or **Custom**, click through the design choices, and optionally let an AI ask 3 to 4 follow-up questions.
+- **Concept art you approve:** Each project type has three picture slots with **Generate**, **✓ Yeah**, **↻ Reroll**, **✎ Tweak** and **📎 Upload Image**. Pictures come from your Gemini sign-in through Antigravity, or from a Gemini / OpenAI image key when that is set up; the dialog names every service that may be used, in order, and closing it cancels a running picture. A Gemini seat on SAVE is used only after you say yes. You can continue with any number of pictures, including none.
+- **A project that is ready to start:** The creator makes the folders, saves approved pictures in `docs/references/`, writes `docs/DESIGN_BIBLE.md`, `docs/VISUAL_TARGETS.md`, a three-wave `planned.md`, `README.md` and `.gitignore`, makes a first local git commit (never pushed), turns on Hive Studio and gives every department its folders. It then stops on a summary; no AI starts until you ask.
+- **Folder and image safety (`DAT-11`):** New projects are refused in drive roots, system, AppData and credential folders, Hivemind's own data folder, any folder that already has files and any folder that already is a project. Only real images from Hivemind's own attachments can be copied into a project.
+- **Allow no longer sends your request twice (`WRK-21`):** Approving a permission card on a turn whose bees or Studio job already started used to put the same prompt in the queue again. Allow now only grants access there. The same goes for a **Request Review** plan once you approve it, whether you click Allow before or after Approve; a rejected plan keeps its retry. A request that was blocked before anything started is still sent again after you allow it. "Allow once" for web search on a running turn covers your next message, and a Start Work run that waited on the card continues.
+- **Link a standalone chat to a project (`CTX-04`):** The top-bar project menu now says **`Link this chat to a project`** for a chat outside every project. Picking a project moves that chat in place and keeps it open. **`+ Add project…`** (and the sidebar button) offers **`Link current chat to this project`**, ticked by default. Project chats and imported chats still just switch projects and are never moved.
+- **`Queen Bee is thinking` ends when she is done (`WRK-22`):** The indicator now clears as soon as bees take over or a Studio review ends, and comes back only for a new Queen run, showing "reviewing worker results" for the whole review. Google Claude and Gemini bees running a long tool no longer look idle. **Regenerate** works again (it called a missing function).
+- **Polish (`MNU-11`, `BRW-12`):** Sidebar panels scroll instead of clipping when even the tightest density does not fit, and the page-bar watcher looks at no more than 200 elements per burst of attribute changes.
+- **README gallery & release gate (`WRK-20`):** Refreshed the five Studio screenshots in the GitHub README, and releases are now blocked when the gallery is missing the current feature series or a referenced screenshot.
+
 ## v2.6.1
 
 **Studio Setup, Usage Ledger, YouTube Fullscreen & Browser Page Speed Fixes**
