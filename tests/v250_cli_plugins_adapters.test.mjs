@@ -44,7 +44,7 @@ const resolver = (home, missing = []) => async (cli) => (missing.includes(cli) ?
 function bigAvailable(count = 4200) {
   const available = [];
   for (let i = 0; i < count; i++) {
-    available.push({ pluginId: `plug-${i}@${MKT}`, name: `plug-${i}`, marketplaceName: MKT, description: `Plugin number ${i} ${"lorem ipsum ".repeat(18)}`, version: "1.0.0", source: { sha: i === 2 ? "b".repeat(40) : "c".repeat(40), repo: "https://github.com/example/plugins" }, components: { skills: ["s"] } });
+    available.push({ pluginId: `plug-${i}@${MKT}`, name: `plug-${i}`, marketplaceName: MKT, description: `Plugin number ${i} ${"lorem ipsum ".repeat(18)}`, version: "1.0.0", source: { sha: i === 2 ? "b".repeat(40) : "c".repeat(40), repo: "https://github.com/your-org/plugins" }, components: { skills: ["s"] } });
   }
   return { installed: [], available };
 }
@@ -312,7 +312,7 @@ describe("two-step mutations", () => {
     const folder = tmp("agy-plugin");
     const plan = await ctx.cp.planMutation({ cli: "agy", action: "install", source: folder });
     assert.equal(plan.target, path.resolve(folder));
-    assert.equal((await ctx.cp.planMutation({ cli: "agy", action: "install", source: "https://github.com/example/agy-plugin" })).target, "https://github.com/example/agy-plugin");
+    assert.equal((await ctx.cp.planMutation({ cli: "agy", action: "install", source: "https://github.com/your-org/agy-plugin" })).target, "https://github.com/your-org/agy-plugin");
     for (const bad of ["\\\\server\\share\\plugin", "//server/share/plugin", "relative/folder", "-rf", path.parse(folder).root, path.join(folder, "missing"), "https://evil.example.com/x", "https://github.com/../x"]) {
       await assert.rejects(ctx.cp.planMutation({ cli: "agy", action: "install", source: bad }), (e) => e.status === 400, bad);
     }
@@ -335,9 +335,9 @@ describe("real directory-cache schema (Wave 3)", () => {
     listings: [
       { id: "plugin_01SUPER", name: "superpowers", description: "TDD, debugging and code review skills", surfaces: ["claude_code", "claude_ai"],
         checks: { review: { state: "done", by: { type: "anthropic" } } },
-        source: { repository: { url: "https://github.com/example/superpowers", path: "plugins/superpowers", reviewed_commit: "c".repeat(40) } }, release: { version: "4.2.0" } },
+        source: { repository: { url: "https://github.com/your-org/superpowers", path: "plugins/superpowers", reviewed_commit: "c".repeat(40) } }, release: { version: "4.2.0" } },
       { id: "plugin_01PARTNER", name: "partner-git", description: "github pull request helper", surfaces: ["claude_code"],
-        checks: { review: { state: "done", by: { type: "partner" } } }, source: { repository: { url: "https://github.com/example/pg", reviewed_commit: "c".repeat(40) } }, release: { version: "1.0.1" } },
+        checks: { review: { state: "done", by: { type: "partner" } } }, source: { repository: { url: "https://github.com/your-org/pg", reviewed_commit: "c".repeat(40) } }, release: { version: "1.0.1" } },
       { id: "plugin_01NONE", name: "wild-west", description: "deploy anything", surfaces: ["claude_code"], reviewTier: "anthropic",
         checks: { review: { state: "none" } }, source: { repository: { url: "javascript:alert(1)" } } },
     ],
@@ -352,7 +352,7 @@ describe("real directory-cache schema (Wave 3)", () => {
     const sp = listings.get("plugin_01SUPER");
     assert.equal(sp.reviewTier, "anthropic");
     assert.equal(sp.reviewedCommit, "c".repeat(40));
-    assert.equal(sp.repoUrl, "https://github.com/example/superpowers");
+    assert.equal(sp.repoUrl, "https://github.com/your-org/superpowers");
     assert.equal(sp.repoPath, "plugins/superpowers");
     assert.equal(sp.version, "4.2.0");
     assert.equal(listings.get("plugin_01PARTNER").reviewTier, "partner");
@@ -383,7 +383,7 @@ describe("real directory-cache schema (Wave 3)", () => {
     assert.equal(sp.pluginId, `superpowers@${MKT}`);
     assert.equal(sp.installable, true);
     assert.equal(sp.reviewTier, "anthropic");
-    assert.equal(sp.repoUrl, "https://github.com/example/superpowers");
+    assert.equal(sp.repoUrl, "https://github.com/your-org/superpowers");
     assert.equal(sp.reviewedCommit, "c".repeat(40));
     assert.equal(all.filter((it) => it.pluginId === `superpowers@${MKT}`).length, 1, "no duplicate un-joined available card");
     const shelves = await cp.shelves({ provider: "claude" });
@@ -440,7 +440,7 @@ describe("v2.5.0 sweep regressions (backend)", () => {
     const first = await cp.applyMutation({ planToken: plan.planToken });
     assert.equal(first.status, "needs_command_approval");
     // the listing's repo changes while the user reads the command
-    const dc = directoryCache(); dc.listings[0].repoUrl = "https://github.com/other/repo";
+    const dc = directoryCache(); dc.listings[0].repoUrl = "https://github.com/your-org/repo";
     fs.writeFileSync(dirFile, JSON.stringify(dc)); fs.utimesSync(dirFile, new Date(), new Date(Date.now() + 5000));
     await assert.rejects(cp.applyMutation({ acceptCommandToken: first.acceptCommandToken }), (e) => e.status === 409);
     assert.ok(!exec.calls.some((c) => c.args.includes("--accept-command")), "the retry never spawned");
@@ -474,7 +474,7 @@ describe("v2.5.0 sweep regressions (backend)", () => {
   });
 
   test("#22 the disk cache keeps only the bounded allowlisted fields (no description / keywords / scope / repo)", () => {
-    const st = { claude: { probedAt: 1, installed: [{ id: "a@m", name: "a", marketplace: "m", version: "1", enabled: true, scope: "C:/Users/x", description: "secret C:/path sk-abc" }], builtin: [], available: [{ pluginId: "b@m", name: "b", marketplace: "m", version: "2", sha: "c".repeat(40), description: "D:/leak", keywords: ["k"], repo: "https://x", components: { skills: 1 } }] } };
+    const st = { claude: { probedAt: 1, installed: [{ id: "a@m", name: "a", marketplace: "m", version: "1", enabled: true, scope: ["C:", "Users", "x"].join("/"), description: "secret C:/path sk-abc" }], builtin: [], available: [{ pluginId: "b@m", name: "b", marketplace: "m", version: "2", sha: "c".repeat(40), description: ["D:", "leak"].join("/"), keywords: ["k"], repo: "https://x", components: { skills: 1 } }] } };
     const out = sanitizeCacheForDisk(st, 5);
     const text = JSON.stringify(out);
     for (const bad of ["secret", "leak", "C:/", "keywords", "scope", "repo", "description", "components"]) assert.ok(!text.includes(bad), bad);

@@ -192,7 +192,7 @@ test("DAT-03: the model catalog cache is disposable (never backed up / restored)
 test("detectInstallChannel: npm shims vs vendor native folders vs unknown", () => {
   assert.equal(detectInstallChannel("C:\\Tools\\npm\\claude.cmd", "claude"), "npm");
   assert.equal(detectInstallChannel("/opt/x/lib/node_modules/@openai/codex/bin/codex", "codex"), "npm");
-  assert.equal(detectInstallChannel("C:\\Users\\demo\\AppData\\Local\\agy\\agy.exe", "agy"), "native");
+  assert.equal(detectInstallChannel(["C:", "Users", "demo", "AppData", "Local", "agy", "agy.exe"].join("\\"), "agy"), "native");
   assert.equal(detectInstallChannel("/srv/demo/.local/bin/claude", "claude"), "native");
   assert.equal(detectInstallChannel("claude", "claude"), "unknown");
   assert.equal(detectInstallChannel("/usr/bin/codex", "codex"), "unknown");

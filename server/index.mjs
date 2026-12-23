@@ -42,6 +42,7 @@ import { createCliLock, seatToCli } from "./cli_lock.mjs"; // v2.5.0 (V2M-04): O
 import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `agy models` spawner
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
+import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
@@ -340,6 +341,7 @@ export async function startServer({
   keystoreOptions = {},
   voiceFetch = undefined,
   voiceModelOptions = {}, // v1.2.34 { modelsDir, fetchImpl, extractImpl, platform, arch } (tests inject offline fakes)
+  studioOptions = {}, // v2.6.0 { runCheck, runClimb, runBuzz } (tests inject fakes)
   sherpaHost = undefined, // v1.2.34 injectable offline voice worker host (tests)
   edgeSynth = undefined, // v1.2.34 injectable Edge Online synthesizer (tests never hit the network)
   requireAuth = undefined,
@@ -833,7 +835,12 @@ export async function startServer({
     return { updatedAt: Date.now(), providers };
   };
 
+  // v2.6.0: one job registry for Studio / 🍯 Honey Climb / 🐝 Ever-Buzz, plus the Review Council. Jobs that were running when
+  // the app closed are parked before anything can start.
+  const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, emit: (type, data) => broadcast(type, data), getRouterState, getTelemetry: freshTelemetry, ...studioOptions });
+  const jobRegistry = { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount };
   const orchestrator = new Orchestrator({
+    studio: hive.studio, jobRegistry,
     worktrees, checkpoints, generateImage, accountPool: () => accountStore,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     endNow: (reason) => endNow(reason), // v1.2.34: "end now" typed in chat = the END NOW button
@@ -861,6 +868,7 @@ export async function startServer({
     ...guardOptions,
   });
   // v2.1.4: Update with bees working waits for them (or "Restart now"), saves what to resume, then installs + restarts.
+  hive.boot();
   updateGate = createUpdateGate({ orchestrator, store, installer: updateInstaller, emit: (v) => broadcast("update_pending", v) });
 
   // v1.2.8 Live CLI Folder Sync (read-only on the CLI folders; first pass ~1.5 s after startup, after the one-time import).
@@ -891,10 +899,12 @@ export async function startServer({
     // v1.2.24: mark every in-flight Queen/review turn stopped & hold every thread message queue BEFORE killing PIDs,
     // so no turn mid-await between workers and review (or waiting queue) can fire another step.
     const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("protocol end_now") : orchestrator.cancelQueued("protocol end_now");
+    const jobsStopped = jobRegistry.stopAll("end_now"); // v2.6.0: marked stopped right here, so nothing relaunches what killAll() ends
     let killed = []; let killError = null;
     try { killed = await runners.killAll(); } catch (e) { killError = String(e?.message || e); }
     let terminalStopped = false;
     try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
+    await Promise.race([jobsStopped, new Promise((r) => setTimeout(r, 5000).unref?.())]);
     let saveError = null;
     try { store.setProtocol("end_now", reason); } catch (e) { saveError = String(e?.message || e); }
     return { protocol: store.getProtocol(), killed, cancelledQueued, terminalStopped, saveError, killError };
@@ -913,12 +923,14 @@ export async function startServer({
     const active = runners.listRuns ? runners.listRuns().length : 0;
     const queued = orchestrator.workerSlots().queued;
     const busyThreads = orchestrator.busyThreadIds ? orchestrator.busyThreadIds().length : 0;
-    if (!active && !queued && !busyThreads && !terminal.session?.running) return;
+    if (!active && !queued && !busyThreads && !jobRegistry.activeCount() && !terminal.session?.running) return;
     syncKilling = true;
     try {
       const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("antigravity end_now") : orchestrator.cancelQueued("antigravity end_now");
+      const jobsStopped = jobRegistry.stopAll("end_now"); // v2.6.0: before killAll(), see endNow()
       let killed = [];
       try { killed = await runners.killAll(); } catch { /* best effort */ }
+      await Promise.race([jobsStopped, new Promise((r) => setTimeout(r, 5000).unref?.())]);
       let terminalStopped = false;
       try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
       broadcast("sync_end_now", { killed, cancelledQueued, terminalStopped, at: Date.now() });
@@ -1156,6 +1168,7 @@ export async function startServer({
       const busy = () => orchestrator.activeWorkers?.has(wid) || (store.state.workers || []).some((x) => x.id === wid && x.status === "working");
       if ((m === "POST" && r[2] === "merge") || (m === "DELETE" && !r[2])) {
         if (busy()) throw httpErr("this bee is still working in that worktree — wait for it to finish (or stop it) before merging or discarding", 409);
+        if (worktrees.isHeld(wid)) throw httpErr("this branch belongs to an open Studio job. Merge, keep or stop it in the Studio tab", 409); // v2.6.0
       }
       if (m === "POST" && r[2] === "merge") {
         const body = await readBody(req, 16 * 1024); needConfirm(body);
@@ -1253,6 +1266,8 @@ export async function startServer({
       ? ([...(th.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null)
       : cid;
     const cp = targetId ? findCheckpoint(th, targetId) : null;
+    // v2.6.0: a whole-turn Undo would also put back files other people edited meanwhile, so Checkpointed projects never get it
+    if ([cp?.projectId, th.projectId].some((id) => id && hive.studio.isInPlace(store.getProject(id)))) throw httpErr("One-click Undo is off in a Checkpointed project, because it could also put back files you edited yourself. Open the bee in the Bees panel, click \"Review changed files\" and pick what to put back.", 409);
     if (!cp) throw httpErr("unknown checkpoint", 404);
     const root = await repoRoot(cp.root);
     if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase()) throw httpErr("the checkpoint's git repository is no longer available", 409);
@@ -1539,7 +1554,7 @@ export async function startServer({
     },
   };
   const v2 = createV2Router({
-    dataDir, store, send, readBody, cliLock, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    dataDir, store, send, readBody, cliLock, hive, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
     accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
     pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
     getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options
@@ -2164,6 +2179,8 @@ export async function startServer({
         return send(res, 200, { path: abs, name: path.basename(abs), size: buf.length, text: buf.toString("utf8").replace(/^\uFEFF/, "") });
       }
       let mm;
+      // v2.6.0: a department's own thread is written by its Lead only (it is read through the Studio detail endpoint)
+      if (m !== "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)(?:\/|$)/)) && store.getThread(mm[1])?.kind === "dept") return send(res, 409, { error: "This is a department's own thread. Talk to Queen Bee instead." });
       // ---- v1.2.2 thread / project context-menu actions
       // v1.2.6: PATCH /api/threads/:id (same validated fields as /update, plus directModel checked against the live catalog)
       if ((m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/)))) {
@@ -2189,6 +2206,8 @@ export async function startServer({
         const tid = mm[1];
         const activeW = (store.state?.workers || []).some((w) => w?.threadId === tid && (w.status === "working" || w.status === "queued" || w.status === "starting"));
         if (orchestrator.isThreadBusy(tid) || activeW) return send(res, 409, { error: "Stop the running work on this thread before deleting it." });
+        const studioBusy = hive.busyReason({ threadId: tid });
+        if (studioBusy) return send(res, 409, { error: studioBusy });
         const deleted = store.deleteThread(tid);
         // v2.5.2: remove the empty per-thread standalone working folder if unused (non-recursive: never deletes files a chat wrote).
         if (dataDir && /^[\w-]+$/.test(tid)) { try { fs.rmdirSync(path.join(dataDir, "standalone-cwd", tid)); } catch { /* absent or non-empty */ } }
@@ -2199,8 +2218,16 @@ export async function startServer({
         const snapshots = store.getCompactedArchive(mm[1]);
         return send(res, 200, { threadId: mm[1], count: snapshots.length, snapshots });
       }
-      if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) return send(res, 200, store.updateProject(mm[1], await readBody(req)));
-      if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) return send(res, 200, store.removeProject(mm[1]));
+      if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) {
+        const body = await readBody(req);
+        if (body && typeof body === "object" && "studio" in body) return send(res, 400, { error: "Studio settings are changed through /api/v2/studio/config" }); // v2.6.0: it handles a running job
+        return send(res, 200, store.updateProject(mm[1], body));
+      }
+      if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) {
+        const studioBusy = hive.busyReason({ projectId: mm[1] });
+        if (studioBusy) return send(res, 409, { error: studioBusy });
+        return send(res, 200, store.removeProject(mm[1]));
+      }
       // ---- v1.2.2 Context Window Meter & Auto-Compact
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/context$/))) {
         const th = store.getThread(mm[1]);
@@ -2962,6 +2989,7 @@ export async function startServer({
       // ---- v2.2.1 (DAT-02): authenticated bounded flush endpoint called by the desktop shell before process-tree exit
       if (m === "POST" && p === "/api/shutdown") {
         try { hygiene.stop(); } catch { /* v2.4.3: storage hygiene never runs on shutdown */ }
+        void jobRegistry.stopAll("shutdown"); // v2.6.0: parked and saved right here; the shell gives this call 500 ms, so never wait
         try { store.flushHandoffs?.(); } catch { /* best effort */ }
         try { store.flush?.(); } catch { /* best effort */ }
         try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
@@ -3061,6 +3089,8 @@ export async function startServer({
 
   const close = async () => {
     if (closed) return; closed = true;
+    await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
+    hive.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
     clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
@@ -3094,7 +3124,7 @@ export async function startServer({
     await closeP;
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -3112,6 +3142,7 @@ if (isMain) {
     const force = setTimeout(() => process.exit(1), 10_000); // never hang on shutdown
     force.unref();
     try { app.metrics.close(); } catch { /* ignore */ }
+    void app.jobRegistry.stopAll("shutdown"); // v2.6.0: before killAll(), so nothing relaunches
     try { await Promise.race([realRunners.killAll(), new Promise((r) => setTimeout(r, 3000).unref?.())]); } catch { /* ignore */ }
     try { app.store.flush?.(); } catch { /* ignore */ }
     try { await app.close(); } catch { /* ignore */ }

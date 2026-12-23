@@ -3,7 +3,7 @@
 // through the modules' own escaping builders (plus `esc` for anything built here), never uses inline handlers, and never
 // adds a new OS surface or compositor layer (no layer-promoting CSS; panels are plain in-flow DOM).
 import { wireRichChat, wrapCollapsible, escHtml } from "./rich_chat.js";
-import { kanbanBoardHtml, wireKanbanBoard, validateKanbanMove, KANBAN_COLUMNS } from "./kanban_board.js";
+import { kanbanBoardHtml, wireKanbanBoard, deptBadgeColor, validateKanbanMove, KANBAN_COLUMNS } from "./kanban_board.js";
 import { createDiffCommentStore, diffCommentRowHtml, diffCommentComposerHtml, diffCommentBarHtml, wireDiffComments } from "./diff_comments.js";
 import { aggregateUsageEvents, usageLedgerHtml, wireUsageLedger, rangeSinceMs } from "./usage_ledger.js";
 
@@ -79,7 +79,8 @@ const columnLabel = (id) => KANBAN_COLUMNS.find((c) => c.id === String(id || "")
  * Worktree metadata (same fields web/bees_panel.js reads): `hasWorktree` is true only for a live, unmerged, undiscarded
  * isolated worktree, so the board knows when Done can run a real merge vs. a plain local-only status change.
  */
-export function workersToKanbanCards(workers) {
+export function workersToKanbanCards(workers, { departments = [] } = {}) {
+  const depts = new Map((Array.isArray(departments) ? departments : []).filter((d) => d && d.id).map((d) => [d.id, d])); // v2.6.0 Hive Studio
   const col = (w) => {
     const s = String(w?.status || "").toLowerCase();
     if (w?.merged === true || s === "merged" || w?.worktreeMergedAt) return "done";
@@ -96,6 +97,7 @@ export function workersToKanbanCards(workers) {
       branch: w.branch || worktreeBranch, owner: w.name || w.providerId || "",
       hasWorktree: Boolean(worktreeBranch) && !w.worktreeMergedAt && !w.worktreeRemovedAt,
       worktreeBranch, workerId: String(wt?.ownerId || w.id), projectId: wt?.projectId ? String(wt.projectId) : "",
+      ...(depts.has(w.deptId) ? { deptId: String(w.deptId), deptName: String(depts.get(w.deptId).name || ""), deptIcon: String(depts.get(w.deptId).icon || ""), deptColor: deptBadgeColor(w.deptId) } : {}),
     };
   });
 }
@@ -154,7 +156,12 @@ export function attachBoardKanbanToggle(boardEl, opts = {}) {
   };
   const canMerge = typeof o.onMergeWorktree === "function";
   const notify = (text, opt) => { try { o.notify?.(text, opt); } catch { /* host toast must never break the board */ } };
-  const render = () => { if (view === "kanban") host.innerHTML = noteHtml(canMerge ? KANBAN_MERGE_LABEL : KANBAN_VIEW_ONLY_LABEL) + kanbanBoardHtml(cards(), { esc }); };
+  let shown = null; // v2.6.0: a live refresh with the same cards keeps the DOM (and a drag in progress)
+  const render = () => {
+    if (view !== "kanban") return;
+    const html = noteHtml(canMerge ? KANBAN_MERGE_LABEL : KANBAN_VIEW_ONLY_LABEL) + kanbanBoardHtml(cards(), { esc });
+    if (html !== shown || !host.innerHTML) { host.innerHTML = html; shown = html; }
+  };
   const setView = (next) => {
     const v = next === "kanban" ? "kanban" : "graph";
     if (seg) for (const b of seg.querySelectorAll("[data-v2-board-view]")) {

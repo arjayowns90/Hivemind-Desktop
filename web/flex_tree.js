@@ -18,7 +18,7 @@
 export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
   threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", plan: "Plan", diffs: "Diffs", terminal: "CLI Terminal", browser: "Browser",
-  board: "Board & Graph", arcade: "Arcade", scheduled: "Scheduled", sketch: "Sketchpad", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
+  board: "Studio", arcade: "Arcade", scheduled: "Scheduled", sketch: "Sketchpad", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
 /** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */

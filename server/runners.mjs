@@ -151,10 +151,18 @@ export async function stopRun(runId, { confirm = false, confirmMs = 4000 } = {})
   return { runId, pid: r.pid, ok: gone, confirmed: gone, retried: true, error: gone ? null : (again.error || res.error || "the process is still running after two stop attempts") };
 }
 
-/** END NOW: kill every tracked run. */
-export async function killAll() {
-  const ids = [...activeRuns.keys()];
-  return Promise.all(ids.map((id) => stopRun(id)));
+/**
+ * END NOW: kill every tracked run.
+ * v2.6.0 { confirm: true } (jobRegistry.stopAll, before a workspace is measured or reverted): resolves only once every
+ * process really exited, or reports ok: false for the ones that did not. A run that turned from "queued" into a real
+ * process between the listing and its stop is caught by one more pass.
+ */
+export async function killAll({ confirm = false, confirmMs = 4000 } = {}) {
+  const stopEach = () => Promise.all([...activeRuns.keys()].map((id) => stopRun(id, confirm ? { confirm: true, confirmMs } : {})));
+  const first = await stopEach();
+  if (!confirm || !activeRuns.size) return first;
+  const again = await stopEach();
+  return [...first.filter((r) => !again.some((x) => x.runId === r.runId)), ...again];
 }
 
 // ---------------------------------------------------------------- Claude account safety guard
@@ -588,7 +596,15 @@ export const CLAUDE_WEB_TOOLS = "WebSearch,WebFetch";
 
 /** v1.2.33: Claude Code models without an effort control (Haiku): never sent `--effort`, whatever the slot asked for. */
 export const CLAUDE_NO_EFFORT_RE = /^claude-haiku-/;
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false }) {
+/** Claude Code's sub-agent tool (both its names; an unknown name in the deny list is ignored by the CLI). */
+export const CLAUDE_SUBAGENT_TOOLS = Object.freeze(["Task", "Agent"]);
+/** Absolute folder in Claude Code permission-rule form: "C:\\Art Files" -> "//c/Art Files", "/srv/art" -> "//srv/art". */
+export function claudeRulePath(dir) {
+  const p = path.resolve(dir).replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = /^([a-z]):(.*)$/i.exec(p);
+  return m ? `//${m[1].toLowerCase()}${m[2]}` : `/${p}`;
+}
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [] }) {
   const mid = model || "claude-opus-5-5";
   // v1.2.34: partial messages are the watchdog's heartbeat (without them a long reply or file write prints nothing until
   // its whole block is finished). The stream parser ignores them; the complete messages still follow.
@@ -606,8 +622,16 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
     // Writable runs keep the user's own servers: only an existing HMD config file is added, never with strict mode.
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
     const blocked = (disallowMcp || []).filter((n) => MCP_TOOL_NAME_RE.test(n));
-    if (blocked.length) a.push("--disallowedTools", blocked.map((n) => `mcp__${n}`).join(","));
+    // v2.6.0 Studio (noSubagents): a department worker is the last tier, so the CLI's own sub-agent tool is switched off
+    const denied = [...blocked.map((n) => `mcp__${n}`), ...(noSubagents ? CLAUDE_SUBAGENT_TOOLS : [])];
+    if (denied.length) a.push("--disallowedTools", denied.join(","));
     a.push("--dangerously-skip-permissions");
+    // v2.6.0 Studio (readOnlyDirs): extra project folders may be read; deny rules beat --dangerously-skip-permissions
+    const ro = readOnlyDirs.filter((d) => d && fs.existsSync(d));
+    if (ro.length) {
+      a.push("--settings", JSON.stringify({ permissions: { deny: ro.map((d) => `Edit(${claudeRulePath(d)}/**)`) } }));
+      for (const d of ro) a.push("--add-dir", d);
+    }
   }
   if (resume) a.push("--resume", resume);
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
@@ -672,8 +696,30 @@ export function codexEffort(model, effort) {
   return e;
 }
 
-export function buildCodexArgs({ model, effort, readOnly, resume, cwd }) {
-  const common = ["--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${codexEffort(model || "gpt-6.3-astra", effort)}"`];
+const CODEX_SUBAGENT_FEATURES = Object.freeze(["multi_agent", "multi_agent_v2"]);
+const codexFeatureCache = new Map(); // binPath|mtime -> [feature names this codex.exe knows]
+/**
+ * v2.6.0 Studio: which sub-agent switches this Codex build knows. Codex exits with an error on an unknown --disable
+ * name, so only names its own `features list` prints are ever passed ([] = none: the prompt still forbids sub-agents).
+ */
+export async function probeCodexSubagentFeatures(binPath, { execImpl = execHiddenAsync } = {}) {
+  let key = String(binPath || "");
+  if (!key) return [];
+  try { key += `|${fs.statSync(binPath).mtimeMs}`; } catch { /* a command on PATH */ }
+  if (codexFeatureCache.has(key)) return codexFeatureCache.get(key);
+  let found = [];
+  try {
+    const r = await execImpl(binPath, ["features", "list"], { timeout: 10_000, env: stripAccessToken(process.env), windowsHide: true });
+    if (r?.ok === false) return [];
+    const names = new Set(String(r?.stdout || "").split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]));
+    found = CODEX_SUBAGENT_FEATURES.filter((n) => names.has(n));
+  } catch { return []; }
+  codexFeatureCache.set(key, found);
+  return found;
+}
+
+export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [] }) {
+  const common = [...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${codexEffort(model || "gpt-6.3-astra", effort)}"`];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
   if (resume) return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
   return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];
@@ -742,15 +788,17 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
  * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
  * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
  */
-export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir } = {}) {
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
   const text = String(fullPrompt || "");
   const long = text.length > ARGV_PROMPT_MAX;
   let args; let stdinText = text; let parserKind = "text"; let promptFile = null;
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
-    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; break; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+      if (noSubagents || readOnlyDirs.length) args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs }); // v2.6.0 Studio seats only
+      break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
-    case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd }); parserKind = "codex"; break;
+    case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures }); parserKind = "codex"; break;
     case "qwen": args = buildQwenArgs({ model, readOnly }); break;
     case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;
     case "extra": { // v2.4 Wave C2: Cursor CLI / Grok Build — prompt over stdin only (WRK-01), never a shell
@@ -1061,7 +1109,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1097,7 +1145,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
-  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web });
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures });
   const cleanupPrompt = () => promptFile?.cleanup();
   const parser = createStreamParser(parserKind);
   const rawLines = []; let stderr = "";

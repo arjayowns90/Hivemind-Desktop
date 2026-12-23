@@ -8,7 +8,7 @@ import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerCl
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
-import { NO_EFFORT } from "./runners.mjs";
+import { NO_EFFORT, probeCodexSubagentFeatures } from "./runners.mjs";
 import { computeThreadContext, compactMessages, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
@@ -23,6 +23,7 @@ import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs
 import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-ordered worker rules cap
 import { seatToCli } from "./cli_lock.mjs"; // v2.5.0: the ONE provider-seat -> CLI map (per-CLI skill summaries)
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
+import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
 /** v2.3 whole-plan Start Work (WRK-12): hard caps on one wave before the plan run stops and asks the user. */
@@ -50,6 +51,7 @@ export function planRunPrompt({ wave, attempt = 1, index = 0, count = 1 } = {}) 
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
 export const STEER_TEXT_MAX = Infinity;
 const QUEUED_STATUSES = ["queued", "starting"];
+const STUDIO_HOLD_REASON = "waiting for the Studio job (finish it, then Merge or Keep)";
 const FINISHED_STATUSES = ["done", "failed", "stopped", "blocked"];
 /** v1.2.15: how many user-stopped worker ids are remembered (the sticky "never relaunch" flag). */
 const USER_STOPPED_MAX = 2000;
@@ -169,11 +171,14 @@ function createPersistedQuotaMap(store) {
   return map;
 }
 
-const projectWriteKey = (project) => {
+export const projectWriteKey = (project) => {
   if (!project?.path) return null;
   const norm = path.resolve(String(project.path)).replace(/[\\/]+$/, "");
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 };
+
+/** v2.6.0: the same folder, or one inside the other. A writer in a parent folder can touch every file of the nested project. */
+export const sameTree = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
 
 /**
  * v1.2.34: headless agy cannot ask for shell approval. A read-only run that calls run_command is auto-denied, aborts its
@@ -1061,7 +1066,9 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, studio = null, jobRegistry = null }) {
+    // v2.6.0: studio = createStudio() (or a getter; null = no Studio), jobRegistry = the one Studio / Climb / Ever-Buzz registry
+    this.studioSource = studio; this.jobRegistry = jobRegistry;
     // v2.4 Wave C2: the multi-account pool (server/account_pool.mjs store or a getter). With 2+ accounts for a CLI the
     // run gets that account's config-dir env (selectRunAccount); 0-1 accounts change nothing.
     this.accountPool = accountPool;
@@ -1358,14 +1365,18 @@ export class Orchestrator {
     if (this.messageQueues.get(threadId)?.length) { this.heldQueues.add(threadId); this.protocolHeldQueues.delete(threadId); } // v1.2.29: a user Stop hold outlives a Start timer
     this.quotaPaused.delete(threadId); // v1.2.26 audit: a stopped thread must never be auto-resumed at the next quota reset
     this.clearPlanRunForThread(threadId); // v2.3 WRK-12: an explicit chat Stop ends the whole-plan run completely
+    // v2.6.0: the Studio job this chat started stops with it: Leads on their hidden threads, workers, queued tasks
+    const studioJob = this.studio?.liveJobOf?.(threadId) || null;
+    let studioError = null;
+    if (studioJob) { try { await this.studio.stopJob(studioJob, "now"); } catch (e) { studioError = `${studioJob}: ${String(e?.message || e)}`; } }
     const ids = new Set(this.queenRunsOf(threadId));
     for (const w of this.store.state?.workers || []) {
       if (w?.threadId !== threadId) continue;
       if ([...QUEUED_STATUSES, "working"].includes(w.status) || this.queuedIds.has(w.id) || this.runIdOf.has(w.id)) ids.add(w.id);
     }
     const res = await Promise.all([...ids].map((id) => this.stopWorker(id, { reason: "thread" }).then((r) => ({ id, ...r }), (e) => ({ id, ok: false, error: String(e?.message || e) }))));
-    const errors = res.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error || "stop failed"}`);
-    const wasWorking = turns.length > 0 || ids.size > 0;
+    const errors = [...(studioError ? [studioError] : []), ...res.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error || "stop failed"}`)];
+    const wasWorking = turns.length > 0 || ids.size > 0 || Boolean(studioJob);
     const held = this.isQueueHeld(threadId);
     // v1.2.26 audit R2: when a choice / permission card (or a plan) still waits, say so - a new message alone will NOT
     // release the queue then (the card pauses it), so "send a new message" was misleading and the queue looked stuck.
@@ -1435,6 +1446,52 @@ export class Orchestrator {
   }
 
   maxWorkers() { return workerCap(this.store.getSafety?.()); }
+
+  get studio() { return typeof this.studioSource === "function" ? this.studioSource() : this.studioSource; }
+
+  /**
+   * v2.6.0: the ONE answer to "may a writer of this project get its own git worktree?". A Checkpointed Studio project
+   * never does, whatever the thread or the item asked for: its files must change where the user works.
+   */
+  worktreesAllowed(project) {
+    return Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false && !isInPlace(project));
+  }
+
+  /**
+   * v2.6.0: a writer of an Isolated Studio job has nowhere safe to work any more (git worktrees were switched off, or its
+   * own worktree is gone). Its job never falls back to the project folder. Returns the reason, or null when all is well.
+   */
+  studioIsolationLost(item, { writes = true, baseRef = null, worktree = null, project = null } = {}) {
+    if (!item?.studio || !writes || !baseRef) return null; // Checkpointed jobs and read-only bees have no base branch
+    const why = !this.worktreesAllowed(project) ? "git worktrees were switched off while this Studio job runs"
+      : !worktree?.path || !fs.existsSync(worktree.path) ? "this bee's isolated worktree is missing" : null;
+    return why ? `${STUDIO_ISOLATION_LOST}: ${why}. Nothing was started in your project folder. Switch git worktrees back on (Settings › Safety), then resume the job.` : null;
+  }
+
+  /** v2.6.0: writers already in this folder, in a folder above it or in one inside it. */
+  writersIn(projKey) {
+    let n = 0;
+    if (projKey) for (const [key, set] of this.activeProjectWrites) if (sameTree(key, projKey)) n += set.size;
+    return n;
+  }
+
+  /**
+   * v2.6.0: take a project folder's write slot for a short job of the app itself (putting files back). Returns the function
+   * that gives it back, or null while a bee is editing that folder. A bee that wants to start meanwhile waits its turn.
+   */
+  claimProjectWrite(project, id) {
+    const key = projectWriteKey(project);
+    if (!key) return () => {};
+    if (this.writersIn(key) > 0) return null;
+    const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set);
+    return () => { set.delete(id); if (!set.size && this.activeProjectWrites.get(key) === set) this.activeProjectWrites.delete(key); this.wakeGuardWaiters(); };
+  }
+
+  /** v2.6.0: the copies a writer needs before it may edit a Checkpointed project. { ok: false } = it must not start. */
+  async scopedSnapshot(project, { owns = null, runId = null } = {}) {
+    if (!this.studio?.takeSnapshot) return { ok: false, message: "file snapshots are not available" };
+    return this.studio.takeSnapshot(project, { owns: Array.isArray(owns) && owns.length ? owns : null, runId });
+  }
 
   workerSlots() { return { inUse: this.slotsInUse, queued: this.slotWaiters.length + this.guardWaiters.size, max: this.maxWorkers(), active: this.activeWorkers.size }; }
 
@@ -1846,7 +1903,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] }) {
     if (!cwd) throw new Error("run needs a working folder");
     // v1.2.15 sticky Stop: a user-stopped worker is never (re)started - this is the last launch point every path shares
     // (first launch, steer follow-up / interrupt relaunch, resume fallback, Direct chat, Queen run).
@@ -1862,7 +1919,7 @@ export class Orchestrator {
     const safety = this.store.getSafety?.() || {};
     const stallTimeoutMs = (Number(role === "queen" ? safety.queenStallSec : safety.workerStallSec) || 0) * 1000; // v1.2.34 (0 = off)
     if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, true);
-    if (role === "worker") this.activeWorkers.add(workerId);
+    if (role === "worker" || role === "climb" || role === "buzz") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
     try {
       // v1.2.6: model = explicit per-run model override (Direct model chat / pinned Draft model); record = extra fields
@@ -1918,6 +1975,8 @@ export class Orchestrator {
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
           ...(workerId ? { browserTabKey: `bee:${workerId}` } : {}), // v2.4.2 (BRW-07): each bee drives its OWN agent tab
           ...(web === true ? { web: true } : {}), // v1.2.14: this message was sent with 🌐 Web search / 🔬 Deep research on
+          ...(noSubagents ? { noSubagents: true, disableFeatures } : {}), // v2.6.0: a Studio seat does its own work
+          ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
           ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
           onEvent: (ev) => {
             // v1.2.19: a Queen / Direct reply never shows a raw (or half-streamed) <!--hmd-next: ...--> tag
@@ -1942,6 +2001,7 @@ export class Orchestrator {
         return { ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id };
       }
       this.runIdOf.set(workerId, handle.runId); // v1.2.15: Stop always targets the live run
+      if (typeof onHandle === "function") { try { onHandle(handle); } catch (e) { void Promise.resolve(this.runners.stopRun?.(handle.runId, { confirm: true })).catch(() => {}); this.emit("error", { threadId, error: `untracked run stopped: ${String(e?.message || e)}` }); } }
       this.safeUpsertWorker({ id: workerId, runId: handle.runId, pid: handle.pid });
       let res;
       try { res = await handle.promise; } catch (e) {
@@ -2139,7 +2199,7 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume) });
       const m = modelFor(resume);
       lastRunModel = startedModel(resume);
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, ...(opts.onHandle ? { onHandle: opts.onHandle } : {}), addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -2298,7 +2358,8 @@ export class Orchestrator {
    * first await, so the process exists by the time the lock is released. Returns the completion promise.
    */
   launchWorker(item, pick, { workerId, threadId, project, manual, heavy, worktree = null }) {
-    const extraDirs = this.projectExtraFolders(project);
+    const studio = item.studio || null;
+    const extraDirs = studio ? [] : this.projectExtraFolders(project); // v2.6.0: a Studio worker only reads them (readOnlyDirs)
     const speedBlock = isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`;
     const contractSuffix = formatContractSuffix(item.contract);
     const handoffBlock = this.handoffNotesBlock(workerId, { threadId, item });
@@ -2318,6 +2379,7 @@ export class Orchestrator {
     const browserHint = !readOnly && !BROWSER_HINT_SKIP_RUNNERS.has(pick?.provider?.runner) ? `\n${browserCliHint()}` : "";
     const briefTail = [
       item.task,
+      studio ? `\n${directiveBlock(studio.directive)}` : "",
       browserHint,
       rulesBlock ? `\n${rulesBlock}` : "",
       speedBlock,
@@ -2330,10 +2392,31 @@ export class Orchestrator {
     // Larger-cap CLIs (claude / codex) are only touched past their own much larger cap.
     const prompt = fitPromptBytes(briefHead, briefTail, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), briefHead ? "\n" : "");
     this.steerNotes.delete(workerId);
+    if (studio) { // v2.6.0: checked on the FINAL prompt - a worker never starts from a shortened copy of the user's words
+      const v = verifyDirective(prompt, studio.directive);
+      if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason));
+    }
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat.
     const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 200) } : null;
-    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), ...(typeof item.model === "string" ? { model: item.model } : {}) });
+  }
+
+  /** v2.6.0: run options every Studio worker launch shares (first run and steer relaunch). */
+  studioRunOptions(item, project) {
+    return { noSubagents: true, disableFeatures: item.disableFeatures || [], readOnlyDirs: this.projectExtraFolders(project), onHandle: item.studio.onHandle || null };
+  }
+
+  directiveRefusal(workerId, reason, record = {}) {
+    const error = reason === "directive_clipped" ? "not started: the user's request does not fit this model's prompt, and a shortened copy is never sent" : "not started: the user's request is missing from the prompt";
+    this.safeUpsertWorker({ ...record, id: workerId, status: "blocked", error, endedAt: Date.now() });
+    return { ok: false, blocked: true, directiveBlocked: true, reason: error, error, text: "", steps: [] };
+  }
+
+  /** v2.6.0: the sub-agent switches this codex.exe knows (an unknown one would make it refuse to start). */
+  async subagentFeatures(provider) {
+    if (provider?.runner !== "codex" || !provider.binPath) return [];
+    try { return await (this.runners.probeCodexSubagentFeatures || probeCodexSubagentFeatures)(provider.binPath); } catch { return []; }
   }
 
   /** v1.2.34: live step checklist on the message that started this batch (3+ steps only, else null). */
@@ -2348,25 +2431,27 @@ export class Orchestrator {
   runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous, step, worktree = null }) {
     const resume = previous?.sessionId || null;
     const prior = String(previous?.text || "").trim();
-    const extraDirs = this.projectExtraFolders(project);
+    const studio = item.studio || null;
+    const extraDirs = studio ? [] : this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
     const steerCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);
     const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
     const browserHint = !readOnly && !BROWSER_HINT_SKIP_RUNNERS.has(pick?.provider?.runner) ? `\n${browserCliHint()}` : "";
     const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: project?.path ? steerCwd : null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
     const rawPrompt = resume
-      ? [header, step.text].join("\n")
+      ? [header, step.text, studio ? directiveBlock(studio.directive) : ""].filter(Boolean).join("\n")
       : [
         project ? `Project: ${project.name} at ${steerCwd}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
         itemBriefFor(item, pick) ? `\n${itemBriefFor(item, pick)}\n` : "", item.task, browserHint, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
-        header, step.text,
+        studio ? `${directiveBlock(studio.directive)}\n` : "", header, step.text,
       ].filter((x) => x !== "").join("\n");
     // v1.3.35: same hard per-CLI byte cap; the steering text at the end is kept
     const prompt = clipMiddleBytes(rawPrompt, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), { headShare: 0.3 });
+    if (studio) { const v = verifyDirective(prompt, studio.directive); if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason)); }
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: item.task, heavy, resume, web: item.web === true, addDirs: readOnly ? this.grantedFolders(threadId) : extraDirs });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}) });
   }
 
   /**
@@ -2375,7 +2460,7 @@ export class Orchestrator {
    * (thread.useWorktrees / item.worktree). Read-only items and non-git folders never get one.
    */
   isolationPlan(threadId, items, project) {
-    const on = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
+    const on = this.worktreesAllowed(project);
     const writable = (items || []).filter((it) => it && it.readOnly !== true);
     const parallel = this.store.getProtocol() === "full_tilt" && writable.length >= 2;
     const threadOpt = this.store.getThread?.(threadId)?.useWorktrees === true;
@@ -2400,7 +2485,8 @@ export class Orchestrator {
   async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     const results = [];
     const initialProtocol = this.store.getProtocol();
-    const wtEnabled = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
+    const wtEnabled = this.worktreesAllowed(project);
+    const inPlace = isInPlace(project);
     // v1.3.20 Phase 1: group overlapping/linked writable items before launch and wire single-writer reviewer waits.
     const wave = planWave(items, { parallel: initialProtocol === "full_tilt", worktrees: wtEnabled });
     items = wave.planned;
@@ -2444,11 +2530,11 @@ export class Orchestrator {
     // v1.2.5 Wave 3 per-turn checkpoint: snapshot the project tree before writable bees run in it (git only, no-op else)
     let begun = null;
     const ensureCheckpoint = async () => {
-      if (begun || !this.checkpoints || !project?.path) return begun;
+      if (begun || !this.checkpoints || !project?.path || inPlace) return begun; // v2.6.0: Checkpointed projects use file snapshots
       try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; }
       return begun;
     };
-    const otherDirectAtStart = Boolean(projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
+    const otherDirectAtStart = this.writersIn(projKey) > 0;
     if (this.checkpoints && project?.path && iso.anyWritable && !iso.allIsolated && !baseRef && !otherDirectAtStart) {
       await ensureCheckpoint();
     }
@@ -2456,13 +2542,13 @@ export class Orchestrator {
     const stepOf = new Map(); // workerId -> its row
     const blocked = (item, workerId, reason, userStopped = false, extra = null) => {
       this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId);
-      this.safeUpsertWorker({ id: workerId, threadId, task: item.task, taskType: item.taskType, status: extra?.woundDown ? "stopped" : "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : extra?.woundDown ? { endedAt: Date.now() } : {}) });
+      this.safeUpsertWorker({ id: workerId, threadId, task: item.studio?.title || item.task, taskType: item.taskType, status: extra?.woundDown ? "stopped" : "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : extra?.woundDown ? { endedAt: Date.now() } : {}) });
       results.push({ item, workerId, name: this.store.getWorker?.(workerId)?.name || null, ok: false, blocked: true, reason, ...(userStopped ? { userStopped: true } : {}), ...(extra || {}) });
       stepDone(workerId);
       settled(results[results.length - 1]);
     };
     const runOne = async (item, idx) => {
-      const workerId = `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const workerId = item.studio?.workerId || `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
       stepOf.set(workerId, idx);
       const heavy = isHeavyItem(item);
       const t0 = Date.now(); let announced = null; let launch = null;
@@ -2471,7 +2557,7 @@ export class Orchestrator {
       const name = cleanBeeName(item.name) || nextBeeName(this.store.state?.workers, threadId, item.taskType);
       // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
       this.queuedIds.add(workerId);
-      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
+      this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.studio?.title || item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.studio ? { deptId: item.studio.deptId ?? item.deptId ?? null, studioJobId: item.studio.jobId, attempt: item.studio.attempt } : item.deptId ? { deptId: item.deptId } : {}), ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
       const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
@@ -2482,7 +2568,7 @@ export class Orchestrator {
         const ownerId = worktree.ownerId || workerId;
         let out = { removed: false, preserved: true };
         try {
-          if (typeof this.worktrees.removeSafe === "function") out = await this.worktrees.removeSafe(project.path, ownerId, { forceDiscard });
+          if (typeof this.worktrees.removeSafe === "function") out = await this.worktrees.removeSafe(project.path, ownerId, { forceDiscard, ...(item.studio ? { baseRef } : {}) });
           else { await this.worktrees.remove(project.path, ownerId); out = { removed: true, preserved: false }; }
         } catch { /* preserve on error */ }
         if (out?.removed) {
@@ -2538,7 +2624,7 @@ export class Orchestrator {
         // v2.1.4 pause-for-update: no new bee starts while an update waits; it is re-dispatched after the restart.
         if (this.updateHold) {
           release(); done();
-          this.noteUpdateHeld(threadId, { bee: { task: item.task, name, taskType: item.taskType || "", providerId: item.provider || "", model: typeof item.model === "string" ? item.model : "", readOnly: Boolean(item.readOnly) } });
+          if (!item.studio) this.noteUpdateHeld(threadId, { bee: { task: item.task, name, taskType: item.taskType || "", providerId: item.provider || "", model: typeof item.model === "string" ? item.model : "", readOnly: Boolean(item.readOnly) } });
           blocked(item, workerId, "held for the update restart: resumes automatically", false, { woundDown: true, updateHeld: true });
           return;
         }
@@ -2595,8 +2681,8 @@ export class Orchestrator {
             // v1.2.5 Wave 3 + v1.3.0 per-project write lock: parallel writable bees OR concurrent threads targeting
             // the same project.path isolate via git worktree (or serialize cleanly when worktrees are unavailable/off).
             const writes = !(manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly)));
-            const otherDirectWriter = Boolean(writes && projKey && (this.activeProjectWrites.get(projKey)?.size || 0) > 0);
-            const wtAllowed = Boolean(this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false);
+            const otherDirectWriter = Boolean(writes && this.writersIn(projKey) > 0);
+            const wtAllowed = this.worktreesAllowed(project);
             const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter || singleWritableReuse);
             let wtCreateFailed = false;
             if (wantsWt) {
@@ -2624,10 +2710,21 @@ export class Orchestrator {
                 release(); blocked(item, workerId, "could not create isolated git worktree — blocked unsafe write to main tree"); return;
               }
             }
+            const isolationLost = this.studioIsolationLost(item, { writes, baseRef, worktree, project });
+            if (isolationLost) { // v2.6.0 HST-04: never fall back to the project folder in the middle of an Isolated job
+              await cleanupWorktree();
+              release(); blocked(item, workerId, isolationLost); return;
+            }
             if (writes && !worktree && otherDirectWriter) {
               // Non-git folder or useGitWorktrees=false: serialize direct writers on the same project.path.
               g = { ok: false, guard: "project_write_lock", reason: "another writable bee is already editing this project folder" };
             } else {
+              if (writes && inPlace && !item.studio?.snapshotId) { // v2.6.0: no snapshot, no launch
+                const snap = await this.scopedSnapshot(project, { owns: item.owns, runId: workerId });
+                if (!snap.ok) { release(); blocked(item, workerId, `not started: this project uses the Checkpointed workspace and ${snap.message}`); return; }
+                this.safeUpsertWorker({ id: workerId, snapshotId: snap.snapshotId });
+              }
+              if (item.studio) item = { ...item, disableFeatures: await this.subagentFeatures(pick.provider) };
               if (writes && !worktree) {
                 await ensureCheckpoint();
                 if (stopRequested()) { await bail(); return; }
@@ -2675,7 +2772,8 @@ export class Orchestrator {
         //   only failing over to #2 if the same-provider retry also fails.
         // - "quota": switch immediately to the next eligible non-SAVE provider.
         // - "error": do not retry or switch models — report back to Queen Bee.
-        const canAutoRecover = () => !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
+        // v2.6.0: Studio counts and repeats its own attempts, so this second retry layer stays out of the way
+        const canAutoRecover = () => !item.studio && !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
         let retryAttempt = 0;
         const resetAttemptWorktree = async () => {
           if (!worktree || worktree.reused || !this.worktrees || !project?.path) return true;
@@ -2749,6 +2847,8 @@ export class Orchestrator {
         // v1.2.15: never after the user stopped this bee (or its turn). v1.3.0: sum usage across steer runs.
         for (let step; (step = this.takeSteer(workerId));) {
           if (this.store.getProtocol() === "end_now" || this.userStopped.has(workerId) || turn?.stopped) break;
+          const lost = this.studioIsolationLost(item, { writes: item.readOnly !== true, baseRef, worktree, project });
+          if (lost) { res = { ...res, ok: false, blocked: true, reason: lost, error: lost }; this.safeUpsertWorker({ id: workerId, status: "blocked", error: lost }); break; }
           this.emit("orchestrator", { threadId, phase: "steer_run", workerId, mode: step.kind });
           const prevUsage = res.usage;
           const nextRes = await this.runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous: res, step, worktree });
@@ -2771,7 +2871,7 @@ export class Orchestrator {
         if (worktree && this.worktrees && project?.path) {
           const wtOwnerId = worktree.ownerId || workerId;
           let ds = null;
-          try { ds = await this.worktrees.diffStat(project.path, wtOwnerId); } catch { ds = null; }
+          try { ds = await this.worktrees.diffStat(project.path, wtOwnerId, item.studio ? { baseRef } : {}); } catch { ds = null; }
           if (ds) diffStat = { stat: ds.stat, files: ds.files, empty: Boolean(ds.empty) };
           if (ds?.empty && !worktree.reused) {
             await cleanupWorktree();
@@ -2806,7 +2906,7 @@ export class Orchestrator {
       steps?.finish(results);
     } // bees that never started are shown as skipped; nothing keeps spinning
     // v1.3.20: zero-token post-batch overlap & out-of-claim audit (never auto-merges).
-    const audit = auditBatchChanges(results);
+    const audit = auditBatchChanges(results, this.studio?.ownership && project?.id && items.some((it) => it?.deptId) ? { studio: this.studio.ownership(project) } : {});
     results.audit = audit;
     if (wave.warnings.length) results.waveWarnings = wave.warnings;
     if (audit.overlaps.length || audit.outOfClaim.length) {
@@ -2864,6 +2964,7 @@ export class Orchestrator {
   setUpdateHold(on) {
     const was = Boolean(this.updateHold);
     this.updateHold = on ? (this.updateHold || { since: Date.now() }) : null;
+    if (on && !was) Promise.resolve(this.jobRegistry?.stopAll?.("update_hold")).catch(() => {}); // v2.6.0: parked (written at once); only the user resumes
     if (!on) this.updateHeld.clear();
     if (was !== Boolean(on)) for (const tid of this.messageQueues.keys()) this.emitQueue(tid);
     return Boolean(this.updateHold);
@@ -2913,6 +3014,7 @@ export class Orchestrator {
       for (const [tid, set] of this.turns) for (const t of set) if (!t.stopped) addTurn(tid, t.id, t.text, t.options);
       for (const w of this.store.state?.workers || []) {
         if (!w?.threadId || w.role !== "worker" || this.userStopped.has(w.id)) continue;
+        if (w.studioJobId) continue; // v2.6.0: a Studio job is parked and only the user resumes it
         const live = (w.status === "working" || this.inFlight.has(w.id)) ? "interrupted" : (QUEUED_STATUSES.includes(w.status) && this.queuedIds.has(w.id) ? "not_started" : null);
         if (!live) continue;
         entry(w.threadId).bees.push({ task: w.task || "", name: w.name || "", taskType: w.taskType || "", providerId: w.providerId || "", model: w.model || "", readOnly: Boolean(w.readOnly), state: live });
@@ -2957,7 +3059,7 @@ export class Orchestrator {
     for (const t of payload.threads) {
       const tid = t.threadId;
       const thread = this.store.getThread?.(tid);
-      if (!thread) continue;
+      if (!thread || thread.kind === "dept") continue; // v2.6.0: a department thread never starts by itself
       if (!inProcess && t.queued?.length) {
         const list = this.messageQueues.get(tid) || [];
         for (const q of t.queued) if (list.length < MESSAGE_QUEUE_MAX) {
@@ -3216,7 +3318,9 @@ export class Orchestrator {
         } else {
           this.store.latchProtocol?.("end_now");
           this.stopAllTurns();
+          const jobs = this.jobRegistry?.stopAll?.("end_now"); // v2.6.0: jobs stop first, so nothing relaunches what killAll ends
           Promise.resolve(this.runners?.killAll?.()).catch(() => {});
+          Promise.resolve(jobs).catch(() => {});
           this.store.setProtocol("end_now", "END NOW confirmed from chat permission card");
         }
       } else if (to !== cur) {
@@ -3604,6 +3708,7 @@ export class Orchestrator {
     if (decision === "reject") return { ok: true, dispatched: 0 };
     const project = this.projectFor(thread);
     this.applyOps(project, plan.plannedOps, threadId);
+    if (plan.studio) return this.startStudioJob(threadId, project, plan.studio);
     if (!plan.items.length) return { ok: true, dispatched: 0 };
     const results = await this.runWorkers({ threadId, project, items: plan.items, manual: plan.manual, approved: true, turn, steps: this.trackSteps(threadId, plan.stepMessageId, plan.items, plan.stepTitles) });
     const planBrief = plan.workerBrief || "";
@@ -3648,7 +3753,7 @@ export class Orchestrator {
     try {
       const st = this.store.state || {};
       return buildThreadIndex({
-        threads: st.threads || [], projects: st.projects || [], activeThreadId,
+        threads: (st.threads || []).filter((t) => t?.kind !== "dept"), projects: st.projects || [], activeThreadId,
         messageCount: (id) => (st.messages?.[id] || []).length,
         scrub: typeof this.scrub === "function" ? this.scrub : (x) => x,
       });
@@ -3686,7 +3791,7 @@ export class Orchestrator {
       // the hook latches END NOW and stops every turn synchronously, then kills the processes and saves
       Promise.resolve(this.endNowHook(reason)).catch((e) => this.emit("error", { threadId, error: `END NOW: ${String(e?.message || e)}` }));
     } else {
-      if (to === "end_now") { this.store.latchProtocol?.(to); this.stopAllTurns(); Promise.resolve(this.runners.killAll?.()).catch(() => {}); }
+      if (to === "end_now") { this.store.latchProtocol?.(to); this.stopAllTurns(); Promise.resolve(this.jobRegistry?.stopAll?.("end_now")).catch(() => {}); Promise.resolve(this.runners.killAll?.()).catch(() => {}); }
       try { this.store.setProtocol(to, reason); }
       catch { if (this.store.getProtocol() !== to) return null; } // the switch is in effect even if the save failed
     }
@@ -3802,10 +3907,12 @@ export class Orchestrator {
       return { ok: false, reason: "no_open_wave", message: "Every wave in planned.md is already checked off." };
     }
     const open = waves[index];
-    const sameProject = (t) => (t && !t.archived && (t.projectId || null) === project.id ? t : null);
+    const studioHold = this.studio?.holdFor?.(project.id) || null; // v2.6.0: one Studio job at a time, and its ticks are not written yet
+    if (studioHold) return { ok: false, reason: "studio_job", message: studioHold.status === "ready" ? "The last Studio job waits for your Merge or Keep. Start Work continues after that." : "A Studio job is still open in this project. Start Work continues after it." };
+    const sameProject = (t) => (t && !t.archived && t.kind !== "dept" && (t.projectId || null) === project.id ? t : null);
     let th = sameProject(threadId ? this.store.getThread(threadId) : null) || sameProject(prev ? this.store.getThread(prev.threadId) : null);
     if (!th) {
-      th = this.store.state.threads.filter((x) => x && x.projectId === project.id && !x.importedFrom && !x.scheduledTaskId && !x.archived)
+      th = this.store.state.threads.filter((x) => x && x.projectId === project.id && x.kind !== "dept" && !x.importedFrom && !x.scheduledTaskId && !x.archived)
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
     }
     if (!th) th = this.store.addThread({ projectId: project.id, title: `Start Work: ${open.title}`.slice(0, 60) });
@@ -3853,6 +3960,8 @@ export class Orchestrator {
     if (proto !== "normal" && proto !== "full_tilt") return { action: "held", gate: "protocol" };
     if (this.updateHold || result?.held === "update" || result?.reason === "update_pending") return { action: "held", gate: "update" };
     if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)) return { action: "held", gate: "stopped" };
+    // v2.6.0: planned.md is only ticked when the user accepts the job, so an open job must not look like "no progress"
+    if (this.studio?.holdFor?.(run.projectId)) { if (run.status !== "waiting" || run.reason !== STUDIO_HOLD_REASON) save({ status: "waiting", reason: STUDIO_HOLD_REASON }); return { action: "waiting", gate: "studio_job" }; }
     // v2.4.2 (M7): attemptsOnWave 0 = armed while an UNRELATED turn was busy; that turn's own failure is not the wave's
     const firstPass = run.attemptsOnWave === 0;
     if (!firstPass && (error || result?.ok === false)) {
@@ -3886,6 +3995,15 @@ export class Orchestrator {
     save({ ...patch, active: true, status: "running", currentWaveTitle: open.title, lastDone: open.done, lastOpenCount: open.total - open.done, reason: "" });
     const sub = this.submitMessage(threadId, { text: planRunPrompt({ wave: open, attempt: patch.attemptsOnWave, index, count: waves.length }), meta: { planRun: true } });
     return { action: "dispatched", wave: open.title, attempt: patch.attemptsOnWave, queued: Boolean(sub?.queued) };
+  }
+
+  /** v2.6.0: end a plan run because its Studio job did not deliver into the user's checkout. */
+  stopPlanRunFor(threadId, reason) {
+    const run = this.store.planRunForThread?.(threadId);
+    if (!run?.active) return false;
+    this.store.setPlanRun(run.projectId, { ...run, active: false, status: "stopped", reason });
+    this.planNotice(threadId, `Start Work stopped: ${reason}. Click Start to continue the plan.`, "stopped");
+    return true;
   }
 
   async handleMessage(threadId, text, options = {}) {
@@ -4102,17 +4220,27 @@ export class Orchestrator {
       this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });
       results = await this.runWorkers({ threadId, items: withBrief(batchOk.items), project, turn });
     } else {
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`) });
+      const userTail = `## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`;
+      // v2.6.0: with Hive Studio on, the departments go in front of the message (a warm session that already has them
+      // gets one line). Off: exactly the prompt above.
+      const studioTurn = studioOn(project) && this.studio && this.mode(threadId) !== "readonly" ? this.studioTurn(threadId, project) : null;
+      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: studioTurn ? (o) => queenPrompt(studioTurn.tail(userTail, o))(o) : queenPrompt(userTail) });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
+      studioTurn?.commit(q);
       const context = lastContext || await ctxFor();
       if (!q.ok && !q.text) {
         const msg = this.store.addMessage(threadId, { role: "system", text: unavailable(q) });
         this.emit("orchestrator", { threadId, phase: "done", ok: false });
         return { ok: false, error: q.error, messageId: msg.id };
       }
-      const parsed = parseQueenOutput(q.text);
-      if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
+      const dept = studioTurn ? parseQueenDispatch(q.text) : null;
+      const parsed = parseQueenOutput(dept ? dept.text : q.text);
+      if (dept?.entries) {
+        if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: false });
+        return this.dispatchStudio(threadId, project, { q, parsed, entries: dept.entries, directiveText: originalText, planRun: options.planRun === true });
+      }
+      if (dept?.error) this.store.addMessage(threadId, { role: "system", text: `Queen Bee's department plan could not be read (${dept.error}), so nothing was started.` });
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
@@ -4149,6 +4277,165 @@ export class Orchestrator {
     }
 
     return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions, withBrief });
+  }
+
+  // ------------------------------------------------ v2.6.0 Hive Studio
+
+  /** The Studio part of one Queen turn: which text she gets, and remembering what her warm session has already seen. */
+  studioTurn(threadId, project) {
+    const hash = this.studio.queenBlockHash(project);
+    return {
+      tail: (tail, { resuming } = {}) => {
+        const t = this.store.getThread(threadId) || {};
+        const seen = resuming && t.studioCtx?.hash === hash && Object.values(t.cliSessions || {}).includes(t.studioCtx.session);
+        const block = this.studio.queenBlock(project, { full: !seen });
+        return block ? `${block}\n\n${tail}` : tail;
+      },
+      commit: (q) => {
+        const session = q?.session?.sessionId || null;
+        if (!session || q.stopped || !String(q.text || "").trim()) return;
+        const cur = this.store.getThread(threadId)?.studioCtx;
+        if (cur?.session === session && cur.hash === hash) return;
+        try { this.store.updateThread(threadId, { studioCtx: { hash, session } }); } catch { /* the full block goes out again next turn */ }
+      },
+    };
+  }
+
+  /** A Queen reply with DEPT_DISPATCH: show it, ask first in Request Review mode, else start the job. */
+  dispatchStudio(threadId, project, { q, parsed, entries, directiveText, planRun = false }) {
+    const msg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || "I handed this to the departments.", meta: { providerId: q.providerId, dispatch: [], studioDispatch: entries.map((e) => ({ dept: e.dept, brief: oneLine(e.brief, 300) })), ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+    if (parsed.dispatch.length) this.store.addMessage(threadId, { role: "system", text: `${parsed.dispatch.length} extra bee(s) outside the departments were not started: a Studio job runs on its own.` });
+    this.offerPermissions(threadId, parsed.permissionRequests, { text: directiveText, options: {} });
+    this.offerQuestions(threadId, parsed.userQuestions);
+    const ops = parsed.plannedOps?.ops?.length ? { ...parsed.plannedOps, ops: parsed.plannedOps.ops.filter((o) => !["tick", "untick"].includes(o?.op)) } : null; // nothing is finished yet
+    const studio = { entries, directiveText, messageId: msg?.id || null, planRun };
+    if (this.mode(threadId) === "review") return this.pause(threadId, { items: [], plannedOps: ops, studio, userText: directiveText, summary: `Start a Studio job with ${entries.length} department(s)?\n${entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`).join("\n")}` });
+    if (ops?.ops.length) this.applyOps(project, ops, threadId);
+    return this.startStudioJob(threadId, project, studio);
+  }
+
+  startStudioJob(threadId, project, { entries, directiveText, messageId = null }) {
+    const r = this.studio?.start ? this.studio.start({ threadId, project, entries, directiveText, messageId, planRunId: this.store.planRunForThread?.(threadId)?.active ? threadId : null }) : { ok: false, message: "Hive Studio is not available." };
+    this.store.addMessage(threadId, { role: "system", text: r.ok ? `Studio job started: ${r.departments.join(", ")}.` : `No Studio job was started. ${r.message}`, meta: { studio: true, ...(r.jobId ? { studioJobId: r.jobId } : {}) } });
+    this.emit("orchestrator", { threadId, phase: "done", ok: r.ok, ...(r.ok ? { studioJobId: r.jobId } : { reason: "studio" }) });
+    return { ok: r.ok, dispatched: r.ok ? r.departments.length : 0, ...(r.ok ? { studioJobId: r.jobId } : { error: r.message }) };
+  }
+
+  parseQueen(text) { return parseQueenOutput(text); }
+
+  /** The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. */
+  async runStudioReview({ threadId, project, turn, tail, onHandle }) {
+    const thread = this.store.getThread(threadId);
+    return this.runQueen({
+      threadId, turn, project, onHandle,
+      buildPrompt: async ({ resuming, runHint }) => {
+        let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
+        const head = buildQueenContext({
+          protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: resuming ? [] : this.store.getMessages(threadId), board: null,
+          historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
+          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [],
+        });
+        return fitPromptBytes(head, tail, this.queenPromptBytes(runHint));
+      },
+    });
+  }
+
+  /** The effort this model really has, closest to the wanted one (NO_EFFORT for a model without an effort control). */
+  effortOn(provider, model, wanted = "high") {
+    let entry = null;
+    try { entry = findCatalogModel(buildModelCatalog({ [provider.id]: provider }), { providerId: provider.id, model: model || provider.model || "" }); } catch { entry = null; }
+    if (!entry) return wanted || null;
+    if (!entry.efforts.length) return NO_EFFORT;
+    return entry.efforts.includes(wanted) ? wanted : (entry.defaultEffort || entry.efforts[0]);
+  }
+
+  /**
+   * One run of a job's own seat (department Lead, climb / marathon worker, critic, council seat) through the same slot
+   * pool, launch lock and hardware guards as every bee. Returns the run result plus workerId; `blocked` = never started.
+   * writeLock: the project a writer edits directly (no worktree), serialized with every other writer in that folder.
+   */
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [] }) {
+    const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const chosen = model || provider.model || "";
+    const runEffort = this.effortOn(provider, chosen, effort);
+    this.queuedIds.add(id);
+    this.safeUpsertWorker({ id, threadId, projectId, role, providerId: provider.id, model: chosen, task, effort: runEffort === NO_EFFORT ? null : runEffort, readOnly, status: "queued", queuedAt: Date.now(), ...record });
+    const off = () => Boolean(turn?.stopped || signal?.aborted || this.cancelledIds.has(id) || this.userStopped.has(id));
+    const drop = (error, stopped = false) => {
+      this.queuedIds.delete(id); this.cancelledIds.delete(id);
+      this.safeUpsertWorker({ id, status: stopped ? "stopped" : "blocked", error, endedAt: Date.now() });
+      return { ok: false, blocked: !stopped, stopped, text: "", steps: [], error, workerId: id };
+    };
+    // `held` = a pause, not a failure: a council that already sits may finish its rounds under WIND DOWN, nothing else starts
+    const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
+      : this.updateHold ? { ...drop("held for the update restart"), held: true }
+        : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : null);
+    const onAbort = () => { if (!this.cancelWorker(id)) { const runId = this.runIdOf.get(id); if (runId) void Promise.resolve(this.runners.stopRun?.(runId, { confirm: true })).catch(() => {}); } };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const key = writeLock ? projectWriteKey(writeLock) : null;
+    const t0 = Date.now(); let release = null; let holds = false;
+    try {
+      const disableFeatures = await this.subagentFeatures(provider);
+      for (;;) {
+        let no = refuse(); if (no) return no;
+        try { release = await this.acquireWorkerSlot(id); } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
+        const unlock = await this.acquireLaunchLock();
+        let g = { ok: true }; let run = null;
+        try {
+          no = refuse(); if (no) return no;
+          await this.waitLaunchStagger();
+          if (key && this.writersIn(key) > 0) g = { ok: false, guard: "project_write_lock", reason: "another writable bee is already editing this project folder" };
+          else if (this.checkGuards) { try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code" } })) || { ok: true }; } catch { g = { ok: true }; } }
+          no = refuse(); if (no) return no;
+          if (g.ok !== false) {
+            if (key) { const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set); holds = true; }
+            this.queuedIds.delete(id); this.lastLaunchAt = Date.now(); this.inFlight.add(id);
+            run = this.runProvider({ provider, model: model || undefined, explicitModel: Boolean(model), prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs });
+          }
+        } finally { unlock(); }
+        if (run) return { ...(await run), workerId: id };
+        release(); release = null;
+        if (Date.now() - t0 >= this.guardMaxWaitMs) return drop(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
+        this.safeUpsertWorker({ id, waitReason: g.reason || g.guard });
+        try { await this.waitForGuard({ workerId: id, guard: g.guard }); } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      if (holds) { const set = this.activeProjectWrites.get(key); if (set) { set.delete(id); if (!set.size) this.activeProjectWrites.delete(key); } this.wakeGuardWaiters(); }
+      release?.(); this.queuedIds.delete(id); this.cancelledIds.delete(id); this.inFlight.delete(id);
+      if (this.updateHold && this.workingCount() === 0) this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
+    }
+  }
+
+  /**
+   * One turn of a department Lead on its hidden thread. Inside one job it resumes its own CLI session; another job or
+   * another seat starts fresh. With Memory off nothing is resumed and no session id is stored.
+   */
+  async runLead({ threadId, project, pick, cwd, turn = null, memoryOn = true, sessionKey = "", directive, buildPrompt, onHandle = null, readOnlyDirs = [], record = {}, task = "" }) {
+    const runner = pick.provider?.runner;
+    const key = `${sessionKey}|${pick.providerId}|${pick.model || ""}`;
+    const stale = memoryOn ? null : this.store.getThread(threadId);
+    if (stale && Object.values(stale.cliSessions || {}).some(Boolean)) this.store.updateThread(threadId, { cliSessions: {}, leadSession: null });
+    const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
+    const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
+    const once = async (resume) => {
+      const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume) }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
+      const v = verifyDirective(prompt, directive);
+      if (!v.ok) return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
+      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", task, record, resume, onHandle, turn, readOnlyDirs });
+    };
+    let res = await once(stored);
+    if (stored && looksLikeResumeFailure(res) && !turn?.stopped) {
+      this.forgetSession(threadId, runner, stored);
+      const usage = res.usage;
+      res = await once(null);
+      const merged = sumUsage(usage, res.usage);
+      if (merged) res = { ...res, usage: merged };
+    }
+    if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
+      try { this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null); this.store.updateThread(threadId, { leadSession: key }); } catch { /* the next turn starts fresh */ }
+    }
+    return res;
   }
 
   // ------------------------------------------------ v1.2.6 Direct model chat (per-thread pinned CLI + model)
@@ -4317,12 +4604,12 @@ export class Orchestrator {
     this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
     const mode = modeNow();
     const readOnly = forceReadOnly || seatReadOnly || mode !== "turbo";
-    const directProjKey = !readOnly && project?.path ? path.resolve(project.path).toLowerCase() : null;
+    const directProjKey = !readOnly ? projectWriteKey(project) : null;
     let directHoldsWrite = false;
     try {
       if (directProjKey) {
         // v2.2.1 (WRK-11): serialize writable Direct runs against any active project write on the same folder.
-        while ((this.activeProjectWrites.get(directProjKey)?.size || 0) > 0) {
+        while (this.writersIn(directProjKey) > 0) {
           if (stopRequested()) return blocked("cancelled by user");
           if (modeNow() !== "turbo") return blocked("conversation permission changed before direct write launch");
           if (Date.now() - t0 >= this.guardMaxWaitMs) return blocked("another writable bee is already editing this project folder");
@@ -4340,8 +4627,13 @@ export class Orchestrator {
         this.safeUpsertWorker({ id: workerId, status: "blocked", error: "read-only not supported", endedAt: Date.now() });
         return stop(`${label} does not support Read-Only / Request Review mode (it cannot be stopped from editing files) - it was not started. Switch this conversation to Turbo, or choose another model in the model menu.`, "readonly_unsupported");
       }
+      if (!readOnly && isInPlace(project)) { // v2.6.0: no snapshot, no launch
+        const snap = await this.scopedSnapshot(project, { runId: workerId });
+        if (!snap.ok) return blocked(`this project uses the Checkpointed workspace and ${snap.message}`);
+        this.safeUpsertWorker({ id: workerId, snapshotId: snap.snapshotId });
+      }
       let begun = null;
-      if (!readOnly && this.checkpoints && project?.path) { try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; } }
+      if (!readOnly && this.checkpoints && project?.path && !isInPlace(project)) { try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; } }
       const runner = provider.runner;
       const key = route ? null : directSessionKey(runner);
       const once = (resume) => {
@@ -4627,7 +4919,7 @@ export class Orchestrator {
           uniqueUnmergedWts.push({ ...r.worktree, ownerId: r.worktree.ownerId || r.workerId });
         }
       }
-      const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false;
+      const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktreesAllowed(project);
       const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
       const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps(reviewTargets, parsed.dispatch, { proposed: !willAutoRework })), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
@@ -4657,7 +4949,7 @@ export class Orchestrator {
           ? uniqueUnmergedWts[0]
           : null;
         let reworkBaseRef = null;
-        if (!reuseWt && uniqueUnmergedWts.length === 1 && this.worktrees && project?.path && this.store.getSafety?.()?.useGitWorktrees !== false) {
+        if (!reuseWt && uniqueUnmergedWts.length === 1 && this.worktreesAllowed(project)) {
           const baseWorker = uniqueUnmergedWts[0];
           try {
             const snap = await this.worktrees.commitSnapshot(project.path, baseWorker.ownerId, `Hivemind round ${reworkRound + 1} snapshot (${baseWorker.ownerId})`);

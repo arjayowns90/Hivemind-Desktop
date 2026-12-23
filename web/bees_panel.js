@@ -176,6 +176,9 @@ export function worktreeHtml(w, { actions = false } = {}) {
     + `<button type="button" class="bz-wt-btn bad" data-wt-discard="${id}" data-tip="Remove the worktree and its hmd/* branch (asks first)">Discard</button></span></div>`;
 }
 
+/** v2.6.0: a finished bee that worked in a Checkpointed project folder: its own before / after file picker (HST-07). */
+const snapshotHtml = (w) => (w?.snapshotId ? `<div class="bz-wt-row"><span class="bz-wt-acts"><button type="button" class="bz-wt-btn" data-snap-review="${esc(w.snapshotId)}" data-tip="See what changed while this bee worked and pick files to put back">Review changed files</button></span></div>` : "");
+
 /** v1.3.20/v1.3.33: one subtle escaped line for failover, combined tasks, overlap warnings, or blocked questions. */
 function waveNoteHtml(w) {
   const failover = w?.failoverFrom ? `Switched from ${w.failoverFrom}${w.failoverReason ? `: ${w.failoverReason}` : ""}` : "";
@@ -200,7 +203,7 @@ const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Fail
  * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second). v1.2.30: queued + buzzing bees are
  * always rendered in full; finished bees render `finishedShown` cards (default 50) of the (filtered) newest-first list.
  */
-export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high" } = {}) {
+export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high", studio = null } = {}) {
   const { queen, queued, buzzing, finished } = beeSections(workers);
   const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}">${esc(label || modelLabel(w, shortName))}</span>`;
   const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${esc(SECTION_LABELS[key])}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
@@ -270,22 +273,28 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
       return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector · ${esc(w.id)}">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
-        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${waveNoteHtml(w)}${worktreeHtml(w, { actions: true })}</div></div>`;
+        <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${waveNoteHtml(w)}${worktreeHtml(w, { actions: true })}${snapshotHtml(w)}</div></div>`;
     }).join("")}</div>${moreHtml}`;
 
-  return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
+  // v2.6.0 Hive Studio: null / OFF adds nothing at all, so the panel stays byte-identical to v2.5.4
+  const hs = studio && studio.enabled === true ? studio : null;
+  return (hs ? `<div class="bz-scroll" data-bz-scroll>${studioHeadHtml(hs)}` : "")
+    + `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
+    + (hs ? studioDepartmentsHtml(hs, { workers, color, shortName }) : "")
     + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length)}${queuedHtml}</section>`
     + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${buzzHtml}</section>`
     + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`
-    + beesStripHtml({ queen, queued, buzzing, finished });
+    + (hs ? "</div>" : "")
+    + beesStripHtml({ queen, queued, buzzing, finished, studioActive: hs ? activeDepts(hs.departments).length : null });
 }
 
 /** v1.2.30: the one-row summary the Bees panel collapses to in its ultra-thin density (CSS shows it only there). */
-export function beesStripHtml({ queen = null, queued = [], buzzing = [], finished = [] } = {}) {
+export function beesStripHtml({ queen = null, queued = [], buzzing = [], finished = [], studioActive = null } = {}) {
   const busy = queen && queen.status === "working";
   const part = (k, n, label) => `<span class="bz-st" data-st="${k}"><b>${n}</b> ${label}</span>`;
   return `<div class="bz-strip" data-bz-strip data-tip="Bees: Queen ${busy ? "reviewing" : "on standby"} · ${queued.length} queued · ${buzzing.length} buzzing · ${finished.length} done — drag the pane taller for the full view">`
     + `<span class="bz-st bz-st-queen${busy ? " busy" : ""}" data-st="queen"><span aria-hidden="true">👑</span> Queen ${busy ? "Reviewing" : "Standby"}</span>`
+    + (studioActive == null ? "" : `<span class="bz-st-sep" aria-hidden="true">·</span><span class="bz-st bz-st-studio" data-st="studio"><span aria-hidden="true">⬢</span> <b>${studioActive}</b> Active</span>`)
     + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("queued", queued.length, "Queued")}`
     + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("buzzing", buzzing.length, "Buzzing")}`
     + `<span class="bz-st-sep" aria-hidden="true">·</span>${part("done", finished.length, "Done")}</div>`;
@@ -298,4 +307,92 @@ export function modelLabel(w, shortName = (p) => p) {
   const base = (w.role === "direct" && w.modelLabel) || shortName(w.providerId || "") || w.model || "";
   const eff = { low: "Low", medium: "Med", high: "High", xhigh: "XHigh" }[w.effort] || "";
   return eff ? `${base} ${eff}` : base;
+}
+
+// ================================================================== v2.6.0 Hive Studio (departments inside the Bees panel)
+/** Show the department search box once a project has more than this many departments. */
+export const DEPT_SEARCH_MIN = 8;
+const DEPT_ACTIVE = new Set(["planning", "working", "reviewing", "climb", "blocked"]);
+const n0 = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
+const cleanDepts = (list) => (Array.isArray(list) ? list.filter((d) => d && d.id && !d.archivedAt && d.archived !== true) : []);
+
+/** Is a department doing (or stuck on) something right now? */
+export const isDeptActive = (d) => Boolean(d) && (DEPT_ACTIVE.has(d.status) || n0(d.activeWorkerCount) > 0);
+export const activeDepts = (list) => cleanDepts(list).filter(isDeptActive);
+const deptQueued = (d) => !isDeptActive(d) && n0(d.totalTaskCount) > n0(d.doneTaskCount) && d.status !== "done";
+/** 0 blocked · 1 active · 2 failed (needs a look) · 3 queued work · 4 pinned · 5 idle */
+export function deptRank(d) {
+  if (d.status === "blocked") return 0;
+  if (isDeptActive(d)) return 1;
+  if (d.status === "failed") return 2;
+  if (deptQueued(d)) return 3;
+  return d.pinned ? 4 : 5;
+}
+/** Active / blocked first, then queued, pinned, idle; the user's own order inside each group. Archived ones are left out. */
+export function sortDepts(list) {
+  return cleanDepts(list).map((d, i) => [d, i]).sort((a, b) => deptRank(a[0]) - deptRank(b[0]) || (Number(a[0].sort) || 0) - (Number(b[0].sort) || 0) || a[1] - b[1]).map((x) => x[0]);
+}
+/** Every word must appear in the department's name, scope, folders or current task. */
+export function deptMatches(d, q) {
+  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [d?.name, d?.scope, d?.currentTask, ...(Array.isArray(d?.owns) ? d.owns : [])].filter((x) => typeof x === "string").join("\n").toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+/** The climb that belongs to a department (jobs without a deptId only match a department that is climbing itself). */
+export function deptClimb(d, job) {
+  const c = job?.climb;
+  if (!c || !d) return null;
+  return c.deptId ? (c.deptId === d.id ? c : null) : d.status === "climb" ? c : null;
+}
+/** One plain status line for a department: { key, label }. */
+export function deptStatus(d, job = null) {
+  const bees = n0(d?.activeWorkerCount); const tail = bees ? ` · ${bees} ${bees === 1 ? "bee" : "bees"}` : "";
+  const key = d?.status || "idle";
+  if (key === "climb") { const c = deptClimb(d, job); return { key, label: c && n0(c.maxAttempts) ? `🍯 Climb ${n0(c.attempt)}/${n0(c.maxAttempts)}` : "🍯 Climb" }; }
+  const label = { planning: "Planning", working: `Working${tail}`, reviewing: "Reviewing", blocked: "Blocked", failed: "Failed", done: "Done" }[key];
+  if (label) return { key, label };
+  return bees ? { key: "working", label: `Working${tail}` } : deptQueued(d) ? { key: "queued", label: `Queued · ${n0(d.totalTaskCount) - n0(d.doneTaskCount)}` } : { key: "idle", label: "Idle" };
+}
+
+const ENDED = new Set(["done", "failed", "stopped", "cancelled", "finished", "parked", "paused_on_restart", "interrupted", "orphaned"]);
+/** Is this climb / marathon still going (not finished, not merely proposed)? */
+export const isRunLive = (r) => Boolean(r) && !ENDED.has(r.status) && !r.awaitingArm;
+
+/** Header status pill + a slim, read-only line per running Honey Climb / Ever-Buzz. Status only: nothing here arms a run. */
+export function studioHeadHtml(studio) {
+  const job = studio.activeJob || null; const active = activeDepts(studio.departments).length;
+  const lines = [];
+  const stop = (kind, id, after) => `<span class="bz-hs-acts"><button type="button" class="bz-hs-btn" data-job-stop="after_cycle" data-run-kind="${kind}" data-run-id="${esc(id)}"${after ? " disabled" : ""}>${after ? "Stopping after this cycle" : "Stop after this cycle"}</button><button type="button" class="bz-hs-btn bad" data-job-stop="now" data-run-kind="${kind}" data-run-id="${esc(id)}">Stop job now</button></span>`;
+  const eb = job?.everBuzz; const c = job?.climb;
+  if (isRunLive(eb)) lines.push(`<div class="bz-hs-line" data-bz-everbuzz><span class="bz-hs-txt"><b>🐝 Ever-Buzz (∞)</b> · Cycle ${n0(eb.cycle)}/${n0(eb.maxCycles)}${eb.resting ? " · Resting (0 tokens)" : ""}</span>${stop("ever_buzz", eb.runId, eb.stopAfterCycle)}</div>`);
+  if (isRunLive(c)) lines.push(`<div class="bz-hs-line" data-bz-climb><span class="bz-hs-txt"><b>🍯 Honey Climb</b> · Attempt ${n0(c.attempt)}/${n0(c.maxAttempts)}</span>${isRunLive(eb) ? "" : stop("honey_climb", c.runId, c.stopAfterCycle)}</div>`);
+  return `<div class="bz-hs" data-bz-studio><span class="bz-hs-pill${active ? " on" : ""}" data-bz-studio-pill>⬢ Studio · ${active} active</span>${lines.join("")}</div>`;
+}
+
+/**
+ * The expandable DEPARTMENTS section. studio: { enabled, departments, activeJob, openDepts: Set | [], idleOpen, query }.
+ * Buttons only (<button aria-expanded>), never a <select>; expand state lives in the caller so re-renders keep it.
+ */
+export function studioDepartmentsHtml(studio, { workers = [], color = () => "#f5b942", shortName = (p) => p } = {}) {
+  const all = sortDepts(studio.departments); const job = studio.activeJob || null;
+  const open = new Set(studio.openDepts || []); const q = String(studio.query || "").trim();
+  const row = (d) => {
+    const st = deptStatus(d, job); const on = open.has(d.id);
+    const bees = on ? (Array.isArray(workers) ? workers : []).filter((w) => w && w.deptId === d.id && (w.status === "working" || w.status === "queued")) : [];
+    const total = n0(d.totalTaskCount);
+    const body = !on ? "" : `<div class="bz-dept-b">`
+      + `<div class="bz-dept-task">${esc(firstLine(d.currentTask) || (st.key === "idle" ? "Nothing running in this department." : "Working…"))}</div>`
+      + bees.map((w) => `<button type="button" class="bz-dept-bee" data-dept-bee="${esc(w.id)}" style="--bc:${esc(color(w.providerId))}">${beeSprite(color(w.providerId), { size: 18 })}<span>${esc(beeDisplayName(w))}</span><small>${esc(modelLabel(w, shortName))}</small></button>`).join("")
+      + `<div class="bz-dept-meta">${total ? `<span>🌼 ${n0(d.doneTaskCount)}/${total}</span>` : ""}<span>${n0(d.memoryCount)} memories</span><button type="button" class="bz-hs-btn" data-dept-open="${esc(d.id)}">Open room</button><button type="button" class="bz-hs-btn" data-dept-peek="${esc(d.id)}">Peek thread</button></div></div>`;
+    return `<div class="bz-dept hs-${esc(st.key)}" data-dept="${esc(d.id)}"><button type="button" class="bz-dept-h" data-dept-toggle="${esc(d.id)}" aria-expanded="${on}"><span class="bz-caret" aria-hidden="true">${on ? "▾" : "▸"}</span><span class="bz-dept-ico" aria-hidden="true">${esc(d.icon || "🐝")}</span><span class="bz-dept-name">${esc(d.name)}</span><span class="bz-dept-st" data-dept-status="${esc(st.key)}">${esc(st.label)}</span></button>${body}</div>`;
+  };
+  const shown = all.filter((d) => deptMatches(d, q));
+  const front = q ? shown : shown.filter((d) => deptRank(d) < 5); const idle = q ? [] : shown.filter((d) => deptRank(d) === 5);
+  const search = all.length > DEPT_SEARCH_MIN || q ? `<div class="bz-filter"><input type="search" class="bz-filter-in" data-dept-filter placeholder="Filter ${all.length} departments…" aria-label="Filter departments" value="${esc(studio.query || "")}" spellcheck="false" autocomplete="off"></div>` : "";
+  const idleOpen = Boolean(studio.idleOpen);
+  const list = !all.length ? `<div class="bz-empty slim">No departments yet. <button type="button" class="bz-more-all" data-studio-setup>Open Studio Setup</button></div>`
+    : (front.length ? `<div class="bz-depts">${front.map(row).join("")}</div>` : q ? `<div class="bz-empty slim">No department matches “${esc(q)}”.</div>` : "")
+      + (idle.length ? `<button type="button" class="bz-dept-idle" data-dept-idle aria-expanded="${idleOpen}"><span class="bz-caret" aria-hidden="true">${idleOpen ? "▾" : "▸"}</span> Idle departments (${idle.length})</button>${idleOpen ? `<div class="bz-depts">${idle.map(row).join("")}</div>` : ""}` : "");
+  return `<section class="bz-sec" data-sec="departments"><div class="bz-sec-h" data-sec-h="departments">DEPARTMENTS <span class="bz-n">(${all.length})</span></div>${search}${list}</section>`;
 }

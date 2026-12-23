@@ -115,6 +115,17 @@ export function stripRustTests(src) {
 /** JS / CSS source without `//` or `/* … *\/` comments (single-pass string-aware so `/*` inside `//` or strings never eats code). */
 export function stripJsComments(src) {
   const s = String(src);
+  let out = stripped.get(s);
+  if (out === undefined) {
+    if (stripped.size >= 1000) stripped.clear();
+    out = stripComments(s);
+    stripped.set(s, out);
+  }
+  return out;
+}
+/** Source text -> stripped text: several guards read the same big files, and the mutation suite runs them hundreds of times. */
+const stripped = new Map();
+function stripComments(s) {
   let out = "";
   let i = 0;
   while (i < s.length) {

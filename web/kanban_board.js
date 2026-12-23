@@ -36,6 +36,15 @@ export function validateKanbanMove(card, toColumn) {
   return { allowed: true, requiresConfirm: false, action: "move" };
 }
 
+/** Only plain hex / hsl() colours may reach the style attribute. */
+const safeColor = (c) => (/^(?:#[0-9a-f]{3,8}|hsl\(\d{1,3} \d{1,3}% \d{1,3}%\))$/i.test(String(c || "")) ? String(c) : "#f5b942");
+
+/** v2.6.0: a steady colour per department id, so its badge looks the same in every column. */
+export function deptBadgeColor(id) {
+  let h = 0; for (const ch of String(id || "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return `hsl(${h % 360} 70% 66%)`;
+}
+
 /** Partition cards into the 5 column buckets (unknown column -> backlog). */
 export function groupCardsByColumn(cards) {
   const out = {};
@@ -49,6 +58,8 @@ export function groupCardsByColumn(cards) {
 
 function cardHtml(card, esc) {
   const pills = [];
+  // v2.6.0 Hive Studio: which department this task belongs to (icon + coloured badge, moves with the card)
+  if (card.deptId && card.deptName) pills.push(`<span class="kb-pill kb-dept" data-kb-dept="${esc(card.deptId)}" style="--dc:${esc(safeColor(card.deptColor))}">${esc(card.deptIcon || "🐝")} ${esc(card.deptName)}</span>`);
   if (card.branch) pills.push(`<span class="kb-pill kb-branch">${esc(card.branch)}</span>`);
   if (card.owner) pills.push(`<span class="kb-pill kb-owner">${esc(card.owner)}</span>`);
   const notes = Number(card.noteCount);

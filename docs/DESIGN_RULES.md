@@ -142,7 +142,7 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Safe-Wrapper: `mirrorTopMenu()` in `web/app.js` + `watchPopoverRoom()` in `web/popover_room.js` + `createTopNoticeDock()` in `web/top_notices.js`
 
 ### MNU-08: No horizontal or resting scrollbars
-- Applies-To: web/styles.css, web/side_preview.js, web/bees.js
+- Applies-To: web/styles.css, web/side_preview.js, web/bees_panel.js, web/studio_hive_view.js, web/studio_setup.js
 - Guard: menus_overlays:no-resting-scrollbars
 - Rule: `web/styles.css` never uses bare two-axis `overflow: auto|scroll` or `overflow-x: auto|scroll` (use `overflow-y: auto; overflow-x: hidden`); sidebar / dock scroll areas (`.dock-body.scroll`, the Bees sections, `.sp-body`) set `scrollbar-width: none` so no scrollbar paints at rest or on hover, while wheel / touch / keyboard scrolling keep working; a zoomed Side Preview image pans on both axes through `panHost()` / `panBy()` (drag, wheel, Shift+wheel, arrow keys) inside an `overflow: hidden` box.
 - Safe-Wrapper: `panHost()` / `panBy()` in `web/side_preview.js`
@@ -455,7 +455,7 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 ### WRK-13: Routing follows Model Controls order
 - Applies-To: server/router.mjs, server/orchestrator.mjs, server/grammar.mjs
 - Guard: workers:router-order-only
-- Rule: Automatic routing in `server/router.mjs` picks the FIRST capable, eligible, non-SAVE seat with headroom in the user's Model Controls drag order: `groupOf()` never demotes a BURN / NORMAL seat on the weekly pace line (`weeklyDelta`), and `pickForTask()` never re-orders `CHEAP_TASKS` (read / research / summarize / boilerplate) through a local → budget → pool tier cascade. Only these may move a pick: the SAVE lock, exhausted caps (98 % hard cap, 85 % Claude 5h worker reserve), capability matching (`SPECIALIZED_TASKS`), the consumer `claude.exe` concurrency-full spill to the next seat, the opt-in `preferSafePoolsForLoops` loop bias, and manual `/g /o /a /f /n /q` overrides.
+- Rule: Automatic routing in `server/router.mjs` picks the FIRST capable, eligible, non-SAVE seat with headroom in the user's Model Controls drag order: `groupOf()` never demotes a BURN / NORMAL seat on the weekly pace line (`weeklyDelta`), and `pickForTask()` never re-orders `CHEAP_TASKS` (read / research / summarize / boilerplate) through a local → budget → pool tier cascade. Only these may move a pick: the SAVE lock, exhausted caps (98 % hard cap, 85 % Claude 5h worker reserve), capability matching (`SPECIALIZED_TASKS`), the consumer `claude.exe` concurrency-full spill to the next seat, the opt-in `preferSafePoolsForLoops` loop bias, and manual `/g /o /a /f /n /q` overrides. v2.6.0: one narrow exception, for Hive Studio Department Leads only: `pickLead()` in `server/router.mjs` prefers a seat on a different quota pool than the active Queen, then follows the same drag order (HST-08). Tier-3 workers are still routed by `pickForTask()` in pure drag order.
 
 ### WRK-14: Saved workflows run and schedule through the existing engines only
 - Applies-To: server/workflows.mjs, server/scheduler.mjs, server/v2_routes.mjs, server/index.mjs, web/v2_options_panel.js
@@ -495,6 +495,87 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 
 ---
 
+## Mechanism: Hive Studio
+
+Studio is an opt-in layer per project: Queen (tier 1) → persistent Department Leads (tier 2) → workers (tier 3). Models
+plan and edit; the server owns permissions, folders, snapshots, launch counts and the stop order.
+
+### HST-01: Studio off is identical to a project without Studio
+- Applies-To: server/studio.mjs, server/orchestrator.mjs, web/bees_panel.js
+- Guard: studio:off-is-identical
+- Rule: Every Studio behaviour hangs on `studioOn(project)` (`project?.studio?.enabled === true`). With Studio off, `queenBlock()` returns `""` so the Queen's prompt is byte-identical, `DEPT_DISPATCH` in her reply is not read, and `beesHtml()` returns the same bytes for `studio` unset, `null` or `{ enabled: false }`.
+- Safe-Wrapper: `studioOn()` in `server/studio.mjs`
+
+### HST-02: Three tiers, and Studio markers in quoted text are inert
+- Applies-To: server/studio.mjs, server/orchestrator.mjs, server/wave_planner.mjs, server/handoff_notes.mjs
+- Guard: studio:depth-cap
+- Rule: `enqueueTask()` is the only caller of `addTask()` and refuses any tier above `STUDIO_MAX_TIER = 3`; Studio workers and seats run with `noSubagents: true`, so a CLI cannot add a hidden tier 4. `neutralizeControlMarkers()` and `neutralizeHandoffMarkers()` disarm `DEPT_DISPATCH`, `DEPT_REPORT`, `DEPT_PROPOSE_CLIMB` and `SHARED_FILE_REQUEST` like every other control marker.
+- Safe-Wrapper: `enqueueTask()` in `server/studio.mjs`
+
+### HST-03: The user's words reach every tier unchanged
+- Applies-To: server/studio.mjs, server/orchestrator.mjs, server/studio_store.mjs
+- Guard: studio:directive-verbatim
+- Rule: The server, never a model, copies the user's request into each Lead and worker prompt with `directiveBlock()` and its SHA-256. `launchWorker()`, `runSteered()` and `runLead()` call `verifyDirective()` on the FINAL prompt, after any clipping, and refuse the launch (`directiveRefusal()`) when the text is missing, shortened or edited.
+- Safe-Wrapper: `directiveBlock()` + `verifyDirective()` in `server/studio.mjs`
+
+### HST-04: One gate decides who may write where
+- Applies-To: server/orchestrator.mjs, server/studio.mjs, server/index.mjs
+- Guard: studio:one-writer-admission
+- Rule: `worktreesAllowed(project)` is the only reader of `useGitWorktrees` in `server/orchestrator.mjs` and is always false for a Checkpointed project (`isInPlace()`), so no item, thread or rework option can open a worktree there; writers in one folder are serialized instead. One-click turn Undo (`revertCheckpoint()`) answers 409 on a Checkpointed project before it touches git, because it would also put back files the user edited meanwhile.
+- Safe-Wrapper: `worktreesAllowed()` in `server/orchestrator.mjs`
+
+### HST-05: Any number of departments
+- Applies-To: server/studio*.mjs, web/studio*.js
+- Guard: studio:no-dept-cap
+- Rule: No code limits, shortens or enumerates departments: no count constant, no `departments.length` comparison with a limit, no `slice(0, n)` of the list and no `switch` or literal comparison on a department id. A project works with 0 or 30+ departments; `STUDIO_MAX_PARALLEL_DEPARTMENTS` only limits how many run at the same moment, and `SOFT_HINT_ABOVE` is only a hint.
+
+### HST-06: Lead threads stay hidden and /api/state stays slim
+- Applies-To: server/state_store.mjs, server/studio.mjs, server/studio_store.mjs, server/v2_routes.mjs
+- Guard: studio:hidden-threads-and-slim-state
+- Rule: Department threads (`kind: "dept"`) are filtered with `isUserVisibleThread()` out of `snapshot()`, `searchMessages()`, broadcasts and the question / permission cards. `getStudioSummary()` and `summary()` return names, counts and statuses only; department memory, briefs and results are fetched on demand and never enter `/api/state` (DAT-08).
+- Safe-Wrapper: `isUserVisibleThread()` in `server/state_store.mjs`
+
+### HST-07: Checkpointed files are restored one by one, never by git
+- Applies-To: server/scoped_snapshots.mjs, server/storage_hygiene.mjs, web/hill_card.js, web/bees_panel.js
+- Guard: studio:safe-checkpointed-restore
+- Rule: `server/scoped_snapshots.mjs` starts no process and has no `checkout` / `reset` / `clean` / `stash`. Paths with `..`, `:` (NTFS streams), drives or control characters are refused and links are found with `lstat`, never followed. `restoreSelectedFiles()` with an empty selection writes nothing. Each file is first copied to `rejected/` and verified, then replaced only while its live hash still equals the one the user reviewed. `pruneClosedSnapshots()` runs only in the automatic storage pass and removes copies only for jobs that are merged, kept, cancelled or orphaned (or a finished Ever-Buzz run), and only for ordinary bees that have ended, for over 14 days: the row becomes `pruned` first, open, parked and unknown owners keep everything, one unreadable manifest keeps every copy of its project, and it never overlaps a snapshot being saved. A restore holds the project's write claim, so it is refused while a bee is writing there. Every bee with a snapshot offers "Review changed files"; the 409 of one-click Undo names that button. Changes outside a department's folders are shown on the review card as a warning and are never put back automatically.
+- Safe-Wrapper: `createScopedSnapshots()` in `server/scoped_snapshots.mjs`
+
+### HST-08: Lead routing keeps quota caps, and jobs stop before processes do
+- Applies-To: server/router.mjs, server/orchestrator.mjs, server/index.mjs, server/studio_services.mjs, server/cycle_engine.mjs
+- Guard: studio:lead-routing-and-stop-registry
+- Rule: The automatic `pickLead()` skips SAVE seats and every quota pool at `LEAD_POOL_5H_CAP` (85 %), prefers another pool than the Queen's, and never picks a tool-less `agy` seat by itself (it is only a visible suggestion). A Lead the user pinned is an explicit choice: it is used above 85 % with a visible warning, while SAVE, the hard quota stops and the launch ceilings still apply. Every END NOW path calls `jobRegistry.stopAll("end_now")` before `killAll()`; an update hold and all three shutdown paths call `stopAll()` too, which writes the new status at once so nothing relaunches what is being killed. END NOW stops a job; an update or shutdown parks it for the user's Resume. WIND DOWN lets running seats finish, `runJobSeat()` refuses every new one (`held: true`; only the seats of a council that already runs are exempt), and the job parks. A refused launch is not an attempt and costs no launch budget.
+- Safe-Wrapper: `pickLead()` in `server/router.mjs` + `stopAll()` in `server/studio_services.mjs`
+
+## Mechanism: Honey Climb
+
+Honey Climb (try, measure, keep only strict gains) and Ever-Buzz (∞) (bounded work cycles) share one engine,
+`server/cycle_engine.mjs`. A model never decides that it succeeded.
+
+### HIL-01: A climb needs a locked spec and the user's own Arm click
+- Applies-To: server/hill_climb.mjs, server/studio.mjs, server/v2_routes.mjs, web/hill_card.js
+- Guard: hill_climb:spec-and-user-arm
+- Rule: `validateClimbSpec()` demands a concrete goal, narrow `owns`, at least one guard command, a measurable target and limits within the ceilings, protects every file that decides the result, and returns a deep-frozen spec with its SHA-256. `arm()` needs `userConfirmed === true`, `source: "user"`, hands-off consent, the exact named files and the exact revision hash; any later change to spec or workspace burns the token. Only the HTTP route behind the Arm button calls it: a Lead, Turbo, Start Work, a timer or Ever-Buzz can propose a climb but never arm one.
+- Safe-Wrapper: `createClimbArmory()` in `server/hill_climb.mjs`
+
+### HIL-02: The server measures, and only a strict gain is kept
+- Applies-To: server/hill_climb.mjs, server/hill_verify.mjs, server/image_metrics.mjs, web/hill_card.js, web/studio_hive_view.js
+- Guard: hill_climb:server-measured-and-strict
+- Rule: Results come from the server's own runs of the verifier (median, noise = 1.4826 × MAD, never a shell). `isStrictImprovement()` keeps an attempt only when it beats the best by MORE than `max(minDelta, 2 × noise)`; a tie, noise or an unreadable number restores the best checkpoint. A baseline noisier than the distance to its target is refused. No "% match" is ever computed or shown, and percentages in a critic's notes are stripped.
+- Safe-Wrapper: `measureCandidate()` in `server/hill_verify.mjs`
+
+### HIL-03: Honest pictures, and resets only inside Hivemind's own worktrees
+- Applies-To: server/hill_climb.mjs, server/git_worktrees.mjs, server/checkpoints.mjs, server/studio.mjs, web/hill_card.js
+- Guard: hill_climb:visual-honesty-and-reset
+- Rule: `checkVisualHonestyDiff()` stops a climb that adds mesh files, bpy scripts or procedural meshes. The visual critic comes from another maker than the worker and is asked twice with A and B swapped; only two agreeing answers count. The first render waits for the user. `git reset --hard` and `git clean` exist only in `resetTo()`, after `ownWorktree()` proved an `hmd/*` branch, the exact real path `<dataDir>/worktrees/<project>/<worker>`, its own git root and the matching HEAD, so the user's checkout can never be reset. `resetToTree()` first commits an unfinished attempt aside and then goes through `resetTo()`. The first render is copied to `<dataDir>/honey-climb-captures/<runId>/` before the folder is put back and is served only by its run id behind the access token; without a visible picture "Looks right" stays disabled.
+- Safe-Wrapper: `resetTo()` in `server/git_worktrees.mjs`
+
+### PST-01: Ever-Buzz is bounded, and only the user starts or resumes a run
+- Applies-To: server/cycle_engine.mjs, server/hill_climb.mjs, server/studio.mjs, server/v2_routes.mjs, server/runners.mjs, server/work_timers.mjs, web/hill_card.js
+- Guard: hill_climb:ever-buzz-bounded
+- Rule: Every run has a measurable stop condition plus limits for hours, cycles, cycle length, launches and no progress, none above the frozen `CYCLE_CEILINGS`. Quota spend only adds up: a window reset never refunds it, a resumed run keeps it, and a missing window or a reading older than 15 minutes refuses a launch (each window carries its own `fiveHAt` / `weeklyAt`; the time of the request is never used as the age of a reading). A job rests only after all its CLIs have exited (0 tokens). A restart, update, shutdown or WIND DOWN parks it. `POST /api/v2/ever-buzz/:runId/resume` is the only way on (`userInitiated === true`): it reads the quota fresh, keeps the original deadline and launch count, and checks the stop condition before the first new cycle. A paused Honey Climb goes on only through the user's `decision` route: `resumeClimb()` refuses while another job runs (it stays paused), sends a changed spec back to the Arm card, restores the best checkpoint, and keeps the attempts, launches, quota spend and running time already used. Stop always targets the run it names, never the Studio job beside it. Protocol changes, work timers and the scheduler have no path into it. Codex's own unattended goal loop is never used.
+- Safe-Wrapper: `createEverBuzzService().resume()` in `server/studio.mjs`
+
 ## Mechanism: Data & Isolation
 
 User transcripts, backups, project-scoped drafts, thread sends, and private Browser sessions are protected by explicit
@@ -515,7 +596,7 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 ### DAT-03: Every persistent store is registered in the backup manifest, and backups are complete and verifiable
 - Applies-To: server/backup_sync.mjs, server/index.mjs, web/backup_sync_panel.js
 - Guard: data_safety:backup-stores-manifest
-- Rule: `server/backup_sync.mjs` exports `BACKUP_STORES` (`browser_data.json`, `scheduled_tasks.json`, `workflows.json`, `workflow_runs.json`, `rules.md`, `mcp_servers.json`, `adblock.json`, `cli_watcher_state.json`, `plugins.json`) and bundles/restores them alongside the database, vault, managed attachments and every `plugins-v2/` file (`BACKUP_PLUGIN_DIR`, relative paths validated by `safePluginRelPath()`), staying compatible with v1 / v2 legacy single-JSON backups. Machine-local secrets and config (`BACKUP_MACHINE_LOCAL`: `remote_devices.json`, vault / secrets keys, `machine_local.json`) and disposable per-machine data (`BACKUP_DISPOSABLE`: `hygiene-trash/`, `storage_hygiene.json`, and since v2.5.0 the model catalog cache `models_catalog_cache.json`, MOD-02, and the CLI plugin cache `cli_plugins_cache.json`, PLG-02) are never exported nor restored (`NEVER_EXPORTED`). `createEncryptedBackup()` holds the shared `hygieneLock` and first calls `reconcileQuarantineForBackup()`, which moves every still-referenced quarantined attachment back into `attachments/` (every one when the reference scan fails), so a portable backup is never missing a live image. Managed attachments get a generous ceiling (`BACKUP_ATT_MAX_BYTES` >= 512 MiB, an optional smaller `maxAttachmentBytes`); only when it is genuinely hit are the newest files kept first, and every file left out is returned in `skippedAttachments` (with `includedAttachments`) by `createEncryptedBackup()` / `POST /api/backup/export` and shown as a warning by `exportResultHtml()` in `web/backup_sync_panel.js` — never a silent success. The v3 bundle (raw blobs + SHA-256 per file + JSON index) is streamed through `zlib.createGzip()` and the cipher into the file (never `gzipSync`), so a 100+ MB export never blocks the event loop, and restore verifies every blob's SHA-256 before writing it. v2.4.5: `listSyncSnapshots()` is the ONLY caller of `inspectEncryptedBackup(filePath, { useCache: true })`, which reuses an in-memory, bounded digest cache keyed by the resolved path and a nanosecond BigInt fingerprint (`fs.statSync(p, { bigint: true })`: dev, ino, size, mtimeNs, ctimeNs), storing only VERIFIED valid results whose fingerprint is identical before and after the read, revalidating every entry after `DIGEST_CACHE_TTL_MS`, refreshing LRU order on hits and admitting a new entry into a full cache only by evicting an expired one (no thrashing above `DIGEST_CACHE_MAX`), so sync status polls never re-read / re-hash unchanged snapshots. Before reading or caching a candidate, `snapshotEscapes()` rejects symlinks / reparse points (`lstat`) and any file whose canonical `realpath` is outside the canonical sync folder; explicit inspect (`useCache` defaults `false`) and `decryptBackupFile()` (restore) always read and SHA-256 the whole file themselves.
+- Rule: `server/backup_sync.mjs` exports `BACKUP_STORES` (`browser_data.json`, `scheduled_tasks.json`, `workflows.json`, `workflow_runs.json`, `rules.md`, `mcp_servers.json`, `adblock.json`, `cli_watcher_state.json`, `plugins.json`) and bundles/restores them alongside the database, vault, managed attachments and every `plugins-v2/` file (`BACKUP_PLUGIN_DIR`, relative paths validated by `safePluginRelPath()`), staying compatible with v1 / v2 legacy single-JSON backups. Machine-local secrets and config (`BACKUP_MACHINE_LOCAL`: `remote_devices.json`, vault / secrets keys, `machine_local.json`) and disposable per-machine data (`BACKUP_DISPOSABLE`: `hygiene-trash/`, `storage_hygiene.json`, and since v2.5.0 the model catalog cache `models_catalog_cache.json`, MOD-02, and the CLI plugin cache `cli_plugins_cache.json`, PLG-02; since v2.6.0 also `BACKUP_DISPOSABLE_STUDIO`: `studio-snapshots/` and `honey-climb-captures/`, file copies that only mean something on this PC, while the Studio database rows do travel) are never exported nor restored (`NEVER_EXPORTED`). `createEncryptedBackup()` holds the shared `hygieneLock` and first calls `reconcileQuarantineForBackup()`, which moves every still-referenced quarantined attachment back into `attachments/` (every one when the reference scan fails), so a portable backup is never missing a live image. Managed attachments get a generous ceiling (`BACKUP_ATT_MAX_BYTES` >= 512 MiB, an optional smaller `maxAttachmentBytes`); only when it is genuinely hit are the newest files kept first, and every file left out is returned in `skippedAttachments` (with `includedAttachments`) by `createEncryptedBackup()` / `POST /api/backup/export` and shown as a warning by `exportResultHtml()` in `web/backup_sync_panel.js` — never a silent success. The v3 bundle (raw blobs + SHA-256 per file + JSON index) is streamed through `zlib.createGzip()` and the cipher into the file (never `gzipSync`), so a 100+ MB export never blocks the event loop, and restore verifies every blob's SHA-256 before writing it. v2.4.5: `listSyncSnapshots()` is the ONLY caller of `inspectEncryptedBackup(filePath, { useCache: true })`, which reuses an in-memory, bounded digest cache keyed by the resolved path and a nanosecond BigInt fingerprint (`fs.statSync(p, { bigint: true })`: dev, ino, size, mtimeNs, ctimeNs), storing only VERIFIED valid results whose fingerprint is identical before and after the read, revalidating every entry after `DIGEST_CACHE_TTL_MS`, refreshing LRU order on hits and admitting a new entry into a full cache only by evicting an expired one (no thrashing above `DIGEST_CACHE_MAX`), so sync status polls never re-read / re-hash unchanged snapshots. Before reading or caching a candidate, `snapshotEscapes()` rejects symlinks / reparse points (`lstat`) and any file whose canonical `realpath` is outside the canonical sync folder; explicit inspect (`useCache` defaults `false`) and `decryptBackupFile()` (restore) always read and SHA-256 the whole file themselves.
 - Safe-Wrapper: `createEncryptedBackup()` + `exportResultHtml()` in `web/backup_sync_panel.js`
 
 ### DAT-04: No personal literals in shipped defaults

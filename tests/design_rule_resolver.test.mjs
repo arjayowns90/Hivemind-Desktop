@@ -65,9 +65,9 @@ describe("parseDesignRules / validateDesignRules", () => {
     assert.deepEqual(D.validateDesignRules(p), { errors: [], manualCount: 1 });
   });
 
-  test("the real docs/DESIGN_RULES.md follows the contract: 10 mechanisms, unique ids, <= 5 MANUAL", () => {
+  test("the real docs/DESIGN_RULES.md follows the contract: 12 mechanisms, unique ids, <= 5 MANUAL", () => {
     const p = D.parseDesignRules(REAL_DOC);
-    assert.deepEqual(p.mechanisms.map((m) => m.name), ["Windows & GPU", "Menus & Overlays", "Background Commands", "Model Catalog", "CLI Plugins", "Audio", "Startup & Updates", "Settings", "Workers", "Data & Isolation"]);
+    assert.deepEqual(p.mechanisms.map((m) => m.name), ["Windows & GPU", "Menus & Overlays", "Background Commands", "Model Catalog", "CLI Plugins", "Audio", "Startup & Updates", "Settings", "Workers", "Hive Studio", "Honey Climb", "Data & Isolation"]);
     const v = D.validateDesignRules(p);
     assert.deepEqual(v.errors, []);
     assert.ok(v.manualCount <= D.MANUAL_CAP);

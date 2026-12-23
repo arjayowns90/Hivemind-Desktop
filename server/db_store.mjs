@@ -47,6 +47,63 @@ CREATE TABLE IF NOT EXISTS sync_revisions (
   device_id TEXT NOT NULL, revision INTEGER NOT NULL, sha256 TEXT NOT NULL, applied_at INTEGER NOT NULL, filename TEXT NOT NULL,
   PRIMARY KEY (device_id, revision)
 );
+-- v2.6.0 Studio departments, Pollen Queue, Honey Climb and Review Council. Additive tables like compacted_archives
+-- (schema_version unchanged): written row by row by server/studio_store.mjs, never touched by writeFullState().
+CREATE TABLE IF NOT EXISTS studio_departments (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '🐝', scope TEXT NOT NULL DEFAULT '',
+  owns_json TEXT NOT NULL DEFAULT '[]', thread_id TEXT, lead_slot_json TEXT, memory_mode TEXT NOT NULL DEFAULT 'inherit',
+  climb_mode TEXT NOT NULL DEFAULT 'inherit', pinned INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
+  archived_at INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_departments_project ON studio_departments(project_id, sort);
+CREATE TABLE IF NOT EXISTS studio_memory (
+  id TEXT PRIMARY KEY, dept_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, paths_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, superseded_by TEXT, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_memory_dept ON studio_memory(dept_id, created_at);
+CREATE TABLE IF NOT EXISTS studio_directives (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, job_id TEXT, message_id TEXT, text TEXT NOT NULL, sha256 TEXT NOT NULL,
+  amends_id TEXT, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_directives_project ON studio_directives(project_id, created_at);
+CREATE TABLE IF NOT EXISTS studio_jobs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, status TEXT NOT NULL, workspace TEXT NOT NULL,
+  directive_id TEXT, integration_ref TEXT, lead_pick_json TEXT, plan_run_id TEXT, council_json TEXT, limits_json TEXT NOT NULL,
+  spent_json TEXT NOT NULL, reason TEXT, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_jobs_project ON studio_jobs(project_id, updated_at);
+CREATE TABLE IF NOT EXISTS studio_tasks (
+  id TEXT PRIMARY KEY, job_id TEXT NOT NULL, dept_id TEXT NOT NULL, parent_id TEXT, tier INTEGER NOT NULL, worker_id TEXT,
+  claim_token TEXT, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, brief TEXT NOT NULL, base_commit TEXT,
+  head_commit TEXT, snapshot_id TEXT, verdict TEXT, score REAL, summary TEXT, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_tasks_job ON studio_tasks(job_id, dept_id, status);
+CREATE INDEX IF NOT EXISTS studio_tasks_dept ON studio_tasks(dept_id, status);
+CREATE TABLE IF NOT EXISTS studio_snapshots (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, job_id TEXT, run_id TEXT, attempt INTEGER, owns_json TEXT NOT NULL,
+  manifest_path TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_snapshots_project ON studio_snapshots(project_id, created_at);
+CREATE TABLE IF NOT EXISTS studio_plan_ticks (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, job_id TEXT NOT NULL, plan_rev TEXT, items_json TEXT NOT NULL,
+  status TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_plan_ticks_job ON studio_plan_ticks(job_id);
+CREATE TABLE IF NOT EXISTS hill_runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, dept_id TEXT, job_id TEXT, thread_id TEXT, kind TEXT NOT NULL,
+  spec_json TEXT NOT NULL, spec_sha TEXT NOT NULL, status TEXT NOT NULL, baseline_json TEXT, best_json TEXT, best_commit TEXT,
+  spent_json TEXT NOT NULL, deadline_at INTEGER, reason TEXT, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hill_runs_project ON hill_runs(project_id, updated_at);
+CREATE TABLE IF NOT EXISTS hill_attempts (
+  run_id TEXT NOT NULL, n INTEGER NOT NULL, commit_sha TEXT, snapshot_id TEXT, worker_id TEXT, measures_json TEXT,
+  guards_json TEXT, visual_json TEXT, decision TEXT, reason TEXT, at INTEGER NOT NULL, PRIMARY KEY (run_id, n)
+);
+CREATE TABLE IF NOT EXISTS council_runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT, source_json TEXT, target_hash TEXT, topic TEXT,
+  status TEXT NOT NULL, result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS council_runs_project ON council_runs(project_id, created_at);
 `;
 
 // External-content FTS5 index over messages.text, kept in sync by triggers (rowid is stable across upserts).

@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.6.0
+
+**Hivemind Studio, Built-in 3-Seat Review Council, 🍯 Honey Climb, 🐝 Ever-Buzz (∞) & 🍯 Wax Seal**
+- **Unified `Studio` Tab & 3-Tier Hivemind Studio (`HST-01..08`):** Replaces `Board & Graph` (preserving saved layouts) with `Hive View | Kanban | Graph | Council`. Toggle **`⬢ Hive Studio`** per project in the Protocol bar (`#bees` stays byte-identical when Studio is OFF). Tier 1 Queen delegates to persistent Tier 2 Department Leads (read-only managers on hidden threads) who coordinate Tier 3 workers (strict depth-3 cap).
+- **Unlimited 0-to-30+ Customizable Departments (`server/studio_presets.mjs`, `web/studio_setup.js`):** Flat equal-sized floor-plan room grid inside the golden cutaway beehive shell (`👑 Queen's Chamber` at top, **`🍯 Wax Seal`** at bottom, active rooms glowing in place, `All | Active | Idle` filters + search + zoom/pan). Includes `Game Dev (8)`, `Desktop App (4)`, `Web App (4)`, and `Blank (0)` editable JSON presets, 1-click System Add-Ons, deterministic Repo Auto-Suggest, searchable icon picker, owned-folder prefix routing, and Archive/Split/Merge/Delete.
+- **Department Micro View & **`🌼 Pollen Queue`**:** Click any room to enter its hexagonal bee room with Lead & worker bees, crash-proof structured sub-task claims (`🌼 Pollen Queue`), spend meter (`N/24`), and slide-in `Selected Worker | Dept Lead & Memory` inspector.
+- **Built-in 3-Seat Collaborative Review Council (`server/council.mjs`, `web/studio_council_view.js`):** 3-round read-only council with shared-plan co-editing, live cost quote before launch, automatic exclusion of the active Queen model (defaulting to Fable 5.2 + Astra 6.3 + Gemini 4 Neon High), one-time legacy default migration with user-edit preservation, and commit-SHA `targetHash` outdated detection.
+- **Opt-in `🍯 Honey Climb` & `🐝 Ever-Buzz (∞)` (`server/cycle_engine.mjs`, `server/hill_climb.mjs`, `server/hill_verify.mjs`):** Both OFF by default with user-only arming (`HIL-01`), server-measured median/MAD verification, combined Performance + Reference Image dual-gate support, blind swapped visual critic, retained first-render visual approval picture (`<dataDir>/honey-climb-captures/`), 0-token resting between cycles, monotonic quota tracking using genuine per-window telemetry timestamps (`PST-01`), clean `WIND DOWN` / `END NOW` parking, and paused-climb Resume / Stop recovery cards.
+- **`🍯 Wax Seal` & Checkpointed Workspace Safety (`server/scoped_snapshots.mjs`, `server/git_worktrees.mjs`):** Pre-merge verification gate returns honest amber **`unverified`** (requiring explicit Merge confirmation) when zero project checks run in a fresh worktree; fail-closed unknown-ancestry worktree protection; Isolated mid-job containment guard; and Checkpointed Unreal-safe scoped snapshots with per-file hash-checked Restore, ordinary-bee **"Review changed files"** action, outside-department change warnings, startup orphan reconciliation (`DAT-03`), and automatic 14-day closed-snapshot pruning.
+
 ## v2.5.4
 
 **Customizable Deep Queen Bee Picker, Opus 5.6 Default & Native-CLI Queen Fallback (`WRK-19`)**

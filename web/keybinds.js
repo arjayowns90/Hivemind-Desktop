@@ -40,6 +40,7 @@ export const KEYBIND_ACTIONS = Object.freeze([
   { id: "hive.voice", group: "hive", label: "Toggle voice", kind: "key" },
   { id: "hive.fixGrammar", group: "hive", label: "Fix grammar in chat box", kind: "key" },
   { id: "hive.metrics", group: "hive", label: "Toggle system metrics", kind: "key" },
+  { id: "studio.toggle", group: "hive", label: "Toggle Hive Studio for this project", kind: "key" }, // v2.6.0
   { id: "hive.quit", group: "hive", label: "Quit / Exit Hivemind Desktop", kind: "key" },
 ].map((a) => Object.freeze(a)));
 export const ACTION_BY_ID = Object.freeze(Object.fromEntries(KEYBIND_ACTIONS.map((a) => [a.id, a])));

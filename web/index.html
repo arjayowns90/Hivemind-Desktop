@@ -74,7 +74,7 @@
     <button class="tab" data-tab="diffs" data-tip="Diffs — live git changes for this project"><svg><use href="#i-diff"/></svg><span class="lbl">Diffs</span><span class="badge" id="diffBadge" hidden>0</span></button>
     <button class="tab" data-tab="terminal" data-tip="CLI Terminal — raw interactive CLI sessions"><svg><use href="#i-term"/></svg><span class="lbl">CLI Terminal</span></button>
     <button class="tab" data-tab="browser" data-tip="Browser — built-in interactive web browser for you &amp; all AI models"><svg><use href="#i-globe"/></svg><span class="lbl">Browser</span></button>
-    <button class="tab" data-tab="board" data-tip="Board &amp; Graph — task stream, honeycomb graph, Review Council"><svg><use href="#i-graph"/></svg><span class="lbl">Board &amp; Graph</span></button>
+    <button class="tab" data-tab="board" data-tip="Studio — your project's hive: departments, Kanban, worker graph &amp; Council"><svg><use href="#i-graph"/></svg><span class="lbl">Studio</span></button>
     <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
     <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
     <button class="tab" data-tab="sketch" data-tip="Sketchpad — draw quick mockups or notes and attach them to chat"><svg><use href="#i-sketch"/></svg><span class="lbl">Sketchpad</span></button>
@@ -245,7 +245,7 @@
       <form class="term-in" id="termForm"><span class="prompt">›</span><input id="termInput" autocomplete="off" spellcheck="false" placeholder="Start a session above, then type a command and press Enter" disabled></form>
     </div>
   </section>
-  <!-- BOARD & GRAPH -->
+  <!-- STUDIO (data-panel="board" kept so saved layouts still match) -->
   <!-- v1.2.24 DOCKABLE PLANNED.MD CHECKLIST (web/plan_panel.js) -->
   <section class="dpanel fill view" data-panel="plan" id="view-plan"></section>
   <!-- v1.2.22 BUILT-IN BROWSER (web/browser_panel.js) -->
@@ -306,6 +306,8 @@
           <div class="wt-quick"><span class="muted">Quick stop:</span><button type="button" class="wt-chip" data-wt-quick="30">+30m</button><button type="button" class="wt-chip" data-wt-quick="60">+1h</button><button type="button" class="wt-chip" data-wt-quick="120">+2h</button></div>
         </div>
       </div>
+      <!-- v2.6.0 Hive Studio: one slim row (web/app.js renderStudioRow) -->
+      <div class="hs-switchrow" id="studioRow"><button type="button" class="hs-toggle" id="studioToggle" role="switch" aria-checked="false" data-tip="Split this project into departments with their own Lead bees"><span aria-hidden="true">⬢</span><span class="lbl">Hive Studio</span><b id="studioState">OFF</b></button><span class="muted hs-rowmeta" id="studioMeta"></span><button type="button" class="btn sm" id="studioSetup">Set up</button></div>
       <div class="wave-box" id="waveBox"><div class="wave-top"><span id="waveTitle">No active wave</span><span class="muted" id="waveMeta"></span></div><div class="wave-bar"><i id="waveFill"></i></div></div>
     </div>
   </div>

@@ -61,6 +61,16 @@ export function rankItems(items, query, limit = 60) {
   return scored.slice(0, limit).map((x) => x.it);
 }
 
+/** v2.6.0 Hive Studio palette entries (Ctrl+K). enabled = the open project's switch; toggle() / setup() / open() run them. */
+export function studioSearchItems({ enabled = false, hasProject = true, shortcut = "", toggle = () => {}, setup = () => {}, open = () => {} } = {}) {
+  const keywords = "studio departments hive leads teams rooms"; const sub = hasProject ? "" : "open a project first";
+  return [
+    { kind: "action", label: "Toggle Hive Studio", sub: [sub || (enabled ? "on for this project" : "off for this project"), shortcut].filter(Boolean).join(" · "), keywords, run: () => toggle() },
+    { kind: "action", label: "Open Studio Setup", sub, keywords: `${keywords} preset configure`, run: () => setup() },
+    { kind: "action", label: "Open Studio Council", sub, keywords: "studio council review audit vote", run: () => open("council") },
+  ];
+}
+
 const escH = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The palette. getItems() -> items with a run() each; it is rebuilt every time the palette opens. */

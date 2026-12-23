@@ -1,0 +1,187 @@
+// Mechanism: Hive Studio — off means untouched, three tiers, verbatim directives, one writer per folder, any number of
+// departments, hidden Lead threads, safe file restore, Lead routing and the stop order (docs/DESIGN_RULES.md
+// HST-01..HST-08). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
+import crypto from "node:crypto";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { blockAfter, findCalls, matchParen, stripJsComments, verdict } from "./_scan.mjs";
+
+export const guardMeta = {
+  id: "studio",
+  mechanism: "Hive Studio",
+  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry"],
+};
+
+const ORCH = "server/orchestrator.mjs"; const STUDIO = "server/studio.mjs"; const INDEX = "server/index.mjs"; const SNAP = "server/scoped_snapshots.mjs"; const ROUTER = "server/router.mjs"; const STATE = "server/state_store.mjs";
+const STUDIO_MARKERS = ["DEPT_DISPATCH", "DEPT_REPORT", "DEPT_PROPOSE_CLIMB", "SHARED_FILE_REQUEST"];
+
+/** Body of a function or method whose head matches `re` (up to its opening parenthesis), brace matched; "" when missing. */
+const bodyOf = (src, re) => {
+  const m = re.exec(src);
+  if (!m) return "";
+  const close = matchParen(src, src.indexOf("(", m.index));
+  return close < 0 ? "" : blockAfter(src, close);
+};
+const method = (src, name) => bodyOf(src, new RegExp(`\\n\\s+(?:async\\s+)?${name}\\(`));
+const fn = (src, name) => bodyOf(src, new RegExp(`\\n\\s*(?:export\\s+)?(?:async\\s+)?function ${name}\\(`));
+const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
+/** a appears, and before the first b after it. */
+const before = (src, a, b) => { const i = src.search(a); const j = src.search(b); return i >= 0 && j >= 0 && i < j; };
+
+export async function run(ctx) {
+  const src = (rel) => stripJsComments(ctx.text(rel) || "");
+  const orch = src(ORCH); const studio = src(STUDIO); const index = src(INDEX); const snap = src(SNAP); const router = src(ROUTER); const state = src(STATE);
+  const out = [];
+  /** One check: `problems` collects findings; a crashing self-test is a finding, never a pass. */
+  const check = async (rule, body) => {
+    const problems = [];
+    try { await body((ok, message) => { if (!ok) problems.push(message); }); } catch (e) { problems.push(`self-test failed: ${e?.message || e}`); }
+    out.push(verdict(rule, problems));
+  };
+
+  // HST-01
+  await check("studio:off-is-identical", async (need) => {
+    need(/export const studioOn = \(project\) => project\?\.studio\?\.enabled === true;/.test(studio), `${STUDIO}: studioOn() must be exactly project?.studio?.enabled === true`);
+    const block = fn(studio, "queenBlock");
+    need(/^\{\s*if \(!studioOn\(project\)/.test(block), `${STUDIO}: queenBlock() must return "" first when Studio is off`);
+    const calls = findCalls(orch, /this\.studioTurn\(/);
+    need(calls.length > 0, `${ORCH}: studioTurn() is never used`);
+    for (const c of calls) need(/studioOn\(project\)/.test(orch.split("\n")[c.line - 1]), `${ORCH}:${c.line}: studioTurn() must be gated by studioOn(project)`);
+    need(/studioTurn \? parseQueenDispatch\(/.test(orch), `${ORCH}: DEPT_DISPATCH may only be read when Studio is on`);
+    need(/const hs = studio && studio\.enabled === true \? studio : null;/.test(src("web/bees_panel.js")), "web/bees_panel.js: beesHtml() must gate every Studio part on studio.enabled === true");
+    const { beesHtml } = await mod(ctx, "web/bees_panel.js");
+    const workers = [{ id: "q", role: "queen", status: "working", startedAt: 1000, task: "Plan" }, { id: "w", name: "fix", providerId: "codex", status: "working", startedAt: 2000, deptId: "d1" }, { id: "x", providerId: "claude", status: "done", startedAt: 1000, endedAt: 3000 }];
+    const departments = [{ id: "d1", name: "UI", status: "working", owns: [] }]; const html = (o) => beesHtml(workers, { now: 9000, ...o });
+    for (const [name, value] of [["null", null], ["off", { enabled: false, departments }], ["unset", { departments }]]) need(html({ studio: value }) === html({}), `web/bees_panel.js: beesHtml() differs from the plain panel when Studio is ${name}`);
+    need(html({ studio: { enabled: true, departments } }).includes('data-sec="departments"'), "web/bees_panel.js: beesHtml() must show departments when Studio is on");
+  });
+
+  // HST-02
+  await check("studio:depth-cap", async (need) => {
+    need(/export const STUDIO_MAX_TIER = 3;/.test(studio), `${STUDIO}: STUDIO_MAX_TIER must be 3 (Queen, Lead, worker)`);
+    const enqueue = fn(studio, "enqueueTask");
+    need(before(enqueue, /if \(tier > STUDIO_MAX_TIER\) throw/, /\.addTask\(/), `${STUDIO}: enqueueTask() must refuse tier > STUDIO_MAX_TIER before addTask()`);
+    need((studio.match(/\.addTask\(/g) || []).length === 1, `${STUDIO}: enqueueTask() must be the only caller of addTask()`);
+    need(/noSubagents: true/.test(method(orch, "studioRunOptions")) && /noSubagents: true/.test(method(orch, "runJobSeat")), `${ORCH}: Studio workers and seats must run with noSubagents: true`);
+    for (const [rel, name] of [["server/wave_planner.mjs", "neutralizeControlMarkers"], ["server/handoff_notes.mjs", "neutralizeHandoffMarkers"]]) {
+      const text = ctx.text(rel) || ""; const neutralize = (await mod(ctx, rel))[name];
+      for (const marker of STUDIO_MARKERS) {
+        need(new RegExp(`\\|${marker}[|)]`).test(text), `${rel}: the marker list must contain ${marker}`);
+        need(!new RegExp(`^${marker}:`, "m").test(neutralize(`note\n${marker}:\n{}`)), `${rel}: ${name}() leaves ${marker} active`);
+      }
+    }
+  });
+
+  // HST-03
+  await check("studio:directive-verbatim", async (need) => {
+    need(/sha256\(body\) !== directive\.sha256/.test(fn(studio, "verifyDirective")), `${STUDIO}: verifyDirective() must compare the SHA-256 of the text found in the prompt`);
+    for (const [name, launch] of [["launchWorker", /this\.runProvider\(/], ["runSteered", /this\.runProvider\(/], ["runLead", /this\.runJobSeat\(/]]) {
+      const body = method(orch, name);
+      need(before(body, /verifyDirective\(prompt, /, launch) && /this\.directiveRefusal\(/.test(body), `${ORCH}: ${name}() must check verifyDirective(prompt, …) and refuse before it launches`);
+    }
+    const { directiveBlock, verifyDirective } = await mod(ctx, STUDIO);
+    const text = "Make the menu blue.\nKeep \"every\" word — exactly."; const d = { id: "dir_1", text, sha256: crypto.createHash("sha256").update(text, "utf8").digest("hex") };
+    const prompt = `Brief\n${directiveBlock(d)}\nEnd`;
+    need(verifyDirective(prompt, d).ok === true, `${STUDIO}: an untouched directive must pass`);
+    for (const bad of [prompt.replace("blue", "red"), prompt.replace("\"every\"", "each"), prompt.slice(0, prompt.indexOf("Keep")), "no directive"]) need(verifyDirective(bad, d).ok === false, `${STUDIO}: a changed or clipped directive must be refused`);
+  });
+
+  // HST-04
+  await check("studio:one-writer-admission", async (need) => {
+    need(/useGitWorktrees !== false && !isInPlace\(project\)/.test(method(orch, "worktreesAllowed")), `${ORCH}: worktreesAllowed() must combine the safety switch with !isInPlace(project)`);
+    need((orch.match(/\.useGitWorktrees\s*[!=]==/g) || []).length === 1, `${ORCH}: only worktreesAllowed() may read useGitWorktrees`);
+    need(/const on = this\.worktreesAllowed\(project\);/.test(method(orch, "isolationPlan")), `${ORCH}: isolationPlan() must ask worktreesAllowed()`);
+    const rw = method(orch, "runWorkers");
+    need(/const wtEnabled = this\.worktreesAllowed\(project\);/.test(rw) && /const wtAllowed = this\.worktreesAllowed\(project\);/.test(rw) && /const wantsWt = writes && wtAllowed && /.test(rw), `${ORCH}: runWorkers() must gate both planning and each worktree on worktreesAllowed()`);
+    for (const m of orch.matchAll(/const multiWtPause = [^\n]*|if \(!reuseWt && uniqueUnmergedWts[^\n]*/g)) need(/this\.worktreesAllowed\(project\)/.test(m[0]), `${ORCH}: a rework path ignores worktreesAllowed(): ${m[0].slice(0, 70)}`);
+    const undo = bodyOf(index, /async function revertCheckpoint\(/);
+    need(before(undo, /hive\.studio\.isInPlace\(store\.getProject\(id\)\)\)\) throw httpErr\([^\n]*, 409\)/, /repoRoot\(/), `${INDEX}: revertCheckpoint() must answer 409 for a Checkpointed project before it touches git`);
+  });
+
+  // HST-05
+  await check("studio:no-dept-cap", async (need) => {
+    const files = [...ctx.list({ under: "server", ext: [".mjs"] }), ...ctx.list({ under: "web", ext: [".js"] })].map((f) => (typeof f === "string" ? f : f.rel)).filter((f) => /^(?:server|web)\/studio[^/]*$/.test(f));
+    need(files.length >= 7, `expected the Studio modules, found ${files.length}`);
+    const caps = [
+      [/\b(?:MAX|LIMIT)_(?:STUDIO_)?DEP(?:T|ARTMENT)S?\b|\bSTUDIO_MAX_DEP(?:T|ARTMENT)S\b|\bmaxDep(?:t|artment)s\b/, "a department count limit"],
+      [/\b(?:depts|departments|listDepartments\([^)]*\))\.length\s*>=?\s*(?!0\b)[\dA-Z]/, "a comparison of the department count with a limit"],
+      [/\b(?:depts|departments|listDepartments\([^)]*\))\.slice\(\s*0\s*,/, "a shortened department list"],
+      [/switch\s*\(\s*(?:\w+\.)?(?:deptId|dept\.(?:id|name|key))\s*\)/, "a switch over department ids"],
+      [/\bdeptId\s*[!=]==?\s*["'`][^"'`]/, "a hardcoded department id"],
+    ];
+    for (const rel of files) {
+      const lines = src(rel).split("\n");
+      lines.forEach((l, i) => { for (const [re, what] of caps) if (re.test(l) && !/SOFT_HINT_ABOVE|DEPT_SEARCH_MIN/.test(l)) need(false, `${rel}:${i + 1}: ${what} (any number of departments must work)`); });
+    }
+  });
+
+  // HST-06
+  await check("studio:hidden-threads-and-slim-state", async (need) => {
+    need(/export const isUserVisibleThread = \(t\) => Boolean\(t\) && t\.kind !== "dept";/.test(state), `${STATE}: isUserVisibleThread() must hide kind "dept"`);
+    need(/filter\(isUserVisibleThread\)/.test(fn(state, "searchMessages")), `${STATE}: searchMessages() must skip department threads`);
+    need(/threads: this\.state\.threads\.filter\(isUserVisibleThread\)/.test(method(state, "snapshot")), `${STATE}: snapshot() must leave department threads out`);
+    need(/data\?\.kind === "dept"\) return/.test(method(state, "emit")), `${STATE}: emit() must not broadcast department threads`);
+    need((src("server/v2_routes.mjs").match(/isUserVisibleThread\(t\)/g) || []).length >= 2, "server/v2_routes.mjs: question and permission cards must use isUserVisibleThread()");
+    const store = src("server/studio_store.mjs"); const slim = fn(store, "getStudioSummary");
+    need(slim && !/SELECT \*|m\.text|\bbrief|result_json|listActiveMemory|listMemory/.test(slim), "server/studio_store.mjs: getStudioSummary() may only return names, counts and statuses");
+    const sum = fn(studio, "summary");
+    need(sum && !/listActiveMemory|listMemory|\bmemory:/.test(sum), `${STUDIO}: summary() must never hold memory text`);
+    const { isUserVisibleThread } = await mod(ctx, STATE);
+    need(isUserVisibleThread({ id: "a" }) && !isUserVisibleThread({ id: "b", kind: "dept" }) && !isUserVisibleThread(null), `${STATE}: isUserVisibleThread() self-test failed`);
+  });
+
+  // HST-07
+  await check("studio:safe-checkpointed-restore", async (need) => {
+    need(!/child_process|subprocess|checkpoints\.mjs|\bgit\(|execHidden|spawn/.test(snap), `${SNAP}: must not start a process or import a git helper`);
+    need(!/["'`](?:checkout|reset|clean|stash)["'`]/.test(snap), `${SNAP}: destructive git commands are banned here`);
+    need(/const lstatOrNull = \(p\) => \{ try \{ return fs\.lstatSync\(p\)/.test(snap) && /isSymbolicLink\(\)/.test(fn(snap, "parentsAreReal")), `${SNAP}: links must be detected with lstat`);
+    const pick = fn(snap, "restoreSelectedFiles");
+    need(before(pick, /if \(!selected\.length\) return \{ ok: true, status: "nothing_selected"/, /restoreContext\(/), `${SNAP}: restoreSelectedFiles() must return before any work when nothing is selected`);
+    const prepare = fn(snap, "prepareFile"); const commit = fn(snap, "commitFile");
+    need(before(prepare, /safeRelFile\(rawRel\)/, /copyFile\(/) && /parentsAreReal\(/.test(prepare), `${SNAP}: prepareFile() must reject unsafe paths and links first`);
+    need(/copyFile\(target, rejectedPath\)/.test(prepare) && /copied !== expected/.test(prepare) && !/renameSync|unlinkSync/.test(prepare), `${SNAP}: prepareFile() must keep a verified copy of the current version and replace nothing`);
+    need(before(commit, /live !== expected/, /renameSync\(temp, target\)/), `${SNAP}: commitFile() must re-check the reviewed hash right before it replaces the file`);
+    const prune = fn(snap, "pruneClosedSnapshots");
+    need(before(prune, /updateSnapshotStatus\(row\.id, "pruned"\)/, /await remove\(/) && /closedAt\(row, studioStore, getWorker\)/.test(prune) && !/rejected/.test(prune), `${SNAP}: pruneClosedSnapshots() must close the row first, ask closedAt() and never touch rejected/`);
+    const jobs = /const PRUNABLE_JOB = Object\.freeze\(\[([^\]]*)\]\)/.exec(snap)?.[1] || "";
+    need(jobs === '"merged", "kept", "cancelled", "orphaned"', `${SNAP}: only merged, kept, cancelled and orphaned jobs may lose their file copies`);
+    need(/ENDED_WORKER\.includes\(/.test(snap) && /getWorker/.test(fn(snap, "closedAt")), `${SNAP}: closedAt() must ask whether an ordinary bee has ended before its copies may go`);
+    need(/claimProjectWrite(?:\?\.)?\(/.test(fn(studio, "snapshotRestore")), `${STUDIO}: snapshotRestore() must hold the project's write claim`);
+    need(/data-snap-review=/.test(src("web/bees_panel.js")) && /Review changed files/.test(index), "a Checkpointed bee must offer the Review changed files button that the Undo message names");
+    const { safeRelFile, restoreSelectedFiles } = await mod(ctx, SNAP);
+    for (const bad of ["a.txt:stream", "../a", "a/../../b", "C:/x", "/etc/x", "\\\\srv\\x", "a\u0000b", ""]) need(safeRelFile(bad) === null, `${SNAP}: safeRelFile() accepted ${JSON.stringify(bad)}`);
+    need(safeRelFile("src\\a.txt") === "src/a.txt", `${SNAP}: safeRelFile() must accept a normal path`);
+    const none = await restoreSelectedFiles({ dataDir: "", snapshotId: "none", selectedPaths: [] });
+    need(none.status === "nothing_selected" && none.restored.length === 0, `${SNAP}: an empty selection must write nothing`);
+  });
+
+  // HST-08
+  await check("studio:lead-routing-and-stop-registry", async (need) => {
+    need(/export const LEAD_POOL_5H_CAP = 85;/.test(router), `${ROUTER}: LEAD_POOL_5H_CAP must be 85`);
+    need(/!isToollessQueenRunner\(p\)/.test(fn(router, "pickLead")), `${ROUTER}: pickLead() must leave tool-less seats out of the automatic pick`);
+    const { pickLead } = await mod(ctx, ROUTER);
+    const seat = (id, o = {}) => ({ id, label: id, cli: id, runner: id, model: "m", effort: "medium", tier: "flagship", quotaGroup: id, capabilities: ["code", "review"], prio: "normal", available: true, enabled: true, fiveHPct: 5, weeklyPct: 5, ...o });
+    const lead = (list) => pickLead({ providers: Object.fromEntries(list.map((p) => [p.id, p])), order: list.map((p) => p.id), protocol: "normal" }, { queenProviderId: "claude" });
+    need(lead([seat("claude"), seat("codex")]).providerId === "codex", `${ROUTER}: pickLead() must prefer another quota pool than the Queen's`);
+    need(lead([seat("claude"), seat("codex", { prio: "save" })]).providerId === "claude", `${ROUTER}: pickLead() must respect SAVE`);
+    need(lead([seat("claude"), seat("codex", { fiveHPct: 85 })]).providerId === "claude", `${ROUTER}: pickLead() must apply the 85 % cap to every pool`);
+    const agy = lead([seat("claude", { prio: "save" }), seat("gemini", { cli: "agy", runner: "agy", quotaGroup: "agy-gemini" })]);
+    need(agy.ok === false && agy.providerId !== "gemini", `${ROUTER}: pickLead() must never fall back to agy silently`);
+
+    const seatRun = method(orch, "runJobSeat");
+    need(/wind_down/.test(seatRun) && /role !== "council"/.test(seatRun) && /held: true/.test(seatRun), `${ORCH}: runJobSeat() must refuse new seats under WIND DOWN (held: true), except for a running council`);
+
+    // stop order: jobs are marked stopped / parked before anything is killed, so nothing relaunches
+    const kills = (rel, text, re, wanted) => {
+      let n = 0;
+      for (const m of text.matchAll(re)) { n++; const head = text.slice(Math.max(0, m.index - 600), m.index); need(/jobRegistry\??\.stopAll(?:\?\.)?\(/.test(head), `${rel}:${text.slice(0, m.index).split("\n").length}: jobRegistry.stopAll() must run before killAll()`); }
+      need(n >= wanted, `${rel}: expected at least ${wanted} killAll() call(s), found ${n}`);
+    };
+    kills(INDEX, index, /\b(?:runners|realRunners)\.killAll\(/g, 3);
+    kills(ORCH, orch, /this\.runners\??\.killAll\?\.\(/g, 2);
+    need(/stopAll\?\.\("update_hold"\)/.test(method(orch, "setUpdateHold")), `${ORCH}: setUpdateHold() must park the jobs`);
+    need((index.match(/jobRegistry\.stopAll\("shutdown"\)/g) || []).length >= 3, `${INDEX}: /api/shutdown, close() and the signal handler must each park the jobs`);
+    need(/STOP_ALL_STATUS = Object\.freeze\(\{ end_now: "stopped", update_hold: "parked", shutdown: "parked" \}\)/.test(src("server/cycle_engine.mjs")), "server/cycle_engine.mjs: END NOW stops; an update and a shutdown park");
+  });
+  return out;
+}

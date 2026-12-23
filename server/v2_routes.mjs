@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isUserVisibleThread } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 
 const ID_SEG = "([A-Za-z0-9._:-]{1,128})";
@@ -69,7 +70,7 @@ export async function liveDiffSummary(projectPath, { max = DIFF_FILES_MAX } = {}
 
 /** v2.4: pending Queen Bee choice cards (most recently updated threads first) — [{ threadId, messageId, card }]. */
 function pendingQuestionCards(store, { maxThreads = 40 } = {}) {
-  const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => t && typeof t.id === "string")
+  const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => isUserVisibleThread(t) && typeof t.id === "string")
     .slice().sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)).slice(0, maxThreads);
   const out = [];
   for (const t of threads) {
@@ -260,7 +261,7 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
  */
-export function createV2Router({ dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
+export function createV2Router({ hive = null, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
 
@@ -431,7 +432,7 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   }
   /** Cards offered before the remote module loaded (bounded scan of the most recently updated threads). */
   function scanPendingPermissions(r) {
-    const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => t && typeof t.id === "string")
+    const threads = (Array.isArray(store?.state?.threads) ? store.state.threads : []).filter((t) => isUserVisibleThread(t) && typeof t.id === "string")
       .slice().sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)).slice(0, 100);
     for (const t of threads) {
       let msgs = [];
@@ -562,10 +563,98 @@ export function createV2Router({ dataDir, store = null, send, readBody, claimReg
   const body = (req, limit = 64 * 1024) => readBody(req, limit);
   const ok = (res, obj, status = 200) => { send(res, status, obj); return true; };
 
+  const HIVE_PATH = /^\/api\/v2\/(studio|honey-climb|ever-buzz|council)\/(.+)$/;
+  const HIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+  /**
+   * v2.6.0 Hive Studio, 🍯 Honey Climb, 🐝 Ever-Buzz (∞) and Review Council. Every start, arm, resume and accept below is
+   * one user click in the UI (this API needs the user's access token; bees never get it).
+   */
+  async function hiveRoute(req, res, url, area, rest) {
+    if (!hive) throw httpError(404, "Hive Studio is not available");
+    const { studio, honeyClimb, everBuzz, council } = hive;
+    const m = req.method; const q = url.searchParams; const seg = rest.split("/");
+    if (seg.length > 3 || !seg.every((s) => HIVE_ID.test(s))) return false;
+    const [a, b, c] = seg; const key = `${m} ${area}`; const n = seg.length;
+    const input = async (limit = 64 * 1024) => { const v = await body(req, limit); if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required"); return v; };
+    const project = () => { const id = q.get("projectId"); if (!id) throw httpError(400, "projectId is required"); return id; };
+    const done = (obj, status = 200) => ok(res, { ok: true, ...obj }, status);
+
+    if (key === "GET studio") {
+      if (rest === "presets") return ok(res, studio.presets());
+      if (rest === "summary") { const id = project(); return done({ studio: studio.settings(id), summary: studio.summary(id) }); }
+      if (rest === "departments") return done({ departments: studio.departments(project(), { includeArchived: q.get("includeArchived") === "1" }) });
+      if (rest === "jobs") return done({ jobs: studio.jobs(project()) });
+      if (n === 3 && a === "departments" && c === "detail") return done(studio.detail(b));
+      if (n === 3 && a === "snapshots" && c === "diff") return done(await studio.snapshotDiff(b));
+    }
+    if (key === "POST studio") {
+      if (rest === "config") return done(await studio.setConfig(await input()));
+      if (rest === "suggest-from-repo") return done(studio.suggestFromRepo((await input()).projectId));
+      if (rest === "apply-preset") return done(studio.applyPreset(await input(512 * 1024)));
+      if (rest === "departments") return done({ department: studio.createDept(await input()) }, 201);
+      if (rest === "departments/reorder") { const i = await input(); studio.reorder(i.projectId, i.orderedIds); return done({}); }
+      if (n === 3 && a === "departments") {
+        if (c === "split") return done(studio.split(b, await input()));
+        if (c === "merge") { const i = await input(); if (typeof i.targetDeptId !== "string") throw httpError(400, "targetDeptId is required"); return done(studio.merge(b, i.targetDeptId)); }
+        if (c === "memory") return done({ memory: studio.memoryAction(b, await input()) });
+      }
+      if (n === 3 && a === "snapshots" && c === "restore") return done(await studio.snapshotRestore(b, await input(1024 * 1024)));
+      if (n === 3 && a === "jobs") {
+        const i = await input();
+        if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
+        if (c === "resume") return done({ job: studio.resumeJob(b, { userInitiated: true }) });
+        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true }));
+        if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
+          const run = studio.sealJob(b); run.catch(() => {});
+          let timer; const first = await Promise.race([run, new Promise((r) => { timer = setTimeout(r, 1000, null); })]);
+          clearTimeout(timer);
+          return done({ job: studio.job(b), waxSeal: first || studio.job(b).waxSeal });
+        }
+      }
+    }
+    if (area === "studio" && n === 2 && a === "departments") {
+      if (m === "PATCH") return done({ department: studio.updateDept(b, await input()) });
+      if (m === "DELETE") { const i = await input(); return done(studio.remove(b, { mergeIntoDeptId: i.mergeIntoDeptId ?? q.get("mergeIntoDeptId"), discardMemory: i.discardMemory === true || q.get("discardMemory") === "1" })); }
+    }
+    if (key === "POST honey-climb") {
+      if (rest === "arm") return done({ run: await honeyClimb.arm(await input(256 * 1024)) });
+      if (n === 2 && b === "decision") { const i = await input(); return done({ run: await honeyClimb.decide(a, i.action, { mode: i.mode ?? "now" }) }); }
+    }
+    if (key === "GET honey-climb" && n === 2 && b === "capture") { // the client only names the run: the file name is the server's own
+      const png = honeyClimb.capture(a);
+      if (!png) throw httpError(404, "no picture of this climb is saved");
+      res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline" });
+      res.end(png);
+      return true;
+    }
+    if (key === "POST ever-buzz") {
+      if (rest === "start") return done({ run: await everBuzz.start(await input(256 * 1024)) }, 201);
+      if (n === 2 && b === "stop") return done({ run: await everBuzz.stop(a, (await input()).mode ?? "now") });
+      if (n === 2 && b === "resume") return done({ run: await everBuzz.resume(a, { userInitiated: true }) }); // PST-01: only the user's click lands here
+    }
+    if (key === "POST council") {
+      if (rest === "estimate") return done(await council.estimate(await input()));
+      if (rest === "run") { const run = await council.run(await input(1024 * 1024)); return done({ runId: run.id, run }, 201); }
+    }
+    if (key === "GET council") {
+      if (rest === "runs") return done({ runs: council.runs(project()) });
+      if (n === 2 && a === "runs") return done({ run: council.get(b) });
+    }
+    return false;
+  }
+
   async function route(req, res, url) {
     const m = req.method;
     const p = url.pathname;
     let mt;
+
+    if ((mt = HIVE_PATH.exec(p))) {
+      try { return await hiveRoute(req, res, url, mt[1], mt[2]); } catch (e) {
+        const status = [400, 403, 404, 409, 413].includes(e?.status) ? e.status : e?.status ? 500 : 400;
+        if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}) });
+        return true;
+      }
+    }
 
     // ---- usage ledger
     if (m === "GET" && p === "/api/v2/usage/ledger") {

@@ -10,6 +10,9 @@ import { capabilityPickerHtml, routedPillHtml, capPickTarget } from "./capabilit
 import { createMetricsWidget } from "./metrics_widget.js";
 import { createArcade } from "./arcade.js";
 import { createBoard } from "./board_graph.js";
+import { createStudioTab } from "./studio_hive_view.js"; // v2.6.0 Studio tab: Hive View · Kanban · Graph · Council
+import { createStudioSetup, askMidJob, studioError } from "./studio_setup.js";
+import { createStudioCards } from "./hill_card.js";
 import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
@@ -30,7 +33,7 @@ import { createFileExplorer, isImageFilePath } from "./file_explorer.js"; // v1.
 import { createChatSearch, shouldHandleChatFind } from "./chat_search.js"; // v1.3.0 In-thread Ctrl+F search
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
-import { beesHtml, beeSections, beeDisplayName, FINISHED_PAGE } from "./bees_panel.js";
+import { beesHtml, beeSections, beeDisplayName, activeDepts, FINISHED_PAGE } from "./bees_panel.js";
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
 import { idleLabel, isStalled, WORKER_STALL_SEC, headCueForEvent, HEAD_READING_HOLD_MS } from "./worker_activity.js"; // v2.1.7 bee idle / stall row
 import { createScheduledPanel } from "./scheduled_panel.js";
@@ -41,7 +44,7 @@ import { createSketchpadPanel } from "./sketchpad.js"; // v1.2.34 Dockable Sketc
 import { createLensZoom } from "./lens_zoom.js"; // v1.3.0 App-wide camera-lens zoom (v1.3.31: Left Alt + Mouse wheel)
 import { createWorkTimersUi } from "./work_timers_ui.js"; // v1.2.29 Start Work / Stop Work timers
 import { ACTION_BY_ID, buildKeymap, migrateKeybinds, defaultKeybinds, comboFromKeyEvent, isTypingTarget, isAltGrTyping, recorder as keybindRecorder, shortcutFor, prettyShortcut } from "./keybinds.js";
-import { createQuickSearch, messageResultItems } from "./quick_search.js";
+import { createQuickSearch, messageResultItems, studioSearchItems } from "./quick_search.js";
 import { stateRefreshSeq, compactStateUrl, threadMessagesComplete, completeThreadIds, mergeLoadedMessages } from "./state_refresh.js"; // v2.4.2 DAT-08
 import { precedingUserIndexes } from "./chat_turns.js"; // v2.4.5 linear preceding-user lookup in renderChat()
 import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
@@ -187,13 +190,97 @@ const board = createBoard($("#view-board"), {
   loadWorker: (id) => api(`/api/workers/${encodeURIComponent(id)}`).then((r) => r?.worker || null), // v2.4.2 DAT-08: full bee output on demand
 });
 // v2.0.0 Int 4A: Graph | Kanban toggle (defaults to Graph; dropping a card on Done always asks first).
-try { attachBoardKanbanToggle($("#view-board"), { getCards: () => workersToKanbanCards((S.st?.workers || []).filter((w) => !S.st?.activeProjectId || (S.st.threads || []).find((t) => t.id === w.threadId)?.projectId === S.st.activeProjectId)),
+let kanbanView = null; // v2.6.0: the Studio sub-bar switches it
+try { kanbanView = attachBoardKanbanToggle($("#view-board"), { getCards: () => workersToKanbanCards((S.st?.workers || []).filter((w) => !S.st?.activeProjectId || studioDeptIds().has(w.deptId) || (S.st.threads || []).find((t) => t.id === w.threadId)?.projectId === S.st.activeProjectId), { departments: studioCtx().summary?.departments }),
   confirm: (text) => confirmBox({ title: /^Merge worktree/.test(text) ? "Merge & mark Done?" : "Mark Done?", text, ok: /^Merge worktree/.test(text) ? "Merge" : "Mark Done", danger: false }),
   // v2.0.0 Beta.2-3: worktree cards dropped on Done run the SAME merge route as the Diffs / Bees "Merge" button (a 409 conflict / dirty tree / busy bee throws -> card stays put).
   onMergeWorktree: async (card) => { const pid = card.projectId || S.st?.activeProjectId || ""; if (!pid) throw new Error("select the bee's project first");
     const r = await api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true }); refreshState().then(() => board.refresh()).catch(() => {}); return r; },
   notify: (t, o) => toast(t, { ms: 4000, ...o }),
   onMove: ({ toColumn, merged }) => { if (!merged) toast(`Moved to ${toColumn} (board view only)`, { ms: 1600 }); } }); } catch (e) { console.warn("[v2] kanban toggle", e); }
+// ------------------------------------------------------------------ v2.6.0 Hive Studio (all UI state; the server owns the data)
+/** The open chat's project (CTX-02), its Studio switches, slim summary and Queen seat. */
+function studioCtx() {
+  const project = currentProject(); const studio = project?.studio || null; const summary = (project && S.st?.studioSummary?.[project.id]) || null; const q = queenSeat();
+  return { projectId: project?.id || null, projectName: project?.name || "", threadId: S.threadId, studio, summary, enabled: studio?.enabled === true, job: summary?.activeJob || null, departments: summary?.departments || [],
+    workers: S.st?.workers || [], queen: { label: q.label, color: providerColor(q.pid), working: (S.st?.workers || []).some((w) => w.role === "queen" && w.status === "working") } };
+}
+function studioDeptIds() { const c = studioCtx(); return new Set(c.enabled ? c.departments.map((d) => d.id) : []); }
+/** Re-render the chat after a Studio card changed; the file picker keeps its scroll position and keyboard focus. */
+function renderStudioCards() {
+  const list = $("#chatList"); const top = list.querySelector(".hs-files")?.scrollTop || 0; const ae = document.activeElement;
+  const key = list.contains(ae) && ae.closest(".hs-card") ? ["restoreFile", "climbConsent"].find((k) => ae.dataset[k] !== undefined) : null; const val = key ? ae.dataset[key] : null;
+  renderChat();
+  const files = list.querySelector(".hs-files"); if (files && top) files.scrollTop = top;
+  if (key) [...list.querySelectorAll(".hs-card input")].find((x) => x.dataset[key] === val)?.focus({ preventScroll: true });
+}
+const studioCards = createStudioCards({
+  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
+  openCouncil: (runId) => { setTab("board"); studioTab.openCouncil(runId); },
+  imageUrlOf: (c) => (typeof c?.previewUrl === "string" && c.previewUrl.startsWith("/api/") ? withToken(c.previewUrl) : ""),
+});
+const studioSetup = createStudioSetup({
+  modal: (h, o) => modal(h, o), confirmBox: (o) => confirmBox(o), toast: (t, o) => toast(t, o), api, apiPatch, apiDelete, storage: localStorage,
+  getCatalog: () => S.st?.modelCatalog || [], getContext: () => studioCtx(), isJobLive: () => studioJobLive(), onSaved: () => refreshState(),
+});
+const studioTab = createStudioTab($("#view-board"), {
+  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), promptText: (o) => promptText(o), modal: (h, o) => modal(h, o), color: (id) => providerColor(id), shortName: (id) => shortName(id), storage: localStorage,
+  getContext: () => studioCtx(), liveText: (id) => S.live.get(id) || "", board, getKanban: () => kanbanView, cards: studioCards,
+  openSetup: (o) => studioSetup.open(o), setEnabled: (on) => setStudioEnabled(on), stopWorker: (id) => stopWorker(id), worktreeAction: (b) => worktreeAction(b),
+  peekDept: (id) => peekDept(id), reviewFiles: (id) => reviewSnapshot(id), refresh: () => refreshSoon(),
+});
+/** Open the before / after file picker of one saved snapshot in the chat (a Studio job's, or one ordinary bee's). */
+function reviewSnapshot(id) { if (!S.threadId) { toast("Open a chat first, then review the files", { ms: 2400 }); return; } setTab("chat"); studioCards.openRestore(id); }
+function studioJobLive() { const j = studioCtx().job; return Boolean(j) && ["running", "resting", "working", "waiting", "planning", "reviewing", "queued"].includes(j.status); }
+/** Turn Studio ON / OFF for the open project. A running job is finished or parked first, by the user's choice. */
+async function setStudioEnabled(on) {
+  const c = studioCtx(); if (!c.projectId) { toast("Open a project first", { ms: 2000 }); return false; }
+  let midJobAction = null; let r;
+  if (!on && studioJobLive()) { midJobAction = await askMidJob(modal, { what: "Hive Studio" }); if (!midJobAction) return false; }
+  try { r = await api("/api/v2/studio/config", { projectId: c.projectId, patch: { enabled: on }, ...(midJobAction ? { midJobAction } : {}) }); } catch (e) { toast(`Hive Studio was not changed: ${studioError(e)}`, { error: true }); return false; }
+  await refreshState();
+  if (r?.pending === true) { toast(`Hive Studio turns ${on ? "on" : "off"} as soon as the running step has ended`, { ms: 3500 }); return true; }
+  if (studioCtx().enabled !== on) { toast("The server did not confirm the change. Try again.", { error: true }); return false; }
+  studioTab.onToggled(); toast(on ? "⬢ Hive Studio is on" : "Hive Studio is off", { ms: 1800 });
+  if (on && !studioCtx().departments.length) studioSetup.open();
+  return true;
+}
+const toggleStudio = () => setStudioEnabled(!studioCtx().enabled);
+function renderStudioRow() {
+  const c = studioCtx(); const b = $("#studioToggle"); if (!b) return; const n = c.departments.length;
+  b.setAttribute("aria-checked", String(c.enabled)); b.classList.toggle("on", c.enabled); b.disabled = !c.projectId; $("#studioSetup").disabled = !c.projectId;
+  $("#studioState").textContent = c.enabled ? "ON" : "OFF";
+  $("#studioMeta").textContent = !c.projectId ? "Open a project" : c.enabled ? `${n} ${n === 1 ? "dept" : "depts"} · ${activeDepts(c.departments).length} active` : "";
+}
+$("#studioToggle").addEventListener("click", async (e) => { const b = e.currentTarget; b.disabled = true; try { await toggleStudio(); } finally { renderStudioRow(); } });
+$("#studioSetup").addEventListener("click", () => studioSetup.open());
+/** Everything that shows Studio state outside the chat. */
+function renderStudio() { studioProject = currentProjectId() || null; renderStudioRow(); studioTab.render(); }
+let studioProject = null;
+function studioProjectSwitched() { const pid = currentProjectId() || null; if (pid === studioProject) return; studioProject = pid; beesDepts.query = ""; renderBees(); renderStudio(); }
+/** A live run / summary event landed: repaint the panels, and the chat (its cards) of that project. */
+function studioChanged(projectId) { if (projectId !== studioCtx().projectId) return; whenIdle("studio", () => { renderBees(); renderStudioRow(); studioTab.onSummary(); renderStudioCards(); }); }
+function applyStudioRun(key, d) {
+  const job = S.st?.studioSummary?.[d?.projectId]?.activeJob; if (!d?.run) return;
+  if (!job) { refreshSoon(); return; }
+  job[key] = { ...(job[key] || {}), ...d.run, runId: d.run.runId || d.run.id || job[key]?.runId }; studioChanged(d.projectId);
+}
+/** Read-only look at a department's hidden thread beside the chat. The id "dept:<id>" is never a real thread id. */
+async function peekDept(id, { focus = true } = {}) {
+  const d = studioCtx().departments.find((x) => x.id === id);
+  try {
+    const r = await api(`/api/v2/studio/departments/${encodeURIComponent(id)}/detail`);
+    if (!focus && sidePreview.threadId !== `dept:${id}`) return; // closed or replaced while loading
+    const name = r?.department?.name || d?.name || "Department";
+    const html = (r?.leadMessages || []).map((m) => `<div class="sp-msg ${m.role === "user" ? "user" : "queen"}"><div class="msg-head">${m.role === "user" ? "Queen Bee" : `${esc(name)} Lead`}${msgTimeHtml(m.at)}</div><div class="msg-body">${md(String(m.text || ""))}</div></div>`).join("");
+    if (focus) setTab("chat"); sidePreview.showThread({ id: `dept:${id}`, title: `${r?.department?.icon || d?.icon || "🐝"} ${name}`, html });
+  } catch (e) { if (focus) toast(`The department thread could not be opened: ${e.message}`, { error: true }); }
+}
+const isDeptPeek = (id) => typeof id === "string" && id.startsWith("dept:");
+let peekTimer = 0;
+function refreshPeek() { if (sidePreview.mode !== "thread" || !isDeptPeek(sidePreview.threadId)) return; clearTimeout(peekTimer); peekTimer = setTimeout(() => { if (isDeptPeek(sidePreview.threadId)) peekDept(sidePreview.threadId.slice(5), { focus: false }); }, 800); }
+/** Bee cards and menus open the worker Inspector, which lives in the Graph view. */
+function inspectWorker(id) { studioTab.setSub("graph", { remember: false }); setTab("board"); board.inspect(id); }
 // v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
 const scheduled = createScheduledPanel($("#view-scheduled"), {
   api, apiDelete, esc, toast: (t, o) => toast(t, o),
@@ -306,7 +393,7 @@ const dock = createDock($("#dock"), {
 // pane (web/dock_density.js), so none of them ever shows an inner scrollbar or a half-clipped row.
 dockDensity = createDockDensity({
   panels: Object.fromEntries(DENSITY_PANELS.map((id) => [id, document.querySelector(`.dpanel[data-panel="${id}"]`)])),
-  contents: { charts: [$("#usage")], models: [$("#models")], protocol: [$("#waveBox"), $("#workTimers")], bees: [$("#bees")] },
+  contents: { charts: [$("#usage")], models: [$("#models")], protocol: [$("#waveBox"), $("#workTimers"), $("#studioRow")], bees: [$("#bees")] },
   // an opened ⏱ timer panel always shows (the ultrathin toolbar row has no room for it)
   // a card / chip drag owns #models: its density stays put until the drop (no reflow under the pointer)
   // Live Usage only folds into its ultrathin header-pill strip when even compact no longer fits AND it is wide enough
@@ -343,7 +430,7 @@ function stackedChartsOverflow(el) {
 }
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
-  if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); board.show(); loadHivePlans(); } else board.hide(); }
+  if (id === "board") { if (on) { board.setWorkers(S.st?.workers || []); studioTab.show(); loadHivePlans(); } else studioTab.hide(); }
   if (on && id === "plan") loadPlanned();
   if (on && id === "diffs") loadDiffs();
   if (on && id === "scheduled") scheduled.refresh();
@@ -1408,6 +1495,7 @@ function openThread(id) {
   S.threadId = id; S.newChatReady = false; S.editing = null; localStorage.setItem("hmd_thread", id);
   renderSidebar(); renderChat(true); loadQueue(id); contextWidget.refreshSoon();
   loadGit(); loadPlanned(); loadNotes(); // v2.3 CTX-02: the previous project's notes.md banner clears at once
+  studioProjectSwitched(); // v2.6.0 (CTX-02): Studio follows the open chat's project
   if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   if (typeof dock !== "undefined" && (dock.isVisible("diffs") || dock.isPopped("diffs"))) loadDiffs();
   syncOpenedThread(id);
@@ -1448,6 +1536,7 @@ async function selectProject(id) {
     if (S.capPick && S.capPick.threadId !== t?.id) closeCapPicker();
     if (t) { openThread(t.id); } else { switchDraft(null); S.threadId = null; S.newChatReady = true; localStorage.removeItem("hmd_thread"); localStorage.setItem("hmd_new_chat", "1"); renderSidebar(); renderChat(true); renderQueue(); contextWidget.refreshSoon(); loadNotes(); }
     loadGit(); loadPlanned();
+    if (typeof studioProjectSwitched !== "undefined") studioProjectSwitched(); // v2.6.0: an empty project has no openThread() to do it
     if (typeof fileExplorer !== "undefined") fileExplorer?.refresh();
   } catch (e) { toast(e.message, { error: true }); }
 }
@@ -1934,6 +2023,7 @@ function renderChat(force = false) {
   }
   // v2.3 (BRW-04): inline approval cards for agent browser actions (new site, password field, download, purchase)
   for (const card of S.browserApprovals.values()) if (!card.threadId || card.threadId === S.threadId) html.push(browserApprovalCardHtml(card));
+  if (S.threadId) html.push(...studioCards.cards(S.threadId)); // v2.6.0 Honey Climb / Ever-Buzz / file picker / finished job
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
   // v1.2.13: animated indicator; the elapsed timer + live activity line are filled by tickTyping() (own text nodes only)
@@ -2504,7 +2594,9 @@ function bindChoiceDock(dockEl, getThreadId) {
 bindChoiceDock($("#choiceDock"), () => S.threadId);
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 attachRichChat($("#chatList"), { onToggle: () => chatBackdrop.sync() }); // v2.0.0 Int 4A: rich chat folds + preview cards
+$("#chatList").addEventListener("change", (e) => { if (e.target.closest(".hs-card")) studioCards.onChange(e); });
 $("#chatList").addEventListener("click", (e) => {
+  if (e.target.closest(".hs-card")) { studioCards.onClick(e); return; } // v2.6.0
   // v1.2.5 Wave 3 checkpoint pills
   const cpd = e.target.closest("[data-cp-diff]");
   if (cpd) { diffSource = { kind: "checkpoint", threadId: S.threadId, cid: cpd.dataset.cpDiff }; diffFile = null; setTab("diffs"); loadDiffs(); return; }
@@ -2720,7 +2812,7 @@ async function saveImage(t) {
 // ---- Side Preview Panel (#sidePreview) inside the Chat pane
 const sidePreview = createSidePreview($("#sidePreview"), {
   host: $("#view-chat"), esc, imageUrl: lightboxSrc, nameOf: (t) => (/^(?:data|blob):/i.test(String(t)) ? "Attached image" : baseName(t)),
-  onExplorer: (t) => openExplorer(t), onDefault: (t) => openDefault(t), onOpenThread: (id) => goToThread(id),
+  onExplorer: (t) => openExplorer(t), onDefault: (t) => openDefault(t), onOpenThread: (id) => { if (isDeptPeek(id)) { setTab("board"); studioTab.openDept(id.slice(5)); } else goToThread(id); },
   onImageMenu: (t, e) => ctxMenu.open(imageMenu(t, menuCtx), e.clientX, e.clientY),
   onAnnotate: (t, state, img) => syncAnnotationAttachment(t, state, img),
   annotationFor: (t) => annotationEntry(t)?.annotationState || null,
@@ -3220,7 +3312,7 @@ const menuCtx = {
     composer.setSelectionRange(composer.value.length, composer.value.length);
   },
   forkFrom: (index) => forkThread(currentThread(), index),
-  inspectBee: (w) => { setTab("board"); board.inspect(w.id); },
+  inspectBee: (w) => inspectWorker(w.id),
   // v1.2.2 Direct Bee Steering: select that bee in the composer steer dropdown and focus the chat box.
   steerBee: (w) => { setTab("chat"); if (composerMenu.selectSteer(w.id)) composer.focus(); },
   stopBee: (w) => stopWorker(w.id, w.status === "working" ? "Worker stopped" : "Queued bee cancelled"),
@@ -5175,25 +5267,41 @@ function saveBeesView() {
     if (beesFinishedShown > FINISHED_PAGE) localStorage.setItem("hmd_bees_shown", beesFinishedShown === Infinity ? "all" : String(beesFinishedShown)); else localStorage.removeItem("hmd_bees_shown");
   } catch { /* storage blocked */ }
 }
-function renderBees() {
-  dock.setTitle("bees", "Bees");
-  const root = $("#bees");
-  const f = document.activeElement?.matches?.("[data-bz-filter]") && root.contains(document.activeElement) ? document.activeElement : null;
-  const sel = f ? [f.selectionStart, f.selectionEnd] : null;
-  const finTop = root.querySelector('.bz-sec[data-sec="finished"]')?.scrollTop || 0; // v1.2.30: the archive scrolls itself
-  // v2.1.7: overlay the live worker_event activity (fresher than the once-a-minute persisted record) on running bees
-  const workers = (S.st?.workers || []).map((w) => (w?.status === "working" && beeActivity.has(w.id) ? { ...w, ...beeActivity.get(w.id) } : w));
+/** The configured Deep Queen seat: { pid, label, effort }. */
+function queenSeat() {
   const qSlot = S.st?.settings?.taskModels?.queen || { providerId: "claude", model: "claude-opus-5-6", effort: "high" };
   const qPid = qSlot.providerId === "claude" && /fable/i.test(qSlot.model || "") ? "fable" : (qSlot.providerId || "claude");
   const qCatalogModel = (S.st?.modelCatalog || []).flatMap((g) => g.models || []).find((m) => m.providerId === (qSlot.providerId === "fable" ? "claude" : qSlot.providerId) && (m.model || "") === (qSlot.model || ""));
   const qEff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[qSlot.effort] || "";
   const qLabel = `${qCatalogModel?.label || (qSlot.model === "claude-opus-5-6" ? "Opus 5.6" : qSlot.model === "claude-fable-5-2" ? "Fable 5.2" : (qSlot.model || shortName(qPid)))}${qEff ? ` ${qEff}` : ""}`;
-  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter, queenLabel: qLabel, queenProviderId: qPid, queenEffort: qSlot.effort || "high" }));
+  return { pid: qPid, label: qLabel, effort: qSlot.effort || "high" };
+}
+// v2.6.0: which departments are expanded in the Bees panel (kept here, so a re-render never collapses them)
+const beesDepts = { open: new Set(), idle: false, query: "" };
+function beesStudio() {
+  const c = studioCtx(); if (!c.enabled) return null;
+  return { enabled: true, departments: c.departments, activeJob: c.job, openDepts: beesDepts.open, idleOpen: beesDepts.idle, query: beesDepts.query };
+}
+function renderBees() {
+  dock.setTitle("bees", "Bees");
+  const root = $("#bees");
+  const f = document.activeElement?.matches?.("[data-bz-filter], [data-dept-filter]") && root.contains(document.activeElement) ? document.activeElement : null;
+  const sel = f ? [f.selectionStart, f.selectionEnd] : null;
+  const fSel = f?.matches("[data-dept-filter]") ? "[data-dept-filter]" : "[data-bz-filter]";
+  const deptKey = root.contains(document.activeElement) ? document.activeElement.dataset?.deptToggle || null : null; // keyboard users keep their row
+  const allTop = root.querySelector("[data-bz-scroll]")?.scrollTop || 0; // v2.6.0: with Studio on the whole panel scrolls as one
+  const finTop = root.querySelector('.bz-sec[data-sec="finished"]')?.scrollTop || 0; // v1.2.30: the archive scrolls itself
+  // v2.1.7: overlay the live worker_event activity (fresher than the once-a-minute persisted record) on running bees
+  const workers = (S.st?.workers || []).map((w) => (w?.status === "working" && beeActivity.has(w.id) ? { ...w, ...beeActivity.get(w.id) } : w));
+  const seat = queenSeat();
+  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter, queenLabel: seat.label, queenProviderId: seat.pid, queenEffort: seat.effort, studio: beesStudio() }));
   if (changed && f) { // a re-render replaced the filter box: keep typing where the caret was
-    const nf = root.querySelector("[data-bz-filter]");
+    const nf = root.querySelector(fSel);
     if (nf) { nf.focus({ preventScroll: true }); try { nf.setSelectionRange(sel[0], sel[1]); } catch { /* type=search without selection */ } }
   }
   if (changed && finTop) { const fin = root.querySelector('.bz-sec[data-sec="finished"]'); if (fin) fin.scrollTop = finTop; } // a rebuild keeps the reading spot
+  if (changed && allTop) { const box = root.querySelector("[data-bz-scroll]"); if (box) box.scrollTop = allTop; }
+  if (changed && deptKey) [...root.querySelectorAll("[data-dept-toggle]")].find((b) => b.dataset.deptToggle === deptKey)?.focus({ preventScroll: true });
   beeLive().apply(beeSections(S.st?.workers || []).buzzing.map((w) => w.id)); // v1.3.10: refill live lines, forget finished bees
   for (const id of [...beeActivity.keys()]) if (workerById(id)?.status !== "working") beeActivity.delete(id); // v2.1.7
   syncTrayBusy();
@@ -5211,22 +5319,32 @@ function tickBeeIdle(now = Date.now()) {
 }
 function beeLive() { return beeLiveCtl || (beeLiveCtl = createBeeLiveStatus({ root: $("#bees") })); } // v1.3.10: created on first use
 $("#bees").addEventListener("input", (e) => {
+  if (e.target.matches("[data-dept-filter]")) { beesDepts.query = e.target.value; if (!e.isComposing) renderBees(); return; }
   if (!e.target.matches("[data-bz-filter]")) return;
   beesFinishedFilter = e.target.value; beesFinishedShown = FINISHED_PAGE; saveBeesView(); renderBees();
 });
 $("#bees").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.matches("[data-dept-filter]") && e.target.value) { e.stopPropagation(); beesDepts.query = ""; renderBees(); return; }
   if (e.key === "Escape" && e.target.matches("[data-bz-filter]") && e.target.value) { e.stopPropagation(); beesFinishedFilter = ""; beesFinishedShown = FINISHED_PAGE; saveBeesView(); renderBees(); }
 });
 $("#bees").addEventListener("click", (e) => {
   const wt = e.target.closest("[data-wt-diff],[data-wt-merge],[data-wt-discard]"); if (wt) { e.stopPropagation(); worktreeAction(wt); return; }
+  const snap = e.target.closest("[data-snap-review]"); if (snap) { e.stopPropagation(); reviewSnapshot(snap.dataset.snapReview); return; } // v2.6.0
   const s = e.target.closest("[data-stop]"); if (s) { e.stopPropagation(); stopWorker(s.dataset.stop); return; }
   const c = e.target.closest("[data-cancel]"); if (c) { e.stopPropagation(); stopWorker(c.dataset.cancel, "Queued bee cancelled"); return; }
   if (e.target.closest("[data-more-finished]")) { beesFinishedShown += FINISHED_PAGE; saveBeesView(); renderBees(); return; }
   if (e.target.closest("[data-all-finished]")) { beesFinishedShown = Infinity; saveBeesView(); renderBees(); return; }
   if (e.target.closest("[data-less-finished]")) { beesFinishedShown = FINISHED_PAGE; saveBeesView(); renderBees(); return; }
-  if (e.target.closest("[data-bz-filter]")) return;
+  if (e.target.closest("[data-bz-filter], [data-dept-filter]")) return;
+  const js = e.target.closest("[data-job-stop]"); if (js) { studioCards.stopRun(js.dataset.runKind, js.dataset.runId, js.dataset.jobStop); return; } // v2.6.0 Hive Studio
+  const dt = e.target.closest("[data-dept-toggle]"); if (dt) { const id = dt.dataset.deptToggle; if (!beesDepts.open.delete(id)) beesDepts.open.add(id); renderBees(); return; }
+  if (e.target.closest("[data-dept-idle]")) { beesDepts.idle = !beesDepts.idle; renderBees(); $("#bees [data-dept-idle]")?.focus({ preventScroll: true }); return; }
+  const dO = e.target.closest("[data-dept-open]"); if (dO) { setTab("board"); studioTab.openDept(dO.dataset.deptOpen); return; }
+  const dp = e.target.closest("[data-dept-peek]"); if (dp) { peekDept(dp.dataset.deptPeek); return; }
+  const db = e.target.closest("[data-dept-bee]"); if (db) { inspectWorker(db.dataset.deptBee); return; }
+  if (e.target.closest("[data-studio-setup]")) { studioSetup.open(); return; }
   if (e.target.closest("[data-toggle-finished]")) { beesFinishedOpen = !beesFinishedOpen; try { localStorage.setItem("hmd_bees_finished", beesFinishedOpen ? "1" : "0"); } catch { /* storage blocked */ } renderBees(); return; }
-  const b = e.target.closest(".bz-card[data-id]"); if (b) { setTab("board"); board.inspect(b.dataset.id); }
+  const b = e.target.closest(".bz-card[data-id]"); if (b) inspectWorker(b.dataset.id);
 });
 /**
  * v1.2.15 one-click Stop: the bee shows "Stopping…" at once; the server kills its process tree, confirms it is gone and
@@ -5314,7 +5432,7 @@ function openThreadIds() {
   const ids = [S.threadId];
   try { for (const id of chatPanes.keys()) ids.push(threadOfPane(id)); } catch { /* panes not set up yet */ }
   try { if (sidePreview.mode === "thread") ids.push(sidePreview.threadId); } catch { /* side preview not set up yet */ }
-  return ids.filter(Boolean);
+  return ids.filter((id) => id && !isDeptPeek(id));
 }
 /** v2.4.2 DAT-08: does the client hold this thread's complete message list (else load it with ensureThreadMessages)? */
 function threadMessagesLoaded(tid) { return threadMessagesComplete(S.st, S.fullThreads, tid); }
@@ -5374,8 +5492,8 @@ async function refreshState() {
   if (!keybindSaveT && Array.isArray(S.st.settings?.keybinds) && JSON.stringify(S.st.settings.keybinds) !== JSON.stringify(keybindRows)) applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
-  renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderKpis(); renderSetupBar();
-  if (sidePreview.mode === "thread") { // keep a split-out thread live (or close it when that thread was deleted)
+  renderSidebar(); renderChat(); renderProtocol(); renderWave(); renderBees(); renderStudio(); renderKpis(); renderSetupBar();
+  if (sidePreview.mode === "thread" && !isDeptPeek(sidePreview.threadId)) { // keep a split-out thread live (or close it when that thread was deleted)
     const t = S.st.threads.find((x) => x.id === sidePreview.threadId);
     if (t) splitThread(t, { focus: false }); else sidePreview.close();
   }
@@ -5536,6 +5654,7 @@ function connect() {
     if (ev.type === "text" || ev.type === "tool") {
       const add = ev.type === "text" ? ev.text : `\n▸ ${ev.name} ${ev.detail || ""}\n`;
       S.live.set(d.workerId, ((S.live.get(d.workerId) || "") + add).slice(-4000));
+      if (studioTab.deptId() && !S.studioLiveT) S.studioLiveT = setTimeout(() => { S.studioLiveT = 0; whenIdle("studioLive", () => studioTab.render()); }, 400); // v2.6.0 live log of the open room
       // v1.2.13: Queen / Direct activity feeds the thinking indicator's live line; Queen events never re-render the chat
       if (d.role === "queen" || d.role === "direct") { const act = activityLabel(ev); if (act && d.threadId) { S.activity.set(d.threadId, act); tickTyping(); } }
       if (d.role !== "queen" && d.threadId === S.threadId) { clearTimeout(S.liveT); S.liveT = setTimeout(() => whenIdle("live", () => renderChat()), 200); }
@@ -5545,6 +5664,12 @@ function connect() {
   on("update_pending", (d) => { if (!POPOUT) updateUi.pending(d); }); // v2.1.4 waiting for working bees (Restart now / Cancel)
   on("update_resumed", (d) => { if (!POPOUT && d?.resumed?.length) toast(`Updated — resumed work in ${d.resumed.length} chat${d.resumed.length === 1 ? "" : "s"}`, { ms: 3200 }); });
   on("update_status", (d) => { if (!POPOUT) renderUpdatePill(d); }); // v1.3.5 live SSE push when a new release lands
+  // v2.6.0 Hive Studio
+  on("studio_update", (d) => { if (!d?.projectId || !S.st) return; (S.st.studioSummary ||= {})[d.projectId] = d.summary || null; const p = (S.st.projects || []).find((x) => x.id === d.projectId); if (p && d.summary && p.studio && p.studio.enabled !== d.summary.enabled) refreshSoon(); studioChanged(d.projectId); refreshPeek(); });
+  on("pollen_update", (d) => { if (d?.projectId === studioCtx().projectId) studioTab.onPollen(d); });
+  on("honey_climb_update", (d) => applyStudioRun("climb", d));
+  on("ever_buzz_update", (d) => applyStudioRun("everBuzz", d));
+  on("council_update", (d) => { if (studioTab.council.apply(d)) studioTab.render(); });
   on("planned", () => loadPlanned());
   on("plan_run", (d) => { if (d?.projectId && d.projectId === S.planned?.projectId) loadPlanned(); }); // v2.3 WRK-12 Start tooltip / state
   // v1.2.29 Start / Stop Work timers: live strip updates + a toast and desktop notification when one fires
@@ -5753,6 +5878,7 @@ function runKeyAction(id) {
     case "hive.voice": return voice.toggle();
     case "hive.fixGrammar": return triggerGrammarFix();
     case "hive.metrics": return $("#btnMetrics").click();
+    case "studio.toggle": return toggleStudio();
     case "hive.quit": return quitApp();
     default: return a?.panel ? togglePanelSlot(a.panel) : false;
   }
@@ -5981,6 +6107,7 @@ const quickSearch = createQuickSearch({
     const sets = settingsSearchIndex().map((x) => ({ kind: "settings", label: x.label, sub: x.path ? `Settings › ${x.path}` : "Settings", keywords: x.keywords, run: () => settings.open(x.sec, { leaf: x.id }) }));
     const acts = [
       { kind: "action", label: "Visual Layout Editor", sub: prettyShortcut(shortcutFor(keybindRows, "layout.editor")), run: () => openLayoutEditor() },
+      ...studioSearchItems({ enabled: studioCtx().enabled, hasProject: Boolean(currentProjectId()), shortcut: prettyShortcut(shortcutFor(keybindRows, "studio.toggle")), toggle: () => toggleStudio(), setup: () => studioSetup.open(), open: () => { setTab("board"); studioTab.openCouncil(); } }),
       { kind: "action", label: "New thread", run: () => $("#addThread").click() },
       { kind: "action", label: "Import chats (Claude Code, Codex, Antigravity, Qwen, Copilot, Aider, OpenCode)", run: () => $("#importThreads").click() },
       { kind: "action", label: "Replay Quick Tour", keywords: "welcome tour help intro guide onboarding", run: () => replayTour() },

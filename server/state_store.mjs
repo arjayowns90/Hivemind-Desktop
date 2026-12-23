@@ -26,6 +26,8 @@ import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
+import { createStudioStore, PAUSED_ON_RESTART } from "./studio_store.mjs"; // v2.6.0 Studio rows (SQLite only)
+import { normalizeDeptPath } from "./studio_ownership.mjs"; // v2.6.0
 import { normalizeBrowserApprovals } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable agent browser approval scopes
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
@@ -1157,6 +1159,39 @@ export function normalizeReview(r) {
   };
 }
 
+/**
+ * v2.6.0 Studio: department threads (kind "dept") hold a Lead's private conversation. They are ordinary stored threads
+ * (getThread / getMessages / saving / backups see them), but never a chat the user browses: every user-facing list
+ * (state payload, search, sidebar, thread index, thread pickers, companion, auto-resume) goes through this predicate.
+ */
+export const isUserVisibleThread = (t) => Boolean(t) && t.kind !== "dept";
+
+export const STUDIO_WORKSPACES = Object.freeze(["isolated_worktrees", "in_place_checkpointed"]);
+export const STUDIO_PRESET_IDS = Object.freeze(["game_dev", "desktop_app", "web_app", "blank"]);
+export const DEFAULT_PROJECT_STUDIO = Object.freeze({ enabled: false, workspace: "isolated_worktrees", presetId: null, memoryEnabled: true, honeyClimbEnabled: false, everBuzzEnabled: false, sharedPaths: Object.freeze([]) });
+const STUDIO_FLAGS = ["enabled", "memoryEnabled", "honeyClimbEnabled", "everBuzzEnabled"];
+const MAX_SHARED_PATHS = 200;
+
+/** v2.6.0: project.studio merged over `prev`. strict (a user edit) throws on a bad value; otherwise it is dropped. */
+export function normalizeProjectStudio(raw, { prev = null, strict = false } = {}) {
+  const out = { ...DEFAULT_PROJECT_STUDIO, sharedPaths: [], ...(prev || {}) };
+  if (!isPlainObject(raw)) { if (strict) throw new Error("studio must be an object"); return out; }
+  const bad = (msg) => { if (strict) throw new Error(msg); };
+  if (strict) for (const k of Object.keys(raw)) if (!Object.hasOwn(DEFAULT_PROJECT_STUDIO, k)) bad(`unknown studio setting: ${k.slice(0, 40)}`);
+  for (const k of STUDIO_FLAGS) if (k in raw) { if (typeof raw[k] === "boolean") out[k] = raw[k]; else bad(`studio.${k} must be true or false`); }
+  if ("workspace" in raw) { if (STUDIO_WORKSPACES.includes(raw.workspace)) out.workspace = raw.workspace; else bad(`studio.workspace must be one of ${STUDIO_WORKSPACES.join(", ")}`); }
+  if ("presetId" in raw) { if (raw.presetId === null || STUDIO_PRESET_IDS.includes(raw.presetId)) out.presetId = raw.presetId; else bad("unknown studio preset"); }
+  if ("sharedPaths" in raw) {
+    if (!Array.isArray(raw.sharedPaths) || raw.sharedPaths.length > MAX_SHARED_PATHS) bad(`studio.sharedPaths must be a list of at most ${MAX_SHARED_PATHS} paths`);
+    else {
+      const list = [];
+      for (const p of raw.sharedPaths) { const n = normalizeDeptPath(p); if (n.ok) list.push(n.path); else bad(`studio.sharedPaths: ${n.message}`); }
+      out.sharedPaths = [...new Set(list)];
+    }
+  }
+  return out;
+}
+
 export const SEARCH_MIN_CHARS = 2;
 export const SEARCH_MAX_RESULTS = 40;
 /**
@@ -1169,7 +1204,7 @@ export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread
   if (query.length < SEARCH_MIN_CHARS) return [];
   const words = query.split(/\s+/).filter(Boolean);
   const max = Math.max(1, Math.min(SEARCH_MAX_RESULTS * 5, Number(limit) || SEARCH_MAX_RESULTS));
-  const threads = [...(state?.threads || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  const threads = (state?.threads || []).filter(isUserVisibleThread).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   const out = [];
   for (const t of threads) {
     const msgs = state.messages?.[t.id] || [];
@@ -1313,7 +1348,9 @@ export function migrateVoice(v = {}) {
   if (typeof v.singleAudioAutoPause === "boolean") out.singleAudioAutoPause = v.singleAudioAutoPause;
   return syncVoiceMode(out);
 }
-export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "codex", "gclaude"]), quick: Object.freeze(["codex"]) });
+export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "codex", "gemini"]), quick: Object.freeze(["codex"]) });
+/** The default council seats of every version before v2.6.0 (server/council.mjs reads them as "never customized"). */
+const LEGACY_COUNCIL_SEATS = "fable,codex,gclaude";
 
 const idList = (v, name) => {
   if (!Array.isArray(v) || v.length > 12 || !v.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))) throw new Error(`${name} must be a list of provider ids`);
@@ -1406,7 +1443,11 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
   if ("council" in patch) {
     const c = patch.council; const base = { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick], ...(cur.council || {}) };
     if (!c || typeof c !== "object") throw new Error("council must be an object");
-    if ("seats" in c) base.seats = idList(c.seats, "council.seats");
+    if ("seats" in c) {
+      const seats = idList(c.seats, "council.seats"); // Settings always sends the whole block: only a real change is a choice
+      if (cur.council && [...seats].sort().join() !== [...idList(base.seats, "council.seats")].sort().join()) out.councilSeatsUserEdited = true;
+      base.seats = seats;
+    }
     if ("quick" in c) base.quick = idList(c.quick, "council.quick");
     out.council = base;
   }
@@ -1430,7 +1471,7 @@ function freshState() {
       displayName: "",
       metricsEnabled: false,
       voice: { ...DEFAULT_VOICE },
-      council: { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick] },
+      council: { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick] }, councilSeatsUserEdited: false,
       appearance: migrateAppearance(null),
       // v1.2.30 global background mode + folder slideshow; v1.3.x whole-zone backgrounds (legacy per-panel map kept, never rendered)
       bgMode: "none", bgSlideshow: { ...DEFAULT_SLIDESHOW }, panelBackgrounds: {}, zoneBackgrounds: {}, projectBackgrounds: {}, threadBackgrounds: {},
@@ -1863,6 +1904,8 @@ export class StateStore {
       this.repairBackupPath = this.cleanupBackupPath("repair");
       try { this.writeCleanupBackup(this.repairBackupPath); } catch { /* best effort */ }
     }
+    // v2.6.0: a damaged studio block falls back per field; projects that never used Studio get no new key
+    for (const p of this.state.projects) if (p && p.studio !== undefined) p.studio = normalizeProjectStudio(p.studio);
     stripRemovedProviders(this.state);
     // v1.2.6: older threads have no directModel (= Queen Bee); a damaged value falls back to Queen Bee too.
     for (const t of this.state.threads) {
@@ -1870,6 +1913,12 @@ export class StateStore {
       try { t.directModel = normalizeDirectModel(t.directModel); } catch { t.directModel = null; }
     }
     this.state.settings.voice = migrateVoice(this.state.settings.voice);
+    // v2.6.0 one-time: a profile that still holds the old default seats gets the new ones; a different list was the user's choice
+    if (saved && typeof savedSettings?.councilSeatsUserEdited !== "boolean") {
+      const seats = this.state.settings.council?.seats; const untouched = !Array.isArray(seats) || !seats.length || [LEGACY_COUNCIL_SEATS, DEFAULT_COUNCIL.seats.join()].includes(seats.join());
+      if (untouched) this.state.settings.council = { ...(this.state.settings.council || {}), seats: [...DEFAULT_COUNCIL.seats] };
+      this.state.settings.councilSeatsUserEdited = !untouched;
+    }
     try { Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} })); } catch {
       Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });
     }
@@ -2296,6 +2345,50 @@ export class StateStore {
     try { return recordUsageEvent(this.db, ev); } catch { return null; }
   }
 
+  /**
+   * v2.6.0: ledger entry for a run whose answer never becomes a chat message (Department Leads, council seats, climb and
+   * Ever-Buzz workers). addMessage() records its own usage, so a run must use one or the other, never both.
+   */
+  recordDetachedUsage({ projectId = null, threadId = null, workerId = null, provider = null, model = null, taskType = "studio", durationMs = 0, usage = null, at = Date.now() } = {}) {
+    const u = normalizeUsage(usage);
+    return u ? this.recordUsage({ at, projectId, threadId, workerId, provider, model, taskType, durationMs, ...u }) : null;
+  }
+
+  /** v2.6.0: the Studio rows of this database (null in JSON mode: Studio needs SQLite). */
+  get studioStore() {
+    if (this.storage !== "sqlite" || !this.db) return null;
+    if (this.studioDb !== this.db) { this.studioDb = this.db; this.studioRows = createStudioStore(this.db, { dataDir: this.dataDir }); }
+    return this.studioRows;
+  }
+
+  /**
+   * v2.6.0 boot hook (server start only): everything Studio / Honey Climb / Ever-Buzz had running is parked until the
+   * user resumes it. A restart never starts a bee by itself. Returns the counts (null in JSON mode).
+   */
+  pauseActiveJobsOnBoot() {
+    const s = this.studioStore;
+    if (!s) return null;
+    const counts = s.pauseActiveJobsOnBoot();
+    for (const p of this.state.projects) {
+      for (const j of s.listJobs(p.id)) if (["planning", "reviewing"].includes(j.status)) { s.updateJob(j.id, { status: PAUSED_ON_RESTART, reason: "Hivemind was restarted. Click Resume to continue." }); counts.jobs += 1; }
+    }
+    return counts;
+  }
+
+  /** v2.6.0: server/index.mjs hands in (projectId) -> the slim contract summary (no memory text). */
+  setStudioSummaryProvider(fn) { this.studioSummaryOf = typeof fn === "function" ? fn : null; }
+
+  /** { [projectId]: summary } for projects that have a studio block; {} when Studio was never used. */
+  studioSummaries() {
+    const out = {};
+    if (!this.studioSummaryOf) return out;
+    for (const p of this.state.projects) {
+      if (!p?.studio) continue;
+      try { const s = this.studioSummaryOf(p.id); if (s) out[p.id] = s; } catch { /* one damaged project never blocks /api/state */ }
+    }
+    return out;
+  }
+
   /** v1.3.0: read / persist quota-paused auto-resume entries across restarts. */
   getQuotaPaused() {
     return normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
@@ -2344,7 +2437,12 @@ export class StateStore {
     return { payload: p };
   }
 
-  emit(type, data) { try { this.onChange(type, data); } catch { /* listener error */ } }
+  emit(type, data) {
+    // v2.6.0: the UI never hears about a hidden department thread (its panel reloads on studio_update instead)
+    if (type === "thread" && data?.kind === "dept") return;
+    if ((type === "message" || type === "message_meta") && data?.threadId && this.getThread(data.threadId)?.kind === "dept") return;
+    try { this.onChange(type, data); } catch { /* listener error */ }
+  }
 
   // ------------------------------------------------ Antigravity sync
 
@@ -2747,9 +2845,10 @@ export class StateStore {
     return s && PROTOCOLS.includes(s.protocol) ? s.protocol : null;
   }
 
-  addThread({ projectId, title } = {}) {
+  /** kind "dept" + deptId (v2.6.0): a Department Lead's hidden thread, see isUserVisibleThread(). */
+  addThread({ projectId, title, kind = null, deptId = null } = {}) {
     if (projectId && !this.getProject(projectId)) throw new Error("unknown project");
-    const t = { id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now(), contextSchema: FULL_CONTEXT_SCHEMA };
+    const t = { id: newId("thr"), permissionMode: null, directModel: null, projectId: projectId || null, title: String(title || "New chat").slice(0, 200), createdAt: Date.now(), updatedAt: Date.now(), contextSchema: FULL_CONTEXT_SCHEMA, ...(kind === "dept" ? { kind, deptId: deptId ? String(deptId) : null } : {}) };
     this.state.threads.push(t);
     this.state.messages[t.id] = [];
     this.save();
@@ -2956,7 +3055,7 @@ export class StateStore {
     return { ok: true, id };
   }
 
-  /** Validated project patch: { name?, pinned?, extraFolders?, plannedPath? }. */
+  /** Validated project patch: { name?, pinned?, extraFolders?, plannedPath?, studio? (v2.6.0, merged) }. */
   updateProject(id, body = {}) {
     const p = this.getProject(id);
     if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
@@ -2984,6 +3083,7 @@ export class StateStore {
       patch.plannedPath = null;
       for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) { patch.plannedPath = path.join(f, "planned.md"); break; }
     }
+    if ("studio" in body) patch.studio = normalizeProjectStudio(body.studio, { prev: p.studio, strict: true });
     if (!Object.keys(patch).length) throw new Error("nothing to update (name, pinned, extraFolders or plannedPath)");
     const previous = { ...p };
     Object.assign(p, patch);
@@ -3492,8 +3592,11 @@ export class StateStore {
   }
 
   snapshot() {
+    const hidden = this.state.threads.filter((t) => !isUserVisibleThread(t)).map((t) => t?.id);
     return {
       ...this.state,
+      ...(hidden.length ? { threads: this.state.threads.filter(isUserVisibleThread), messages: Object.fromEntries(Object.entries(this.state.messages).filter(([id]) => !hidden.includes(id))) } : {}),
+      studioSummary: this.studioSummaries(), // v2.6.0: names, counts and statuses only
       protocol: this.getProtocol(),
       dataDir: this.dataDir,
       storage: this.syncOn ? "antigravity-sync" : "standalone",
@@ -3506,14 +3609,15 @@ export class StateStore {
    * ship a head + tail of their output (compactWorkerOutput()). Bare snapshot() stays the full, unchanged payload.
    */
   compactSnapshot({ threadIds = [] } = {}) {
-    const full = new Set((Array.isArray(threadIds) ? threadIds : []).filter((id) => typeof id === "string" && Array.isArray(this.state.messages[id])));
+    const snap = this.snapshot(); // v2.6.0: hidden department threads are already filtered out here
+    const full = new Set((Array.isArray(threadIds) ? threadIds : []).filter((id) => typeof id === "string" && Array.isArray(snap.messages[id])));
     const messages = {};
-    for (const [tid, list] of Object.entries(this.state.messages)) messages[tid] = full.has(tid) || !Array.isArray(list) ? list : compactMessageTail(list);
-    const threads = this.state.threads.map((t) => {
+    for (const [tid, list] of Object.entries(snap.messages)) messages[tid] = full.has(tid) || !Array.isArray(list) ? list : compactMessageTail(list);
+    const threads = snap.threads.map((t) => {
       const { compactedArchive: _legacyArchive, ...rest } = t || {};
       return { ...rest, messageCount: (this.state.messages[t?.id] || []).length };
     });
-    return { ...this.snapshot(), threads, messages, workers: compactWorkersForState(this.state.workers), compact: true, fullThreadIds: [...full] };
+    return { ...snap, threads, messages, workers: compactWorkersForState(this.state.workers), compact: true, fullThreadIds: [...full] };
   }
 }
 

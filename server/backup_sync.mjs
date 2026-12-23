@@ -229,7 +229,13 @@ export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache.json";
  * and the CLI plugin snapshot cache.
  */
 export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE]);
-const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE]);
+/**
+ * v2.6.0 (DAT-03): disposable per-machine folders of the Studio (in-place undo copies, Honey Climb screen captures).
+ * They can hold gigabytes and only make sense next to this PC's project folders, so they never travel either; after a
+ * restore, reconcileOrphanedSnapshots() (server/studio_store.mjs) disables Undo for jobs whose copies are missing.
+ */
+export const BACKUP_DISPOSABLE_STUDIO = Object.freeze(["studio-snapshots", "honey-climb-captures"]);
+const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE, ...BACKUP_DISPOSABLE_STUDIO]);
 /**
  * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)
  * back up completely; only when a ceiling is genuinely hit are the NEWEST files kept first, and every file left out is

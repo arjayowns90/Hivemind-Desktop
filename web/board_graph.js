@@ -162,7 +162,8 @@ export function createBoard(root, { onStop, getHives = null, onSelectProject = n
   const fullOutputs = new Map(); // v2.4.2 DAT-08: workerId -> full output fetched on demand (compact /api/state omits it)
   let mode = "project";
   try { if (storage?.getItem(GRAPH_MODE_KEY) === "all") mode = "all"; } catch { /* default */ }
-  root.innerHTML = `<div class="board">
+  // v2.6.0 Studio: the sub-bar and the Hive View / Council area (web/studio_hive_view.js) sit above the unchanged board
+  root.innerHTML = `<div class="hs-bar" data-studio-bar></div><div class="hs-view" data-studio-view hidden></div><div class="board">
     <div class="graph-wrap"><canvas aria-label="Honeycomb worker graph"></canvas>
       <div class="graph-legend"><span><i style="background:#ef4444"></i>Queen Bee</span><span><i style="background:#60a5fa"></i>working</span><span><i style="background:#34d399"></i>done</span><span><i style="background:#6b7280"></i>stopped / failed</span></div>
       <div class="graph-head"><div class="hive-seg" role="tablist" aria-label="Honeycomb graph scope"><button type="button" role="tab" data-graph-mode="project">This Project</button><button type="button" role="tab" data-graph-mode="all">All Hives</button></div><button type="button" class="hive-fit" data-graph-fit title="Fit all hives (double-click the graph)" hidden>⤢ Fit</button></div></div>

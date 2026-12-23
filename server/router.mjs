@@ -158,6 +158,118 @@ export function pickQueen(state, slot = DEFAULT_QUEEN_MODEL, { exclude = [] } = 
   return fb || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
 }
 
+/** v2.6.0 Studio: a Department Lead stops being picked automatically once ANY of its quota pool's 5h windows reaches this. */
+export const LEAD_POOL_5H_CAP = 85;
+
+const poolOf = (p) => (p ? p.quotaGroup || p.id : null);
+/** "codex" -> "Codex": short pool name for the reason lines. */
+const poolLabel = (p) => ({ claude: "Claude", codex: "Codex", "agy-3p": "Antigravity (Claude)", "agy-gemini": "Antigravity (Gemini)", local: "local models" })[poolOf(p)] || String(p?.label || p?.id || "this seat");
+/** "Codex CLI · Astra 6.3 · high"; a model other than the seat's own default is named explicitly. */
+const seatLabel = (p, model, effort) => `${model && model !== p.model ? `${p.short || p.id} · ${model}` : p.label || p.id}${effort ? ` · ${effort}` : ""}`;
+
+/** Why a seat may not lead right now (null = it may). The 85 % cap is per POOL: every seat sharing the quota counts, for every vendor. */
+function leadBlock(state, p, { capMatters = true } = {}) {
+  if (!p) return "not configured";
+  if (p.available === false) return "not installed";
+  if (p.enabled === false) return "switched off";
+  if (p.needsSignIn === true) return "not signed in";
+  if (p.needsApiKey === true) return "waiting for an API key";
+  if (p.prio === "save") return "on SAVE";
+  if (p.queenOnly) return "reserved for Queen Bee";
+  if (p.tier !== "local") {
+    const seats = [p, ...sameQuota(state, p, p.quotaGroup)];
+    if (seats.some((x) => x.weeklyPct != null && x.weeklyPct >= HARD_CAP)) return `${poolLabel(p)} weekly limit reached`;
+    const fiveH = Math.max(...seats.map((x) => (x.fiveHPct != null ? x.fiveHPct : -1)));
+    if (fiveH >= HARD_CAP) return `${poolLabel(p)} 5h window is full`;
+    if (capMatters && fiveH >= LEAD_POOL_5H_CAP) return `${poolLabel(p)} 5h window at ${Math.round(fiveH)}% (Lead limit ${LEAD_POOL_5H_CAP}%)`;
+  }
+  return null;
+}
+
+/**
+ * v2.6.0 Studio: the ONE place that decides which seat leads a department.
+ *   1. dept.leadSlot / dept.modelPin ({ providerId, model, effort }): the user's pin wins. SAVE, sign-in, "not installed"
+ *      and the hard caps still apply; the softer 85 % Lead cap does not (an explicit choice), it is only shown.
+ *   2. installed native seats that can review and are not Queen-only, minus SAVE and minus pools at the 85 % Lead cap
+ *   3. a different quota pool than the active Queen is PREFERRED (never required)
+ *   4. the user's Model Controls drag order.
+ * Tool-less headless Antigravity seats are never picked automatically: they are offered as `suggested*` with a reason
+ * and run only once the user pins one. A pin that cannot run falls back to the automatic pick and says so.
+ * Returns { ok, providerId, provider, model, effort, label, reason, suggestedProviderId, suggestedModel, suggestedEffort,
+ * suggestedLabel, suggestedReason, skippedNote, poolWarning }. `suggested*` is a 1-click alternative (null = none).
+ * Read-only and never gated by protocol; the caller's launch path applies END NOW / WIND DOWN.
+ */
+export function pickLead(state, { explain = true, dept = null, queenProviderId = null } = {}) {
+  const st = { ...state, providers: state?.providers || {} };
+  const providers = st.providers;
+  const queenSeat = providers[queenProviderId || "fable"] || null;
+  const queenPool = poolOf(queenSeat);
+  const all = Object.values(providers);
+  const canLead = (p) => !p.queenOnly && (p.capabilities || []).includes("review");
+  const native = all.filter((p) => canLead(p) && !isToollessQueenRunner(p));
+  const byOrder = (list) => [...list].sort((a, b) => rankIn(st.order, a.id) - rankIn(st.order, b.id));
+
+  const usable = byOrder(native.filter((p) => !leadBlock(st, p)));
+  const other = usable.filter((p) => poolOf(p) !== queenPool);
+  const best = other[0] || usable[0] || null;
+  const effortFor = (p) => (dept?.leadEffort || (p.effort === "low" || !p.effort ? "medium" : p.effort));
+  const whyBest = (p) => {
+    if (!queenPool || poolOf(p) === queenPool) return `first usable seat in your model order${queenPool ? ` (shares the ${poolLabel(p)} quota with Queen Bee; no other pool is free)` : ""}`;
+    return `uses the ${poolLabel(p)} quota, separate from Queen Bee's ${poolLabel(queenSeat)} quota`;
+  };
+  const skipped = byOrder(native.filter((p) => p.available !== false && p.enabled !== false)).map((p) => ({ p, why: leadBlock(st, p) })).filter((x) => x.why);
+  const blank = { suggestedProviderId: null, suggestedModel: null, suggestedEffort: null, suggestedLabel: null, suggestedReason: null, skippedNote: null, poolWarning: null };
+  const suggest = (p, reason) => ({ suggestedProviderId: p.id, suggestedModel: p.model || "", suggestedEffort: effortFor(p), suggestedLabel: seatLabel(p, p.model, effortFor(p)), suggestedReason: reason });
+  const poolWarning = (p) => (queenPool && poolOf(p) === queenPool ? `Shares the ${poolLabel(p)} quota with Queen Bee` : null);
+  const finish = (r) => (explain ? r : { ok: r.ok, providerId: r.providerId, provider: r.provider, model: r.model, effort: r.effort, label: r.label, reason: r.reason, ...(r.blocked ? { blocked: r.blocked } : {}) });
+
+  const rawPin = dept?.leadSlot || dept?.modelPin || null;
+  const pin = rawPin && typeof rawPin === "object" && typeof rawPin.providerId === "string" && rawPin.providerId ? rawPin : null;
+  let pinNote = null;
+  if (pin) {
+    let p = providers[pin.providerId];
+    if (pin.providerId === "local") p = rankCandidates(st, all.filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
+    const wanted = typeof pin.model === "string" ? pin.model : "";
+    const why = leadBlock(st, p, { capMatters: false }) || (Array.isArray(p?.blockedModels) && wanted && p.blockedModels.includes(wanted) ? `${wanted} is not available on the installed CLI` : null);
+    if (!why) {
+      const model = wanted || p.model || "";
+      const effort = pin.effort === null ? null : (typeof pin.effort === "string" && pin.effort ? pin.effort : effortFor(p));
+      const soft = leadBlock(st, p);
+      const better = best && best.id !== p.id && (soft || poolWarning(p) || isToollessQueenRunner(p)) ? best : null;
+      return finish({
+        ok: true, providerId: p.id, provider: p, model, effort, label: seatLabel(p, model, effort), pinned: true,
+        reason: "pinned by you for this department", ...blank, ...(better ? suggest(better, whyBest(better)) : {}),
+        skippedNote: soft ? `Pinned seat is running low: ${soft}` : null,
+        poolWarning: isToollessQueenRunner(p) ? "Headless Antigravity leads without direct file tools" : poolWarning(p),
+      });
+    }
+    pinNote = `Your pinned Lead ${p ? p.label || p.id : pin.providerId} was skipped: ${why}`;
+  }
+
+  // The seat the user would have got (first in drag order) and why it was passed over; one line, never a silent swap.
+  // Also named: a seat of another pool that would have been preferred over sharing the Queen's quota.
+  const passed = best ? skipped.filter((x) => rankIn(st.order, x.p.id) < rankIn(st.order, best.id) || (poolOf(best) === queenPool && poolOf(x.p) !== queenPool)) : skipped;
+  const skippedNote = [pinNote, ...passed.filter((x) => x.p.id !== pin?.providerId).map((x) => `${x.p.label || x.p.id} skipped: ${x.why}`)].filter(Boolean).join(" · ") || null;
+  if (best) {
+    const effort = effortFor(best);
+    // Drag order's first choice when only the pool preference moved us off it: offered as a visible 1-click alternative.
+    const first = usable[0].id !== best.id ? usable[0] : null;
+    return finish({
+      ok: true, providerId: best.id, provider: best, model: best.model || "", effort, label: seatLabel(best, best.model, effort), pinned: false,
+      reason: whyBest(best), ...blank, ...(first ? suggest(first, `first in your model order, but it shares the ${poolLabel(first)} quota with Queen Bee`) : {}),
+      skippedNote, poolWarning: poolWarning(best),
+    });
+  }
+
+  const agy = byOrder(all.filter((p) => canLead(p) && isToollessQueenRunner(p) && !leadBlock(st, p)))[0] || null;
+  return finish({
+    ok: false, providerId: null, provider: null, model: null, effort: null, label: null, pinned: false, blocked: "exhausted",
+    reason: "no Lead seat is free right now", ...blank,
+    ...(agy ? suggest(agy, "the only seat with quota left, but headless Antigravity has no direct file tools; pin it to use it anyway") : {}),
+    skippedNote,
+  });
+}
+
 /**
  * v1.2.32 / v1.3.0: pick the seat for a Fast Coordinator (read-only Queen) turn. Checks the configured slot's own
  * eligibility, SAVE lock and cap (including the 85 % Claude 5h worker reserve for non-Fable models like Sonnet) FIRST

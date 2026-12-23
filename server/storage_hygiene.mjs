@@ -14,6 +14,7 @@
 //    readCompactedArchives()), only owned unreferenced files >= 7 days old are eligible, an automatic sweep aborts when
 //    more than half of >= 20 files look orphaned, and nothing is unlinked: files move into a 30-day self-healing
 //    quarantine (a GET of a quarantined file restores it and latches automatic attachment GC off).
+//  - Studio snapshots (v2.6.0): only the automatic pass prunes them, and only for jobs closed for good over 14 days ago.
 //  - The client never sends a path: it gets a server-issued expiring plan id and picks categories.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -21,6 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_FILENAME, quickCheck } from "./db_store.mjs";
+import { pruneClosedSnapshots } from "./scoped_snapshots.mjs"; // v2.6.0 Studio file copies
 
 export const HYGIENE_STATE_FILE = "storage_hygiene.json";
 export const HYGIENE_TRASH_DIR = "hygiene-trash";
@@ -367,14 +369,57 @@ async function scanTablePayloads(db, table, keyCol, valCol, refs, tick) {
   }
 }
 
+/** Any managed media name in a Honey Climb row: links and bare owned names, with audio / video extensions too. */
+const CLIMB_MEDIA_RES = Object.freeze([
+  /\/api\/attachments\/([\w-]{1,80}\.\w{2,5})(?!\w)/g,
+  /(?<![\w-])((?:img|imp|gen|brw|aud|vid)_[\w-]{1,80}\.\w{2,5})(?!\w)/g,
+]);
+const CLIMB_REF_COLUMNS = Object.freeze({
+  hill_runs: Object.freeze(["spec_json", "baseline_json", "best_json"]),
+  hill_attempts: Object.freeze(["measures_json", "guards_json", "visual_json"]),
+});
+
+/**
+ * v2.6.0 (DAT-10): Honey Climb reference images / audio / video named by `hill_runs` / `hill_attempts` rows stay
+ * referenced. A database from before v2.6.0 has no such tables (skipped); a malformed JSON column or a failing query
+ * throws, so the whole sweep aborts (fail closed) like the raw archive scan.
+ */
+export async function scanHoneyClimbRefs(db, refs, tick = makeTicker()) {
+  const has = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?");
+  // Decoded strings, not the raw JSON text: an escaped "\\n" right before a file name would hide it from the scan.
+  const scan = (text) => {
+    addRefs(refs, text);
+    for (const re of CLIMB_MEDIA_RES) for (const m of text.matchAll(re)) refs.add(m[1]);
+  };
+  const visit = (k, v) => { scan(k); if (typeof v === "string") scan(v); return v; };
+  for (const [table, cols] of Object.entries(CLIMB_REF_COLUMNS)) {
+    if (!has.get(table)) continue;
+    let last = Number.MIN_SAFE_INTEGER;
+    const q = db.prepare(`SELECT rowid AS k, ${cols.join(", ")} FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT 200`);
+    for (;;) {
+      const rows = q.all(last);
+      if (!rows.length) break;
+      for (const r of rows) {
+        last = Number(r.k);
+        for (const c of cols) {
+          if (r[c] == null) continue;
+          try { JSON.parse(String(r[c]), visit); } catch { throw new Error(`${table} row ${r.k} has a malformed ${c} - attachment cleanup aborted (fail closed)`); }
+        }
+        await tick();
+      }
+    }
+  }
+}
+
 /** JSON side stores that may also carry attachment links (drafts, scheduled prompts, workflows, saved pages). */
 export const REF_SIDE_STORES = Object.freeze(["ui_memory.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json", "browser_data.json"]);
 
 /**
  * Union of every managed attachment name referenced anywhere (DAT-10, fail closed): the dirty in-memory store state
  * (threads, messages, workers, drafts, queues), the persisted SQLite messages / threads / workers / kv payloads, the
- * RAW compacted_archives payloads, JSON-mode state.json (+ compactedArchive), and the JSON side stores. Throws on any
- * read / parse / query failure so the caller aborts the sweep.
+ * RAW compacted_archives payloads, the Honey Climb rows (hill_runs / hill_attempts), JSON-mode state.json
+ * (+ compactedArchive), and the JSON side stores. Throws on any read / parse / query failure so the caller aborts the
+ * sweep.
  */
 export async function collectAttachmentRefs({ dataDir, store = null } = {}) {
   const refs = new Set();
@@ -397,6 +442,7 @@ export async function collectAttachmentRefs({ dataDir, store = null } = {}) {
       await scanTablePayloads(db, "workers", "seq", "payload", refs, tick);
       for (const r of db.prepare("SELECT key, value FROM kv").all()) { addRefs(refs, r.value); await tick(); }
       await scanCompactedArchivesRaw(db, refs, tick);
+      await scanHoneyClimbRefs(db, refs, tick);
     } else {
       const sp = path.join(dataDir, "state.json");
       if (fs.existsSync(sp)) {
@@ -764,6 +810,11 @@ export function createStorageHygiene({ dataDir, store = null, isBusy = () => fal
     return out;
   }
 
+  /** v2.6.0: a clean-up problem never stops the rest of the pass; whatever could not be judged is kept. */
+  async function pruneStudioSnapshots() {
+    try { return await pruneClosedSnapshots({ dataDir, studioStore: store?.studioStore || null, getWorker: (id) => store?.getWorker?.(id) || null, now: () => Number(now()) }); } catch (e) { return { ok: false, freedBytes: 0, errors: [{ name: "studio-snapshots", error: String(e?.message || e) }] }; }
+  }
+
   /** POST /api/storage/clean { planId, categories, action } (paths come ONLY from the server-side plan). */
   async function clean(body = {}) {
     const action = body?.action ?? "clean";
@@ -817,19 +868,21 @@ export function createStorageHygiene({ dataDir, store = null, isBusy = () => fal
     if (isBusy()) return { ran: false, reason: "busy" };
     return hygieneLock.run("storage-auto", async () => {
       const t = Number(now());
-      const report = { ran: true, temp: null, quarantine: null, backups: null, attachments: null, lastGood: null };
+      const report = { ran: true, temp: null, quarantine: null, backups: null, attachments: null, studioSnapshots: null, lastGood: null };
       const md = getModelsDirStatus() || null;
       const temp = await tempInventory(dataDir, { now: t, currentVersion, stagedUpdateDir: getStagedUpdateDir(), modelsDir: md && (md.state === "ok" || md.state === "default") ? md.dir : null, activeModelIds: new Set(getActiveModelIds() || []) });
       if (stopped) return { ran: false, reason: "stopped" };
       report.temp = await cleanTemp(temp.map((x) => x.rel));
       report.quarantine = await purgeQuarantine({ onlyExpired: true });
+      // v2.6.0: Studio file copies of jobs accepted or discarded over 14 days ago (open and parked jobs keep theirs)
+      if (store?.studioStore && !stopped) report.studioSnapshots = await pruneStudioSnapshots();
       const cfg = state();
       if (cfg.autoCleanBackups && !stopped) report.backups = await pruneBackups(dataDir, { now: t });
       if (cfg.autoCleanAttachments && !stopped) report.attachments = await quarantineAttachments([], { automatic: true });
       if (store?.db && !stopped && (!cfg.lastLastGoodAt || t - cfg.lastLastGoodAt >= HYGIENE_WEEK_MS) && !gcBlockedReason()) {
         try { report.lastGood = await refreshLastGoodDb({ dataDir, db: store.db }); } catch (e) { report.lastGood = { ok: false, error: String(e?.message || e) }; }
       }
-      const freed = (report.temp?.freedBytes || 0) + (report.quarantine?.freedBytes || 0) + (report.backups?.freedBytes || 0);
+      const freed = (report.temp?.freedBytes || 0) + (report.studioSnapshots?.freedBytes || 0) + (report.quarantine?.freedBytes || 0) + (report.backups?.freedBytes || 0);
       setState({ lastAutoRunAt: t, ...(report.lastGood?.ok ? { lastLastGoodAt: t } : {}), freedBytesTotal: state().freedBytesTotal + freed });
       return report;
     }, { wait: false }).catch((e) => ({ ran: false, reason: e?.status === 409 ? "busy" : "error", error: String(e?.message || e) }));

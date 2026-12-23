@@ -163,10 +163,10 @@ describe("cards, details and the two-step flow", () => {
   });
 
   test("Details: Back header, repo opened through the safe external-open, commit status, components, reach, actions", () => {
-    const d = { cli: "claude", catalog: item(7, { repoUrl: "https://github.com/example/p7", reviewedCommit: "c".repeat(40) }), installed: { id: `p7@${MKT}`, name: "p7", enabled: true }, actions: ["uninstall", "disable", "update"], reach: { claude: "native", agy: "none", codex: "none", accountScope: "Default account" } };
+    const d = { cli: "claude", catalog: item(7, { repoUrl: "https://github.com/your-org/p7", reviewedCommit: "c".repeat(40) }), installed: { id: `p7@${MKT}`, name: "p7", enabled: true }, actions: ["uninstall", "disable", "update"], reach: { claude: "native", agy: "none", codex: "none", accountScope: "Default account" } };
     const h = detailsHtml(d);
     assert.match(h, /← Back to Plugins &amp; Skills/);
-    assert.match(h, /data-plg-url="https:\/\/github\.com\/example\/p7"/);
+    assert.match(h, /data-plg-url="https:\/\/github\.com\/your-org\/p7"/);
     assert.match(h, /Verified — reviewed commit cccccccccccc/);
     assert.match(h, /Skills · MCP/);
     assert.match(h, /Claude: native/); assert.match(h, /Default account/);
@@ -200,7 +200,7 @@ describe("cards, details and the two-step flow", () => {
   });
 
   test("skill Details: reach rows + 1-click Share skill to other CLIs (POST /api/cli-plugins/share)", () => {
-    const skill = { id: "claude-code:tdd", slug: "tdd", name: "tdd", description: "Test first", source: "claude-code", path: "/home/x/.claude/skills/tdd/SKILL.md", enabled: true };
+    const skill = { id: "claude-code:tdd", slug: "tdd", name: "tdd", description: "Test first", source: "claude-code", path: "/home/user/.claude/skills/tdd/SKILL.md", enabled: true };
     const h = skillDetailsHtml(skill, { reach: { claude: "native", agy: "none", codex: "bridged", accountScope: "Default account" }, portable: true });
     assert.match(h, /data-plg-share-skill="claude-code:tdd"/);
     assert.match(h, /Share skill to other CLIs \(AGY\)/);

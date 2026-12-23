@@ -832,7 +832,10 @@ describe("account safety guards", () => {
       // v2.0.0 CLI watcher (read-only npm version check; auto-update is OFF by default).
       "cli_watcher.mjs": ["https://registry.npmjs.org/${encoded}/latest"],
       // v2.0.0 local plugin URL parser doc/error strings (never fetched by Node).
-      "plugins.mjs": ["https://github.com", "https://github.com/<owner>/<repo>@<sha40>"] };
+      "plugins.mjs": ["https://github.com", "https://github.com/<owner>/<repo>@<sha40>"],
+      // v2.5.3 built-in browser CLI hint: the reserved documentation address (RFC 2606) in the usage example a bee reads.
+      // Exact string only; Node never fetches it.
+      "orchestrator.mjs": ["https://example.com/page"], "agent_browser_cli.mjs": ["https://example.com/page"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
       // v1.2 MCP manager (explicitly requested): extensions.mjs may READ the Claude Code user config solely to list its

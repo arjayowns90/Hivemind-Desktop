@@ -2,22 +2,30 @@
 // self-reported BLOCKED detection, control-marker neutralization, and post-batch diff audit.
 // Zero model calls, zero network, zero disk side effects.
 import { formatFixGuardGateLines } from "./design_rules.mjs"; // v2.1.7 fix-bee regression-guard gate lines
+import { effectiveAuditChanges } from "./studio_ownership.mjs"; // v2.6.0 Studio: effective department owner of a file
 
 export const CONTRACT_MAX_CHARS = 1500;
 export const REVIEW_FLAGS_MAX_CHARS = 1500;
 export const BLOCKED_QUESTION_MAX_CHARS = 400;
 
 const EFFORT_RANK = Object.freeze({ low: 1, medium: 2, high: 3, xhigh: 4 });
-const QUEEN_MARKER_LINE_RE = /^(\s*(?:#+\s*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS)\b/gm;
+const QUEEN_MARKER_LINE_RE = /^(\s*(?:#+\s*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|DEPT_DISPATCH|DEPT_REPORT|DEPT_PROPOSE_CLIMB|SHARED_FILE_REQUEST)\b/gm;
 const BLOCKED_LINE_RE = /^BLOCKED:\s*(.+)$/i;
 
 /**
  * Normalize a relative file or folder path for overlap comparison.
  * Rejects empty strings, absolute paths, Windows drive letters, and `..` traversal.
+ * v2.6.0: claims are bare folder prefixes. One trailing `/**` is stripped; every other wildcard (`src/*.js`, `**`,
+ * `a/?/b`) is rejected, because a literal prefix check would never match it. `{ file: true }` = a real changed file
+ * from git, where `*` / `?` are ordinary characters and must never make the file invisible to the audit.
  */
-export function normalizeOwnedPath(raw, { caseInsensitive = true } = {}) {
+export function normalizeOwnedPath(raw, { caseInsensitive = true, file = false } = {}) {
   if (typeof raw !== "string") return null;
   let s = raw.trim().replace(/\\/g, "/");
+  if (!file) {
+    s = s.replace(/\/\*\*\/*$/, "/");
+    if (/[*?]/.test(s)) return null;
+  }
   if (!s) return null;
   if (/^[a-zA-Z]:/.test(s) || s.startsWith("/")) return null;
   s = s.replace(/\/+/g, "/");
@@ -165,16 +173,20 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
     let waiter;
     if (norm[i].needs.includes(j) && !norm[j].needs.includes(i)) waiter = i;
     else if (norm[j].needs.includes(i) && !norm[i].needs.includes(j)) waiter = j;
-    else waiter = ship[i] ? i : j; // overlap only (or a two-way needs): the ship / build job goes second
+    else waiter = ship[i] && !ship[j] ? i : j; // overlap only (or a two-way needs): the ship / build job (else the later one) goes second
     seqEdges.push([waiter, waiter === i ? j : i]);
   };
+  // v2.6.0 Studio: jobs of different departments are sequenced on overlap / needs and NEVER fused, in every protocol
+  // (a fused bee would carry one department's lead, memory and file limits into another's work). Items without a
+  // department (deptId null, the Queen's own jobs) count as one more department, so a chain can't fuse through them.
+  const deptOf = norm.map((n) => (typeof n.item?.deptId === "string" && n.item.deptId ? n.item.deptId : null));
 
   if (parallel) {
     for (let i = 0; i < norm.length; i++) {
       if (norm[i].readOnly) continue;
       for (let j = i + 1; j < norm.length; j++) {
         if (norm[j].readOnly) continue;
-        const mixedShip = ship[i] !== ship[j];
+        const keepApart = ship[i] !== ship[j] || deptOf[i] !== deptOf[j];
         // 1. Overlapping `owns`
         let hitPath = null;
         for (const a of norm[i].owns) {
@@ -183,14 +195,14 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
           }
           if (hitPath) break;
         }
-        if (hitPath) { if (mixedShip) sequence(i, j); else link(i, j, `both edit ${hitPath}`); continue; }
+        if (hitPath) { if (keepApart) sequence(i, j); else link(i, j, `both edit ${hitPath}`); continue; }
         // 2. Direct `needs` between writers (cycles naturally collapse into one component)
         if (norm[i].needs.includes(j) || norm[j].needs.includes(i)) {
-          if (mixedShip) sequence(i, j); else link(i, j, "dependency link");
+          if (keepApart) sequence(i, j); else link(i, j, "dependency link");
           continue;
         }
         // 3. Oversized contract shared between writers — never truncate, merge instead
-        if (!mixedShip && norm[i].contract.length > CONTRACT_MAX_CHARS && norm[i].contract === norm[j].contract) {
+        if (!keepApart && norm[i].contract.length > CONTRACT_MAX_CHARS && norm[i].contract === norm[j].contract) {
           link(i, j, `contract exceeded ${CONTRACT_MAX_CHARS} chars`);
         }
       }
@@ -346,20 +358,31 @@ export function neutralizeControlMarkers(text) {
 /**
  * Zero-token post-batch audit comparing each worker's recorded changed files against its declared `owns`
  * and against every sibling worker's changed files.
+ * v2.6.0 Studio: with `studio: { departments, sharedPaths }` every result whose item has a deptId is also checked
+ * against the EFFECTIVE owner of each file (deepest folder wins, shared files belong to the Queen), so a parent
+ * department editing inside a child department's folder is reported in `ownerViolations`. Files the Queen granted to
+ * that job (item.sharedGrants) are allowed. Without `studio` the result has exactly the old shape.
  */
-export function auditBatchChanges(results, { caseInsensitive = true } = {}) {
+export function auditBatchChanges(results, { caseInsensitive = true, studio = null } = {}) {
   const list = Array.isArray(results) ? results : [];
   const fileOwners = new Map(); // normalized path -> [{ workerId, name, raw }]
   const outOfClaim = [];
+  const ownerViolations = [];
 
   for (const r of list) {
     const files = Array.isArray(r?.diffStat?.files) ? r.diffStat.files : [];
     if (!files.length) continue;
+    if (studio && r?.item?.deptId) {
+      const granted = new Set(cleanOwns(r.item.sharedGrants, { caseInsensitive }));
+      const { violations } = effectiveAuditChanges(files, r.item.deptId, studio, { caseInsensitive });
+      const bad = violations.filter((v) => !granted.has(normalizeOwnedPath(v.path, { caseInsensitive, file: true })));
+      if (bad.length) ownerViolations.push({ workerId: r.workerId, name: r.name || r.workerId, deptId: r.item.deptId, violations: bad });
+    }
     const owns = cleanOwns(r?.item?.owns, { caseInsensitive });
     const bad = [];
     const seen = new Set();
     for (const f of files) {
-      const norm = normalizeOwnedPath(f, { caseInsensitive });
+      const norm = normalizeOwnedPath(f, { caseInsensitive, file: true });
       if (!norm || seen.has(norm)) continue;
       seen.add(norm);
       if (!fileOwners.has(norm)) fileOwners.set(norm, []);
@@ -381,7 +404,7 @@ export function auditBatchChanges(results, { caseInsensitive = true } = {}) {
     if (unique.length >= 2) overlaps.push({ file: unique[0].raw || norm, norm, workers: unique });
   }
 
-  return { overlaps, outOfClaim };
+  return studio ? { overlaps, outOfClaim, ownerViolations } : { overlaps, outOfClaim };
 }
 
 /**
@@ -391,16 +414,21 @@ export function auditBatchChanges(results, { caseInsensitive = true } = {}) {
 export function formatAuditBlock(audit, maxChars = REVIEW_FLAGS_MAX_CHARS) {
   const overlaps = audit?.overlaps || [];
   const outOfClaim = audit?.outOfClaim || [];
+  const ownerViolations = audit?.ownerViolations || [];
   const gateLines = formatFixGuardGateLines(audit?.guardGate);
-  if (!overlaps.length && !outOfClaim.length && !gateLines.length) return "";
+  if (!overlaps.length && !outOfClaim.length && !ownerViolations.length && !gateLines.length) return "";
   const lines = [];
-  if (overlaps.length || outOfClaim.length) lines.push("## File overlap & ownership check (read-only — nothing merged automatically)");
+  if (overlaps.length || outOfClaim.length || ownerViolations.length) lines.push("## File overlap & ownership check (read-only — nothing merged automatically)");
   for (const o of overlaps) {
     lines.push(`- OVERLAP: ${o.file} edited by ${o.workers.map((w) => w.name).join(", ")}`);
   }
   for (const c of outOfClaim) {
     const sample = c.files.slice(0, 6).join(", ") + (c.files.length > 6 ? ` (+${c.files.length - 6} more)` : "");
     lines.push(`- OUT OF CLAIM: ${c.name} also touched ${sample}`);
+  }
+  for (const v of ownerViolations) {
+    const sample = v.violations.slice(0, 6).map((x) => `${x.path} (${x.deptId ? `owned by ${x.deptId}` : x.reason})`).join(", ") + (v.violations.length > 6 ? ` (+${v.violations.length - 6} more)` : "");
+    lines.push(`- WRONG DEPARTMENT: ${v.name} (${v.deptId}) changed ${sample}`);
   }
   if (gateLines.length) lines.push("## Fix regression-guard check (docs/DESIGN_RULES.md)", ...gateLines);
   const out = [];

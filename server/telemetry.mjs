@@ -406,6 +406,13 @@ export function fillFromCache(live, cached, nowMs = Date.now()) {
 }
 
 /**
+ * When THIS window was really measured, or null when nobody knows. A reading that carries its own time for a window
+ * (`fiveHAt` / `weeklyAt`, 0 = unknown) is taken at its word; only a source that stamps the whole reading once (agy)
+ * falls back to its `at`. The time of this merge is never used: a last-known value must keep looking old (PST-01).
+ */
+const windowAt = (r, key) => (r ? toMs(key in r ? r[key] : r.at) || null : null);
+
+/**
  * Merge discovery + raw readings into unified per-provider telemetry.
  * readings: { agy, claude, fable, codex } (any may be null). cache: { [providerId]: last-known raw reading } (v1.2.34).
  */
@@ -435,6 +442,8 @@ export function buildTelemetry({ providers = {}, readings = {}, nowMs = Date.now
       fiveHPacePct: fPace,
       fiveHResetPassed: Boolean(r?.fiveHResetPassed),
       weeklyResetPassed: Boolean(r?.weeklyExpired), // v1.2.30: weekly window reset, no post-reset reading yet (0 %)
+      weeklyAt: weeklyPct != null ? windowAt(r, "weeklyAt") : null, // v2.6.0: per-window age for the autonomous quota gate
+      fiveHAt: r?.fiveHPct != null ? windowAt(r, "fiveHAt") : null,
       updatedAt: r?.at || r?.weeklyAt || r?.fiveHAt || null,
       ...(r?.weeklyCached || r?.fiveHCached ? { cached: true, weeklyCached: Boolean(r.weeklyCached), fiveHCached: Boolean(r.fiveHCached) } : {}), // v1.2.34 last-known value
     };

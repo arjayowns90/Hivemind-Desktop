@@ -61,9 +61,10 @@ export async function apiPut(path, body) {
   return data;
 }
 
-/** DELETE /api/... with the access token (v1.2 plugin uninstall). */
-export async function apiDelete(path) {
-  const res = await fetch(path, { method: "DELETE", headers: accessToken ? { "x-hivemind-token": accessToken } : {} });
+/** DELETE /api/... with the access token (v1.2 plugin uninstall); v2.6.0: an optional JSON body (Studio departments). */
+export async function apiDelete(path, body) {
+  const auth = accessToken ? { "x-hivemind-token": accessToken } : {};
+  const res = await fetch(path, body === undefined ? { method: "DELETE", headers: auth } : { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data }); // v1.2.5: body kept (e.g. merge conflicts)
