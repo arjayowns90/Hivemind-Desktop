@@ -90,7 +90,7 @@ describe("publish_release cleanup & verification guards", () => {
     assert.match(codeOnly, /make_latest:\s*flags\.make_latest/);
   });
 
-  test("WRK-20 readmeGalleryPreflight blocks feature releases missing a vX.Y showcase or missing screenshot files", () => {
+  test("WRK-20 readmeGalleryPreflight blocks releases without a vX.Y section or with missing screenshot files", () => {
     const goodReadme = "## Visual Tour\n### New in v2.6 — Studio\n<img src=\"docs/screenshots/31-studio-hive-view.png\">";
     const ok = readmeGalleryPreflight({
       tag: "v2.6.0",
@@ -108,12 +108,9 @@ describe("publish_release cleanup & verification guards", () => {
     assert.equal(missingMinor.ok, false);
     assert.ok(missingMinor.errors.some((e) => /v2\.7/.test(e)));
 
-    const patchOk = readmeGalleryPreflight({
-      tag: "v2.7.1",
-      readFile: () => goodReadme,
-      existsSync: () => true,
-    });
-    assert.equal(patchOk.ok, true, "patch releases do not require a new minor heading");
+    const patch = (tag) => readmeGalleryPreflight({ tag, readFile: () => goodReadme, existsSync: () => true });
+    assert.equal(patch("v2.6.1").ok, true, "a patch release passes with the section of its series");
+    assert.equal(patch("v2.7.1").ok, false, "a patch release of a series without a section does not");
 
     const brokenImg = readmeGalleryPreflight({
       tag: "v2.6.1",
@@ -122,5 +119,26 @@ describe("publish_release cleanup & verification guards", () => {
     });
     assert.equal(brokenImg.ok, false);
     assert.ok(brokenImg.errors.some((e) => /missing screenshot/.test(e)));
+  });
+
+  test("WRK-20 the screenshot must be inside the section of the release's own series", () => {
+    const shot = (n) => `<img src="docs/screenshots/${n}.png">`;
+    const check = (tag, lines, missing = []) => readmeGalleryPreflight({ tag, readFile: () => lines.join("\r\n"), existsSync: (p) => !missing.some((n) => p.endsWith(`${n}.png`)) });
+    const old = ["### New in v2.6 — Studio", shot("31-old")];
+    const good = ["## Screenshots", "### New in v2.7 — Creator", shot("35-new"), ...old];
+    for (const tag of ["v2.7.0", "v2.7.1"]) {
+      assert.deepEqual(check(tag, good).errors, [], tag);
+      assert.equal(check(tag, ["## What's new in v2.7.0", "#### Pictures", shot("35-new"), ...old]).ok, true, `${tag}: a deeper heading stays inside the section`);
+      for (const [why, lines] of Object.entries({
+        "a mention in the text": ["v2.7 is out.", "## Screenshots", ...old],
+        "a mention in an older section": ["## Screenshots", ...old, "Better in v2.7."],
+        "a section without a screenshot": ["### New in v2.7", "Soon.", ...old],
+        "another series": ["### New in v2.70", shot("35-new"), "### New in v12.7", shot("36-new")],
+        "a heading in a code block": ["```md", "### New in v2.7", shot("35-new"), "```", ...old],
+        "a commented-out section": ["<!--", "### New in v2.7", shot("35-new"), "-->", ...old],
+      })) { const r = check(tag, lines); assert.equal(r.ok, false, `${tag}: ${why}`); assert.match(r.errors.join(), /no v2\.7 section with a screenshot/); }
+    }
+    const broken = check("v2.7.1", good, ["31-old"]); assert.deepEqual(broken.errors, ["README.md references missing screenshot: docs/screenshots/31-old.png"], "a broken picture anywhere still blocks");
+    assert.equal(check("v2.7.1", good, ["35-new"]).errors.length, 2); assert.equal(check("v2.8.0-beta.1", good).ok, true, "pre-releases need no section");
   });
 });

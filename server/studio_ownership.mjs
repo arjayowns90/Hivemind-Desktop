@@ -10,6 +10,7 @@
 // Node built-ins only; read-only (the scanner never writes and never follows links).
 import fs from "node:fs";
 import path from "node:path";
+import { APP_HINTS, GAME_HINTS, hintRank } from "./studio_folder_hints.mjs";
 
 export const MAX_OWNED_PATHS_PER_DEPT = 64;
 export const MAX_REPO_SUGGESTIONS = 12;
@@ -200,18 +201,65 @@ const CONTAINERS = new Set(["source", "src", "plugins", "packages", "apps", "cra
 /** Unreal's per-module layout folders: never useful as a department folder by themselves. */
 const LAYOUT_DIRS = new Set(["public", "private", "classes"]);
 const SOURCE_EXT = new Set(["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "inl", "cs", "usf", "ush", "rs", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte", "css", "scss", "less", "html", "py", "go", "java", "kt", "swift", "rb", "php", "lua", "gd", "sql", "prisma", "graphql", "sh", "ps1", "tf", "yml", "yaml"]);
+/** Extra grouping folders of a project that has no code files yet, and the ones that hold art or sound instead of code. */
+const ASSET_GROUPS = new Set(["assets", "art_source", "audio_source"]);
+const SCAFFOLD_GROUPS = new Set([...CONTAINERS, ...ASSET_GROUPS, "game", "scripts"]);
 const SCAN_MAX_ENTRIES = 60_000;
 const SCAN_MAX_LEFTOVERS = 50;
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const titleOf = (p) => p.split("/").pop().replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().replace(/^\w/, (c) => c.toUpperCase());
 
+/** The first hint key whose words match the folder, or null. */
+const hintKey = (p, hints) => Object.keys(hints).find((k) => hintRank(p, hints[k]) >= 0) || null;
+
+/**
+ * v2.7.1: folder suggestions for a project without any code file (only empty folders, .gitkeep, documents). Grouping
+ * folders open to their children (depth 3). When more than 12 folders are left, the best-named folder of each department
+ * comes first, code before art and sound, then the shallowest.
+ */
+function scaffoldSuggestions(projectPath, maxEntries) {
+  let seen = 0; let truncated = false;
+  const found = [];
+  const foldersIn = (abs) => {
+    let ents; try { ents = fs.readdirSync(abs, { withFileTypes: true }); } catch { return []; }
+    const names = [];
+    for (const e of ents.sort((a, b) => byName(a.name, b.name))) {
+      if (++seen > maxEntries) { truncated = true; break; }
+      if (e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith(".") && !SKIP.has(e.name.toLowerCase())) names.push(e.name);
+    }
+    return names;
+  };
+  const visit = (rel, depth, parentName) => {
+    const name = rel.split("/").pop().toLowerCase();
+    const mayOpen = depth < 3 && (SCAFFOLD_GROUPS.has(name) || parentName === "source");
+    const kids = mayOpen ? foldersIn(path.join(projectPath, rel)).filter((n) => !LAYOUT_DIRS.has(n.toLowerCase())) : [];
+    if (kids.length > (SCAFFOLD_GROUPS.has(name) ? 0 : 1)) for (const k of kids) visit(`${rel}/${k}`, depth + 1, name);
+    else if (normalizeDeptPath(rel).ok) found.push({ path: rel, depth, asset: ASSET_GROUPS.has(name) || ASSET_GROUPS.has(parentName) });
+  };
+  for (const n of foldersIn(projectPath)) visit(n, 1, "");
+
+  // "core" or "data" only name a department in an app, "levels" only in a game: rank by the kind that fits more folders
+  const fits = (hints) => found.filter((c) => hintKey(c.path, hints)).length;
+  const hints = fits(APP_HINTS) > fits(GAME_HINTS) ? APP_HINTS : GAME_HINTS;
+  const ranked = found.map((c) => { const key = hintKey(c.path, hints); return { ...c, key, rank: key ? hintRank(c.path, hints[key]) : 0, tier: key ? Number(c.asset) : 2, nth: 0 }; })
+    .sort((a, b) => a.tier - b.tier || a.rank - b.rank || a.depth - b.depth || byName(a.path, b.path));
+  const used = new Map();
+  for (const c of ranked) if (c.key) { c.nth = used.get(c.key) || 0; used.set(c.key, c.nth + 1); }
+  const suggestions = ranked.sort((a, b) => a.tier - b.tier || a.nth - b.nth || a.depth - b.depth || byName(a.path, b.path))
+    .slice(0, MAX_REPO_SUGGESTIONS)
+    .sort((a, b) => byName(a.path, b.path))
+    .map((c) => ({ path: c.path, name: titleOf(c.path), files: 0, scaffold: true }));
+  return { suggestions, truncated };
+}
+
 /**
  * Fast read-only look at a project folder for the Studio setup screen. Same tree in, same answer out.
  * Returns { ok, kind, manifests, suggestions: [{ path, name, files }], coveragePct, sourceFiles, leftovers, truncated }:
  * at most 12 non-overlapping folders, the share of source files they cover, and what stays with the Queen.
+ * `scaffoldOnly` is true when there is no code file yet; the suggestions are then plain folders ({ files: 0, scaffold: true }).
  */
 export function scanRepoForSuggestions(projectPath, { maxEntries = SCAN_MAX_ENTRIES } = {}) {
-  const empty = { ok: false, kind: "unknown", manifests: [], suggestions: [], coveragePct: 0, sourceFiles: 0, leftovers: [], truncated: false };
+  const empty = { ok: false, kind: "unknown", manifests: [], suggestions: [], coveragePct: 0, sourceFiles: 0, scaffoldOnly: false, leftovers: [], truncated: false };
   let rootStat = null;
   try { rootStat = fs.statSync(projectPath); } catch { /* reported below */ }
   if (!rootStat?.isDirectory()) return { ...empty, error: "project_not_found" };
@@ -241,6 +289,12 @@ export function scanRepoForSuggestions(projectPath, { maxEntries = SCAN_MAX_ENTR
     return node;
   };
   const root = walk(projectPath, "", 0);
+  const has = (re) => manifests.some((m) => re.test(m));
+  const kind = has(/\.uproject$/i) ? "unreal" : has(/(?:^|\/)Cargo\.toml$/) && has(/(?:^|\/)package\.json$/) ? "desktop" : has(/(?:^|\/)Cargo\.toml$/) ? "rust" : has(/(?:^|\/)package\.json$/) ? "node" : "unknown";
+  if (!root.total) {
+    const s = scaffoldSuggestions(projectPath, maxEntries);
+    return { ok: true, kind, manifests, suggestions: s.suggestions, coveragePct: 0, sourceFiles: 0, scaffoldOnly: true, leftovers: [], leftoverCount: 0, truncated: truncated || s.truncated };
+  }
 
   const candidates = [];
   const visit = (node, depth, parentName) => {
@@ -269,12 +323,11 @@ export function scanRepoForSuggestions(projectPath, { maxEntries = SCAN_MAX_ENTR
   };
   collect(root);
 
-  const has = (re) => manifests.some((m) => re.test(m));
-  const kind = has(/\.uproject$/i) ? "unreal" : has(/(?:^|\/)Cargo\.toml$/) && has(/(?:^|\/)package\.json$/) ? "desktop" : has(/(?:^|\/)Cargo\.toml$/) ? "rust" : has(/(?:^|\/)package\.json$/) ? "node" : "unknown";
   return {
     ok: true, kind, manifests, suggestions,
-    coveragePct: root.total ? Math.round((covered / root.total) * 100) : 0,
+    coveragePct: Math.round((covered / root.total) * 100),
     sourceFiles: root.total,
+    scaffoldOnly: false,
     leftovers: leftovers.sort(byName).slice(0, SCAN_MAX_LEFTOVERS),
     leftoverCount: leftovers.length,
     truncated,

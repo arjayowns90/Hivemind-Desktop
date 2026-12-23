@@ -181,7 +181,10 @@ export function microHtml({ dept, job = null, studio = {}, detail = null, detail
     + `<aside class="hs-insp"><div class="hs-seg" role="tablist" aria-label="Inspector"><button type="button" role="tab" data-insp-tab="worker" class="${tab === "worker" ? "on" : ""}" aria-selected="${tab === "worker"}">Selected Worker</button><button type="button" role="tab" data-insp-tab="lead" class="${tab === "lead" ? "on" : ""}" aria-selected="${tab === "lead"}">Dept Lead &amp; Memory (${memN})</button></div><div class="hs-insp-b" data-keep-scroll="insp">${tab === "lead" ? leadInspectorHtml({ dept, detail, loading: detailLoading, error: detailError, memText, memKind, memoryOn: modeOn(dept.memoryMode, studio?.memoryEnabled !== false), lead }) : workerInspectorHtml(sel, { job, dept, live, color, shortName })}</div></aside></div></div>`;
 }
 
-// ------------------------------------------------------------------------------------------------ rendering helper
+// ------------------------------------------------------------------------------------------------ dialog + rendering helpers
+/** Another dialog lies above el's own one. A dialog opened over Settings sits inside a .modal-overlay itself, which does not count. */
+export const overlayAbove = (el) => [...document.querySelectorAll(".modal-overlay")].some((o) => !o.contains(el));
+
 /**
  * Replace el's markup only when it changed, keeping what the user was doing: focus + caret of the focused
  * [data-keep="key"] field and the scroll position of every [data-keep-scroll="key"] box. Returns true when it re-rendered.

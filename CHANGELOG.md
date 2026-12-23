@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.7.1
+
+**Studio Setup Finds the Folders of a Brand-New Project, plus Small Reliability Fixes**
+- **Folder scan for projects without code yet (`server/studio_ownership.mjs`):** **`Suggest folders from my project`** in Hive Studio Setup said "0 folders found · 0% of your source files covered" when a project had folders but no code files (only `.gitkeep` and `.md` files, or empty folders). It now suggests up to 12 of the real feature folders, such as `game/scripts/combat`, `game/tests` and `tools`, starting with one for each department, and says **`12 scaffold folders found (no code files yet)`**. Projects with code are scanned exactly as before.
+- **More game folder names find their department (`server/studio_folder_hints.mjs`):** `bosses` goes to AI & NPCs, `scenes`, `shaders`, `audio_source`, `art_source` and `environments` to World Systems, `save` to Items & Progression and `settings` to UI & HUD. An add-on you picked, such as Audio Systems or Rendering & Shaders, still comes first.
+- **Escape over Settings asks first (`MNU-10`):** With the Guided Project Creator or Studio Setup opened on top of Settings, Escape closed it and dropped what you had typed. It now asks before discarding anything.
+- **Clean-up after a crash (`DAT-10`):** Working folders that the Guided Project Creator left in the attachments folder after a crash are removed by storage clean-up once they are 24 hours old.
+- **Follow-up questions:** An unreadable AI answer full of `[` characters can no longer stall the app for a moment.
+- **README release gate (`WRK-20`):** A release now needs a README section for its own version series with a real screenshot inside it. A version number mentioned somewhere else no longer counts.
+
 ## v2.7.0
 
 **✨ Guided Project Creator, plus Permission, Project Linking & Thinking Indicator Fixes**

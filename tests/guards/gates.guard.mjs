@@ -3,6 +3,7 @@
 // stop invoking scripts/run_guards.mjs.
 import fs from "node:fs";
 import path from "node:path";
+import { hasSeriesShowcase, screenshotRefs } from "../../scripts/readme_gallery.mjs";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -130,14 +131,13 @@ export async function run(ctx) {
   const readme = ctx.text("README.md");
   if (readme == null) gal.push("README.md: missing");
   else {
-    const refs = [...new Set([...readme.matchAll(/docs\/screenshots\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)/gi)].map((m) => m[0]))];
+    const refs = screenshotRefs(readme); const exists = (rel) => fs.existsSync(path.join(ctx.root, rel));
     if (!refs.length) gal.push("README.md: must include docs/screenshots/* gallery images");
-    for (const rel of refs) if (!fs.existsSync(path.join(ctx.root, rel))) gal.push(`README.md: referenced screenshot missing on disk: ${rel}`);
+    for (const rel of refs) if (!exists(rel)) gal.push(`README.md: referenced screenshot missing on disk: ${rel}`);
     const ver = /^(\d+)\.(\d+)\.\d+/.exec(String(pkg?.version || ""));
     if (ver) {
       const series = `v${ver[1]}.${ver[2]}`;
-      const seriesRe = new RegExp(`\\b${series.replace(".", "\\.")}(?:\\.0)?\\b`, "i");
-      if (!seriesRe.test(readme)) gal.push(`README.md: missing ${series} showcase/screenshot section for current package.json version ${pkg.version}`);
+      if (!hasSeriesShowcase(readme, series, exists)) gal.push(`README.md: missing a ${series} section (heading + screenshot) for current package.json version ${pkg.version}`);
     }
   }
   if (pub != null) {
@@ -145,6 +145,7 @@ export async function run(ctx) {
     if (!/export\s+function\s+readmeGalleryPreflight\s*\(/.test(pubSrc) || !/readmeGalleryPreflight\s*\(\s*\{\s*tag:\s*cfg\.tag\s*\}\s*\)/.test(pubSrc)) {
       gal.push("scripts/publish_release.mjs: must export and call readmeGalleryPreflight({ tag: cfg.tag }) before publishing");
     }
+    if (!/if \(!hasSeriesShowcase\(readme, minorSeries, exists\)\)/.test(pubSrc)) gal.push("scripts/publish_release.mjs: readmeGalleryPreflight() must look for the screenshot inside the vX.Y section (hasSeriesShowcase)");
   }
 
   return [

@@ -160,6 +160,7 @@ export async function run(ctx) {
   if (!/session\.live\(\)/.test(setup) || !/live: \(\) => el\.isConnected && !back\.hidden/.test(setup)) own.push("web/studio_setup.js: a stale session (element gone) must never be reused");
   const wizard = ctx.text("web/project_wizard.js") || "";
   if (!/session\.live\(\)/.test(wizard) || !/live: \(\) => el\.isConnected && !back\.hidden/.test(wizard) || !/= modal\(`<div class="modal pw"/.test(wizard) || !/onDismiss: \(\) => end\(\)/.test(wizard)) own.push("web/project_wizard.js: open through modal(), end the session on dismiss and never reuse a stale one");
+  for (const [rel, src] of [["web/studio_setup.js", setup], ["web/project_wizard.js", wizard]]) if (!/if \(e\.key !== "Escape" \|\| e\.defaultPrevented \|\| overlayAbove\(el\) \|\| !el\.isConnected\) return;/.test(src)) own.push(`${rel}: Escape may only give way to a dialog above its own one (overlayAbove), or opened over Settings it drops unsaved input`);
   if (!/return el && bar\.contains\(el\) \? el : null/.test(hive)) own.push("web/studio_hive_view.js: the bar's click handler must ignore closest() matches outside the bar");
   for (const { rel } of ctx.list({ under: "web", ext: ".js" })) if (!["web/app.js", "web/settings_modal.js", "web/chat_import_modal.js"].includes(rel) && /(?:getElementById\("modalBack"\)|\$\("#modalBack"\))\.innerHTML\s*=/.test(ctx.text(rel) || "")) own.push(`${rel}: open dialogs through modal(), never by writing #modalBack`);
   out.push(verdict("menus_overlays:modal-back-one-owner", own));

@@ -4,7 +4,7 @@
 // opens the project.
 import { esc, withToken } from "./api.js";
 import { prepareImageAttachment } from "./image_shrink.js";
-import { paint } from "./studio_hive_view.js";
+import { overlayAbove, paint } from "./studio_hive_view.js";
 
 export const WIZARD_STEPS = Object.freeze(["Type", "Design", "Concept art", "Build", "Launch"]);
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -127,7 +127,7 @@ export function createProjectWizard({ modal, confirmBox, toast, api, pickFolder 
     }
     // Esc closes the innermost thing first and never drops answers silently
     function onEsc(e) {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".modal-overlay") || !el.isConnected) return;
+      if (e.key !== "Escape" || e.defaultPrevented || overlayAbove(el) || !el.isConnected) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (m.zoom) closeZoom(); else tryClose();
     }

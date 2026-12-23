@@ -4,7 +4,7 @@
 // delete, reorder) run at once on the server, each from its own click. The *Html functions are pure strings (unit-tested).
 import { esc } from "./api.js";
 import { DEPT_SEARCH_MIN, deptMatches } from "./bees_panel.js";
-import { paint } from "./studio_hive_view.js";
+import { overlayAbove, paint } from "./studio_hive_view.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
@@ -74,6 +74,12 @@ export function iconPickerHtml({ icons = [], query = "", current = "" } = {}) {
 const sw = (attr, on, label, hint) => `<label class="hs-switch"><span><b>${label}</b><small>${hint}</small></span><input type="checkbox" class="sw" role="switch" ${attr}${on ? " checked" : ""}></label>`;
 const chips = (list, attr) => list.map((p) => `<span class="hs-chip"><code>${esc(p)}</code><button type="button" ${attr}="${esc(p)}" aria-label="Remove ${esc(p)}">×</button></span>`).join("");
 
+/** What the folder scan found, in one line. */
+const scanSummary = (data) => {
+  const n = arr(data.suggestions).length;
+  if (data.scaffoldOnly) return n ? `${n} scaffold ${n === 1 ? "folder" : "folders"} found (no code files yet)` : "0 folders found";
+  return `${n} folders found${data.coveragePct != null ? ` · ${int(data.coveragePct)}% of your source files covered` : ""}`;
+};
 export function presetPreviewHtml({ presetId, presets, addons = [], departments = [], keys = new Set(), scan = null, busy = false } = {}) {
   const p = presetById(presets, presetId);
   if (!p || presetId === "blank") return "";
@@ -81,8 +87,8 @@ export function presetPreviewHtml({ presetId, presets, addons = [], departments 
   const box = (d) => { const dup = have.has(String(d.name).toLowerCase()); return `<label class="hs-pick${dup ? " have" : ""}"><input type="checkbox" data-preset-key="${esc(d.id)}"${keys.has(d.id) && !dup ? " checked" : ""}${dup ? " disabled" : ""}><span aria-hidden="true">${esc(d.icon)}</span><span>${esc(d.name)}${dup ? " <small>already here</small>" : ""}</span></label>`; };
   const n = [...arr(p.departments), ...extra].filter((d) => keys.has(d.id) && !have.has(String(d.name).toLowerCase())).length; const data = scan?.data;
   return `<div class="hs-preset" data-preset-preview><div class="hs-picks">${arr(p.departments).map(box).join("")}</div>${extra.length ? `<h5>Add-ons</h5><div class="hs-picks">${extra.map(box).join("")}</div>` : ""}`
-    + `<div class="hs-scan"><button type="button" class="btn sm" data-repo-scan${scan?.loading ? " disabled" : ""}>${scan?.loading ? "Looking at your folders…" : data ? "Scan again" : "Suggest folders from my project"}</button>${scan?.error ? `<span class="hs-bad">${esc(scan.error)}</span>` : data ? `<span>${arr(data.suggestions).length} folders found${data.coveragePct != null ? ` · ${int(data.coveragePct)}% of your source files covered` : ""}</span>` : `<span class="muted">Reads folder names on this PC only. No AI is used.</span>`}</div>`
-    + (arr(data?.suggestions).length ? `<div class="hs-suggest" data-repo-suggestions>${data.suggestions.map((s, i) => `<span class="hs-chip"><code>${esc(s.path)}</code>${s.files != null ? ` ${int(s.files)} files` : ""}<button type="button" data-suggest-add="${i}" data-tip="Add as its own department">+</button></span>`).join("")}</div>` : "") + arr(data?.warnings).map((w) => `<div class="hs-warn">${esc(typeof w === "string" ? w : w?.message || "")}</div>`).join("")
+    + `<div class="hs-scan"><button type="button" class="btn sm" data-repo-scan${scan?.loading ? " disabled" : ""}>${scan?.loading ? "Looking at your folders…" : data ? "Scan again" : "Suggest folders from my project"}</button>${scan?.error ? `<span class="hs-bad">${esc(scan.error)}</span>` : data ? `<span>${scanSummary(data)}</span>` : `<span class="muted">Reads folder names on this PC only. No AI is used.</span>`}</div>`
+    + (arr(data?.suggestions).length ? `<div class="hs-suggest" data-repo-suggestions>${data.suggestions.map((s, i) => `<span class="hs-chip"><code>${esc(s.path)}</code>${s.files != null && !s.scaffold ? ` ${int(s.files)} files` : ""}<button type="button" data-suggest-add="${i}" data-tip="Add as its own department">+</button></span>`).join("")}</div>` : "") + arr(data?.warnings).map((w) => `<div class="hs-warn">${esc(typeof w === "string" ? w : w?.message || "")}</div>`).join("")
     + `<button type="button" class="btn sm primary" data-preset-apply${n && !busy ? "" : " disabled"}>${n ? `Add ${n} ${n === 1 ? "department" : "departments"}` : "Pick at least one"}</button></div>`;
 }
 
@@ -175,7 +181,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
     async function tryClose() { if (dirty() && !(await confirmBox({ title: "Discard your changes?", text: "The edits in Studio Setup were not saved.", ok: "Discard", overlay: true }))) return; if (!closed) finish(); }
     // Esc closes the innermost thing first and never drops unsaved edits silently
     function onEsc(e) {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".modal-overlay") || !el.isConnected) return;
+      if (e.key !== "Escape" || e.defaultPrevented || overlayAbove(el) || !el.isConnected) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (m.ui.iconOpen) { m.ui.iconOpen = false; render(); el.querySelector("[data-icon-toggle]")?.focus(); } else if (m.ui.panel) { m.ui.panel = null; render(); } else tryClose();
     }

@@ -5,6 +5,7 @@
 // In the data below `id` is the template key; buildDepartmentsFromPreset() gives each created department a new
 // permanent id. `owns` starts empty because folder names differ per project: the repo scan fills it in.
 import crypto from "node:crypto";
+import { FOLDER_HINTS, hintRank } from "./studio_folder_hints.mjs";
 import { MAX_OWNED_PATHS_PER_DEPT, normalizeDeptPath } from "./studio_ownership.mjs";
 
 export const CODE_ONLY_SUFFIX = "Code and wiring only; never generates meshes, textures, or audio assets.";
@@ -94,46 +95,6 @@ export const STUDIO_ICON_PALETTE = Object.freeze([...new Set([
   "🍯", "🧪", "🧰", "🗺️", "🎯", "🏰", "🚀", "📚", "💬", "📷", "🎬", "🧬", "🌱", "🔥", "❄️", "⚡", "⭐",
 ])]);
 
-/** Folder-name words that suggest a template department (used only to pre-fill `owns` from the repo scan). */
-const FOLDER_HINTS = freezeDeep({
-  combat: ["combat", "ability", "abilities", "weapon", "weapons", "damage"],
-  character: ["character", "characters", "movement", "player", "camera"],
-  ai: ["ai", "npc", "npcs", "enemy", "enemies"],
-  world: ["world", "environment", "level", "levels"],
-  items: ["item", "items", "inventory", "loot", "progression", "equipment"],
-  ui: ["ui", "hud", "widgets", "menu", "menus"],
-  netcode: ["net", "netcode", "network", "networking", "online", "multiplayer", "replication"],
-  build: ["build", "tools", "test", "tests", "scripts", "editor", "ci"],
-  frontend: ["web", "frontend", "client", "ui", "components", "pages", "app", "styles", "views"],
-  core: ["server", "core", "backend", "services", "engine"],
-  shell: ["tauri", "electron", "native", "shell", "desktop"],
-  api: ["api", "server", "backend", "routes", "controllers"],
-  data: ["db", "database", "data", "schema", "prisma", "migrations", "models"],
-  infra: ["infra", "deploy", "ci", "e2e", "terraform", "docker", "scripts", "test", "tests"],
-  weather: ["weather", "atmosphere", "sky"],
-  vehicles: ["vehicle", "vehicles"],
-  magic: ["magic", "spell", "spells"],
-  animation: ["animation", "animations", "anim"],
-  quests: ["quest", "quests", "dialogue", "dialog"],
-  save: ["save", "savegame", "persistence"],
-  dedicated_server: ["dedicated"],
-  perf: ["perf", "benchmark", "benchmarks"],
-  creatures: ["creature", "creatures", "monster", "monsters"],
-  economy: ["economy", "shop", "shops", "vendor"],
-  crafting: ["crafting", "craft"],
-  audio: ["audio", "sound", "sounds", "music"],
-  rendering: ["rendering", "render", "shader", "shaders"],
-  updater: ["updater", "update", "installer"],
-  plugins: ["plugins", "extensions"],
-  local_data: ["storage", "sync", "backup"],
-  auth: ["auth", "accounts"],
-  payments: ["payments", "billing"],
-  seo: ["seo", "search"],
-  accessibility: ["a11y", "i18n", "locales"],
-  security: ["security"],
-});
-const wordsOf = (p) => p.split("/").pop().replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
-
 export const newDepartmentId = () => `dept_${crypto.randomBytes(8).toString("hex")}`;
 
 const modeOf = (v) => {
@@ -189,8 +150,7 @@ export function buildDepartmentsFromPreset(presetId, { selectedKeys = null, repo
   for (const s of Array.isArray(repoScan?.suggestions) ? repoScan.suggestions : []) {
     const n = normalizeDeptPath(s?.path);
     if (!n.ok || shared.some((x) => n.path.toLowerCase() === x || n.path.toLowerCase().startsWith(`${x}/`))) continue;
-    const words = wordsOf(n.path);
-    const hit = order.find((t) => (FOLDER_HINTS[t.id] || []).some((h) => words.includes(h)));
+    const hit = order.find((t) => hintRank(n.path, FOLDER_HINTS[t.id]) >= 0);
     if (hit && owns.get(hit.id).length < MAX_OWNED_PATHS_PER_DEPT) owns.get(hit.id).push(n.path);
   }
   return templates.map((t, i) => createCustomDepartment({ ...t, owns: owns.get(t.id), sort: i }));

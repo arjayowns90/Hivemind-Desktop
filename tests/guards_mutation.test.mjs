@@ -308,6 +308,8 @@ describe("permanent guard suite", () => {
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/app.js", "dismissOpen: () => dismissActiveModal(),", "")],
     // v2.7.0 MNU-10 / DAT-11: Guided Project Creator
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "if (session.live()) return true;", "return true;")],
+    ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "overlayAbove(el)", "document.querySelector(\".modal-overlay\")")],
+    ["data_safety:attachment-gc-safe", (f) => edit(f, "server/storage_hygiene.mjs", "if (!st?.isDirectory() || now - (Number(st.mtimeMs) || 0) < STALE_TMP_MS) continue;", "if (!st) continue;")],
     ["data_safety:wizard-scaffold-confined", (f) => edit(f, "server/project_wizard.mjs", "if (!t.ok) throw httpError(400, t.error);", "")],
     ["data_safety:wizard-scaffold-confined", (f) => edit(f, "server/project_wizard.mjs", "if (segs.includes(\"appdata\")) return \"the AppData folder\";", "")],
     ["data_safety:wizard-scaffold-confined", (f) => edit(f, "server/project_wizard.mjs", "if (!roots.some((r) => insideReal(file, r))) return { error: \"the image is outside the allowed folders\" };", "")],
@@ -353,6 +355,8 @@ describe("permanent guard suite", () => {
     // WRK-20: GitHub README screenshots stay synced with feature releases
     ["gates:release-readme-gallery", (f) => edit(f, "scripts/publish_release.mjs", "const gallery = readmeGalleryPreflight({ tag: cfg.tag });", "const gallery = { ok: true, errors: [] };")],
     ["gates:release-readme-gallery", (f) => edit(f, "README.md", "docs/screenshots/31-studio-hive-view.png", "docs/screenshots/99-nonexistent-shot.png")],
+    ["gates:release-readme-gallery", (f) => edit(f, "README.md", "### New in v2.7 ", "### Newest features ")],
+    ["gates:release-readme-gallery", (f) => edit(f, "scripts/publish_release.mjs", "if (!hasSeriesShowcase(readme, minorSeries, exists))", "if (!readme.includes(minorSeries))")],
     // BRW-05 / BRW-06 (v2.4.1): Watch Agent switches tabs only on a click; clean Chromium UA + scoped browser-nag CSS
     ["browser_privacy:watch-agent-click-only", (f) => edit(f, "web/browser_panel.js", "    if (action === \"navigate\") opened(res, req.url);", "    if (action === \"navigate\") { opened(res, req.url); activateTab(tabId); }")],
     ["browser_privacy:watch-agent-click-only", (f) => edit(f, "web/app.js", "on(\"agent_browser_active\", (d) => { if (S.watchAgent.apply(d)) renderWatchAgent(); });", "on(\"agent_browser_active\", (d) => { if (S.watchAgent.apply(d)) watchAgentTab(d.tabId); });")],

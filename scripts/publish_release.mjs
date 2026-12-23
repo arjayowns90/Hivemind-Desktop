@@ -20,6 +20,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_REPO } from "../server/updater.mjs";
+import { hasSeriesShowcase, screenshotRefs } from "./readme_gallery.mjs";
 import { runGuardsGate } from "./run_guards.mjs";
 
 export const CANONICAL_ASSETS = ["Hivemind-Desktop-Setup.exe", "Hivemind-Desktop-Setup.exe.sig"];
@@ -192,8 +193,9 @@ export function gitPreflight({ tag, root = ROOT, git = defaultGitRunner(root), v
 /**
  * WRK-20: verify README.md gallery & screenshots before publishing.
  * - Every `docs/screenshots/...` image referenced in README.md must exist on disk (all releases).
- * - Every stable feature release (`vX.Y.0`, non-prerelease) must have a `vX.Y` section/mention in README.md
- *   backed by at least one real screenshot in `docs/screenshots/` so GitHub visuals stay up to date automatically.
+ * - Every stable release needs a README.md section whose heading names its `vX.Y` series and that holds at least one
+ *   existing screenshot. A patch release passes with the section of its series ("### New in v2.7" covers v2.7.1); a
+ *   `vX.Y` mention anywhere else, or screenshots of older sections, do not count.
  */
 export function readmeGalleryPreflight({
   tag,
@@ -210,24 +212,21 @@ export function readmeGalleryPreflight({
     return { ok: false, errors: ["README.md is missing or unreadable"] };
   }
 
-  const refs = new Set();
-  for (const m of readme.matchAll(/docs\/screenshots\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)/gi)) refs.add(m[0]);
-  if (!refs.size) errors.push("README.md has no docs/screenshots/* images");
-  for (const rel of refs) {
-    if (!existsSync(path.join(root, rel))) errors.push(`README.md references missing screenshot: ${rel}`);
-  }
+  const exists = (rel) => existsSync(path.join(root, rel));
+  const refs = screenshotRefs(readme);
+  if (!refs.length) errors.push("README.md has no docs/screenshots/* images");
+  for (const rel of refs) if (!exists(rel)) errors.push(`README.md references missing screenshot: ${rel}`);
 
   const clean = String(tag || "").trim().replace(/^v/i, "").replace(/\+.*$/, "");
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(clean);
-  if (m && m[3] === "0") {
+  if (m) {
     const minorSeries = `v${m[1]}.${m[2]}`;
-    const seriesRe = new RegExp(`\\b${minorSeries.replace(".", "\\.")}(?:\\.0)?\\b`, "i");
-    if (!seriesRe.test(readme)) {
-      errors.push(`README.md has no ${minorSeries} feature/screenshot showcase for feature release ${tag}; update scripts/v250_gallery_screenshots.mjs, docs/screenshots/ and README.md before publishing`);
+    if (!hasSeriesShowcase(readme, minorSeries, exists)) {
+      errors.push(`README.md has no ${minorSeries} section with a screenshot (a heading such as "### New in ${minorSeries}") for release ${tag}; update scripts/v250_gallery_screenshots.mjs, docs/screenshots/ and README.md before publishing`);
     }
   }
 
-  return { ok: errors.length === 0, errors, screenshotsChecked: refs.size };
+  return { ok: errors.length === 0, errors, screenshotsChecked: refs.length };
 }
 
 function gh(args, opts = {}) {

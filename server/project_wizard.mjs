@@ -288,9 +288,10 @@ export function buildFollowUpPrompt({ typeId, answers = {} } = {}) {
   ].join("\n");
 }
 
-/** Every balanced [ ... ] block of a reply, string-aware, in order. */
+/** Every balanced [ ... ] block of a reply, string-aware, in order. Each start reads to the end of the text at worst, so the starts are capped: a reply full of "[" must not stall the server. */
+const MAX_STARTS = 64;
 function* jsonArrays(text) {
-  for (let i = text.indexOf("["), n = 0; i >= 0 && n < 500; i = text.indexOf("[", i + 1), n++) { // capped: a reply of only "[" must not stall the server
+  for (let i = text.indexOf("["), n = 0; i >= 0 && n < MAX_STARTS; i = text.indexOf("[", i + 1), n++) {
     let depth = 0; let str = false;
     for (let j = i; j < text.length; j++) {
       const c = text[j];
@@ -665,7 +666,7 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
   async function wireStudio(project, type, folders) {
     const s = live(studio); if (!s) throw new Error("Hive Studio is not available");
     await s.setConfig({ projectId: project.id, patch: { enabled: true, presetId: type.presetId } });
-    // The repo scan skips folders without source files, so the brand-new folders are named here as well.
+    // The repo scan suggests at most 12 folders, so every new folder is named here as well.
     const list = folders.filter((f) => f !== "docs" && f !== REFERENCES_DIR).map((p) => ({ path: p }));
     const touches = (x, y) => { const a = x.toLowerCase(); const b = y.toLowerCase(); return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`); };
     for (const g of s.suggestFromRepo(project.id).suggestions || []) if (!list.some((l) => touches(l.path, g.path))) list.push({ path: g.path });

@@ -1147,7 +1147,7 @@ export function createStudio({
     const r = scanRepoForSuggestions(project.path);
     if (!r.ok) throw httpError(400, r.error || "the project folder could not be read");
     const warnings = [r.truncated ? "The project is very large, so only part of it was scanned." : "", r.leftoverCount ? `${r.leftoverCount} source file(s) are not covered by a suggestion.` : ""].filter(Boolean);
-    return { suggestions: r.suggestions, coveragePct: r.coveragePct, sharedPaths: r.sharedPaths || [], warnings, kind: r.kind, leftovers: r.leftovers };
+    return { suggestions: r.suggestions, coveragePct: r.coveragePct, scaffoldOnly: r.scaffoldOnly, sharedPaths: r.sharedPaths || [], warnings, kind: r.kind, leftovers: r.leftovers };
   }
 
   function detail(id) {

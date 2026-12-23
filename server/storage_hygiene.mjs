@@ -85,6 +85,8 @@ export const ATTACHMENT_URL_RE = /\/api\/attachments\/([\w-]{1,80}\.(?:png|jpg|g
 const OWNED_NAME_SCAN_RE = /(?<![\w-])((?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
 /** Temp files our own atomic writers leave behind (state_store, backup_sync, chat import). */
 export const OWNED_TMP_RES = Object.freeze([/\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^hivemind\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/]);
+/** Working folders of the Guided Project Creator's AI runs; a normal run removes its own, a crash leaves it behind. */
+const WIZARD_STAGE_RE = /^wiz_stage_[\w-]{1,80}$/;
 const UPDATE_DIR_RE = /^upd-(\d+)\.(\d+)\.(\d+)(?:[-+][\w.]+)?-[\w]{6}$/;
 const MODEL_IDS = Object.freeze(["runtime", "kokoro", "piper", "parakeet", "whisper", "zipformer", "moonshine"]);
 const MODEL_PART_RE = new RegExp(`^(${MODEL_IDS.join("|")})\\.\\d+\\.part$`);
@@ -603,6 +605,16 @@ async function tempInventory(dataDir, { now, currentVersion, stagedUpdateDir, mo
       items.push({ kind: "tmp", rel: sub ? `${sub}/${name}` : name, bytes: st.size });
     }
   }
+  // v2.7.1: attachments/wiz_stage_* folders older than 24 h (a run ends within minutes, so an active one is never this old)
+  let stages = [];
+  try { stages = await fsp.readdir(path.join(dataDir, "attachments"), { withFileTypes: true }); } catch { stages = []; }
+  for (const e of stages) {
+    if (!WIZARD_STAGE_RE.test(e.name) || !e.isDirectory() || e.isSymbolicLink()) continue;
+    const fp = path.join(dataDir, "attachments", e.name);
+    const st = await lstatOrNull(fp);
+    if (!st?.isDirectory() || now - (Number(st.mtimeMs) || 0) < STALE_TMP_MS) continue;
+    items.push({ kind: "wizard-stage", rel: `attachments/${e.name}`, bytes: (await folderBytes(fp, tick)).bytes });
+  }
   // idle model .part files (> 14 days, no active download job for that model)
   if (modelsDir) {
     let names = [];
@@ -805,7 +817,7 @@ export function createStorageHygiene({ dataDir, store = null, isBusy = () => fal
       const item = byRel.get(rel);
       if (!item) { out.skipped.push({ name: rel, reason: "no longer stale" }); continue; }
       const fp = item.kind === "model-part" ? path.join(md.dir, rel.slice("models:".length)) : path.join(dataDir, ...rel.split("/"));
-      try { await fsp.rm(fp, { recursive: item.kind === "update", force: true }); out.freedBytes += item.bytes; } catch (e) { out.errors.push({ name: rel, error: String(e?.code || e) }); }
+      try { await fsp.rm(fp, { recursive: item.kind === "update" || item.kind === "wizard-stage", force: true }); out.freedBytes += item.bytes; } catch (e) { out.errors.push({ name: rel, error: String(e?.code || e) }); }
     }
     return out;
   }
