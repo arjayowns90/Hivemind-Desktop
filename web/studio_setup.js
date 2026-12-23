@@ -156,7 +156,8 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
 
   function open({ deptId = null, add = false } = {}) {
     const c = getContext(); if (!c?.projectId) { toast("Open a project first", { ms: 2000 }); return false; }
-    if (session) { session.focus(deptId, add); return true; }
+    // v2.6.1: a dialog that was replaced in #modalBack (Settings, a chat import) is over, whoever replaced it
+    if (session) { if (session.live()) { session.focus(deptId, add); return true; } session.end(); }
     const pid = c.projectId; const P = encodeURIComponent(pid); let server = arr(c.summary?.departments); let base = { ...(c.studio || {}) };
     const cfg = {}; const drafts = new Map(); let news = []; let seq = 0; let closed = false;
     const m = { projectName: c.projectName, presets: {}, addons: [], icons: [], catalog: getCatalog(), selected: deptId, query: "", presetKeys: new Set(), previewOpen: false, presetId: null, scan: null, loading: true, showArchived: false, ui: { errors: {} }, hintDismissed: false };
@@ -179,7 +180,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       if (m.ui.iconOpen) { m.ui.iconOpen = false; render(); el.querySelector("[data-icon-toggle]")?.focus(); } else if (m.ui.panel) { m.ui.panel = null; render(); } else tryClose();
     }
     window.addEventListener("keydown", onEsc, true); back.onmousedown = (e) => { if (e.target === back) tryClose(); };
-    session = { focus(id, wantNew) { if (wantNew) addDraft(); else if (id) { select(id); render(); } } };
+    session = { live: () => el.isConnected && !back.hidden, end, focus(id, wantNew) { if (wantNew) addDraft(); else if (id) { select(id); render(); } } };
 
     async function reload() {
       m.loadError = "";

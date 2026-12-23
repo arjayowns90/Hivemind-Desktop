@@ -3309,6 +3309,10 @@ body.chat-backdrop[data-palette="light"] .chat-scrim { background: rgba(255, 255
 .dock-pane:has(> .dock-body > .dpanel[data-panel="charts"][data-density="ultrathin"]) > .dock-head { flex: 1 1 auto; height: auto; align-items: center; padding-top: 0; }
 .dock-pane > .dock-body.scroll:has(> .dpanel[data-panel="charts"][data-density="ultrathin"]) { flex: 0 0 0; padding: 0; }
 .dock-pane > .dock-body > .dpanel[data-panel="charts"][data-density="ultrathin"] { min-height: 0; }
+/* v2.6.1: an open Ledger owns the pane body. The bars (and their Minimal toggle) step aside and the body scrolls up / down. */
+.dpanel[data-panel="charts"][data-ledger-open="1"] :is(.u-exp, .u-min) { display: none !important; }
+.dock-pane:has(> .dock-body > .dpanel[data-panel="charts"][data-ledger-open="1"]) .u-toggle { display: none; }
+.dock-pane > .dock-body.scroll:has(> .dpanel[data-panel="charts"][data-density][data-ledger-open="1"]) { overflow-x: hidden !important; overflow-y: auto !important; }
 
 /* MODEL CONTROLS: normal = the cards; compact = single-line priority chips ("#1 G-Opus 52% NORMAL") that wrap;
    ultrathin = one strip of chips (no header). Chips stay .mcard: drag left / right reorders, the pill still cycles. */
@@ -4473,7 +4477,7 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
 /* Usage ledger (web/usage_ledger.js) */
 .ul-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .ul-pill { min-height: 26px; padding: 0 10px; border: 1px solid var(--border, var(--line)); border-radius: 999px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.ul-pill.ul-range-active, .ul-pill.ul-group-active { color: var(--accent); border-color: var(--accent-border, var(--accent)); background: var(--accent-soft, transparent); }
+.ul-pill.active, .ul-pill.ul-range-active, .ul-pill.ul-group-active { color: var(--accent); border-color: var(--accent-border, var(--accent)); background: var(--accent-soft, transparent); }
 .ul-total { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .ul-stat { flex: 1 1 120px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border, var(--line)); border-radius: 8px; background: var(--panel); }
 .ul-stat-label { display: block; color: var(--muted); font-size: 11.5px; }

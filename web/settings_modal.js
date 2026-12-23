@@ -331,7 +331,7 @@ export function aboutHtml(info) {
     <p class="desc muted">Runs locally on 127.0.0.1. Zero telemetry: nothing goes online here unless you check for updates.</p></div>`;
 }
 
-export function createSettings({ backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, setup = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
+export function createSettings({ dismissHosted = () => {}, backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, setup = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
   let draft = null;
@@ -407,6 +407,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
 
   let openOpts = {};
   function open(sec = "appearance", opts = {}) {
+    dismissHosted(); // v2.6.1: a dialog living in the shared #modalBack ends properly before Settings takes its place
     section = sec; openOpts = opts || {};
     const ae = document.activeElement;
     openerEl = ae && ae !== document.body && !back.contains(ae) ? ae : null;
@@ -658,6 +659,7 @@ export function createSettings({ backgrounds = null, getState, getProviders, app
   let kbEditor = null;
   let liveSyncPanel = null;
   function closeNow() {
+    dismissHosted();
     if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
     micTestStop?.(); micTestStop = null;
     navResizeObs?.disconnect(); navResizeObs = null;

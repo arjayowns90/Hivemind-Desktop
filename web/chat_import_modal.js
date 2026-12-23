@@ -52,7 +52,8 @@ export function rowMeta(c, { now = Date.now(), locale, timeZone } = {}) {
 /**
  * Open the import modal. deps: { back (modal backdrop element), api, toast, onImported(thread) }
  */
-export function openChatImport({ back, api, apiPatch = null, toast, onImported, pickFolder = null, registerModal = null }) {
+export function openChatImport({ dismissOpen = () => {}, back, api, apiPatch = null, toast, onImported, pickFolder = null, registerModal = null }) {
+  dismissOpen(); // the dialog that is open in `back` ends properly first
   const opener = document.activeElement && document.activeElement !== document.body && !back.contains(document.activeElement) ? document.activeElement : null;
   let chats = null; let hidden = {}; let source = "all"; let q = ""; let error = null; let showHidden = false; let scanning = false;
   let closed = false;

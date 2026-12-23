@@ -16,6 +16,8 @@ export const guardMeta = {
     "menus_overlays:no-resting-scrollbars",
     "menus_overlays:no-visible-drag-grips",
     "menus_overlays:popovers-mirror-or-inflow",
+    "menus_overlays:modal-back-one-owner",
+    "menus_overlays:opened-panel-view-shows",
   ],
 };
 
@@ -25,7 +27,7 @@ export const AIRSPACE_MENU_SELECTORS = Object.freeze([".ctx-menu", ".menu", "[ro
 export const NEVER_FREEZE_POPOVERS = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop", ".br-more-pop", ".composer-menu", ".slash-pop", ".context-pop", "[role='listbox']", ".upd-card", ".ts-card", ".lens-pill"]);
 /** MNU-07: Browser popovers that must stay in-flow rows / columns. */
 export const IN_FLOW_BROWSER = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop"]);
-export const AIRSPACE_MODAL_SELECTORS = Object.freeze(["#modalBack", "dialog[open]", "#lightbox"]);
+export const AIRSPACE_MODAL_SELECTORS = Object.freeze(["#modalBack", ".modal-overlay", "dialog[open]", "#lightbox"]);
 
 const constString = (src, name) => new RegExp(`const ${name} = "([^"]*)"`).exec(src)?.[1] ?? null;
 
@@ -148,5 +150,24 @@ export async function run(ctx) {
   if (!/createTopNoticeDock\(/.test(app) || !/id="tbNotices"/.test(ctx.text("web/index.html") || "")) pop.push("web/top_notices.js: the update card / lens pill must move into #tbNotices while the Browser is visible");
   if (!/routeWheel:/.test(app) || !/nativeLensStep\(/.test(bp)) pop.push("web/app.js: Left Alt+Wheel over the Browser must drive native browser_native_lens_zoom (no 'lens' freeze)");
   out.push(verdict("menus_overlays:popovers-mirror-or-inflow", pop));
+
+  // MNU-10 (v2.6.1): one owner of #modalBack at a time; bar handlers only take clicks from inside their bar
+  const own = [];
+  const setJs = ctx.text("web/settings_modal.js") || ""; const setup = ctx.text("web/studio_setup.js") || ""; const hive = ctx.text("web/studio_hive_view.js") || "";
+  if (!/else dismissActiveModal\(\);/.test(app)) own.push("web/app.js: modal() must end the dialog it replaces (dismissActiveModal)");
+  if (!/dismissOpen: \(\) => dismissActiveModal\(\)/.test(app) || !/^\s+dismissOpen\(\);/m.test(ctx.text("web/chat_import_modal.js") || "")) own.push("web/app.js: Import chats must end the open dialog before it takes #modalBack");
+  if (!/dismissHosted: \(\) => dismissHostedModal\(\)/.test(app) || (setJs.match(/^\s+dismissHosted\(\);/gm) || []).length < 2) own.push("web/settings_modal.js: Settings must call dismissHosted() when it opens and closes");
+  if (!/session\.live\(\)/.test(setup) || !/live: \(\) => el\.isConnected && !back\.hidden/.test(setup)) own.push("web/studio_setup.js: a stale session (element gone) must never be reused");
+  if (!/return el && bar\.contains\(el\) \? el : null/.test(hive)) own.push("web/studio_hive_view.js: the bar's click handler must ignore closest() matches outside the bar");
+  for (const { rel } of ctx.list({ under: "web", ext: ".js" })) if (!["web/app.js", "web/settings_modal.js", "web/chat_import_modal.js"].includes(rel) && /(?:getElementById\("modalBack"\)|\$\("#modalBack"\))\.innerHTML\s*=/.test(ctx.text(rel) || "")) own.push(`${rel}: open dialogs through modal(), never by writing #modalBack`);
+  out.push(verdict("menus_overlays:modal-back-one-owner", own));
+
+  // MNU-11 (v2.6.1): an opened Ledger always shows
+  const led = []; const bridge = ctx.text("web/v2_ui_bridge.js") || "";
+  if (!/host\.hidden = !st\.open;/.test(bridge)) led.push("web/v2_ui_bridge.js: the Ledger host may only be hidden while it is closed");
+  if (!/o\.onToggle\?\.\(st\.open\)/.test(bridge) || !/dockDensity\?\.refresh\("charts"\)/.test(app)) led.push("web/app.js: opening / closing the Ledger must re-pick the density (onToggle -> dockDensity.refresh)");
+  if (!/dataset\.ledgerOpen\)[^\n]*return \["normal", "compact"\]/.test(app)) led.push("web/app.js: no ultrathin LIVE USAGE while the Ledger is open");
+  if (!/\[data-ledger-open="1"\]\) \{ overflow-x: hidden !important; overflow-y: auto !important; \}/.test(plainCss) || !/\[data-ledger-open="1"\] :is\(\.u-exp, \.u-min\) \{ display: none !important; \}/.test(plainCss)) led.push("web/styles.css: an open Ledger must replace the bars and scroll in the pane body");
+  out.push(verdict("menus_overlays:opened-panel-view-shows", led));
   return out;
 }

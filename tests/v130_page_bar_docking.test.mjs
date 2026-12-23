@@ -564,3 +564,45 @@ describe("Wave 7 real headless Chrome: ••• menu controls, Browser Settings
     await page.hoverAt(5, 5);
   });
 });
+
+// v2.6.1 (BRW-12): the bar watcher used to re-scan the whole page (layout reads included) after every burst of mutations,
+// on YouTube even for each style change of the player: slow pages, slower comments.
+describe("v2.6.1 real headless Chrome: watching a page costs next to nothing", { skip: BROWSER ? false : "no Chrome / Edge on this machine", timeout: 120_000 }, () => {
+  let srv; let base; const pages = [];
+  const SPY = `window.__spy = { observes: [], scans: 0 };
+    { const o = MutationObserver.prototype.observe; MutationObserver.prototype.observe = function (t, opt) { window.__spy.observes.push({ tag: t.nodeName, subtree: Boolean(opt?.subtree), filter: opt?.attributeFilter || null }); return o.call(this, t, opt); };
+      const q = Document.prototype.querySelector; Document.prototype.querySelector = function (s) { if (s === "#masthead-container") window.__spy.scans++; return q.call(this, s); };
+      const a = Document.prototype.querySelectorAll; Document.prototype.querySelectorAll = function (s) { if (String(s).startsWith('header, [role="banner"]')) window.__spy.scans++; return a.call(this, s); }; }`;
+  const STORM = `async (ms, step) => { const box = document.querySelector("#v261") || Object.assign(document.body.appendChild(document.createElement("section")), { id: "v261" }); const list = box.querySelector(".comments") || Object.assign(box.appendChild(document.createElement("div")), { className: "comments" });
+    const v = document.querySelector("video") || document.body; const t0 = performance.now(); let n = 0;
+    while (performance.now() - t0 < ms) { for (let i = 0; i < 20; i++) list.appendChild(document.createElement("p")).textContent = "comment " + n++; v.style.opacity = n % 2 ? "0.99" : "1"; list.style.paddingTop = (n % 3) + "px"; await new Promise((r) => setTimeout(r, step)); } return n; }`;
+  const open = async (path) => { const c = await openRawCdpPage({ width: 1280, height: 800, initScript: `${SPY}\n${read("src-tauri", "src", "page_dock_init.js")}` }); pages.push(c); await c.goto(`${base}${path}`); await sleep(6600); return c; }; // past the last settle scan
+  const spent = async (c, code) => { await c.evaluate("window.__spy.scans = 0; true"); await c.evaluate(code); return c.evaluate("window.__spy.scans"); };
+
+  before(async () => {
+    srv = http.createServer((req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(req.url === "/youtube" ? YT_HTML : req.url === "/generic" ? GENERIC_HTML : IFRAME_HTML); });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r)); base = `http://127.0.0.1:${srv.address().port}`;
+  });
+  after(async () => { for (const c of pages) await c.close(); if (srv) await new Promise((r) => srv.close(r)); });
+
+  test("YouTube: no subtree observer, comments and player styles cause no scan, theater and page changes still do", async () => {
+    const c = await open("/youtube"); const seen = await c.evaluate("window.__spy.observes");
+    assert.ok(seen.length > 0); for (const o of seen) assert.ok(!o.subtree && !o.filter.includes("style") && o.tag !== "HTML", JSON.stringify(o));
+    assert.equal(await spent(c, `(${STORM})(2500, 350)`), 0, "a comment section that keeps loading never re-scans the page");
+    assert.equal((await c.evaluate("window.__hmdPageDock.getState()")).bars.right.detected, true);
+    await c.evaluate(`document.querySelector("ytd-watch-flexy, ytd-watch-grid").setAttribute("theater", ""); true`); await sleep(500);
+    assert.equal((await c.evaluate("window.__hmdPageDock.getState()")).bars.right.detected, false, "theater mode is noticed");
+    await c.evaluate(`document.querySelector("ytd-watch-flexy, ytd-watch-grid").removeAttribute("theater"); true`); await sleep(500);
+    assert.equal((await c.evaluate("window.__hmdPageDock.getState()")).bars.right.detected, true);
+    assert.ok(await spent(c, `(async () => { window.dispatchEvent(new Event("yt-page-data-updated")); await new Promise((r) => setTimeout(r, 500)); })()`) >= 1, "a new page is looked at");
+  });
+  test("other sites: comment and style storms cause no scan, any other storm backs off, a new bar is still found", async () => {
+    const c = await open("/generic"); const seen = await c.evaluate("window.__spy.observes"); assert.ok(seen.every((o) => !(o.filter || []).includes("style")), JSON.stringify(seen));
+    await c.evaluate(`(${STORM})(1, 1)`); await sleep(700); // the new section itself is a structure change
+    assert.equal(await spent(c, `(${STORM})(2500, 350)`), 0);
+    const busy = await spent(c, `(async () => { for (let i = 0; i < 12; i++) { const d = document.createElement("div"); d.className = "tick"; document.querySelector("#v261").appendChild(d); await new Promise((r) => setTimeout(r, 350)); } })()`);
+    assert.ok(busy >= 1 && busy <= 5, `an endless stream of changes backs off (${busy} scans in 4.2 s)`);
+    await c.evaluate(`(() => { history.pushState({}, "", "/generic?next=1"); for (const h of document.querySelectorAll("header, nav, aside")) h.remove(); const h = document.createElement("header"); h.id = "late"; h.style.cssText = "position:fixed;top:0;left:0;width:100%;height:60px;background:#333"; document.body.prepend(h); return true; })()`);
+    await sleep(900); assert.deepEqual((await c.evaluate("window.__hmdPageDock.getState()")).bars.top, { detected: true, docked: false, fullSize: 60 }, "the next page's bar");
+  });
+});

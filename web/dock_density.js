@@ -48,7 +48,7 @@ export function levelFits({ need = null, room, roomier = false, overflow = false
 
 /**
  * createDockDensity({ panels: { id: dpanelEl }, contents: { id: [innerEl...] }, levels: { id: () => string[] | null } })
- *  -> { refit(), schedule(), densityOf(id), disconnect() }
+ *  -> { refit(), schedule(), refresh(id), densityOf(id), disconnect() }
  * `contents` are watched too, so a re-render that grows / shrinks a panel's content re-picks its density.
  * `levels` may narrow a panel's choices for now (e.g. no ultrathin while a panel the user opened needs to show).
  * The pane bodies of LIVE USAGE / MODEL CONTROLS / PROTOCOL & WAVE are overflow-y: hidden (styles.css), so a browser
@@ -105,9 +105,15 @@ export function createDockDensity({ panels, contents = {}, levels = {} }) {
   function schedule() { if (!raf) raf = requestAnimationFrame(refit); }
   for (const [id, el] of els) { watch(el); for (const c of contents[id] || []) watch(c); if (!el.dataset.density) el.dataset.density = "normal"; }
   schedule();
+  /** v2.6.1: a panel swapped its whole content (LIVE USAGE's Ledger): re-pick now, as if shown for the first time. */
+  function refresh(id) {
+    const el = els.find(([x]) => x === id)?.[1]; if (!el) return;
+    downRoom.delete(id); el.dataset.density = DENSITY_LEVELS[id][0]; fitOne(id, el); schedule();
+  }
   return {
     refit,
     schedule,
+    refresh,
     densityOf: (id) => panels?.[id]?.dataset?.density || null,
     disconnect() { if (raf) cancelAnimationFrame(raf); ro?.disconnect(); watched.clear(); },
   };

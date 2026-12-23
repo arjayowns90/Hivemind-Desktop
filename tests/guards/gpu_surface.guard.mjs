@@ -119,6 +119,12 @@ export async function run(ctx) {
   else {
     if (!/\.try_read\(\)/.test(handler) || !/adblock_decision\(/.test(handler)) ab.push(`${NB}: the WebResourceRequested handler must check ad-block rules with a non-blocking try_read() + adblock_decision()`);
     if (/\.lock\(\)|\.rules\s*\.read\(\)|\.write\(\)|call_cdp|\bemit\(/.test(handler)) ab.push(`${NB}: the WebResourceRequested handler must not lock, call CDP or emit IPC per request`);
+    if (/\.Source\(|\.Environment\(\)/.test(handler)) ab.push(`${NB}: the WebResourceRequested handler must use the cached page address and environment (no COM round trip per request)`);
+    if (!/respond\(ADBLOCK_BLOCKED_STATUS/.test(handler) || !/const ADBLOCK_BLOCKED_STATUS: i32 = 204;/.test(nb) || !/is_blocked_subresource_url\(&raw, port\) \{\s*respond\(403/.test(handler)) ab.push(`${NB}: blocked ads get an empty 204, Hivemind's own server a hard 403`);
+    if (!/if block && respond\(ADBLOCK_BLOCKED_STATUS[^{]*\{\s*res_ab\.blocked\.fetch_add\(/.test(handler) || (handler.match(/\.blocked\.fetch_add\(/g) || []).length !== 1 || !/\.is_ok_and\(\|resp\| args\.SetResponse\(&resp\)\.is_ok\(\)\)/.test(handler)) ab.push(`${NB}: the blocked counter may only rise after SetResponse succeeded`);
+    // the out-of-handler helpers are COM round trips too: each is used once, and only when the kept value is missing
+    const once = (re, gated) => (handler.match(re) || []).length === 1 && gated.test(handler);
+    if (!once(/\benv_of\b/g, /if env\.is_none\(\) \{ sender\.as_ref\(\)\.and_then\(env_of\) \}/) || !once(/\bpage_source\b/g, /if source_live \{ None \} else \{ sender\.as_ref\(\)\.map\(page_source\) \}/) || !/let source_live = core\.add_SourceChanged\([^;]*\)\.is_ok\(\);/.test(nb)) ab.push(`${NB}: env_of / page_source may run per request only when the kept environment / SourceChanged is missing`);
   }
   for (const { rel } of rust) {
     const c = ctx.rust(rel) || "";

@@ -310,7 +310,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     still.src = dataUrl; still.hidden = false;
     await still.decode?.().catch(() => {});
   }
-  const view = native ? createNativeView({ invoke: native.invoke, measure: stageBounds, still: showStill, onError: (e) => console.warn("[browser] native page", e) }) : null;
+  const view = native ? createNativeView({ invoke: native.invoke, measure: stageBounds, still: showStill, isFullscreen: () => fullscreen, onError: (e) => console.warn("[browser] native page", e) }) : null;
   const airspace = view ? createAirspace(stage, {
     isFullscreen: () => fullscreen,
     onReason: (r, on) => {
@@ -1439,7 +1439,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       if (ev.combo && getBlockedCombos().has(ev.combo)) runCombo(ev.combo); // the user gave these keys to Hivemind
       else if (id === tabs.activeId) runShortcut(ev.action, { fromPage: true });
     } else if (ev.kind === "fullscreen") {
-      if (id === tabs.activeId) { fullscreen = Boolean(ev.on); watchAir(); for (const w of [0, 120, 400]) setTimeout(() => view.sync(), w); }
+      if (id === tabs.activeId) { // v2.6.1 (BRW-11): the shell says so BEFORE it resizes the window
+        fullscreen = Boolean(ev.on); watchAir(); airspace?.look();
+        if (fullscreen && (!active || view.obscureReasons.has("modal"))) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
+        view.refit(); for (const w of [120, 400]) setTimeout(() => view.refit(), w); // again once the window has its final size
+      }
     } else if (ev.kind === "menu_hover") {
       overlayMenuCbs?.onHover?.(Number(ev.level), Number(ev.index));
     } else if (ev.kind === "menu_pick") {

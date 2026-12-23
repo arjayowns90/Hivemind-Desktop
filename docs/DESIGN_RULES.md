@@ -73,7 +73,7 @@ different API.
 ### GPU-12: Ad-block filters stay strictly scoped, capped, and non-blocking
 - Applies-To: src-tauri/src/native_browser.rs, server/adblock_rules.mjs, server/v2_routes.mjs, web/browser_panel.js, web/v2_options_panel.js
 - Guard: gpu_surface:adblock-filters-scoped
-- Rule: The Ad & Tracker Blocker registers at most `ADBLOCK_MAX_SCOPED_PATTERNS` (250) WebView2 filters, built in Rust by `scoped_adblock_patterns()` as only `https://<host>/*` + `https://*.<host>/*` for validated, non-loopback hosts (`server/adblock_rules.mjs` mirrors the same cap); domains past the cap go through per-tab CDP `Network.setBlockedURLs` (re-pushed on navigation and cleared on allowlisted / loopback pages). Inside the `WebResourceRequested` handler the check is in-memory only — an atomic `enabled` flag, a non-blocking `try_read()` and the pure `adblock_decision()` (no `.lock()`, IPC, HTTP, CDP or `emit`) — and never blocks top-level documents, loopback or allowlisted sites; blocked requests get a 403 and bump an atomic counter read by `browser_native_adblock_stats`. Cosmetic `##selector` rules are strictly validated (no braces, `@import`, `url(` / `expression(`) and live in one `<style id="hmd-adblock-cosmetic">` that is removed at once when disabled or the site is allowlisted.
+- Rule: The Ad & Tracker Blocker registers at most `ADBLOCK_MAX_SCOPED_PATTERNS` (250) WebView2 filters, built in Rust by `scoped_adblock_patterns()` as only `https://<host>/*` + `https://*.<host>/*` for validated, non-loopback hosts (`server/adblock_rules.mjs` mirrors the same cap); domains past the cap go through per-tab CDP `Network.setBlockedURLs` (re-pushed on navigation and cleared on allowlisted / loopback pages). Inside the `WebResourceRequested` handler the check is in-memory only — an atomic `enabled` flag, a non-blocking `try_read()` and the pure `adblock_decision()` (no `.lock()`, IPC, HTTP, CDP or `emit`) — and never blocks top-level documents, loopback or allowlisted sites; the page address and the WebView2 environment are kept from `SourceChanged` / tab creation, so a request costs no extra COM round trip (`Source()`, `Environment()`) — they are looked up again per request only when that `SourceChanged` registration or environment lookup failed; blocked ad requests get an empty 204 (`ADBLOCK_BLOCKED_STATUS`, not an error that ad scripts retry on) while Hivemind's own loopback server stays a hard 403, and an atomic counter, raised only after `SetResponse` succeeded, is read by `browser_native_adblock_stats`. Cosmetic `##selector` rules are strictly validated (no braces, `@import`, `url(` / `expression(`) and live in one `<style id="hmd-adblock-cosmetic">` that is removed at once when disabled or the site is allowlisted.
 - Safe-Wrapper: `scoped_adblock_patterns()` + `adblock_decision()` in `src-tauri/src/native_browser.rs`
 
 ### GPU-08: No synthetic pinch gestures
@@ -112,7 +112,7 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 ### MNU-02: Every modal and un-mirrored menu is visible to airspace
 - Applies-To: web/airspace.js, web/context_menu.js, web/composer_menu.js, web/app.js
 - Guard: menus_overlays:airspace-covers-overlays
-- Rule: `web/airspace.js` watches every modal (`#modalBack`, `dialog[open]`, `#lightbox`, …) and, as a safety net, every flat menu that could NOT be mirrored (`.ctx-menu`, `.menu`, `[role='menu']` without `data-overlay-mirror="1"`), plus the 4 × 4 point probe, drag and auto-hide checks, so the native Browser page yields to them; popovers are handled by MNU-07 instead (in-flow, clamped or mirrored), never by a freeze.
+- Rule: `web/airspace.js` watches every modal (`#modalBack`, `.modal-overlay`, `dialog[open]`, `#lightbox`, …) and, as a safety net, every flat menu that could NOT be mirrored (`.ctx-menu`, `.menu`, `[role='menu']` without `data-overlay-mirror="1"`), plus the 4 × 4 point probe, drag and auto-hide checks, so the native Browser page yields to them; popovers are handled by MNU-07 instead (in-flow, clamped or mirrored), never by a freeze.
 
 ### MNU-03: Tooltips never cover the hovered control
 - Applies-To: web/app.js, web/styles.css
@@ -152,6 +152,18 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Guard: menus_overlays:no-visible-drag-grips
 - Rule: The Browser Tabs / Address strips, fixed-height dock boxes, the Quick Launch bar and the inline Commands strip render no `⋮⋮` grip (`br-strip-grip`, `dock-box-grip`, `ql-grip`, `cmd-grip`); each is dragged from its own empty space (`wireStripDockDrag()`, the Quick Launch bar `pointerdown`, and `[data-drag-space]` strips picked up by `web/flex_dock.js`), so nothing loses dragability. In-page `page_dock_init.js` docking grips are separate and stay.
 - Safe-Wrapper: `data-drag-space="<panel>"` + `DRAG_SPACE_SKIP` in `web/flex_dock.js`
+
+### MNU-10: The shared modal backdrop has one owner at a time
+- Applies-To: web/app.js, web/settings_modal.js, web/chat_import_modal.js, web/studio_setup.js, web/studio_hive_view.js
+- Guard: menus_overlays:modal-back-one-owner
+- Rule: Everything that writes into `#modalBack` first ends the dialog living there: `modal()` calls `dismissActiveModal()`, Import chats its `dismissOpen()` hook, Settings calls its `dismissHosted()` hook on open and close. A dialog module that keeps a "still open" session checks that its element is connected and its backdrop shown before reusing it, else ends the old session and opens anew. Delegated click handlers on a bar only accept a `closest()` match INSIDE that bar, so a `data-*` state flag on an ancestor can never swallow its buttons.
+- Safe-Wrapper: `dismissActiveModal()` + `dismissHostedModal()` in `web/app.js`
+
+### MNU-11: A panel view the user opened always shows
+- Applies-To: web/app.js, web/v2_ui_bridge.js, web/dock_density.js, web/styles.css
+- Guard: menus_overlays:opened-panel-view-shows
+- Rule: A view opened inside a dock panel (LIVE USAGE's Ledger) is visible at once whatever its data: controls plus a plain loading / empty / failed line, never an empty box. While it is open (`data-ledger-open="1"`) auto density may not pick `ultrathin`, the panel's normal content steps aside and the pane body scrolls up / down; opening and closing re-pick the density at once with `dockDensity.refresh(id)`, so the old view comes back exactly.
+- Safe-Wrapper: `onToggle` of `attachUsageLedgerSummary()` + `refresh(id)` of `createDockDensity()`
 
 ---
 
@@ -694,7 +706,7 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 ### BRW-06: Browser tabs and popups send a clean Chromium User-Agent
 - Applies-To: src-tauri/src/native_browser.rs
 - Guard: browser_privacy:clean-chromium-ua
-- Rule: Every native Browser tab (`watch_page`) and popup (`guard_popup_webview`) reads its WebView2 default UA through `ICoreWebView2Settings2::UserAgent`, removes ONLY the `Edg/` / `EdgA/` / `EdgW/` / `EdgiOS/` token with the pure `strip_edge_ua_token()` (real `Chrome/<ver>`, `AppleWebKit` and `Safari` tokens kept, single spaces) and applies it with `SetUserAgent`; later tab / popup builders start with the cached clean UA (`.user_agent(ua)`). This stops "Choose Chrome" / "Download Chrome" / "Try another browser" nags without breaking sign-in. `BROWSER_UX_INIT_JS` additionally hides only Google's browser-download callout (`iframe[name="callout"][src*="ogs.google.com/widget/callout"]`, `div[aria-label*="Choose Chrome"]`, `div[data-promo-id*="chrome"]`) on Google hosts — never results, sign-in or site UI.
+- Rule: Every native Browser tab (`watch_page`) and popup (`guard_popup_webview`) reads its WebView2 default UA through `ICoreWebView2Settings2::UserAgent`, removes ONLY the `Edg/` / `EdgA/` / `EdgW/` / `EdgiOS/` token with the pure `strip_edge_ua_token()` (real `Chrome/<ver>`, `AppleWebKit` and `Safari` tokens kept, single spaces) and applies it with `SetUserAgent`; every tab / popup builder starts with the cached clean UA (`.user_agent(ua)`), which `seed_clean_user_agent()` reads (never writes) from the main window's own WebView2 at start-up, so the first tab is right from its first request and no page is ever reloaded for its UA. This stops "Choose Chrome" / "Download Chrome" / "Try another browser" nags without breaking sign-in. `BROWSER_UX_INIT_JS` additionally hides only Google's browser-download callout (`iframe[name="callout"][src*="ogs.google.com/widget/callout"]`, `div[aria-label*="Choose Chrome"]`, `div[data-promo-id*="chrome"]`) on Google hosts — never results, sign-in or site UI.
 - Safe-Wrapper: `strip_edge_ua_token()` + `apply_clean_user_agent()` in `src-tauri/src/native_browser.rs`
 
 ### BRW-08: Agent steps are bound to the approved live origin and a live run
@@ -714,6 +726,18 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: browser_privacy:browser-hint-parity
 - Rule: Resumed Queen context unconditionally pushes `BROWSER_REMINDER` inside `if (resuming) {`, and one shared `browserCliHint()` helper (printing both PowerShell `& $env:HIVEMIND_BROWSER_NODE $env:HIVEMIND_BROWSER_CLI` and Bash `"$HIVEMIND_BROWSER_NODE" "$HIVEMIND_BROWSER_CLI"` forms, with no duplicated raw `"$HIVEMIND_BROWSER_NODE"` literals elsewhere in `server/orchestrator.mjs`) is injected into writable shell-capable runs in `launchWorker`, fresh `runSteered`, and fresh writable `directPrompt`, while skipped for read-only runs and `BROWSER_HINT_SKIP_RUNNERS`.
 - Safe-Wrapper: `browserCliHint()` in `server/orchestrator.mjs`
+
+### BRW-11: Only an explicit exit ends monitor fullscreen
+- Applies-To: src-tauri/src/native_browser.rs, web/native_view.js, web/browser_panel.js, web/airspace.js, web/app.js
+- Guard: browser_privacy:fullscreen-explicit-exit
+- Rule: A Browser video leaves monitor fullscreen only through the page itself, the `exit_fullscreen` action, a tab switch / close, or a hide that carries `exitFullscreen: true` (a dialog opened or the Browser panel left the screen). The shell emits `{ kind: "fullscreen" }` BEFORE it resizes the window; a plain hide (menu, notice, drag, lens, tiny stage) that arrives in fullscreen is only remembered (`page_on_screen()`) and applies afterwards. The UI ignores every overlay reason except `modal` while fullscreen, re-sends the stage's place with `refit()` on every change, and never switches the layout profile because a video changed the window's shape. Only the tab in front may fill the monitor (`may_fill_monitor()`).
+- Safe-Wrapper: `hide_ends_fullscreen()` + `page_on_screen()` in `src-tauri/src/native_browser.rs`, `FULLSCREEN_EXIT_REASONS` in `web/native_view.js`
+
+### BRW-12: Scripts inside web pages never watch every change
+- Applies-To: src-tauri/src/page_dock_init.js, src-tauri/src/page_state_init.js, src-tauri/src/native_browser.rs
+- Guard: browser_privacy:page-scripts-stay-light
+- Rule: An injected page script never observes `style`. The docking watcher runs for the page's whole life, so on YouTube it never observes a subtree: `page_dock_init.js` watches only the few elements that own a bar plus the `yt-*` page events and `SETTLE_MS` looks. On other sites comment, feed and player changes are ignored and scans that find nothing back off to `SCAN_MAX_MS`. The restore and Google-profile observers in `page_state_init.js` may watch a subtree because they are bounded: they end as soon as they have their answer, at the latest after `RESTORE_WAIT_MS` / 25 s, and every observer-driven layout read (`MutationObserver` and `ResizeObserver` alike) goes through the one `checkSoon()` throttle (`CHECK_EVERY_MS`).
+- Safe-Wrapper: `startObserver()` + `movesBars()` in `src-tauri/src/page_dock_init.js`
 
 ### RMT-01: Remote approvals resolve the exact desktop card, once
 - Applies-To: server/remote_gateway.mjs, server/v2_routes.mjs, server/orchestrator.mjs, web/remote_companion.js, web/v2_options_panel.js

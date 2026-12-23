@@ -120,7 +120,7 @@ function fakePage(href, { hidden = false } = {}) {
   const loc = new URL(href);
   const media = [];
   const se = { scrollWidth: 1200, scrollHeight: 900 };
-  const mos = [];
+  const mos = []; const ros = [];
   Object.assign(win, {
     chrome: { webview: { postMessage: (m) => posts.push(m) } }, scrollX: 0, scrollY: 0, innerWidth: 1200, innerHeight: 800,
     scrollTo(x, y) { win.scrollX = x; win.scrollY = y; },
@@ -131,17 +131,19 @@ function fakePage(href, { hidden = false } = {}) {
     querySelectorAll: () => media, getElementById: () => null,
   });
   class MO { constructor(cb) { this.cb = cb; mos.push(this); } observe() {} disconnect() { this.cb = null; } }
+  class RO { constructor(cb) { this.cb = cb; ros.push(this); } observe() {} disconnect() { this.cb = null; } }
   const fakeDate = { now: () => clock };
   const st = (fn, ms) => { timers.set(++tid, { fn, at: clock + ms }); return tid; };
   const ct = (id) => timers.delete(id);
   new Function("window", "document", "location", "setTimeout", "clearTimeout", "Date", "MutationObserver", "ResizeObserver", PAGE_JS)(
-    win, doc, loc, st, ct, fakeDate, MO, undefined,
+    win, doc, loc, st, ct, fakeDate, MO, RO,
   );
   const api = {
     win, doc, posts, media, se, loc,
     get api() { return win.__hmdPageState; },
     tick(ms) { clock += ms; for (const [id, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) if (t.at <= clock && timers.delete(id)) t.fn(); },
     mutate() { for (const m of mos) m.cb?.([]); },
+    resize() { for (const r of ros) r.cb?.([]); },
     states: () => posts.filter((p) => p.startsWith("hmd_page_state:")).map((p) => JSON.parse(p.slice(15))),
     video(props = {}) {
       const v = { tagName: "VIDEO", readyState: 0, duration: NaN, paused: true, ended: false, seeks: [], _t: 0,
@@ -256,8 +258,21 @@ describe("page script (src-tauri/src/page_state_init.js) on a fake DOM", () => {
     assert.equal(p.win.scrollY, 0, "page is only 900px tall: wait");
     p.se.scrollHeight = 3000; p.mutate();
     assert.equal(p.win.scrollY, 0);
-    p.se.scrollHeight = 6000; p.mutate();
+    p.se.scrollHeight = 6000; p.mutate(); p.mutate(); p.tick(250); // v2.6.1: measured at most every 250 ms while the page builds
     assert.equal(p.win.scrollY, 4000);
+  });
+
+  test("restore: DOM changes and page growth share one 250 ms measuring budget (BRW-12)", () => {
+    const p = fakePage("https://docs.example.com/guide"); let reads = 0; let tall = 900;
+    Object.defineProperty(p.se, "scrollHeight", { get() { reads++; return tall; } });
+    p.api.restore({ doc: p.api.doc, t: 0, sx: 0, sy: 4000 }); reads = 0;
+    const burst = () => { for (let i = 0; i < 10; i++) { p.mutate(); p.resize(); p.resize(); p.tick(20); } }; // 30 callbacks in 200 ms
+    burst(); assert.equal(reads, 1, "the first change is looked at once, the rest of the burst waits");
+    p.tick(50); assert.equal(reads, 2, "one trailing look");
+    burst(); assert.equal(reads, 2, "the next burst waits too"); p.tick(50); assert.equal(reads, 3);
+    tall = 6000; p.resize(); assert.equal(p.win.scrollY, 0); p.tick(250);
+    assert.equal(p.win.scrollY, 4000, "growth alone (no mutation) still finishes the restore, at most 250 ms later");
+    const done = reads; p.mutate(); p.resize(); p.tick(1000); assert.equal(reads, done, "both observers end with the restore");
   });
 
   test("restore: a user scroll / wheel before layout is ready wins; the deadline does a best-effort scroll", () => {

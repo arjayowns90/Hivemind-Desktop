@@ -202,7 +202,7 @@ describe("v2.4.1 Browser UA + Volume Mixer wiring (BRW-06, AUD-07)", () => {
     const nb = read("src-tauri", "src", "native_browser.rs");
     assert.match(nb, /pub\(crate\) fn strip_edge_ua_token\(ua: &str\) -> String/);
     assert.match(nb, /settings2\.UserAgent\(&mut raw\)/); assert.match(nb, /settings2\.SetUserAgent\(/);
-    assert.match(nb, /if apply_clean_user_agent\(core\) && !ua_known_before/);
+    assert.match(nb, /pub fn seed_clean_user_agent\(main: &tauri::WebviewWindow\)/); assert.doesNotMatch(nb, /ua_known_before/, "v2.6.1: known before the first tab, so no reload");
     assert.match(nb, /apply_clean_user_agent\(&core\);\n\s+apply_tracking_level_core\(&core, level\);/);
     assert.ok((nb.match(/\.user_agent\(ua\)/g) || []).length >= 2);
     assert.ok(nb.includes(`iframe[name="callout"][src*="ogs.google.com/widget/callout"], div[aria-label*="Choose Chrome"], div[data-promo-id*="chrome"] { display: none !important; }`));

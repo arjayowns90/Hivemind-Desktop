@@ -2,6 +2,14 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.6.1
+
+**Studio Setup, Usage Ledger, YouTube Fullscreen & Browser Page Speed Fixes**
+- **Studio Setup, `+ Add Dept` & room filter clicks (`MNU-10`):** Fixed `#view-board[data-studio-sub]` swallowing clicks inside the Studio bar so **`⚙ Studio Setup`**, **`+ Add Dept`**, and **`All / Active / Idle`** always respond. Enforced single ownership of the shared `#modalBack` backdrop across Settings, Chat Import, and Studio Setup (fixing stale sessions after replacing a dialog and preventing closed Chat Import dialogs from swallowing `Escape`).
+- **Usage `Ledger` panel visibility & scrolling (`MNU-11`):** Fixed opening **Ledger** inside `LIVE USAGE` collapsing the box to its single-line `ultrathin` header strip. Opening Ledger now always shows its `7d / 30d / All` range pills and group tabs (with clear loading, empty, or error text), replaces the usage bars while open so it scrolls smoothly inside short or narrow sidebar panes, and restores the bars and auto-density cleanly on close.
+- **Monitor fullscreen video reliability (`BRW-11`, `MNU-02`):** Fixed YouTube and HTML5 videos being kicked back out of fullscreen during window resize reflows. The shell now notifies the UI before resizing, keeps fullscreen painted across transient non-modal hides, blocks layout-profile auto-switches while a video fills the monitor, recognizes `.modal-overlay` dialogs so real dialogs still exit fullscreen cleanly, and blocks background agent tabs from taking over the monitor.
+- **Faster browser pages & YouTube comments (`BRW-06`, `BRW-12`, `GPU-12`):** Removed global `style` observation and whole-document YouTube subtree mutation scanning from `page_dock_init.js` (targeted YouTube bar elements + `yt-*` events; comment/feed/player filtering + scan backoff on other sites), throttled `page_state_init.js` mutation and resize restore checks to 250 ms, pre-seeded the clean Chromium User-Agent read-only at startup to eliminate first-tab reloads, and cached the WebView2 page address & environment in the ad-block handler while returning an empty `204` for blocked ad requests (keeping hard `403` for loopback server isolation).
+
 ## v2.6.0
 
 **Hivemind Studio, Built-in 3-Seat Review Council, 🍯 Honey Climb, 🐝 Ever-Buzz (∞) & 🍯 Wax Seal**

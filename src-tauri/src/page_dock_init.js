@@ -17,7 +17,22 @@
   let shadowRoot = null;
   let wrapEl = null;
   let observer = null;
+  let observerMode = ""; // "youtube" = a few elements' own attributes, "page" = the document's structure
+  let watched = new WeakSet();
   let scanTimer = 0;
+  // v2.6.1 (BRW-12): a scan reads layout, so it must stay rare. A new page gets a few settle scans; after that only a change
+  // that can move a bar asks for one, and scans that find nothing new wait longer and longer.
+  const SETTLE_MS = [300, 1200, 3000, 6000];
+  const SCAN_MIN_MS = 300;
+  const SCAN_MAX_MS = 5000;
+  const YT_TARGETS = "ytd-app, ytd-watch-flexy, ytd-watch-grid, tp-yt-app-drawer, ytd-mini-guide-renderer, #guide";
+  const YT_ATTRS = ["opened", "persistent", "theater", "fullscreen", "hidden", "mini-guide-visible", "guide-persistent-and-visible"];
+  const QUIET_SELECTOR = 'video, audio, [role="feed"], [role="log"], [id*="comment" i], [class*="comment" i], [id*="feed" i], [class*="feed" i]';
+  const MAX_CHECKED = 200;
+  let settleTimers = [];
+  let scanGap = SCAN_MIN_MS;
+  let lastScanAt = 0;
+  let lastHref = location.href;
   let rafId = 0;
   let dragging = null; // { edge, fromPull, startPos, fullSize, curCut, moved }
 
@@ -780,12 +795,16 @@
   function scan() {
     if (!enabled || !document.documentElement) return;
     if (dragging) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return; // no bar shows; looked at again on the way out
+    lastScanAt = performance.now();
+    let changed = false;
     mountShadowHost();
     const detected = isYouTube() ? detectYouTube() : detectGeneric();
 
     for (const edge of EDGES) {
       const nextEl = detected[edge];
       const slot = state[edge];
+      if (slot.el !== nextEl) changed = true;
       if (slot.el && slot.el !== nextEl) {
         releaseEdge(edge);
       }
@@ -802,8 +821,17 @@
         }
       }
     }
+    if (changed) scanGap = SCAN_MIN_MS;
     positionAll();
     postDockState(null, undefined);
+    startObserver(); // elements that appeared since the last look are watched too
+  }
+
+  /** A new page (or a new view inside it): look now and then until it has settled, whatever else happens on it. */
+  function settle() {
+    for (const t of settleTimers) clearTimeout(t);
+    scanGap = SCAN_MIN_MS;
+    settleTimers = enabled ? SETTLE_MS.map((ms) => setTimeout(scan, ms)) : [];
   }
 
   function scheduleScan() {
@@ -820,26 +848,62 @@
     });
   }
 
+  const lostBar = () => EDGES.some((edge) => state[edge].el && !state[edge].el.isConnected);
+
+  /** Can this mutation have added, removed or changed a bar? Players, comments and feeds cannot. */
+  function movesBars(m) {
+    const t = m.target;
+    if (!t || t.nodeType !== 1 || t === hostEl) return false;
+    if (t === document.documentElement || t === document.body) {
+      if (m.type === "attributes") return true;
+      return [...m.addedNodes, ...m.removedNodes].some((n) => n.nodeType === 1 && n !== hostEl && n.id !== STYLE_ID && !FORBIDDEN_TAGS.has(n.tagName));
+    }
+    if (m.type === "attributes") return EDGES.some((edge) => state[edge].el === t) || t.matches(TOP_SELECTOR) || t.matches(SIDE_SELECTOR);
+    const quiet = t.closest(QUIET_SELECTOR);
+    // the body itself, or the app's root element right under it, may carry such a name without being a feed
+    return !quiet || quiet === document.documentElement || quiet === document.body || (quiet !== t && quiet.parentElement === document.body);
+  }
+
+  function onMutations(mutations) {
+    if (!enabled || dragging) return;
+    if (location.href !== lastHref) { lastHref = location.href; settle(); return; }
+    if (lostBar()) { scanGap = SCAN_MIN_MS; if (!scanTimer) scheduleScan(); return; }
+    if (scanTimer) return;
+    if (observerMode === "youtube") { scheduleScan(); return; }
+    const seen = new Set(); let moved = false; // one look per element; a flood bigger than that just counts as a change
+    for (const m of mutations) {
+      if (m.type === "childList" && m.target !== document.body && m.target !== document.documentElement) { if (seen.has(m.target)) continue; seen.add(m.target); }
+      if (seen.size > MAX_CHECKED || movesBars(m)) { moved = true; break; }
+    }
+    if (!moved) return;
+    const wait = Math.max(SCAN_MIN_MS, scanGap - (performance.now() - lastScanAt));
+    scanTimer = setTimeout(() => { scanTimer = 0; scanGap = Math.min(SCAN_MAX_MS, scanGap * 2); scan(); }, wait);
+  }
+
+  /** YouTube says itself when a page changed (yt-* events): only the few elements that own a bar are watched, never a
+   *  subtree. Other sites: structure and bar attributes, never "style" (players and scrollers write it all the time). */
   function startObserver() {
-    if (observer || !document.documentElement) return;
-    observer = new MutationObserver((mutations) => {
-      if (!enabled || dragging) return;
-      for (const m of mutations) {
-        if (m.target === hostEl || (hostEl && hostEl.contains(m.target))) continue;
-        scheduleScan();
-        return;
+    if (!document.documentElement) return;
+    const mode = isYouTube() ? "youtube" : "page";
+    if (!observer || mode !== observerMode) {
+      observer?.disconnect();
+      observer = new MutationObserver(onMutations); observerMode = mode; watched = new WeakSet();
+      if (mode === "page") {
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
       }
-    });
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class", "style", "hidden", "opened", "theater", "fullscreen"],
-    });
+    }
+    if (mode !== "youtube") return;
+    for (const el of document.querySelectorAll(YT_TARGETS)) {
+      if (watched.has(el)) continue;
+      watched.add(el);
+      observer.observe(el, { attributes: true, attributeFilter: YT_ATTRS });
+    }
   }
 
   function stopObserver() {
     if (observer) { observer.disconnect(); observer = null; }
+    for (const t of settleTimers) clearTimeout(t);
+    settleTimers = [];
     clearTimeout(scanTimer);
     scanTimer = 0;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
@@ -899,6 +963,7 @@
       mountShadowHost();
       startObserver();
       scan();
+      settle();
     }
   }
 
@@ -908,19 +973,20 @@
     mountShadowHost();
     startObserver();
     scan();
+    settle();
   }
 
   window.addEventListener("resize", () => { if (enabled) { scheduleReposition(); scheduleScan(); } }, { passive: true });
   window.addEventListener("scroll", scheduleReposition, { capture: true, passive: true });
   window.addEventListener("popstate", scheduleScan);
   window.addEventListener("hashchange", scheduleScan);
-  window.addEventListener("yt-navigate-finish", () => { if (enabled) { scan(); scheduleScan(); } });
-  document.addEventListener("fullscreenchange", positionAll);
-  document.addEventListener("webkitfullscreenchange", positionAll);
+  window.addEventListener("yt-navigate-finish", () => { if (enabled) { scan(); settle(); } });
+  window.addEventListener("yt-page-data-updated", () => { if (enabled) settle(); });
+  for (const type of ["fullscreenchange", "webkitfullscreenchange"]) document.addEventListener(type, () => { positionAll(); scheduleScan(); });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
-    window.addEventListener("load", () => { if (enabled) scan(); }, { once: true });
+    window.addEventListener("load", () => { if (enabled) { scan(); settle(); } }, { once: true });
   } else {
     boot();
   }

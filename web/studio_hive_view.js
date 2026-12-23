@@ -313,7 +313,8 @@ export function createStudioTab(root, deps) {
   bar.addEventListener("input", (e) => { if (e.target.matches("[data-studio-query]")) { query = e.target.value; if (!e.isComposing) render(); } });
   bar.addEventListener("compositionend", () => render());
   bar.addEventListener("click", (e) => {
-    const at = (s) => e.target.closest(s); const s = at("[data-studio-sub]"); if (s) { setSub(s.dataset.studioSub); return; }
+    // v2.6.1: only what sits INSIDE the bar counts; render() marks an ancestor (#view-board) with data-studio-sub too
+    const at = (sel) => { const el = e.target.closest(sel); return el && bar.contains(el) ? el : null; }; const s = at("button[data-studio-sub]"); if (s) { setSub(s.dataset.studioSub); return; }
     const f = at("[data-studio-filter]"); if (f) { filter = f.dataset.studioFilter; render(); return; }
     if (at("[data-studio-add]")) { deps.openSetup({ add: true }); return; }
     if (at("[data-studio-setup]")) deps.openSetup({});

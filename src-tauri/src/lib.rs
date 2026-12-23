@@ -2831,6 +2831,7 @@ fn boot(app: AppHandle) {
         Err(e) => return fail(&app, format!("main window: {e}")),
     };
     grant_local_microphone(&main, port);
+    native_browser::seed_clean_user_agent(&main);
     restore_resize_borders(&main);
     apply_first_frame_background(&main);
     install_alt_menu_guard(&main);

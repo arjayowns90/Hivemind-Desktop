@@ -137,7 +137,7 @@ function fmtDuration(ms) {
 }
 
 /** Render the ledger panel: filter pills, total strip, and proportional bar rows (no tables, no horizontal overflow). */
-export function usageLedgerHtml(summary, { range = "7d", groupBy = "project", esc = defaultEsc, colorFor = null } = {}) {
+export function usageLedgerHtml(summary, { range = "7d", groupBy = "project", esc = defaultEsc, colorFor = null, emptyText = "No usage recorded for this range yet." } = {}) {
   const e = typeof esc === "function" ? esc : defaultEsc;
   const activeRange = Object.hasOwn(LEDGER_RANGES, range) ? range : "7d";
   const activeGroup = Object.hasOwn(GROUP_FIELDS, groupBy) ? groupBy : "project";
@@ -153,7 +153,7 @@ export function usageLedgerHtml(summary, { range = "7d", groupBy = "project", es
 
   if (!rows.length || !num(total.events)) {
     return `<section class="usage-ledger" data-ul-range-active="${e(activeRange)}" data-ul-group-active="${e(activeGroup)}">${filters}`
-      + `<p class="ul-empty">No usage recorded for this range yet.</p></section>`;
+      + `<p class="ul-empty">${e(emptyText)}</p></section>`;
   }
 
   const totalTokens = num(total.inputTokens) + num(total.outputTokens) + num(total.cacheReadTokens) + num(total.cacheWriteTokens);

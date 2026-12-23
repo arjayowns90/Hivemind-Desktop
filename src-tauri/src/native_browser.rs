@@ -459,6 +459,8 @@ const ADBLOCK_MAX_DOMAINS: usize = 5000;
 const ADBLOCK_MAX_COSMETIC: usize = 1000;
 const ADBLOCK_SELECTOR_MAX: usize = 200;
 const ADBLOCK_HOST_MAX: usize = 253;
+/// v2.6.1: what a blocked ad / tracker request gets: an empty success, not an error to retry on.
+const ADBLOCK_BLOCKED_STATUS: i32 = 204;
 const ADBLOCK_STYLE_ID: &str = "hmd-adblock-cosmetic";
 
 /// The rules in force. Swapped whole under the write lock; request handlers only ever `try_read` it.
@@ -484,7 +486,7 @@ struct AdblockRules {
 pub struct Adblock {
     enabled: AtomicBool,
     cosmetic: AtomicBool,
-    /// Requests answered with the blocked 403 since launch.
+    /// Requests answered with the empty 204 since launch.
     blocked: AtomicU64,
     /// Set once any tab received a CDP overflow list, so turning the list off clears it again.
     cdp_used: AtomicBool,
@@ -1401,10 +1403,27 @@ fn emit(app: &AppHandle, tab_id: &str, mut payload: Value) {
     let _ = app.emit_to(HOST, EVENT, payload);
 }
 
+/// v2.6.1 (BRW-11): is this page painted? A fullscreen page always is; a hide that came meanwhile waits in `wanted`.
+fn page_on_screen(wanted: bool, tiny: bool, fullscreen: bool) -> bool {
+    fullscreen || (wanted && !tiny)
+}
+
+/// v2.6.1 (BRW-11): only a hide that says so (a dialog, the panel left the screen) ends monitor fullscreen. Entering
+/// fullscreen reflows Hivemind's own page, whose overlay checks may ask for a plain hide before it knows about fullscreen.
+fn hide_ends_fullscreen(visible: bool, exit_fullscreen: Option<bool>) -> bool {
+    !visible && exit_fullscreen == Some(true)
+}
+
+/// v2.6.1 (BRW-11): only the tab in front may take the monitor, never a background (agent) tab.
+fn may_fill_monitor(active: Option<&str>, tab_id: &str) -> bool {
+    active == Some(tab_id)
+}
+
 /// Show or hide the active tab's page to match what the UI wants and whether there is room for it.
 fn apply_visible(app: &AppHandle, view: &Webview) -> Result<(), String> {
     let st = app.state::<NativeBrowser>();
-    let on = st.wanted.load(Ordering::SeqCst) && !st.tiny.load(Ordering::SeqCst);
+    let full = st.fullscreen_tab.lock().ok().and_then(|g| g.clone()).is_some_and(|id| tab_view(app, &id).is_some_and(|v| v.label() == view.label()));
+    let on = page_on_screen(st.wanted.load(Ordering::SeqCst), st.tiny.load(Ordering::SeqCst), full);
     let done = if on { view.show() } else { view.hide() };
     done.map_err(|e| e.to_string())
 }
@@ -1498,8 +1517,8 @@ unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, i
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_2, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
-    use webview2_com::{DownloadStartingEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
-    use windows::core::{w, HSTRING, Interface, PWSTR};
+    use webview2_com::{DownloadStartingEventHandler, NavigationStartingEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler};
+    use windows::core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
     let mut token = 0i64;
     let ab = app.state::<NativeBrowser>().adblock.clone();
@@ -1533,38 +1552,54 @@ unsafe fn attach_security_and_downloads(app: &AppHandle, core: &ICoreWebView2, i
     let scoped = ab.rules.read().map(|r| r.scoped.clone()).unwrap_or_default();
     add_adblock_filters(core, &scoped);
     let res_ab = ab.clone();
-    let res_req = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
-        let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+    // v2.6.1 (GPU-12): the page's address and the environment are kept here, so a matched request needs no extra COM round
+    // trip. Everything runs on the UI thread that owns this webview; SourceChanged fires before the new page's requests.
+    let page_source = |core: &ICoreWebView2| {
+        let mut src = PWSTR::null();
+        core.Source(&mut src).map(|_| webview2_com::take_pwstr(src)).unwrap_or_default()
+    };
+    let page_url = std::rc::Rc::new(std::cell::RefCell::new(page_source(core)));
+    let source_url = page_url.clone();
+    let on_source = SourceChangedEventHandler::create(Box::new(move |core, _| {
+        if let Some(core) = core {
+            *source_url.borrow_mut() = page_source(&core);
+        }
+        Ok(())
+    }));
+    let source_live = core.add_SourceChanged(&on_source, &mut token).is_ok();
+    let env_of = |core: &ICoreWebView2| core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()).ok();
+    let env = env_of(core);
+    let res_req = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+        let Some(args) = args else { return Ok(()) };
         let Ok(req) = args.Request() else { return Ok(()) };
         let mut uri = PWSTR::null();
         req.Uri(&mut uri)?;
         let raw = webview2_com::take_pwstr(uri);
-        let respond_blocked = || {
-            if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
-                if let Ok(env) = core2.Environment() {
-                    if let Ok(resp) = env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain")) {
-                        let _ = args.SetResponse(&resp);
-                    }
-                }
-            }
+        // True only when the answer is really in place. The environment is asked for again only if tab creation got none.
+        let respond = |status: i32, reason: PCWSTR, headers: PCWSTR| -> bool {
+            let retry = if env.is_none() { sender.as_ref().and_then(env_of) } else { None };
+            let Some(env) = env.as_ref().or(retry.as_ref()) else { return false };
+            env.CreateWebResourceResponse(None, status, reason, headers).is_ok_and(|resp| args.SetResponse(&resp).is_ok())
         };
         if is_blocked_subresource_url(&raw, port) {
-            respond_blocked();
+            respond(403, w!("Blocked"), w!("Content-Type: text/plain"));
             return Ok(());
         }
         // In-memory only: an atomic flag, a non-blocking `try_read` and a pure host check (no IPC / HTTP / waits).
         if res_ab.enabled.load(Ordering::Relaxed) {
             let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
             let _ = args.ResourceContext(&mut ctx);
-            let mut src = PWSTR::null();
-            let page_url = if core.Source(&mut src).is_ok() { webview2_com::take_pwstr(src) } else { String::new() };
+            // Without SourceChanged the kept address goes stale (wrong allowlist answer), so only then is it read again.
+            let fresh = if source_live { None } else { sender.as_ref().map(page_source) };
             let block = res_ab
                 .rules
                 .try_read()
-                .map(|r| adblock_decision(&r, &raw, &page_url, ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT))
+                .map(|r| {
+                    let kept = page_url.borrow(); // ends before respond(): a re-entrant SourceChanged must be able to write it
+                    adblock_decision(&r, &raw, fresh.as_deref().unwrap_or(&kept), ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+                })
                 .unwrap_or(false);
-            if block {
-                respond_blocked();
+            if block && respond(ADBLOCK_BLOCKED_STATUS, w!("No Content"), w!("Cache-Control: no-store")) {
                 res_ab.blocked.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1868,12 +1903,39 @@ pub(crate) fn strip_edge_ua_token(ua: &str) -> String {
         .join(" ")
 }
 
-/// The cleaned Browser User-Agent, learned from the first tab's WebView2 default so later tabs and popups are
-/// built with it up front (their very first request already goes out without the Edge token).
+/// The cleaned Browser User-Agent. v2.6.1: learned from the main window's own WebView2 at start-up
+/// (`seed_clean_user_agent`), so every tab and popup, the first one too, is built with it and never has to load twice.
 static CLEAN_BROWSER_UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn clean_browser_ua() -> Option<&'static str> {
     CLEAN_BROWSER_UA.get().map(String::as_str)
+}
+
+/// The WebView2 default User-Agent without its Edge token, or None when it does not look like one.
+fn clean_ua_from(raw: &str) -> Option<String> {
+    Some(strip_edge_ua_token(raw)).filter(|clean| clean.contains("Chrome/"))
+}
+
+/// v2.6.1 (BRW-06): learn the clean User-Agent from Hivemind's own window (same runtime, same default) before any Browser
+/// tab exists. Read only: that window keeps the User-Agent it has.
+pub fn seed_clean_user_agent(main: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    let _ = main.with_webview(|wv| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+        use windows::core::{Interface, PWSTR};
+        // SAFETY: read-only COM calls on the UI thread that owns this controller; take_pwstr frees the string.
+        unsafe {
+            let mut raw = PWSTR::null();
+            let settings = wv.controller().CoreWebView2().and_then(|core| core.Settings()).and_then(|s| s.cast::<ICoreWebView2Settings2>());
+            if settings.and_then(|s| s.UserAgent(&mut raw)).is_ok() {
+                if let Some(clean) = clean_ua_from(&webview2_com::take_pwstr(raw)) {
+                    let _ = CLEAN_BROWSER_UA.set(clean);
+                }
+            }
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = main;
 }
 
 /// Read the WebView2 default User-Agent, strip the Edge token and apply it through `ICoreWebView2Settings2`.
@@ -1892,7 +1954,7 @@ fn apply_clean_user_agent(core: &webview2_com::Microsoft::Web::WebView2::Win32::
         }
         let current = webview2_com::take_pwstr(raw);
         let clean = strip_edge_ua_token(&current);
-        if clean.is_empty() || !clean.contains("Chrome/") {
+        if !clean.contains("Chrome/") {
             return false;
         }
         let _ = CLEAN_BROWSER_UA.set(clean.clone());
@@ -1948,7 +2010,6 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
 
     let (app, id) = (app.clone(), id.to_string());
     let tracking = app.state::<NativeBrowser>().tracking_level.lock().map(|g| *g).unwrap_or_default();
-    let ua_known_before = clean_browser_ua().is_some();
     let _ = with_core(view, move |controller, core| {
         let mut token = 0i64;
         let send = {
@@ -1963,16 +2024,9 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
             if let Ok(s) = core.Settings() {
                 let _ = s.SetAreDevToolsEnabled(true);
             }
-            // v2.4.1: no browser-download nags. Only a tab built before the clean UA was known can have sent a
-            // request with the Edge token; reload it once if it is already on a real (non-loopback) web page.
-            if apply_clean_user_agent(core) && !ua_known_before {
-                let mut src = PWSTR::null();
-                let page = core.Source(&mut src).map(|_| webview2_com::take_pwstr(src)).unwrap_or_default();
-                let web = page.starts_with("https://") || page.starts_with("http://");
-                if web && !page.contains("://127.0.0.1") && !page.contains("://localhost") {
-                    let _ = core.Reload();
-                }
-            }
+            // v2.4.1: no browser-download nags. The tab was already built with the clean UA (seed_clean_user_agent);
+            // this only covers a runtime that could not tell it at start-up, from the next request on. Never a reload.
+            apply_clean_user_agent(core);
             apply_tracking_level_core(core, tracking);
             attach_security_and_downloads(&app, core, &id, port);
 
@@ -2039,8 +2093,9 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                     let mut on = BOOL::default();
                     c.ContainsFullScreenElement(&mut on)?;
                     let active = on.as_bool();
-                    set_page_fullscreen(&fs_app, &fs_id, active);
+                    // The UI first (BRW-11): it must know before the window resize below reflows its page.
                     on_full(json!({ "kind": "fullscreen", "on": active }));
+                    set_page_fullscreen(&fs_app, &fs_id, active);
                 }
                 Ok(())
             }));
@@ -2631,12 +2686,20 @@ fn full_window_place(window: &tauri::Window) -> Option<Place> {
     Some(clean_bounds(0.0, 0.0, f64::from(size.width) / scale, f64::from(size.height) / scale))
 }
 
+const EXIT_FULLSCREEN_JS: &str = "try { if (document.fullscreenElement) document.exitFullscreen(); } catch {}";
+
 /// Real monitor fullscreen for HTML5 video inside a browser tab (stores `pre_fs_bounds` separately so `last_bounds`
 /// is NEVER overwritten with the fullscreen monitor rect).
 fn set_page_fullscreen(app: &AppHandle, tab_id: &str, on: bool) {
     let Some(st) = app.try_state::<NativeBrowser>() else { return };
     let Some(window) = app.get_window(HOST) else { return };
     if on {
+        if !may_fill_monitor(active_tab(app).as_deref(), tab_id) {
+            if let Some(view) = tab_view(app, tab_id) {
+                let _ = view.eval(EXIT_FULLSCREEN_JS);
+            }
+            return;
+        }
         let prev = st.fullscreen_tab.lock().ok().and_then(|mut g| g.replace(tab_id.to_string()));
         if prev.is_none() {
             // Snapshot pre-fullscreen docked bounds once before entering monitor fullscreen.
@@ -2694,7 +2757,7 @@ fn exit_fullscreen_if_tab(app: &AppHandle, tab_id: &str) {
         return;
     }
     if let Some(view) = tab_view(app, tab_id) {
-        let _ = view.eval("try { if (document.fullscreenElement) document.exitFullscreen(); } catch {}");
+        let _ = view.eval(EXIT_FULLSCREEN_JS);
     }
     set_page_fullscreen(app, tab_id, false);
 }
@@ -2964,12 +3027,13 @@ pub fn browser_native_bounds(webview: Webview, x: f64, y: f64, width: f64, heigh
 }
 
 /// Show / hide without touching the page: video position, forms and sign-ins stay as they are.
-/// Hiding while fullscreen exits fullscreen cleanly so HMD modals are never covered or stuck.
+/// With `exit_fullscreen` (a dialog opened, the panel left the screen) a hide ends monitor fullscreen cleanly, so HMD
+/// modals are never covered or stuck. Any other hide waits until the video leaves fullscreen by itself (BRW-11).
 #[tauri::command]
-pub fn browser_native_visible(webview: Webview, visible: bool) -> Result<(), String> {
+pub fn browser_native_visible(webview: Webview, visible: bool, exit_fullscreen: Option<bool>) -> Result<(), String> {
     only_host(&webview)?;
     let app = webview.app_handle();
-    if !visible {
+    if hide_ends_fullscreen(visible, exit_fullscreen) {
         if let Some(fs_id) = app.state::<NativeBrowser>().fullscreen_tab.lock().ok().and_then(|g| g.clone()) {
             exit_fullscreen_if_tab(app, &fs_id);
         }
@@ -4464,6 +4528,21 @@ mod tests {
         for bad in ["", "about:blank", "data:image/png;base64,AA==", "file:///C:/x.ico", "http://127.0.0.1:4789/api/state"] {
             assert_eq!(favicon_url(bad, PORT), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn only_an_explicit_exit_ends_monitor_fullscreen() {
+        // a plain hide (menu, notice, reflow) in fullscreen: the video stays, and the hide applies once it is over
+        assert!(!hide_ends_fullscreen(false, None) && !hide_ends_fullscreen(false, Some(false)));
+        assert!(page_on_screen(false, false, true) && page_on_screen(false, true, true));
+        assert!(!page_on_screen(false, false, false));
+        // a dialog or a hidden panel says so; showing the page never ends fullscreen
+        assert!(hide_ends_fullscreen(false, Some(true)));
+        assert!(!hide_ends_fullscreen(true, Some(true)) && !hide_ends_fullscreen(true, None));
+        // docked as before: shown when wanted and there is room
+        assert!(page_on_screen(true, false, false) && !page_on_screen(true, true, false));
+        // a background (agent) tab never takes the monitor
+        assert!(may_fill_monitor(Some("t1"), "t1") && !may_fill_monitor(Some("t1"), "agent-1") && !may_fill_monitor(None, "t1"));
     }
 
     #[test]

@@ -18,6 +18,8 @@ export const guardMeta = {
     "browser_privacy:agent-origin-bound",
     "browser_privacy:agent-tabs-no-popups",
     "browser_privacy:browser-hint-parity",
+    "browser_privacy:fullscreen-explicit-exit",
+    "browser_privacy:page-scripts-stay-light",
   ],
 };
 
@@ -212,6 +214,8 @@ export async function run(ctx) {
   if ((nb.match(/\.user_agent\(ua\)/g) || []).length < 2) ua.push("src-tauri/src/native_browser.rs: tab and popup builders must start with the cached clean UA");
   if (!/hmd-no-browser-nag/.test(nb) || !/iframe\[name="callout"\]\[src\*="ogs\.google\.com\/widget\/callout"\]/.test(nb)) ua.push("src-tauri/src/native_browser.rs: BROWSER_UX_INIT_JS must hide Google's browser-download callout");
   if (!/google\\\.\[a-z\.\]\+\$\/i\.test\(location\.hostname\)\) \{\s*const addNag/.test(nb)) ua.push("src-tauri/src/native_browser.rs: the browser-nag CSS is scoped to Google hosts only");
+  if (/\.Reload\(\)/.test(fnBody(nb, /fn watch_page\(app: &AppHandle/)) || !/native_browser::seed_clean_user_agent\(&main\)/.test(ctx.text("src-tauri/src/lib.rs") || "")) ua.push("src-tauri/src/lib.rs: the clean UA is seeded from the main window at start-up, never applied by reloading a tab");
+  if (/SetUserAgent\(/.test(fnBody(nb, /fn seed_clean_user_agent\(/))) ua.push("src-tauri/src/native_browser.rs: seed_clean_user_agent() must only read the main window's UA");
   out.push(verdict("browser_privacy:clean-chromium-ua", ua));
 
   // BRW-08 (v2.5.3): agent steps bound to approved live origin + live run / client connection
@@ -250,6 +254,27 @@ export async function run(ctx) {
   const resBlock = fnBody(bqcSrc, /if \(resuming\)\s*/);
   if (!/lines\.push\(BROWSER_REMINDER\)/.test(resBlock)) hp.push("server/orchestrator.mjs: buildQueenContext() must push BROWSER_REMINDER on resumed sessions");
   out.push(verdict("browser_privacy:browser-hint-parity", hp));
+
+  // BRW-11 (v2.6.1): only an explicit exit ends monitor fullscreen
+  const fs = []; const nv = stripJsComments(ctx.text("web/native_view.js") || "");
+  const fsAt = nb.indexOf("ContainsFullScreenElementChangedEventHandler::create("); const fsCb = fsAt < 0 ? "" : nb.slice(fsAt, nb.indexOf("add_ContainsFullScreenElementChanged(", fsAt));
+  const evAt = fsCb.indexOf('"kind": "fullscreen"');
+  if (evAt < 0 || evAt > fsCb.indexOf("set_page_fullscreen(")) fs.push("src-tauri/src/native_browser.rs: the fullscreen event must be emitted before the window changes");
+  if (!/if hide_ends_fullscreen\(visible, exit_fullscreen\)/.test(fnBody(nb, /pub fn browser_native_visible\(/)) || !/page_on_screen\(/.test(fnBody(nb, /fn apply_visible\(/))) fs.push("src-tauri/src/native_browser.rs: a plain hide must wait behind a fullscreen video (hide_ends_fullscreen / page_on_screen)");
+  if (!/may_fill_monitor\(active_tab\(app\)/.test(fnBody(nb, /fn set_page_fullscreen\(/))) fs.push("src-tauri/src/native_browser.rs: only the tab in front may fill the monitor");
+  if (!/FULLSCREEN_EXIT_REASONS = Object\.freeze\(\["modal"\]\)/.test(nv) || /browser_native_visible", \{ visible: false \}/.test(nv)) fs.push("web/native_view.js: every hide must say whether it may end fullscreen (exitFullscreen), and only a modal may");
+  if (!/if \(!initial && screenFilled\(\)\) return;/.test(appJs)) fs.push("web/app.js: a fullscreen video must not switch the layout profile");
+  out.push(verdict("browser_privacy:fullscreen-explicit-exit", fs));
+
+  // BRW-12 (v2.6.1): scripts inside web pages never watch every change
+  const light = []; const dock = stripJsComments(ctx.text("src-tauri/src/page_dock_init.js") || ""); const mem = stripJsComments(ctx.text("src-tauri/src/page_state_init.js") || "");
+  if (/attributeFilter: \[[^\]]*"style"|YT_ATTRS = \[[^\]]*"style"/.test(dock)) light.push('src-tauri/src/page_dock_init.js: never observe "style"');
+  const start = fnBody(dock, /function startObserver\(/);
+  if ((start.match(/subtree: true/g) || []).length !== 1 || !/if \(mode === "page"\) \{\s*observer\.observe\(document\.documentElement/.test(start)) light.push("src-tauri/src/page_dock_init.js: on YouTube only single elements may be watched, never a subtree");
+  if (!/movesBars\(m\)/.test(dock) || !/Math\.min\(SCAN_MAX_MS, scanGap \* 2\)/.test(dock)) light.push("src-tauri/src/page_dock_init.js: scans must ignore feeds / players and back off");
+  if (/new MutationObserver\(check\)/.test(mem) || !/new MutationObserver\(checkSoon\)/.test(mem)) light.push("src-tauri/src/page_state_init.js: a restore must not measure the page on every mutation");
+  if (/new ResizeObserver\((?!checkSoon\))/.test(mem) || !/new ResizeObserver\(checkSoon\)/.test(mem)) light.push("src-tauri/src/page_state_init.js: page growth must share the checkSoon throttle with mutations");
+  out.push(verdict("browser_privacy:page-scripts-stay-light", light));
 
   return out;
 }

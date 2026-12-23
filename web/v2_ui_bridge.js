@@ -366,16 +366,17 @@ export function refreshDiffComments(diffEl) {
 const ledgers = new WeakMap();
 
 /**
- * Collapsible usage ledger under the Live Usage widget. Collapsed by default (host hidden -> zero extra height) and
- * stays hidden when the first load is empty. A compact toggle goes into `toggleIn` when given.
- * opts: { load({ range, groupBy, sinceMs }) -> summary | events | Promise, toggleIn, projectNames(), colorFor(key, groupBy) }
+ * Collapsible usage ledger under the Live Usage widget. Collapsed by default (host hidden -> zero extra height). Once
+ * opened it always shows its range + group pills, with a plain line while loading, with no usage, or after a failed
+ * load (v2.6.1). A compact toggle goes into `toggleIn` when given.
+ * opts: { load({ range, groupBy, sinceMs }) -> summary | events | Promise, toggleIn, projectNames(), colorFor(key, groupBy), onToggle(open) }
  */
 export function attachUsageLedgerSummary(containerEl, opts = {}) {
   if (!isEl(containerEl)) return NOOP;
   const existing = ledgers.get(containerEl);
   if (existing) return existing;
   const o = opts && typeof opts === "object" ? opts : {};
-  const st = { open: false, range: "7d", groupBy: "project", touched: false, empty: true, seq: 0 };
+  const st = { open: false, range: "7d", groupBy: "project", seq: 0 };
   const host = document.createElement("div");
   host.className = "v2-usage-ledger";
   host.setAttribute("data-v2-usage-ledger", "");
@@ -387,7 +388,7 @@ export function attachUsageLedgerSummary(containerEl, opts = {}) {
     btn = o.toggleIn.querySelector("[data-v2-ledger-toggle]");
   }
   const sync = () => {
-    host.hidden = !st.open || (st.empty && !st.touched);
+    host.hidden = !st.open;
     btn?.setAttribute("aria-pressed", String(st.open));
     btn?.classList?.toggle?.("on", st.open);
   };
@@ -395,24 +396,27 @@ export function attachUsageLedgerSummary(containerEl, opts = {}) {
     if (!st.open) { sync(); return; }
     const mine = ++st.seq;
     const sinceMs = rangeSinceMs(st.range);
-    let data = null;
-    try { data = typeof o.load === "function" ? await o.load({ range: st.range, groupBy: st.groupBy, sinceMs }) : null; } catch { data = null; }
+    const paint = (summary, emptyText) => { host.innerHTML = usageLedgerHtml(summary, { range: st.range, groupBy: st.groupBy, esc, colorFor: typeof o.colorFor === "function" ? o.colorFor : null, ...(emptyText ? { emptyText } : {}) }); };
+    if (!host.firstElementChild) paint(null, "Loading usage…"); // never an empty box while the first load runs
+    let data = null; let failed = false;
+    try { data = typeof o.load === "function" ? await o.load({ range: st.range, groupBy: st.groupBy, sinceMs }) : null; } catch { failed = true; }
     if (mine !== st.seq || !st.open) return;
     let names = {};
     try { names = (typeof o.projectNames === "function" ? o.projectNames() : o.projectNames) || {}; } catch { names = {}; }
     const summary = aggregateUsageEvents(data ?? [], { groupBy: st.groupBy, sinceMs: Array.isArray(data) ? sinceMs : null, projectNames: names });
-    st.empty = !summary.rows.length;
-    host.innerHTML = usageLedgerHtml(summary, { range: st.range, groupBy: st.groupBy, esc, colorFor: typeof o.colorFor === "function" ? o.colorFor : null });
+    paint(summary, failed ? "Usage could not be loaded. Pick a range to try again." : "");
     sync();
   };
   const offWire = wireUsageLedger(host, {
-    onFilterChange: (change) => { st.touched = true; if (change.range) st.range = change.range; if (change.groupBy) st.groupBy = change.groupBy; render(); },
+    onFilterChange: (change) => { if (change.range) st.range = change.range; if (change.groupBy) st.groupBy = change.groupBy; render(); },
   });
   const setOpen = (on) => {
-    st.open = Boolean(on);
-    if (!st.open) { st.seq++; host.innerHTML = ""; st.empty = true; st.touched = false; }
+    const was = st.open; st.open = Boolean(on);
+    if (!st.open) { st.seq++; host.innerHTML = ""; }
     sync();
-    return st.open ? render() : Promise.resolve();
+    const done = st.open ? render() : Promise.resolve();
+    if (was !== st.open) { try { o.onToggle?.(st.open); } catch { /* the host's layout hook */ } }
+    return done;
   };
   const onBtn = (e) => { e?.preventDefault?.(); setOpen(!st.open); };
   btn?.addEventListener("click", onBtn);

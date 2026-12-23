@@ -15,7 +15,7 @@
 
 const DRAG_BODY = ".dock-dragging";
 const DRAG = ".dock-ghost, .mcard-ghost, .ql-drop, .br-dock-drop";
-const MODAL = "#modalBack, .qs-back, .qt-root, .fls-root, #lightbox, dialog[open], .le-bar";
+const MODAL = "#modalBack, .modal-overlay, .qs-back, .qt-root, .fls-root, #lightbox, dialog[open], .le-bar";
 const MENU = ".ctx-menu:not([data-overlay-mirror='1']), .menu:not([data-overlay-mirror='1']), [role='menu']:not([data-overlay-mirror='1'])";
 /** v2.3 (MNU-07): popovers that live in-flow beside the stage, so they are never a freeze reason. */
 export const IN_FLOW_POPOVERS = Object.freeze([".br-find", ".br-drawer", ".br-omnibox", ".br-pop"]);

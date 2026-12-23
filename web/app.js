@@ -401,6 +401,7 @@ dockDensity = createDockDensity({
   levels: {
     charts: () => {
       const el = document.querySelector('.dpanel[data-panel="charts"]');
+      if (el?.dataset.ledgerOpen) { el.removeAttribute("data-wide-short"); return ["normal", "compact"]; } // v2.6.1: an opened Ledger always shows (scrolls in the body)
       const pane = el?.closest(".dock-pane");
       if (!pane) return null;
       const w = pane.clientWidth;
@@ -458,7 +459,10 @@ function switchProfile(name, { toastText } = {}) {
 const currentBucket = () => aspectBucket(window.innerWidth, window.innerHeight);
 let lastBucket = currentBucket();
 let aspectT = 0;
+/** v2.6.1 (BRW-11): a Browser video fills the monitor right now, so the window's shape says nothing about the layout. */
+const screenFilled = () => Boolean(browserPanel.nativeState?.fullscreen);
 function checkAspect({ initial = false } = {}) {
+  if (!initial && screenFilled()) return; // leaving fullscreen resizes the window again, which looks again
   // v1.2.3: hysteresis (profile option autoSwitchMargin, default 8 %) so a window near a ratio boundary does not flip back and forth
   const b = initial ? currentBucket() : aspectBucketSticky(window.innerWidth, window.innerHeight, lastBucket, profileOptions(layoutNow()).autoSwitchMargin);
   if (b === lastBucket && !initial) return;
@@ -768,6 +772,7 @@ const backgrounds = createBackgrounds({
   getProjects: () => (S.st?.projects || []).map((x) => ({ id: x.id, name: x.name })),
 });
 const settings = createSettings({
+  dismissHosted: () => dismissHostedModal(),
   backgrounds,
   getState: () => S.st || {}, getProviders: () => S.prov || {},
   applyStyle: (style, palette) => applyStyle(style, palette), onSaved: () => { refreshAll(); voice.refresh(); },
@@ -1570,6 +1575,7 @@ async function openImportedThread(t) {
   syncOpenedThread(th.id);
 }
 $("#importThreads").onclick = () => openChatImport({
+  dismissOpen: () => dismissActiveModal(), // v2.6.1 (MNU-10): #modalBack has one owner at a time
   back: $("#modalBack"), api, apiPatch, toast,
   onImported: (t) => openImportedThread(t),
   pickFolder: IN_SHELL ? (title) => pickSyncFolder(title) : null,
@@ -2976,9 +2982,13 @@ function trapModalTab(root, ev) {
 function dismissActiveModal() {
   const m = activeModal;
   if (!m) return false;
+  const live = Boolean(m.root?.isConnected);
   m.dismiss();
-  return true;
+  if (activeModal === m) activeModal = null; // v2.6.1: one that closed itself (chat import) must not stay "open" forever
+  return live;
 }
+/** v2.6.1: every writer of the shared #modalBack ends the dialog living there first (an overlay above it stays). */
+function dismissHostedModal() { if (activeModal && (!activeModal.root?.isConnected || $("#modalBack").contains(activeModal.root))) dismissActiveModal(); }
 function modal(html, { onDismiss = null, overlay = false } = {}) {
   const useOverlay = Boolean(overlay) || (!$("#modalBack").hidden && settings.isOpen);
   const back = useOverlay ? Object.assign(document.createElement("div"), { className: "modal-back modal-overlay" }) : $("#modalBack");
@@ -3016,7 +3026,7 @@ function modal(html, { onDismiss = null, overlay = false } = {}) {
 document.addEventListener("keydown", (ev) => {
   const m = activeModal;
   if (m && !ev.defaultPrevented) {
-    if (!m.root?.isConnected) { m.dismiss(); return; } // replaced by Settings etc.: settle it, let the key through
+    if (!m.root?.isConnected) { dismissActiveModal(); return; } // replaced by Settings etc.: settle it, let the key through
     if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); m.dismiss(); return; }
     if (ev.key === "Tab") trapModalTab(m.root, ev);
     return;
@@ -5066,7 +5076,13 @@ const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
 const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
 try { attachUsageLedgerSummary($("#usage"), { toggleIn: $("#uHead"), load: ({ sinceMs }) => api(`/api/v2/usage/ledger${sinceMs ? `?since=${encodeURIComponent(sinceMs)}` : ""}`), // v2.0.0 Int 4A
-  projectNames: () => Object.fromEntries((S.st?.projects || []).map((p) => [p.id, p.name])), colorFor: (key, g) => (g === "provider" ? providerColor(key) : null) }); } catch (e) { console.warn("[v2] usage ledger", e); }
+  projectNames: () => Object.fromEntries((S.st?.projects || []).map((p) => [p.id, p.name])), colorFor: (key, g) => (g === "provider" ? providerColor(key) : null),
+  onToggle: (open) => { // v2.6.1: the open Ledger takes the pane body, the bars step aside until it closes
+    const panel = document.querySelector('.dpanel[data-panel="charts"]'); if (!panel) return;
+    if (open) panel.dataset.ledgerOpen = "1"; else delete panel.dataset.ledgerOpen;
+    if (panel.parentElement) panel.parentElement.scrollTop = 0;
+    dockDensity?.refresh("charts");
+  } }); } catch (e) { console.warn("[v2] usage ledger", e); }
 function renderCharts() { usage.render(); }
 // v1.2 Commands strip: provider / effort / context pills editing the chat composer's slash prefix.
 const commandsStrip = createCommandsStrip($("#cmdStrip"), {

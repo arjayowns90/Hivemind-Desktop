@@ -11,6 +11,7 @@
   const GUARD_MS = 12000; // after our seek, a late site seek (stale ?t=, server resume point) is undone for this long
   const USER_SEEK_MS = 1500; // a seek this soon after real input is the user's own
   const MAX_REAPPLY = 3;
+  const CHECK_EVERY_MS = 250; // v2.6.1 (BRW-12): DOM changes and page growth share this budget while a restore waits
   const MIN_T = 2;
   const doc = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   const now = () => Date.now();
@@ -141,6 +142,13 @@
       endScroll();
     }
     const check = () => { tryMedia(); trySync(false); };
+    let checkedAt = 0; let checkTimer = 0;
+    const checkSoon = () => { // every mutation and resize of a loading page ends up here: look at once, then at most every CHECK_EVERY_MS
+      if (checkTimer) return;
+      const wait = CHECK_EVERY_MS - (now() - checkedAt);
+      if (wait <= 0) { checkedAt = now(); check(); return; }
+      checkTimer = setTimeout(() => { checkTimer = 0; checkedAt = now(); check(); }, wait); timers.push(checkTimer);
+    };
 
     const onSeeking = (e) => {
       if (mediaDone || e.target !== el) return;
@@ -162,8 +170,8 @@
       ['DOMContentLoaded', check, false], ['load', check, false], ['yt-navigate-finish', check, false],
     ];
     for (const [type, fn, opt] of listeners) (type.startsWith('yt-') || type === 'load' ? window : document).addEventListener(type, fn, opt);
-    try { mo = new MutationObserver(check); mo.observe(document.documentElement || document, { childList: true, subtree: true }); } catch {}
-    try { if (typeof ResizeObserver === 'function' && document.documentElement) { ro = new ResizeObserver(check); ro.observe(document.documentElement); } } catch {}
+    try { mo = new MutationObserver(checkSoon); mo.observe(document.documentElement || document, { childList: true, subtree: true }); } catch {}
+    try { if (typeof ResizeObserver === 'function' && document.documentElement) { ro = new ResizeObserver(checkSoon); ro.observe(document.documentElement); } } catch {}
     timers.push(setTimeout(() => { trySync(true); if (!seekAt) endMedia(); }, RESTORE_WAIT_MS));
     check();
     return true;
@@ -226,16 +234,18 @@
       } catch {}
     };
     let gpTimer = 0;
-    const scheduleGp = (ms) => { clearTimeout(gpTimer); gpTimer = setTimeout(scanGoogleProfile, ms); };
+    let gpMo = null;
+    const stopGp = () => { try { gpMo && gpMo.disconnect(); } catch {} gpMo = null; };
+    const scheduleGp = (ms) => { clearTimeout(gpTimer); gpTimer = setTimeout(() => { gpTimer = 0; scanGoogleProfile(); if (lastGp.includes('"signedIn":true')) stopGp(); }, ms); };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => scheduleGp(300), { once: true });
     else scheduleGp(300);
     window.addEventListener('load', () => scheduleGp(500), { once: true });
     window.addEventListener('yt-navigate-finish', () => scheduleGp(400));
     try {
-      const gpMo = new MutationObserver(() => scheduleGp(600));
+      gpMo = new MutationObserver(() => { if (!gpTimer) scheduleGp(1000); }); // one look per second at most, none once the profile is known
       const rootNode = document.documentElement || document;
       gpMo.observe(rootNode, { childList: true, subtree: true });
-      setTimeout(() => { try { gpMo.disconnect(); } catch {} }, 25000);
+      setTimeout(stopGp, 25000);
     } catch {}
   }
 })();

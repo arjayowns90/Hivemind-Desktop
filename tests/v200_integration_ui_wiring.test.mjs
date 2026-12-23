@@ -399,14 +399,18 @@ test("usage ledger is collapsed (zero height) by default and renders escaped row
   assert.equal(h.host.innerHTML, "");
 });
 
-test("usage ledger stays hidden when the first load is empty or fails", async () => {
-  const usage = new El("div");
-  const h = B.attachUsageLedgerSummary(usage, { load: () => ({ total: { events: 0 }, byProject: [] }) });
-  await h.setOpen(true);
-  assert.equal(h.host.hidden, true);
-  const h2 = B.attachUsageLedgerSummary(new El("div"), { load: () => { throw new Error("offline"); } });
+test("an opened usage ledger always shows its pills: while loading, with no usage and after a failed load", async () => {
+  const toggles = []; let answer;
+  const h = B.attachUsageLedgerSummary(new El("div"), { load: () => new Promise((r) => { answer = r; }), onToggle: (open) => toggles.push(open) });
+  const opened = h.setOpen(true);
+  assert.equal(h.host.hidden, false); assert.match(h.host.innerHTML, /data-ul-range="7d"/); assert.match(h.host.innerHTML, /Loading usage/);
+  answer({ total: { events: 0 }, byProject: [] }); await opened;
+  assert.equal(h.host.hidden, false); assert.match(h.host.innerHTML, /data-ul-range="all"/); assert.match(h.host.innerHTML, /No usage recorded/);
+  const again = h.setOpen(true); answer(null); await again; await h.setOpen(false);
+  assert.deepEqual(toggles, [true, false], "onToggle fires once per real change"); assert.equal(h.host.hidden, true);
+  const h2 = B.attachUsageLedgerSummary(new El("div"), { load: () => { throw new Error("offline"); }, onToggle: () => { throw new Error("host hook"); } });
   await h2.setOpen(true);
-  assert.equal(h2.host.hidden, true);
+  assert.equal(h2.host.hidden, false); assert.match(h2.host.innerHTML, /could not be loaded/); assert.match(h2.host.innerHTML, /data-ul-group=/);
 });
 
 // ---------------------------------------------------------------- hooks + static rules

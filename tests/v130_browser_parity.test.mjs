@@ -549,6 +549,12 @@ describe("Wave 3: headless Chrome UI parity (mocked desktop shell)", { skip: BRO
     await ev(`__fire({ kind: "fullscreen", tabId: "t1", on: true }); true`);
     await sleep(100);
     assert.equal(await ev(`window.__hmd.browserPanel.nativeState.fullscreen`), true);
+    // v2.6.1 (BRW-11): the reflow behind the video raises overlay reasons and changes the window's shape; neither may end fullscreen
+    const layoutBefore = await ev(`window.__hmd.layout().active`); await ev(`window.__native.calls.length = 0; true`);
+    await ev(`window.__hmd.browserPanel.setObscured("notice", true); true`); await page.viewport(900, 1400); await sleep(700);
+    assert.equal(await ev(`window.__hmd.browserPanel.nativeState.fullscreen`), true); assert.equal(await ev(`window.__hmd.layout().active`), layoutBefore, "no layout switch behind a video");
+    assert.deepEqual(await ev(`window.__native.calls.filter((c) => c[0] === "visible" && !c[1].visible || c[0] === "nav")`), [], "nothing hid the page or left fullscreen");
+    await page.viewport(1440, 900); await ev(`window.__hmd.browserPanel.setObscured("notice", false); true`); await sleep(400);
     await click("#btnSettings");
     await onScreen(null, "modal hides HWND even while fullscreen");
     assert.equal(await ev(`window.__hmd.browserPanel.nativeState.fullscreen`), false, "fullscreen exited on modal");
