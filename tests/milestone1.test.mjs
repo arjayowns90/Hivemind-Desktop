@@ -518,7 +518,7 @@ describe("account safety guards", () => {
   after(() => { runners.configureSafety({}); runners.resetClaudeGate(); });
 
   test("defaults, validation and persistence under settings.safety", () => {
-    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240 });
+    assert.deepEqual({ ...DEFAULT_SAFETY }, { defaultPermissionMode: "turbo", claudeMaxConcurrent: 3, claudeCooldownSec: 5, claudeApiKeyMode: false, preferSafePoolsForLoops: false, maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true, useGitWorktrees: true, workerStallSec: 360, queenStallSec: 240, workerMaxSec: 1800, queenMaxSec: 900 });
     assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }, "runner and store defaults agree");
     // v2.2.2: the dead telemetryEnabled key is gone (there is no telemetry); a stale stored value is simply dropped
     assert.equal("telemetryEnabled" in normalizeSafety({ telemetryEnabled: true }), false);

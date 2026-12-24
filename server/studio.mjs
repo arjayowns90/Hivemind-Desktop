@@ -19,6 +19,7 @@ import { createClimbArmory, createGitWorkspace, providerFamily, runEverBuzz, run
 import { runCheckCommand, runTrackedCommand } from "./hill_verify.mjs";
 import { git } from "./checkpoints.mjs";
 import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
+import { hungRunFeedback } from "./run_watch.mjs";
 import { isScoutItem, pickForTask, pickLead, withRoutingPrefs } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
@@ -28,6 +29,8 @@ import { cleanOwns, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs"
 
 export const STUDIO_MAX_TIER = 3;
 export const STUDIO_MAX_ATTEMPTS = 3;
+/** v2.8.3 (WRK-24): attempts of a task once one of them hung (polling or past the run ceiling): one corrective retry. */
+export const STUDIO_TIMEOUT_ATTEMPTS = 2;
 /** Extra tries after a merge conflict with a sibling's work. They are not the worker's fault, so they are not logic attempts. */
 export const STUDIO_CONFLICT_RETRIES = 2;
 /** Launches one job may get back because a provider turned them away for quota. Beyond it they count like any other launch. */
@@ -634,10 +637,10 @@ export function createStudio({
     const readOnly = isReadOnly(brief);
     return lockIf(!parallelJob(ctx), `dept:${dept.id}`)(() => lockIf(grants.length > 0, `shared:${ctx.projectId}`)(() => lockIf(!ctx.isolated && !readOnly, `write:${ctx.projectId}`)(async () => {
       if (!readOnly && !dept.owns.length && !grants.length) return finishTask(ctx, task, null, { status: "blocked", summary: "This department owns no folders yet, so it cannot write files." });
-      let wt = null; let feedback = ""; let last = ""; let conflicts = 0; let redo = false;
+      let wt = null; let feedback = ""; let last = ""; let conflicts = 0; let redo = false; let maxAttempts = STUDIO_MAX_ATTEMPTS;
       let snapshotId = null; // Checkpointed: the files before this task's FIRST bee, so a later bee never hides what an earlier one changed
       try {
-        for (let n = 1; n <= STUDIO_MAX_ATTEMPTS;) {
+        for (let n = 1; n <= maxAttempts;) {
           if (noMore(ctx)) return { task, ok: false, halted: true };
           const room = reserveAttempt({ jobBudget: ctx.budget, estimatedCalls: 1 });
           if (!room.ok) return finishTask(ctx, task, null, { status: "blocked", summary: `The job reached its limit of ${ctx.budget.maxLaunches} AI launches.` });
@@ -718,15 +721,16 @@ export function createStudio({
               last = conflict ? `Conflicts with work that was integrated meanwhile: ${e.conflicts.slice(0, 8).join(", ")}` : oneLine(e?.message || e, SUMMARY_CHARS);
             }
           }
-          feedback = [last, leftovers].filter(Boolean).join("\n");
+          if (r.timedOut) maxAttempts = STUDIO_TIMEOUT_ATTEMPTS;
+          feedback = [r.timedOut ? hungRunFeedback(r) : last, leftovers].filter(Boolean).join("\n");
           if (conflict && conflicts < STUDIO_CONFLICT_RETRIES) { // not a failed attempt: redo it on top of the sibling's work
             conflicts++; redo = true;
             feedback = `${last}. Your folder now holds the current state with that work in it. Do your task again on top of it and keep the other change.`;
             giveBack({ status: "queued", summary: last, attempt: attempt - 1 });
             continue;
           }
-          redo = conflict;
-          const again = n < STUDIO_MAX_ATTEMPTS;
+          redo = conflict || Boolean(r.timedOut && r.diffStat?.empty !== true); // the retry is told where the set-aside work is
+          const again = n < maxAttempts;
           giveBack({ status: again ? "queued" : "failed", summary: last });
           if (!again) return { task, ok: false, status: "failed", summary: `Failed after ${n} attempts: ${last}`, workerId };
           n++;
@@ -809,9 +813,13 @@ export function createStudio({
           ctx.notes.push(`${pick.providerId} ran out of quota, so its work moved to another seat`);
           continue;
         }
-        if (r.text) { try { store.addMessage(dept.threadId, { role: "worker", text: r.text, meta: { studio: true, lead: true, jobId: ctx.id, providerId: pick.providerId, model: pick.model }, usage: r.usage }); } catch { /* history only */ } }
+        // v2.8.3 (WRK-24): half an answer never enters the history; the line that replaces it keeps the reason and the usage
+        const said = r.stalled || r.timedOut ? `The Lead did not finish (${oneLine(r.error || "stalled", 300)}). The partial answer was not kept.` : r.text;
+        if (r.text) { try { store.addMessage(dept.threadId, { role: "worker", text: said, meta: { studio: true, lead: true, jobId: ctx.id, providerId: pick.providerId, model: pick.model }, usage: r.usage }); } catch { /* history only */ } }
         if (halted(ctx) || (r.stopped && noMore(ctx))) return { ok: false, halted: true };
         if (r.held || (r.blocked && !r.directiveBlocked && NOT_NOW.test(String(r.error || "")))) { parkJob(ctx, r.error || "nothing new starts right now"); return { ok: false, halted: true }; }
+        // v2.8.3 (WRK-24): half an answer is not a plan or a report
+        if (r.stalled || r.timedOut) return { ok: false, error: r.error || "the Lead stalled" };
         if (!r.ok && !r.text) return { ok: false, error: r.error || "the Lead did not answer" };
         return { ok: true, ...parseLeadReply(r.text) };
       } finally { room.reservation.release(); for (const id of ids) ctx.queued.delete(id); }
@@ -1506,6 +1514,12 @@ function pickSeats(state, { critic = false } = {}) {
   return { worker: w.provider, critic: c.provider };
 }
 
+/** What the climb engine is told about a bee's run. After a hang the advice is only useful whole, so it is never clipped. */
+export function climbWorkerResult(r) {
+  const summary = oneLine(r.text || r.error, 500);
+  return r.ok ? { ok: true, summary } : { ok: false, summary, error: r.timedOut ? hungRunFeedback(r) : oneLine(r.error || "the worker failed", 500) };
+}
+
 /**
  * 🍯 Honey Climb service. A proposal is only a card: the climb starts from the user's own Arm click (HIL-01), always in
  * a worktree of its own.
@@ -1631,7 +1645,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
       });
       orHeld(r);
       usage(seats.worker, r);
-      return { ok: r.ok, summary: oneLine(r.text || r.error, 500), ...(r.ok ? {} : { error: oneLine(r.error || "the worker failed", 500) }) };
+      return climbWorkerResult(r);
     };
     const critic = seats.critic && (async ({ goal, reference, A, B, trackRun }) => {
       const dir = path.join(dataDir, "climbs", run.id, newId("critic")); fs.mkdirSync(dir, { recursive: true });
@@ -1906,7 +1920,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
         return { ok: false, summary: `Rejected: this cycle changed files the department does not own (${bad.slice(0, 5).map((b) => b.path).join(", ")}).` };
       }
       if (files.length) changes++;
-      return { ok: r.ok, summary: oneLine(r.text || r.error, 800) };
+      return { ok: r.ok, summary: r.timedOut ? hungRunFeedback(r) : oneLine(r.text || r.error, 800) }; // v2.8.3 (WRK-24)
     };
     const p = runBuzz({
       registry, cwd, runCycle, spec: run.spec, jobId: run.id, userInitiated: true, launchesPerCycle: 1, quotaPools: [seats.worker.id],

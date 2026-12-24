@@ -24,6 +24,7 @@ import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-or
 import { seatToCli } from "./cli_lock.mjs"; // v2.5.0: the ONE provider-seat -> CLI map (per-CLI skill summaries)
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
 import { NO_POPUP_REMINDER, NO_POPUP_RULES, QUEEN_NO_POPUP_RULE } from "./headless_rules.mjs"; // v2.8.2 (WRK-23)
+import { hungRunFeedback, runCeilingMs } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -66,7 +67,7 @@ export const MESSAGE_QUEUE_MAX = 20;
  */
 export const RESUME_FAILURE_RE = /no conversation found|session[^\n]{0,40}not found|not found[^\n]{0,40}session|could not (?:find|resume|load)[^\n]{0,40}(?:session|conversation|thread)|unknown (?:session|thread)|no such (?:session|thread)|thread[^\n]{0,20}not found|invalid session/i;
 export function looksLikeResumeFailure(res) {
-  if (!res || res.ok || res.stopped || res.stalled || res.blocked) return false; // v1.2.34: a stalled run is not a bad session id; a blocked one never started
+  if (!res || res.ok || res.stopped || res.stalled || res.timedOut || res.blocked) return false; // v1.2.34: a stalled run is not a bad session id; a blocked one never started
   // v2.5.0 (#11): a CLI that rejected the MODEL is never "retried fresh" — the same rejected model would run again
   if (res.unsupportedModel || looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return false;
   return !String(res.text || "").trim() || RESUME_FAILURE_RE.test(`${res.stderr || ""}\n${res.error || ""}\n${res.text || ""}`);
@@ -103,15 +104,18 @@ const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMED
 function failureText(res) {
   const event = (Array.isArray(res?.steps) ? res.steps : []).findLast((s) => s?.type === "error" && s.text)?.text || "";
   const own = [res?.error, event].filter(Boolean).join("\n");
-  return `${own}\n${res?.stderr || ""}\n${own.trim() || res?.stalled ? "" : String(res?.text || "").slice(-1000)}`;
+  return `${own}\n${res?.stderr || ""}\n${own.trim() || res?.stalled || res?.timedOut ? "" : String(res?.text || "").slice(-1000)}`;
 }
 
 /**
  * v2.1.1: Explicit failure classification (never lumps quota limits, stalls, spawn blips, and logic errors together).
- * Returns "quota" | "stall" | "spawn_error" | "error" | null (when ok / stopped / blocked).
+ * Returns "timeout" | "quota" | "stall" | "spawn_error" | "error" | null (when ok / stopped / blocked).
+ * v2.8.3 (WRK-24) "timeout": a watchdog ended a run that polled a hung command or ran past its ceiling. The script is at
+ * fault, not the provider, so it is judged first: whatever the output says, it is never a quota or launch failure.
  */
 export function classifyWorkerFailure(res) {
   if (!res || res.ok || res.stopped || res.userStopped || res.blocked) return null;
+  if (res.timedOut === true || res.stallKind === "poll" || res.stallKind === "deadline") return "timeout";
   if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return "quota";
   const hay = failureText(res);
   if (RETRYABLE_RATE_LIMIT_RE.test(hay)) return "quota";
@@ -148,7 +152,7 @@ export function quotaCooldownMs(res, nowMs = Date.now()) {
 
 export function isRetryableWorkerFailure(res) {
   const kind = classifyWorkerFailure(res);
-  return kind === "quota" || kind === "stall" || kind === "spawn_error";
+  return kind === "quota" || kind === "stall" || kind === "spawn_error" || kind === "timeout";
 }
 
 /** v1.3.0: accumulate token & cost usage across retries, failovers, and steer relaunches (never overwrite attempt 1). */
@@ -242,13 +246,13 @@ const beeModel = (item, pick) => {
 const wasDenied = (res) => Boolean(res && !res.ok && Array.isArray(res.deniedActions) && res.deniedActions.length);
 /** v1.2.34: a Queen run the user cannot rely on: blank, gone silent, or aborted by a denied tool (never a user Stop). */
 export function isUnusableQueenReply(res) {
-  return Boolean(res) && !res.stopped && (!String(res.text || "").trim() || res.stalled === true || wasDenied(res));
+  return Boolean(res) && !res.stopped && (!String(res.text || "").trim() || res.stalled === true || res.timedOut === true || wasDenied(res));
 }
 /** v1.2.34: plain-English reason, e.g. "returned an empty reply (tool permission denied: Bash)". */
 export function queenFailureReason(res) {
   const what = String(res?.text || "").trim() ? "did not finish its reply" : "returned an empty reply";
   if (wasDenied(res)) return `${what} (tool permission denied: ${[...new Set(res.deniedActions.map((d) => oneLine((typeof d === "string" ? d : d?.display_name || d?.action) || "tool", 40)))].join(", ")})`;
-  if (res?.stalled) return `${what} (${res.error || "stalled: no output"})`;
+  if (res?.stalled || res?.timedOut) return `${what} (${res.error || "stalled: no output"})`;
   const err = res?.ok ? "" : oneLine(res?.error || String(res?.stderr || "").trim().slice(-300), 200);
   return err ? `failed (${err})` : what;
 }
@@ -1984,7 +1988,7 @@ export class Orchestrator {
    */
   noteAuthFailure(provider, res) {
     try {
-      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped) return false;
+      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped || res.timedOut) return false; // v2.8.3: a hung script is no sign-in problem
       const text = `${res.error || ""}\n${res.stderr || ""}`;
       if (!looksLikeAuthError(text)) return false;
       this.onAuthError({ cli: provider.cli, providerId: provider.id });
@@ -2013,6 +2017,7 @@ export class Orchestrator {
     }
     const safety = this.store.getSafety?.() || {};
     const stallTimeoutMs = (Number(role === "queen" ? safety.queenStallSec : safety.workerStallSec) || 0) * 1000; // v1.2.34 (0 = off)
+    const maxRunMs = runCeilingMs(role, safety, { heavy }); // v2.8.3 (WRK-24): counted by the runner from the real start; none for Direct chat
     if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, true);
     if (role === "worker" || role === "climb" || role === "buzz") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
@@ -2065,7 +2070,7 @@ export class Orchestrator {
         const permCheck = readOnly ? null : (typeof checkPermission === "function" ? checkPermission : this.writablePermissionCheck(threadId, role));
         handle = this.runners.startRun({
           ...(permCheck ? { checkPermission: permCheck } : {}),
-          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, maxRunMs, ...(role === "direct" ? { pollStallMs: 0 } : {}), ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
           ...(workerId ? { browserTabKey: `bee:${workerId}` } : {}), // v2.4.2 (BRW-07): each bee drives its OWN agent tab
@@ -2105,7 +2110,7 @@ export class Orchestrator {
       streamEnded = true; flushText(); // v1.2.26 audit R2: release the scrubber's held tail at stream end
       // Never persist / review a secret a worker happened to print (e.g. a stored Anthropic API key).
       res = { ...res };
-      for (const k of ["text", "error", "stderr"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
+      for (const k of ["text", "error", "stderr", "lastTool"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.noteAuthFailure(provider, res);
@@ -2144,7 +2149,7 @@ export class Orchestrator {
    * v2.8.0: a bee or Lead writes about code, so its answer text (`prose`) never counts: only the CLI's error and stderr do.
    */
   noteUnsupportedModel({ provider, model, explicit = false, tiered = false, prose = !tiered, res, threadId = null } = {}) {
-    if (!res || res.ok || res.stopped || !provider?.id || typeof model !== "string" || !model || explicit) return null;
+    if (!res || res.ok || res.stopped || res.timedOut || !provider?.id || typeof model !== "string" || !model || explicit) return null;
     const source = provider.modelSource || provider.modelResolution?.source || null;
     if (!tiered && (source !== "latest" || (provider.model || "") !== model)) return null; // v2.8.0: tiered = the model Hivemind chose for the task
     if (!looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${prose ? String(res.text || "").slice(-2000) : ""}`)) return null;
@@ -2184,7 +2189,7 @@ export class Orchestrator {
   noteRunAccount(runAccount, res) {
     if (!runAccount?.account?.id || typeof runAccount.pool?.noteUsage !== "function") return;
     const text = `${res?.error || ""}\n${String(res?.stderr || "").slice(-4000)}`;
-    const limited = !res?.ok && /rate.?limit|usage limit|quota (?:exceeded|exhausted|reached)|resource_exhausted|too many requests|\b429\b/i.test(text);
+    const limited = !res?.ok && !res?.timedOut && /rate.?limit|usage limit|quota (?:exceeded|exhausted|reached)|resource_exhausted|too many requests|\b429\b/i.test(text);
     try { runAccount.pool.noteUsage(runAccount.account.id, { limited }); } catch { /* removed meanwhile */ }
   }
 
@@ -2338,7 +2343,7 @@ export class Orchestrator {
       if (threadId) this.store.addMessage(threadId, { role: "system", text: `${who} ${why}. The reply below may be incomplete.`, meta: { queenIncomplete: true } });
       return out;
     }
-    const plainFailure = !out.ok && !out.stalled && !wasDenied(out);
+    const plainFailure = !out.ok && !out.stalled && !out.timedOut && !wasDenied(out);
     return { ...out, ok: false, text: "", error: plainFailure ? (out.error || why) : `${who} ${why}. Please send your message again, or pick another model in Settings.` };
   }
 
@@ -2894,14 +2899,16 @@ export class Orchestrator {
         // - "stall" / "spawn_error": retry ONCE on the SAME provider first (if still eligible & non-SAVE),
         //   only failing over to #2 if the same-provider retry also fails.
         // - "quota": switch immediately to the next eligible non-SAVE provider.
+        // - "timeout" (v2.8.3, WRK-24): one corrective retry on the SAME provider, never a failover: the script hung, not the model.
         // - "error": do not retry or switch models — report back to Queen Bee.
         // v2.6.0: Studio counts and repeats its own attempts, so this second retry layer stays out of the way
         const canAutoRecover = () => !item.studio && !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
-        let retryAttempt = 0;
+        let retryAttempt = 0; let keptAttempt = null; // v2.8.3: the failed attempt's own worktree, when it holds edits
         const resetAttemptWorktree = async () => {
           if (!worktree || worktree.reused || !this.worktrees || !project?.path) return true;
           const prevWt = worktree;
           const cl = await cleanupWorktree();
+          keptAttempt = cl?.removed ? null : prevWt;
           // v2.2.1 (WRK-10 / WRK-11): if the failed attempt already produced edits, preserve its worktree under its
           // existing branch and isolate the retry in a fresh branch id; if creation fails, refuse main-tree fallback.
           retryAttempt++;
@@ -2917,7 +2924,7 @@ export class Orchestrator {
           return true;
         };
         const failureKind = classifyWorkerFailure(res);
-        if ((failureKind === "stall" || failureKind === "spawn_error") && canAutoRecover()) {
+        if ((failureKind === "stall" || failureKind === "timeout" || failureKind === "spawn_error") && canAutoRecover()) {
           const sameProv = this.store.state?.providers?.find((p) => p.id === pick.providerId);
           const sameStillEligible = !sameProv || (sameProv.prio !== "save" && sameProv.enabled !== false && sameProv.available !== false);
           if (sameStillEligible) {
@@ -2925,7 +2932,9 @@ export class Orchestrator {
             const prevUsage = res.usage;
             const wtReady = await resetAttemptWorktree();
             if (wtReady && canAutoRecover()) {
-            const retryItem = failureKind === "stall"
+            const retryItem = failureKind === "timeout"
+              ? { ...item, task: `${item.task || ""}\n\n[Retry note: ${hungRunFeedback(res, keptAttempt ? `They are kept in the worktree ${keptAttempt.path} (branch ${keptAttempt.branch}); you start in a fresh one, so copy over what is good.` : "")}]` }
+              : failureKind === "stall"
               ? { ...item, task: `${item.task || ""}\n\n[Retry note: the previous attempt timed out after silence. Keep long commands/benchmarks in the foreground or print a brief progress line every ~2 minutes instead of waiting silently.]` }
               : item;
             this.emit("orchestrator", { threadId, phase: "worker_retry", workerId, providerId: pick.providerId, kind: failureKind, reason: retryReason });
@@ -2938,8 +2947,9 @@ export class Orchestrator {
           }
         }
         // Fail over to the next eligible non-SAVE provider on a real "quota" error, or if a same-provider retry still failed retryably.
+        // v2.8.3 (WRK-24): a hung script moves to no other model, however its one retry ended.
         const postRetryKind = classifyWorkerFailure(res);
-        if ((postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error") && canAutoRecover()) {
+        if (failureKind !== "timeout" && (postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error") && canAutoRecover()) {
           const tried = [pick.providerId];
           if (item.model !== undefined) item = { ...item, model: undefined }; // v2.8.0: a named model (Scout slot) belongs to the seat that just failed
           let nextPick = null;
@@ -3673,7 +3683,7 @@ export class Orchestrator {
   /** v1.2.34: a bee's output, plus its error when it stalled, was denied a tool or failed without any output. */
   resultText(r) {
     const text = String(r?.text || "").trim();
-    if (!r || r.ok || r.userStopped || !r.error || (text && !r.stalled && !wasDenied(r))) return text;
+    if (!r || r.ok || r.userStopped || !r.error || (text && !r.stalled && !r.timedOut && !wasDenied(r))) return text;
     return text ? `${text}\n\n(${r.error})` : String(r.error);
   }
 
@@ -3695,7 +3705,7 @@ export class Orchestrator {
       // the heading names the bee by its short name ("Fix bee 2"), never by its raw worker id; the id stays on its own
       // line because REVIEW_SCORES refer to the bee by it
       const name = r.name || this.store.getWorker?.(r.workerId)?.name || legacyBeeName({ id: r.workerId, taskType: r.item?.taskType });
-      const exitTag = r.code != null ? ` · exit ${r.code}` : (r.stalled ? " · stalled" : "");
+      const exitTag = r.code != null ? ` · exit ${r.code}` : (r.timedOut ? " · timed out" : r.stalled ? " · stalled" : "");
       const lines = [
         `### ${oneLine(name, 80)} · ${r.providerId || "none"} · ${r.blocked ? "BLOCKED" : (r.ok ? "ok" : (r.stopped ? "stopped" : "failed"))}${exitTag}`,
         `Worker id: ${oneLine(r.workerId, 120)}`,

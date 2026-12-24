@@ -11,6 +11,7 @@ import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden,
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
 import { ACCOUNT_ENV_VARS } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
+import { createAwakeClock, createPollClassifier, deadlineError, pollError, sleepGap, watchTick } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { seatToCli, CLI_DISPLAY_NAMES, CLI_WAIT_TIMEOUT_MS } from "./cli_lock.mjs"; // v2.5.0 shared per-CLI safety lock
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
@@ -134,6 +135,7 @@ export async function stopRun(runId, { confirm = false, confirmMs = 4000 } = {})
   const r = activeRuns.get(runId);
   if (!r) return { runId, ok: false, error: "not running" };
   r.stopped = true;
+  r.cancelWatchdogs?.(); // v2.8.3 (WRK-24): the user's Stop owns this kill from here on
   if (r.abort) {
     // v2.5.0 (#5): abort() is synchronous and every queued launch re-checks signal.aborted / rec.stopped in the SAME
     // tick as spawn(), so once this returns no queued launch of this run can still start a process.
@@ -176,6 +178,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
   workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
+  workerMaxSec: 1800, queenMaxSec: 900, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off); same values in state_store.mjs
 });
 let safety = { ...DEFAULT_SAFETY };
 // Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
@@ -358,9 +361,41 @@ const STALL_SLEEP_GRACE_MS = 30_000;
  * v1.2.34 stallTimeoutMs (0 = off): no stdout / stderr for that long -> the process tree is killed and `done` resolves at
  * once with { stalled: true, error: "stalled: no output for <N>s" }, so the run, the Claude gate and the worker slot are
  * released immediately. Every output chunk restarts the timer.
+ * v2.8.3 (WRK-24) two more watchdogs, independent of that one, whichever fires first wins; both count awake time only:
+ * - pollStallMs (default 2x stallTimeoutMs, at least 10 min; off when that is off): the caller reports what the output
+ *   means with markPoll() / markProgress(); pollStreakMin polls in a row spanning that long -> stallKind "poll".
+ * - maxRunMs (default 0 = none, so callers with their own timeout inherit nothing): counted from this spawn -> "deadline".
+ * Both resolve { stalled: true, timedOut: true, stallKind }; silence keeps timedOut: false with stallKind "silence".
+ * killConfirmed (watchdog kills only): false = the process never reported its exit, so it may still be running.
  * Zero-flash: npm `.cmd` Node shims are launched as `node <script>` directly (cmd.exe never spawned); other batch
  * files fall back to cmd.exe /d /s /c with strict argument quoting. windowsHide is always on.
  */
+/** v2.8.3: a bee that only polls a running command is stopped after this long at the earliest (else 2x its silence limit). */
+export const POLL_STALL_MIN_MS = 600_000;
+/** v2.8.3: after a kill, how long to wait for the process to really be gone before the tree is killed once more. */
+const KILL_EXIT_WAIT_MS = 2000;
+/** v2.8.3: the longest one tree kill may take before the exit is awaited anyway (killProcessTree gives up after 5 s). */
+const KILL_CALL_MAX_MS = 8000;
+/**
+ * v2.8.3 (WRK-24): kill a child's process tree and wait for its real exit; a second try when the exit did not come.
+ * Resolves true = the process is gone, false = it never said so (bounded: a process that refuses to die holds nobody up).
+ * An "error" event is no exit: Node also emits it when a kill FAILED. It only counts for a program that never started.
+ */
+export function treeKiller(child, { killTree = killProcessTree, waitMs = KILL_EXIT_WAIT_MS, killMs = KILL_CALL_MAX_MS } = {}) {
+  const exited = new Promise((r) => { child.once("exit", () => r(true)); child.once("error", () => { if (!child.pid) r(true); }); });
+  const within = async (p, ms) => {
+    let timer;
+    try { return await Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(false), ms); })]); } finally { clearTimeout(timer); }
+  };
+  return async () => {
+    for (let n = 0; n < 2; n++) {
+      try { await within(killTree(child.pid), killMs); } catch { /* best effort */ }
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      if (await within(exited, waitMs)) return true;
+    }
+    return false;
+  };
+}
 /** v1.3.33: max times an actively working (CPU/I/O) silent process tree may extend its stall window (10x total = 60m at 360s). */
 export const STALL_MAX_EXTENSIONS = 9;
 const STALL_ACTIVITY_MIN_MS = 10_000;
@@ -402,7 +437,7 @@ export async function sampleProcessTreeActivity(rootPid, { execImpl = execHidden
   }
 }
 
-export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null, exitDrainMs = 1500, resultGraceMs = 4000 } = {}) {
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null, exitDrainMs = 1500, resultGraceMs = 4000, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, now = Date.now } = {}) {
   // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
   // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
@@ -422,9 +457,30 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   let exitTimer = null; let resultTimer = null; let childExited = false;
   const drainMs = Number.isFinite(exitDrainMs) && exitDrainMs >= 0 ? exitDrainMs : 1500;
   const resGraceMs = Number.isFinite(resultGraceMs) && resultGraceMs >= 0 ? resultGraceMs : 4000;
+  // v2.8.3 (WRK-24): passive-poll streak + hard run ceiling, both in awake time that starts now, at the real spawn
+  const maxMs = Number.isFinite(maxRunMs) && maxRunMs > 0 ? maxRunMs : 0;
+  const pollMs = Number.isFinite(pollStallMs) && pollStallMs >= 0 ? pollStallMs : (stallMs ? Math.max(2 * stallMs, POLL_STALL_MIN_MS) : 0);
+  const tick = watchTick(Math.min(maxMs || Infinity, pollMs || Infinity), watchTickMs);
+  const awake = createAwakeClock({ now, sleepGapMs: sleepGap(tick) });
+  let watchTimer = null; let pollStreak = 0; let pollSince = 0; let pollDue = 0; let inChunk = false;
+  /** Is this run already over, being ended, or owned by someone else? Checked before a watchdog kills and after every await. */
+  const finished = () => settled || killing || childExited || Boolean(resultTimer) || rec.stopped;
+  const cancelWatchdogs = () => { clearTimeout(stallTimer); clearInterval(watchTimer); };
+  rec.cancelWatchdogs = cancelWatchdogs;
+  let terminateRun = async () => false;
+  const killIfPolling = () => { if (pollDue) void terminateRun("poll", pollError(pollDue)); };
+  const markProgress = () => { pollStreak = 0; pollDue = 0; };
+  const markPoll = () => {
+    if (!pollMs || finished()) return;
+    const at = awake.read();
+    if (!pollStreak) pollSince = at;
+    pollStreak++;
+    if (pollStreak >= pollStreakMin && at - pollSince >= pollMs) pollDue = at - pollSince;
+    if (!inChunk) killIfPolling(); // inside a chunk: read it to the end first, its result or progress may be right behind
+  };
   const alive = ({ resetExtensions = false } = {}) => {
     if (resetExtensions) stallExtensions = 0;
-    if (!stallMs || settled || killing || childExited) return;
+    if (!stallMs || finished()) return;
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
   };
@@ -435,26 +491,47 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     alive({ resetExtensions: true });
     buf += chunk;
     let i;
-    while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
+    inChunk = true;
+    try {
+      while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
+    } finally { inChunk = false; }
+    killIfPolling();
   });
   child.stderr.on("data", (c) => { if (settled || killing) return; alive({ resetExtensions: true }); onStderr?.(c); });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
   if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
   let markResult = () => {};
   const done = new Promise((resolve) => {
-    const fin = (code, signal, error, stalled = false) => {
+    const fin = (code, signal, error, stallKind = null, killConfirmed = true) => {
       if (settled) return; settled = true;
-      clearTimeout(stallTimer);
+      cancelWatchdogs();
       clearTimeout(exitTimer);
       clearTimeout(resultTimer);
       if (buf) { onLine?.(buf); buf = ""; }
       activeRuns.delete(runId); changed();
-      resolve({ code, signal, stopped: rec.stopped, error, ...(stalled ? { stalled: true } : {}) });
+      const kind = rec.stopped ? null : stallKind; // a Stop that arrives while a watchdog already kills is still the user's Stop
+      resolve({ code, signal, stopped: rec.stopped, error: stallKind && !kind ? undefined : error, ...(kind ? { stalled: true, killConfirmed } : {}), timedOut: kind === "poll" || kind === "deadline", stallKind: kind });
+    };
+    // v1.3.0: the full process tree is gone BEFORE fin() releases worker slots & the Claude gate, so a dying child can never
+    // keep writing files while the next bee starts.
+    const killTree = treeKiller(child);
+    // v2.8.3 (WRK-24): the ONE way a watchdog ends a run. The claim is synchronous, so of several watchdogs, a result, an
+    // exit and a Stop only the first one acts, and nothing is killed or settled twice.
+    terminateRun = async (stallKind, error) => {
+      if (finished()) return false;
+      killing = true;
+      cancelWatchdogs();
+      clearTimeout(exitTimer);
+      rec.stalled = true;
+      const gone = await killTree();
+      try { child.stdout?.destroy(); } catch { /* ignore */ }
+      try { child.stderr?.destroy(); } catch { /* ignore */ }
+      fin(null, null, gone ? error : `${error}; its process may still be running`, stallKind, gone);
+      return true;
     };
     onStall = async () => {
-      if (settled || killing || childExited) return;
+      if (finished()) return;
       if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) { alive(); return; }
-      if (rec.stopped) { alive(); return; } // the user's Stop already owns this kill
       // v1.3.33: before killing a silent CLI, check whether its process tree is actually doing CPU/disk I/O
       // (e.g. a quiet multi-drive scan or long build). Only runs for real timeouts (>= 10s) or injected checkActivity.
       const probe = typeof checkActivity === "function" ? checkActivity : (stallMs >= STALL_ACTIVITY_MIN_MS ? sampleProcessTreeActivity : null);
@@ -462,7 +539,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
         const dueBeforeProbe = stallDueAt;
         let busy = false;
         try { busy = Boolean(await probe(child.pid)); } catch { busy = false; }
-        if (settled || killing || childExited || rec.stopped || stallDueAt !== dueBeforeProbe) return;
+        if (finished() || stallDueAt !== dueBeforeProbe) return;
         if (busy) {
           stallExtensions++;
           try { onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) }); } catch { /* ignore */ }
@@ -470,42 +547,40 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
           return;
         }
       }
-      killing = true;
-      clearTimeout(stallTimer);
-      clearTimeout(exitTimer);
-      clearTimeout(resultTimer);
-      rec.stalled = true;
-      // v1.3.0: await the full process-tree kill BEFORE calling fin() / releasing worker slots & Claude gate,
-      // so a dying child can never keep writing files while the next bee starts.
-      try { await killProcessTree(child.pid); } catch { /* best effort */ }
-      try { child.kill("SIGKILL"); } catch { /* already gone */ }
-      fin(null, null, `stalled: no output for ${Math.round(stallMs / 100) / 10}s`, true);
+      await terminateRun("silence", `stalled: no output for ${Math.round(stallMs / 100) / 10}s`);
     };
+    if (maxMs || pollMs) {
+      watchTimer = setInterval(() => {
+        // setImmediate: output that already arrived (the final result) is read before the run is ended
+        if (awake.read() >= maxMs && maxMs) setImmediate(() => void terminateRun("deadline", deadlineError(maxMs)));
+      }, tick);
+      watchTimer.unref?.();
+    }
     // v2.1.1: if the CLI emits its final structured `result` event but never exits (e.g. waiting on a detached
     // background grandchild or inherited stdout/stderr handle), finish cleanly after `resGraceMs` instead of
     // hanging for 360 s and falsely failing as `stalled`.
     markResult = () => {
       if (settled || killing || childExited || resultTimer || resGraceMs <= 0) return;
+      cancelWatchdogs();
       resultTimer = setTimeout(async () => {
         if (settled || killing || childExited) return;
         killing = true;
-        clearTimeout(stallTimer);
         clearTimeout(exitTimer);
-        try { await killProcessTree(child.pid); } catch { /* best effort */ }
-        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        await killTree();
         try { child.stdout?.destroy(); } catch { /* ignore */ }
         try { child.stderr?.destroy(); } catch { /* ignore */ }
         fin(0, null);
       }, resGraceMs);
     };
     alive();
-    child.on("error", (e) => { if (!killing) fin(null, null, e.message); });
+    // v2.8.3: once it started, an error event means a failed kill, not an end; its exit / close events still end the run
+    child.on("error", (e) => { if (!killing && !child.pid) fin(null, null, e.message); });
     // v2.1.1: once the CLI process itself exits, cancel the stall watchdog immediately and drain stdout/stderr
     // for at most `drainMs` — a leftover background grandchild holding an inherited pipe must never hang
     // `child.on("close")` until the stall watchdog falsely marks completed work as stalled.
     child.on("exit", (code, signal) => {
       childExited = true;
-      clearTimeout(stallTimer);
+      cancelWatchdogs();
       clearTimeout(resultTimer);
       if (settled || killing) return;
       if (drainMs <= 0) {
@@ -523,7 +598,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     });
     child.on("close", (code, signal) => { if (!killing) fin(code, signal); });
   });
-  return { runId, pid: child.pid, child, done, markResult };
+  return { runId, pid: child.pid, child, done, markResult, markPoll, markProgress };
 }
 
 // ---------------------------------------------------------------- arg builders
@@ -871,6 +946,7 @@ export const ALIVE_EVENT_MS = 5_000;
 
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
+  const polls = createPollClassifier(); let signal = null; // v2.8.3 (WRK-24): what the last line means for the passive-poll streak
   const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
   let lastCallWindow = 0; // v1.2.13 / v2.1.7: context window of the newest top-level model call (Claude assistant / Codex last_token_usage)
   let codexToolCalls = 0; // v2.1.7: Codex turn.completed usage sums across all tool steps; track steps to flag cumulative totals
@@ -928,11 +1004,13 @@ export function createStreamParser(kind) {
     return result != null ? result : texts.join(kind === "agy" ? "" : "\n\n");
   };
   const push = (line) => {
+    signal = null;
     const s = String(line).trim();
     if (!s) return [];
     let ev;
     try { ev = JSON.parse(s); } catch { steps.push({ type: "raw", text: s }); texts.push(s); return [{ type: "raw", text: s }]; }
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) return [];
+    signal = polls.classify(ev); // on the raw event: agyTools below drops repeated updates of one step
     const out = [];
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
     if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }
@@ -1003,6 +1081,8 @@ export function createStreamParser(kind) {
   };
   return {
     push,
+    signal: () => signal, // "poll" | "progress" | null for the line pushed last
+    lastTool: () => polls.lastTool(),
     finish: () => ({ text: finalText(), steps, sessionId, isError, rateLimits, usage, error, deniedActions }),
   };
 }
@@ -1012,7 +1092,7 @@ export function createStreamParser(kind) {
 /** Default startup grace before the first token from a cold-loading local model (ms). */
 export const LOCAL_FIRST_TOKEN_GRACE_MS = 180_000;
 
-export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null } = {}) {
+export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null, maxRunMs = 0, watchTickMs = null, now = Date.now } = {}) {
   const base = String(baseUrl).replace(/\/+$/, "");
   const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: String(prompt || "") }];
   const isOllama = localKind === "ollama";
@@ -1037,11 +1117,35 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     stallTimer.unref?.();
   };
   if (firstMs) arm(firstMs);
+  // v2.8.3 (WRK-24): hard ceiling in awake time from this request on (never the wait for a slot). Only this request is
+  // aborted; the shared Ollama / LM Studio server keeps running. The cold-start grace above counts toward it.
+  const maxMs = Number.isFinite(maxRunMs) && maxRunMs > 0 ? maxRunMs : 0;
+  let watchTimer = null; let timedOut = false;
+  if (maxMs) {
+    const tick = watchTick(maxMs, watchTickMs); const awake = createAwakeClock({ now, sleepGapMs: sleepGap(tick) });
+    watchTimer = setInterval(() => {
+      if (awake.read() < maxMs || inner.signal.aborted) return;
+      timedOut = true;
+      inner.abort(new Error(deadlineError(maxMs)));
+    }, tick);
+    watchTimer.unref?.();
+  }
+  /** Wait for p, but not past an abort: a server or a stream that ignores the signal cannot hold the local slot. */
+  const orAborted = async (p) => {
+    if (!stallMs && !maxMs && !signal) return p;
+    let onAbort;
+    const aborted = new Promise((_, rej) => {
+      if (inner.signal.aborted) return rej(inner.signal.reason || new Error("aborted"));
+      onAbort = () => rej(inner.signal.reason || new Error("aborted"));
+      inner.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try { return await Promise.race([p, aborted]); } finally { if (onAbort) inner.signal.removeEventListener("abort", onAbort); }
+  };
   try {
-    const res = await fetchImpl(url, {
+    const res = await orAborted(fetchImpl(url, {
       method: "POST", signal: inner.signal, headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, messages, stream: true }),
-    });
+    }));
     if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
     const dec = new TextDecoder(); let buf = ""; let text = ""; const steps = [];
     const handle = (line) => {
@@ -1054,19 +1158,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     };
     const iter = res.body[Symbol.asyncIterator]();
     for (;;) {
-      let next;
-      if (stallMs) {
-        let onAbort;
-        const aborted = new Promise((_, rej) => {
-          if (inner.signal.aborted) return rej(inner.signal.reason || new Error("aborted"));
-          onAbort = () => rej(inner.signal.reason || new Error("aborted"));
-          inner.signal.addEventListener("abort", onAbort, { once: true });
-        });
-        try { next = await Promise.race([iter.next(), aborted]); }
-        finally { if (onAbort) inner.signal.removeEventListener("abort", onAbort); }
-      } else {
-        next = await iter.next();
-      }
+      const next = await orAborted(iter.next());
       if (next.done) break;
       if (!gotFirstChunk) gotFirstChunk = true;
       if (stallMs) arm(stallMs);
@@ -1078,12 +1170,14 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     steps.push({ type: "result", text });
     return { text, steps };
   } catch (e) {
+    if (timedOut && !signal?.aborted) throw Object.assign(new Error(deadlineError(maxMs)), { stalled: true, timedOut: true, stallKind: "deadline" });
     if (stalled && !signal?.aborted) {
-      throw Object.assign(new Error(`stalled: no output for ${Math.round(stalledWaitMs / 100) / 10}s`), { stalled: true });
+      throw Object.assign(new Error(`stalled: no output for ${Math.round(stalledWaitMs / 100) / 10}s`), { stalled: true, stallKind: "silence" });
     }
     throw e;
   } finally {
     clearTimeout(stallTimer);
+    clearInterval(watchTimer);
     if (signal) signal.removeEventListener("abort", onParentAbort);
   }
 }
@@ -1115,8 +1209,11 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * Start a run for a provider. Returns { runId, pid, promise } where promise resolves to
  * { ok, code, stopped, text (full, untruncated), steps, sessionId, stderr, providerId, model, stalled?, deniedActions? }.
  * v1.2.34 stallTimeoutMs: silence watchdog for CLI runs (see spawnTracked; 0 = off).
+ * v2.8.3 (WRK-24) maxRunMs / pollStallMs: the two other watchdogs. Their clock starts at the real spawn or request, never
+ * while the run waits for a slot, the Claude cooldown or a CLI update. A stopped-by-watchdog run also has
+ * { timedOut, stallKind: "silence" | "poll" | "deadline", lastTool? }.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1137,11 +1234,11 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
       async (release) => {
         try {
           rec.kind = "local"; changed();
-          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs });
-          return { ok: true, code: 0, stopped: false, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
+          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, watchTickMs });
+          return { ok: true, code: 0, stopped: false, timedOut: false, stallKind: null, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
           const isStalled = Boolean(e?.stalled) && !abort.signal.aborted;
-          return { ok: false, code: null, stopped: abort.signal.aborted, ...(isStalled ? { stalled: true } : {}), text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
+          return { ok: false, code: null, stopped: abort.signal.aborted, ...(isStalled ? { stalled: true } : {}), timedOut: isStalled && e.timedOut === true, stallKind: isStalled ? e.stallKind || "silence" : null, text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
         } finally { release(); }
       },
       () => ({ ok: false, code: null, stopped: true, text: "", steps: [], error: "cancelled while queued", providerId: provider.id, model: m }),
@@ -1168,11 +1265,13 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   const spawnNow = (runId) => {
     let handle = null; let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, args, {
-      cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs,
+      cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs, maxRunMs, pollStallMs, pollStreakMin, watchTickMs,
       onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
       onLine: (line) => {
         if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
         const evs = parser.push(line);
+        const signal = parser.signal(); // v2.8.3 (WRK-24): a poll repeats without an event of its own, so this never looks at evs
+        if (signal === "poll") handle?.markPoll?.(); else if (signal === "progress") handle?.markProgress?.();
         // v2.6.2: tool progress, tool results and thinking deltas carry no event of their own (agy streams many): a rare
         // "alive" keeps the bee's last activity honest instead of flagging a busy bee as stalled
         if (evs.length) lastEventAt = Date.now();
@@ -1186,10 +1285,10 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     });
     return handle;
   };
-  const finish = ({ code, stopped, error, stalled, permissionDowngraded }) => {
+  const finish = ({ code, stopped, error, stalled, timedOut = false, stallKind = null, killConfirmed = true, permissionDowngraded }) => {
     cleanupPrompt(); browser.revoke();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
-    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
+    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true, killConfirmed } : {}), timedOut, stallKind, ...(stalled && parser.lastTool() ? { lastTool: parser.lastTool() } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
   const runCli = runCliOf(provider);

@@ -123,7 +123,7 @@ export const OPTIONS_TREE = Object.freeze([
       Object.freeze({
         id: "sub_safety", label: "Safety & Limits", children: Object.freeze([ // v2.4 Wave C3: focused sub-pages
           Object.freeze({ id: "safety::approvals", sec: "safety", label: "Permission Modes & Approvals", keywords: "permissions default conversation turbo request review read-only approvals anthropic api key mode prefer safe pools loops agent browser sites downloads allow always reset" }),
-          Object.freeze({ id: "safety::workers", sec: "safety", label: "Concurrency, Worktrees & Caps", keywords: "account safety claude concurrency cooldown parallel workers local model hang watchdog stall isolated git worktrees caps" }),
+          Object.freeze({ id: "safety::workers", sec: "safety", label: "Concurrency, Worktrees & Caps", keywords: "account safety claude concurrency cooldown parallel workers local model hang watchdog stall time limit ceiling isolated git worktrees caps" }),
         ]),
       }),
       Object.freeze({ id: "hardware", sec: "hardware", label: "Hardware & Anti-Lockup", keywords: "hardware anti-lockup ram cpu gpu vram limits" }),
@@ -195,6 +195,15 @@ export function settingsSearchIndex() {
     path: path.map((n) => n.label).join(" › "),
     keywords: [node.keywords || "", ...path.map((n) => n.label)].join(" ").trim(),
   }));
+}
+
+/**
+ * v2.8.3: the server moves a run ceiling into its range (10 -> 300). Show what was really saved in the draft and in its
+ * open number fields, except where the user typed something else while the save was running.
+ */
+export function applySavedSafety(draft, sent, saved, inputs = []) {
+  for (const k of Object.keys(sent)) if (saved && k in saved && draft[k] === sent[k]) draft[k] = saved[k];
+  for (const i of inputs) if (i.dataset.safety in sent && Number(i.value) !== draft[i.dataset.safety]) i.value = String(draft[i.dataset.safety]);
 }
 
 export function findOptionsLeaf(leafId) {
@@ -930,10 +939,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${num("claudeMaxConcurrent", "Claude CLI max concurrent", 1, 10, "1–10 · default 3 on consumer login")}
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
         </div></div>
-        <div class="set-sec" data-subpage="workers"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a silent stuck run automatically. 0 turns a watchdog off.</p>
+        <div class="set-sec" data-subpage="workers"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a stuck run automatically: one that goes silent, only waits on a hung command, or runs past its time limit. Time the PC sleeps does not count. Direct chats have no time limit. 0 turns a setting off.</p>
         <div class="grid2">
           ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360")}
           ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240")}
+          ${num("workerMaxSec", "Worker Time Limit (seconds)", 0, 14400, "0 = off, or 300–14400 · default 1800 · heavy bees get twice as long, 14400 (4 hours) at most")}
+          ${num("queenMaxSec", "Queen, Lead & Council Time Limit (seconds)", 0, 7200, "0 = off, or 180–7200 · default 900")}
         </div></div>
         <div class="set-sec" data-subpage="approvals"><h3>Permissions &amp; Approvals</h3>
         <div class="opt-card">
@@ -1632,7 +1643,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const msg = back.querySelector("[data-msg]");
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
-      await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety: draft.safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      const safety = { ...draft.safety };
+      const saved = await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      if (!draft) { onSaved?.(); return; } // closed while saving
+      applySavedSafety(draft.safety, safety, saved?.safety, back.querySelectorAll("[data-safety]"));
       initialDraftJson = JSON.stringify(draft);
       msg.textContent = "Saved"; msg.className = "set-msg ok";
       onSaved?.();

@@ -1252,6 +1252,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
   workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
+  workerMaxSec: 1800, queenMaxSec: 900, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off); same values in runners.mjs
 });
 
 /** Integer ranges for every numeric safety setting: [min, max]. */
@@ -1263,6 +1264,9 @@ export const SAFETY_RANGES = Object.freeze({
 /** v1.2.34 silence watchdog ranges (seconds): 0 = off, otherwise [min, max]. */
 export const STALL_RANGES = Object.freeze({ workerStallSec: [60, 3600], queenStallSec: [60, 1800] });
 
+/** v2.8.3 (WRK-24) hard run ceilings (seconds): 0 = off; any other number is moved into [min, max]. */
+export const RUN_CEILING_RANGES = Object.freeze({ workerMaxSec: [300, 14_400], queenMaxSec: [180, 7200] });
+
 const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 
 /** settings.localModel: "" = auto-pick, otherwise the exact local model name to use. */
@@ -1273,7 +1277,7 @@ export function normalizeLocalModel(v) {
   return s;
 }
 
-/** Validate + merge a safety patch. Throws on bad values (never silently clamps user input). */
+/** Validate + merge a safety patch. Throws on bad values (never silently clamps user input, except the run ceilings). */
 export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
   const out = { ...DEFAULT_SAFETY, ...base };
   if (patch && Object.hasOwn(patch, "defaultPermissionMode")) {
@@ -1301,6 +1305,13 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
     if (!(k in patch)) continue;
     if (patch[k] !== 0 && !intIn(patch[k], lo, hi)) throw new Error(`${k} must be 0 (off) or an integer from ${lo} to ${hi}`);
     out[k] = patch[k];
+  }
+  // v2.8.3: a run ceiling is clamped, not refused: the only wrong choice is one that ends healthy bees after seconds
+  for (const [k, [lo, hi]] of Object.entries(RUN_CEILING_RANGES)) {
+    if (!(k in patch)) continue;
+    const n = patch[k];
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw new Error(`${k} must be 0 (off) or a number of seconds from ${lo} to ${hi}`);
+    out[k] = n === 0 ? 0 : Math.min(hi, Math.max(lo, Math.round(n)));
   }
   for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask", "useGitWorktrees"]) {
     if (k in patch) {

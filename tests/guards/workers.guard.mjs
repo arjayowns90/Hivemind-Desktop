@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-23).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs"],
 };
 
 /** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
@@ -323,5 +323,43 @@ export async function run(ctx) {
   need(between(rules, "export const LEAD_NO_POPUP_RULE", "export const QUEEN_NO_POPUP_RULE").includes("a Honey Climb / Ever-Buzz check command"), `${RULES}: Leads must write the switches into check commands too`);
   need(/const HEADLESS = `--\$\{\["head", "less"\]\.join\(""\)\}`;/.test(rules), `${RULES}: HEADLESS must stay the real switch`);
   out.push(verdict("workers:headless-no-popups", pop));
+
+  // WRK-24 (v2.8.3): silence, passive-poll streak and hard ceiling; one idempotent kill; a hung run is retried once
+  const wd = []; const RUN = "server/runners.mjs"; const STORE = "server/state_store.mjs"; const WATCH = "server/run_watch.mjs";
+  const must = (ok, detail) => { if (!ok) wd.push(detail); };
+  const runners = stripJsComments(ctx.text(RUN) || ""); const store = stripJsComments(ctx.text(STORE) || "");
+  const safetyOf = (src) => between(src, "export const DEFAULT_SAFETY = Object.freeze({", "});").replace(/\s+/g, "");
+  for (const [rel, src] of [[RUN, runners], [STORE, store]]) for (const k of ["workerMaxSec", "queenMaxSec"]) must(new RegExp(`\\b${k}:[1-9]\\d+`).test(safetyOf(src)), `${rel}: DEFAULT_SAFETY must have ${k}, on by default`);
+  must(safetyOf(runners) === safetyOf(store), `${RUN} and ${STORE}: the two DEFAULT_SAFETY copies must be identical`);
+  must(/RUN_CEILING_RANGES = Object\.freeze\(\{ workerMaxSec: \[/.test(store) && /Object\.entries\(RUN_CEILING_RANGES\)/.test(between(store, "export function normalizeSafety(", "\n}\n")), `${STORE}: normalizeSafety() must validate both run ceilings`);
+  const spawnFn = between(runners, "export function spawnTracked(", "\nconst EFFORTS"); const localFn = between(runners, "export async function runLocal(", "\nconst ACCOUNT_ENV_NAMES"); const startFn = between(runners, "export function startRun(", "\nfunction redactArgs(");
+  must(/\bmaxRunMs = 0\b/.test(spawnFn), `${RUN}: spawnTracked() must default to no run ceiling`);
+  for (const kind of ["silence", "poll", "deadline"]) must(spawnFn.includes(`terminateRun("${kind}"`), `${RUN}: the ${kind} watchdog must end a run through terminateRun()`);
+  must(/terminateRun = async \(stallKind, error\) => \{\s*if \(finished\(\)\) return false;\s*killing = true;/.test(spawnFn), `${RUN}: terminateRun() must claim the run before its first await`);
+  must(/finished = \(\) => settled \|\| killing \|\| childExited \|\| Boolean\(resultTimer\) \|\| rec\.stopped;/.test(spawnFn), `${RUN}: a settled, ending, exited, answered or user-stopped run is no watchdog's business`);
+  must(/await probe\(child\.pid\)[^]{0,80}if \(finished\(\)/.test(spawnFn), `${RUN}: the silence watchdog must check again after its activity probe`);
+  must(/const gone = await killTree\(\);[^]*?fin\(null, null, [^\n]*, stallKind, gone\)/.test(spawnFn), `${RUN}: the process tree must be gone before the run settles, and an unconfirmed kill must be reported`);
+  must(/once\("error", \(\) => \{ if \(!child\.pid\) r\(true\); \}\)/.test(between(runners, "export function treeKiller(", "\n}\n")) && /on\("error", \(e\) => \{ if \(!killing && !child\.pid\) fin\(/.test(spawnFn), `${RUN}: an error event of a started process is a failed kill, never its exit`);
+  must(/markResult = \(\) => \{[^]{0,120}cancelWatchdogs\(\);/.test(spawnFn) && /childExited = true;\s*cancelWatchdogs\(\);/.test(spawnFn) && /r\.stopped = true;\s*r\.cancelWatchdogs\?\.\(\);/.test(runners), `${RUN}: a result, an exit and a Stop must cancel every watchdog`);
+  must(/return \{[^}]*\bmarkResult, markPoll, markProgress \}/.test(spawnFn), `${RUN}: the handle must offer markPoll() and markProgress()`);
+  for (const [name, fn] of [["spawnTracked", spawnFn], ["runLocal", localFn]]) must(/createAwakeClock\(\{ now, sleepGapMs: sleepGap\(tick\) \}\)/.test(fn) && /awake\.read\(\)/.test(fn) && !/setTimeout\([^;]*,\s*max(?:Run)?Ms\)/.test(fn), `${RUN}: ${name}() must count its ceiling in awake time`);
+  must(/timedOut = true;\s*inner\.abort\(/.test(localFn), `${RUN}: runLocal() must abort its own request at the ceiling`);
+  must((startFn.match(/\bstallTimeoutMs, (?:firstTokenGraceMs, )?maxRunMs, /g) || []).length === 2, `${RUN}: startRun() must pass maxRunMs to spawnTracked() and runLocal()`);
+  must(/if \(signal === "poll"\) handle\?\.markPoll\?\.\(\); else if \(signal === "progress"\) handle\?\.markProgress\?\.\(\);/.test(startFn), `${RUN}: every line must be reported as poll or progress`);
+  must(/signal = polls\.classify\(ev\);/.test(runners), `${RUN}: polls must be recognized on the raw event`);
+  must(/const finish = [^]{0,600}\btimedOut, stallKind,/.test(startFn), `${RUN}: finish() must forward timedOut and stallKind`);
+  must(/runCeilingMs\(role, safety, \{ heavy \}\)/.test(methodBody(code, "runProvider")) && /stallTimeoutMs, maxRunMs, \.\.\.\(role === "direct" \? \{ pollStallMs: 0 \} : \{\}\),/.test(methodBody(code, "runProvider")), `${ORCH}: runProvider() must pass the ceiling of its role, and no polling limit to a Direct chat`);
+  const cls = between(code, "export function classifyWorkerFailure(", "\n}\n");
+  must(cls.includes('return "timeout"') && cls.indexOf('return "timeout"') < cls.indexOf('return "quota"'), `${ORCH}: a hung run must be recognized before quota and other errors`);
+  const rw = methodBody(code, "runWorkers");
+  must(/failureKind === "timeout"\s*\? \{ \.\.\.item, task: [^\n]*hungRunFeedback\(res/.test(rw) && /if \(failureKind !== "timeout" && \(postRetryKind === "quota" \|\| postRetryKind === "stall" \|\| postRetryKind === "spawn_error"\) && canAutoRecover\(\)\)/.test(rw), `${ORCH}: a hung run gets one corrective retry on the same provider and never a failover`);
+  must(/if \(r\.stalled \|\| r\.timedOut\) return \{ ok: false,[^]*?parseLeadReply\(r\.text\)/.test(between(studio, "async function lead(", "function arbitrateShared(")), `${STUDIO}: a stalled or timed-out Lead must fail before its text is read`);
+  must(/STUDIO_TIMEOUT_ATTEMPTS = 2;/.test(studio) && /if \(r\.timedOut\) maxAttempts = STUDIO_TIMEOUT_ATTEMPTS;/.test(studio) && /n <= maxAttempts;/.test(studio), `${STUDIO}: a task that hung may be tried twice at most`);
+  for (const word of ["cap every loop with a max-iteration or elapsed-time counter that exits non-zero", "--quit-after <frames>"]) must(text.bees.includes(word), `${RULES}: bees must be told "${word}"`);
+  const watch = stripJsComments(ctx.text(WATCH) || "");
+  must(/if \(role === "direct"\) return 0;/.test(watch), `${WATCH}: Direct chat must have no run ceiling`);
+  must(/if \(ev\.type === "stream_event"\) return null;/.test(watch), `${WATCH}: Claude's streaming deltas must never count as polls`);
+  must(/\bmanage_task\b/.test(watch) && /if \(d > 0 && d <= sleepGapMs\) awake \+= d;/.test(watch), `${WATCH}: must know agy's manage_task polls and never count sleep as run time`);
+  out.push(verdict("workers:run-watchdogs", wd));
   return out;
 }

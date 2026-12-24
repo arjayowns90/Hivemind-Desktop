@@ -7,8 +7,9 @@ export const NO_POPUP_MARK = "NO POP-UPS / HEADLESS ONLY";
 /** The full rule: regular bees, Studio workers and Leads, Honey Climb and Ever-Buzz bees. */
 export const NO_POPUP_RULES = [
   `## ${NO_POPUP_MARK} (the user is working on this PC)`,
-  "- NEVER open a visible window (app, game, editor, browser, terminal) or steal focus for background work, imports, builds, renders or tests. Run every engine, 2D/3D tool, browser and test runner headless:",
+  "- NEVER open a visible window or steal focus for background work. Run every engine, 2D/3D tool, browser and test runner headless:",
   `- Godot: console binary with \`${HEADLESS}\` (the console binary alone still opens a window), plus \`--rendering-driver dummy\` when no GPU render is needed. Unreal: \`-NullRHI -unattended -nop4 -nosplash\`. Unity: \`-batchmode -nographics -quit\` (leave out \`-quit\` with \`-runTests\`). Blender: \`-b\` / \`--background\`. Browsers, Playwright, test runners: \`${HEADLESS}=new\` / headless mode. Electron: hidden window. Any other tool: its own headless, batch or offscreen mode.`,
+  "- Every engine or test script must end itself: cap every loop with a max-iteration or elapsed-time counter that exits non-zero. Godot: also `--quit-after <frames>` (one-frame check: `--quit`).", // v2.8.3 (WRK-24)
   "- Exception (human eyes / headed test): open a visible window only when the user explicitly asks to launch, play or preview it, or approves your request. If a test or GPU screenshot genuinely cannot be verified headless or needs the user's eyes or hands, use an offscreen render backend, or stop and ask first (\"Is it okay to launch a headed window for this next test?\" + what to check) and open it only after approval; never flash a window unasked.",
 ].join("\n");
 

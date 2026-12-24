@@ -2,6 +2,16 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.8.3
+
+**Hung Scripts Can No Longer Hold a Bee Forever**
+- **Time limit for every bee (`WRK-24`):** A bee is stopped after 30 minutes (60 for heavy work), and Queen Bee, a Lead or a council seat after 15. Before, a script with an endless loop could keep a bee busy without end. Time the PC sleeps or a bee waits in a queue does not count, and Direct chats have no limit.
+- **Waiting on a hung command is noticed sooner:** A bee that only keeps checking the same command, with nothing new to see, is stopped after 12 minutes by default. Before, each check counted as activity.
+- **One retry that knows what went wrong:** The same model tries once more. It is told which command hung, where the first attempt's work is and to look for the endless loop. A hung script never moves the work to another model.
+- **Scripts that end by themselves:** Bees are told to cap every loop in engine and test scripts, and to use `--quit-after` in Godot.
+- **Leads:** A department Lead that stalls halfway now fails with a clear reason. Before, half an answer could be read as its plan.
+- **Settings:** Both time limits are in Options, Account Safety Guards, Hang Watchdog. 0 turns one off.
+
 ## v2.8.2
 
 **No More Pop-Up Windows While You Work**
