@@ -207,26 +207,68 @@ const inside = (child, root, platform) => {
   return c === r || c.startsWith(r + path.sep) || (platform === "win32" && c.startsWith(`${r}/`));
 };
 
+// v2.8.1 worktree previews: bees and Studio departments work in <dataDir>/worktrees/<project>/<job>, and their links open
+// read-only in the Side Panel. Stricter than a project folder, because this is the one opening into Hivemind's own data
+// folder: git internals, credential folders and secret files stay blocked by name (templates like .env.example are fine).
+const WORKTREE_BLOCKED_FOLDERS = new Set([".git", ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".docker", ".gemini"]);
+const SECRET_FILE_RE = /^(?:\.envrc|.*\.env(?:\..+)?|.+\.(?:pem|key|p12|pfx|ppk|jks|keystore|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.(?:npmrc|netrc|pypirc|pgpass|htpasswd|git-credentials)|_netrc|\.?credentials(?:\.(?:json|ya?ml|toml|ini|xml|txt))?|\.?secrets?\.(?:json|ya?ml|toml|ini|txt)|client_secret.*\.json|service[-_]?account.*\.json|auth\.json)$/;
+const ENV_TEMPLATE_RE = /^.*\.env\.(?:example|sample|template)$/;
+/** True when any part of a path relative to worktrees/ is a git folder / file, a credential folder or a secret file. */
+const isBlockedWorktreePath = (rel) => rel.split(/[\\/]+/).some((seg) => {
+  const s = seg.replace(/[. ]+$/, "").toLowerCase(); // Windows ignores trailing dots / spaces
+  return WORKTREE_BLOCKED_FOLDERS.has(s) || (SECRET_FILE_RE.test(s) && !ENV_TEMPLATE_RE.test(s));
+});
+/** Is `abs` (as written, links not resolved) inside worktreesDir? */
+function inWorktrees(abs, worktreesDir, platform) {
+  if (!worktreesDir) return false;
+  const real = realOrNull(worktreesDir);
+  return inside(abs, worktreesDir, platform) || Boolean(real && inside(abs, real, platform));
+}
+/** Real path of worktreesDir, or 403 when it is missing or is itself a link / junction: it must be a real folder inside dataDir. */
+function realWorktreesDir(worktreesDir, platform) {
+  const wtLex = path.resolve(worktreesDir);
+  const real = realOrNull(wtLex); const parent = realOrNull(path.dirname(wtLex));
+  let isLink = true;
+  try { isLink = fs.lstatSync(wtLex).isSymbolicLink(); } catch { /* missing or unreadable: refuse */ }
+  if (isLink || !real || !parent || !inside(real, parent, platform) || inside(parent, real, platform)) throw httpError(403, "the worktrees folder is missing or redirected");
+  return real;
+}
+/**
+ * Real path of a readable file inside worktreesDir. Throws 403 when it (or a link in it) leaves the folder, is a secret, is
+ * not a regular file, or has a second hard link: that can be hivemind.db under a harmless name, and realpath cannot tell.
+ */
+function containedWorktreeFile(abs, worktreesDir, platform) {
+  const root = realWorktreesDir(worktreesDir, platform);
+  const sensitiveCheck = (p) => isBlockedWorktreePath(path.relative(inside(p, root, platform) ? root : worktreesDir, p));
+  const real = assertContainedReadableFile(abs, { allowedRoots: [worktreesDir], sensitiveCheck, platform });
+  let st;
+  try { st = fs.statSync(real); } catch { throw httpError(404, "file or folder not found"); }
+  if (!st.isFile() || st.nlink > 1) throw httpError(403, "only regular files without hard links can be read from a worktree");
+  return real;
+}
+
 /**
  * Validate a visualization path. Returns the real absolute file path, or throws { status }: 400 bad path, 403 outside
  * every allowed folder (also when a symlink / junction points outside), 404 missing, 413 too large, 415 not .html/.htm.
  */
-export function resolveVizFile(raw, { roots = [], maxBytes = VIZ_MAX_BYTES, platform = process.platform } = {}) {
+export function resolveVizFile(raw, { roots = [], worktreesDir = null, maxBytes = VIZ_MAX_BYTES, platform = process.platform } = {}) {
   if (typeof raw !== "string" || !raw.trim() || raw.length > 1024) throw httpError(400, "path required");
   const s = raw.trim();
   if (/[\0-\x1f"*?<>|]/.test(s)) throw httpError(400, "invalid path");
   if (/^[\\/]{2}/.test(s)) throw httpError(400, "network (UNC) paths are not allowed");
   const isAbs = /^[a-z]:[\\/]/i.test(s) || s.startsWith("/");
   if (!isAbs) throw httpError(400, "visualization path must be absolute");
-  if (/^[a-z]:/i.test(s) && s.indexOf(":", 2) !== -1) throw httpError(400, "invalid path (alternate data streams are not allowed)");
+  const drive = /^[a-z]:/i.test(s);
+  if ((platform === "win32" || drive) && s.indexOf(":", drive ? 2 : 0) !== -1) throw httpError(400, "invalid path (alternate data streams are not allowed)");
   if (s.split(/[\\/]/).includes("..")) throw httpError(403, "path traversal is not allowed");
   if (!VIZ_EXTENSIONS.includes(effectiveExtension(s))) throw httpError(415, "only .html / .htm visualizations can be shown");
   const abs = path.resolve(s);
   const okRoots = roots.map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) })).filter((r) => r.real);
-  if (!okRoots.some((r) => inside(abs, r.lexical, platform) || inside(abs, r.real, platform))) throw httpError(403, "outside the allowed visualization folders");
-  const real = realOrNull(abs);
+  const inWt = inWorktrees(abs, worktreesDir, platform); // v2.8.1
+  if (!inWt && !okRoots.some((r) => inside(abs, r.lexical, platform) || inside(abs, r.real, platform))) throw httpError(403, "outside the allowed visualization folders");
+  const real = inWt ? containedWorktreeFile(abs, worktreesDir, platform) : realOrNull(abs);
   if (!real) throw httpError(404, "visualization file not found");
-  if (!okRoots.some((r) => inside(real, r.real, platform))) throw httpError(403, "visualization resolves outside the allowed folders (symlink)");
+  if (!inWt && !okRoots.some((r) => inside(real, r.real, platform))) throw httpError(403, "visualization resolves outside the allowed folders (symlink)");
   if (!VIZ_EXTENSIONS.includes(effectiveExtension(real))) throw httpError(415, "only .html / .htm visualizations can be shown");
   let st;
   try { st = fs.statSync(real); } catch { throw httpError(404, "visualization file not found"); }
@@ -239,9 +281,10 @@ export function resolveVizFile(raw, { roots = [], maxBytes = VIZ_MAX_BYTES, plat
  * v1.3.0 file-read containment for /api/file/content and /api/file/preview.
  * Verifies realpathSync containment inside active/known project folders OR attachmentsDir,
  * and rejects any path flagged by sensitiveCheck (wrapping sensitiveFolderReason).
+ * v2.8.1: files inside worktreesDir (<dataDir>/worktrees) are readable too, under the stricter containedWorktreeFile() rules.
  * Returns the canonical real path on disk, or throws { status: 403 | 404 }.
  */
-export function assertContainedReadableFile(abs, { allowedRoots = [], attachmentsDir = null, sensitiveCheck = null, platform = process.platform } = {}) {
+export function assertContainedReadableFile(abs, { allowedRoots = [], attachmentsDir = null, worktreesDir = null, sensitiveCheck = null, platform = process.platform } = {}) {
   const resolvedAbs = path.resolve(String(abs || ""));
   const attLex = attachmentsDir ? path.resolve(attachmentsDir) : null;
   const attReal = attLex ? realOrNull(attLex) : null;
@@ -251,6 +294,7 @@ export function assertContainedReadableFile(abs, { allowedRoots = [], attachment
     if (!attReal || !inside(real, attReal, platform)) throw httpError(403, "path resolves outside attachments folder");
     return real;
   }
+  if (inWorktrees(resolvedAbs, worktreesDir, platform)) return containedWorktreeFile(resolvedAbs, worktreesDir, platform);
   const okRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
     .filter((r) => typeof r === "string" && r.trim())
     .map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) }))

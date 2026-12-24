@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.8.1
+
+**Previews From Unmerged Worktrees & One-Click Installs for Missing Tools**
+- **Links into a worktree open in the Side Panel:** Images, Markdown, code, media and HTML charts that a bee or Studio department made in a worktree that is not merged yet now open with a click. Before, you got "Could not load this image". Previews are read-only. Git internals, `.env` files, keys and credential files stay blocked, and so does everything else in Hivemind's data folder, also through links inside a worktree.
+- **Missing tool? One click:** When a job needs a tool that is not on your PC, such as Godot, Blender, FFmpeg or Python, Queen Bee now asks whether to install the recommended version. Nothing is downloaded or installed until you choose it.
+
 ## v2.8.0
 
 **The Right Model for Each Job: Department Specialties, Fable Bees, Difficulty-Matched Claude Models & Gemini Leads**

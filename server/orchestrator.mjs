@@ -298,6 +298,8 @@ USER_QUESTIONS:
 [{"question": "<short plain-English question>", "multiSelect": false, "options": ["(Recommended) <best choice>", "<other choice>"]}]
 \`\`\`
 
+Missing tool: when the work needs a local engine or CLI tool that is not installed on this PC (Godot, FFmpeg, Blender, Python, an SDK), never just mention it or let the wave fail. Ask right away with a short USER_QUESTIONS card that names the exact recommended version, with options such as "(Recommended) Install <tool> <recommended version>", "Install <alternative version>" (only if relevant) and "I'll install it myself". NEVER download or install software silently: dispatch the install bee (official source only) only after the user picks an install option.
+
 Optional, only when this turn produced something the user will clearly want to open again (a finished build, an installer, an output folder, a live page), suggest a button for the user's Quick Launch bar. It is only added to the bar; nothing is ever opened for the user, so never claim you opened or launched it. Reuse the same latestKey for newer builds of the same thing so one button updates in place, and use latestPattern with the folder as target when file names change per version:
 
 QUICK_LAUNCH:

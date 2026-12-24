@@ -1114,9 +1114,11 @@ export async function startServer({
   // v1.2.26 audit: extra folders are re-checked on use (a credential folder / the dataDir persisted by an older build is ignored)
   const safeExtraFolders = (pr) => (Array.isArray(pr?.extraFolders) ? pr.extraFolders : []).filter((f) => typeof f === "string" && f && !sensitiveFolderReason(f, { dataDir, extra: true }));
   const allowedReadableRoots = () => store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean);
+  const worktreesDir = path.join(dataDir, "worktrees"); // v2.8.1: the bees' own worktrees can be previewed (read-only)
   const containReadable = (abs) => assertContainedReadableFile(abs, {
     allowedRoots: allowedReadableRoots(),
     attachmentsDir: path.join(dataDir, "attachments"),
+    worktreesDir,
     sensitiveCheck: (x) => Boolean(sensitiveFolderReason(x, { dataDir, home: homeDir })),
   });
   const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
@@ -2153,7 +2155,7 @@ export async function startServer({
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
       if (m === "GET" && p === "/api/file/viz") {
-        const real = resolveVizFile(url.searchParams.get("path"), { roots: allowedVizRoots() });
+        const real = resolveVizFile(url.searchParams.get("path"), { roots: allowedVizRoots(), worktreesDir });
         const html = vizDocument(fs.readFileSync(real, "utf8"), { theme: url.searchParams.get("theme") === "light" ? "light" : "dark" });
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": VIZ_CSP, "x-content-type-options": "nosniff", "cache-control": "private, no-cache", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
         return res.end(html);
@@ -2166,7 +2168,7 @@ export async function startServer({
         const roots = allowedVizRoots(); const out = {};
         for (const vp of paths) {
           try {
-            resolveVizFile(vp, { roots });
+            resolveVizFile(vp, { roots, worktreesDir });
             const q = new URLSearchParams({ path: vp, ...(token ? { token: vizToken(vp) } : {}) });
             out[vp] = { ok: true, url: `/api/file/viz?${q}` };
           } catch (e) { out[vp] = { ok: false, status: e.status || 400, error: String(e?.message || e) }; }
